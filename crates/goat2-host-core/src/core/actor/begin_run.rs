@@ -697,6 +697,7 @@ impl Actor {
                 let accepted_run_id = run_id.clone();
                 let accepted_turn_id = turn_id.clone();
                 self.phase = Phase::Running(ActiveRun {
+                    started_ms: goat2_engine_api::now_ms(),
                     wait,
                     run_id,
                     turn_id,
@@ -840,6 +841,7 @@ impl Actor {
                 let dropped_continuation = continuation.is_some().then(|| run_id.clone());
                 let wait = self.new_wait(&run_id);
                 self.phase = Phase::Running(ActiveRun {
+                    started_ms: goat2_engine_api::now_ms(),
                     wait,
                     run_id,
                     turn_id: String::new(),

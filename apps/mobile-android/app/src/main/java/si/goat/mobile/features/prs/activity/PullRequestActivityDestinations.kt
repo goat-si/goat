@@ -1,5 +1,6 @@
 package si.goat.mobile.features.prs.activity
 
+import si.goat.mobile.features.prs.ui.ProvideForgeLinks
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatRoute
@@ -14,15 +15,15 @@ internal fun GoatDestinationRegistry.registerPullRequestActivityDestinations(
     coreClient: GoatCoreClient,
 ) {
     register(GoatRouteName.PullRequestDiscussion) { route ->
-        PullRequestDiscussionRoute(
-            route = route as GoatRoute.PullRequestDiscussion,
-            coreClient = coreClient,
-        )
+        val params = (route as GoatRoute.PullRequestDiscussion).params
+        ProvideForgeLinks(coreClient, params["environmentId"].orEmpty(), params["projectId"].orEmpty()) {
+            PullRequestDiscussionRoute(route = route, coreClient = coreClient)
+        }
     }
     register(GoatRouteName.PullRequestGuideStop) { route ->
-        PullRequestGuideStopRoute(
-            route = route as GoatRoute.PullRequestGuideStop,
-            coreClient = coreClient,
-        )
+        val params = (route as GoatRoute.PullRequestGuideStop).params
+        ProvideForgeLinks(coreClient, params["environmentId"].orEmpty(), params["projectId"].orEmpty()) {
+            PullRequestGuideStopRoute(route = route, coreClient = coreClient)
+        }
     }
 }

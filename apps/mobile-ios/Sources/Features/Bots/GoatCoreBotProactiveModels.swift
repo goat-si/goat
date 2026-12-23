@@ -55,6 +55,15 @@ public struct SettingsBotProactiveAudit: Identifiable, Equatable, Sendable {
     }
 }
 
+public struct SettingsBotProactiveWorkMachine: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let label: String
+    public let online: Bool
+    public init(id: String, label: String, online: Bool) {
+        self.id = id; self.label = label; self.online = online
+    }
+}
+
 public struct SettingsBotProactiveSnapshot: Equatable, Sendable {
     public let environmentID: String
     public let computer: String
@@ -64,13 +73,24 @@ public struct SettingsBotProactiveSnapshot: Equatable, Sendable {
     public let discordTokenConfigured: Bool
     public let settings: SettingsBotProactiveSettings
     public let audit: [SettingsBotProactiveAudit]
+    public let supportsWorkMachines: Bool
+    public let workMachineID: String?
+    public let workMachines: [SettingsBotProactiveWorkMachine]
     /// False when the computer's settings have not arrived; `settings` then holds defaults that must not be shown or saved.
     public let settingsLoaded: Bool
     public init(environmentID: String, computer: String, connected: Bool, canWrite: Bool, canOperate: Bool,
                 discordTokenConfigured: Bool, settings: SettingsBotProactiveSettings, audit: [SettingsBotProactiveAudit],
-                settingsLoaded: Bool = true) {
+                settingsLoaded: Bool = true, supportsWorkMachines: Bool = false, workMachineID: String? = nil,
+                workMachines: [SettingsBotProactiveWorkMachine] = []) {
         self.settingsLoaded = settingsLoaded
         self.environmentID = environmentID; self.computer = computer; self.connected = connected; self.canWrite = canWrite
         self.canOperate = canOperate; self.discordTokenConfigured = discordTokenConfigured; self.settings = settings; self.audit = audit
+        self.supportsWorkMachines = supportsWorkMachines; self.workMachineID = workMachineID; self.workMachines = workMachines
+    }
+    var removedWorkMachineID: String? { workMachineID.flatMap { id in workMachines.contains { $0.id == id } ? nil : id } }
+    func replacing(settings: SettingsBotProactiveSettings) -> Self {
+        .init(environmentID: environmentID, computer: computer, connected: connected, canWrite: canWrite, canOperate: canOperate,
+              discordTokenConfigured: discordTokenConfigured, settings: settings, audit: audit, settingsLoaded: settingsLoaded,
+              supportsWorkMachines: supportsWorkMachines, workMachineID: workMachineID, workMachines: workMachines)
     }
 }

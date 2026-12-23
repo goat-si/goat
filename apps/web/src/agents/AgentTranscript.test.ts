@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { projectGoat2Thread } from '../timeline/projectThread'
+import { projectGoat2Thread } from '../timeline/testing/projectGoat2Thread.ts'
 import type { AgentEntry } from './model'
 import { nativeLines } from './AgentTranscript'
 

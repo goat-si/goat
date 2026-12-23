@@ -1,4 +1,4 @@
-import { parseScopedThreadKey } from "@goat2/client-runtime/environment/scoped";
+import { parseScopedThreadKey } from "@goat2/client/runtime/environment/scoped";
 import { scopedThreadKey, scopeThreadRef } from "@goat2/client/scoped-refs";
 import { EnvironmentId, RunId, ThreadId, type ScopedThreadRef } from "@goat2/contracts";
 import { create } from "zustand";

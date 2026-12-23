@@ -2,7 +2,7 @@ import type { DraftSshDestination } from "../composerDraftStore";
 import { findSavedSshWorktreeOption, type SavedSshWorktreeOption } from "../lib/sshWorktree";
 import { WorkspaceMenuItems } from "./WorkspaceMenuItems";
 import { writeTextToClipboard } from "../hooks/useCopyToClipboard";
-import { formatFilePathForClipboard } from "@goat2/client-runtime/media-actions";
+import { formatFilePathForClipboard } from "@goat2/client/media-actions";
 import { readLocalApi } from "../localApi";
 import { stackedThreadToast, toastManager } from "./ui/toast";
 import { useWebT, webT } from "~/timeline/webI18n";

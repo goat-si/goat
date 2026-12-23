@@ -7,6 +7,8 @@ data class SettingsTaskPatch(
     val schedule: ScheduledTaskSchedule? = null,
     val enabled: Boolean? = null,
     val notificationPolicy: String? = null,
+    /** Whether runs that share a thread start afresh in it. The thread itself is bound on the computer. */
+    val freshSession: Boolean? = null,
 ) {
     fun applyTo(latest: ScheduledTaskRecord) = latest.copy(
         title = title ?: latest.title,
@@ -14,6 +16,11 @@ data class SettingsTaskPatch(
         schedule = schedule ?: latest.schedule,
         enabled = enabled ?: latest.enabled,
         notificationPolicy = notificationPolicy ?: latest.notificationPolicy,
+        threadMode = when (freshSession) {
+            null -> latest.threadMode
+            true -> ScheduledTaskThreadMode.FRESH_SESSION
+            false -> if (latest.threadId == null) ScheduledTaskThreadMode.NEW_THREAD else ScheduledTaskThreadMode.CONTINUE
+        },
     )
 }
 
@@ -25,4 +32,5 @@ internal fun ScheduledTaskUpsertRequest.delta(base: ScheduledTaskRecord) = Setti
     schedule.takeUnless { it == base.schedule },
     enabled.takeUnless { it == base.enabled },
     notificationPolicy?.takeUnless { it == base.notificationPolicy },
+    threadMode?.takeUnless { it == base.threadMode }?.let { it == ScheduledTaskThreadMode.FRESH_SESSION },
 )

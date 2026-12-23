@@ -70,21 +70,16 @@ fn send_input_thread_context_record_machine_is_additive_and_absent_only() {
     assert_eq!(
         records,
         vec![
-            ComposerContextRecord::Thread {
-                mention_id: "thread_1".into(),
-                thread_id: "t-shared".into(),
-                title: Some("Remote deploy".into()),
-                machine: Some(MachineRef {
+            ComposerContextRecord::thread(
+                "thread_1",
+                "t-shared",
+                Some("Remote deploy"),
+                Some(MachineRef {
                     node_id: "mac-studio-1".into(),
                     name: "Mac Studio".into(),
-                }),
-            },
-            ComposerContextRecord::Thread {
-                mention_id: "thread_2".into(),
-                thread_id: "t-shared".into(),
-                title: Some("Local deploy".into()),
-                machine: None,
-            },
+                })
+            ),
+            ComposerContextRecord::thread("thread_2", "t-shared", Some("Local deploy"), None),
         ]
     );
 

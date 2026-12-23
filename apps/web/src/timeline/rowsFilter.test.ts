@@ -2,12 +2,13 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { withClientRuntimeImports } from "./testing/clientRuntimeImports.ts";
 // P3-R for P3-A (owner exception 2026-11-30, PROVENANCE "adapted" row): v1's lifted MessagesTimeline.tsx takes one
 // optional rowsFilter prop, applied once after deriveMessagesTimelineRows. The lift also adds turn-memory rendering
 // for user messages and expanded work rows. Pin these exact adaptations and v1's work summary after filtering.
 import { line, item } from "../host/fakeHost.ts";
 import type { LogLine } from "../host/wire.ts";
-import { projectGoat2Thread } from "./projectThread.ts";
+import { projectGoat2Thread } from "./testing/projectGoat2Thread.ts";
 import { deriveTimelineEntriesFromVisibleTurnItems } from "../session-logic.ts";
 import { deriveMessagesTimelineRows, type MessagesTimelineRow } from "../components/chat/MessagesTimeline.logic.ts";
 import { deriveTurnDiffSummaries, toTimelineTurnDiffSummaries } from "./turnDiffSummaries.ts";
@@ -440,12 +441,12 @@ describe("rowsFilter on v1 MessagesTimeline (recorded adaptation)", () => {
     expect(rows.filter((row) => row.kind === "message" && row.assistantTurnDiffSummary).map((row) => row.kind === "message" ? row.message.id : null)).toEqual(["final"]);
   });
   it("contains only the documented adaptations to the lifted file", () => {
-    const stripped = withoutAdaptation(readFileSync(LIFTED, "utf8"));
+    const stripped = withoutAdaptation(withClientRuntimeImports("MessagesTimeline.tsx", readFileSync(LIFTED, "utf8")));
     expect(createHash("sha256").update(stripped).digest("hex")).toBe(V1_SHA256);
   });
 
   it("rejects an unrecognized change to the lifted file", () => {
-    const source = readFileSync(LIFTED, "utf8");
+    const source = withClientRuntimeImports("MessagesTimeline.tsx", readFileSync(LIFTED, "utf8"));
     const changed = source.replace('import { WorkLogBlock } from "./WorkLog";', 'import { WorkLogBlock } from "./UnexpectedWorkLog";');
     expect(changed).not.toBe(source);
     expect(createHash("sha256").update(withoutAdaptation(changed)).digest("hex")).not.toBe(V1_SHA256);

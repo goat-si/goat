@@ -1,7 +1,7 @@
 import { HostErrorText } from "../../i18n/HostErrorText";
 // Adapted from v1 SidebarOpenSubagent.tsx:23-103 @ 916b5ccc1b2; GOAT 2 uses its host's run-fenced stop port.
 import { useState } from "react";
-import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
+import type { EnvironmentThreadShell } from "@goat2/client/runtime/state/models";
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import type { ScopedThreadRef } from "@goat2/contracts";
 import { BotIcon, SquareIcon } from "../solar/index.tsx";

@@ -1,0 +1,121 @@
+package si.goat.mobile.features.liveview.remotebrowser
+
+import si.goat.mobile.R
+import si.goat.mobile.features.liveview.overlay.Wave11FText
+
+private val REASONS_WITHOUT_A_TAB = setOf("windowGone", "windowUnknown")
+
+data class RemoteBrowserUiState(
+    val control: RemoteBrowserControlState,
+    val liveAccess: RemoteBrowserLiveAccess = RemoteBrowserLiveAccess.CONTROL,
+    val phoneMayOperate: Boolean = true,
+    val hostAdvertisesControl: Boolean = true,
+    val hostAdvertisesStop: Boolean = false,
+    val remoteMachineName: String? = null,
+    val frame: RemoteBrowserFrame.Image? = null,
+    val streamUnavailableReason: String? = null,
+    val tabs: List<RemoteBrowserTab> = emptyList(),
+    val ownersReady: Boolean = false,
+    val selectedTabId: String? = null,
+    val addressText: String = "",
+    val addressError: Wave11FText? = null,
+    val addressOpening: Boolean = false,
+    /** The address of a page for a tab of its own, in the form or the new tab dialog. */
+    val pageAddress: String = "",
+    val pageError: Wave11FText? = null,
+    val askingForNewTab: Boolean = false,
+    val textDraft: String = "",
+    val stopInFlight: Boolean = false,
+    val browserStopped: Boolean = false,
+    val desktopStopped: Boolean = false,
+    val stopAckAtMs: Long? = null,
+    val pendingReleaseCount: Int = 0,
+    val takeInFlight: Boolean = false,
+    /** The tab a close is under way for; one close runs at a time (web hostBrowserTabClose.ts:7). */
+    val closingTabId: String? = null,
+    val errorMessage: Wave11FText? = null,
+) {
+    /** RN BrowserPreviewRouteScreen.tsx:323-337: stopped and OFF take precedence over stream reasons. */
+    val unavailableReason: String?
+        get() = when {
+            desktopStopped -> "stopped"
+            liveAccess == RemoteBrowserLiveAccess.OFF -> "live_access_off"
+            streamUnavailableReason != null -> streamUnavailableReason
+            control.surface == RemoteBrowserSurface.BROWSER && ownersReady && tabs.isEmpty() && frame == null -> "windowGone"
+            else -> null
+        }
+
+    val hasControlLease: Boolean
+        get() = control.controller == RemoteBrowserController.YOU && control.canOperate
+
+    val isPrivacyCurtainVisible: Boolean
+        get() = unavailableReason == REMOTE_BROWSER_PRIVACY_REASON
+
+    val takeControlBlocked: Boolean
+        get() = remoteBrowserReasonBlocksTakeControl(unavailableReason)
+
+    val canTakeControl: Boolean
+        get() = phoneMayOperate && hostAdvertisesControl && liveAccess == RemoteBrowserLiveAccess.CONTROL &&
+            control.controller != RemoteBrowserController.ANOTHER_VIEWER && !hasControlLease &&
+            !takeControlBlocked && !desktopStopped && !stopInFlight &&
+            pendingReleaseCount == 0 && !takeInFlight && !addressOpening
+
+    /** RN BrowserPreviewRouteScreen.tsx:760: Release control disables while release, open, or stop is in flight. */
+    val canReleaseControl: Boolean
+        get() = hasControlLease && pendingReleaseCount == 0 && !addressOpening && !stopInFlight
+
+    /**
+     * The host closes a tab only for a caller with live control access (Rust connection/dispatch.rs LiveViewCloseTab).
+     * A view opened without a tab id follows the thread's newest tab (headless_browser/fallback.rs:320-337), so it cannot
+     * name the one on screen and offers no close.
+     */
+    val canCloseTab: Boolean
+        get() = control.surface == RemoteBrowserSurface.BROWSER && !selectedTabId.isNullOrBlank() && closingTabId == null &&
+            phoneMayOperate && hostAdvertisesControl && liveAccess == RemoteBrowserLiveAccess.CONTROL &&
+            unavailableReason != "windowGone" && unavailableReason != "disconnected"
+
+    val canInteract: Boolean
+        get() = hasControlLease && phoneMayOperate && hostAdvertisesControl &&
+            liveAccess == RemoteBrowserLiveAccess.CONTROL && !stopInFlight && !desktopStopped && unavailableReason == null
+
+    /** The host opens a page for anyone who may operate here, without control of a tab (live_control/navigate.rs). */
+    val canOpenPage: Boolean
+        get() = control.surface == RemoteBrowserSurface.BROWSER && phoneMayOperate && hostAdvertisesControl &&
+            liveAccess == RemoteBrowserLiveAccess.CONTROL && !stopInFlight &&
+            (unavailableReason == null || unavailableReason in REASONS_WITHOUT_A_TAB)
+
+    val canSubmitPage: Boolean
+        get() = canOpenPage && !addressOpening && pageAddress.isNotBlank()
+
+    /** Nothing to look at yet: the thread has no tab, or the one that was here is closed. */
+    val showsOpenPageForm: Boolean
+        get() = canOpenPage && frame == null &&
+            (unavailableReason == "windowGone" || (unavailableReason == "windowUnknown" && selectedTabId.isNullOrBlank()))
+
+    val showsAddressBar: Boolean
+        get() = !showsOpenPageForm && control.surface == RemoteBrowserSurface.BROWSER &&
+            phoneMayOperate && hostAdvertisesControl && liveAccess != RemoteBrowserLiveAccess.VIEW
+
+    val showStop: Boolean
+        get() = hostAdvertisesStop && phoneMayOperate &&
+            unavailableReason != "disconnected" && !desktopStopped && !browserStopped
+
+    val unavailableMessage: Wave11FText?
+        get() = unavailableReason?.let { describeRemoteBrowserUnavailable(it, control.surface) }
+
+    /** RN notice chain only. The stopped sentence is a separate line. */
+    val statusNotice: Wave11FText?
+        get() = when {
+            control.controller == RemoteBrowserController.ANOTHER_VIEWER ->
+                Wave11FText.Res(R.string.w11f_remote_another_viewer_in_control)
+            !phoneMayOperate -> Wave11FText.Res(R.string.w11f_remote_no_permission_take_control)
+            !hostAdvertisesControl && unavailableReason == null ->
+                Wave11FText.Res(R.string.w11f_remote_live_control_not_enabled)
+            liveAccess == RemoteBrowserLiveAccess.VIEW ->
+                remoteBrowserLiveAccessMessage(RemoteBrowserLiveAccess.VIEW, control.surface)
+            else -> null
+        }
+
+    val showsCursor: Boolean
+        get() = shouldDrawRemoteBrowserCursor(frame?.cursor, canInteract, unavailableReason)
+}

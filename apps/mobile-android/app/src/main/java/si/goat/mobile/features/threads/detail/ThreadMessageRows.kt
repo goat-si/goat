@@ -1,5 +1,6 @@
 package si.goat.mobile.features.threads.detail
 
+import si.goat.mobile.features.threads.composer.ComposerReviewComments
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -136,7 +137,8 @@ internal fun ThreadUserMessageRow(
     val splitInstructions = remember(item.body) { StandingInstructionsParser.split(item.body) }
     val secrets = remember(splitInstructions) { ComposerSecretReferences.strip(ComposerContextDisplay.forDisplay(splitInstructions.text)) }
     val displayBody = secrets.text
-    val copyText = remember(displayBody, item.body) { ComposerContextDisplay.forCopy(displayBody.ifBlank { ComposerSecretReferences.readable(item.body) }) }
+    val review = remember(displayBody) { ComposerReviewComments.split(displayBody) }
+    val copyText = remember(displayBody, item.body) { ComposerContextDisplay.forReading(displayBody.ifBlank { ComposerSecretReferences.readable(item.body) }) }
     val promptLink = remember(copyText) { ThreadPromptLink.linkForMessage(copyText) }
     var showPromptLinkMenu by remember(item.id) { mutableStateOf(false) }
     val actionsLabel = stringResource(R.string.b23t_message_actions)
@@ -174,19 +176,20 @@ internal fun ThreadUserMessageRow(
                 splitInstructions.block?.let { block ->
                     StandingInstructionsRow(block = block)
                 }
-                if (displayBody.isNotBlank()) {
+                if (review.body.isNotBlank()) {
                     CollapsibleUserMessageBody(
                         itemId = item.id,
                         bubbleColor = colors.groupedCard,
                     ) {
                         UserMessageMarkdown(
-                            text = displayBody,
+                            text = review.body,
                             messageId = item.id,
                             onCopyCode = onCopy,
                             onOpenThreadLink = onOpenThreadLink,
                         )
                     }
                 }
+                ThreadReviewCommentCards(review.comments)
                 SentSecretChips(secrets.names)
                 if (item.attachments.isNotEmpty()) ThreadAttachmentStrip(item.attachments)
             }

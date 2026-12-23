@@ -90,7 +90,7 @@ internal fun MemberBotEditorSheet(snapshot: GoatBotFullSnapshot, onClose: () -> 
     val colors = GoatTheme.colors
     val busy = saving || picturePending
     val dismissable by rememberUpdatedState(!busy)
-    val canSave = !busy && snapshot.isOnline && form.name.isNotBlank() && !form.instructionsTooLong
+    val canSave = !busy && snapshot.isOnline && form.name.isNotBlank() && !form.instructionsTooLong && form.tools.isValid
 
     fun save() {
         val changes = form.changesFrom(initial)
@@ -180,6 +180,7 @@ internal fun MemberBotEditorSheet(snapshot: GoatBotFullSnapshot, onClose: () -> 
                     Hint(text.of("Instructions are too long. Keep them under 16 KB.", "지침이 너무 길어요. 16KB보다 짧게 줄여 주세요."))
                 }
                 BehaviorEditor(form, busy, text) { form = it }
+                BotToolsSection(link.transportEnvironmentId, snapshot.botName, initial.tools, form.tools, busy) { form = form.copy(tools = it) }
                 WorkMachineEditor(form, snapshot, link, busy, text) { form = form.copy(workMachineId = it) }
             }
         }

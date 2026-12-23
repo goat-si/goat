@@ -55,6 +55,8 @@ pub struct BoundWindow {
     pub pages: Option<DesktopPages>,
     pub rows: Option<Vec<DesktopRow>>,
     pub full_rows: Option<Vec<DesktopRow>>,
+    /// The last whole tree returned to the cell, which a later diff read is compared with.
+    pub shown_tree: Option<super::observe::host_diff::ShownTree>,
     pub last_tree: Option<KeptTree>,
     pub within_pages: Option<(String, HashSet<String>)>,
     pub bound_windows: Option<Vec<WindowEntry>>,
@@ -87,6 +89,8 @@ pub struct BoundWindow {
     pub frames_basis: Option<Rect>,
     pub screenshots: HashMap<String, ScreenshotBasis>,
     pub latest_screenshot: Option<ScreenshotBasis>,
+    /// The last picture was a cached zoom: a point must name another one.
+    pub latest_not_clickable: bool,
     pub window_bounds: Option<Rect>,
     /// True once a tree read on this window observed an `AXWebArea` (Chromium/Electron), used to
     /// surface background paint-freeze hints when screenshots stay identical while occluded.
@@ -125,6 +129,7 @@ impl BoundWindow {
             pages: None,
             rows: None,
             full_rows: None,
+            shown_tree: None,
             last_tree: None,
             within_pages: None,
             bound_windows: None,
@@ -149,6 +154,7 @@ impl BoundWindow {
             frames_basis: None,
             screenshots: HashMap::new(),
             latest_screenshot: None,
+            latest_not_clickable: false,
             window_bounds: None,
             has_ax_web_area: false,
             last_screenshot_hash: None,

@@ -72,6 +72,33 @@ function channelSummary(value: Fields, guild: string) {
   return { id: resultId(value), ...project(value, "name", "type", "parent_id") };
 }
 
+const ADMINISTRATOR = 1n << 3n;
+const VIEW_CHANNEL = 1n << 10n;
+
+function permissionBits(value: unknown): bigint | null {
+  return typeof value === "string" && /^\d{1,20}$/.test(value) ? BigInt(value) : null;
+}
+
+/**
+ * Whether the @everyone role (its id is the guild's) sees the channel: the role's own permissions, then
+ * its overwrite on the channel. Anything missing reads as no. The host rule is the same
+ * (goat2-host-channels discord/tool_watch.rs).
+ */
+function everyoneViews(guild: string, roles: unknown, channel: Fields): boolean {
+  const everyone = (list: unknown): Fields | undefined =>
+    Array.isArray(list) ? list.map(record).find((row) => row.id === guild) : undefined;
+  const base = permissionBits(everyone(roles)?.permissions);
+  if (base === null) return false;
+  if ((base & ADMINISTRATOR) !== 0n) return true;
+  if (!Array.isArray(channel.permission_overwrites)) return false;
+  const overwrite = everyone(channel.permission_overwrites);
+  if (!overwrite) return (base & VIEW_CHANNEL) !== 0n;
+  const allow = permissionBits(overwrite.allow);
+  const deny = permissionBits(overwrite.deny);
+  if (allow === null || deny === null) return false;
+  return (((base & ~deny) | allow) & VIEW_CHANNEL) !== 0n;
+}
+
 export async function discordTool(
   runtime: AuthRuntime,
   token: string,
@@ -117,6 +144,16 @@ export async function discordTool(
         ...channelSummary(c, guild),
         ...project(c, "topic"),
       }));
+    // Ids only: permissions and roles never leave the bridge.
+    case "public_channels": {
+      only(args);
+      const info = record(await call(base));
+      if (info.id !== guild) upstreamFailure();
+      const channels = rows(await call(`${base}/channels`));
+      return {
+        ids: channels.filter((c) => everyoneViews(guild, info.roles, c)).map((c) => resultId(c)),
+      };
+    }
     case "threads": {
       only(args);
       const active = record(await call(`${base}/threads/active`));

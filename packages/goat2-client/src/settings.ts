@@ -28,6 +28,16 @@ export const HOST_SETTINGS_ABSENT_BY_DEFAULT = [
   "keepAwakeDisplay",
   "hubStandbyReplication",
   "hubStandbyMachines",
+  // Account settings: left out while at their defaults (automaticAccountSwitching and
+  // excludeApiKeysFromAutoSwitch: absent reads as true).
+  "driverDefaultAccounts",
+  "providerAccountOrder",
+  "pausedAccounts",
+  "automaticAccountSwitching",
+  "excludeApiKeysFromAutoSwitch",
+  "codexAllowExtraCredits",
+  "runningSessionSwitchPolicy",
+  "claudeOAuthUsageChecks",
   // Left out of the settings feed while empty (#6330; a host that keeps stars says so in phone_hello).
   "modelFavorites",
   // Labs: left out while rust, the host's default since Pen Rust Phase 4b; absent reads as rust.
@@ -136,6 +146,13 @@ export function effectiveComputerUseEnabled(
   settings: Pick<HostSettings, "computerUseEnabled">,
 ): boolean {
   return settings.computerUseEnabled ?? true;
+}
+
+/** The host leaves automaticAccountSwitching out while it is on, its default: absent reads as true. */
+export function effectiveAutomaticAccountSwitching(
+  settings: Pick<HostSettings, "automaticAccountSwitching">,
+): boolean {
+  return settings.automaticAccountSwitching ?? true;
 }
 
 /** Whether the host has this built-in skill switched off. Names are open strings on the wire. */

@@ -32,6 +32,8 @@ struct InboxExpandedBody: View {
         card.fixedSize(horizontal: false, vertical: true)
     }
 
+    private var links: InboxMarkdownLinks { InboxMarkdownLinks(routes: routes, threadID: item.threadID, machineID: item.machineID) }
+
     @ViewBuilder
     private var card: some View {
         if presentation != .row {
@@ -234,9 +236,7 @@ struct InboxExpandedBody: View {
                             .goatScaledFont(size: 12, weight: .medium)
                             .foregroundStyle(palette.foregroundMuted.color)
                     }
-                    Text(question.question)
-                        .goatScaledFont(size: 14)
-                        .foregroundStyle(palette.foreground.color)
+                    InboxMarkdownText(markdown: question.question, links: links)
                     if canAnswer {
                         ForEach(Array(question.options.enumerated()), id: \.offset) { _, option in
                             questionOption(question: question, option: option)
@@ -257,6 +257,21 @@ struct InboxExpandedBody: View {
                     isEnabled: hasAnswer && !questionControlsDisabled,
                     action: submitAnswers
                 )
+                if (client as? any InboxFirstAnswerReading)?.canDismissQuestion(itemID: item.id) == true {
+                    Button {
+                        Task {
+                            if await viewModel.dismissQuestion(item: item, using: client) { await onRefresh() }
+                        }
+                    } label: {
+                        Text(GoatL10n.sourceText("Dismiss without answering", ko: "답변하지 않고 닫기", locale: locale))
+                            .goatScaledFont(size: 14, weight: .medium)
+                            .foregroundStyle(palette.foregroundMuted.color)
+                            .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(questionControlsDisabled)
+                }
                 cannotOperateNote("This connection cannot submit answers.")
             }
         }
@@ -290,9 +305,7 @@ struct InboxExpandedBody: View {
                 .goatScaledFont(size: 17, weight: .bold)
                 .foregroundStyle(palette.foreground.color)
             if let context = decision?.context, !context.isEmpty {
-                Text(context)
-                    .goatScaledFont(size: 14)
-                    .foregroundStyle(palette.foregroundMuted.color)
+                InboxMarkdownText(markdown: context, isMuted: true, links: links)
             }
             ForEach(decision?.options ?? []) { option in
                 let isSelected = selected == option.id

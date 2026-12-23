@@ -3,6 +3,7 @@
 
 use super::super::harvester::{HarvestScope, seed_first_run};
 use super::super::hub_copy::follow_settings;
+use super::super::{channels, discovery};
 use super::cycle::{self, Request};
 use super::*;
 
@@ -27,7 +28,7 @@ pub async fn run_background_loop(host: Host) {
 }
 
 /// A model turn, a queued message or an open question in the main bot's chat.
-fn main_busy(host: &Host, bot_id: &BotId) -> bool {
+pub(in crate::bot::proactive) fn main_busy(host: &Host, bot_id: &BotId) -> bool {
     host.bot(bot_id).is_some_and(|bot| {
         let thread = &bot.session_thread_id;
         host.runtime_of(thread)
@@ -51,6 +52,7 @@ struct Loop<'a> {
     missed_logged: HashSet<String>,
     /// The briefing's time and days on the last pass; empty while turned off.
     schedule: Option<(String, Vec<u8>)>,
+    first_channels: discovery::Step,
     ready: bool,
 }
 
@@ -207,9 +209,12 @@ pub(in crate::bot::proactive) async fn run_background_loop_with_clock(
         slot_backoff: None,
         missed_logged: HashSet::new(),
         schedule: None,
+        first_channels: Default::default(),
         ready: false,
     };
 
+    // The activity log compares with this; what changed while the host was stopped is not known.
+    channels::log_changes(&host, None);
     // What the Hub's copy already holds; only a change from here on needs a new one.
     state.note_copied(&settings_rx.borrow().proactive_bot.clone());
     while !shutdown.load(Ordering::Acquire) {
@@ -230,6 +235,7 @@ pub(in crate::bot::proactive) async fn run_background_loop_with_clock(
                 res = settings_rx.changed() => {
                     if res.is_err() { break; }
                     follow_settings(&host, &settings_rx.borrow().proactive_bot.clone());
+                    channels::log_changes(&host, None);
                     // Only a store some client already opened has a status to correct.
                     if let Some(store) = state.opened() {
                         publish_status_change(&host, &store);
@@ -278,6 +284,9 @@ pub(in crate::bot::proactive) async fn run_background_loop_with_clock(
             lp.park();
         }
         let quiet = is_quiet_hours_now(&host.settings_store().get().notifications, now);
+        if lp.ready && !paused && !quiet && !main_busy(&host, &id) {
+            discovery::step(&host, &store, &mut lp.first_channels, now).await;
+        }
         let mut waits_for_chat = false;
 
         // The morning briefing.
@@ -414,6 +423,7 @@ pub(in crate::bot::proactive) async fn run_background_loop_with_clock(
                 if res.is_err() { break; }
                 rebuild_deadlines = true;
                 follow_settings(&host, &settings_rx.borrow().proactive_bot.clone());
+                channels::log_changes(&host, None);
                 publish_status_change(&host, &store);
             }
             card = cards_rx.recv() => {

@@ -375,6 +375,21 @@ impl CellState<'_> {
             return Ok(Flow::Continue);
         }
 
+        // Several held pictures on one sheet (`screen.contactSheet`): nothing is sent anywhere.
+        if method_name == "contact_sheet" {
+            let response = {
+                let mut held = env.images.lock().unwrap_or_else(|e| e.into_inner());
+                let args = frame.get("args").and_then(|a| a.get(0));
+                screen::contact_sheet::call(args, &mut held, env.app_limits.image_bytes as usize)
+            };
+            let mut reply = json!({"t":"reply", "cellId":cell_id, "callId":frame["callId"]});
+            if let (Some(reply), Some(response)) = (reply.as_object_mut(), response.as_object()) {
+                reply.extend(response.clone());
+            }
+            send_frame(input, &reply).await?;
+            return Ok(Flow::Continue);
+        }
+
         // A screen surface whose built-in skill is turned off in Settings (browser, phone-use,
         // computer-use) refuses its calls before anything is sent; the other surfaces go on.
         if let Some(error) = disabled_surface_refusal(env, &frame, method_name) {

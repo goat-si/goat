@@ -1612,7 +1612,7 @@
   "src/forge/forgePort.refreshes.test.ts",
   "src/forge/forgePort.test.ts",
   "src/forge/forgePort.ts",
-  "src/forge/forgePortTestHarness.ts",
+  "src/forge/testing/forgePortTestHarness.ts",
   "src/forge/forgePrActionsPort.test.ts",
   "src/forge/forgePrActionsPort.ts",
   "src/forge/forgeThreadPullRequests.ts",

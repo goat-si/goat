@@ -70,7 +70,7 @@ internal object LiveGoatBotActiveWorkAndRoutines {
         return byKey.values.toList()
     }
 
-    /** Narrow projection of workspace threads relevant to this bot's live Active Work pill. */
+    /** Narrow projection of the threads that matter to this chat: those in its Active Work pill, and whether its own card runs. */
     fun activeWorkSignature(
         workspaceThreads: List<ThreadSummary>,
         botKey: String,
@@ -80,9 +80,14 @@ internal object LiveGoatBotActiveWorkAndRoutines {
         for (thread in workspaceThreads) {
             if (!thread.isRunning || thread.isArchived) continue
             val rawId = LiveGoatBotFullSupport.stripRawThreadId(thread.id)
-            if (rawId.isBlank() || rawId == activeRawThreadId) continue
+            if (rawId.isBlank()) continue
             val rawParent = thread.parentThreadId?.let(LiveGoatBotFullSupport::stripRawThreadId)
             val envMatches = effectiveEnvId == null || thread.environmentId.isBlank() || thread.environmentId == effectiveEnvId
+            if (rawId == activeRawThreadId) {
+                // Thinking and Stop follow this card too.
+                if (envMatches) add("${thread.id}|own")
+                continue
+            }
             val belongsToBot = (activeRawThreadId != null && rawParent == activeRawThreadId) ||
                 (thread.botId == botKey && envMatches)
             if (belongsToBot) {

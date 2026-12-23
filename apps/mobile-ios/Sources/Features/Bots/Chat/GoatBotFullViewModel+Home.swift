@@ -181,93 +181,44 @@ extension GoatBotFullViewModel {
         await loadChat(generation: captured)
     }
 
-    // MARK: - Proactive briefing
-
-    public func dismissBriefing() async {
-        guard let briefing, let bot, !briefingBusy else { return }
-        await briefingAction {
-            try await self.service.dismissBriefing(botID: bot.id, briefingID: briefing.id)
-        } onSuccess: {
-            self.briefing = nil
+    /// Retries after a failed first load or a banner. With no bot open the first bot list failed, so the retry lists
+    /// the bots again (RN Try again re-runs the roster or ensure step, GoatBotRouteScreen.tsx:266-283,
+    /// GoatBotScreen.tsx:1113); reloading a chat there would wait for a bot that never arrives.
+    public func retry() {
+        banner = nil
+        // The person asked, so a failure is news again.
+        recovery.reset()
+        guard bot != nil else {
+            clearSyncRecovery()
+            startTask?.cancel()
+            loadTask?.cancel()
+            // Keep `.loading` visible across `refreshWorkspace()` so the feed shows a spinner
+            // instead of a blank screen and never sticks at `.idle` if cancelled mid-refresh.
+            loadPhase = .loading
+            let refreshWorkspace = onRetryWorkspaceRefresh
+            startTask = Task { [weak self] in
+                if let refreshWorkspace {
+                    await refreshWorkspace()
+                }
+                guard let self else { return }
+                guard !Task.isCancelled else {
+                    if self.bot == nil && self.rows.isEmpty && self.loadPhase == .loading {
+                        self.loadPhase = .failed(GoatBotChatCopy.rosterSyncing)
+                    }
+                    return
+                }
+                await self.start(allowAlreadyLoading: true)
+            }
+            return
         }
-    }
-
-    public func toggleWhy(_ causeKey: String) {
-        if expandedWhyKeys.contains(causeKey) {
-            expandedWhyKeys.remove(causeKey)
-        } else {
-            expandedWhyKeys.insert(causeKey)
-        }
-    }
-
-    public func toggleSnooze(_ causeKey: String) {
-        snoozeOpenKey = snoozeOpenKey == causeKey ? nil : causeKey
-    }
-
-    public func snooze(_ item: GoatBotBriefingItem, for duration: GoatBotSnoozeDuration) async {
-        guard let briefing, let bot, !briefingBusy else { return }
-        await briefingAction {
-            try await self.service.snoozeBriefingItem(
-                botID: bot.id,
-                briefingID: briefing.id,
-                causeKey: item.causeKey,
-                duration: duration
-            )
-        } onSuccess: {
-            self.snoozeOpenKey = nil
-            self.removeBriefingItem(item.causeKey)
-        }
-    }
-
-    public func mute(_ item: GoatBotBriefingItem) async {
-        guard let briefing, let bot, !briefingBusy else { return }
-        await briefingAction {
-            try await self.service.muteBriefingItem(botID: bot.id, briefingID: briefing.id, causeKey: item.causeKey)
-        } onSuccess: {
-            self.removeBriefingItem(item.causeKey)
-        }
-    }
-
-    public func openBriefingThread(_ item: GoatBotBriefingItem) {
-        guard let threadID = item.threadID else { return }
-        navigation.openThread(threadID)
-    }
-
-    public func openBriefingPR(_ item: GoatBotBriefingItem) {
-        guard let url = item.externalURL else { return }
-        navigation.openURL(url)
-    }
-
-    func removeBriefingItem(_ causeKey: String) {
-        guard let current = briefing else { return }
-        let items = current.items.filter { $0.causeKey != causeKey }
-        briefing = items.isEmpty ? nil : GoatBotBriefing(
-            id: current.id,
-            kind: current.kind,
-            title: current.title,
-            summary: current.summary,
-            items: items,
-            trigger: current.trigger,
-            sourcesScanned: current.sourcesScanned,
-            incompleteSources: current.incompleteSources
-        )
-    }
-
-    func briefingAction(_ work: @escaping @MainActor () async throws -> Void, onSuccess: @MainActor () -> Void) async {
-        briefingBusy = true
-        briefingError = nil
         let captured = generation
-        do {
-            try await work()
-            guard captured == generation else { return }
-            briefingBusy = false
-            onSuccess()
-        } catch {
-            guard captured == generation else { return }
-            briefingBusy = false
-            if !(error is CancellationError) { briefingError = Self.message(for: error) }
-        }
+        streamTask?.cancel()
+        loadTask?.cancel()
+        if rows.isEmpty { loadPhase = .loading }
+        loadTask = Task { [weak self] in await self?.loadChat(generation: captured) }
     }
+
+    public func dismissBanner() { banner = nil }
 
     // MARK: - Home: routines and channels
 

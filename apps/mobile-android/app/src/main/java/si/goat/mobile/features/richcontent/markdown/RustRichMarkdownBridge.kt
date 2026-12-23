@@ -310,7 +310,8 @@ internal object RustRichMarkdownBridge {
         canOpenThreadLink: (String) -> Boolean,
     ): Boolean = when (link.blockedReason) {
         null -> isOpenableMarkdownHref(link.href, allowFileLinks, canOpenAppLink, canOpenThreadLink)
-        "UNSUPPORTED_SCHEME" -> GoatDeepLink.parse(link.href)?.let(canOpenAppLink) == true
+        // Rust does not know the app's own scheme and refuses all of it. Links to threads and pages still open.
+        "UNSUPPORTED_SCHEME" -> messageAppLink(link.href)?.let(canOpenAppLink) == true
         // Rust `markdown_ffi::security::classify_link_strict` blocks `file:` as `DANGEROUS_SCHEME`
         // for generic web/image safety; permit clean `file:` workspace links only when `allowFileLinks`
         // is active and zero raw/percent-encoded control or invisible obfuscation chars are present.

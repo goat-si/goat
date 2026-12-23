@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 // item used to fail to decode ("N items in this thread could not be shown").
 import { line, item } from "../host/fakeHost.ts";
 import type { LogLine } from "../host/wire.ts";
-import { projectGoat2Thread } from "./projectThread.ts";
+import { projectGoat2Thread } from "./testing/projectGoat2Thread.ts";
 
 const T = "2026-11-28T01:00:00.000Z";
 const command = (id: string, commandActions: unknown[]): LogLine =>

@@ -373,6 +373,8 @@ impl ServerHandler for CircuitGuardedService {
                 }));
         let max_bytes = mcp_result_max_bytes(grant.driver_kind.as_deref());
         let outside_client = grant.client.clone();
+        // A caller outside this machine cannot read its files.
+        let save_for = outside_client.is_none().then(|| grant.thread_id.clone());
         let cell_taint = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (mut result, is_write) = code_run::CELL_OUTPUT_TAINT
             .scope(
@@ -501,7 +503,16 @@ impl ServerHandler for CircuitGuardedService {
                 goat2_host_ports::untrusted::neutralize_json_value(meta);
             }
         }
-        let mut output = tool_result_with_policy(result, max_bytes, is_write)?;
+        let mut output = outbound::tool_result_saving(
+            result,
+            max_bytes,
+            is_write,
+            |value| self.inner.host.redact_untrusted_value(value),
+            |text| {
+                let thread = save_for.as_ref()?;
+                self.inner.host.save_long_output(thread, text)
+            },
+        )?;
         if frame && let Some((target, args)) = framing_target {
             output.structured_content = None;
             let mut hash = Sha256::new();

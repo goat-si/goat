@@ -28,7 +28,7 @@ const cursor = (threadId: string, targetId: string, phase: string, subId = "s1")
 describe("foldBrowserOwnerFrame", () => {
   it("keeps the newest record per tab of the current subscription and marks the replay ready", () => {
     const owners = new Map<string, Map<string, BrowserOwnerFrame>>();
-    const ready = new Map<string, string | undefined>();
+    const ready = new Map<string, FrameOf<HostFrame, "browser_tab_owners_caught_up">>();
     expect(foldBrowserOwnerFrame(owners, ready, owner(2), "s1")).toBe("notify");
     expect(foldBrowserOwnerFrame(owners, ready, owner(2), "s1")).toBe("drop");
     expect(foldBrowserOwnerFrame(owners, ready, owner(3), "other")).toBe("drop");
@@ -38,7 +38,7 @@ describe("foldBrowserOwnerFrame", () => {
     const caughtUp = { type: "browser_tab_owners_caught_up", subId: "s1", threadId: "u", ownerEpoch: "e1" } as unknown as FrameOf<HostFrame, "browser_tab_owners_caught_up">;
     expect(foldBrowserOwnerFrame(owners, ready, caughtUp, "s1")).toBe("notify");
     expect(owners.get("u")?.size).toBe(0);
-    expect(ready.get("u")).toBe("e1");
+    expect(ready.get("u")).toBe(caughtUp);
   });
 });
 

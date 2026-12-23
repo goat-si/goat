@@ -280,6 +280,8 @@ fn ffi_r20d_triggers_slash_router_and_context_serializer() {
             machine_node_id: None,
             machine_name: None,
             always_attach: false,
+            bot_id: None,
+            bot_name: None,
         }],
         structured_options(),
     )
@@ -322,6 +324,8 @@ fn ffi_r20d_triggers_slash_router_and_context_serializer() {
                 machine_node_id: None,
                 machine_name: None,
                 always_attach: true,
+                bot_id: None,
+                bot_name: None,
             },
             FfiComposerContextRecordInput {
                 kind: FfiComposerContextRecordKind::Bot,
@@ -335,6 +339,8 @@ fn ffi_r20d_triggers_slash_router_and_context_serializer() {
                 machine_node_id: None,
                 machine_name: None,
                 always_attach: true,
+                bot_id: None,
+                bot_name: None,
             },
         ],
         structured_options(),
@@ -536,4 +542,26 @@ fn ffi_r2_scoring_takes_several_weighted_fields() {
     let order: Vec<(&str, u32)> = ranked.iter().map(|r| (r.id.as_str(), r.index)).collect();
     assert_eq!(order, vec![("name", 1), ("field", 0)]);
     assert_eq!(ranked[0].score, 101.0);
+}
+
+#[test]
+fn ffi_send_cards_name_the_bot_and_the_message() {
+    let cards = collect_turn_thread_targets(vec![FfiTurnThreadItemInput {
+        run_id: Some("r1".to_owned()),
+        item_id: "tool-1".to_owned(),
+        item_type: "dynamic_tool".to_owned(),
+        status: Some("completed".to_owned()),
+        tool_name: Some("goat.goat_call".to_owned()),
+        input_json: Some(r#"{"path":"thread.send"}"#.to_owned()),
+        output_json: Some(
+            r#"{"threadId":"thr_b","threads":[{"threadId":"thr_b","threadKind":"bot","botId":"bot_1","botName":"GOAT","messagePreview":"Ship it"}]}"#.to_owned(),
+        ),
+        output_omitted: true,
+        ..Default::default()
+    }]);
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0].target_bot_id.as_deref(), Some("bot_1"));
+    assert_eq!(cards[0].target_bot_name.as_deref(), Some("GOAT"));
+    assert!(cards[0].target_is_bot);
+    assert_eq!(cards[0].message_preview.as_deref(), Some("Ship it"));
 }

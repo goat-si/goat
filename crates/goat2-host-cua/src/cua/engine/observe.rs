@@ -115,6 +115,7 @@ impl CuaAppEngine {
         if capture && args_map.get("cached_zoom") == Some(&Value::Bool(true)) {
             return self.cached_zoom(inner, ctx, args_map, generation).await;
         }
+        let shot_options = shot_ingest::window_shot_options(capture, args_map).map_err(|e| *e)?;
         let known_windows: Option<Vec<WindowEntry>> = inner
             .cell_trackers
             .get(&(ctx.thread.clone(), ctx.cell_id.clone()))
@@ -951,12 +952,9 @@ impl CuaAppEngine {
                         }
                     }
                 }
-                let image = remote_proxy_guard::cap_remote_screenshot_if_needed(
-                    &ctx.thread,
-                    inner.bound.get_mut(&key),
-                    &mut value,
-                    image,
-                );
+                let bound = inner.bound.get_mut(&key);
+                let image = shot_ingest::deliver(bound, &mut value, image, &shot_options, ctx)
+                    .map_err(|e| *e)?;
                 if image.is_none()
                     && let Some(map) = value.as_object_mut()
                 {

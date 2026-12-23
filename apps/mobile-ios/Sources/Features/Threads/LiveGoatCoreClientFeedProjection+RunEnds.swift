@@ -7,6 +7,8 @@ extension LiveGoatCoreClientFeedProjection {
         /// Runs whose log already holds the failure.
         var explainedRunIDs: Set<String> = []
         var currentPreparationID: String?
+        /// The machine sets the thread's worktree up now. No run says so: the messages wait for one.
+        var isPreparingWorkspace = false
     }
 
     /// `ownLines` leaves out the history of a fork's parent: its workspace is not this thread's.
@@ -23,10 +25,18 @@ extension LiveGoatCoreClientFeedProjection {
             }
         }
         for line in ownLines {
-            if (line["type"] as? String) == "run.started" { facts.currentPreparationID = nil }
-            if let workspace = line["workspace"] as? [String: Any], (workspace["preparation"] as? String) != "failed" { facts.currentPreparationID = nil }
+            if (line["type"] as? String) == "run.started" {
+                facts.currentPreparationID = nil
+                facts.isPreparingWorkspace = false
+            }
+            if let workspace = line["workspace"] as? [String: Any] {
+                let preparation = workspace["preparation"] as? String
+                facts.isPreparingWorkspace = preparation == "preparing"
+                if preparation != "failed" { facts.currentPreparationID = nil }
+            }
             if let item = line["item"] as? [String: Any], (item["type"] as? String)?.lowercased() == "workspace_preparation" {
                 facts.currentPreparationID = item["id"] as? String
+                facts.isPreparingWorkspace = false
             }
         }
         return facts
@@ -59,6 +69,25 @@ extension LiveGoatCoreClientFeedProjection {
         ThreadFeedActivity(
             id: "run-end:\(runID)", createdAt: date, runID: runID, kind: .runInterruptResult, lifecycle: .stopped,
             label: GoatL10n.sourceText("Run interrupted", ko: "실행 중단됨", locale: locale), detail: reason, isProminentItem: true
+        )
+    }
+
+    /// A context compaction and how it went (`contextCompactionLabel`, packages/client-runtime/src/work-log/presentation.ts).
+    static func compactionActivity(_ item: [String: Any], id: String, runID: String?, date: Date, isRunning: Bool) -> ThreadFeedActivity {
+        let lifecycle: ThreadFeedLifecycle
+        let label: String
+        switch (item["status"] as? String)?.lowercased() {
+        case "failed", "error": (lifecycle, label) = (.failed, ThreadDetailCopy.compactionFailed())
+        case "cancelled", "interrupted": (lifecycle, label) = (.stopped, ThreadDetailCopy.compactionStopped())
+        case _ where isRunning: (lifecycle, label) = (.inProgress, ThreadDetailCopy.compacting())
+        default:
+            let before = (item["beforeTokenCount"] as? NSNumber)?.intValue, after = (item["afterTokenCount"] as? NSNumber)?.intValue
+            let tokens = before.flatMap { before in after.map { (UsageFormatting.formatTokens(before), UsageFormatting.formatTokens($0)) } }
+            (lifecycle, label) = (.completed, ThreadDetailCopy.compacted(tokens: tokens.map { (before: $0.0, after: $0.1) }))
+        }
+        return ThreadFeedActivity(
+            id: id, createdAt: date, runID: runID, kind: .compaction, lifecycle: lifecycle, action: .other, label: label,
+            detail: (item["summary"] as? String)?.feedTrimmedNonEmpty, indicatesFailure: lifecycle == .failed
         )
     }
 }

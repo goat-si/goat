@@ -14,7 +14,8 @@ import {
   validProviderSlug,
   type ChildCardsById,
 } from "./childSubagentRows.ts";
-import { projectGoat2Lines, projectGoat2Thread } from "./projectThread.ts";
+import { projectGoat2Lines } from "./projectThread.ts";
+import { projectGoat2Thread } from "./testing/projectGoat2Thread.ts";
 
 const BASE_TIME = "2026-12-01T10:00:00.000Z";
 const at = (seconds: number) => new Date(Date.parse(BASE_TIME) + seconds * 1000).toISOString();

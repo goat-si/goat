@@ -23,7 +23,7 @@ final class Build25SlowNetOpenPathTests: XCTestCase {
         let vm = host.screen()
         let load = Task { await vm.load() }
         await eventually("The saved messages show") { vm.messages.count == 3 }
-        XCTAssertEqual(host.bridge.newestPages.count, 1)
+        await eventually("The page is asked for") { host.bridge.newestPages.count == 1 }
         host.bridge.answerHeldPages()
         await load.value
         XCTAssertEqual(vm.messages.count, 4, "The new page joins the saved one")

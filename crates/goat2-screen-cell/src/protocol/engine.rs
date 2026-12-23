@@ -299,9 +299,7 @@ impl Engine {
             journal: Vec::new(),
             journal_bytes: 0,
             journal_truncated: false,
-            console: vec![],
-            console_bytes: 0,
-            console_truncated: false,
+            console: Console::default(),
             notify_count: 0,
             notify_bytes: 0,
             notifications_truncated: false,
@@ -501,7 +499,7 @@ impl Engine {
                 }
                 Ok(())
             })?;
-            let b=bridge.clone(); let log=Function::new(ctx.clone(), move |line:String| { let mut b=b.borrow_mut(); if b.console.len()>=b.limits.console_lines || line.len()>b.limits.console.saturating_sub(b.console_bytes) { b.console_truncated=true; } else { b.console_bytes+=line.len(); b.console.push(line); } })?;
+            let b=bridge.clone(); let log=Function::new(ctx.clone(), move |line:String| { b.borrow_mut().console.push(line); })?;
             let b=bridge.clone();
             let group=Function::new(ctx.clone(), move |raw:String, binding:Option<u64>| {
                 let Ok(Json::Array(entries))=serde_json::from_str::<Json>(&raw) else { return false; };

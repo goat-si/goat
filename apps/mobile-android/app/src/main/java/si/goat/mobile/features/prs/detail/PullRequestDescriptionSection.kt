@@ -1,5 +1,8 @@
 package si.goat.mobile.features.prs.detail
 
+import si.goat.mobile.features.prs.ui.LocalForgeLinkOpener
+import androidx.compose.runtime.mutableStateOf
+import si.goat.mobile.features.prs.ui.pullRequestTranslator
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -81,6 +84,7 @@ internal fun PullRequestDescriptionSection(
     footer: @Composable () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val tr = pullRequestTranslator()
     val colors = GoatTheme.colors
     val density = LocalDensity.current
     val collapsedPx = with(density) { COLLAPSED_DESCRIPTION_HEIGHT.roundToPx() }
@@ -89,11 +93,22 @@ internal fun PullRequestDescriptionSection(
     var measuredFullHeightPx by remember(markdown) { mutableIntStateOf(0) }
     val canCollapse = measuredFullHeightPx > collapsedPx
     val isCollapsed = canCollapse && !expanded
+    var viewing by remember(markdown) { mutableStateOf<PullRequestDescriptionAttachment?>(null) }
+    viewing?.let { attachment ->
+        PullRequestAttachmentViewer(
+            attachment = attachment,
+            onDismiss = { viewing = null },
+            onUnavailable = {
+                viewing = null
+                onOpenUrl(attachment.uri)
+            },
+        )
+    }
 
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(20.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(
-                text = "Description",
+                text = tr("Description"),
                 style = MaterialTheme.typography.titleMedium,
                 color = colors.foreground,
                 modifier = Modifier.semantics { heading() },
@@ -121,7 +136,7 @@ internal fun PullRequestDescriptionSection(
                                 provider = provider,
                                 changeRequestUrl = changeRequestUrl,
                                 onTaskToggle = onTaskToggle,
-                                onOpenUrl = onOpenUrl,
+                                onOpenUrl = LocalForgeLinkOpener.current ?: onOpenUrl,
                             )
                         }
                     }
@@ -147,8 +162,8 @@ internal fun PullRequestDescriptionSection(
                             .fillMaxWidth()
                             .heightIn(min = 44.dp)
                             .semantics {
-                                contentDescription = if (expanded) "Collapse description" else "Expand description"
-                                stateDescription = if (expanded) "Expanded" else "Collapsed"
+                                contentDescription = if (expanded) tr("Collapse description") else tr("Expand description")
+                                stateDescription = if (expanded) tr("Expanded") else tr("Collapsed")
                             }
                             .clickable(role = Role.Button) { onExpandedChange(!expanded) }
                             .padding(vertical = 8.dp),
@@ -156,7 +171,7 @@ internal fun PullRequestDescriptionSection(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = if (expanded) "Show less" else "Show more",
+                            text = if (expanded) tr("Show less") else tr("Show more"),
                             style = MaterialTheme.typography.labelMedium,
                             color = colors.foreground,
                         )
@@ -171,7 +186,7 @@ internal fun PullRequestDescriptionSection(
                 }
             } else {
                 Text(
-                    text = "No description provided.",
+                    text = tr("No description provided."),
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.foregroundMuted,
                 )
@@ -182,7 +197,7 @@ internal fun PullRequestDescriptionSection(
         if (attachments.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "Attachments",
+                    text = tr("Attachments"),
                     style = MaterialTheme.typography.titleMedium,
                     color = colors.foreground,
                     modifier = Modifier.semantics { heading() },
@@ -201,9 +216,9 @@ internal fun PullRequestDescriptionSection(
                             modifier = Modifier
                                 .widthIn(min = 140.dp, max = 220.dp)
                                 .semantics(mergeDescendants = true) {
-                                    contentDescription = "Open attachment ${attachment.caption}"
+                                    contentDescription = tr("Open attachment ${attachment.caption}")
                                 }
-                                .clickable(role = Role.Button) { onOpenUrl(attachment.uri) },
+                                .clickable(role = Role.Button) { if (opensInApp(attachment)) viewing = attachment else onOpenUrl(attachment.uri) },
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -244,6 +259,7 @@ private fun PullRequestMarkdownContent(
     onTaskToggle: ((markerOffset: Int, checked: Boolean) -> Unit)?,
     onOpenUrl: (String) -> Unit,
 ) {
+    val tr = pullRequestTranslator()
     val colors = GoatTheme.colors
     blocks.forEach { block ->
         when (block) {
@@ -285,7 +301,7 @@ private fun PullRequestMarkdownContent(
                 ) {
                     Icon(
                         imageVector = if (block.checked) Icons.Rounded.CheckBox else Icons.Rounded.CheckBoxOutlineBlank,
-                        contentDescription = if (block.checked) "Checked" else "Unchecked",
+                        contentDescription = if (block.checked) tr("Checked") else tr("Unchecked"),
                         tint = if (block.checked) colors.statusOnline else colors.foregroundMuted,
                         modifier = Modifier.padding(top = 1.dp).size(18.dp),
                     )

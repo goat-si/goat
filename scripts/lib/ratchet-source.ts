@@ -73,7 +73,7 @@ export const LIFT_SPLIT_SEAM_FOLDERS: ReadonlySet<string> = new Set([
 /**
  * The lifted GOAT 1 workspace package files (formerly packages/v1/<pkg>), outside the code budget like the rest of the
  * lift: the list frozen in scripts/lifted-v1-package-files.json, not the folders, so a new or split file in
- * packages/(contracts|shared|client-runtime|pen-protocol) is budgeted (Part 13 P13-0).
+ * packages/(contracts|shared|pen-protocol) is budgeted (Part 13 P13-0).
  */
 export const LIFTED_V1_PACKAGE_FILES_JSON = "scripts/lifted-v1-package-files.json";
 export const LIFTED_V1_PACKAGE_FILES: ReadonlySet<string> = new Set(

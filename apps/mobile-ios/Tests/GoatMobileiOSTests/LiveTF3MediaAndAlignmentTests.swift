@@ -745,7 +745,7 @@ final class LiveTF3MediaAndAlignmentTests: XCTestCase {
     }
 
     @MainActor
-    func testScrollUpTwelveConsecutiveOlderPagePrependsBoundedUniqueIDsAndCooldownGuard() throws {
+    func testScrollUpTwelveConsecutiveOlderPagePrependsReachesTheStartWithUniqueIDsAndCooldownGuard() throws {
         // 1. Single-flight + cooldown guard on ThreadFeedScrollTracker
         let tracker = ThreadFeedScrollTracker()
         let t0 = Date(timeIntervalSince1970: 1_000)
@@ -786,7 +786,7 @@ final class LiveTF3MediaAndAlignmentTests: XCTestCase {
         XCTAssertTrue(latest.hasMoreHistory)
         var oldestSeq = try XCTUnwrap(latest.oldestSeq)
         var lastMergedJSON = latest.mergedPageJSON
-        var reachedCap = false
+        var reachedStart = false
 
         for pageIndex in 0..<12 {
             let start = Int(oldestSeq) - 100
@@ -799,22 +799,19 @@ final class LiveTF3MediaAndAlignmentTests: XCTestCase {
             )
             lastMergedJSON = result.mergedPageJSON
             let meta = ThreadHistoryPageMerger.extractPageMeta(from: lastMergedJSON)
-            XCTAssertLessThanOrEqual(
-                meta.lines.count,
-                ThreadHistoryPageMerger.maxCachedLinesPerThread,
-                "Page \(pageIndex) must stay bounded within maxCachedLinesPerThread to prevent Jetsam OOM"
-            )
+            XCTAssertEqual(meta.lines.count, 200 + pageIndex * 100, "Page \(pageIndex) stays: a dropped page ended the history (Build 26 I12)")
             // Verify strict ascending seq with zero duplicates
             let seqs = meta.lines.compactMap { LiveGoatCoreClientProjections.uint64Value($0["seq"]) }
             XCTAssertEqual(seqs, seqs.sorted())
             XCTAssertEqual(seqs.count, Set(seqs).count)
             if !result.hasMoreHistory {
-                reachedCap = true
+                reachedStart = true
                 break
             }
             oldestSeq = try XCTUnwrap(result.oldestSeq)
         }
-        XCTAssertTrue(reachedCap, "Pagination must cleanly terminate at memory cap without spinning")
+        XCTAssertTrue(reachedStart, "Pagination ends at the first line")
+        XCTAssertEqual(ThreadHistoryPageMerger.extractPageMeta(from: lastMergedJSON).oldestSeq, 1)
 
         // Verify projected feed rows have 100% unique IDs
         let projected = LiveGoatCoreClientProjections.projectThreadPage(json: lastMergedJSON, activeMarkdownOverride: nil)

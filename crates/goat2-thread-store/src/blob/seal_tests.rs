@@ -445,3 +445,119 @@ fn fit_value_keeps_persisted_image_refs_when_mixed_output_exceeds_cap() {
             .ends_with(TOOL_OUTPUT_TRUNCATED_MARKER)
     );
 }
+
+fn sent_item(tool_name: &str, output: Value) -> ItemCompleted {
+    ItemCompleted {
+        run_id: "run-1".into(),
+        item: TurnItem {
+            id: "item-send".into(),
+            thread_id: "thr-1".into(),
+            run_id: Some("run-1".into()),
+            provider_thread_id: None,
+            provider_turn_id: None,
+            native_item_ref: None,
+            parent_item_id: None,
+            ordinal: 1,
+            status: goat2_contracts::TurnItemStatus::Completed,
+            title: None,
+            started_at: None,
+            completed_at: None,
+            updated_at: "2026-12-23T00:00:00Z".into(),
+            body: TurnItemBody::DynamicTool {
+                tool_name: Some(tool_name.into()),
+                input: json!({ "path": "thread.send" }),
+                output: Some(output),
+                output_omitted: None,
+                tool_summary: None,
+                output_meta: None,
+            },
+        },
+        engine_locator: None,
+        blob: None,
+    }
+}
+
+fn sent_rows(item: &ItemCompleted) -> Option<Vec<goat2_contracts::CompactThreadEntry>> {
+    let TurnItemBody::DynamicTool { output_meta, .. } = &item.item.body else {
+        panic!("a tool item");
+    };
+    output_meta.as_ref()?.threads.clone()
+}
+
+/// A send's line says whom it reached and what it said after its output has left it.
+#[test]
+fn a_send_keeps_its_target_and_preview_on_the_line() {
+    let result = json!({ "status": "ok", "value": {
+        "threadId": "thr_b", "inputId": "in_1", "messageId": "in_1", "host": "studio",
+        "title": "GOAT", "targetKind": "bot", "targetBotId": "bot_1", "targetBotName": "GOAT",
+        "messagePreview": "배포 확인해줘 🐐",
+    }});
+    let mut item = sent_item(
+        "mcp__goat__goat_call",
+        json!([{ "type": "text", "text": result.to_string() }]),
+    );
+    prepare_item(&mut item).unwrap();
+    let line = serde_json::to_value(&item).unwrap();
+    assert_eq!(line["item"]["outputOmitted"], true);
+    assert_eq!(
+        line["item"]["outputMeta"]["threads"],
+        json!([{
+            "threadId": "thr_b", "messageId": "in_1", "host": "studio", "title": "GOAT",
+            "threadKind": "bot", "botId": "bot_1", "botName": "GOAT",
+            "messagePreview": "배포 확인해줘 🐐",
+        }])
+    );
+    let once = line;
+    prepare_item(&mut item).unwrap();
+    assert_eq!(serde_json::to_value(&item).unwrap(), once);
+}
+
+/// Labels and preview lose secrets before they are cut, so a token on the cut leaves no piece.
+#[test]
+fn a_send_row_keeps_no_secret_and_at_most_160_characters() {
+    let token = format!("sk-{}", "Ab3dE6gH".repeat(6));
+    let lead = "가🐐".repeat(75);
+    let mut item = sent_item(
+        "goat.goat_call",
+        json!({
+            "threadId": "thr_b",
+            "title": format!("key {token}"),
+            "targetKind": "bot",
+            "targetBotId": "bot_1",
+            "targetBotName": format!("bot {token}"),
+            "messagePreview": format!("{lead} {token}\n{}", "끝".repeat(200)),
+        }),
+    );
+    let mut events = vec![LogEvent::ItemCompleted(Box::new(item.clone()))];
+    seal_tool_outputs(&mut events);
+    prepare_item(&mut item).unwrap();
+    for kept in [
+        serde_json::to_string(&item).unwrap(),
+        serde_json::to_string(&events).unwrap(),
+    ] {
+        assert!(!kept.contains("sk-Ab3"), "{kept}");
+    }
+    let row = &sent_rows(&item).unwrap()[0];
+    let preview = row.message_preview.as_deref().unwrap();
+    assert!(preview.chars().count() <= MESSAGE_PREVIEW_MAX_CHARS);
+    assert!(preview.starts_with("가🐐") && !preview.contains('\n'));
+    assert_eq!(row.bot_id.as_deref(), Some("bot_1"));
+}
+
+/// Another server's tool, a failed send and an older result keep the line they had.
+#[test]
+fn only_a_labelled_send_of_goats_own_gets_a_row() {
+    let labelled = json!({ "threadId": "thr_b", "messagePreview": "hi" });
+    for (tool, output) in [
+        ("mcp__other__goat_thread_send", labelled.clone()),
+        ("goat.goat_call", json!({ "threadId": "thr_b" })),
+        (
+            "goat.goat_call",
+            json!({ "isError": true, "content": labelled }),
+        ),
+    ] {
+        let mut item = sent_item(tool, output);
+        prepare_item(&mut item).unwrap();
+        assert_eq!(sent_rows(&item), None, "{tool}");
+    }
+}

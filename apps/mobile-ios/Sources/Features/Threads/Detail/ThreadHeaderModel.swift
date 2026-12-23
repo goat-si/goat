@@ -19,6 +19,7 @@ public enum ThreadChromeAction: Sendable, Equatable, Hashable {
     case findInThread
     case openSideChat
     case backToMainThread
+    case openBrowser
     /// Opens the thread this one was forked from or started by.
     case openParentThread(ThreadParentLink)
     case archiveSideChat
@@ -44,6 +45,7 @@ public enum ThreadChromeAction: Sendable, Equatable, Hashable {
         case .copyThread: return .copyThread
         case .findInThread: return .findInThread
         case .openSideChat: return .openSideChat
+        case .openBrowser: return .openBrowser
         case .backToMainThread: return .backToMainThread
         case .openParentThread: return .openParentThread
         case .archiveSideChat: return .archiveSideChat
@@ -62,7 +64,7 @@ public enum ThreadChromeActionKind: Sendable, Equatable, Hashable, CaseIterable 
     case gitQuickAction, openChangeRequest, pullBranch, runGitAction, confirmGitAction
     case openReview, mergeBack, openGitOverview, openFiles
     case openTerminal, openNewTerminal, closeTerminals, runProjectScript
-    case openBoard, copyThread, findInThread
+    case openBoard, copyThread, findInThread, openBrowser
     case openSideChat, backToMainThread, openParentThread, archiveSideChat
     case openComputerUseHistory, followThread, stopFollowing
     case startNewTask, openHistorySearch
@@ -323,6 +325,10 @@ public enum ThreadHeaderLogic {
             ))
             add(.findInThread, ThreadMenuEntry(
                 id: "find-in-thread", title: isKo ? "스레드에서 찾기" : "Find in thread", action: .findInThread
+            ))
+            // Also without a tab: the browser screen offers to open the first page.
+            add(.openBrowser, ThreadMenuEntry(
+                id: "open-browser", title: ThreadDetailCopy.openBrowser(locale), symbol: "globe", action: .openBrowser
             ))
             add(.revertCheckpoint, ThreadMenuEntry(
                 id: "revert-checkpoint",

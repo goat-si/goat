@@ -68,6 +68,7 @@
   "deviceUi.remoteStatusWorking": "エージェントが作業中",
   "deviceUi.remoteThreadDevices": "このスレッドのデバイス",
   "deviceUi.remoteTitle": "{machine} のデバイス",
+  "deviceUi.removeFromThread": "スレッドから外す",
   "deviceUi.reopenAuth": "{device}で操作が必要です",
   "deviceUi.reset3d": "3D表示を復元",
   "deviceUi.resetStream": "ストリームをリセット",

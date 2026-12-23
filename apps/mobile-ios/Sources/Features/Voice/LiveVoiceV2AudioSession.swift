@@ -49,6 +49,11 @@ public protocol LiveVoiceAudioSessionManaging: AnyObject, Sendable {
         speakerEnabled: Bool,
         onEvent: @escaping @Sendable (LiveVoiceAudioEvent) -> Void
     ) async throws
+    /// The call's audio session without the native engine: a WebRTC page owns the microphone and the sound.
+    func activateForWebRTC(
+        speakerEnabled: Bool,
+        onEvent: @escaping @Sendable (LiveVoiceAudioEvent) -> Void
+    ) async throws
     func setMuted(_ muted: Bool) async
     func setSpeakerEnabled(_ enabled: Bool) async
     func enqueueDownlinkPcm16(_ data: Data, sampleRateHz: Int) async
@@ -62,6 +67,7 @@ public protocol LiveVoiceAudioSessionManaging: AnyObject, Sendable {
 }
 
 public extension LiveVoiceAudioSessionManaging {
+    func activateForWebRTC(speakerEnabled: Bool, onEvent: @escaping @Sendable (LiveVoiceAudioEvent) -> Void) async throws {}
     func enqueueDownlinkPcm16(_ data: Data, sampleRateHz: Int) async {}
     func recoverFromConfigurationChange() async {}
     func audioDiagnosticsSnapshot() async -> LiveVoiceAudioDiagnostics { .empty }
@@ -171,9 +177,16 @@ public final class AVFoundationLiveVoiceAudioManager: LiveVoiceAudioSessionManag
 
     // MARK: - LiveVoiceAudioSessionManaging
 
-    public func activateFullDuplex(
-        speakerEnabled: Bool,
-        onEvent: @escaping @Sendable (LiveVoiceAudioEvent) -> Void
+    public func activateFullDuplex(speakerEnabled: Bool, onEvent: @escaping @Sendable (LiveVoiceAudioEvent) -> Void) async throws {
+        try await activate(withEngine: true, speakerEnabled: speakerEnabled, onEvent: onEvent)
+    }
+
+    public func activateForWebRTC(speakerEnabled: Bool, onEvent: @escaping @Sendable (LiveVoiceAudioEvent) -> Void) async throws {
+        try await activate(withEngine: false, speakerEnabled: speakerEnabled, onEvent: onEvent)
+    }
+
+    private func activate(
+        withEngine: Bool, speakerEnabled: Bool, onEvent: @escaping @Sendable (LiveVoiceAudioEvent) -> Void
     ) async throws {
         try await onEngineQueueThrowing { [self] in
             stateLock.withLock {
@@ -190,14 +203,18 @@ public final class AVFoundationLiveVoiceAudioManager: LiveVoiceAudioSessionManag
             do {
                 #if os(iOS) && canImport(AVFoundation)
                 if hardwareMode == .liveHardware {
-                    try configureAndActivateIOSAudioSessionOnQueue(speakerEnabled: speakerEnabled)
+                    try configureAndActivateIOSAudioSessionOnQueue(speakerEnabled: speakerEnabled, forEngine: withEngine)
                 }
                 #endif
 
                 #if canImport(AVFoundation)
-                let rate = stateLock.withLock { configuredDownlinkSampleRateHz }
-                try prepareAndStartAudioEngineOnQueue(sampleRateHz: rate)
-                installEngineConfigurationObserverOnQueue()
+                if withEngine {
+                    let rate = stateLock.withLock { configuredDownlinkSampleRateHz }
+                    try prepareAndStartAudioEngineOnQueue(sampleRateHz: rate)
+                    installEngineConfigurationObserverOnQueue()
+                } else {
+                    teardownEngineOnlyOnQueue()
+                }
                 #endif
 
                 #if os(iOS) && canImport(AVFoundation)
@@ -355,13 +372,16 @@ public final class AVFoundationLiveVoiceAudioManager: LiveVoiceAudioSessionManag
                 (isActivated, isPausedForInterruption, isSpeakerEnabled, configuredDownlinkSampleRateHz)
             }
             guard snapshot.0, !snapshot.1 else { return }
+            #if canImport(AVFoundation)
+            guard audioEngine != nil else { return }
+            #endif
 
             stateLock.withLock { isPerformingSelfConfig = true }
             defer { stateLock.withLock { isPerformingSelfConfig = false } }
 
             #if os(iOS) && canImport(AVFoundation)
             if hardwareMode == .liveHardware {
-                try? configureAndActivateIOSAudioSessionOnQueue(speakerEnabled: snapshot.2)
+                try? configureAndActivateIOSAudioSessionOnQueue(speakerEnabled: snapshot.2, forEngine: true)
             }
             #endif
 
@@ -682,11 +702,13 @@ public final class AVFoundationLiveVoiceAudioManager: LiveVoiceAudioSessionManag
             : [.allowBluetoothHFP, .allowBluetoothA2DP]
     }
 
-    private func configureAndActivateIOSAudioSessionOnQueue(speakerEnabled: Bool) throws {
+    private func configureAndActivateIOSAudioSessionOnQueue(speakerEnabled: Bool, forEngine: Bool) throws {
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.playAndRecord, mode: .voiceChat, options: Self.categoryOptions(speakerEnabled: speakerEnabled))
-        try? session.setPreferredSampleRate(Double(LiveVoicePcmConstants.canonicalUplinkSampleRateHz))
-        try? session.setPreferredIOBufferDuration(0.02)
+        if forEngine {
+            try? session.setPreferredSampleRate(Double(LiveVoicePcmConstants.canonicalUplinkSampleRateHz))
+            try? session.setPreferredIOBufferDuration(0.02)
+        }
         try session.setActive(true)
         stateLock.withLock { isAudioSessionActive = true }
         try? session.overrideOutputAudioPort(speakerEnabled ? .speaker : .none)

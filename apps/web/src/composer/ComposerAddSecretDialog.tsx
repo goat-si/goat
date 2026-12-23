@@ -20,7 +20,7 @@ import {
 } from "../components/ui/dialog";
 import { Input } from "../components/ui/input";
 import { isolateSecretsInScope, SECRET_REFERENCE_RULE_ID } from "./composerSecretStore.ts";
-import { closeAddSecretDialog, useAddSecretDialogOpen } from "./composerSecretUi.ts";
+import { closeAddSecretDialog } from "./composerSecretUi.ts";
 
 const MASKED = "••••••••";
 
@@ -31,8 +31,6 @@ export function ComposerAddSecretDialog({
   readonly scopeKey: string;
   readonly onInsertText: (text: string) => void;
 }) {
-  const open = useAddSecretDialogOpen(scopeKey);
-  if (!open) return null;
   return (
     <Dialog open onOpenChange={(next) => (next ? undefined : closeAddSecretDialog())}>
       <AddSecretForm scopeKey={scopeKey} onInsertText={onInsertText} />

@@ -563,7 +563,8 @@ pub(super) async fn read_usage(
                 &Value::Null,
             )
             .await
-            .ok();
+            .ok()
+            .map(Box::new);
         let _ = internal.send(Internal::UsageRead { generation, read });
     });
     // One poll runs each call up to its wait for the answer: the request is written by then.

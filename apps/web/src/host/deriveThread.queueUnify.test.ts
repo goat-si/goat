@@ -1,7 +1,6 @@
 // Web's queue is the host's fold (owner decision 2026-12-07, devlog 2026-12-08-goat2-client-s4-queue-unify): over
 // seeded traces, deriveThread's queue rows, starts and active run are exactly what the shared @goat2/client fold
-// (checked against crates/goat2-thread-store/src/fold.rs by its oracle digests) gives. The phone checks the same
-// rows against the same function (client-runtime threadProjectionQueue.unify.test.ts), so Web and phone agree.
+// (checked against crates/goat2-thread-store/src/fold.rs by its oracle digests) gives.
 import { describe, expect, it } from "vitest";
 import type { Fold, LogLine } from "@goat2/contracts-rs";
 import { createQueueReplay, queueRows } from "@goat2/client";

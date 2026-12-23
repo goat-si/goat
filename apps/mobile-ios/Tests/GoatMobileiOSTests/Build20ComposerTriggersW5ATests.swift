@@ -734,7 +734,7 @@ final class Build20ComposerTriggersW5ATests: XCTestCase {
             excludingThreadID: "node-studio::thr-42"
         )
         XCTAssertEqual(candidates.count, 1)
-        XCTAssertEqual(candidates[0].action, .insert("[Studio Build](goat-thread://v1/thr-99)"))
+        XCTAssertEqual(candidates[0].action, .insert("[Studio Build](goat-thread://v1/goat2-remote:node-studio:thr-99)"))
 
         let preparedOnHub = ComposerContextSerializer.prepareForSend(
             text: "See [Studio Build](goat-thread://v1/thr-99)",

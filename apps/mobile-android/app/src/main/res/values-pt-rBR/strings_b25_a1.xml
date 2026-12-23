@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b25a1_publish_title">Publicar no GitHub</string>
+    <string name="b25a1_publish_detail">Repositório privado na conta %1$s</string>
+    <string name="b25a1_publish_folder_note">O computador cria a pasta do projeto, com Git e um primeiro commit.</string>
+    <string name="b25a1_publish_creating">Criando o projeto…</string>
+    <string name="b25a1_publish_running">Publicando %1$s…</string>
+    <string name="b25a1_publish_failed_title">O projeto foi criado, mas a publicação no GitHub não terminou</string>
+    <string name="b25a1_publish_unanswered">O computador não respondeu. Confira o GitHub antes de publicar de novo.</string>
+    <string name="b25a1_create_unanswered">O computador não respondeu. Tente de novo com o mesmo título.</string>
+    <string name="b25a1_no_first_commit">Criado sem um primeiro commit</string>
+    <string name="b25a1_create_branch_failed">Não foi possível criar o branch</string>
+    <string name="b25a1_model_unavailable">%1$s não está disponível no computador</string>
+    <string name="b25a1_model_not_offered">O computador não oferece %1$s no momento. Escolha outro modelo ou tente novamente mais tarde.</string>
+    <string name="b25a1_publish_checking">Verificando o GitHub neste computador…</string>
+    <string name="b25a1_publish_not_ready">O GitHub não está pronto neste computador. Entre na conta nele ou desative esta opção.</string>
+</resources>

@@ -200,6 +200,16 @@ impl Cycle<'_> {
 
         store.wake_expired_snoozes(now)?;
         let manual = r.trigger == ProactiveTriggerKind::Manual;
+        // Channels the person was not told about yet are not read either.
+        let mut settings = settings.clone();
+        settings
+            .muted_channels
+            .extend(super::super::discovery::untold(store));
+        let settings = &settings;
+        // An unreadable settings file reads as defaults, which list no channel at all.
+        if host.settings_store().is_authoritative() {
+            store.retire_channels(&super::super::channels::read_keys(settings))?;
+        }
         let batch = harvest_sources(host, store, settings, r.scope, manual, now).await;
         // Slack and Discord text is excluded from project memory by type.
         for (slug, records) in &batch.project_memory_updates {

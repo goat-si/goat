@@ -304,7 +304,7 @@ describe("folded turn pages (Perf-R6a)", () => {
 // ---- Shared golden vectors with crates/goat2-client-core (P12-6) ----
 // crates/goat2-client-core/tests/fixtures/thread-stream.json is replayed here through threadSync.ts and in Rust by
 // crates/goat2-client-core/tests/differential_replay.rs: every step's decision and the state after it must match in
-// both runtimes. The driver applies decisions as packages/client-runtime/src/goat2/threadProjection.ts does: the
+// both runtimes. The driver applies decisions as the former React Native runtime did: the
 // newest run is read before a line is merged, lines are capped to the window, a tool output is written with a spread.
 
 type GoldenText = string | ReadonlyArray<string | { readonly repeat: string; readonly times: number }>;
