@@ -71,6 +71,11 @@ import si.goat.mobile.features.bots.chat.reduceGoatBotNewBelow
 import si.goat.mobile.features.bots.tab.BotsRosterContent
 import si.goat.mobile.features.voice.VoicePermission
 import si.goat.mobile.features.voice.VoiceTranscriber
+import si.goat.mobile.navigation.LocalGoatNavigator
+import si.goat.mobile.navigation.GoatNavigator
+import si.goat.mobile.navigation.GoatNavigationState
+import si.goat.mobile.navigation.GoatDestinationRegistry
+import androidx.compose.runtime.CompositionLocalProvider
 
 @OptIn(ExperimentalComposeUiApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -599,8 +604,9 @@ class Beta16BotsThreadsListTest {
 
     private fun renderCompose(content: @androidx.compose.runtime.Composable () -> Unit): org.robolectric.android.controller.ActivityController<ComponentActivity> {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val navigator = GoatNavigator(GoatNavigationState(), GoatDestinationRegistry(), onUnregisteredRoute = {})
         controller.get().setContent {
-            GoatNativeTheme { content() }
+            GoatNativeTheme { CompositionLocalProvider(LocalGoatNavigator provides navigator, content = content) }
         }
         settleCompose()
         return controller

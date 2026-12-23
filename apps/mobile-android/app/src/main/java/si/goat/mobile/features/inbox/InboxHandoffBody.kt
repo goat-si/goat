@@ -43,6 +43,7 @@ import si.goat.mobile.designsystem.theme.GoatRadius
 import si.goat.mobile.designsystem.theme.GoatTheme
 import java.net.URI
 import si.goat.mobile.features.richcontent.markdown.isWebLinkNeverFromAMessage
+import si.goat.mobile.features.bots.RoutedMarkdown
 
 /**
  * `S3-05` Two-Step Human Handoff Completion (`HumanHandoffCard.tsx:266-428` & iOS
@@ -214,7 +215,7 @@ internal fun InboxHandoffBody(
     var urlError by remember(item.id, item.requestId) { mutableStateOf<String?>(null) }
 
     Text(item.title, style = MaterialTheme.typography.titleMedium, color = colors.foreground)
-    item.detail?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted) }
+    item.detail?.let { RoutedMarkdown(it, item.environmentId, threadId = item.threadId) }
     if (item.handoffStateLabel != null) {
         val meta = if (item.desktopHandoff) {
             stringResource(R.string.inbox_queue_desktop_state, item.handoffStateLabel)

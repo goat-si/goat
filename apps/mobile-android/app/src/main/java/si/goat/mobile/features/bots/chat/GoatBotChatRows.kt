@@ -61,6 +61,8 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.util.Locale
+import si.goat.mobile.features.bots.RouteWebLinks
+import si.goat.mobile.features.bots.LocalBotLinks
 
 @Composable
 internal fun GoatBotDayStampRow(label: String) {
@@ -272,14 +274,17 @@ internal fun GoatBotProseRow(
                     // sheet (with partial selection in GoatBotSelectTextSheet) while nested links keep taps.
                     CompositionLocalProvider(LocalInsideSelectionContainer provides true) {
                         GoatBotFoldableReply(text = text, isStreaming = isStreaming, surface = colors.card, fold = fold) {
-                            RichMarkdownDocument(
-                                markdown = text,
-                                streaming = isStreaming,
-                                visualScopeId = visualScopeId,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .semantics { contentDescription = "$botName: $text" },
-                            )
+                            val links = LocalBotLinks.current
+                            RouteWebLinks({ url -> links?.openInApp(url) == true }) {
+                                RichMarkdownDocument(
+                                    markdown = text,
+                                    streaming = isStreaming,
+                                    visualScopeId = visualScopeId,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .semantics { contentDescription = "$botName: $text" },
+                                )
+                            }
                         }
                     }
                 }
@@ -389,40 +394,25 @@ internal fun GoatBotUserBubble(
                 GoatBotUserAttachments(entry.attachments, Modifier.widthIn(max = bubbleMaxWidth))
             }
             if (shownText.isNotBlank()) {
-                Text(
-                    text = shownText,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = colors.foreground,
+                GoatBotUserBubbleText(
+                    text = entry.text,
+                    plainText = shownText,
                     modifier = Modifier
                         .widthIn(max = bubbleMaxWidth)
                         .clip(RoundedCornerShape(18.dp))
-                        .background(colors.groupedCard, RoundedCornerShape(18.dp))
-                        .then(
-                            if (messageActions.isNotEmpty()) {
-                                Modifier.pointerInput(entry.id, entry.text, messageActions) {
-                                    detectTapGestures(
-                                        onLongPress = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            actionSheetOpen = true
-                                        },
-                                    )
-                                }
-                            } else {
-                                Modifier
-                            },
-                        )
-                        .padding(horizontal = 14.dp, vertical = 9.dp)
-                        .semantics {
-                            contentDescription = "You: " + shownText
-                            if (messageActions.isNotEmpty()) {
-                                customActions = messageActions.map { act ->
-                                    CustomAccessibilityAction(act.label) {
-                                        performAction(act)
-                                        true
-                                    }
-                                }
-                            }
-                        },
+                        .background(colors.groupedCard, RoundedCornerShape(18.dp)),
+                    menuActions = messageActions.map { act ->
+                        CustomAccessibilityAction(act.label) {
+                            performAction(act)
+                            true
+                        }
+                    },
+                    onLongPress = if (messageActions.isEmpty()) null else {
+                        {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            actionSheetOpen = true
+                        }
+                    },
                 )
             }
             if (showReceipt && entry.delivery != GoatBotDelivery.FAILED) {
