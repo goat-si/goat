@@ -171,12 +171,15 @@ public struct GoatBotChatRow: Identifiable, Sendable, Equatable, Hashable {
     }
 
     /// A message of only attachments carries their names as text, for search and copy; the previews replace that text.
-    var showsText: Bool { attachments.isEmpty || (!text.isEmpty && text != GoatBotPageProjection.attachmentFallbackText(attachments)) }
+    var showsText: Bool {
+        attachments.isEmpty || (!text.isEmpty && text != GoatBotPageProjection.attachmentFallbackText(attachments)
+            && text != attachments.map(\.name).joined(separator: ", "))
+    }
 
     /// What the bot said counts as unread, a page it made included (rows.ts).
     var countsAsUnread: Bool {
         if case .htmlRender = kind { return true }
-        return kind == .bot
+        return isBotMessage
     }
 
     var isPersonSide: Bool { kind == .user }
@@ -287,7 +290,15 @@ public func goatBotChatListItems(
             if let unreadFirstRowID, unreadCount > 0, row.id == unreadFirstRowID {
                 out.append(.unreadDivider(id: GoatBotFeedRules.unreadDividerID, count: unreadCount))
             }
-            out.append(.row(row, position))
+            // Results that follow each other are one line. A day stamp or the New line between them keeps them apart.
+            if row.workResult == nil {
+                out.append(.row(row, position))
+            } else if case .workResults(let earlier, let first) = out.last {
+                let isFirst = first == .first || first == .single, isLast = position == .last || position == .single
+                out[out.count - 1] = .workResults(earlier + [row], isFirst ? (isLast ? .single : .first) : (isLast ? .last : .middle))
+            } else {
+                out.append(.workResults([row], position))
+            }
         }
     }
     return out

@@ -157,6 +157,21 @@ struct GoatBotWorkResultsView: View {
     }
 }
 
+extension GoatBotFullViewModel {
+    /// The list item that shows a row. Results that follow each other share one.
+    func listItemID(for rowID: String) -> String {
+        chatListIndexByRowID[rowID].flatMap { chatListItems.indices.contains($0) ? chatListItems[$0].id : nil } ?? rowID
+    }
+
+    /// Opens a folded result, so the words Find found in it can be read.
+    func openWorkResult(rowID: String) {
+        guard let place = chatListIndexByRowID[rowID], chatListItems.indices.contains(place),
+              case .workResults(let rows, _) = chatListItems[place] else { return }
+        let keys = [rows.count > 1 ? GoatBotWorkResultsView.groupKey(rows) : nil, GoatBotWorkResultsView.disclosureKey(rowID)]
+        for key in keys.compactMap({ $0 }) where !isActivityLineOpen(key) { toggleActivityLine(key) }
+    }
+}
+
 /// The raw words of an error, closed until the person asks.
 struct GoatBotFailureDetailView: View {
     @Environment(\.goatPalette) private var palette

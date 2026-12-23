@@ -183,7 +183,7 @@ extension GoatBotPageProjection {
         var latestSubsequentNonProactiveBotAt: Date?
         for idx in rows.indices.reversed() {
             let row = rows[idx]
-            if row.kind == .bot {
+            if row.isBotMessage {
                 if let rid = rowRunIDByRowID[row.id] {
                     botAtByRunID[rid] = row.createdAt
                 }

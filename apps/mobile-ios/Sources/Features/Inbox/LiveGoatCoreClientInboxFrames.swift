@@ -322,7 +322,9 @@ extension LiveGoatCoreClientFrames {
             requestID: requestID,
             isDirectToOwner: isDirectPairedHost,
             isSynthesizedRemote: isSynthesizedRemote,
-            canOperate: canOperate
+            canOperate: canOperate,
+            isOwnerOnly: InboxRequestMatcher.isOwnerOnly(requestID)
+                || ["codex-hooks", "codex_hooks"].contains((approvalObj?["kind"] as? String)?.lowercased())
         ), on: self)
         return (item, meta)
     }

@@ -55,7 +55,7 @@ struct GoatBotWorkResultFold {
 
     /// The result a `user.notified` line stands for, or nil when it is a message.
     mutating func result(for entry: [String: Any]) -> GoatBotWorkResult? {
-        guard (Self.words(entry["kind"])?.lowercased() ?? "result") == "result", let text = Self.words(entry["text"]) else { return nil }
+        guard Self.words(entry["kind"])?.lowercased() == "result", let text = Self.words(entry["text"]) else { return nil }
         if let work = entry["work"] as? [String: Any] { return named(work, text: text) }
         guard Self.words(entry["source"])?.lowercased() == "fallback" else { return nil }
         return worker(text) ?? Self.routine(text)
