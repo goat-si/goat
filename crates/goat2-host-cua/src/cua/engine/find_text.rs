@@ -8,6 +8,8 @@
     reason = "AppError is the crate-wide CUA error type"
 )]
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use serde::Deserialize;
 
 use super::*;
@@ -310,7 +312,7 @@ fn helper_refusal(error: &str) -> AppError {
         Some("windowMoved") => not_sent(
             "stale_reference",
             "The window moved or changed size while it was read.",
-            "Observe the window, then call app.findText() again.",
+            "Call app.observe(), then app.findText() again. If it is refused again, use app.screenshot().",
         ),
         Some("screenRecordingNotGranted") => not_sent(
             "computer_use_permission_missing",
@@ -440,6 +442,12 @@ impl CuaAppEngine {
             if bound.frames_basis.is_some_and(|b| !same_rect(b, place)) {
                 bound.frames_basis = None;
             }
+            if masks
+                .corner
+                .is_some_and(|c| (c.x - place.x).abs() > 1.0 || (c.y - place.y).abs() > 1.0)
+            {
+                return Err(fields_may_have_moved());
+            }
         }
         Ok(reply)
     }
@@ -509,11 +517,13 @@ impl CuaAppEngine {
             return Ok(fake(params));
         }
         // On its own task: a cell that ends drops this future, and a request dropped half way
-        // would shut the helper down for every other session.
+        // would shut the helper down for every other session. One not sent yet is given up.
+        let wanted = Wanted::default();
+        let still_wanted = wanted.0.clone();
         let asked = tokio::spawn(async move {
             HelperServiceManager::global()
                 .call_active_service_rpc_by(&helper, METHOD, deadline, move |left| {
-                    let budget = budget(left)?;
+                    let budget = budget(left).filter(|_| still_wanted.load(Ordering::SeqCst))?;
                     params["budgetMs"] = json!(budget.as_millis() as u64);
                     Some((params, budget + ANSWER_TIME))
                 })
@@ -527,28 +537,56 @@ impl CuaAppEngine {
     }
 }
 
+/// Says whether a call still waits for its answer: false once it is dropped.
+struct Wanted(Arc<AtomicBool>);
+
+impl Default for Wanted {
+    fn default() -> Self {
+        Self(Arc::new(AtomicBool::new(true)))
+    }
+}
+
+impl Drop for Wanted {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
 /// The window's password fields to paint over, in window points, and the window size they fit.
 struct Masks {
     rects: Vec<RedactRect>,
     basis: Option<Rect>,
+    /// Where the window must be for the rectangles to be right, when the read did not say.
+    corner: Option<Rect>,
 }
 
-/// Refuses while the window's password fields are not known: never read, read before an input that
+fn observe_first(message: &'static str) -> AppError {
+    not_sent(
+        "stale_reference",
+        message,
+        "Call app.observe(), then app.findText() again.",
+    )
+}
+
+fn fields_may_have_moved() -> AppError {
+    observe_first("The window has a password field that may have moved since it was read.")
+}
+
+/// Refuses while the window's password fields are not known: never read, read through a query, read before an input that
 /// may have moved them, or read in a way that leaves their place open.
 fn secure_masks(bound: &BoundWindow) -> Result<Masks, AppError> {
-    let observe_first = |message: &'static str| {
-        not_sent(
-            "stale_reference",
-            message,
-            "Call app.observe(), then app.findText() again.",
-        )
-    };
     if bound.elements_by_token.is_none() {
         return Err(observe_first(
             "The window has not been read yet, so its password fields are not known.",
         ));
     }
-    let basis = bound.window_bounds.or(bound.frames_basis);
+    if bound.read_partial {
+        return Err(observe_first(
+            "The last read did not list the whole window, so its password fields are not known.",
+        ));
+    }
+    // The read's own basis first: window_bounds can be from before a resize.
+    let basis = bound.frames_basis.or(bound.window_bounds);
     let (rects, focused, unknown) = collect_bound_window_secure_state(Some(bound), basis);
     if focused {
         return Err(secure_refusal());
@@ -559,11 +597,19 @@ fn secure_masks(bound: &BoundWindow) -> Result<Masks, AppError> {
     // Without the basis of the last read (dropped once the window is seen elsewhere) the fields
     // could be placed from the window's new corner, beside where they are.
     if !rects.is_empty() && (bound.frames_outdated || bound.frames_basis.is_none()) {
-        return Err(observe_first(
-            "The window has a password field that may have moved since it was read.",
-        ));
+        return Err(fields_may_have_moved());
     }
-    Ok(Masks { rects, basis })
+    // A read that gave no window frame counted from a corner that may be from before a move.
+    let read_window = bound
+        .frames
+        .as_ref()
+        .is_some_and(|frames| frames.iter().any(|(_, placed)| placed.window.is_some()));
+    let corner = basis.filter(|_| !rects.is_empty() && !read_window);
+    Ok(Masks {
+        rects,
+        basis,
+        corner,
+    })
 }
 
 #[cfg(test)]

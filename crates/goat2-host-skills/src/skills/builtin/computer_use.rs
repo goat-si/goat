@@ -279,14 +279,14 @@ Find a click target with the cheapest step that shows it:\n\
 3. `await app.screenshot()` last: for layout, color or icons, or when step 2 found nothing usable.\n\
 ```js\n\
 const hit = await app.findText(\"Publish\");\n\
-if (hit.unique === true) await app.click(hit.matches[0].target);   // { window: [x, y] }, usable as it is\n\
-else return hit;                                                  // read total, matches[].line, timedOut, warming\n\
+if (hit.unique === true && hit.matches[0].exact) await app.click(hit.matches[0].target);   // { window: [x, y] }\n\
+else return hit;   // read total, matches[].line, timedOut, warming\n\
 ```\n\
-- `unique: true` means the read finished with exactly one match. Read `matches[0].line` before you click: `exact: false` says the text is part of a longer line, as \"Save\" is in \"Don't Save\". With several matches pick by `line` and `bounds` (window points), or search for a longer text.\n\
+- `unique: true` means the read finished with exactly one match, and `exact: true` that the text is the whole line. With `exact: false` it is part of a longer line, as \"Save\" is in \"Don't Save\": read `matches[0].line` and click only when that line is the control you mean. With several matches pick by `line` and `bounds` (window points), or search for a longer text.\n\
 - `timedOut: true` carries no matches and proves nothing. With `warming: true` the Mac is still loading the recognition model, which can take about a minute after GOAT was updated: go on with `observe()` or a screenshot and try findText later, never in a loop. Otherwise try once more with a larger `timeoutMs` (200 to 3000, default 1500).\n\
 - `app.findText(text, { accuracy, languages, caseSensitive, timeoutMs })`: the default is the `fast` level, which reads Western European text. Korean, Japanese, Chinese and other scripts select `accurate` and their language on their own; pass `languages: [\"ko-KR\"]` only to override. Matching ignores case and finds whole words. Fast can misread very small text, so zero matches is no proof that a label is absent.\n\
 - Pixels do not say whether a control is enabled: verify after the click with `observe()`, `waitFor()` or another findText. After an input or a move, search again instead of reusing an old target.\n\
-- Private windows, focused password fields and excluded apps refuse as they do for a screenshot. `stale_reference` asks for a fresh `app.observe()` first. A `RefusedResult` with `find_text_unsupported` means this Mac cannot do it: use a screenshot.\n\n";
+- Private windows, focused password fields and excluded apps are refused. `stale_reference` asks for a fresh `app.observe()` first, without a query: password fields are painted over from that read. A `RefusedResult` with `find_text_unsupported` means this Mac cannot do it: use a screenshot.\n\n";
 
 /// Finder recipes from the live field retro 20261211.1 (macOS only).
 pub const COMPUTER_USE_FINDER_RECIPES_MACOS: &str = "## Finder recipes (macOS)\n\

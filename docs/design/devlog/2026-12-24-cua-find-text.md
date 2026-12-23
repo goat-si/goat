@@ -29,7 +29,7 @@ Baseline `f3d262c8ada8` (goat2, 2026-12-24).
 - **1x displays.** The window is captured at the display's scale and enlarged to 2x before reading. In a drawn 1x
   picture the fast level missed most 13 pt labels, and found them once enlarged.
 - **Unknown password fields refuse.** A window that was never read, or whose password fields may have moved, answers
-  `stale_reference` and asks for `observe()`. Such a refusal keeps what is known, so a retry is refused the same way.
+  `stale_reference` and asks for `observe()`. So does a window whose last read did not list the whole window (a filtered read). Such a refusal keeps what is known, so a retry is refused the same way.
 - **Unsupported.** Other systems, macOS 13 and helpers without the `windowText` feature answer a `RefusedResult` with
   `find_text_unsupported`.
 - **Helper errors carry their code.** The host client now passes `code: message`. `selectOption` therefore reports a
@@ -53,7 +53,8 @@ accurate model took 18 to 38 s to load the first time.
 
 ## Not covered
 
-- A password field the accessibility tree does not list cannot be painted over. Screenshots have the same limit.
+- A password field that the last read did not list cannot be painted over: one the tree leaves out, one past the cut of a
+  very large window, or one that appeared after the read. A focused password field is refused either way.
 - `timedOut` and `warming` say nothing about whether the text is there.
 
 ## Verification

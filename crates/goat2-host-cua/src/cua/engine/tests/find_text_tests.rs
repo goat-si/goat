@@ -184,6 +184,13 @@ async fn find_text_refuses_while_password_fields_are_not_known() {
     // What another refusal leaves behind: no read at all.
     rig.with_bound(|bound| bound.elements_by_token = None).await;
     assert_eq!(rig.refused_twice().await, "stale_reference", "never read");
+    rig.with_bound(|bound| {
+        bound.elements_by_token = Some(Default::default());
+        bound.frames_outdated = false;
+        bound.read_partial = true;
+    })
+    .await;
+    assert_eq!(rig.refused_twice().await, "stale_reference", "only matches read");
     assert_eq!(rig.requests(), 0);
     rig.rig
         .engine
@@ -202,24 +209,35 @@ async fn find_text_refuses_while_password_fields_are_not_known() {
 async fn find_text_refuses_a_password_field_without_a_known_place() {
     let rig = FindRig::start().await;
     rig.make_save_a_password_field().await;
-    rig.with_bound(|bound| {
-        bound.window_bounds = Some(crate::cua::desktop::frames::Rect {
-            x: 0.0,
-            y: 0.0,
-            w: 900.0,
-            h: 400.0,
-        });
-    })
-    .await;
+    let other = crate::cua::desktop::frames::Rect {
+        x: 0.0,
+        y: 0.0,
+        w: 900.0,
+        h: 400.0,
+    };
+    rig.with_bound(|bound| bound.frames_basis = Some(other)).await;
     assert_eq!(rig.refused_twice().await, "secure_input_active");
     assert_eq!(rig.requests(), 0);
+    // A size kept from before a resize does not stand in the way of the read's own.
+    rig.with_bound(|bound| {
+        bound.window_bounds = Some(other);
+        bound.frames_basis = Some(crate::cua::desktop::frames::Rect { w: 500.0, ..other });
+    })
+    .await;
+    rig.find(json!({"query": "Save"})).await.expect("found");
+    assert_eq!(
+        rig.asked.lock().unwrap()[0]["basis"],
+        json!({"width": 500.0, "height": 400.0})
+    );
 }
 
-/// The first call sees the window elsewhere; its new place must not be taken for the place the
-/// password field was read in.
+/// The window is elsewhere than the read said. Rectangles measured from the read's own window frame
+/// still fit; ones measured from a remembered corner may not, and what was read is dropped. Either
+/// way the new place is not taken for the one the password field was read in.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_moved_window_with_a_password_field_is_observed_before_the_next_read() {
+  for own_frame in [true, false] {
     let rig = FindRig::answering(|_| {
         let mut moved = found_save();
         moved["windowBounds"]["x"] = json!(330.0);
@@ -228,17 +246,20 @@ async fn a_moved_window_with_a_password_field_is_observed_before_the_next_read()
     .await;
     rig.make_save_a_password_field().await;
     rig.with_bound(|bound| {
+        let corner = bound.frames_basis.expect("a basis");
         let frames = bound.frames.as_mut().expect("frames");
         let read: Vec<_> = frames.iter().map(|(t, p)| (t.to_owned(), *p)).collect();
         for (token, mut placed) in read {
-            placed.window = None;
+            placed.window = own_frame.then_some(corner);
             frames.insert(token, placed);
         }
     })
     .await;
-    rig.find(json!({"query": "Save"})).await.expect("masked where it was read");
+    let first = rig.find(json!({"query": "Save"})).await;
+    assert_eq!(first.err().map(|e| e.code()), (!own_frame).then_some("stale_reference"));
     assert_eq!(rig.refused_twice().await, "stale_reference");
     assert_eq!(rig.requests(), 1);
+  }
 }
 
 #[cfg(unix)]

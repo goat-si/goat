@@ -82,6 +82,9 @@ pub struct BoundWindow {
     /// An input went to this process since frames were read, so anything may sit elsewhere now.
     pub frames_outdated: bool,
     pub elements_by_token: Option<HashMap<String, GuardElement>>,
+    /// The last read did not list the window: the driver filtered it, or it was a picture without a
+    /// tree. elements_by_token then says nothing about what else is there.
+    pub read_partial: bool,
     /// Set when the previous input on this window clicked a table cell (v1: number | string).
     pub last_clicked_table_cell: Option<Value>,
     pub sheet_trigger: Option<super::windows::SharedSheetTrigger>,
@@ -147,6 +150,7 @@ impl BoundWindow {
             pending_paint_freeze_check: false,
             frames: None,
             frames_outdated: false,
+            read_partial: false,
             elements_by_token: None,
             last_clicked_table_cell: None,
             sheet_trigger: None,

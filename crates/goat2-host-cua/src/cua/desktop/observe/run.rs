@@ -491,6 +491,10 @@ pub async fn run_observe(
         let basis = tree_window_basis(&frames, next_bounds);
         bound.frames = Some(frames);
         bound.frames_outdated = false;
+        // A driver-side filter, or a picture that came without a tree.
+        bound.read_partial = filtered
+            || reader.extras.query_role.is_some()
+            || (capture && whole.elements.is_empty());
         bound.frames_basis = basis;
         let render_at = driver.now_ms();
         parse_ms = render_at - parse_at;

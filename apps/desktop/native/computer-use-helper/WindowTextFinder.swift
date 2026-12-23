@@ -374,7 +374,16 @@ final class WindowTextFinder {
   private let reader: WindowTextReading
   private let state = NSCondition()
   private var warmth: [String: Warmth] = [:]
+  private var known: [WindowTextPlan.Level: [String]]?
+  private var asksKnown = false
   private let slots = DispatchSemaphore(value: WindowTextFinder.maxReads)
+  /// One model at a time for each level, however many languages are asked for.
+  private let loading: [WindowTextPlan.Level: DispatchQueue] = [
+    .fast: DispatchQueue(
+      label: "si.goat.goat2.computer-use.window-text.fast", qos: .userInitiated),
+    .accurate: DispatchQueue(
+      label: "si.goat.goat2.computer-use.window-text.accurate", qos: .userInitiated),
+  ]
   private let work = DispatchQueue(
     label: "si.goat.goat2.computer-use.window-text", qos: .userInitiated, attributes: .concurrent)
 
@@ -393,16 +402,22 @@ final class WindowTextFinder {
   ) throws -> [String: Any] {
     let started = DispatchTime.now()
     let deadline = started + .milliseconds(query.budgetMs)
+    let warmBy = min(deadline, started + .milliseconds(Self.warmingWaitMs))
+    guard let known = knownLanguages(by: warmBy) else {
+      let level = query.accuracy.flatMap(WindowTextPlan.Level.init) ?? .fast
+      return Self.answer(
+        WindowTextPlan(level: level, languages: []), started,
+        ["matches": [Any](), "total": 0, "timedOut": true, "warming": true])
+    }
     let plan = try WindowTextPlan.make(
       query: query.text, accuracy: query.accuracy, languages: query.languages,
-      known: reader.languages)
+      known: { known[$0] ?? [] })
     guard let matcher = WindowTextMatcher(query: query.text, caseSensitive: query.caseSensitive) else {
       throw WindowTextError(code: "bad_request", message: "query cannot be searched for.")
     }
     func late(warming: Bool) -> [String: Any] {
       Self.answer(plan, started, ["matches": [Any](), "total": 0, "timedOut": true, "warming": warming])
     }
-    let warmBy = min(deadline, started + .milliseconds(Self.warmingWaitMs))
     guard try isWarm(plan, by: warmBy) else { return late(warming: true) }
     guard slots.wait(timeout: deadline) == .success else { return late(warming: false) }
     let box = Box()
@@ -486,6 +501,39 @@ final class WindowTextFinder {
     return (Array(found.prefix(maxMatches)), found.count)
   }
 
+  /// The languages each level reads, asked for once. Vision is only ever called off this thread, so a
+  /// call that hangs in it costs this request its time and no more.
+  private func knownLanguages(by limit: DispatchTime) -> [WindowTextPlan.Level: [String]]? {
+    state.lock()
+    defer { state.unlock() }
+    if known == nil && !asksKnown {
+      asksKnown = true
+      work.async { [reader, weak self] in
+        let answer: [WindowTextPlan.Level: [String]] = [
+          .fast: reader.languages(.fast), .accurate: reader.languages(.accurate),
+        ]
+        guard let self else { return }
+        self.state.lock()
+        // Nothing for a level is a failed question: the next call asks again.
+        if answer.values.allSatisfy({ !$0.isEmpty }) { self.known = answer }
+        self.asksKnown = false
+        self.state.broadcast()
+        self.state.unlock()
+      }
+    }
+    while known == nil && asksKnown && wait(until: limit) {}
+    return known
+  }
+
+  /// Waits for a change of state, which the caller has locked. False once the limit is past.
+  private func wait(until limit: DispatchTime) -> Bool {
+    let now = DispatchTime.now()
+    guard now < limit else { return false }
+    let left = Double(limit.uptimeNanoseconds - now.uptimeNanoseconds) / 1e9
+    _ = state.wait(until: Date(timeIntervalSinceNow: left))
+    return true
+  }
+
   /// Starts the level's first request on a drawn picture and says whether it finished in time.
   private func isWarm(_ plan: WindowTextPlan, by limit: DispatchTime) throws -> Bool {
     let key = ([plan.level.rawValue] + plan.languages).joined(separator: "|")
@@ -493,7 +541,7 @@ final class WindowTextFinder {
     defer { state.unlock() }
     if warmth[key] == nil {
       warmth[key] = .loading
-      work.async { [reader, weak self] in
+      loading[plan.level]?.async { [reader, weak self] in
         let ok = WindowTextPicture.warmUp().flatMap {
           try? reader.read($0, plan: plan, cancel: WindowTextCancel())
         } != nil
@@ -505,10 +553,7 @@ final class WindowTextFinder {
       }
     }
     while warmth[key] == .loading {
-      let now = DispatchTime.now()
-      guard now < limit else { return false }
-      let left = Double(limit.uptimeNanoseconds - now.uptimeNanoseconds) / 1e9
-      _ = state.wait(until: Date(timeIntervalSinceNow: left))
+      guard wait(until: limit) else { return false }
     }
     if warmth[key] == .ready { return true }
     // The next call tries again.

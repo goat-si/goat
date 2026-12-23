@@ -661,6 +661,7 @@ impl CuaAppEngine {
             bound.elements_by_token = Some(guard_map);
             bound.frames = Some(frames);
             bound.frames_outdated = false;
+            bound.read_partial = false;
             if let Some(sid) = state
                 .get("snapshot_id")
                 .and_then(Value::as_str)

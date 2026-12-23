@@ -19,7 +19,7 @@ Common patterns for `goat_screen_run` cells against `screen.tab()`, `screen.app(
 ## Fast grounding for labels the tree leaves out (macOS)
 
 - Climb this ladder and stop at the first step that shows the target: `await app.observe()`, then `await app.findText("Label")` (text recognition on that Mac, for canvas, Electron and webviews), then `await app.screenshot()`.
-- `const hit = await app.findText("Publish"); if (hit.unique === true) await app.click(hit.matches[0].target);` Check `hit.matches[0].line` first: `exact: false` means the text sits in a longer line.
+- `const hit = await app.findText("Publish"); if (hit.unique === true && hit.matches[0].exact) await app.click(hit.matches[0].target);` With `exact: false` the text sits in a longer line ("Save" in "Don't Save"): read `hit.matches[0].line` before you click.
 - `timedOut: true` carries no matches and proves nothing. With `warming: true` the recognition model is still loading (about a minute after an update): do something else and try later, never in a loop. Without it, try once more with a larger `timeoutMs` (at most 3000).
 - On Windows, Linux and older Macs the call returns a `RefusedResult` (`find_text_unsupported`), so `hit.unique` is not true and the script goes on to a screenshot. Another machine that runs an older GOAT throws instead.
 
