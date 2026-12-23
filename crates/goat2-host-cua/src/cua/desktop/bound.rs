@@ -67,6 +67,9 @@ pub struct BoundWindow {
     pub full_observation_id: Option<String>,
     pub structural_diff: bool,
     pub last_read_cut: bool,
+    /// Whether the kept rows are from an earlier read and only their tokens are current. Their texts and
+    /// places then prove nothing about which control a token means.
+    pub rows_carried: bool,
     pub points_stale: Option<PointsStale>,
     pub needs_settle_before_capture: bool,
     pub input_driven_at: Option<i64>,
@@ -140,6 +143,7 @@ impl BoundWindow {
             full_observation_id: None,
             structural_diff: false,
             last_read_cut: false,
+            rows_carried: false,
             points_stale: None,
             needs_settle_before_capture: false,
             input_driven_at: None,
@@ -185,6 +189,7 @@ impl BoundWindow {
 
     /// Keeps what was read of the window usable after the driver gave its elements new tokens.
     pub fn carry_tokens(&mut self, carried: &HashMap<String, String>) {
+        self.rows_carried = true;
         for row in [&mut self.rows, &mut self.full_rows]
             .into_iter()
             .flatten()

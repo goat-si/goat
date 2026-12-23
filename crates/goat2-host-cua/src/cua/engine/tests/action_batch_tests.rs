@@ -500,6 +500,48 @@ async fn a_read_between_steps_never_moves_a_step_to_another_row() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn an_anchor_is_not_judged_on_rows_that_only_got_new_tokens() {
+    // What the check of a covered window does: it reads the tree and moves the kept rows to its tokens.
+    let rig = BatchRig::start().await;
+    let ctx = BatchRig::ctx(80);
+    let key = CuaAppEngine::bound_key(&ctx).unwrap();
+    let carried = HashMap::from([("s1:7".to_owned(), "s1:5".to_owned())]);
+    let mut inner = rig.engine.inner.lock().await;
+    inner.bound.get_mut(&key).unwrap().carry_tokens(&carried);
+    let target_id = inner.bound[&key].target_id.clone();
+    let seen = inner.observations.get_mut(&ctx.thread).unwrap();
+    seen.index.carry_tokens(&target_id, &carried);
+    drop(inner);
+    let bob = rig.anchored(&[7], "rowAnchor", "Bob");
+    let error = rig
+        .engine
+        .call(BatchRig::ctx(81), AppMethod::Click, bob.clone())
+        .await
+        .expect_err("the rows are old");
+    assert_eq!(
+        (error.code(), error.effect()),
+        ("stale_reference", Effect::NotSent)
+    );
+    let grouped = BatchRig::calls(vec![
+        (AppMethod::Click, bob),
+        (AppMethod::PressKey, json!({"key": "Tab"})),
+    ]);
+    assert!(rig.engine.call_action_batch(&grouped).await.is_none());
+    assert!(rig.sent().is_empty());
+    // A whole read makes anchors usable again.
+    rig.engine
+        .call(
+            BatchRig::ctx(82),
+            AppMethod::GetWindowState,
+            json!({"diff": false}),
+        )
+        .await
+        .expect("observe");
+    assert!(!rig.engine.inner.lock().await.bound[&key].rows_carried);
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn an_old_value_that_matches_does_not_prove_a_later_write() {
     // The field held "old", an earlier step changed it, and setting it back is dropped.
     let rig = BatchRig::start().await;

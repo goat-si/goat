@@ -113,6 +113,7 @@ impl FreshTree {
         );
         bound.full_rows = self.whole.then(|| self.rows.clone());
         bound.rows = Some(self.rows);
+        bound.rows_carried = false;
         bound.elements_by_token = Some(self.guards);
         bound.frames = Some(self.frames);
         bound.frames_outdated = false;
@@ -241,6 +242,10 @@ impl CuaAppEngine {
             })
             .collect::<Option<_>>()
             .ok_or_else(stale_target)?;
+        // A read the host made meanwhile gave these rows new tokens and may have shown another list.
+        if bound.rows_carried {
+            return Err(stale_target());
+        }
         // A filtered read can leave out a second label, and the cell of a cut or paged one has not
         // seen every control that fits.
         if bound.full_rows.is_none() || bound.last_read_cut {

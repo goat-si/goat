@@ -232,6 +232,17 @@ fn named_once(bound: &BoundWindow, token: &str) -> bool {
             == 1
 }
 
+/// How a step's element can be found again. A read that left rows out cannot say that the element was
+/// the only one of its kind, so an element of such a read is never looked for.
+fn batch_fingerprint(
+    bound: &BoundWindow,
+    token: &str,
+    anchor: Option<crate::cua::desktop::element_recovery::SpatialAnchor>,
+) -> Option<ElementFingerprint> {
+    bound.full_rows.as_ref()?;
+    CuaAppEngine::capture_element_fingerprint(bound, Some(token), anchor)
+}
+
 /// Checks one step on bound (a scratch copy while planning, the live window when it is about to be
 /// sent) and builds its driver arguments, or says why a call of its own would be refused too.
 pub(in crate::cua::engine) fn prepare_step(
@@ -280,8 +291,7 @@ pub(in crate::cua::engine) fn prepare_step(
                     ))
                 })?
                 .to_owned();
-            let fingerprint =
-                CuaAppEngine::capture_element_fingerprint(bound, Some(&token), anchor_of(&args));
+            let fingerprint = batch_fingerprint(bound, &token, anchor_of(&args));
             Ok(PlannedStep {
                 method,
                 tool,
@@ -331,8 +341,7 @@ pub(in crate::cua::engine) fn prepare_step(
                 .as_deref()
                 .is_none_or(|token| anchor.is_none() && named_once(bound, token));
             let element = prepared.element_token.map(|token| {
-                let fingerprint =
-                    CuaAppEngine::capture_element_fingerprint(bound, Some(&token), anchor);
+                let fingerprint = batch_fingerprint(bound, &token, anchor);
                 (token, fingerprint)
             });
             Ok(PlannedStep {

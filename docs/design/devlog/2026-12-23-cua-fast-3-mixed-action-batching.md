@@ -96,6 +96,13 @@ The check of that fix found one more path to the same fault: an accessibility id
 rows were gone. A target now remembers whether its id was repeated in its own read, and such an id is never used to find it again. This
 also closes the gap for stale recovery of a single call, which had it before.
 
+The last check looked at every other way a step could reach a look-alike and found one: after input to a fully covered window the host reads
+the tree and gives the rows it kept new tokens, and an anchor was then judged on those old rows. Such rows are marked now, and an anchor on
+them is refused as stale until the next whole read. An element of a read that left rows out is no longer looked for again in a batch.
+
+Known limit: a target without an anchor follows the one control that looks the same when it was the only one of its kind in both reads, as
+stale recovery always did. The guide tells agents to use `rowAnchor` when an earlier step can change the list.
+
 ## Verification
 
 - `cargo test -p goat2-host-cua`, `-p goat2-screen-cell`, `-p goat2-host-skills` and `-p goat2-host-mcp-catalog` pass, and clippy with `-D warnings` is clean.
