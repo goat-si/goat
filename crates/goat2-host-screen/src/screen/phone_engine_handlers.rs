@@ -57,40 +57,8 @@ impl Goat2PhoneEngine {
                 Err(err) => return Err(map_bind_adapter_error(&err)),
             },
             Some(explicit) => {
-                let alias = self.access_policy().resolve_device_alias(explicit).await;
-                let match_candidate = |devices: &[DeviceDescriptor]| -> Option<String> {
-                    find_device_match(devices, explicit)
-                        .or_else(|| {
-                            alias
-                                .as_deref()
-                                .and_then(|resolved| find_device_match(devices, resolved))
-                        })
-                        .map(|d| d.device_id.clone())
-                };
-                let current = self
-                    .adapter
-                    .try_list_devices()
-                    .await
-                    .map_err(|err| map_bind_adapter_error(&err))?;
-                if let Some(matched_id) = match_candidate(&current) {
-                    (matched_id, Some(current))
-                } else {
-                    let report = self.adapter.discover_devices().await;
-                    if let Some(matched_id) = match_candidate(&report.devices) {
-                        (matched_id, Some(report.devices))
-                    } else if report.devices.is_empty()
-                        && let Some(first_err) = report.errors.first()
-                    {
-                        return Err(map_discovery_error(&first_err.error));
-                    } else {
-                        let mut candidates = vec![explicit];
-                        candidates.extend(alias.as_deref().filter(|a| *a != explicit));
-                        let complete = report.errors.is_empty();
-                        return Err(self
-                            .unplugged_device_refusal(ctx, &candidates, complete)
-                            .await);
-                    }
-                }
+                let (id, devices) = Box::pin(self.find_requested_phone(ctx, explicit)).await?;
+                (id, Some(devices))
             }
         };
 
@@ -103,6 +71,18 @@ impl Goat2PhoneEngine {
                 .into_iter()
                 .find(|d| d.device_id == device_id),
         };
+        // The phone picked without an id may still be connecting, or not trust this computer.
+        let (device_id, descriptor) = match descriptor {
+            Some(picked) if !rebind::is_ready(&picked) => {
+                let (id, devices) = Box::pin(self.find_requested_phone(ctx, &device_id)).await?;
+                let ready = devices.into_iter().find(|d| d.device_id == id);
+                (id, ready)
+            }
+            other => (device_id, other),
+        };
+        if let Some(device) = descriptor.as_ref() {
+            self.relist_bound_phone(ctx, device).await;
+        }
         let mut control = self.adapter.lock_state(&device_id).await;
         let mutation_decision = self
             .access_policy()

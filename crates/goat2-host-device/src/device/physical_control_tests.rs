@@ -103,6 +103,23 @@ async fn usb_android_starts_with_control_and_wifi_stays_read_only() {
     svc.shutdown_all().await;
 }
 
+/// A phone that dropped off USB for a moment gets its automatic control back with its row, without a new
+/// `device.open`.
+#[tokio::test]
+async fn usb_android_back_from_a_flicker_is_listed_with_control() {
+    let fake = FakeDeviceHost::with_android(vec![phone(USB)]);
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = service(tmp.path(), fake.clone()).await;
+    assert!(fake.hub().remove_device(USB));
+    let state = svc.list(false, None).await.unwrap();
+    assert_eq!(allow_control(&state, USB), None);
+
+    fake.hub().add_device(phone(USB));
+    svc.ensure_android_phone_listed(USB).await;
+    assert_eq!(allow_control(&svc.state().await, USB), Some(Some(true)));
+    svc.shutdown_all().await;
+}
+
 #[tokio::test]
 async fn no_automatic_grant_while_the_hardware_serial_cannot_be_read() {
     let fake = FakeDeviceHost::with_android(vec![phone(USB)]);

@@ -120,6 +120,14 @@ impl PhoneAccessPolicy for HostPhoneAccessPolicy {
         (resolved != requested).then_some(resolved)
     }
 
+    async fn expects_android_phone(&self, device_id: &str) -> bool {
+        self.devices.expects_android_phone(device_id)
+    }
+
+    async fn ensure_android_phone_listed(&self, device_id: &str) {
+        self.devices.ensure_android_phone_listed(device_id).await;
+    }
+
     async fn has_open_session(&self, thread: &ThreadId, device_id: &str) -> bool {
         let state = self.devices.state().await;
         let resolved = self

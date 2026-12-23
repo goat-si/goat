@@ -455,6 +455,16 @@ pub trait PhoneAccessPolicy: Send + Sync {
         None
     }
 
+    /// Whether the host knows this physical Android phone (listed, open in a thread, or gone only moments ago), so a
+    /// bind that does not find it waits a moment for it. An unknown id is refused at once.
+    async fn expects_android_phone(&self, _device_id: &str) -> bool {
+        false
+    }
+
+    /// Has the host list a physical Android phone it knows but misses in its list, before the bind reads what the
+    /// thread may do with it.
+    async fn ensure_android_phone_listed(&self, _device_id: &str) {}
+
     /// Returns `true` when `thread` holds an open `DeviceSession` for `device_id` (or when the
     /// policy does not track device sessions, e.g. isolated unit-test policies).
     async fn has_open_session(&self, _thread: &ThreadId, _device_id: &str) -> bool {
@@ -629,6 +639,10 @@ mod surface_security_tests;
 #[cfg(all(test, unix))]
 #[path = "phone_batch_regression_tests.rs"]
 mod batch_regression_tests;
+
+#[cfg(all(test, unix))]
+#[path = "phone_rebind_tests.rs"]
+mod rebind_tests;
 
 #[cfg(all(test, unix))]
 #[path = "phone_contract_tests.rs"]
