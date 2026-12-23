@@ -373,7 +373,8 @@ internal suspend fun LiveSettingsSuiteService.refreshConnectorsImpl(envId: Strin
     if (snapPair != null && snapPair.first in 200..299) {
         runCatching { JSONObject(snapPair.second) }.getOrNull()?.let { root ->
             fetchBotConnectorBindingsImpl(envId)?.let { cachedBotConnectorBindingsByEnv[envId] = it }
-            val parsed = LiveSettingsSuiteParsers.parseConnectorsSnapshot(root, connectorBindingsImpl(envId, connectorBotIdImpl(envId)))
+            val bindings = connectorBindingsImpl(envId, connectorBotIdImpl(envId))
+            val parsed = LiveSettingsSuiteParsers.parseConnectorsSnapshot(root, bindings, googleDisconnectPurgeConfirmationUIImplemented)
             cachedConnectorsByEnv[envId] = parsed.connectors
             cachedApprovalsByEnv[envId] = parsed.approvals
             cachedConnectorGrantsByEnv[envId] = parsed.grants

@@ -32,7 +32,7 @@ import si.goat.mobile.features.settings.pages.SettingsSubScreen
 
 /**
  * The release gate for Google apps: nothing on this phone starts a Google connection until the computer sends a consent fingerprint and
- * says that it deletes the data on disconnect. Every other app works either way.
+ * says that it deletes the data on disconnect, and until this app has the sheet that explains the deletion. Every other app works either way.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -63,7 +63,7 @@ class GoogleReleaseGateTest {
         "a ruling without a fingerprint" to { googleOpen(); put("googleAiTransfer", Wire.ruling(fingerprint = null)) },
     )
 
-    private fun view(snapshot: JSONObject) = ConnectAppsProjection.project(LiveSettingsSuiteParsers.parseConnectorsSnapshot(snapshot, null).apps, ConnectAppsLocal())
+    private fun view(snapshot: JSONObject) = ConnectAppsProjection.project(appsWithPurgeSheet(snapshot), ConnectAppsLocal())
 
     private fun installed(state: String, change: JSONObject.() -> Unit = {}) = google.map { Wire.connector(it, state, change = change) }.toTypedArray()
 
@@ -121,6 +121,52 @@ class GoogleReleaseGateTest {
         val open = view(Wire.snapshot(*installed("needs_auth")) { googleOpen() })
         for (id in google) assertEquals(id, ConnectAppAction.SET_UP, open.app(id)?.action)
         assertEquals("Google is recommended again", listOf("gmail", "google-calendar", "notion"), open.recommendedIds)
+    }
+
+    @Test
+    fun theAppAsItShipsStaysShutWhenANewerComputerSendsBoth() {
+        for (state in listOf("needs_auth", "expired", "failed", "pending_approval", "needs_reconsent")) {
+            val snapshot = Wire.snapshot(*installed(state), Wire.connector("notion", "needs_auth", "needs_auth")) { googleOpen().put("phoneCanInstallCatalog", true) }
+            val shipped = LiveSettingsSuiteParsers.parseConnectorsSnapshot(snapshot, null).apps
+            assertTrue("Both fields are read", shipped.googleDisconnectPurgeSupported && shipped.aiTransfer?.fingerprint != null)
+            assertFalse(state, shipped.googleConnectionsOpen)
+            val view = ConnectAppsProjection.project(shipped, ConnectAppsLocal())
+            for (id in google) assertEquals("$id, $state", ConnectAppAction.UNAVAILABLE, view.app(id)?.action)
+            assertEquals("Other apps stay open", ConnectAppAction.SIGN_IN, view.app("notion")?.action)
+        }
+        assertTrue("A computer cannot say that this app has the sheet", !LiveSettingsSuiteParsers.parseConnectorsSnapshot(
+            Wire.snapshot { googleOpen().put("googleDisconnectPurgeConfirmationUIImplemented", true) }, null,
+        ).apps.googleConnectionsOpen)
+    }
+
+    @Test
+    fun theAppAsItShipsSendsNothingToANewerComputer() = runTest {
+        val live = LiveComputer(listOf("env-1" to "Mac Studio"), purgeSheet = false)
+        live.snapshot = Wire.snapshot(Wire.connector("gmail", "needs_auth", "needs_auth"), Wire.connector("notion", "needs_auth", "needs_auth")) {
+            googleOpen().put("phoneCanInstallCatalog", true).put("pendingApprovals", JSONArray().put(approval))
+        }
+        val ui = show(live)
+        ui.await("the apps") { ui.has("Gmail") }
+        for (id in google) {
+            val app = checkNotNull(controller.state.value.view.app(id))
+            assertEquals(id, ConnectAppAction.UNAVAILABLE, app.action)
+            for (go in listOf(controller::act, controller::connect, controller::startSignIn, controller::openSetup, controller::reconsent)) go(app)
+            controller.saveClientAndSignIn(app, "1.apps.googleusercontent.com", null)
+            controller.decide(app, approve = true)
+            controller.agree()
+            runCurrent()
+            ui.settle()
+            val now = controller.state.value
+            assertEquals("$id asks something", listOf(null, null), listOf(now.consentAppId, now.setupAppId))
+        }
+        val service = live.client.settingsSuite
+        for (id in listOf(SettingsControlIds.CONNECTOR_OAUTH_LOGIN_PREFIX + "gmail", "connector.approve.a1")) {
+            assertTrue(id, service.apply(SettingsMutation.Act(id)) is M4CResult.Failure)
+        }
+        assertEquals("Nothing was sent", emptyList<String>(), live.requests.filter { it.first == "POST" }.map { it.second })
+        controller.connect(checkNotNull(controller.state.value.view.app("notion")))
+        ui.await("Notion's sign-in") { live.posts("/api/connectors/oauth/login").isNotEmpty() }
+        assertEquals("notion", live.posts("/api/connectors/oauth/login").single().getString("server"))
     }
 
     @Test

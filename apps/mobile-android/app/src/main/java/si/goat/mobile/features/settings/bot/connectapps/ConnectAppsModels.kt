@@ -55,6 +55,12 @@ internal data class InstalledApp(
 
 internal data class AppChannel(val platform: String, val name: String, val connected: Boolean)
 
+/**
+ * This app shows, before a Google app is disconnected, what the computer will delete and that it cannot be undone. False until that sheet
+ * exists: an install without it keeps Google apps shut, also for a newer computer that sends everything else. Turn it on with the sheet.
+ */
+internal const val GOOGLE_DISCONNECT_PURGE_CONFIRMATION_UI_IMPLEMENTED = false
+
 /** Everything about apps one computer sent in one answer. */
 internal data class ConnectAppsInput(
     val catalog: List<CatalogApp> = emptyList(),
@@ -75,12 +81,15 @@ internal data class ConnectAppsInput(
     val aiTransferPerProvider: Map<String, HostAiTransfer> = emptyMap(),
     /** The computer deletes what it kept of a Google app when the person disconnects it. False on every computer that does not say so. */
     val googleDisconnectPurgeSupported: Boolean = false,
+    /** What this app can do, never read from the computer's answer. Tests set it to reach the open gate. */
+    val googleDisconnectPurgeConfirmationUIImplemented: Boolean = GOOGLE_DISCONNECT_PURGE_CONFIRMATION_UI_IMPLEMENTED,
 ) {
     /**
-     * The release gate: a new Google connection needs a consent that the computer can tie to one AI, and a disconnect that deletes the
-     * data. Until the computer sends both, nothing here starts one.
+     * The release gate: a new Google connection needs a consent that the computer can tie to one AI, a disconnect that deletes the data,
+     * and a sheet in this app that says so first. Until all three are there, nothing here starts one.
      */
-    val googleConnectionsOpen: Boolean get() = googleDisconnectPurgeSupported && aiTransfer?.fingerprint != null
+    val googleConnectionsOpen: Boolean
+        get() = googleDisconnectPurgeConfirmationUIImplemented && googleDisconnectPurgeSupported && aiTransfer?.fingerprint != null
 }
 
 /** What only this phone knows, by app id: a sign-in it started and how the last one ended. */

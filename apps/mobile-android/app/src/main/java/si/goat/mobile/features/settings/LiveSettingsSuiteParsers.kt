@@ -12,6 +12,7 @@ import si.goat.mobile.features.settings.bot.connectapps.ConnectAppTopic
 import si.goat.mobile.features.settings.bot.connectapps.ConnectAppsInput
 import si.goat.mobile.features.settings.bot.connectapps.ConnectAppsLocal
 import si.goat.mobile.features.settings.bot.connectapps.ConnectAppsProjection
+import si.goat.mobile.features.settings.bot.connectapps.GOOGLE_DISCONNECT_PURGE_CONFIRMATION_UI_IMPLEMENTED
 import si.goat.mobile.features.settings.bot.connectapps.HostAiTransfer
 import si.goat.mobile.features.settings.bot.connectapps.InstalledApp
 import si.goat.mobile.features.settings.bot.SettingsChannelStatus
@@ -343,10 +344,14 @@ internal object LiveSettingsSuiteParsers {
     )
 
     /** [bindings] are those of the bot the page shows, or null when the computer did not send them. */
-    fun parseConnectorsSnapshot(root: JSONObject, bindings: BotConnectorBindings?): ConnectorsSnapshot {
+    fun parseConnectorsSnapshot(
+        root: JSONObject,
+        bindings: BotConnectorBindings?,
+        googlePurgeSheet: Boolean = GOOGLE_DISCONNECT_PURGE_CONFIRMATION_UI_IMPLEMENTED,
+    ): ConnectorsSnapshot {
         val surfaceHashes = LinkedHashMap<String, String>()
         // The same rules as Connect apps, so both pages say the same about an app.
-        val apps = parseConnectApps(root, emptyList())
+        val apps = parseConnectApps(root, emptyList()).copy(googleDisconnectPurgeConfirmationUIImplemented = googlePurgeSheet)
         val rules = ConnectAppsProjection.project(apps, ConnectAppsLocal()).apps.filter { it.connectorId != null }.associateBy { it.connectorId }
         val connectors = root.optJSONArray("connectors").mapObjects { c ->
             val id = c.optNonBlank("id", "name").ifBlank { return@mapObjects null }

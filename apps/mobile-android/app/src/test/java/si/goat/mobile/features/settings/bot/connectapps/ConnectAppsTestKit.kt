@@ -45,11 +45,14 @@ import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.features.library.projects.ApprovalCodec
+import si.goat.mobile.features.settings.LiveSettingsSuiteParsers
+import si.goat.mobile.features.settings.LiveSettingsSuiteService
 import si.goat.mobile.features.settings.SettingsSuiteViewModel
 import si.goat.mobile.features.settings.SettingsSuiteViewModelHolder
 
 /** The phone's real client against a fake computer that answers the connector routes. */
-internal class LiveComputer(private val envIds: List<Pair<String, String>>) {
+/** [purgeSheet] false is the app as it ships. True is the app once it has the sheet that explains the deletion. */
+internal class LiveComputer(private val envIds: List<Pair<String, String>>, private val purgeSheet: Boolean = true) {
     val bridge = FakeNativeClientBridge()
     lateinit var client: LiveGoatCoreClient
     lateinit var viewModel: SettingsSuiteViewModel
@@ -110,6 +113,7 @@ internal class LiveComputer(private val envIds: List<Pair<String, String>>) {
                 JSONObject().put("status", status).put("body", body).put("bytesWritten", body.toByteArray().size.toLong())
             },
         )
+        if (purgeSheet) (client.settingsSuite as LiveSettingsSuiteService).googleDisconnectPurgeConfirmationUIImplemented = true
         scope.runCurrent()
         viewModel = SettingsSuiteViewModelHolder().forClient(client, context)
         val (envId, label) = envIds.first()
@@ -399,6 +403,10 @@ internal object Wire {
     fun ruling(policy: String = "personal_plan_confirm", fingerprint: String? = "fp-1", provider: String = "codex", change: JSONObject.() -> Unit = {}): JSONObject =
         JSONObject().put("policy", policy).put("providerId", provider).put("planTier", "plus").put("fingerprint", fingerprint).apply(change)
 }
+
+/** The answer as an app reads it that has the sheet about the deletion. The app as it ships leaves the parameter out. */
+internal fun appsWithPurgeSheet(snapshot: JSONObject): ConnectAppsInput =
+    LiveSettingsSuiteParsers.parseConnectorsSnapshot(snapshot, null, googlePurgeSheet = true).apps
 
 /** What a computer has to send before a Google app can be connected. [Wire.snapshot] is a computer of today, which sends neither. */
 internal fun JSONObject.googleOpen(): JSONObject = put("googleDisconnectPurgeSupported", true).also { if (!has("googleAiTransfer")) put("googleAiTransfer", Wire.ruling()) }

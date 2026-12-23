@@ -45,7 +45,7 @@ class ConnectAppsControllerTest {
         override suspend fun load(machineId: String): ConnectAppsLoad {
             // The answer comes even though nobody waits any more, as it can over a real connection.
             withContext(NonCancellable) { waits[machineId]?.await() }
-            return loads[machineId] ?: ConnectAppsLoad.Ready(LiveSettingsSuiteParsers.parseConnectorsSnapshot(snapshots[machineId] ?: Wire.snapshot(), null).apps)
+            return loads[machineId] ?: ConnectAppsLoad.Ready(appsWithPurgeSheet(snapshots[machineId] ?: Wire.snapshot()))
         }
 
         private suspend fun call(name: String): ConnectAppsResult {

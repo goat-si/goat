@@ -18,7 +18,7 @@ import si.goat.mobile.features.settings.provideraccounts.ConnectorMark
 @Config(sdk = [34])
 class ConnectAppsProjectionTest {
     private fun view(snapshot: JSONObject, local: ConnectAppsLocal = ConnectAppsLocal()) =
-        ConnectAppsProjection.project(LiveSettingsSuiteParsers.parseConnectorsSnapshot(snapshot, null).apps, local)
+        ConnectAppsProjection.project(appsWithPurgeSheet(snapshot), local)
 
     private fun notion(snapshot: JSONObject, local: ConnectAppsLocal = ConnectAppsLocal()): Pair<ConnectAppState, ConnectAppAction> =
         checkNotNull(view(snapshot, local).app("notion")).let { it.state to it.action }
