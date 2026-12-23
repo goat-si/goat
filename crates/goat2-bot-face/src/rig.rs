@@ -7,7 +7,8 @@
 
 use crate::state::FaceState;
 
-#[allow(clippy::approx_constant, reason = "a designer may well pick 0.318")]
+// discipline-allow: suppression-reason a designer may well pick 0.318, and that is not 1/pi
+#[allow(clippy::approx_constant)]
 mod tables {
     use super::*;
     include!(concat!(env!("OUT_DIR"), "/rig_tables.rs"));
