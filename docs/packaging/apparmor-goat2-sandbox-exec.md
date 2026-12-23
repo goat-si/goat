@@ -90,4 +90,3 @@ Agents that are already running keep the fence they started with.
 
 - Systems without this restriction need no profile.
 - In a container, the container's own settings decide whether user namespaces are allowed.
-
