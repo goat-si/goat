@@ -1,3 +1,4 @@
+// Parity-Pair: crates/goat2-bot-face/src/engine.rs
 import { GoatHead } from "./goat.ts";
 import { MemberHead } from "./member.ts";
 import { RAD } from "./math.ts";
