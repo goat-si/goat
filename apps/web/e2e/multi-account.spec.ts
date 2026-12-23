@@ -33,6 +33,7 @@ const usage = (page: Page) => page.evaluate(() => {
 for (const scheme of ["light", "dark"] as const) {
   test("the picker switches one thread to another account and sets the default (" + scheme + ")", async ({ page }) => {
     await open(page, "1NEM-1", scheme);
+    await usage(page);
     const chip = page.getByRole("button", { name: /model: gpt-6\.1-sol/ });
     await expect(chip.locator("[data-provider-account-index]")).toHaveCount(0);
     await chip.click({ timeout: 30_000 });
@@ -44,6 +45,9 @@ for (const scheme of ["light", "dark"] as const) {
     await picker.locator("[data-account-pill]").click();
     const menu = picker.getByRole("menu", { name: "Codex accounts" });
     await expect(menu.getByRole("menuitemradio")).toHaveCount(2);
+    // The room each account has left: the tighter of its two limits.
+    await expect(picker.locator("[data-account-pill] [data-account-left]")).toHaveText("12%");
+    await expect(menu.locator('[data-account-menu-row="codex-2"] [data-account-left]')).toHaveText("84%");
     await picker.screenshot({ path: SHOTS + "/picker-menu-" + scheme + ".png" });
     await menu.locator('[data-account-menu-row="codex-2"]').getByRole("menuitemradio").click();
     await expect(picker.locator("[data-account-override-bar]")).toContainText("This thread only: Work");
