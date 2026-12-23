@@ -143,6 +143,12 @@ function confirmBarOwnsEscape(bar: HTMLElement | null, event: KeyboardEvent): bo
   return true;
 }
 
+/** Focus after a confirmed action took its trigger away: only when the bar still had it, never from where the person went. */
+export function focusAfterConfirm(target: HTMLElement | null, scope: HTMLElement | null): void {
+  const at = document.activeElement;
+  if (at === null || at === document.body || scope?.contains(at)) target?.focus();
+}
+
 /** The inline confirmation before a destructive settings action (certificates here, voice API keys in
  * LiveVoiceByokCard): neutral box and Cancel, danger only on the button that acts. It is an alertdialog so SettingsNav,
  * whose window listener runs first, leaves Escape to it instead of closing Settings. */
@@ -262,7 +268,7 @@ export function CertTrustSettingsCard() {
               return;
             }
             setConfirm(null);
-            titleRef.current?.focus();
+            focusAfterConfirm(titleRef.current, cardRef.current);
           });
         }}
       />

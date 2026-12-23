@@ -21,7 +21,7 @@
   "settings.voice.byok.providerXai": "Grok / xAI (API key)",
   "settings.voice.byok.refreshVoices": "Load voices",
   "settings.voice.byok.removeConfirm": "Eliminar clave",
-  "settings.voice.byok.removeConfirmPrompt": "¿Eliminar la clave de API guardada de {provider}? GOAT la borra del almacén seguro de este host. Para volver a usarla, tendrás que introducirla de nuevo.",
+  "settings.voice.byok.removeConfirmPrompt": "¿Eliminar la clave de API guardada de {provider}? GOAT la borra de la bóveda de este host. Para volver a usarla, tendrás que introducirla de nuevo.",
   "settings.voice.byok.removeFailed": "Could not remove API key.",
   "settings.voice.byok.removeKey": "Remove",
   "settings.voice.byok.replaceKey": "Replace key",

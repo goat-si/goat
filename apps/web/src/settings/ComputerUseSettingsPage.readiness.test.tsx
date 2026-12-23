@@ -404,4 +404,47 @@ describe("ComputerUseSettingsMain copy failures", () => {
     expect(container.querySelector("[data-cua-copy-failed]")).toBeNull();
     expect(container.querySelector("[data-cua-copy-command]")?.textContent).toBe("Copied");
   });
+
+  it("says so in the setup dialog too, over an earlier prompt error, and forgets it when the dialog closes", async () => {
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: () => Promise.reject(new Error("denied")) } });
+    cleanups.push(() => Reflect.deleteProperty(navigator, "clipboard"));
+    const requestComputerUsePermission = vi.fn(async () => ({
+      outcome: "requested",
+      bundleId: "si.goat.desktop.nightly.computer-use",
+      helperPath: "/Applications/GOAT Computer Use.app",
+      accessibility: false,
+      screenRecording: true,
+      otherCopies: [],
+    }));
+    Object.defineProperty(window, "goat2Desktop", {
+      configurable: true,
+      value: { platform: "darwin", requestComputerUsePermission, openSystemSettings: vi.fn().mockResolvedValue(false) },
+    });
+    const { container } = await renderWithHost(
+      makeFakeClient((f) => f.enableComputerUsePermissionsScene({ ...BASE_PERMISSIONS, enabled: true, state: "permission_missing", accessibility: "missing" })).client,
+      <ComputerUseSettingsMain />,
+    );
+    const press = async (label: string, within: ParentNode = document) => {
+      const button = [...within.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === label);
+      expect(button, label).toBeDefined();
+      await act(async () => button?.click());
+      await flush();
+    };
+    const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]');
+    const alerts = () => [...(dialog()?.querySelectorAll('[role="alert"]') ?? [])].map((el) => el.textContent);
+    await press("Set up Computer Use", container);
+    await press("Allow", dialog() ?? document);
+    expect(alerts()).toHaveLength(1);
+    const promptError = alerts()[0];
+    await press("Copy", dialog() ?? document);
+    expect(alerts()).toEqual(["Could not copy. Select the command and copy it yourself."]);
+    expect(container.querySelector("[data-cua-copy-failed]")).toBeNull();
+    // Another Allow is a new attempt: its own outcome shows again.
+    await press("Allow", dialog() ?? document);
+    expect(alerts()).toEqual([promptError]);
+    await press("Copy", dialog() ?? document);
+    await press("Later", dialog() ?? document);
+    await press("Set up Computer Use", container);
+    expect(alerts()).toEqual([promptError]);
+  });
 });

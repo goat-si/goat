@@ -141,6 +141,42 @@ describe("LiveVoiceByokCard key removal", () => {
     expect(bars(host)).toHaveLength(1);
   });
 
+  it("never carries an open confirmation over to another host", async () => {
+    let endpoint = { wsUrl: "ws://127.0.0.1:3873/ws", token: "tok-voice" };
+    let changed: (next: typeof endpoint) => void = () => {};
+    window.goat2Host = {
+      ...endpoint,
+      getHostEndpoint: () => endpoint,
+      onHostEndpointChanged: (listener: typeof changed) => {
+        changed = listener;
+        return () => {};
+      },
+    };
+    const host = await mount();
+    click(removeButton(host, "openai"));
+    expect(bars(host)).toHaveLength(1);
+    // The desktop app switches hosts: the store starts over while the card stays on the page.
+    endpoint = { wsUrl: "ws://127.0.0.1:3874/ws", token: "tok-other" };
+    act(() => changed(endpoint));
+    await settle();
+    expect(removeButton(host, "openai")).not.toBeNull();
+    expect(bars(host)).toHaveLength(0);
+    expect(deletes).toEqual([]);
+  });
+
+  it("leaves the focus where the person went while the key was being removed", async () => {
+    const host = await mount();
+    const elsewhere = document.createElement("input");
+    document.body.appendChild(elsewhere);
+    click(removeButton(host, "openai"));
+    click(accept(host));
+    elsewhere.focus();
+    await settle();
+    expect(removeButton(host, "openai")).toBeNull();
+    expect(document.activeElement).toBe(elsewhere);
+    elsewhere.remove();
+  });
+
   it("keeps the bar open with the host's reason when the removal fails", async () => {
     failDelete = true;
     const host = await mount();

@@ -675,9 +675,11 @@ describe("VoiceSettingsMain recovery", () => {
     serve(routes);
     const host = render(createElement(VoiceSettingsMain));
     await settle();
-    const alert = host.querySelector('[data-voice-engine-error][role="alert"]');
+    const alert = host.querySelector('[data-voice-engine-error] [role="alert"]');
     expect(alert?.textContent).toContain("Could not check the speech engine");
     expect(alert?.textContent).toContain("Speech status request failed (503)");
+    // The button is beside the announced message, never part of it.
+    expect(alert?.querySelector("button")).toBeNull();
     expect(host.querySelector("[data-voice-engine-detail]")).toBeNull();
 
     routes.status = speech();
@@ -727,7 +729,7 @@ describe("VoiceSettingsMain recovery", () => {
     expect(host.querySelector("[data-voice-live-byok-card]")).toBeNull();
     expect(host.querySelector("[data-voice-models-provider-keys]")).toBeNull();
     routes.providers = byok;
-    await click(host, "[data-voice-models-refresh]");
+    await click(host, "[data-voice-refresh]");
     expect(host.querySelector("[data-voice-live-byok-card]")).not.toBeNull();
     expect(host.querySelector("[data-voice-models-provider-keys]")).not.toBeNull();
   });

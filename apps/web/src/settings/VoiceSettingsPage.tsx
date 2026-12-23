@@ -464,7 +464,7 @@ export function VoiceSettingsMain({ embedded = false }: { readonly embedded?: bo
                   type="button"
                   data-voice-refresh=""
                   disabled={isRefreshing}
-                  onClick={() => void refreshSpeechStatus()}
+                  onClick={recheck}
                   style={{ ...SECONDARY_BUTTON, ...disabledStyle(isRefreshing) }}
                 >
                   {isRefreshing
@@ -477,11 +477,10 @@ export function VoiceSettingsMain({ embedded = false }: { readonly embedded?: bo
 
           {statusState.phase === "error" ? (
             <div
-              role="alert"
               data-voice-engine-error=""
               style={{ ...SUBTLE_BOX_STYLE, alignItems: "center", flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between" }}
             >
-              <div style={{ display: "flex", flex: "1 1 220px", flexDirection: "column", gap: 2, minWidth: 0 }}>
+              <div role="alert" style={{ display: "flex", flex: "1 1 220px", flexDirection: "column", gap: 2, minWidth: 0 }}>
                 <span style={text(12, "var(--goat2-danger, var(--signal-danger))", 500)}>
                   {webT("settings.voice.statusCheckFailed")}
                 </span>

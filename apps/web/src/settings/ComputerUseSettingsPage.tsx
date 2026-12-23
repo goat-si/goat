@@ -57,6 +57,9 @@ export { SETTINGS_COMPUTER_USE_PATH };
 
 type PermissionPane = GuidePane;
 
+/** The checklist is long: the alert under it scrolls into view when it appears. */
+const showCopyFailure = (el: HTMLElement | null) => el?.scrollIntoView?.({ block: "nearest" });
+
 const CARD_STYLE: CSSProperties = {
   backgroundColor: "var(--surface-well)",
   border: "1px solid var(--border-subtle)",
@@ -103,6 +106,12 @@ export function ComputerUseSettingsMain({
   const [copiedCommandId, setCopiedCommandId] = useState<string | null>(null);
   const [copyFailedIn, setCopyFailedIn] = useState<"setup" | "checklist" | null>(null);
   const copyAttemptRef = useRef(0);
+  const copyPathAttemptRef = useRef(0);
+  /** Clears a failed copy and the answer of one still on its way. */
+  const dropCopyFailure = () => {
+    copyAttemptRef.current += 1;
+    setCopyFailedIn(null);
+  };
   const [actionError, setActionError] = useState<string | null>(null);
   const [setupOpen, setSetupOpen] = useState(false);
   const [lastPrompt, setLastPrompt] = useState<PermissionPromptOutcome | null>(null);
@@ -144,7 +153,7 @@ export function ComputerUseSettingsMain({
       setLastPrompt(null);
       setWaitingPane(null);
       setSetupError(null);
-      setCopyFailedIn(null);
+      dropCopyFailure();
     },
     onLiveFrame: (next, liveClient) => {
       if (!isRemoteScopeRef.current) {
@@ -377,9 +386,11 @@ export function ComputerUseSettingsMain({
   const handleCopyPath = () => {
     const targetPath = helper.showInFinderPath;
     if (!targetPath) return;
+    const attempt = ++copyPathAttemptRef.current;
     setRevealError(null);
     void writeClipboardText(targetPath)
       .then(() => {
+        if (attempt !== copyPathAttemptRef.current) return;
         setCopiedPath(true);
         if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
         copiedTimerRef.current = window.setTimeout(() => {
@@ -388,7 +399,7 @@ export function ComputerUseSettingsMain({
         }, 2000);
       })
       .catch(() => {
-        setRevealError(webT("settings.computerUse.copyFailed"));
+        if (attempt === copyPathAttemptRef.current) setRevealError(webT("settings.computerUse.copyFailed"));
       });
   };
 
@@ -459,6 +470,7 @@ export function ComputerUseSettingsMain({
     if (remoteTarget || busyPane !== null) return;
     setActionError(null);
     setSetupError(null);
+    dropCopyFailure();
     setBusyPane(pane);
     const epoch = pollEpochRef.current;
     void allowComputerUsePane(pane, desktopBridge, { via: "settings", fallbackTarget: guideTarget })
@@ -541,7 +553,7 @@ export function ComputerUseSettingsMain({
           onClose={() => {
             setSetupOpen(false);
             setWaitingPane(null);
-            setCopyFailedIn(null);
+            dropCopyFailure();
           }}
           platform={platform}
           permissions={permissions}
@@ -549,7 +561,7 @@ export function ComputerUseSettingsMain({
           lastPrompt={lastPrompt}
           waitingPane={waitingPane}
           busyPane={busyPane}
-          error={setupError ?? (copyFailedIn === "setup" ? t("settings.computerUse.readiness.copyFailed") : null)}
+          error={copyFailedIn === "setup" ? t("settings.computerUse.readiness.copyFailed") : setupError}
           onAllow={handleAllow}
           onOpenInputMonitoring={() => {
             void desktopBridge?.openSystemSettings?.("input-monitoring");
@@ -955,7 +967,7 @@ export function ComputerUseSettingsMain({
             driverInstall={{ phase: driverInstall.phase, targetLabel, onInstall: driverInstall.install }}
           />
           {copyFailedIn === "checklist" ? (
-            <p role="alert" data-cua-copy-failed="" style={{ ...text(12, "var(--goat2-danger, #D83A3A)"), margin: "8px 0 0" }}>
+            <p ref={showCopyFailure} role="alert" data-cua-copy-failed="" style={{ ...text(12, "var(--goat2-danger, #D83A3A)"), margin: "8px 20px 0" }}>
               {t("settings.computerUse.readiness.copyFailed")}
             </p>
           ) : null}

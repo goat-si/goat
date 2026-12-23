@@ -2,7 +2,7 @@
 // Follows DESIGN.md Recessed Precision (INV-01..10, PHIL-01..07):
 // - Uncontrolled password refs scrubbed on unmount/submit/Escape (zero raw keys in React state)
 // - Neutral monochrome controls, masked status pills only, semantic tokens only.
-import { useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent } from "react";
+import { useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 import type {
   LiveVoiceByokProvider,
   LiveVoiceHearingProvider,
@@ -24,7 +24,7 @@ import {
   type LiveVoiceByokStoreState,
 } from "../voice/liveVoiceByokApi.ts";
 import { speakModularLiveTts } from "../voice/liveVoiceTts.ts";
-import { InlineConfirmBar } from "./CertTrustSettingsCard.tsx";
+import { InlineConfirmBar, focusAfterConfirm } from "./CertTrustSettingsCard.tsx";
 import {
   CARD_STYLE,
   CardHeader,
@@ -133,6 +133,7 @@ function ProviderKeyRow({
   const [removeError, setRemoveError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const removeButtonRef = useRef<HTMLButtonElement | null>(null);
+  const rowRef = useRef<HTMLDivElement | null>(null);
   const labelRef = useRef<HTMLSpanElement | null>(null);
 
   const scrubInput = () => {
@@ -188,6 +189,7 @@ function ProviderKeyRow({
 
   return (
     <div
+      ref={rowRef}
       data-voice-byok-provider={entry.provider}
       style={{
         ...PROVIDER_ROW_STYLE,
@@ -309,7 +311,7 @@ function ProviderKeyRow({
             void onRemoveKey(entry.provider).then(
               () => {
                 onConfirmingRemoveChange(false);
-                labelRef.current?.focus();
+                focusAfterConfirm(labelRef.current, rowRef.current);
               },
               (err: unknown) => {
                 setRemoveError(err instanceof Error ? err.message : webT("settings.voice.byok.removeFailed"));
@@ -370,12 +372,24 @@ function ProviderKeyRow({
   );
 }
 
+/** The provider rows' tray, which holds the one provider whose key removal is being confirmed. */
+function SingleConfirm({
+  children,
+}: {
+  readonly children: (
+    confirming: LiveVoiceByokProvider | null,
+    setConfirming: (provider: LiveVoiceByokProvider | null) => void,
+  ) => ReactNode;
+}) {
+  const [confirming, setConfirming] = useState<LiveVoiceByokProvider | null>(null);
+  return <div style={PROVIDER_TRAY_STYLE}>{children(confirming, setConfirming)}</div>;
+}
+
 export function LiveVoiceByokCard() {
   const webT = useWebT();
   const state = useLiveVoiceByokConfig();
   const [busy, setBusy] = useState(false);
   const [cardError, setCardError] = useState<string | null>(null);
-  const [confirmingRemove, setConfirmingRemove] = useState<LiveVoiceByokProvider | null>(null);
   const [liveVoices, setLiveVoices] = useState<
     Partial<Record<LiveVoiceByokProvider, readonly LiveVoiceVoiceOption[]>>
   >({});
@@ -547,31 +561,34 @@ export function LiveVoiceByokCard() {
 
       <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
         <span style={text(12, MUTED, 500)}>{webT("settings.voice.byok.keysHeading")}</span>
-        <div style={PROVIDER_TRAY_STYLE}>
-          {providers.map((entry, idx) => (
-            <ProviderKeyRow
-              key={entry.provider}
-              entry={entry}
-              first={idx === 0}
-              selectedVoice={settings.voices[entry.provider] ?? entry.defaultVoice}
-              extraVoices={liveVoices[entry.provider]}
-              busy={busy}
-              confirmingRemove={confirmingRemove === entry.provider}
-              onConfirmingRemoveChange={(open) => setConfirmingRemove(open ? entry.provider : null)}
-              onVoiceChange={(provider, voiceId) => {
-                void commitSettings({
-                  ...settings,
-                  voices: { ...settings.voices, [provider]: voiceId },
-                });
-              }}
-              onRefreshVoices={(provider) => {
-                void handleRefreshVoices(provider);
-              }}
-              onSaveKey={handleSaveKey}
-              onRemoveKey={handleRemoveKey}
-            />
-          ))}
-        </div>
+        {/* Mounted with the config: another host's config never inherits an open confirmation. */}
+        {config ? (
+          <SingleConfirm>
+            {(confirmingRemove, setConfirmingRemove) => providers.map((entry, idx) => (
+              <ProviderKeyRow
+                key={entry.provider}
+                entry={entry}
+                first={idx === 0}
+                selectedVoice={settings.voices[entry.provider] ?? entry.defaultVoice}
+                extraVoices={liveVoices[entry.provider]}
+                busy={busy}
+                confirmingRemove={confirmingRemove === entry.provider}
+                onConfirmingRemoveChange={(open) => setConfirmingRemove(open ? entry.provider : null)}
+                onVoiceChange={(provider, voiceId) => {
+                  void commitSettings({
+                    ...settings,
+                    voices: { ...settings.voices, [provider]: voiceId },
+                  });
+                }}
+                onRefreshVoices={(provider) => {
+                  void handleRefreshVoices(provider);
+                }}
+                onSaveKey={handleSaveKey}
+                onRemoveKey={handleRemoveKey}
+              />
+            ))}
+          </SingleConfirm>
+        ) : null}
       </div>
 
       {cardError ? (
