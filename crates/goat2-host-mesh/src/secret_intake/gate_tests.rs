@@ -478,6 +478,58 @@ async fn a_failed_removal_is_tried_again() {
     worker.await.unwrap();
 }
 
+/// The ledger could not take the revoke itself. No list and no snapshot arrives after that. Only time passes.
+#[tokio::test(start_paused = true)]
+async fn a_revoke_that_could_not_be_written_down_is_tried_again() {
+    for of_node in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let intake = Arc::new(host(dir.path()));
+        intake.set_remove_answer(Box::new(|_| true));
+        let worker = tokio::spawn(retry_removals(Arc::downgrade(&intake), || NOW));
+        burn(&intake, "req_1", "phone", of_node.then_some("node"));
+        intake.compare_phones(Some(&listed(&[])), NOW);
+        intake.compare_nodes(&listed(&["node"]), NOW);
+        burn(&intake, "req_2", "other", of_node.then_some("node"));
+        let pragma = |sql| intake.ledger().unwrap().lock().execute_batch(sql).unwrap();
+        pragma("PRAGMA query_only=ON");
+        if of_node {
+            intake.compare_nodes(&listed(&[]), NOW);
+        } else {
+            intake.compare_phones(Some(&listed(&[])), NOW);
+        }
+        assert!(blocked(&intake));
+        tokio::time::sleep(std::time::Duration::from_secs(120)).await;
+        assert!(blocked(&intake));
+        pragma("PRAGMA query_only=OFF");
+        for _ in 0..700 {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        }
+        assert!(!blocked(&intake), "of_node {of_node}");
+        drop(intake);
+        worker.await.unwrap();
+    }
+}
+
+/// The session with Pen ended after a failed comparison. Its old list says nothing any more.
+#[tokio::test(start_paused = true)]
+async fn an_outdated_machine_list_is_not_compared_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let intake = Arc::new(host(dir.path()));
+    intake.set_remove_answer(Box::new(|_| true));
+    let worker = tokio::spawn(retry_removals(Arc::downgrade(&intake), || NOW));
+    burn(&intake, "req_1", "phone", Some("node"));
+    intake.compare_phones(Some(&listed(&[])), NOW);
+    let pragma = |sql| intake.ledger().unwrap().lock().execute_batch(sql).unwrap();
+    pragma("PRAGMA query_only=ON");
+    intake.compare_nodes(&listed(&[]), NOW);
+    intake.forget_nodes();
+    pragma("PRAGMA query_only=OFF");
+    tokio::time::sleep(std::time::Duration::from_secs(900)).await;
+    assert!(blocked(&intake));
+    drop(intake);
+    worker.await.unwrap();
+}
+
 #[tokio::test(start_paused = true)]
 async fn the_retry_ends_with_the_intake_also_while_something_is_left() {
     let dir = tempfile::tempdir().unwrap();

@@ -162,7 +162,7 @@ export abstract class FakeHostState {
   /** create_phone_invite calls the host took (tests read them). */
   phoneInviteCalls = 0;
   protected phoneSubs = new Set<string>();
-  protected machineCheckRun: string | null = null;
+  protected machineCheck: { readonly runId: string; readonly phoneName: string; readonly code: string; readonly expiresAt: number } | null = null;
   protected onePassword: FakeOnePassword | null = null;
   protected phoneList: PhoneRow[] = [];
   protected phoneInvite: PhoneInvite | null = null;

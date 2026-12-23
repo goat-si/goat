@@ -529,6 +529,27 @@ class SecretAnswerFlowTest {
         assertTrue(sent.isEmpty())
     }
 
+    /** A hub can write the refusal itself and hold back the offer afterwards. The value must not go to it in plain then. */
+    @Test
+    fun aRefusalAfterTheEnvelopeLeftEndsTheRequest() = runTest {
+        for (reason in listOf(SealedSendResult.Reason.REFUSED, SealedSendResult.Reason.NOT_CONNECTED)) {
+            val sender = object : SecretEnvelopeSender {
+                override fun state(path: SecretAnswerPath, request: SecretOfferBinding?, offer: SecretIntakeOffer?) = SealingState.READY
+                override suspend fun send(
+                    path: SecretAnswerPath, request: SecretOfferBinding, offer: SecretIntakeOffer, reply: InboxSecretReply, reason: String, mayLeave: () -> Boolean,
+                ): SealedSendResult = if (mayLeave()) SealedSendResult.NotSent(answer) else error("the card is open")
+                private val answer = reason
+            }
+            val flow = flow(connections(Calls(reported(SecretRouteTrustTier.LOCAL, offer = offer())), throughHub = true, sender = sender)).also { it.check() }
+            flow.submitDraft()
+            // Without a connection nothing went out, so the person can try again.
+            val isFinal = reason == SealedSendResult.Reason.REFUSED
+            assertEquals("$reason", isFinal, flow.isOver)
+            assertEquals("$reason", !isFinal, flow.draft.hasValue)
+        }
+        assertTrue(sent.isEmpty())
+    }
+
     @Test
     fun aSealedRouteTakesNoReferenceAndNoVaultSave() = runTest {
         val sender = Sender()

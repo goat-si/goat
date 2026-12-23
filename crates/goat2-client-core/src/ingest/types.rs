@@ -144,7 +144,7 @@ pub enum HostFrameRouteKind {
     BoardUpdate,
 }
 
-/// All 87 canonical [`HostFrameRouteKind`] variants in contract declaration order.
+/// All canonical [`HostFrameRouteKind`] variants in contract declaration order.
 pub const ALL_HOST_FRAME_ROUTE_KINDS: [HostFrameRouteKind; 89] = [
     HostFrameRouteKind::Projects,
     HostFrameRouteKind::ThreadGroups,

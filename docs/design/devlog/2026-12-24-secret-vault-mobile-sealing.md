@@ -32,8 +32,8 @@ to be on that computer. The person answers on the phone, because only the phone 
 
 ## Deleting what a removed phone sent
 
-Removing a phone or machine now deletes its unused answers at once. If that fails, the scope stays blocked and the
-deletion is tried again after 1, 5, 30 and 60 seconds, then every 5 minutes. An answer that is being stored while its
+Removing a phone or machine now deletes its unused answers at once. If the removal cannot be written down or the
+deletion fails, the scope stays blocked and both are tried again after 1, 5, 30 and 60 seconds, then every 5 minutes. An answer that is being stored while its
 phone is removed is deleted as well.
 
 ## 1Password accounts
@@ -63,6 +63,12 @@ sealed answer is never sent to such a target.
 - A sealed answer without a clear reply is not sent again. The person declines, and the agent asks again.
 - On Android, a checked computer with really changed keys has to be paired again in Settings.
 - 1Password documents no failure texts for op. Only a clear match gives "signed out" or "vault not found".
+
+## Review
+
+An independent review by Claude Opus 5.6 passed at ee3742def2 with no P0 or P1. Its P2 and three P3 are fixed with tests
+where behaviour changed: a removal that the ledger could not take was never tried again, a hub with the key of the target
+was refused on iOS only, and Android let the person answer again after a refusal that a hub can write itself.
 
 ## Verification
 

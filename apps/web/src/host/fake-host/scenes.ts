@@ -426,13 +426,13 @@ export abstract class FakeHostScenes extends FakeHostState {
   }
   /** A paired phone checks this computer: its window shows six digits. */
   showMachineCheck(check: { readonly runId: string; readonly phoneName: string; readonly code: string; readonly expiresAt: number }) {
-    this.machineCheckRun = check.runId;
+    this.machineCheck = check;
     for (const subId of this.phoneSubs) this.emit({ type: "machine_check_code", subId, ...check });
   }
   endMachineCheck() {
-    const runId = this.machineCheckRun;
-    this.machineCheckRun = null;
-    if (runId !== null) for (const subId of this.phoneSubs) this.emit({ type: "machine_check_ended", subId, runId });
+    const check = this.machineCheck;
+    this.machineCheck = null;
+    if (check !== null) for (const subId of this.phoneSubs) this.emit({ type: "machine_check_ended", subId, runId: check.runId });
   }
   serveOnePassword(accounts: FakeOnePassword) {
     this.onePassword = accounts;

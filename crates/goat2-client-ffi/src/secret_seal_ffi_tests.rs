@@ -243,7 +243,8 @@ fn only_a_checked_machine_with_unchanged_keys_is_pinned() {
     // The hub's own record under the target's id, or the target's id claimed by the hub.
     for same in [
         record("env-b", "node-h", "key-h"),
-        record("env-h", "node-b", "key-b"),
+        record("env-h", "node-b", "key-h"),
+        record("env-h", "node-h", "key-b"),
     ] {
         assert!(!machine_pin_is_valid(
             pin(DirectPaired),

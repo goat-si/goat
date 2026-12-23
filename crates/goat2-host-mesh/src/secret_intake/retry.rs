@@ -1,4 +1,4 @@
-//! Tries again to delete the values of removed phones and machines that could not be deleted at once.
+//! Tries again when a removed phone or machine could not be written down, or its values could not be deleted.
 
 use std::sync::Weak;
 use std::time::Duration;
@@ -44,8 +44,8 @@ pub async fn retry_removals(intake: Weak<SecretIntake>, now_ms: fn() -> i64) {
                 return;
             };
             // Deletes files and writes the ledger.
-            let left = tokio::task::spawn_blocking(move || intake.remove_revoked(now_ms())).await;
-            if matches!(left, Ok(0)) {
+            let done = tokio::task::spawn_blocking(move || intake.try_again(now_ms())).await;
+            if matches!(done, Ok(true)) {
                 break;
             }
         }

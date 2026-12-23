@@ -277,7 +277,9 @@ pub fn machine_pin_is_valid(
         && pin.node_id == target.node_id
         && pin.noise_pub_b64 == target.noise_pub_b64;
     let is_hub = hub.is_some_and(|hub| {
-        hub.environment_id == target.environment_id || hub.node_id == target.node_id
+        hub.environment_id == target.environment_id
+            || hub.node_id == target.node_id
+            || hub.noise_pub_b64 == target.noise_pub_b64
     });
     known && complete && same && !is_hub
 }

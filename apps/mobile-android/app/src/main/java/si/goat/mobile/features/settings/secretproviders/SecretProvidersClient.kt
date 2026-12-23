@@ -93,7 +93,7 @@ internal class LiveSecretProvidersClient(
     private companion object {
         const val CALL_TIMEOUT_MS = 15_000L
 
-        /** The computer gives 1Password 45 seconds, because a person may have to unlock it there. */
+        /** The computer gives 1Password 25 seconds, because a person may have to unlock it there. */
         const val TEST_TIMEOUT_MS = 60_000L
     }
 }

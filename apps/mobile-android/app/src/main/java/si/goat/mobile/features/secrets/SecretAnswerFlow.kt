@@ -244,7 +244,10 @@ internal class SecretAnswerFlow(
         when (val result = sender.send(path, request, offer, reply, reason) { (!retired).also { envelopeLeft = it } }) {
             SealedSendResult.Sent -> draft.sealedDelivered()
             SealedSendResult.Unclear -> draft.sealedUnclear()
-            is SealedSendResult.NotSent -> {
+            is SealedSendResult.NotSent -> if (envelopeLeft && result.reason != SealedSendResult.Reason.NOT_CONNECTED) {
+                // The hub can write a refusal itself. The value must not go out a second time, least of all plain.
+                draft.sealedUnclear()
+            } else {
                 draft.sealingStopped()
                 notice = when (result.reason) {
                     SealedSendResult.Reason.CANCELLED -> SecretFlowNotice.SEAL_CANCELLED
