@@ -53,7 +53,8 @@ The count is apps in Connected, channels included. The dot shows for Sign in aga
   - `personal_plan_confirm`: empty box, button off until it is ticked. `commercial_or_api_confirm`: a plain yes. `local_only`: no question.
   - `free_gemini_blocked`: never connects. The words follow `reason`. Only `gemini_api_key_unverified_billing` with `canAttestPaidGeminiKey` offers
     the statement about a paid key, and the question about the transfer still follows.
-  - The yes goes to `POST /api/connectors/google-ai-transfer/consent` before the browser opens. 404, 405 and 501 mean an older computer and go on.
+  - The yes goes to `POST /api/connectors/google-ai-transfer/consent` before the browser opens. Since Beta .27 any refusal, 404, 405 and 501 included, stops the
+    sign-in ([release gate](./2026-12-24-and-b27-apps-hub-google-gate.md)).
   - `accountId` is never read, so it cannot reach the screen.
 - An app with `unavailableReason` shows "Not available yet" and offers nothing. For a catalog without any newer field, Figma and Apple Apps count as
   unavailable too.
