@@ -161,6 +161,7 @@ async fn a_forced_rust_and_one_without_go_keep_trying() {
         );
         tokio::time::timeout(Duration::from_secs(10), async {
             while spawner.spawns.load(Ordering::SeqCst) <= 2 * MAX_RUST_START_FAILURES as usize {
+                // discipline-allow: test-fixed-sleep polls a counter inside a bounded timeout
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         })
@@ -222,12 +223,14 @@ async fn after_a_fallback_a_service_that_stays_away_gives_way_to_a_child() {
             // it exits at once here, and is started again although the service is installed
             tokio::time::timeout(Duration::from_secs(10), async {
                 while spawner.spawns.load(Ordering::SeqCst) < 2 {
+                    // discipline-allow: test-fixed-sleep polls a counter inside a bounded timeout
                     tokio::time::sleep(Duration::from_millis(5)).await;
                 }
             })
             .await
             .expect("goat2-pen ran as a child");
         } else {
+            // discipline-allow: test-fixed-sleep a window in which no spawn may happen, no fake child is waited for
             tokio::time::sleep(interval * 10 * MAX_RUST_STANDBY_PROBES).await;
             assert_eq!(spawner.spawns.load(Ordering::SeqCst), 0);
         }
