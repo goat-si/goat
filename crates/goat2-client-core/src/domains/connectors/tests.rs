@@ -599,7 +599,7 @@ fn a_closed_app_stays_closed_whatever_the_app_reports() {
         let closed = with(entry("a"), "unavailableReason", reason);
         let projection = project(
             host(vec![closed], vec![]),
-            json!({ "localStates": { "app:a": "cancelled" } }),
+            json!({ "localStates": { "app:a": "connecting" } }),
         );
         assert_eq!(only(&projection).state, State::NotConnected);
         assert!(only(&projection).allowed_actions.is_empty());
@@ -609,5 +609,73 @@ fn a_closed_app_stays_closed_whatever_the_app_reports() {
                 .iter()
                 .all(|s| s.kind != ConnectAppsSectionKind::Recommended)
         );
+    }
+}
+
+fn as_json(projection: &ConnectAppsProjection) -> Value {
+    serde_json::to_value(projection).expect("serializes")
+}
+
+#[test]
+fn unreadable_provider_rules_do_not_follow_a_looser_computer() {
+    let local = json!({ "policy": "local_only", "providerId": "p", "planTier": "t" });
+    for (map, expected) in [
+        (json!([]), "personal_plan_confirm"),
+        (json!("text"), "personal_plan_confirm"),
+        (json!({}), "local_only"),
+        (Value::Null, "local_only"),
+    ] {
+        let mut snapshot = host(vec![], vec![]);
+        snapshot["googleAiTransfer"] = local.clone();
+        snapshot["googleAiTransferPerProvider"] = map.clone();
+        let projected = as_json(&project(snapshot, json!({})));
+        assert_eq!(
+            projected["googleAiTransferUnlistedProvider"]["policy"], expected,
+            "{map}"
+        );
+    }
+}
+
+#[test]
+fn a_declined_install_starts_again_from_the_catalog_entry() {
+    let google = with(entry("gmail"), "requiresAppRegistration", json!(true));
+    let mut record = with(
+        connector("gmail", "disabled", "stopped"),
+        "enabled",
+        json!(false),
+    );
+    record["spec"]["oauth_supported"] = json!(false);
+    let mut snapshot = host(vec![google], vec![record]);
+    let projection = project(snapshot.clone(), json!({}));
+    assert_eq!(only(&projection).allowed_actions, [Action::SetUpClient]);
+
+    snapshot["ownClientIds"] = json!(["gmail"]);
+    let projected = as_json(&project(snapshot, json!({})));
+    assert_eq!(
+        projected["items"][0]["allowedActions"],
+        json!(["connect", "change_client"])
+    );
+    assert_eq!(projected["items"][0]["setup"], Value::Null);
+    assert_eq!(projected["items"][0]["clientChange"]["installFirst"], true);
+}
+
+#[test]
+fn the_approval_that_expires_last_is_offered() {
+    let mut snapshot = host(vec![entry("a")], vec![]);
+    let preview = |id: &str, expires: i64| {
+        json!({
+            "kind": "install_preview", "approvalId": id, "approvalHash": "h", "connectorId": "a",
+            "expiresAtMs": expires,
+        })
+    };
+    for order in [
+        [preview("z", 1), preview("b", 3), preview("y", 2)],
+        [preview("b", 3), preview("z", 1), preview("y", 2)],
+    ] {
+        snapshot["pendingApprovals"] = json!(order);
+        let projected = as_json(&project(snapshot.clone(), json!({})));
+        let approval = &projected["items"][0]["approval"];
+        assert_eq!(approval["approvalId"], "b");
+        assert_eq!(approval["expiresAtMs"], 3);
     }
 }

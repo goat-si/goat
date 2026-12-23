@@ -191,20 +191,34 @@ fn channel(object: &Object) -> Option<Channel> {
     })
 }
 
+/// Waiting installs by connector ID. Of several for one connector, the one that expires last counts.
 fn install_approvals(root: &Object) -> BTreeMap<String, ConnectAppApproval> {
+    let mut out: BTreeMap<String, ConnectAppApproval> = BTreeMap::new();
     let list = root.get("pendingApprovals").and_then(Value::as_array);
-    list.into_iter()
-        .flatten()
-        .filter_map(Value::as_object)
-        .filter(|object| string(object, "kind").as_deref() == Some("install_preview"))
-        .filter_map(|object| {
-            let approval = ConnectAppApproval {
-                approval_id: string(object, "approvalId")?,
-                approval_hash: string(object, "approvalHash")?,
-            };
-            Some((string(object, "connectorId")?, approval))
-        })
-        .collect()
+    for object in list.into_iter().flatten().filter_map(Value::as_object) {
+        if string(object, "kind").as_deref() != Some("install_preview") {
+            continue;
+        }
+        let (Some(id), Some(approval_id), Some(approval_hash)) = (
+            string(object, "connectorId"),
+            string(object, "approvalId"),
+            string(object, "approvalHash"),
+        ) else {
+            continue;
+        };
+        let approval = ConnectAppApproval {
+            approval_id,
+            approval_hash,
+            expires_at_ms: object.get("expiresAtMs").and_then(Value::as_i64),
+        };
+        if out
+            .get(&id)
+            .is_none_or(|seen| seen.expires_at_ms < approval.expires_at_ms)
+        {
+            out.insert(id, approval);
+        }
+    }
+    out
 }
 
 /// Lists by connector ID under `key`.

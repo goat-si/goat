@@ -71,6 +71,7 @@ pub(super) struct Transfers {
     /// Set when the host sent bot rules in a shape that cannot be read. It then holds for every bot.
     unreadable_bots: Option<State>,
     pub per_provider: BTreeMap<String, State>,
+    pub unlisted_provider: State,
 }
 
 impl Transfers {
@@ -98,13 +99,17 @@ pub(super) fn parse(root: &Map<String, Value>) -> Transfers {
             .map(|(id, state)| (id.clone(), transfer(Some(state), fallback)))
             .collect()
     };
+    let unreadable = |key: &str| {
+        root.get(key)
+            .filter(|map| !map.is_null() && !map.is_object())
+            .map(|_| plain(fallback))
+    };
     Transfers {
-        machine,
         per_bot: by_key("googleAiTransferPerBot"),
-        unreadable_bots: root
-            .get("googleAiTransferPerBot")
-            .filter(|bots| !bots.is_null() && !bots.is_object())
-            .map(|_| plain(fallback)),
+        unreadable_bots: unreadable("googleAiTransferPerBot"),
+        unlisted_provider: unreadable("googleAiTransferPerProvider")
+            .unwrap_or_else(|| machine.clone()),
+        machine,
         per_provider: by_key("googleAiTransferPerProvider"),
     }
 }

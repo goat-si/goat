@@ -68,9 +68,10 @@ pub enum ConnectAppAction {
     AddOnComputer,
     /// Save the person's own OAuth client, install when `install_first` says so, then sign in.
     SetUpClient,
-    /// Replace the saved OAuth client ID, with the slots of `SetUpClient`, then sign in.
+    /// Replace the saved OAuth client ID (`client_change`), install when it says so, then sign in.
     ChangeClient,
-    /// Start a sign-in. Pass the ID of the account that needs it.
+    /// Start a sign-in. Pass the ID of the account that needs it, or of the default account when none does. Without an ID
+    /// the host signs in an account named `default`.
     SignIn,
     /// Finish a running sign-in with the address the browser ended on.
     PasteCallback,
@@ -142,6 +143,8 @@ pub enum ConnectAppKind {
 pub enum ConnectAppSetupKind {
     /// Sign-in works only after a person enters their own OAuth client ID.
     NeedsClientSetup,
+    /// A client ID is saved and can be replaced.
+    ChangeClient,
 }
 
 /// What a person has to agree to before Google Workspace data may go to an AI model.
@@ -189,7 +192,7 @@ pub struct GoogleAiTransferState {
     pub paid_gemini_key_attested: bool,
 }
 
-/// What a person has to enter before sign-in can start.
+/// The person's own OAuth client: what to enter, and where it goes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConnectAppSetup {
@@ -219,6 +222,8 @@ pub struct ConnectAppAccount {
 pub struct ConnectAppApproval {
     pub approval_id: String,
     pub approval_hash: String,
+    /// The host refuses a decision after this time.
+    pub expires_at_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -245,7 +250,10 @@ pub struct ConnectAppItem {
     /// Counted in `needs_reauth_count`. Also true for a working app with one signed-out account.
     pub needs_reauth: bool,
     pub allowed_actions: Vec<ConnectAppAction>,
+    /// Set while sign-in cannot start without it.
     pub setup: Option<ConnectAppSetup>,
+    /// Set together with `ChangeClient`.
+    pub client_change: Option<ConnectAppSetup>,
     /// A person has to agree that data goes from Google to an AI model before the Google sign-in starts. True for every
     /// Google Workspace app, in every state.
     pub requires_google_ai_transfer_consent: bool,
@@ -352,9 +360,10 @@ pub struct ConnectAppsProjection {
     pub items: Vec<ConnectAppItem>,
     /// The rule for the bot in the query, or for the computer.
     pub google_ai_transfer: GoogleAiTransferState,
-    /// Rules of other providers by the host's key, such as `live-voice:openai`. One without an entry follows
-    /// `google_ai_transfer`.
+    /// Rules of other providers by the host's key, such as `live-voice:openai`.
     pub google_ai_transfer_per_provider: BTreeMap<String, GoogleAiTransferState>,
+    /// The rule for a provider that is not in that map.
+    pub google_ai_transfer_unlisted_provider: GoogleAiTransferState,
     /// Records left out because they have no usable ID.
     pub skipped_record_count: usize,
 }

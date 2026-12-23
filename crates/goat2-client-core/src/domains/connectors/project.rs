@@ -8,9 +8,10 @@ use super::query::{ConnectAppLocalState, ConnectAppsQuery};
 use super::state::{HostState, connector_state, with_local};
 use super::taxonomy;
 use super::types::{
-    ConnectAppCategory, ConnectAppItem, ConnectAppKind, ConnectAppState, ConnectAppStateReason,
-    ConnectAppsCategoryCount, ConnectAppsEmptyReason, ConnectAppsMachine, ConnectAppsProjection,
-    ConnectAppsSection, ConnectAppsSectionKind, ConnectAppsStatus, ConnectAppsView,
+    ConnectAppAction, ConnectAppCategory, ConnectAppItem, ConnectAppKind, ConnectAppSetupKind,
+    ConnectAppState, ConnectAppStateReason, ConnectAppsCategoryCount, ConnectAppsEmptyReason,
+    ConnectAppsMachine, ConnectAppsProjection, ConnectAppsSection, ConnectAppsSectionKind,
+    ConnectAppsStatus, ConnectAppsView,
 };
 use super::wire::{CatalogEntry, Channel, Connector, Snapshot};
 
@@ -103,6 +104,7 @@ pub(super) fn project(
         items: shown,
         google_ai_transfer: google.for_bot(query.bot_id.as_deref()).clone(),
         google_ai_transfer_per_provider: google.per_provider.clone(),
+        google_ai_transfer_unlisted_provider: google.unlisted_provider.clone(),
         skipped_record_count: snapshot.map_or(0, |s| s.skipped),
     }
 }
@@ -201,7 +203,12 @@ fn app_item(
             unavailable.or(Some(ConnectAppStateReason::NotInstalled)),
         ),
     };
-    let local = query.local_states.get(&key).copied();
+    // Nothing can be running for an app that is closed.
+    let local = query
+        .local_states
+        .get(&key)
+        .copied()
+        .filter(|_| connector.is_some() || unavailable.is_none());
     let facts = AppFacts {
         entry,
         connector,
@@ -213,9 +220,12 @@ fn app_item(
         has_approval: approval.is_some(),
         local,
     };
-    // Nothing can be running for an app that is closed.
-    let local = local.filter(|_| connector.is_some() || unavailable.is_none());
     let (state, state_reason) = with_local(host, local);
+    let allowed_actions = if query.offline {
+        Vec::new()
+    } else {
+        facts.actions()
+    };
     let known = entry.and_then(|e| taxonomy::known(&e.id));
     let consent = host.state == ConnectAppState::NeedsReconsent;
     let is_google = google::is_google_workspace(entry, connector);
@@ -247,11 +257,10 @@ fn app_item(
         state,
         state_reason,
         needs_reauth: host.needs_reauth,
-        allowed_actions: if query.offline {
-            Vec::new()
-        } else {
-            facts.actions()
-        },
+        client_change: allowed_actions
+            .contains(&ConnectAppAction::ChangeClient)
+            .then(|| facts.client(ConnectAppSetupKind::ChangeClient)),
+        allowed_actions,
         setup: facts.setup(),
         requires_google_ai_transfer_consent: is_google,
         google_ai_transfer_policy: transfer.policy,
@@ -323,6 +332,7 @@ fn channel_item(
             vec![channel_action(platform)]
         },
         setup: None,
+        client_change: None,
         requires_google_ai_transfer_consent: false,
         google_ai_transfer_policy: transfer.policy,
         google_ai_transfer_fingerprint: transfer.fingerprint,

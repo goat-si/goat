@@ -53,21 +53,22 @@ impl AppFacts<'_> {
 
     /// What a person has to enter first. `None` once a sign-in has worked or the app says the client ID is saved.
     pub fn setup(&self) -> Option<ConnectAppSetup> {
-        let entry = self.entry?;
-        if !self.own_client()
+        let ready = !self.own_client()
             || self.unavailable()
             || self.client_configured
-            || self.connector.is_some_and(was_signed_in)
-        {
-            return None;
-        }
-        Some(ConnectAppSetup {
-            kind: ConnectAppSetupKind::NeedsClientSetup,
-            provider: entry.google.then_some("google"),
+            || self.connector.is_some_and(was_signed_in);
+        (!ready).then(|| self.client(ConnectAppSetupKind::NeedsClientSetup))
+    }
+
+    /// Where the person's own OAuth client goes.
+    pub fn client(&self, kind: ConnectAppSetupKind) -> ConnectAppSetup {
+        ConnectAppSetup {
+            kind,
+            provider: self.entry.filter(|entry| entry.google).map(|_| "google"),
             required_secret_slots: vec!["oauth_client_id"],
             optional_secret_slots: vec!["oauth_client_secret"],
             install_first: self.needs_install(),
-        })
+        }
     }
 
     /// `ready` once the client is set up. A saved client ID can be wrong, so it can be replaced.
@@ -88,7 +89,8 @@ impl AppFacts<'_> {
             } else {
                 Action::AddOnComputer
             }]
-        } else if self.oauth {
+        } else if self.entry.is_some_and(|entry| entry.oauth_supported) {
+            // Installing replaces the record, so the catalog entry decides here.
             self.with_client(Action::Connect)
         } else {
             vec![Action::Install]
