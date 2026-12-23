@@ -1,7 +1,6 @@
 package si.goat.mobile
 
 import android.net.Uri
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -33,15 +32,12 @@ import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.features.devtools.CoreValueResult
-import si.goat.mobile.features.richcontent.LocalRichContentScope
 import si.goat.mobile.features.richcontent.RichContentScope
 import si.goat.mobile.features.richcontent.media.loadAttachment
-import si.goat.mobile.features.threads.AttachmentKind
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.ComposerSelection
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
 import si.goat.mobile.features.threads.ThreadListStatus
-import si.goat.mobile.features.threads.detail.ThreadAttachmentStrip
 import si.goat.mobile.features.threads.detail.ThreadComputerUseGrantSlot
 import si.goat.mobile.features.threads.detail.ThreadDraftEntry
 import si.goat.mobile.features.threads.detail.ThreadDraftHandOver
@@ -59,7 +55,7 @@ class Beta26ThreadScreenPartsTest : Beta23BranchingHarness() {
     private val app get() = RuntimeEnvironment.getApplication()
 
     /** A computer that is asked for attachments. It does not have a waiting file. */
-    private class Host(private val base: GoatRichContentHost = PreviewRichContentHost()) : GoatRichContentHost by base {
+    internal class Host(private val base: GoatRichContentHost = PreviewRichContentHost()) : GoatRichContentHost by base {
         val asked = CopyOnWriteArrayList<String>()
         override suspend fun loadThreadAttachment(environmentId: String, threadId: String?, attachmentId: String): HostCallResult<HostMediaPayload> {
             asked += attachmentId
@@ -92,20 +88,6 @@ class Beta26ThreadScreenPartsTest : Beta23BranchingHarness() {
         assertTrue("The computer is not asked", host.asked.isEmpty())
         scope.loadAttachment(app, MessageAttachmentRef("minted", "a.png", "image/png", 3))
         assertEquals(listOf("minted"), host.asked.toList())
-    }
-
-    @Test
-    fun a2_theRowOfAWaitingPhotoAsksThisPhone() {
-        val host = Host()
-        val opened = CopyOnWriteArrayList<String>()
-        shadowOf(app.contentResolver).registerInputStreamSupplier(Uri.parse("content://media/2")) { opened += "2"; ByteArrayInputStream(byteArrayOf(1)) }
-        val photo = ComposerAttachment("local-2", "photo.png", AttachmentKind.IMAGE, "1 B", "content://media/2", "image/png", 1)
-        shown({
-            CompositionLocalProvider(LocalRichContentScope provides RichContentScope(host, HUB, rawThread, "Mac")) { ThreadAttachmentStrip(listOf(photo)) }
-        }) {
-            eventually("The picture was read here") { opened.isNotEmpty() }
-            assertTrue(host.asked.isEmpty())
-        }
     }
 
     // ---- The composer is free while the files go up ----
