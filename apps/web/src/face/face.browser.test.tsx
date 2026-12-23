@@ -11,6 +11,7 @@ import { createMotionController } from "../motion/motionClock.ts";
 import type { Goat2SidebarCard } from "../sidebar/cardShell.ts";
 import { BotFaceDrawing, V1BotFaceForCards } from "./BotFaceV1.tsx";
 import { playFace, signalFace } from "./faceStage.ts";
+import { START_SEEDS } from "./startSeeds.ts";
 
 type Drawing = Parameters<typeof BotFaceDrawing>[0];
 const HERO: Drawing = { shape: "goat", color: "zinc", main: true, size: 140, place: "header", state: "idle", seed: "hero" };
@@ -395,6 +396,34 @@ it("keeps a working face moving on a resting page until another window has the f
   await pageRests(false);
   await windowFocus(focus, false);
   expect(sent.types()).toEqual(["stop", "start"]);
+});
+
+it("starts with another order of moves each time: on waking, with the slot won back, and back in view", async () => {
+  vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  const sent = vi.spyOn(Worker.prototype, "postMessage");
+  const mine: Drawing = { ...ROW, state: "working", since: 1 };
+  draw(mine);
+  await moves("row");
+  await pageRests(true);
+  expect(moving()).toEqual([]);
+  await pageRests(false);
+  await moves("row");
+  draw(mine, { ...mine, seed: "newer", since: 2 });
+  await moves("newer");
+  draw(mine);
+  await moves("row");
+  host.style.position = "absolute";
+  host.style.top = "-2000px";
+  await moves();
+  host.style.top = "0";
+  await moves("row");
+  const seeds = sent.mock.calls.flatMap(([message]: readonly unknown[]) => {
+    const { type, picture } = message as { type: string; picture?: { seed: string } };
+    return type === "start" && picture !== undefined ? [picture.seed] : [];
+  });
+  expect(seeds).toHaveLength(5);
+  expect(new Set(seeds).size).toBe(5);
+  for (const seed of seeds) expect(START_SEEDS).toContain(seed);
 });
 
 it("starts no engine on a resting page before it wakes", async () => {

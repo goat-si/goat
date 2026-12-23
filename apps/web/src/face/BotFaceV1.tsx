@@ -88,7 +88,7 @@ interface FaceLook {
   readonly place: BotFacePlace;
   /** The bot's name, said with what the face shows. */
   readonly title?: string | undefined;
-  /** The bot's id. It decides the order and timing of moves, so two bots do not move together. */
+  /** The bot's id. A face that shows another bot starts anew. */
   readonly seed?: string | null | undefined;
   /** A large preview: it moves whenever it is seen, beside the page's one moving face. */
   readonly alwaysAnimate?: boolean | undefined;
