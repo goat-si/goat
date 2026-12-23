@@ -54,6 +54,7 @@ import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.features.inbox.validatedHandoffSignInUrl
 import si.goat.mobile.features.richcontent.MessageLinkHandler
 import si.goat.mobile.features.richcontent.RichContentScope
 import si.goat.mobile.features.richcontent.RichContentWebLinks
@@ -72,6 +73,7 @@ import si.goat.mobile.features.richcontent.markdown.RustRichMarkdownNodeKind
 import si.goat.mobile.features.richcontent.markdown.RustRichMarkdownRunKind
 import si.goat.mobile.features.richcontent.markdown.RustRichMarkdownText
 import si.goat.mobile.features.richcontent.markdown.inlineMarkdown
+import si.goat.mobile.features.richcontent.media.tryOpenExternalPdfUrl
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
 import si.goat.mobile.features.threads.ThreadFeedSubagent
 import si.goat.mobile.features.threads.ThreadFeedSubagentStatus
@@ -83,6 +85,7 @@ import si.goat.mobile.features.threads.detail.ThreadFeedDisclosure
 import si.goat.mobile.features.threads.detail.ThreadFeedPresenter
 import si.goat.mobile.features.threads.detail.ThreadFeedRow
 import si.goat.mobile.features.threads.detail.ThreadFeedSourceResolver
+import si.goat.mobile.features.threads.detail.ThreadRequestWireParser
 import si.goat.mobile.features.threads.detail.ThreadSubagentTranscriptSheet
 import si.goat.mobile.features.threads.detail.ThreadWorkLocally
 import si.goat.mobile.features.threads.detail.ThreadWorkLocallyJournal
@@ -787,8 +790,12 @@ class Beta25ActiveTurnReentryTest : Beta22ThreadSteerSyncHarness() {
             assertTrue("Nobody else opens it: $href", RichContentWebLinks.open(app(), null, RichContentScope(PreviewGoatCoreClient(), HUB, raw, "Mac"), href))
             RichContentWebLinks.openBrowser(app(), href)
             openExternalHttpLink(app(), href)
+            assertFalse("A PDF in the message: $href", tryOpenExternalPdfUrl(app(), href))
+            assertFalse("The sign-in button in the thread: $href", ThreadRequestWireParser.isSafeHttpsUrl(href))
+            assertNull("The sign-in button in the inbox: $href", validatedHandoffSignInUrl(href))
         }
         assertEquals(null, activities.nextStartedActivity)
+        assertTrue(ThreadRequestWireParser.isSafeHttpsUrl("https://login.example.com/device"))
         RichContentWebLinks.openBrowser(app(), harmless.first())
         assertEquals(harmless.first(), activities.nextStartedActivity?.dataString)
         assertNull("The app itself refuses hidden letters", MainActivity.resolveIncomingDeepLinkUrl("https://goat.si/%70air"))
