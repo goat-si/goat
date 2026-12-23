@@ -115,6 +115,24 @@ NOT RUN: `cargo` (no Rust change).
 fleet and the two pinned lifted files). First-frame JS differs from the new base by the same bytes as in the table above;
 the coordinator accepted the gzip difference (reported). NOT RUN on this merge: the phone tests and the other web folders.
 
+### After lane M3 landed (#7106)
+
+`goat2` `2bbf04d3eb` merged into the branch as `542260e3d2`. Conflicts: neighbouring import lines in `deviceFold.ts` and
+`deriveRows.ts` (both sides kept) and the two ceilings. On that merge:
+
+- `client-runtime-nonshim-prod-files` 317 -> 311, `v1-seam-pkg-v1-imports` 74 -> 68.
+- `pnpm check:ratchets` exits 1 on one ratchet this branch does not touch: `rust-production-unwrap-expect` 1612 / 1610.
+  `goat2` `2bbf04d3eb` measures 1612 by itself. `8b555728e2` (#7099) added two `unwrap()` calls in
+  `crates/goat2-host-screen/src/screen/relay/tab_relay.rs` after #7098 had lowered the ceiling. The branch has no Rust
+  change. Every other ratchet passes.
+- `pnpm check:frontend --changed origin/goat2`, `pnpm lint:oxlint` and `pnpm -r typecheck` exit 0; discipline 0 findings.
+- `@goat2/client` 3200, `@goat2/client-runtime` 4898, `@goat2/shared` 1735 tests. Web unit, the folders with changed files:
+  2483 of 2487 passed; the other four (`DeviceSettingsScreen`, two in `projectSettingsMenu`, `checkpointRollback`) failed in
+  the loaded run and pass three times in a row when their files run alone (24 tests).
+- First-frame JS is smaller than the base in every start state, 37 B raw and 69 to 101 B gzip.
+
+NOT RUN on this merge: the phone tests.
+
 ## Open Gaps
 
 1. Wave M1-B, the 20 files above, once M2 and M3 are in `goat2`. `work-log/presentation` and `turnItemEntry` also need
