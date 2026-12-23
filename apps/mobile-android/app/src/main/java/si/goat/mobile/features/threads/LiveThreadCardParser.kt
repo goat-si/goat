@@ -5,6 +5,7 @@ import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.rpc.LiveGoatCoreClientFeedParser
 import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
 import si.goat.mobile.core.models.ThreadSummary
+import si.goat.mobile.features.bots.face.ThreadFaceFacts
 import si.goat.mobile.features.bots.string
 
 /**
@@ -214,7 +215,43 @@ internal object LiveThreadCardParser {
             isSettled = isSettled,
             snoozedUntilEpochMs = snoozedUntilMs,
             providerId = providerId,
+            face = faceFacts(obj, envId, rawStatus, isFenced || isFailedStartHold, localNodeIdToEnvId),
         ) to rawProjectId
+    }
+
+    /** The status and times of `wireShellWith` (apps/web/src/sidebar/cardShell.ts:349-458) for the bot's face. */
+    private fun faceFacts(
+        obj: JSONObject,
+        envId: String,
+        rawStatus: String,
+        isFailedCard: Boolean,
+        localNodeIdToEnvId: Map<String, String>,
+    ): ThreadFaceFacts {
+        // Reading a time is slow and there can be thousands of cards. Only a bot's own conversation needs these.
+        val isBotCard = obj.optNonNullString("botId").isNotEmpty()
+        fun time(key: String) = if (isBotCard) LiveGoatCoreClientProjections.parseRfc3339Ms(obj.optNonNullString(key)) else null
+        val hasAnswered = obj.optNonNullString("latestAnswerExcerpt").isNotEmpty() || obj.optBoolean("unread", false)
+        val status = when {
+            isFailedCard || obj.optJSONObject("workspace")?.optNonNullString("preparation") == "failed" -> ThreadFaceFacts.FAILED
+            rawStatus == "needs_you" -> ThreadFaceFacts.WAITING
+            rawStatus == ThreadFaceFacts.QUEUED || rawStatus == ThreadFaceFacts.RUNNING || rawStatus == ThreadFaceFacts.FAILED -> rawStatus
+            hasAnswered -> ThreadFaceFacts.COMPLETED
+            else -> ThreadFaceFacts.IDLE
+        }
+        val updatedAt = time("updatedAt")
+        val createdAt = time("createdAt")
+        val owners = listOfNotNull(obj.optJSONObject("parent"), obj.optJSONObject("launchedBy")).mapNotNull { owner ->
+            val threadId = owner.optNonNullString("threadId").trim().ifEmpty { return@mapNotNull null }
+            val nodeId = owner.optNonNullString("environmentId").trim().ifEmpty { null }
+            HostScopedThreadId.format(LiveGoatCoreClientProjections.canonicalizeMachineNodeId(nodeId, localNodeIdToEnvId) ?: envId, threadId)
+        }
+        return ThreadFaceFacts(
+            status = status,
+            runCompletedAtMs = if (status == ThreadFaceFacts.FAILED || status == ThreadFaceFacts.COMPLETED) time("latestRunCompletedAt") ?: updatedAt else null,
+            userMessageAtMs = time("latestUserMessageAt") ?: updatedAt.takeIf { createdAt == null },
+            createdAtMs = createdAt ?: time("lastActivityAt") ?: updatedAt,
+            ownerThreadIds = owners.distinct(),
+        )
     }
 
     internal fun resolveParentLink(

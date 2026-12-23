@@ -155,7 +155,7 @@ public struct WorkspaceShellView: View {
 
     private var cutoverBlockingView: some View {
         VStack(spacing: 16) {
-            GoatBotGlyphView(size: 40, inkColor: palette.icon.color, eyeColor: palette.screen.color)
+            BotDrawnFace(drawing: .goat(), size: 40)
             Text("Keychain cutover required")
                 .font(GoatTokens.Typography.headerTitle)
                 .foregroundStyle(palette.foreground.color)

@@ -43,6 +43,7 @@ import si.goat.mobile.designsystem.components.GoatFaceChoice
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.features.bots.BotRosterEntry
 import si.goat.mobile.features.bots.GoatBotRosterClient
+import si.goat.mobile.features.bots.face.BotFacePlace
 import si.goat.mobile.features.bots.tab.BotRosterAvatar
 import si.goat.mobile.features.bots.tab.BotsAvatarTabs
 import si.goat.mobile.features.bots.tab.BotsNewBotOptions
@@ -229,7 +230,7 @@ internal fun BotProfileEditorSheet(
                             stringResource(R.string.b21_bot_face_a11y, stringResource(faceLabel(shape))), draft.imageUrl == null && draft.avatar == shape, !busy,
                             onClick = { draft = draft.copy(avatar = shape, imageUrl = null, imageCrop = null) },
                         ) {
-                            BotRosterAvatar(BotRosterEntry("face", draft.name, avatar = shape, avatarColor = draft.color), 40.dp, false, false)
+                            BotRosterAvatar(BotRosterEntry("face", draft.name, avatar = shape, avatarColor = draft.color), 40.dp, false, false, place = BotFacePlace.STILL)
                         }
                     }
                 }
@@ -269,7 +270,7 @@ private fun Preview(draft: BotProfileDraft, roster: GoatBotRosterClient?, enviro
         "preview", draft.name, avatar = draft.avatar, avatarColor = draft.color,
         avatarImageUrl = draft.imageUrl, avatarCrop = draft.imageCrop,
     ),
-    80.dp, false, false, roster, environmentId,
+    80.dp, false, false, roster, environmentId, BotFacePlace.PREVIEW,
 )
 
 @Composable
