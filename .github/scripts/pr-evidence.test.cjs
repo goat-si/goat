@@ -54,13 +54,17 @@ test("waivers require a different authorized commenter and local negation", () =
   for (const association of ["OWNER", "MEMBER", "COLLABORATOR"]) assert.equal(e.hasOverride([{author_association: association, user: {login: "reviewer"}, body: "No UI changes"}], "author"), true);
   for (const c of [{author_association:"OWNER",user:{login:"AUTHOR"},body:"no gui"}, {author_association:"CONTRIBUTOR",user:{login:"other"},body:"no gui"}, {author_association:"MEMBER",user:{login:"other"},body:"No API changes. Add a UI screenshot"}]) assert.equal(e.hasOverride([c], "author"), false);
 });
-test("decision enforces completeness before evidence or waiver", () => {
+test("decision checks the head before the waiver and completeness before evidence", () => {
   const input = {paths:["apps/web/src/App.tsx"],count:1,headMatches:true,body:"",labels:[],comments:[],author:"author",baseRef:"goat2",number:e.NATIVE_EVIDENCE_FROM_PR};
   assert.equal(e.assess(input), "missing_screenshot");
   assert.equal(e.assess({...input, body:"![x](url)"}), null);
   assert.equal(e.assess({...input, labels:["ui-screenshot-waived"]}), null);
   assert.equal(e.assess({...input, paths:["docs/a.md"]}), null);
   assert.equal(e.assess({...input, headMatches:false, labels:["ui-screenshot-waived"]}), "incomplete_files");
+  // GitHub lists at most 3000 files: only the waiver decides such a pull request, never an uploaded screenshot.
+  assert.equal(e.assess({...input, count:4001, labels:["ui-screenshot-waived"]}), null);
+  assert.equal(e.assess({...input, count:4001}), "incomplete_files");
+  assert.equal(e.assess({...input, count:4001, body:"![x](url)", mobileEvidence:true}), "incomplete_files");
 });
 
 const mobileInput = {count: 1, headMatches: true, body: "", labels: [], comments: [], author: "author", mobileEvidence: false, baseRef: "goat2", number: e.NATIVE_EVIDENCE_FROM_PR};

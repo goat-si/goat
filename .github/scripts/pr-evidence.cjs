@@ -92,8 +92,11 @@ function assess({ paths, listedLength = paths.length, count, headMatches, body, 
   if (!Number.isInteger(NATIVE_EVIDENCE_FROM_PR) || NATIVE_EVIDENCE_FROM_PR <= 0) throw new TypeError("NATIVE_EVIDENCE_FROM_PR must be a positive integer");
   if (typeof baseRef !== "string" || baseRef === "") throw new TypeError("assess needs the pull request base ref");
   if (!Number.isInteger(number) || number <= 0) throw new TypeError("assess needs the pull request number");
-  if (isChangedFileListTruncated(count, listedLength, headMatches)) return "incomplete_files";
+  // A head that moved during the check fails even with the waiver. A list GitHub cut off (it returns at most 3000
+  // files) does not: the waiver covers every path, so a removal of thousands of files can still pass.
+  if (!headMatches) return "incomplete_files";
   if (labels.includes(WAIVER_LABEL)) return null;
+  if (isChangedFileListTruncated(count, listedLength, headMatches)) return "incomplete_files";
   const legacy = baseRef === LEGACY_BASE;
   const mobile = legacy && mobileProductionPathsChanged(paths);
   const native = number >= NATIVE_EVIDENCE_FROM_PR && nativeProductionPathsChanged(paths);
