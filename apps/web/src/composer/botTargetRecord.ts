@@ -1,4 +1,5 @@
 import type { ComposerContextRecord } from "@goat2/contracts-rs";
+import type { BotRowData } from "../host/store.ts";
 import type { OutboxEntry } from "../host/outbox.ts";
 import type { ComposerBotTarget } from "./composerDraftStore.ts";
 
@@ -13,4 +14,20 @@ export function botTargetRecord(target: ComposerBotTarget): ComposerContextRecor
 export function outboxBotTarget(entry: Pick<OutboxEntry, "contextRecords">): ComposerBotTarget | null {
   const record = entry.contextRecords?.find((candidate) => candidate.kind === "bot");
   return record?.kind === "bot" ? { botId: record.botId, name: record.name ?? record.botId } : null;
+}
+
+/** Whether this chat can address another bot. The host routes a message only between its own bots, so not from a chat on
+ * another machine or a Pool's. */
+export function chatAddressesBots(bot: BotRowData): boolean {
+  return bot.card?.machine === undefined && bot.poolProfile === undefined && bot.expectedPoolOwner === undefined;
+}
+
+/** Another bot than the chat's own, or null: a draft addressed to its own chat's bot is an ordinary message. */
+export function otherBotTarget(target: ComposerBotTarget | null, chatBotId: string): ComposerBotTarget | null {
+  return target !== null && target.botId !== chatBotId ? target : null;
+}
+
+/** A session command acts on one bot's session. Addressed to another bot it would reach it as words, or reset this one. */
+export function isSessionCommand(text: string): boolean {
+  return /^\/(?:clear|compact)$/i.test(text.trim());
 }

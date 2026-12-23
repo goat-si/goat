@@ -3,12 +3,12 @@
 // bubble. A face is drawn only for a resolved bot, so a bot and a working thread never look alike.
 import { useId, type ReactNode, type Ref } from "react";
 import { ArrowUpRightIcon, ChevronDownIcon, MessagesSquareIcon } from "~/components/solar";
-import { BotIdentityFace } from "../../face/BotIdentityFace.tsx";
-import type { BotIdentity } from "../../host/botIdentity.ts";
-import { useWebT } from "../../i18n/index.ts";
-import { cn } from "../../lib/utils";
-import { Button } from "../ui/button";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { BotIdentityFace } from "../face/BotIdentityFace.tsx";
+import type { BotIdentity } from "../host/botIdentity.ts";
+import { useWebT } from "../i18n/index.ts";
+import { cn } from "../lib/utils";
+import { Button } from "../components/ui/button";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
 
 export interface CrossThreadRowProps {
   readonly bot: BotIdentity | null;
@@ -35,7 +35,7 @@ export interface CrossThreadRowProps {
 export function CrossThreadRow(props: CrossThreadRowProps) {
   const t = useWebT();
   const bodyId = useId();
-  const { bot, expanded, onOpen } = props;
+  const { bot, expanded, onOpen, bodyRef } = props;
   const openLabel = t("chat.crossThread.open", { name: props.name });
   return (
     <div
@@ -97,7 +97,7 @@ export function CrossThreadRow(props: CrossThreadRowProps) {
           <TooltipPopup>{props.openDetail}</TooltipPopup>
         </Tooltip>
       </div>
-      <div id={bodyId} ref={props.bodyRef} hidden={!expanded} data-cross-thread-body="">
+      <div id={bodyId} ref={bodyRef} hidden={!expanded} data-cross-thread-body="">
         {expanded || props.keepMounted ? (
           <>
             <div className={cn("px-3 pt-1 pb-3", !props.keepMounted && "max-h-96 overflow-auto")}>{props.children}</div>

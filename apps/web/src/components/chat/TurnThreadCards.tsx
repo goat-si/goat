@@ -15,7 +15,7 @@ import { useQuietThreadShell, useTurnThreadCardPlace } from "../../state/entitie
 import { useTurnItemDetail, type TurnItemDetailSource } from "../../state/queries";
 import ChatMarkdown from "../ChatMarkdown.tsx";
 import { Button } from "../ui/button";
-import { CrossThreadRow } from "./CrossThreadRow";
+import { CrossThreadRow } from "../../timeline/CrossThreadRow.tsx";
 import { MESSAGE_HEADING_LEVEL } from "./TimelineRowParts";
 import { goatThreadCallOfItem } from "./goatThreadCalls";
 import type { MessagesTimelineRow } from "./MessagesTimeline.logic";

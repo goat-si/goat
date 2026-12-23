@@ -31,7 +31,7 @@ import { clock } from "../lib/format.ts";
 import { isBotChatDraft } from "../bot-home/botChatRows.ts";
 import { useBotChatRowsFilter } from "../bot-home/useBotChatRowsFilter.ts";
 import type { OutboxEntry } from "../host/outbox.ts";
-import { botTargetRecord, outboxBotTarget } from "../composer/botTargetRecord.ts";
+import { botTargetRecord, chatAddressesBots, isSessionCommand, otherBotTarget, outboxBotTarget } from "../composer/botTargetRecord.ts";
 import { ComposerBotTargetBar } from "../composer/ComposerBotTargetBar.tsx";
 import { BotChatTranscriptLayer, BotReplyChip, useBotChatPolish } from "../bot-home/BotChatPolish.tsx";
 import { BotEmptyState, isBotChatEmpty, seedEmptyDraft } from "../bot-home/BotEmptyState.tsx";
@@ -212,8 +212,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
   }, [modePending, bot.threadId, bot.card?.engine.runtimeMode]);
   const [modelPickerNonce, setModelPickerNonce] = useState(0);
   const rowsFilter = useBotChatRowsFilter(bot.botId, bot.card?.machine?.nodeId ?? null);
-  // The host routes a message to another bot only between its own bots: not from a chat on another machine or a Pool's.
-  const canAddressBots = bot.card?.machine === undefined && bot.poolProfile === undefined && bot.expectedPoolOwner === undefined;
+  const canAddressBots = chatAddressesBots(bot);
   const [confirmModel, setConfirmModel] = useState<{ alternateModifier?: boolean; draftSignature: string; sendAfter: boolean } | null>(null);
   useEffect(() => subscribeModelPickerToggle(() => { if (document.activeElement?.closest("[data-split-thread-pane]")) return false; setModelPickerNonce((n) => n + 1); return true; }), []);
   const timelinePrompts = (() => {
@@ -327,7 +326,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
     if (res.ok) setError(null);
     else setError(res.error?.message ?? webTForLocale("thread.clearSessionFailed", undefined, locale));
   };
-  const addressed = composer.botTarget !== null && composer.botTarget.botId !== bot.botId ? composer.botTarget : null;
+  const addressed = otherBotTarget(composer.botTarget, bot.botId);
   // While Enter answers this bot's question or edits its queue, the draft's recipient is not what it acts on.
   const shownTarget = editing === null && dock.active !== "question" ? addressed : null;
   const triggers = useV1ComposerTriggers({
@@ -487,12 +486,8 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
     }
     // A question in the dock: Enter answers it (Next question / Submit).
     if (dock.active === "question") { await dock.beforeSend(snapshot.text); return; }
-    const target = snapshot.botTarget !== null && snapshot.botTarget.botId !== bot.botId ? snapshot.botTarget : null;
-    // A session command acts on one bot's session. Typed here it would reach the other bot as words, or reset this one.
-    if (target && /^\/(?:clear|compact)$/i.test(snapshot.text.trim())) {
-      setError(webTForLocale("composer.botTarget.commandRefused", { name: target.name }, locale));
-      return;
-    }
+    const target = otherBotTarget(snapshot.botTarget, bot.botId);
+    if (target && isSessionCommand(snapshot.text)) return setError(webTForLocale("composer.botTarget.commandRefused", { name: target.name }, locale));
     const sentRecords = target ? [...snapshot.contextRecords, botTargetRecord(target)] : snapshot.contextRecords;
     if (bot.threadId && !fenced && uploads.items.length === 0 && composer.largePastes.length === 0 && isStandaloneClearCommand(snapshot.text)) {
       composer.clearAfterSend(snapshot.text);

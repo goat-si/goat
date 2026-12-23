@@ -9,7 +9,7 @@ import type { OpenThreadOptions } from "../../lib/sentFromNavigation";
 import { useNavigate } from "~/npm-shims/tanstack-react-router.tsx";
 import { InlineButton } from "../ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
-import { CrossThreadRow } from "./CrossThreadRow";
+import { CrossThreadRow } from "../../timeline/CrossThreadRow.tsx";
 import { MessageAuthorHeading } from "./TimelineRowParts";
 
 export type SentBySender =
