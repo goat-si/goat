@@ -68,6 +68,8 @@ pub enum ConnectAppAction {
     AddOnComputer,
     /// Save the person's own OAuth client, install when `install_first` says so, then sign in.
     SetUpClient,
+    /// Replace the saved OAuth client ID, with the slots of `SetUpClient`, then sign in.
+    ChangeClient,
     /// Start a sign-in. Pass the ID of the account that needs it.
     SignIn,
     /// Finish a running sign-in with the address the browser ended on.

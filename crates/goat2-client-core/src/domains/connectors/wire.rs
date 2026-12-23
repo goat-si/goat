@@ -127,11 +127,14 @@ fn catalog_entry(object: &Object) -> Option<CatalogEntry> {
         auth_mode: string(object, "authMode").unwrap_or_default(),
         requires_app_registration: is_true(object, "requiresAppRegistration"),
         managed_oauth_client: is_true(object, "managedOauthClient"),
-        unavailable: string(object, "unavailableReason").map(|reason| match reason.as_str() {
-            "needs_provider_approval" => ConnectAppStateReason::NeedsProviderApproval,
-            "not_released" => ConnectAppStateReason::NotReleased,
-            _ => ConnectAppStateReason::Unknown,
-        }),
+        unavailable: object
+            .get("unavailableReason")
+            .filter(|reason| !reason.is_null())
+            .map(|reason| match reason.as_str() {
+                Some("needs_provider_approval") => ConnectAppStateReason::NeedsProviderApproval,
+                Some("not_released") => ConnectAppStateReason::NotReleased,
+                _ => ConnectAppStateReason::Unknown,
+            }),
         google: category == "google_workspace",
         transport: string(object, "transport").unwrap_or_default(),
         oauth_supported: is_true(object, "oauthSupported"),

@@ -403,6 +403,7 @@ fn an_app_that_only_looks_like_google_does_not_ask() {
         "https://gmailmcp.googleapis.com.example.test/mcp",
         "https://example.test/gmailmcp.googleapis.com",
         "https://other.googleapis.com/mcp",
+        "https://notgmailmcp.googleapis.com/mcp",
         "not an address",
     ] {
         let mut custom = connector("gmail", "connected", "healthy");
@@ -488,6 +489,125 @@ fn every_reason_the_host_sends_reaches_the_app() {
         assert_eq!(
             item.google_ai_transfer_policy,
             GoogleAiTransferPolicy::FreeGeminiBlocked
+        );
+    }
+}
+
+#[test]
+fn a_connected_app_can_always_sign_in_again() {
+    // The host keeps an expired session in its token store, so the record can still say connected.
+    let mut record = connector("a", "connected", "healthy");
+    assert_eq!(
+        installed(record.clone()).allowed_actions,
+        [
+            Action::SignOut,
+            Action::SignIn,
+            Action::Disable,
+            Action::Remove
+        ]
+    );
+    record["spec"]["oauth_supported"] = json!(false);
+    assert_eq!(
+        installed(record).allowed_actions,
+        [Action::Disable, Action::Remove]
+    );
+}
+
+#[test]
+fn a_wrong_client_id_can_be_replaced() {
+    let mut google = with(entry("gmail"), "requiresAppRegistration", json!(true));
+    let record = connector("gmail", "needs_auth", "needs_auth");
+    let mut snapshot = host(vec![google.clone()], vec![record.clone()]);
+    snapshot["ownClientIds"] = json!(["gmail"]);
+    let projection = project(snapshot.clone(), json!({}));
+    assert_eq!(
+        only(&projection).allowed_actions,
+        [
+            Action::SignIn,
+            Action::ChangeClient,
+            Action::Disable,
+            Action::Remove
+        ]
+    );
+    google["managedOauthClient"] = json!(true);
+    snapshot["catalog"] = json!([google]);
+    let projection = project(snapshot, json!({}));
+    assert!(
+        !only(&projection)
+            .allowed_actions
+            .contains(&Action::ChangeClient)
+    );
+}
+
+#[test]
+fn an_unreadable_google_rule_is_as_strict_as_the_strictest_one_known() {
+    let blocked = json!({ "policy": "free_gemini_blocked" });
+    let local = json!({ "policy": "local_only", "providerId": "p", "planTier": "t" });
+    for (machine, per_bot, expected) in [
+        (
+            &local,
+            json!(["not a map"]),
+            GoogleAiTransferPolicy::PersonalPlanConfirm,
+        ),
+        (
+            &blocked,
+            json!("not a map"),
+            GoogleAiTransferPolicy::FreeGeminiBlocked,
+        ),
+        (
+            &local,
+            json!({ "bot": 7 }),
+            GoogleAiTransferPolicy::PersonalPlanConfirm,
+        ),
+        (
+            &blocked,
+            json!({ "bot": 7 }),
+            GoogleAiTransferPolicy::FreeGeminiBlocked,
+        ),
+        (
+            &blocked,
+            json!({ "bot": { "policy": "local_only", "canAttestPaidGeminiKey": true } }),
+            GoogleAiTransferPolicy::FreeGeminiBlocked,
+        ),
+        (&local, Value::Null, GoogleAiTransferPolicy::LocalOnly),
+        (
+            &local,
+            json!({ "other": 7 }),
+            GoogleAiTransferPolicy::LocalOnly,
+        ),
+    ] {
+        let mut snapshot = host(vec![entry("gmail")], vec![]);
+        snapshot["googleAiTransfer"] = machine.clone();
+        snapshot["googleAiTransferPerBot"] = per_bot.clone();
+        let projection = project(snapshot, json!({ "botId": "bot" }));
+        let item = only(&projection);
+        assert_eq!(
+            item.google_ai_transfer_policy, expected,
+            "{machine} {per_bot}"
+        );
+        assert!(!item.can_attest_paid_gemini_key);
+    }
+}
+
+#[test]
+fn a_closed_app_stays_closed_whatever_the_app_reports() {
+    for reason in [
+        json!("not_released"),
+        json!(true),
+        json!({ "code": "later" }),
+    ] {
+        let closed = with(entry("a"), "unavailableReason", reason);
+        let projection = project(
+            host(vec![closed], vec![]),
+            json!({ "localStates": { "app:a": "cancelled" } }),
+        );
+        assert_eq!(only(&projection).state, State::NotConnected);
+        assert!(only(&projection).allowed_actions.is_empty());
+        assert!(
+            projection
+                .sections
+                .iter()
+                .all(|s| s.kind != ConnectAppsSectionKind::Recommended)
         );
     }
 }

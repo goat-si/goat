@@ -44,7 +44,7 @@ fn error_json(code: &str, message: &str) -> String {
 /// Projects the body of `GET /api/connectors/snapshot` into the Connect Apps view model.
 ///
 /// `snapshot_json` may be empty when nothing was loaded. `query_json` may be empty for the whole list. Its fields are
-/// `view`, `category`, `search`, `offline`, `localStates` and `clientConfiguredKeys`.
+/// `view`, `category`, `search`, `offline`, `botId`, `localStates` and `clientConfiguredKeys`.
 ///
 /// Returns `{ schemaVersion, ok: true, kind, data }`, or `{ schemaVersion, ok: false, kind, error: { code, message } }` with
 /// the code `invalid_snapshot` or `invalid_query`. The message is for logs and never repeats the input.

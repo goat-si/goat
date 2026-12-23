@@ -34,7 +34,10 @@ pub(super) fn is_google_workspace(
     let by_host = |raw: &str| {
         url::Url::parse(raw).is_ok_and(|url| {
             let host = url.host_str().unwrap_or_default().trim_end_matches('.');
-            GOOGLE_WORKSPACE.iter().any(|(_, known)| *known == host)
+            GOOGLE_WORKSPACE.iter().any(|(_, known)| {
+                host.strip_suffix(known)
+                    .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
+            })
         })
     };
     entry.is_some_and(|entry| entry.google || by_id(&entry.id))
@@ -45,10 +48,10 @@ pub(super) fn is_google_workspace(
         })
 }
 
-/// The rule for a host that says nothing usable.
-const fn unknown() -> State {
+/// A rule without any details.
+const fn plain(policy: Policy) -> State {
     State {
-        policy: Policy::PersonalPlanConfirm,
+        policy,
         fingerprint: None,
         provider_instance_id: None,
         reason: None,
@@ -58,15 +61,15 @@ const fn unknown() -> State {
 }
 
 pub(super) const fn not_google() -> State {
-    let mut state = unknown();
-    state.policy = Policy::None;
-    state
+    plain(Policy::None)
 }
 
 /// The rule for the computer, for bots that use another provider, and for providers outside a bot.
 pub(super) struct Transfers {
     machine: State,
     per_bot: BTreeMap<String, State>,
+    /// Set when the host sent bot rules in a shape that cannot be read. It then holds for every bot.
+    unreadable_bots: Option<State>,
     pub per_provider: BTreeMap<String, State>,
 }
 
@@ -74,24 +77,34 @@ impl Transfers {
     /// A bot without an entry of its own follows the computer.
     pub fn for_bot(&self, bot_id: Option<&str>) -> &State {
         bot_id
-            .and_then(|id| self.per_bot.get(id))
+            .and_then(|id| self.per_bot.get(id).or(self.unreadable_bots.as_ref()))
             .unwrap_or(&self.machine)
     }
 }
 
 pub(super) fn parse(root: &Map<String, Value>) -> Transfers {
-    // An entry that cannot be read stays in its map. Following the computer instead could loosen the rule.
+    let machine = transfer(root.get("googleAiTransfer"), Policy::PersonalPlanConfirm);
+    // What an entry that cannot be read means. It must not be looser than the rule of the computer it runs on.
+    let fallback = if machine.policy == Policy::FreeGeminiBlocked {
+        Policy::FreeGeminiBlocked
+    } else {
+        Policy::PersonalPlanConfirm
+    };
     let by_key = |key: &str| {
         root.get(key)
             .and_then(Value::as_object)
             .into_iter()
             .flatten()
-            .map(|(id, state)| (id.clone(), transfer(Some(state))))
+            .map(|(id, state)| (id.clone(), transfer(Some(state), fallback)))
             .collect()
     };
     Transfers {
-        machine: transfer(root.get("googleAiTransfer")),
+        machine,
         per_bot: by_key("googleAiTransferPerBot"),
+        unreadable_bots: root
+            .get("googleAiTransferPerBot")
+            .filter(|bots| !bots.is_null() && !bots.is_object())
+            .map(|_| plain(fallback)),
         per_provider: by_key("googleAiTransferPerProvider"),
     }
 }
@@ -103,18 +116,22 @@ impl Default for Transfers {
     }
 }
 
-fn transfer(state: Option<&Value>) -> State {
+/// Reads one rule. `fallback` is the policy when the host's own is missing, unknown or unproven.
+fn transfer(state: Option<&Value>, fallback: Policy) -> State {
     let Some(state) = state.and_then(Value::as_object) else {
-        return unknown();
+        return plain(fallback);
     };
     let provider_id = string(state, "providerId");
     let plan_tier = string(state, "planTier");
     let plan_known = provider_id.is_some() && plan_tier.is_some();
-    let policy = match string(state, "policy").as_deref() {
+    let sent = string(state, "policy");
+    let blocked_by_host = sent.as_deref() == Some("free_gemini_blocked");
+    let policy = match sent.as_deref() {
         Some("free_gemini_blocked") => Policy::FreeGeminiBlocked,
+        Some("personal_plan_confirm") => Policy::PersonalPlanConfirm,
         Some("commercial_or_api_confirm") if plan_known => Policy::CommercialOrApiConfirm,
         Some("local_only") if plan_known => Policy::LocalOnly,
-        _ => Policy::PersonalPlanConfirm,
+        _ => fallback,
     };
     let host_fingerprint = string(state, "fingerprint");
     State {
@@ -134,8 +151,7 @@ fn transfer(state: Option<&Value>) -> State {
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
         }),
-        can_attest_paid_gemini_key: policy == Policy::FreeGeminiBlocked
-            && is_true(state, "canAttestPaidGeminiKey"),
+        can_attest_paid_gemini_key: blocked_by_host && is_true(state, "canAttestPaidGeminiKey"),
         paid_gemini_key_attested: is_true(state, "paidGeminiKeyAttested"),
     }
 }

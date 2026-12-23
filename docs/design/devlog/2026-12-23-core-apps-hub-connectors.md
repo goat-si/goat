@@ -78,9 +78,10 @@ The app passes what only it knows as `localStates` (`connecting`, `cancelled`, `
 | `install` | Same, for an app without sign-in | install |
 | `add_on_computer` | Not installed, and no phone install or a local program such as Apple Apps | nothing, it explains |
 | `set_up_client` | Own client ID not proven, and either installed and on, or installable from the phone | `vault-secret`, install if `installFirst`, then `oauth/login` |
-| `sign_in` | Installed, on, an account needs it or a check failed | `oauth/login` with that account's ID |
+| `change_client` | Own client ID is saved, and the app is not connected | as `set_up_client`, with a new ID |
+| `sign_in` | Installed and on, with OAuth. It comes first when the host's record asks for it, and after `sign_out` for a connected app | `oauth/login` with that account's ID |
 | `paste_callback` | This app started a sign-in (`localStates`) | `oauth/complete` |
-| `sign_out` | Connected or awaiting consent | `oauth/revoke`. Without an account ID it signs out all |
+| `sign_out` | Connected, awaiting consent, or off or failed with a signed-in account | `oauth/revoke`. Without an account ID it signs out all |
 | `enable`, `disable` | By `enabled`, never for a pending, failed or declined install | `update` |
 | `review_approval` | A matching install preview exists | `approvals/approve` |
 | `review_consent` | State `needs_reconsent` and a surface hash | `update` |
@@ -111,7 +112,7 @@ baseline. All are optional and absent on older hosts.
 | Snapshot field | Rule in the core |
 |---|---|
 | `googleAiTransfer` | Consent rule for the computer. Missing, unknown or `none` becomes `personal_plan_confirm`. `commercial_or_api_confirm` and `local_only` count only with `providerId` and `planTier`. `free_gemini_blocked` always stands |
-| `googleAiTransferPerBot` | Used when the query names a `botId`. A bot without an entry follows the computer. An entry that cannot be read becomes `personal_plan_confirm` |
+| `googleAiTransferPerBot` | Used when the query names a `botId`. A bot without an entry follows the computer. An entry that cannot be read becomes `personal_plan_confirm`, or `free_gemini_blocked` when the computer is blocked |
 | `googleAiTransferPerProvider` | Returned by key under the same rules |
 | `canAttestPaidGeminiKey`, `paidGeminiKeyAttested` | The first is true only while the policy is `free_gemini_blocked`. Neither changes the policy |
 | `catalog[].managedOauthClient` | GOAT's own client signs the app in, so no setup is needed |
@@ -132,6 +133,11 @@ at one of their hosts. `googleAiTransferPolicy` says which consent it is, and is
   server that needs no sign-in looks the same.
 - An app without a sign-in is left out of `needsReauthCount` even when the host sends `needs_auth`. It would light the dot with no
   way to clear it.
+
+- Review round 1 (independent, read-only, at `d304d7d096`) returned one P1 and five P2 findings. The P1 was that a connected app
+  offered no new sign-in, although the host keeps an expired session only in its token store
+  (`crates/goat2-host-mcp/src/oauth/flow.rs:836`). All were fixed test first, except one part. Apps that register themselves
+  (Notion, Linear and others) still offer no own client ID, because they do not need one.
 
 ## Active Branches/SHAs
 

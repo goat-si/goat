@@ -43,12 +43,18 @@ impl AppFacts<'_> {
                 .is_some_and(|entry| entry.transport == "http" && entry.auth_mode != "local_stdio")
     }
 
+    /// Whether the person's own OAuth client signs this app in.
+    fn own_client(&self) -> bool {
+        self.entry.is_some_and(|entry| {
+            !entry.managed_oauth_client
+                && (entry.requires_app_registration || entry.auth_mode == "oauth_byo_client_id")
+        })
+    }
+
     /// What a person has to enter first. `None` once a sign-in has worked or the app says the client ID is saved.
     pub fn setup(&self) -> Option<ConnectAppSetup> {
         let entry = self.entry?;
-        let own_client = !entry.managed_oauth_client
-            && (entry.requires_app_registration || entry.auth_mode == "oauth_byo_client_id");
-        if !own_client
+        if !self.own_client()
             || self.unavailable()
             || self.client_configured
             || self.connector.is_some_and(was_signed_in)
@@ -64,27 +70,28 @@ impl AppFacts<'_> {
         })
     }
 
-    fn sign_in(&self) -> Action {
+    /// `ready` once the client is set up. A saved client ID can be wrong, so it can be replaced.
+    fn with_client(&self, ready: Action) -> Vec<Action> {
         if self.setup().is_some() {
-            Action::SetUpClient
+            vec![Action::SetUpClient]
+        } else if self.own_client() {
+            vec![ready, Action::ChangeClient]
         } else {
-            Action::SignIn
+            vec![ready]
         }
     }
 
-    fn install(&self) -> Action {
+    fn install(&self) -> Vec<Action> {
         if !self.phone_installable() || self.unavailable() {
-            if self.connector.is_some() {
+            vec![if self.connector.is_some() {
                 Action::ManageOnComputer
             } else {
                 Action::AddOnComputer
-            }
-        } else if self.setup().is_some() {
-            Action::SetUpClient
+            }]
         } else if self.oauth {
-            Action::Connect
+            self.with_client(Action::Connect)
         } else {
-            Action::Install
+            vec![Action::Install]
         }
     }
 
@@ -110,7 +117,7 @@ impl AppFacts<'_> {
             return Vec::new();
         }
         let Some(connector) = self.connector.filter(|_| !self.needs_install()) else {
-            return vec![self.install()];
+            return self.install();
         };
 
         let mut out = Vec::new();
@@ -119,6 +126,7 @@ impl AppFacts<'_> {
         }
         if !connector.enabled {
             out.push(Action::Enable);
+            self.push_sign_out(connector, &mut out);
         } else {
             self.push_running(connector, &mut out);
             out.push(Action::Disable);
@@ -127,6 +135,13 @@ impl AppFacts<'_> {
             out.push(Action::Remove);
         }
         out
+    }
+
+    /// For an app that does not work now and still has a signed-in account.
+    fn push_sign_out(&self, connector: &Connector, out: &mut Vec<Action>) {
+        if self.oauth && connector.accounts.iter().any(|a| !a.needs_sign_in) {
+            out.push(Action::SignOut);
+        }
     }
 
     /// Actions of an app that is switched on.
@@ -143,21 +158,23 @@ impl AppFacts<'_> {
                 }
             }
             State::Connected => {
-                if self.host.needs_reauth {
-                    out.push(Action::SignIn);
-                }
-                if self.oauth {
-                    out.push(Action::SignOut);
+                // The host keeps an expired session in its token store, so signing in again is offered to every app.
+                // It leads only when the record itself asks for it.
+                match (self.oauth, self.host.needs_reauth) {
+                    (true, true) => out.extend([Action::SignIn, Action::SignOut]),
+                    (true, false) => out.extend([Action::SignOut, Action::SignIn]),
+                    (false, _) => {}
                 }
             }
             State::Failed => {
                 if self.oauth {
-                    out.push(self.sign_in());
+                    out.extend(self.with_client(Action::SignIn));
                 }
                 out.push(Action::ManageOnComputer);
+                self.push_sign_out(connector, out);
             }
             State::Connecting => {}
-            _ if self.host.needs_reauth => out.push(self.sign_in()),
+            _ if self.host.needs_reauth => out.extend(self.with_client(Action::SignIn)),
             _ => out.push(Action::ManageOnComputer),
         }
     }

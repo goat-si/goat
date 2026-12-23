@@ -213,6 +213,8 @@ fn app_item(
         has_approval: approval.is_some(),
         local,
     };
+    // Nothing can be running for an app that is closed.
+    let local = local.filter(|_| connector.is_some() || unavailable.is_none());
     let (state, state_reason) = with_local(host, local);
     let known = entry.and_then(|e| taxonomy::known(&e.id));
     let consent = host.state == ConnectAppState::NeedsReconsent;
