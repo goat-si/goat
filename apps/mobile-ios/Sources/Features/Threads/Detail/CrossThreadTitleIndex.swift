@@ -21,6 +21,9 @@ struct CrossThreadTitleIndex: Sendable {
     /// Stands for the feed's own machine, however a row names it.
     private static let here = Place(host: "\u{1}here", nodeID: "\u{1}here")
 
+    /// The name of a machine only its id is known of.
+    private static let unnamed = "\u{1}unnamed"
+
     private let handle: FeedThreadTitleIndexHandle
     /// The thread around the feed, which says what "here" is.
     private let context: TurnThreadCardsContext
@@ -86,6 +89,8 @@ struct CrossThreadTitleIndex: Sendable {
         var titles: [String: String] = [:]
         var names: [Name] = []
         for thread in threads {
+            // Drawn with every reply and the list can be long, so most ids are left out before they are read.
+            guard thread.id.hasSuffix(raw) else { continue }
             let id = ComposerRemoteThreadIDParser.parse(thread.id)
             guard id.rawThreadID == raw, let title = CrossThreadText.trimmed(thread.title) else { continue }
             let environmentID = id.scopedEnvironmentID ?? thread.machineID
@@ -120,6 +125,9 @@ struct CrossThreadTitleIndex: Sendable {
         if place.nodeID == nil, let label = place.host, nodeIDs.contains(label) { place = Place(host: nil, nodeID: label) }
         guard place.host != nil || place.nodeID != nil || isPlaced else { return place }
         let card = ThreadFeedTurnThreadCard(threadID: threadID, childKind: .subthread, hostLabel: place.host, nodeID: place.nodeID)
-        return card.machine(in: context) == .here ? here : place
+        if card.machine(in: context) == .here { return here }
+        // An id-only and a name-only mention cannot be told apart, and the core would match them. No title is better than a wrong one.
+        if place.host == nil { place.host = unnamed }
+        return place
     }
 }

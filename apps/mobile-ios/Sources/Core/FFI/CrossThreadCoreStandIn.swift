@@ -1,8 +1,10 @@
-#if !canImport(GoatClientCore)
+#if canImport(GoatClientCore)
+import GoatClientCore
+#else
 import Foundation
 
 // Stands in for `cross_thread_ffi.rs` where the Rust core is not linked, which is only `swift test` on a Mac. The app never
-// compiles this file. It has the generated names, and covers what the app passes in: one item per call, no sender labels, and
+// compiles this part. It has the generated names, and covers what the app passes in: one item per call, no sender labels, and
 // no redaction of a call's own text. The Rust tests own the full rules.
 
 struct FfiTurnThreadItemInput {
