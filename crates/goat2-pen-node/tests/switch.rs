@@ -1,5 +1,5 @@
 //! The daemon half of the host switch (blueprint "Host opt-in switch contract"; P1-C's client): the `continue` reply,
-//! exactly one more request, the `impl_unverified` refusal of every side effect before it runs, `impl.yield` without
+//! exactly one more request, the same answers for a client that skips the check (Phase 4b), `impl.yield` without
 //! the `down` marker, `stop` with it, the `impl` marker in `status` and `watch.snapshot`, and Go's error shapes.
 #![cfg(unix)]
 
@@ -49,8 +49,9 @@ async fn continue_answers_compactly_and_serves_one_more_request() {
     );
 }
 
+/// Phase 4b: Go's goat2-pen, which knows no implementation check, gets the same answers as a client that made it.
 #[tokio::test]
-async fn every_side_effect_is_refused_unverified_before_it_runs() {
+async fn a_client_without_the_check_is_served_like_one_with_it() {
     let s = scratch(&[]);
     let d = start(&s, s.options(), &[]).await;
     let mut ops: Vec<&str> = GO_OPS.to_vec();
@@ -62,41 +63,37 @@ async fn every_side_effect_is_refused_unverified_before_it_runs() {
         "bogus",
         "",
     ]);
-    let mut refused = 0;
+    let mut served = 0;
     for op in ops {
-        if side_effect_free(op) {
+        if side_effect_free(op) || op == "stop" {
             continue;
         }
         let line = format!("{}\n", serde_json::json!({ "op": op }));
-        assert_eq!(call(&s.sock(), line.as_bytes()).await, UNVERIFIED, "{op}");
-        refused += 1;
+        let plain = call(&s.sock(), line.as_bytes()).await;
+        assert_ne!(plain, UNVERIFIED, "{op}");
+        assert_eq!(
+            plain,
+            call_verified(&s.sock(), line.as_bytes()).await,
+            "{op}"
+        );
+        served += 1;
     }
-    assert!(refused >= 56, "{refused}");
-    // bound-invite lines, in any member case and with null, are side effects too
+    assert!(served >= 55, "{served}");
+    // bound-invite lines, in any member case and with null, go the same way (no lane serves them here)
     for line in [
         "{\"op\":\"invite\",\"subject\":null}\n",
         "{\"OP\":\"invite\",\"Subject\":{\"kind\":\"node\"}}\n",
         "{\"op\":\"invite\",\"mintId\":\"m\",\"expiresAt\":1}\n",
-        "{\"op\":\"invite.status\"}\n",
-        "{\"op\":\"invite.ack\",\"id\":\"x\"}\n",
     ] {
-        assert_eq!(call(&s.sock(), line.as_bytes()).await, UNVERIFIED, "{line}");
+        assert_eq!(
+            call(&s.sock(), line.as_bytes()).await,
+            b"{\"error\":\"unknown op \\\"invite\\\"\"}\n",
+            "{line}"
+        );
     }
-    // nothing ran: no down marker, the daemon still serves
-    assert!(!s.path("down").exists());
-    assert!(!d.task.is_finished());
     let st: serde_json::Value =
         serde_json::from_slice(&call(&s.sock(), b"{\"op\":\"status\"}\n").await).unwrap();
     assert_eq!(st["impl"], "rust");
-    // on a verified connection, ops no lane serves get Go's answer
-    assert_eq!(
-        call_verified(&s.sock(), b"{\"op\":\"dashboard\"}\n").await,
-        b"{\"error\":\"unknown op \\\"dashboard\\\"\"}\n"
-    );
-    assert_eq!(
-        call_verified(&s.sock(), b"{\"op\":\"invite\",\"subject\":null}\n").await,
-        b"{\"error\":\"unknown op \\\"invite\\\"\"}\n"
-    );
     assert_eq!(
         call(&s.sock(), b"not json\n").await,
         b"{\"error\":\"bad request\"}\n"
@@ -105,6 +102,17 @@ async fn every_side_effect_is_refused_unverified_before_it_runs() {
         call(&s.sock(), b"[1]\n").await,
         b"{\"error\":\"bad request\"}\n"
     );
+    // goat2-pen down: the daemon ends and the marker keeps the host from starting it again
+    assert!(!s.path("down").exists());
+    assert_eq!(
+        call(&s.sock(), b"{\"op\":\"stop\"}\n").await,
+        b"{\"ok\":true}\n"
+    );
+    assert_eq!(
+        tokio::time::timeout(WAIT, d.task).await.unwrap().unwrap(),
+        Ok(StopReason::Stopped)
+    );
+    assert!(s.path("down").exists());
 }
 
 #[tokio::test]

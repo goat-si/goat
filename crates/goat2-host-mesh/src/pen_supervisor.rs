@@ -18,9 +18,11 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, watch};
 
 mod external;
+mod fallback;
 mod probe;
 mod process;
 use external::*;
+pub use fallback::{MAX_RUST_STANDBY_PROBES, MAX_RUST_START_FAILURES};
 pub use {probe::ControlSocketProbe, process::RealProcessSpawner};
 
 /// Maximum bytes retained from a supervised child's stderr tail.
@@ -146,6 +148,11 @@ pub struct SupervisorConfig {
     /// This process's GOAT_PEN_IMPL by default: with Rust, the switch's precedence and no catch-up (Phase 0 blueprint).
     pub pen_impl: goat2_mesh::pen::PenImpl,
     pub impl_report: Option<ImplReport>,
+    /// How Rust gives way to Go when it cannot run here (Phase 4b). None: Go runs, or `GOAT_PEN_IMPL=rust` forced Rust,
+    /// which keeps its backoff and standby and never becomes Go.
+    pub fallback: Option<crate::pen_node::FallbackPlan>,
+    /// This host fell back to Go: a Go service that does not come back in time is not waited for (Go runs as a child).
+    pub after_fallback: bool,
 }
 
 impl SupervisorConfig {
@@ -171,6 +178,8 @@ impl SupervisorConfig {
             node_report: None,
             pen_impl: goat2_mesh::pen::impl_selection().requested,
             impl_report: None,
+            fallback: None,
+            after_fallback: goat2_mesh::pen::impl_fallback().is_some(),
         }
     }
 
@@ -367,6 +376,10 @@ async fn run_supervisor_loop(
     let mut restart_count: u64 = 0;
     let mut consecutive_failures: u32 = 0;
     let mut last_exit: Option<PenExitInfo> = None;
+    let mut rust = fallback::RustAttempts::default();
+    // Go runs as this host's child although a service is installed (SwitchStep::SpawnOwn, or after_fallback)
+    let mut own_child = false;
+    let service_owns = |own_child: bool| !own_child && external_service_installed(&config);
     let unhealthy_threshold = config.unhealthy_threshold.max(1);
     let probe_interval = config.health_probe_interval.max(Duration::from_millis(10));
 
@@ -416,10 +429,24 @@ async fn run_supervisor_loop(
             )
             .await
             {
-                SwitchStep::Attach(status) => Some(status),
+                SwitchStep::Attach(status) => {
+                    own_child = false;
+                    Some(status)
+                }
                 SwitchStep::Spawn => None,
+                SwitchStep::SpawnOwn => {
+                    own_child = true;
+                    None
+                }
+                SwitchStep::FallBack(f) => {
+                    publish(stopped_snap(restart_count, 0, last_exit));
+                    return fallback::fall_back(&config, f);
+                }
                 SwitchStep::Standby => {
                     publish(stopped_snap(restart_count, 0, last_exit.clone()));
+                    if let Some(f) = rust.standby(&config) {
+                        return fallback::fall_back(&config, f);
+                    }
                     if wait_backoff_or_shutdown(probe_interval, &mut shutdown_rx).await {
                         publish(stopped_snap(restart_count, 0, last_exit));
                         return;
@@ -486,29 +513,31 @@ async fn run_supervisor_loop(
                             } else {
                                 ext_probe_failures = ext_probe_failures.saturating_add(1);
                                 if ext_probe_failures >= unhealthy_threshold {
-                                    // External daemon disappeared: by default fall through to spawn managed child; with
-                                    // Rust, the switch's rules decide again (rows 5 and 6 come before a spawn).
-                                    if config.pen_impl == goat2_mesh::pen::PenImpl::Rust { continue 'run; }
-                                    break;
+                                    // External daemon disappeared: the switch's rules decide again (a service that has to be
+                                    // moved comes before a spawn).
+                                    if config.pen_impl == goat2_mesh::pen::PenImpl::Rust
+                                        && let Some(f) = rust.lost(&config, attached_at.elapsed())
+                                    {
+                                        publish(stopped_snap(restart_count, 0, last_exit));
+                                        return fallback::fall_back(&config, f);
+                                    }
+                                    continue 'run;
                                 }
                             }
                         }
                     }
-                }
-                if *shutdown_rx.borrow() {
-                    publish(stopped_snap(restart_count, consecutive_failures, last_exit));
-                    return;
                 }
             }
         }
 
         // Respect deliberate stop (`down`/`left` markers) and OS service managers (launchd/systemd):
         // stay Stopped in standby rather than spawning a competing unmanaged child.
-        if stop_marker_present(&config.pen_home) || external_service_installed(&config) {
+        if stop_marker_present(&config.pen_home) || service_owns(own_child) {
             consecutive_failures = 0;
             backoff.reset();
             publish(stopped_snap(restart_count, 0, last_exit.clone()));
             let mut standby_scan = probe_scan(probe_interval, &probe_wake);
+            let mut waited = 0;
             loop {
                 tokio::select! {
                     _ = shutdown_rx.changed() => {
@@ -518,7 +547,7 @@ async fn run_supervisor_loop(
                         }
                     }
                     () = standby_scan.next_pass() => {
-                        standby_scan.record(false);
+                        standby_scan.record(config.after_fallback);
                         if let Some(ref health_probe) = probe {
                             let external_alive = tokio::select! {
                                 _ = shutdown_rx.changed() => {
@@ -534,10 +563,17 @@ async fn run_supervisor_loop(
                                 break;
                             }
                         }
-                        if !stop_marker_present(&config.pen_home)
-                            && !external_service_installed(&config)
-                        {
+                        if stop_marker_present(&config.pen_home) {
+                            waited = 0;
+                        } else if !external_service_installed(&config) {
                             break;
+                        } else if config.after_fallback {
+                            waited += 1;
+                            if waited >= MAX_RUST_STANDBY_PROBES {
+                                tracing::warn!(target: "goat2_host::pen_supervisor", "the Go goat2-pen service did not come back after the fallback; running goat2-pen as this host's child");
+                                own_child = true;
+                                break;
+                            }
                         }
                     }
                 }
@@ -582,6 +618,12 @@ async fn run_supervisor_loop(
                     next_retry_ms: Some(delay.as_millis() as u64),
                     uptime_ms: None,
                 });
+                if let Some(f) =
+                    fallback::child_failed(&config, consecutive_failures, last_exit.as_ref())
+                {
+                    publish(stopped_snap(restart_count, consecutive_failures, last_exit));
+                    return fallback::fall_back(&config, f);
+                }
                 if wait_backoff_or_shutdown(delay, &mut shutdown_rx).await {
                     publish(stopped_snap(restart_count, consecutive_failures, last_exit));
                     return;
@@ -746,7 +788,7 @@ async fn run_supervisor_loop(
         // neither is unexpected and restarts with backoff below; waiting for a marker that never comes left the host's
         // Pen Stopped until the host restarted.
         if exit_info.code == Some(0)
-            && (stop_marker_present(&config.pen_home) || external_service_installed(&config))
+            && (stop_marker_present(&config.pen_home) || service_owns(own_child))
         {
             consecutive_failures = 0;
             backoff.reset();
@@ -786,7 +828,7 @@ async fn run_supervisor_loop(
                                 break;
                             }
                         }
-                        if saw_marker && !marker_now && !external_service_installed(&config) {
+                        if saw_marker && !marker_now && !service_owns(own_child) {
                             break;
                         }
                     }
@@ -795,7 +837,7 @@ async fn run_supervisor_loop(
             continue;
         }
 
-        if stop_marker_present(&config.pen_home) || external_service_installed(&config) {
+        if stop_marker_present(&config.pen_home) || service_owns(own_child) {
             consecutive_failures = 0;
             backoff.reset();
             last_exit = Some(exit_info);
@@ -835,6 +877,10 @@ async fn run_supervisor_loop(
             uptime_ms: None,
         });
 
+        if let Some(f) = fallback::child_failed(&config, consecutive_failures, last_exit.as_ref()) {
+            publish(stopped_snap(restart_count, consecutive_failures, last_exit));
+            return fallback::fall_back(&config, f);
+        }
         if wait_backoff_or_shutdown(delay, &mut shutdown_rx).await {
             publish(PenHealthSnapshot {
                 state: PenHealthState::Stopped,
