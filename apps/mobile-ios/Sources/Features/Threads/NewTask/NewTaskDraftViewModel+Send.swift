@@ -210,14 +210,19 @@ extension NewTaskDraftViewModel {
         guard let replay = flow.client as? any NewTaskStartReplayClient else { return try await flow.client.enqueueNewThread(request) }
         let store = flow.store, draftId = draftId
         return try await replay.enqueueNewThread(request) { params in
-            try store.recordStart(draftId, messageId: request.messageId, params: params)
+            try store.recordStart(draftId, messageId: request.messageId, params: params, environmentID: request.environmentId)
         }
     }
 
     /// Settles a start whose answer was lost by sending exactly that request again. Nil when nothing was sent, or when the
-    /// computer refused it: then the draft goes out as a new request.
+    /// computer refused it: then the draft goes out as a new request. So does a draft that was moved to another computer since,
+    /// because the saved request names the folder, project and files of the first one.
     private func repeatedStart(_ previous: NewTaskPendingSubmission, environmentID: String) async throws -> GoatThreadRef? {
         guard previous.startParams != nil, let replay = flow.client as? any NewTaskStartReplayClient else { return nil }
+        guard previous.startEnvironmentID == environmentID else {
+            flow.store.abandonSubmission(draftId, messageId: previous.messageId)
+            return nil
+        }
         do {
             return try await replay.replayNewThread(previous, environmentID: environmentID)
         } catch is NewTaskStartRefused {

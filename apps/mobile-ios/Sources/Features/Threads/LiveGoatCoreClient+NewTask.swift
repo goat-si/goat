@@ -218,7 +218,7 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
     public func switchNewTaskBranch(environmentId: String, cwd: String, refName: String) async throws -> String? {
         let (transportEnvID, remote) = try resolveNewTaskTransport(for: environmentId)
         var params: [String: Any] = ["cwd": cwd, "branch": refName]; if let remote { params["machine"] = remote.wireObject }
-        let raw = try await performCanonicalRPC(environmentID: transportEnvID, method: "git_checkout_branch", paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params), clientRequestID: UUID().uuidString)
+        let raw = try await performCanonicalRPC(environmentID: transportEnvID, method: "git_checkout_branch", paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params), clientRequestID: UUID().uuidString, timeoutMs: Self.newTaskCheckoutTimeoutMs)
         guard let root = LiveGoatCoreClientProjections.parseJSONObject(raw) else { return nil }
         return (((root["gitCheckoutBranch"] as? [String: Any]) ?? root)["branch"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
     }

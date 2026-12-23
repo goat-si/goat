@@ -7,13 +7,16 @@ protocol NewTaskBranchCreatingClient: Sendable {
 }
 
 extension LiveGoatCoreClient: NewTaskBranchCreatingClient {
+    /// A checkout of a large repository takes longer than an ordinary call. Other slow Git calls wait as long.
+    static let newTaskCheckoutTimeoutMs: UInt64 = 120_000
+
     func createNewTaskBranch(environmentID: String, cwd: String, name: String) async throws -> String {
         let envID = try requireExplicitEnvironmentID(environmentID)
         let raw = try await performCanonicalRPC(
             environmentID: envID, method: "git_create_branch",
             // The same intent Web sends for a draft, which has no thread yet (BranchToolbarBranchSelector.tsx:633-641).
             paramsJSON: LiveGoatCoreClientProjections.encodeJSON(["cwd": cwd, "branch": name, "checkout": true, "cwdOnlyIntent": "local_draft"]),
-            clientRequestID: UUID().uuidString
+            clientRequestID: UUID().uuidString, timeoutMs: Self.newTaskCheckoutTimeoutMs
         )
         let answer = LiveGoatCoreClientProjections.parseJSONObject(raw)
         return ((answer?["gitCreateBranch"] as? [String: Any])?["branch"] as? String) ?? name

@@ -51,6 +51,8 @@ public struct NewTaskPendingSubmission: Codable, Sendable, Equatable {
     public var submittedAttachmentIDs: [String]?
     /// The start_thread parameters exactly as they went out, with the IDs of the uploaded files. Nil until they do.
     public var startParams: String?
+    /// The computer they went to. The draft may be moved to another one afterwards.
+    var startEnvironmentID: String?
     public init(threadId: String, commandId: String, messageId: String, createdAt: Date, revision: Int, submittedText: String? = nil, submittedAttachmentIDs: [String]? = nil) {
         self.threadId = threadId; self.commandId = commandId; self.messageId = messageId; self.createdAt = createdAt
         self.revision = revision; self.submittedText = submittedText; self.submittedAttachmentIDs = submittedAttachmentIDs
@@ -213,11 +215,11 @@ public final class NewTaskDraftStore: @unchecked Sendable {
     }
 
     /// Keeps what is about to be sent, so that a lost answer can be settled by sending the same request again.
-    func recordStart(_ draftId: String, messageId: String, params: String) throws {
+    func recordStart(_ draftId: String, messageId: String, params: String, environmentID: String) throws {
         try lock.withLock {
             guard var rec = drafts[draftId], rec.pendingSubmission?.messageId == messageId else { return }
             let before = rec
-            rec.pendingSubmission?.startParams = params; drafts[draftId] = rec
+            rec.pendingSubmission?.startParams = params; rec.pendingSubmission?.startEnvironmentID = environmentID; drafts[draftId] = rec
             do { try writeLocked() } catch { drafts[draftId] = before; throw error }
         }
     }
