@@ -1,6 +1,6 @@
 # Website (trygoat.ai)
 
-The site lives in the private repository `goat-si/goat-si.github.io`. Its `DESIGN.md` is canonical for look, copy and
+The site has its own repository. Its `DESIGN.md` is canonical for look, copy and
 structure. This module covers what someone working in this repository needs to know.
 
 ## One idea
@@ -27,7 +27,7 @@ tokens, control order and `INV-01..INV-10` stay as they are.
 | The TestFlight group or minimum OS of a native app | `src/lib/links.ts`, the device notes in `src/i18n/night.ts` |
 | Windows signing or Mac notarization | The device notes in `src/i18n/night.ts` |
 | Menu names for machines, devices or pairing | `src/i18n/night.ts` and the steps in `src/lib/seo.ts` |
-| Thread store, terminal core, Pen 2 key exchange, runtime stamp | `how.chapters` in `src/i18n/night.ts`. Each chapter links to its source file on `goat2`, so a moved file is a dead link. |
+| Thread store and its model and permission history, terminal core, Pen 2 key exchange | `how.chapters` in `src/i18n/night.ts`. Each chapter links to its source file on `goat2`, so a moved file is a dead link. |
 | The supported agents | `src/lib/night/agents.ts` |
 | The face outline or eye projection | `src/lib/night/goat.ts`, `src/scripts/night/face.ts` |
 
@@ -38,4 +38,4 @@ tokens, control order and `INV-01..INV-10` stay as they are.
 3. Look at the home, download and how-it-works pages in Korean and English at 1440, 390 and 320 px, with reduced motion,
    and with the release feed failing.
 4. Check every technical sentence against this repository. A measured number needs its conditions beside it.
-5. Deploy with `./deploy-trygoat.sh`, only with the owner's go-ahead.
+5. Deploy only with the owner's go-ahead, as the site's README describes.

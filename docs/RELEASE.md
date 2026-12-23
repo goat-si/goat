@@ -158,7 +158,7 @@ Nothing starts the keepalive again after the machine restarts or the VM is rebui
 
 ### `trygoat.ai/download` API Contract
 
-`trygoat.ai/download` and the earlier single-file page `trygoat.ai/goat2-download` resolve GOAT 2 downloads from `goat-si/goat2-releases` using the channel metadata above:
+`trygoat.ai/download` and the earlier single-file page `trygoat.ai/goat2-download` resolve GOAT 2 downloads from `goat-si/goat2-releases` using the channel metadata above. The new page offers Nightly only. The channel switch and the `.apk.sha256` links are on `goat2-download`.
 
 - **Stable (`channel=stable`)**: selects the latest published release with `draft == false` and `prerelease == false` (GitHub `/repos/goat-si/goat2-releases/releases/latest`, `make_latest: "true"`), or reads `feeds/latest.json` / `feeds/host-latest.json`.
 - **Nightly (`channel=nightly`)**: selects the newest published release with `draft == false` and `prerelease == true` whose tag matches `goat2-v*-nightly.*`, or reads `feeds/nightly.json` / `feeds/host-nightly.json`.

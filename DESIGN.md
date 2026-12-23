@@ -28,8 +28,8 @@ Seven questions to ask of any screen, from §1.3.
 6. Are the groups visible from spacing alone? (`PHIL-06`)
 7. Was it designed for this device, with the key number above the list? (`PHIL-07`)
 
-Always true on every surface: blue means GOAT needs the person, and security, approval, sign-in and failure states are
-always shown. The site may use scenes driven by scrolling. The apps may not.
+Always true on every surface: blue marks what needs the person, keyboard focus and links. Security, approval, sign-in and
+failure states are always shown. The site may use scenes driven by scrolling. The apps may not.
 
 ---
 

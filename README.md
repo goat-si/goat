@@ -14,11 +14,11 @@
   <a href="#architecture">Architecture</a>
 </p>
 
-**You sleep, GOAT works.** Claude Code, Codex and your other agents work on your own computers through the night and only notify you when they need an answer.
+**You sleep, GOAT works.** Claude Code, Codex and your other agents work on your own computers through the night and notify you when they need an answer or finish.
 
 **GOAT 2** is a free, open-source, bot-first Agentic Development Environment (ADE). A standalone Rust host runs your coding agents on the machine you choose. You can start a task on your laptop, send the tests to a Linux server, and review the result from your phone.
 
-Stay in one conversation while your bot delegates work. Child threads fold under the parent and report back when they finish. Each [runtime stamp](./packages/runtime-stamp) records the model, machine, permissions and workspace at the start of a run, plus the CLI version and account details when available.
+Stay in one conversation while your bot delegates work. Child threads fold under the parent and report back when they finish. Each thread's log keeps its model and permission settings, and every later change to them, on the machine that runs the thread.
 
 ## Start with Nightly
 
@@ -77,7 +77,7 @@ The 75 Rust crates in [`crates/`](./crates) form a directed acyclic graph across
 |---|---|
 | [Desktop](./apps/desktop) | A thin Electron shell provides windows, the tray and native integration for the [React UI](./apps/web). |
 | [Web](./apps/web) | The browser connects to the host over [WebSocket](./docs/structure/30_wire.md) for live threads and controls. |
-| [Mobile](./apps/mobile) | The Expo companion for iOS and Android calls the Rust client core through UniFFI ([`goat2-client-ffi`](./crates/goat2-client-ffi)). It connects over Pen 2. The [transport protocol](./crates/goat2-mobile-transport) defines QUIC, but the [current client](./apps/mobile/src/connection/transportNegotiation.ts) does not offer it. |
+| Mobile ([iOS](./apps/mobile-ios), [Android](./apps/mobile-android)) | The native apps call the Rust client core through UniFFI ([`goat2-client-ffi`](./crates/goat2-client-ffi)). It connects over Pen 2. The [transport protocol](./crates/goat2-mobile-transport) defines QUIC, but the [current client](./apps/mobile/src/connection/transportNegotiation.ts) does not offer it. |
 | [Chrome](./apps/chrome-extension) | The Manifest V3 extension connects selected tabs through Native Messaging. The bridge opens no TCP port. |
 
 ### Connect machines with Pen 2
