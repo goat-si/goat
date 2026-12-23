@@ -283,6 +283,7 @@ impl CellState<'_> {
                             let landed = reply.effect.may_have_landed();
                             json!({"error":{"code":"reply_too_large","message":"The app engine reply exceeded the cell's return limit.","effectStarted":landed,"safety":{"possibleCommit":landed}}})
                         } else if let Some(image) = reply.image.take() {
+                            let mut formatted = formatted;
                             // A screenshot travels beside the value (v1
                             // reply.image). It must name itself as the
                             // value's imageRef, be png/jpeg, be new in this
@@ -302,6 +303,15 @@ impl CellState<'_> {
                                 json!({"error":{"code":"image_too_large","message":"The screenshot exceeded the cell's image limit.","effectStarted":landed,"safety":{"possibleCommit":landed}}})
                             } else {
                                 held.push(image);
+                                let dedupe = shot_dedupe::wants_dedupe(frame.get("args"));
+                                bindings
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .settle_shot(
+                                        &mut formatted.response["result"]["v"],
+                                        &mut held,
+                                        dedupe,
+                                    );
                                 formatted.response
                             }
                         } else {

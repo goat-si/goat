@@ -7,6 +7,8 @@ use rmcp::{
 };
 use serde_json::{Map, Value, json};
 
+use goat2_host_kit::output_spill::{HeadTail, SavedOutput, head_tail};
+
 use crate::api::{SurfaceResult, envelope::extract_paging_metadata};
 
 /// Default outbound byte cap for serialized MCP tool JSON payloads.
@@ -27,8 +29,10 @@ pub const WRITE_RECEIPT_HARD_MAX_BYTES: usize = 256 * 1024;
 /// Antigravity, Codex, and `goat2-contracts::tool_output`) and omit `structuredContent` so
 /// serialized bytes are not doubled.
 pub const STRUCTURED_CONTENT_DUPLICATE_MAX_BYTES: usize = 2 * 1024;
-/// Maximum raw byte slice included in a truncated envelope's `preview` field.
-const TRUNCATED_PREVIEW_MAX_BYTES: usize = 1024;
+/// Most bytes of the result a truncated envelope shows, in `preview` (its start) and
+/// `previewTail` (its end) together.
+const TRUNCATED_PREVIEW_MAX_BYTES: usize = 8 * 1024;
+const SAVED_HINT: &str = "The whole result is in the file at fullOutput.path; search or slice that file for the part you need.";
 const TRUNCATED_HINT: &str = "Response exceeded outbound MCP byte cap and items on this page were omitted; re-read this page with a smaller limit/maxBytes (or narrower query) before advancing any preserved cursor.";
 const CURSOR_KEYS: &[&str] = &[
     "nextCursor",
@@ -248,8 +252,9 @@ fn build_truncated_envelope(
     value: &Value,
     original_bytes: usize,
     max_bytes: usize,
-    preview: &str,
+    preview: Option<HeadTail<'_>>,
     paging: Option<&Map<String, Value>>,
+    saved: Option<&SavedOutput>,
 ) -> Value {
     let status = value.get("status").and_then(Value::as_str).unwrap_or("ok");
     let mut out = json!({
@@ -257,9 +262,14 @@ fn build_truncated_envelope(
         "truncated": true,
         "originalBytes": original_bytes,
         "maxBytes": max_bytes,
-        "preview": preview,
-        "hint": TRUNCATED_HINT,
+        "hint": if saved.is_some() { SAVED_HINT } else { TRUNCATED_HINT },
     });
+    if let Some(cut) = preview {
+        out["preview"] = json!(cut.head);
+        out["previewTail"] = json!(cut.tail);
+        out["omittedBytes"] = json!(cut.omitted_bytes);
+    }
+    attach_saved(&mut out, saved);
     if let Some(err) = preserved_error(value) {
         out["error"] = err;
     }
@@ -280,17 +290,27 @@ fn build_truncated_envelope(
     out
 }
 
+fn attach_saved(out: &mut Value, saved: Option<&SavedOutput>) {
+    if let Some(saved) = saved {
+        out["fullOutput"] = json!({
+            "path": saved.path, "bytes": saved.bytes, "lines": saved.lines,
+        });
+    }
+}
+
 fn truncate_value_to_cap(
     value: &Value,
     serialized: &str,
     max_bytes: usize,
     paging: Option<&Map<String, Value>>,
+    saved: Option<&SavedOutput>,
 ) -> Value {
     let original_bytes = serialized.len();
     let mut preview_limit = TRUNCATED_PREVIEW_MAX_BYTES.min(max_bytes / 2);
     loop {
-        let preview = utf8_prefix(serialized, preview_limit);
-        let candidate = build_truncated_envelope(value, original_bytes, max_bytes, preview, paging);
+        let preview = head_tail(serialized, preview_limit);
+        let candidate =
+            build_truncated_envelope(value, original_bytes, max_bytes, preview, paging, saved);
         if candidate.to_string().len() <= max_bytes {
             return candidate;
         }
@@ -304,6 +324,7 @@ fn truncate_value_to_cap(
                 "maxBytes": max_bytes,
                 "hint": TRUNCATED_HINT,
             });
+            attach_saved(&mut no_preview, saved);
             if let Some(err) = preserved_error(value) {
                 no_preview["error"] = err;
             }
@@ -372,9 +393,22 @@ pub fn tool_result_with_cap(
 /// Screenshots travel outside the JSON (never serialized) and are base64-encoded only here, at
 /// the edge.
 pub fn tool_result_with_policy(
+    result: SurfaceResult,
+    max_bytes: usize,
+    is_write: bool,
+) -> Result<CallToolResult, ErrorData> {
+    tool_result_saving(result, max_bytes, is_write, |_| {}, |_| None)
+}
+
+/// [tool_result_with_policy] for a result over its cap: `redact` clears the complete value, then it
+/// is cut and given to `save` (as indented JSON), whose file the answer names. A value that fits
+/// once it is cleared is returned whole.
+pub fn tool_result_saving(
     mut result: SurfaceResult,
     max_bytes: usize,
     is_write: bool,
+    redact: impl FnOnce(&mut Value),
+    save: impl FnOnce(&str) -> Option<SavedOutput>,
 ) -> Result<CallToolResult, ErrorData> {
     let is_error = result.is_error();
     // Write receipts (`Ok` from a write/destructive tool) stay untruncated up to the hard safety
@@ -398,8 +432,21 @@ pub fn tool_result_with_policy(
     let mut serialized = value.to_string();
     if serialized.len() > effective_max_bytes {
         let paging = collect_paging_metadata(&value, result_paging);
-        value = truncate_value_to_cap(&value, &serialized, effective_max_bytes, paging.as_ref());
+        redact(&mut value);
         serialized = value.to_string();
+        if serialized.len() > effective_max_bytes {
+            let saved = serde_json::to_string_pretty(value.get("value").unwrap_or(&value))
+                .ok()
+                .and_then(|whole| save(&whole));
+            value = truncate_value_to_cap(
+                &value,
+                &serialized,
+                effective_max_bytes,
+                paging.as_ref(),
+                saved.as_ref(),
+            );
+            serialized = value.to_string();
+        }
     }
     let keep_structured = serialized.len() <= STRUCTURED_CONTENT_DUPLICATE_MAX_BYTES;
     let mut content = vec![ContentBlock::text(serialized)];
@@ -611,5 +658,87 @@ mod tests {
             blocks[1]["data"],
             base64::engine::general_purpose::STANDARD.encode(&png)
         );
+    }
+
+    #[test]
+    fn a_result_over_the_cap_keeps_both_ends_and_names_the_saved_file() {
+        let rows: Vec<Value> = (0..4000).map(|n| json!({"row": n})).collect();
+        let result = SurfaceResult::ok(json!({"rows": rows, "last": "the end"}));
+        let whole = std::cell::RefCell::new(String::new());
+        let out = tool_result_saving(
+            result.clone(),
+            DEFAULT_MCP_RESULT_MAX_BYTES,
+            false,
+            |v| v["value"]["last"] = json!("[redacted]"),
+            |text| {
+                whole.replace(text.to_owned());
+                Some(SavedOutput {
+                    path: "outputs/one.txt".into(),
+                    bytes: text.len(),
+                    lines: text.lines().count(),
+                })
+            },
+        )
+        .unwrap();
+        let text = serde_json::to_value(&out.content).unwrap()[0]["text"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(text.len() <= DEFAULT_MCP_RESULT_MAX_BYTES);
+        let v: Value = serde_json::from_str(&text).unwrap();
+        let (head, tail) = (
+            v["preview"].as_str().unwrap(),
+            v["previewTail"].as_str().unwrap(),
+        );
+        assert!(!text.contains("the end") && !whole.borrow().contains("the end"));
+        assert!(head.contains("\"row\":0") && tail.contains("[redacted]"));
+        assert!(tail.contains("\"row\":3999"));
+        assert_eq!(
+            head.len() + tail.len() + v["omittedBytes"].as_u64().unwrap() as usize,
+            v["originalBytes"].as_u64().unwrap() as usize
+        );
+        assert_eq!(v["fullOutput"]["path"], "outputs/one.txt");
+        assert_eq!(v["fullOutput"]["bytes"], whole.borrow().len());
+        assert_eq!(
+            serde_json::from_str::<Value>(&whole.borrow()).unwrap()["rows"]
+                .as_array()
+                .unwrap()
+                .len(),
+            4000
+        );
+        // Nothing saved: no path is named. A result that fits is never saved.
+        let plain = tool_result_with_cap(result, DEFAULT_MCP_RESULT_MAX_BYTES).unwrap();
+        assert!(
+            !serde_json::to_string(&plain.content)
+                .unwrap()
+                .contains("fullOutput")
+        );
+        tool_result_saving(
+            SurfaceResult::ok(json!({"a": 1})),
+            1024,
+            false,
+            |_| panic!("redacted"),
+            |_| panic!("saved"),
+        )
+        .unwrap();
+        // One that fits once it is redacted comes back whole.
+        let out = tool_result_saving(
+            SurfaceResult::ok(json!({"secret": "s".repeat(2000), "kept": "all of it"})),
+            1024,
+            false,
+            |v| v["value"]["secret"] = json!("[redacted]"),
+            |_| panic!("saved"),
+        )
+        .unwrap();
+        let text = serde_json::to_value(&out.content).unwrap()[0]["text"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            v["value"],
+            json!({"secret": "[redacted]", "kept": "all of it"})
+        );
+        assert!(v.get("truncated").is_none());
     }
 }

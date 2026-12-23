@@ -138,6 +138,8 @@ impl McpSurface {
         }
         let landed_calls = ticket.landed_calls();
         let held_images = ticket.images();
+        let record_attached = ticket.attached_recorder();
+        let take_long_reads = ticket.long_reads();
         let cell_actions = ticket.actions();
         let cell_id = new_id("cell");
         let safe_title = args.title.as_deref().and_then(|raw| {
@@ -224,7 +226,7 @@ impl McpSurface {
                 }
                 choice
             });
-        let (frame, waited, reset) = match outcome {
+        let (mut frame, waited, reset) = match outcome {
             Ok(result) => (result.frame, result.waited, result.context_reset),
             Err(error) => {
                 let (status, code, message) = if !landed_calls.lock().unwrap().is_empty() {
@@ -279,6 +281,19 @@ impl McpSurface {
             }
             _ => goat2_contracts::ScreenRunStatus::Failed,
         };
+        let shortened = long_output::fit_screen_frame(
+            &mut frame,
+            take_long_reads(),
+            &|text| McpHost::redact_text(self, text),
+            &|text| McpHost::save_long_output(self, &caller.thread_id, text),
+        );
+        // What the agent now reads is the base of the next desktop diff; a cell that failed shows
+        // nothing.
+        if status == goat2_contracts::ScreenRunStatus::Completed
+            && let (Some(engine), Some(shown)) = (&self.options().app_engine, frame.get("value"))
+        {
+            engine.note_cell_shown(&caller.thread_id, shown).await;
+        }
         let possibly_landed: Vec<_> = landed_calls.lock().unwrap().iter().copied().collect();
         // Named (returned or emitted) screenshots reach the model, else a completed cell's latest
         // (screen::cell_images); the rest are dropped here and never stored.
@@ -297,6 +312,7 @@ impl McpSurface {
         let dropped_count = image_report.dropped_count;
         let dropped_image_refs = image_report.dropped_image_refs;
         let images = image_report.images;
+        record_attached(&images);
         let thumbnails = keep_screen_thumbnails(
             self.files_state().assets(),
             &caller.thread_id,
@@ -535,6 +551,10 @@ impl McpSurface {
         }
         if let Some(choice) = &engine_choice {
             value["engine"] = json!(choice);
+        }
+        if !shortened.is_empty() {
+            truncated.push("text");
+            value["shortened"] = json!(shortened);
         }
         if !truncated.is_empty() {
             value["truncated"] = json!(truncated);

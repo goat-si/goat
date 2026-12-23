@@ -468,6 +468,10 @@ impl AppEngine for RoutingAppEngine {
         }
     }
 
+    async fn note_cell_shown(&self, thread: &ThreadId, value: &Value) {
+        self.local.note_cell_shown(thread, value).await;
+    }
+
     async fn preflight_batch(
         &self,
         calls: &[(AppCallCtx, AppMethod, Value)],
