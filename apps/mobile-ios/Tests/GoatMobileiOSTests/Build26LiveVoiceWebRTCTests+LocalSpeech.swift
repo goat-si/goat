@@ -140,6 +140,20 @@ extension Build26LiveVoiceWebRTCTests {
         }
     }
 
+    /// Every turn writes its live text into a row of the same name.
+    func testTheLiveTextOfAnEarlierTurnDoesNotHideThisOnes() async throws {
+        let mine = Line(id: "m2", author: .person, text: "Now?")
+        func tail(_ text: String) -> Line { Line(id: "streaming-tail", author: .assistant, text: text, isStreaming: true) }
+        let result = try await ask([
+            .init(lines: [tail("Refac")], isRunning: true),
+            .init(lines: [mine, tail("Refactor")], isRunning: true, waitingIDs: ["m2"]),
+            .init(lines: [mine, tail("All")], isRunning: true),
+            .init(lines: [mine, Line(id: "a2", author: .assistant, text: "All green.")], isRunning: false),
+        ])
+        XCTAssertEqual(result.partials, ["All", "All green."])
+        XCTAssertEqual(result.answer, "All green.")
+    }
+
     func testWhatIsSaidAsTheCallGoesQuietIsNotSent() async throws {
         for locks in [true, false] {
             let computer = Build26VoiceComputer([.localStt])

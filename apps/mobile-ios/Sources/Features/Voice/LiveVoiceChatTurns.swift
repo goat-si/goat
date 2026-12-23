@@ -41,12 +41,14 @@ struct LiveVoiceAnswerReading {
     private var otherRuns: Set<String>
     private var otherLines: Set<String> = []
     private var ownRun: String?
+    /// The row of the text being written has the same name in every turn, so its name says nothing about whose it is.
+    private static let liveRow = "streaming-tail"
     private var wasSeen = false
     private var wasRunning = false
 
     init(question: String, before: LiveVoiceChatView) {
         self.question = question
-        self.before = Set(before.lines.map(\.id))
+        self.before = Set(before.lines.map(\.id)).subtracting([Self.liveRow])
         otherRuns = Set(before.lines.compactMap(\.runID) + [before.latestRunID].compactMap { $0 })
     }
 
@@ -59,7 +61,7 @@ struct LiveVoiceAnswerReading {
         isWaiting = start.map { view.waitingIDs.contains(fresh[$0].id) } ?? false
         guard !isWaiting else {
             // Whatever is written now answers an earlier message.
-            otherLines.formUnion(fresh.lazy.filter { $0.author == .assistant }.map(\.id))
+            otherLines.formUnion(fresh.lazy.filter { $0.author == .assistant && $0.id != Self.liveRow }.map(\.id))
             otherRuns.formUnion(fresh.lazy.filter { $0.author == .assistant }.compactMap(\.runID) + [view.latestRunID].compactMap { $0 })
             return false
         }
