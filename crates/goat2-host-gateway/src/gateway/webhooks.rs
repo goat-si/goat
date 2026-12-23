@@ -23,10 +23,14 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use base64::engine::general_purpose::{
+    STANDARD as BASE64_STANDARD, STANDARD_NO_PAD as BASE64_STANDARD_NO_PAD,
+    URL_SAFE_NO_PAD as BASE64_URL_SAFE_NO_PAD,
+};
 use goat2_contracts::{
     WebhookIngressConfig, WebhookIngressDecision, WebhookIngressVerdict, WebhookSignatureEncoding,
 };
+use goat2_secret_redaction::live::{LiveSecretGroup, register_live_secret_variants};
 use goat2_secret_redaction::redact_text;
 use hmac::Mac;
 use sha2::{Digest, Sha256};
@@ -82,13 +86,21 @@ fn system_clock_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// Redacted wrapper around a raw webhook HMAC signing secret.
+/// Shorter secrets are not registered for redaction: every text of the process passes it, and a short word
+/// would be cut out of unrelated text.
+const MIN_REGISTERED_SECRET_BYTES: usize = 16;
+
+/// Redacted wrapper around a raw webhook HMAC signing secret. While a copy is in memory, every redaction call in
+/// the process removes the value, raw, JSON-escaped, URL-encoded or as base64 (the form of a `whsec_` secret).
 #[derive(Clone)]
-pub struct WebhookSecret(Vec<u8>);
+pub struct WebhookSecret {
+    bytes: Vec<u8>,
+    _live: Arc<Vec<LiveSecretGroup>>,
+}
 
 impl Drop for WebhookSecret {
     fn drop(&mut self) {
-        for byte in &mut self.0 {
+        for byte in &mut self.bytes {
             // Volatile writes keep the wipe observable to the compiler.
             unsafe { std::ptr::write_volatile(byte, 0) };
         }
@@ -96,19 +108,52 @@ impl Drop for WebhookSecret {
     }
 }
 
+fn register_for_redaction(bytes: &[u8]) -> Vec<LiveSecretGroup> {
+    if bytes.len() < MIN_REGISTERED_SECRET_BYTES {
+        return Vec::new();
+    }
+    register_credential(bytes)
+}
+
+/// Registers a credential for as long as the result lives: raw, JSON-escaped, URL-encoded, as base64, and as the
+/// part it becomes inside a longer text that was encoded as base64.
+pub fn register_credential(bytes: &[u8]) -> Vec<LiveSecretGroup> {
+    let mut forms = vec![BASE64_STANDARD.encode(bytes)];
+    // Three input bytes make four characters, so where the longer text puts it decides between three forms. The
+    // characters at the edges also hold bits of the neighbours and are left out.
+    for (shift, shared) in [(0, 0), (1, 2), (2, 3)] {
+        let mut padded = vec![0u8; shift];
+        padded.extend_from_slice(bytes);
+        for alphabet in [&BASE64_STANDARD_NO_PAD, &BASE64_URL_SAFE_NO_PAD] {
+            let mut encoded = alphabet.encode(&padded);
+            let end = encoded.len() - usize::from(!padded.len().is_multiple_of(3));
+            forms.extend(encoded.get(shared..end).map(str::to_owned));
+            zeroize::Zeroize::zeroize(&mut encoded);
+        }
+        zeroize::Zeroize::zeroize(&mut padded);
+    }
+    let live = (std::str::from_utf8(bytes).ok().into_iter())
+        .chain(forms.iter().map(String::as_str))
+        .filter_map(register_live_secret_variants)
+        .collect();
+    zeroize::Zeroize::zeroize(&mut forms);
+    live
+}
+
 impl WebhookSecret {
     /// Construct a signing secret, rejecting empty byte slices fail-closed.
     pub fn new(bytes: impl Into<Vec<u8>>) -> Result<Self, WebhookGatewayError> {
-        let secret = Self(bytes.into());
-        if secret.0.is_empty() {
+        let bytes = bytes.into();
+        if bytes.is_empty() {
             return Err(WebhookGatewayError::EmptySecret);
         }
-        Ok(secret)
+        let _live = Arc::new(register_for_redaction(&bytes));
+        Ok(Self { bytes, _live })
     }
 
     /// Borrow the raw signing secret bytes.
     pub fn as_bytes(&self) -> &[u8] {
-        &self.0
+        &self.bytes
     }
 }
 
@@ -1062,6 +1107,13 @@ impl WebhookIngressGateway {
             .endpoints
             .get(webhook_id)
             .map(|entry| entry.endpoint.config.clone())
+    }
+
+    /// The signing secret of an endpoint, to take it out of what its own sender wrote.
+    pub fn signing_secret(&self, webhook_id: &str) -> Option<WebhookSecret> {
+        let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let entry = state.endpoints.get(webhook_id)?;
+        Some(entry.endpoint.secret.clone())
     }
 
     /// Fetch the configured authentication scheme for a registered webhook endpoint.

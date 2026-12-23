@@ -1,0 +1,9 @@
+{
+  "providers.limit.noAccount": "使えるアカウントがほかにありません",
+  "providers.limit.noAccountHint": "ほかのアカウントは上限到達、一時停止、サインアウト中、またはこのモデルに対応していません。",
+  "providers.limit.otherProvider": "別のモデルを選ぶ",
+  "providers.limit.paidApi": "有料APIで続ける",
+  "providers.limit.resetCredit": "上限リセットを使う",
+  "providers.limit.useAccount": "このスレッドで{account}を使う",
+  "providers.limit.wait": "リセットまで待つ"
+}

@@ -628,7 +628,7 @@ class AndroidTF5EWireAndWave11FTest {
             "hub-1",
             JSONObject().put("type", "browser_tab_owner").put("subId", sub).put("threadId", "t").put("tabId", id).put("owner", owner).put("closed", closed),
         )
-        fun listed(sub: String) = threads.onBrowserTabOwnerFrame("hub-1", JSONObject().put("type", "browser_tab_owners_caught_up").put("subId", sub).put("threadId", "t"))
+        fun listed(sub: String) = threads.onBrowserTabOwnerFrame("hub-1", JSONObject().put("type", "browser_tab_owners_caught_up").put("subId", sub).put("threadId", "t").put("tabsComplete", true))
         fun step(status: ToolCallStatus) = client.setThreadDetail(
             "hub-1::t",
             ThreadDetailSnapshot(

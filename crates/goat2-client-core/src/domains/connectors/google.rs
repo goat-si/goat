@@ -67,19 +67,19 @@ pub(super) const fn not_google() -> State {
 /// The rule for the computer, for bots that use another provider, and for providers outside a bot.
 pub(super) struct Transfers {
     machine: State,
-    per_bot: BTreeMap<String, State>,
-    /// Set when the host sent bot rules in a shape that cannot be read. It then holds for every bot.
-    unreadable_bots: Option<State>,
+    pub per_bot: BTreeMap<String, State>,
+    /// The rule of the computer, or a stricter one when the host sent bot rules in a shape that cannot be read.
+    pub unlisted_bot: State,
     pub per_provider: BTreeMap<String, State>,
     pub unlisted_provider: State,
 }
 
 impl Transfers {
-    /// A bot without an entry of its own follows the computer.
+    /// The rule for a bot, or for the computer when no bot is named.
     pub fn for_bot(&self, bot_id: Option<&str>) -> &State {
-        bot_id
-            .and_then(|id| self.per_bot.get(id).or(self.unreadable_bots.as_ref()))
-            .unwrap_or(&self.machine)
+        bot_id.map_or(&self.machine, |id| {
+            self.per_bot.get(id).unwrap_or(&self.unlisted_bot)
+        })
     }
 }
 
@@ -106,7 +106,7 @@ pub(super) fn parse(root: &Map<String, Value>) -> Transfers {
     };
     Transfers {
         per_bot: by_key("googleAiTransferPerBot"),
-        unreadable_bots: unreadable("googleAiTransferPerBot"),
+        unlisted_bot: unreadable("googleAiTransferPerBot").unwrap_or_else(|| machine.clone()),
         unlisted_provider: unreadable("googleAiTransferPerProvider")
             .unwrap_or_else(|| machine.clone()),
         machine,
@@ -136,6 +136,8 @@ fn transfer(state: Option<&Value>, fallback: Policy) -> State {
         Some("personal_plan_confirm") => Policy::PersonalPlanConfirm,
         Some("commercial_or_api_confirm") if plan_known => Policy::CommercialOrApiConfirm,
         Some("local_only") if plan_known => Policy::LocalOnly,
+        // A newer host can block for a reason this version does not know. A question would be looser than that.
+        Some(unknown) if unknown.ends_with("_blocked") => Policy::FreeGeminiBlocked,
         _ => fallback,
     };
     let host_fingerprint = string(state, "fingerprint");

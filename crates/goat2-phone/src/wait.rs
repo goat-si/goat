@@ -22,8 +22,20 @@ use unicode_normalization::UnicodeNormalization;
 use crate::guards::CurtainSnapshot;
 use crate::protocol::{ActionEffect, CommandReceipt, CommandVerdict, SnapshotId};
 
-/// Pause between two observations of one wait.
-pub(crate) const WAIT_POLL_INTERVAL: Duration = Duration::from_millis(250);
+/// Pauses between the observations of one wait: short at first, since most text shows up soon after
+/// the action that brings it, then the last one for the rest of the wait.
+pub(crate) const WAIT_POLL_RAMP: [Duration; 4] = [
+    Duration::from_millis(50),
+    Duration::from_millis(75),
+    Duration::from_millis(125),
+    Duration::from_millis(250),
+];
+
+/// The pause after the polls-th observation (counted from one).
+fn wait_poll_pause(polls: u64) -> Duration {
+    let step = usize::try_from(polls.saturating_sub(1)).unwrap_or(usize::MAX);
+    WAIT_POLL_RAMP[step.min(WAIT_POLL_RAMP.len() - 1)]
+}
 /// Longest wait one command may ask for.
 pub(crate) const MAX_WAIT_TIMEOUT_MS: u64 = 60_000;
 /// Longest text a wait may look for, in characters.
@@ -175,7 +187,7 @@ where
         if now >= deadline {
             break;
         }
-        tokio::time::sleep_until((now + WAIT_POLL_INTERVAL).min(deadline)).await;
+        tokio::time::sleep_until((now + wait_poll_pause(polls)).min(deadline)).await;
         if Instant::now() >= deadline {
             break;
         }

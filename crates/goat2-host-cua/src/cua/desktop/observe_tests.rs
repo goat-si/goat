@@ -11,7 +11,8 @@ use serde_json::{Map, Value, json};
 use super::bound::BoundWindow;
 use super::observations::ScreenObservations;
 use super::observe::{
-    CHROMIUM_BACKGROUND_PAINT_FREEZE_HINT, ObserveCall, ObserveDeps, ObserveDriver, run_observe,
+    CHROMIUM_BACKGROUND_PAINT_FREEZE_HINT, ObserveCall, ObserveDeps, ObserveDriver,
+    note_event_quiet, run_observe,
 };
 use crate::cua::driver::{EnvelopeReply, SizedImage};
 use crate::cua::screen_error::ScreenRunError;
@@ -152,6 +153,7 @@ fn call(capture: bool) -> ObserveCall {
         jpeg: true,
         model_fit: true,
         notifications_ok: true,
+        person_inputs: 0,
     }
 }
 
@@ -982,6 +984,8 @@ async fn chromium_ax_web_area_surfaces_background_paint_freeze_hint_when_occlude
     bound.input_driven_at = Some(input_at);
     bound.last_input_at = Some(input_at);
     bound.pending_paint_freeze_check = true;
+    // The input's own settle leaves nothing behind that the third shot could take for a new input.
+    note_event_quiet(&mut bound, 90);
     let shot2 = observe(
         &fake,
         &mut observations,
@@ -1599,12 +1603,14 @@ async fn a_read_the_helper_answers_changes_nothing_the_host_kept() {
 #[tokio::test]
 async fn a_revision_is_offered_only_for_an_untouched_window() {
     type Change = fn(&mut Delta);
-    let cases: [(&str, Change); 5] = [
+    let cases: [(&str, Change); 6] = [
         ("input", |d| d.bound.frames_outdated = true),
         ("web content", |d| d.bound.has_ax_web_area = true),
         ("a sheet", |d| d.bound.sheet_origin_window_id = Some(9)),
         ("another base", |d| d.base = "someone-else".into()),
         ("a retired revision", |d| d.bound.ax_revision = None),
+        // Counted against another window, so this window's own guard does not know of it.
+        ("a person's input", |d| d.bound.read_person_inputs = Some(7)),
     ];
     for (why, change) in cases {
         let fake = watched(vec![
@@ -1656,6 +1662,73 @@ async fn a_revision_is_offered_only_for_an_untouched_window() {
         .unwrap();
         assert_eq!(fake.sent()[1]["if_ax_revision"], "none");
         assert_eq!(out.value["axRevision"], "obs.5");
+    }
+}
+
+#[tokio::test]
+async fn an_old_tree_is_read_once_in_the_ordinary_way() {
+    // The rows are named by nearby text, so a driver diff would need a second, whole read.
+    let fake = watched(vec![
+        state(7, json!({"ax_revision": "obs.4"})),
+        state(7, json!({"snapshot_id": "snap-2"})),
+    ]);
+    let mut d = Delta::new();
+    d.read(&fake, json!({})).await;
+    d.bound.diff_baseline = false;
+    fake.now.fetch_add(1_000, Ordering::SeqCst);
+    let value = d.delta(&fake).await;
+    assert_eq!(value["basis"], "tree");
+    let sent = fake.sent();
+    assert_eq!(sent.len(), 2, "one read");
+    assert!(
+        sent[1]["if_ax_revision"] == "none" && sent[1].get("since").is_none(),
+        "{}",
+        sent[1]
+    );
+}
+
+/// Whatever the window's size and the share that changed, a delta fits where a plain read fits.
+#[tokio::test]
+async fn delta_answers_stay_inside_the_reply_limit() {
+    for (rows, changed) in [
+        (40, 20),
+        (120, 50),
+        (251, 60),
+        (400, 90),
+        (600, 150),
+        (900, 190),
+    ] {
+        let window = |tag: &str, snapshot: &str| {
+            let name = |i: usize| {
+                if i.is_multiple_of(rows / changed) {
+                    format!("{tag} row {i} with a longer label")
+                } else {
+                    format!("row {i} with a longer label")
+                }
+            };
+            let elements: Vec<Value> = (0..rows).map(|i| json!({"element_index": i, "element_token": format!("{snapshot}:{i}"), "role": "AXButton", "label": name(i), "frame": {"x": 100, "y": 50, "w": 40, "h": 30}})).collect();
+            let tree: Vec<String> = (0..rows)
+                .map(|i| format!("- [{i}] AXButton \"{}\"", name(i)))
+                .collect();
+            state(
+                7,
+                json!({"snapshot_id": snapshot, "elements": elements, "tree_markdown": tree.join("\n")}),
+            )
+        };
+        let fake = watched(vec![window("old", "snap-1"), window("new", "snap-2")]);
+        let mut d = Delta::new();
+        d.read(&fake, json!({})).await;
+        let value = d.delta(&fake).await;
+        let bytes = serde_json::to_vec(&value).unwrap().len();
+        assert!(
+            bytes <= call(false).return_bytes,
+            "{rows}/{changed}: {bytes} bytes"
+        );
+        assert_eq!(value["unchanged"], false);
+        assert!(
+            value.get("nodeDelta").is_some() || value["resetReason"].is_string(),
+            "{rows}/{changed}"
+        );
     }
 }
 
@@ -1754,4 +1827,32 @@ async fn without_a_watching_helper_the_host_compares_and_sends_no_parameter() {
         (&json!("full"), &json!(false))
     );
     assert!(first["resetReason"].is_string() && first.get("nodeDelta").is_none());
+}
+
+/// A read right after an input waits out the rest of the fixed 60 ms, unless the window's own events
+/// already showed it quiet for 80 ms.
+#[tokio::test]
+async fn event_quiet_stands_in_for_the_wait_after_an_input() {
+    for (quiet, waited) in [(None, 60), (Some(79), 60), (Some(80), 0)] {
+        let fake = Fake::new(vec![state(7, json!({}))]);
+        let (mut observations, mut bound) = (ScreenObservations::default(), cua_n1_bound(false));
+        let before = fake.now_ms();
+        bound.needs_settle_before_capture = true;
+        bound.input_driven_at = Some(before);
+        if let Some(quiet) = quiet {
+            note_event_quiet(&mut bound, quiet);
+        }
+        observe(
+            &fake,
+            &mut observations,
+            &mut bound,
+            &mut 1,
+            false,
+            json!({}),
+        )
+        .await
+        .expect("read");
+        assert_eq!(fake.now_ms() - before, waited, "observed quiet {quiet:?}");
+        assert!(!bound.needs_settle_before_capture);
+    }
 }

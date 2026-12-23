@@ -360,6 +360,10 @@ pub struct ScheduledTaskView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub capture_mode: Option<bool>,
+    /// When the routine ends (RFC 3339); absent without an end. It then turns itself off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub expires_at: Option<String>,
 }
 
 /// A recorded webhook request of a routine. The request fields (`query`, `headers`, `body`,

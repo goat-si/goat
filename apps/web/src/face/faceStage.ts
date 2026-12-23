@@ -15,6 +15,7 @@ export interface FaceSubject {
   readonly rig: FaceRigId;
   /** The shape's or the person's colour. null is GOAT in obsidian or porcelain. */
   readonly color: string | null;
+  /** The bot. Another one gets a canvas of its own. */
   readonly seed: string;
   readonly size: number;
   readonly state: GoatBotFaceState;

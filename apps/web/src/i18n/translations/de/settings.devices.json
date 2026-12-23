@@ -16,6 +16,8 @@
   "settings.devices.expiresIn": "Läuft ab in {time}",
   "settings.devices.inviteConnectionLost": "Die Verbindung zu GOAT wurde unterbrochen, daher funktioniert dieser Kopplungscode vielleicht nicht mehr. Wähle „{action}“, um einen neuen Code anzuzeigen.",
   "settings.devices.inviteEnded": "Dieser Kopplungscode funktioniert nicht mehr. Wähle „{action}“, um einen neuen Code anzuzeigen.",
+  "settings.devices.inviteExpired": "Dieser Kopplungscode ist abgelaufen.",
+  "settings.devices.inviteGenerateNew": "Neuen Code erstellen",
   "settings.devices.inviteReplaced": "Ein neuerer Kopplungscode hat diesen ersetzt. Wähle „{action}“, um einen neuen Code anzuzeigen.",
   "settings.devices.lanFailed": "Dieser Computer konnte keine Verbindungen in diesem Netzwerk annehmen: {message}",
   "settings.devices.lanOfferAction": "Einschalten und koppeln",

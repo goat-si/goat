@@ -73,17 +73,17 @@ export function ThreadFrame({ rail, main, header, headerActions, lights, sidebar
                   {headerActions}
                 </div>
               ) : null}
-              <div data-window-controls="" style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '4px', flexShrink: 0, height: '40px', marginLeft: '8px' }}>
+              <div data-window-controls="" style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: 'var(--chrome-gap-topbar)', flexShrink: 0, height: '40px', marginLeft: '8px' }}>
                 {stamp}
                 {sideChat}
                 {threadPanel}
                 <HintTooltip label={bottomHint} describe>
-                <div {...bottom} style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: 0, height: '28px', justifyContent: 'center', minWidth: '28px', width: '28px' }}>
-                  <PanelBottomIcon size={16} style={{ color: 'var(--fg-primary)', flexShrink: 0, opacity: 0.8 }} />
+                <div {...bottom} className="goat2-chrome-btn">
+                  <PanelBottomIcon size={16} />
                 </div>
                 </HintTooltip>
-                {!panelInline && <HintTooltip label={panelHint}><div {...panel} style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: 0, height: '28px', justifyContent: 'center', minWidth: '28px', position: 'relative', width: '28px' }}>
-                  <PanelRightIcon size={16} style={{ color: 'var(--fg-primary)', flexShrink: 0, opacity: 0.8 }} />
+                {!panelInline && <HintTooltip label={panelHint}><div {...panel} className="goat2-chrome-btn">
+                  <PanelRightIcon size={16} />
                   {panelBadge}
                 </div></HintTooltip>}
               </div>

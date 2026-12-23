@@ -8,6 +8,11 @@ import {
   OTHER_SETTINGS_SEARCH_SPECS,
 } from "./settingsSearchCatalog.ts";
 import {
+  certTrustSettingsAvailable,
+  isMacSettingsPlatform,
+  osPermissionsSettingsAvailable,
+} from "./SettingsMode.tsx";
+import {
   compactSearchValue,
   normalizeSettingsQuery,
   queryMatchesSynonym,
@@ -61,7 +66,12 @@ export interface SettingsSearchEntry {
   readonly targetId?: string;
   readonly scope: SettingsSearchScope;
   readonly keywords: ReadonlyArray<string>;
+  /** Renders only on a Mac, in the desktop app or a browser. */
   readonly macOnly?: boolean;
+  /** Renders only where the desktop app shows OS permissions. */
+  readonly permissionsOnly?: boolean;
+  /** Renders only with the desktop certificate trust bridge. */
+  readonly certTrustOnly?: boolean;
   readonly openAtLoginOnly?: boolean;
 }
 
@@ -81,7 +91,12 @@ export interface SettingsSearchEntrySpec {
   readonly targetId?: string;
   readonly scope: SettingsSearchScope;
   readonly keywords: ReadonlyArray<string>;
+  /** Renders only on a Mac, in the desktop app or a browser. */
   readonly macOnly?: boolean;
+  /** Renders only where the desktop app shows OS permissions. */
+  readonly permissionsOnly?: boolean;
+  /** Renders only with the desktop certificate trust bridge. */
+  readonly certTrustOnly?: boolean;
   readonly openAtLoginOnly?: boolean;
 }
 
@@ -99,6 +114,8 @@ export function defineSettingsSearchEntry(spec: SettingsSearchEntrySpec): Settin
     scope: spec.scope,
     keywords: spec.keywords,
     ...(spec.macOnly ? { macOnly: true } : {}),
+    ...(spec.permissionsOnly ? { permissionsOnly: true } : {}),
+    ...(spec.certTrustOnly ? { certTrustOnly: true } : {}),
     ...(spec.openAtLoginOnly ? { openAtLoginOnly: true } : {}),
   };
   ENTRY_SPECS.set(entry, spec);
@@ -227,17 +244,6 @@ export const GENERAL_SETTINGS_SEARCH_ENTRIES: ReadonlyArray<SettingsSearchEntry>
     scope: "device",
     keywords: ["clock", "timestamp", "12-hour", "24-hour", "am", "pm", "display"],
   }),
-  defineSettingsSearchEntry({
-    id: "general-import-from-dev",
-    titleKey: "devImport.rowTitle",
-    descriptionKey: "settings.search.importFromDev.description",
-    sectionKey: "settings.group.general",
-    path: "/settings/general",
-    pageLabelKey: "settings.section.general",
-    targetId: "import-from-dev",
-    scope: "host",
-    keywords: ["import", "dev", "nightly", "migrate", "providers", "projects", "setup scripts"],
-  }),
 
   ...GENERAL_SUBSECTION_SEARCH_SPECS.map(defineSettingsSearchEntry),
 ];
@@ -250,11 +256,6 @@ export const SETTINGS_SEARCH_ENTRIES: ReadonlyArray<SettingsSearchEntry> = [
   ...OTHER_SETTINGS_SEARCH_ENTRIES,
 ];
 
-function defaultIsMac(): boolean {
-  // Match PermissionsPage.tsx:12 — Permissions only mounts on the macOS desktop bridge, never in a web browser.
-  return typeof window !== "undefined" && window.goat2Desktop?.platform === "darwin";
-}
-
 function defaultOpenAtLoginVisible(): boolean {
   const bridge = typeof window === "undefined" ? undefined : window.goat2Desktop;
   return Boolean(
@@ -264,11 +265,21 @@ function defaultOpenAtLoginVisible(): boolean {
   );
 }
 
+/** What this app can show; each value defaults to a live check. */
+export interface SettingsSearchVisibility {
+  readonly isMac?: boolean;
+  readonly osPermissions?: boolean;
+  readonly certTrust?: boolean;
+  readonly openAtLogin?: boolean;
+}
+
 export function isSettingsSearchEntryVisible(
   entry: SettingsSearchEntry,
-  options?: { readonly isMac?: boolean; readonly openAtLogin?: boolean },
+  options?: SettingsSearchVisibility,
 ): boolean {
-  if (entry.macOnly && !(options?.isMac ?? defaultIsMac())) return false;
+  if (entry.macOnly && !(options?.isMac ?? isMacSettingsPlatform())) return false;
+  if (entry.permissionsOnly && !(options?.osPermissions ?? osPermissionsSettingsAvailable())) return false;
+  if (entry.certTrustOnly && !(options?.certTrust ?? certTrustSettingsAvailable())) return false;
   if (entry.openAtLoginOnly && !(options?.openAtLogin ?? defaultOpenAtLoginVisible())) return false;
   return true;
 }
@@ -324,10 +335,8 @@ export function rankSettingsEntry(
 
 export function searchSettingsEntries(
   query: string,
-  options?: {
+  options?: SettingsSearchVisibility & {
     readonly path?: SettingsPagePath;
-    readonly isMac?: boolean;
-    readonly openAtLogin?: boolean;
     readonly entries?: ReadonlyArray<SettingsSearchEntry>;
   },
 ): ReadonlyArray<SettingsSearchEntry> {
@@ -354,7 +363,7 @@ export function searchSettingsEntries(
 
 export function searchGeneralPageAndOtherSettings(
   query: string,
-  options?: { readonly isMac?: boolean; readonly openAtLogin?: boolean },
+  options?: SettingsSearchVisibility,
 ): {
   readonly onThisPage: ReadonlyArray<SettingsSearchEntry>;
   readonly otherPages: ReadonlyArray<SettingsSearchEntry>;
@@ -372,7 +381,7 @@ export function searchGeneralPageAndOtherSettings(
 /** Returns every Settings page path that has at least one matching keyword entry (reusable by SettingsNav). */
 export function matchSettingsSectionPaths(
   query: string,
-  options?: { readonly isMac?: boolean; readonly openAtLogin?: boolean },
+  options?: SettingsSearchVisibility,
 ): ReadonlySet<SettingsPagePath> {
   const matches = searchSettingsEntries(query, options);
   return new Set(matches.map((entry) => entry.path));

@@ -5,18 +5,24 @@
 //! 1. Host-relative bot avatar path validation (`/api/bots/avatars/...` and `/api/media-gen/file/...`).
 //! 2. Deterministic bot face derivation (`derive_bot_face(bot_id)`) matching
 //!    `packages/bot-face/src/shapes.ts` (`faceFromId`).
+//!    The bot palette and the reading of a stored bot color (resolve_bot_color) live in bot_colors.rs.
 //! 3. Canonical 6-palette Light/Dark WCAG 2.2 AA Recessed Precision color token registry matching
 //!    `apps/mobile/src/lib/mobileThemePaletteColors.ts` and `generated-uniwind-themes.css`.
 //! 4. Canonical feed projection helpers: `is_no_reply_suppressed` (matching
 //!    `packages/goat2-client/src/botNotifyDedup.ts`), `resolve_latest_read_user_row_id`, and
 //!    `join_assistant_turn_segments`.
 
+mod bot_colors;
 mod feed_rules;
 mod theme_registry;
 
 #[cfg(test)]
 mod tests;
 
+pub use bot_colors::{
+    BOT_PALETTE, BotColorSource, BotPaletteColor, ResolvedBotColor, bot_color_foreground,
+    resolve_bot_color,
+};
 pub use feed_rules::{
     BOT_NO_REPLY_HOLD_MAX_BYTES, FeedReadReceiptRow, FeedRowDeliveryState,
     could_be_no_reply_suppressed_prefix, is_no_reply_suppressed, join_assistant_turn_segments,
@@ -207,21 +213,6 @@ pub const BOT_FACE_SHAPES: [&str; 16] = [
     "shield", "tall", "cat", "star", "clover", "ghost",
 ];
 
-/// Canonical ordered bot face palette keys and hex colors (`packages/bot-face/src/shapes.ts`).
-pub const BOT_FACE_COLORS: [(&str, &str); 11] = [
-    ("zinc", "#18181B"),
-    ("slate", "#5F6672"),
-    ("stone", "#8C8279"),
-    ("clay", "#B4644A"),
-    ("ember", "#E9782F"),
-    ("wheat", "#D6A23F"),
-    ("moss", "#5C9A57"),
-    ("glacier", "#3E9DA0"),
-    ("goat", "#1B4ED8"),
-    ("dusk", "#7259D6"),
-    ("heather", "#BE5A97"),
-];
-
 /// Deterministic fallback bot face derived strictly from `bot_id` (FNV-1a over UTF-16).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -245,32 +236,25 @@ pub fn derive_bot_face(bot_id: &str) -> DerivedBotFace {
         hash = (hash ^ u32::from(unit)).wrapping_mul(16_777_619);
     }
     let shape_count = BOT_FACE_SHAPES.len() as u32;
-    let color_count = BOT_FACE_COLORS.len() as u32;
+    let color_count = BOT_PALETTE.len() as u32;
     let shape_index = hash % shape_count;
     let palette_index = (hash / shape_count) % color_count;
     let shape = BOT_FACE_SHAPES
         .get(shape_index as usize)
         .copied()
         .unwrap_or("squircle");
-    let (palette_id, accent_hex) = BOT_FACE_COLORS
+    let accent = BOT_PALETTE
         .get(palette_index as usize)
         .copied()
-        .unwrap_or(("zinc", "#18181B"));
-    let accent_foreground_hex = contrast_foreground_for_hex(accent_hex);
+        .unwrap_or(bot_colors::ZINC);
 
     DerivedBotFace {
         shape: shape.to_owned(),
         shape_index,
-        palette_id: palette_id.to_owned(),
+        palette_id: accent.id.to_owned(),
         palette_index,
-        accent_hex: accent_hex.to_owned(),
-        accent_foreground_hex: accent_foreground_hex.to_owned(),
+        accent_hex: accent.hex.to_owned(),
+        accent_foreground_hex: bot_color_foreground(accent.hex).to_owned(),
         is_goat: false,
     }
-}
-
-fn contrast_foreground_for_hex(background_hex: &str) -> &'static str {
-    let black = wcag_contrast_ratio("#000000", background_hex).unwrap_or(0.0);
-    let white = wcag_contrast_ratio("#FFFFFF", background_hex).unwrap_or(0.0);
-    if black >= white { "#000000" } else { "#FFFFFF" }
 }

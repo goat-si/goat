@@ -156,7 +156,7 @@ func mcpJSON(_ value: Any) throws -> Data {
 
 let windowSettleTool: [String: Any] = [
   "name": windowSettleToolName,
-  "description": "Wait for notifications from one window to become quiet, then take a fresh observation. Quiet does not prove a task is complete. A deadline or unavailable target is reported explicitly; never replay an action based on quiet alone.",
+  "description": "Wait for notifications from one window to become quiet, then take a fresh observation. A window that keeps changing settles with reason noisy_ceiling once noisy_ceiling_ms has passed since its first change. Quiet does not prove a task is complete. A deadline or unavailable target is reported explicitly; never replay an action based on quiet alone.",
   "inputSchema": [
     "type": "object", "additionalProperties": false, "required": ["pid", "window_id"],
     "properties": [
@@ -165,6 +165,8 @@ let windowSettleTool: [String: Any] = [
       "session": ["type": "string", "minLength": 1, "maxLength": 128],
       "quiet_ms": ["type": "integer", "minimum": 50, "maximum": 2000, "default": 200],
       "timeout_ms": ["type": "integer", "minimum": 100, "maximum": 30000, "default": 5000],
+      "noisy_ceiling_ms": ["type": "integer", "minimum": 100, "maximum": 30000, "default": 600],
+      "page_load_timeout_ms": ["type": "integer", "minimum": 0, "maximum": 30000],
     ],
   ],
   "outputSchema": [
@@ -180,6 +182,7 @@ let windowSettleTool: [String: Any] = [
           "reason": ["type": "string"], "quiet_ms": ["type": "integer"],
           "observed_quiet_ms": ["type": "integer"],
           "coverage": ["type": "array", "items": ["type": "string"]],
+          "page_loading": ["type": "boolean"],
         ],
       ],
       "sample": [
@@ -200,7 +203,8 @@ let windowSettleTool: [String: Any] = [
 func settleArguments(_ data: Data) -> SettleRequest? {
   guard data.count <= 8192,
     let args = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-    Set(args.keys).isSubset(of: ["pid", "window_id", "session", "quiet_ms", "timeout_ms"])
+    Set(args.keys).isSubset(of: ["pid", "window_id", "session", "quiet_ms", "timeout_ms",
+      "noisy_ceiling_ms", "page_load_timeout_ms"])
   else { return nil }
   func integer(_ name: String, fallback: Int64? = nil) -> Int64? {
     guard let value = args[name] else { return fallback }
@@ -216,6 +220,12 @@ func settleArguments(_ data: Data) -> SettleRequest? {
     let quiet = integer("quiet_ms", fallback: 200), (50...2000).contains(quiet),
     let timeout = integer("timeout_ms", fallback: 5000), (100...30000).contains(timeout), quiet <= timeout
   else { return nil }
+  // Absent leaves the request's own default; both are clamped to the timeout there.
+  let ceiling = integer("noisy_ceiling_ms")
+  let pageLoad = integer("page_load_timeout_ms")
+  guard args["noisy_ceiling_ms"] == nil || ceiling.map({ (100...30000).contains($0) }) == true,
+    args["page_load_timeout_ms"] == nil || pageLoad.map({ (0...30000).contains($0) }) == true
+  else { return nil }
   var session: String?
   if let value = args["session"] {
     guard let text = value as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -223,7 +233,8 @@ func settleArguments(_ data: Data) -> SettleRequest? {
     else { return nil }
     session = text
   }
-  return SettleRequest(pid: Int32(pid), windowID: UInt32(window), quietMs: quiet, timeoutMs: timeout, session: session)
+  return SettleRequest(pid: Int32(pid), windowID: UInt32(window), quietMs: quiet, timeoutMs: timeout,
+    noisyCeilingMs: ceiling, pageLoadTimeoutMs: pageLoad, session: session)
 }
 
 func nativeToolFailure(_ code: String, _ message: String, extra: [String: Any] = [:]) -> [String: Any] {
@@ -251,10 +262,12 @@ func settleToolResult(
   structured["pid"] = Int(request.pid)
   structured["window_id"] = Int(request.windowID)
   if let session = request.session { structured["session"] = session }
-  structured["settle"] = [
+  var settle: [String: Any] = [
     "outcome": completion.outcome, "reason": completion.reason, "quiet_ms": request.quietMs,
     "observed_quiet_ms": completion.observedQuietMs, "coverage": completion.coverage,
   ]
+  if completion.pageLoading { settle["page_loading"] = true }
+  structured["settle"] = settle
   if completion.sample != nil, let began = completion.sampleStartedAt, let ended = completion.sampleCompletedAt {
     structured["sample"] = [
       "unavailable": false, "started_after_ms": max(0, began - startedAt),

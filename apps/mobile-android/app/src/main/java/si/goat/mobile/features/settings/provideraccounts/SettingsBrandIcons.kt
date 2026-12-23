@@ -5,9 +5,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Extension
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -48,23 +45,24 @@ internal fun ChannelPlatformBrandIcon(
     }
 }
 
-/** 32x32 rounded-square bordered icon chip matching RN MobileConnectorBrandChip. */
+/** Rounded square with an app's mark, bordered on a page and flat ([bordered] false) on a card. */
 @Composable
 internal fun ConnectorBrandChip(
     brandId: String,
     modifier: Modifier = Modifier,
     size: Dp = 32.dp,
+    bordered: Boolean = true,
 ) {
     val colors = GoatTheme.colors
     val normalized = brandId.trim().lowercase()
-    val iconSize = if (size >= 30.dp) 18.dp else 14.dp
-    val chipShape = RoundedCornerShape(8.dp)
+    val iconSize = size * 0.5625f
+    val chipShape = RoundedCornerShape(size / 4)
     Surface(
-        color = colors.card,
+        color = if (bordered) colors.card else colors.groupedCard,
         shape = chipShape,
         modifier = modifier
             .size(size)
-            .border(1.dp, colors.border, chipShape),
+            .then(if (bordered) Modifier.border(1.dp, colors.border, chipShape) else Modifier),
     ) {
         Box(contentAlignment = Alignment.Center) {
             when {
@@ -72,12 +70,7 @@ internal fun ConnectorBrandChip(
                 normalized.contains("slack") -> SlackMark(Modifier.size(iconSize), colors.foreground)
                 normalized.contains("discord") -> DiscordMark(Modifier.size(iconSize), colors.foreground)
                 normalized.contains("telegram") -> TelegramMark(Modifier.size(iconSize), colors.foreground)
-                else -> Icon(
-                    imageVector = Icons.Outlined.Extension,
-                    contentDescription = null,
-                    tint = colors.foreground,
-                    modifier = Modifier.size(iconSize),
-                )
+                else -> ConnectorMarkIcon(ConnectorMark.of(normalized), colors.foreground, Modifier.size(iconSize))
             }
         }
     }

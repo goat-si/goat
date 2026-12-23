@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use goat2_contracts::{
     CardCursor, LatestRunOutcome, ProactiveBotSettings, ProactiveBriefingItem, ProactiveDraft,
     ProactiveDraftPlatform, ProactiveDraftStatus, ProactiveSourceKind, ProactiveUrgencyTier,
-    PullRequestRef, ThreadCard, ThreadKind, ThreadStatus,
+    ProactiveWatchRule, PullRequestRef, ThreadCard, ThreadKind, ThreadStatus,
 };
 use goat2_host_channels::discord_passive::compare_snowflakes;
 use goat2_host_channels::watch::PageMiss;
@@ -31,6 +31,7 @@ use super::memory_sync::{
     StructuredThreadState, sanitize_slug,
 };
 use super::store::{ProactiveStore, SourceWatermark, sha256_hex};
+use super::watches::{rules_for, signal};
 
 const MAX_THREADS_PER_SWEEP: usize = 40;
 const MAX_THREADS_PER_PROJECT: usize = 20;
@@ -341,6 +342,7 @@ fn classify_thread_card(
             project_id: card.project_id.as_ref().map(|p| p.as_str().to_owned()),
             draft_id: None,
             why_surfaced: "Thread is waiting for your decision or input".into(),
+            watch: None,
         };
         return Some((item, StructuredThreadState::NeedsYou));
     }
@@ -377,6 +379,7 @@ fn classify_thread_card(
             project_id: card.project_id.as_ref().map(|p| p.as_str().to_owned()),
             draft_id: None,
             why_surfaced: "Recent thread run failed".into(),
+            watch: None,
         };
         return Some((item, StructuredThreadState::Failed));
     }
@@ -413,6 +416,7 @@ fn classify_thread_card(
             project_id: card.project_id.as_ref().map(|p| p.as_str().to_owned()),
             draft_id: None,
             why_surfaced: "Thread finished work since last check".into(),
+            watch: None,
         };
         return Some((item, StructuredThreadState::Completed));
     }
@@ -640,6 +644,7 @@ async fn harvest_github(
                 project_id: Some(project_id.clone()),
                 draft_id: None,
                 why_surfaced: why.into(),
+                watch: None,
             });
 
             batch
@@ -716,6 +721,7 @@ async fn harvest_github(
                 } else {
                     "Repository issue updated".into()
                 },
+                watch: None,
             });
 
             batch
@@ -810,6 +816,7 @@ async fn harvest_github(
                             why_surfaced: format!(
                                 "Detected same-SHA {kind} state change on open PR"
                             ),
+                            watch: None,
                         });
                     }
                     let head_sha = meta.map(|(_, s, _, _)| s.clone()).unwrap_or_default();
@@ -933,6 +940,8 @@ struct SlackChannel {
     shown: String,
     connection: String,
     draftable: bool,
+    /// What the person asked to look out for here.
+    rules: Vec<ProactiveWatchRule>,
 }
 
 /// Turns one message into an item when it matters. False for one that says nothing: a bot's, or empty.
@@ -952,7 +961,7 @@ fn take_slack_message(
     if safe_text.trim().is_empty() {
         return false;
     }
-    let Some((urgency, why, needs_draft)) = classify_passive_channel_text(&safe_text) else {
+    let Some(found) = signal(&safe_text, &channel.rules) else {
         return true;
     };
     let author = msg
@@ -963,7 +972,7 @@ fn take_slack_message(
     let (channel_id, shown) = (&channel.id, &channel.shown);
     let state_hash = sha256_hex(format!("slack:{channel_id}:{ts}").as_bytes());
     let cause_key = format!("slack_msg:{channel_id}:{ts}:{}", &state_hash[..8]);
-    let draft_id = (needs_draft && channel.draftable).then(|| {
+    let draft_id = (found.needs_draft && channel.draftable).then(|| {
         let id = format!("drf_{}", uuid::Uuid::new_v4().simple());
         let thread_ts = msg.get("threadTs").and_then(|v| v.as_str()).unwrap_or(ts);
         batch.drafts.push(ProactiveDraft {
@@ -989,7 +998,7 @@ fn take_slack_message(
     batch.items.push(ProactiveBriefingItem {
         cause_key,
         source_kind: ProactiveSourceKind::Slack,
-        urgency,
+        urgency: found.urgency,
         title: format!("Slack {shown}: message from {author}"),
         summary: truncate_chars(&safe_text, 200),
         source_label: format!("Slack {shown}"),
@@ -1000,7 +1009,8 @@ fn take_slack_message(
         repo: None,
         project_id: None,
         draft_id,
-        why_surfaced: why.into(),
+        why_surfaced: found.why,
+        watch: found.watch,
     });
     true
 }
@@ -1052,6 +1062,7 @@ async fn harvest_slack_passive(
         let channel = SlackChannel {
             shown: label(sources, slack, &id),
             draftable: can_draft(host, slack, &connection),
+            rules: rules_for(settings, &key, now_ms),
             id,
             key,
             connection,
@@ -1225,6 +1236,7 @@ async fn harvest_discord_passive(
             continue;
         };
         let draftable = can_draft(host, ProactiveSourceKind::Discord, &connection_id);
+        let rules = rules_for(settings, &mute_key, now_ms);
 
         let messages = match platforms
             .discord_messages(
@@ -1268,10 +1280,10 @@ async fn harvest_discord_passive(
                 continue;
             }
 
-            if let Some((urgency, why, needs_draft)) = classify_passive_channel_text(&safe_text) {
+            if let Some(found) = signal(&safe_text, &rules) {
                 let state_hash = sha256_hex(format!("discord:{channel_id}:{}", msg.id).as_bytes());
                 let cause_key = format!("discord_msg:{channel_id}:{}:{}", msg.id, &state_hash[..8]);
-                let draft_id = if needs_draft && draftable {
+                let draft_id = if found.needs_draft && draftable {
                     let id = format!("drf_{}", uuid::Uuid::new_v4().simple());
                     batch.drafts.push(ProactiveDraft {
                         id: id.clone(),
@@ -1299,7 +1311,7 @@ async fn harvest_discord_passive(
                 batch.items.push(ProactiveBriefingItem {
                     cause_key,
                     source_kind: ProactiveSourceKind::Discord,
-                    urgency,
+                    urgency: found.urgency,
                     title: format!("Discord {shown}: message from {}", msg.author_username),
                     summary: truncate_chars(&safe_text, 200),
                     source_label: format!("Discord {shown}"),
@@ -1310,7 +1322,8 @@ async fn harvest_discord_passive(
                     repo: None,
                     project_id: None,
                     draft_id,
-                    why_surfaced: why.into(),
+                    why_surfaced: found.why,
+                    watch: found.watch,
                 });
             }
 

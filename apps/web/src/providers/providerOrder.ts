@@ -7,11 +7,19 @@ import { useLatestRef } from "../lib/useLatest.ts";
 // (another window or device) wins. A refused save puts the host's order back. Reordering is off while the host's
 // settings are unknown, while this machine is disconnected, and on a host whose settings frame has no `providerOrder`
 // (a build before the setting, which would take the write and drop it).
-import { useEffect, useReducer, useState } from "react";
-import type { HostSettings, MachineRef } from "@goat2/contracts-rs";
+//
+// The same feed carries the account settings of a host that keeps them itself (hostAccounts.ts). Those edits go to the
+// host one entry at a time (patch_provider_accounts), so two windows changing different accounts both keep their change.
+import { useEffect, useReducer, useRef, useState, useSyncExternalStore } from "react";
+import type { HostSettings, MachineRef, ProviderAccountEdit } from "@goat2/contracts-rs";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
+import { webT } from "../i18n/index.ts";
 import { useSettingsMachineScope } from "../settings/settingsScope.tsx";
 import { saveScopedHostSettings } from "../settings/scopedHostSettings.ts";
+import { NO_ACCOUNT_VIEW, type AccountView } from "./accounts.ts";
+import { orderWithDefault } from "./accountChanges.ts";
+import type { ServerProviderEntry } from "./wire.ts";
+import { NO_HOST_ACCOUNTS, hostAccountsReducer, shownAccountSettings, type AccountPolicy, type AccountPrefs } from "./hostAccounts.ts";
 
 const NO_ORDER: readonly string[] = [];
 
@@ -20,6 +28,15 @@ export interface ProviderOrderState {
   readonly order: readonly string[];
   /** Saves a new order and answers null, or the reason it was not saved. Null when it cannot be saved now. */
   readonly save: ((next: readonly string[]) => Promise<string | null>) | null;
+  /** The account settings of a host that keeps them; null on an older host, where "order" decides and "enabled" pauses. */
+  readonly accounts?: HostAccounts | null;
+}
+
+export interface HostAccounts extends AccountPrefs {
+  readonly policy: AccountPolicy;
+  /** Sends one driver's edits in order and answers null, or why one was not taken. Null while disconnected. */
+  readonly edit: ((driver: string, edits: readonly ProviderAccountEdit[]) => Promise<string | null>) | null;
+  readonly savePolicy: ((patch: Partial<AccountPolicy>) => Promise<string | null>) | null;
 }
 
 type Order = readonly string[];
@@ -63,13 +80,15 @@ export function providerOrderReducer(state: OrderState, action: OrderAction): Or
   }
 }
 
-/** `scoped`: follow the Settings machine scope (a remote machine's own order); otherwise this machine's. */
-export function useProviderOrder({ scoped }: { scoped: boolean }): ProviderOrderState {
+const never = () => () => {};
+
+/** `scoped`: follow the Settings machine scope (a remote machine's own order); `machine`: that machine's; otherwise this one's. */
+export function useProviderOrder({ scoped, machine: other = null }: { scoped: boolean; machine?: MachineRef | null }): ProviderOrderState {
   const client = useOptionalHostClient();
   const scopeCtx = useSettingsMachineScope();
   const scope = scoped ? (scopeCtx?.scope ?? null) : null;
   const remote: MachineRef | null =
-    scope?.kind === "environment" && !scope.isLocal && scope.online ? (scope.remoteMachine ?? null) : null;
+    scope?.kind === "environment" && !scope.isLocal && scope.online ? (scope.remoteMachine ?? null) : scoped ? null : other;
   const blocked =
     scope !== null &&
     (scope.kind === "loading" || scope.kind === "unavailable" || (scope.kind === "environment" && !scope.isLocal && remote === null));
@@ -77,18 +96,29 @@ export function useProviderOrder({ scoped }: { scoped: boolean }): ProviderOrder
   const remoteRef = useLatestRef(remote);
 
   const [state, dispatch] = useReducer(providerOrderReducer, { live: null, pending: null });
+  const [accountsState, dispatchAccounts] = useReducer(hostAccountsReducer, NO_HOST_ACCOUNTS);
+  const flag = useSyncExternalStore(client && typeof client.subscribe === "function" ? client.subscribe : never,
+    () => (typeof client?.multiAccountSettings === "function" ? client.multiAccountSettings() : false));
+  // The flag is unknown while the link is down; what the host said before stands until it says otherwise.
+  const [keepsAccounts, setKeepsAccounts] = useState(flag === true);
+  if (flag !== null && flag !== keepsAccounts) setKeepsAccounts(flag);
+  const sends = useRef<{ last: number; queue: Promise<unknown> }>({ last: 0, queue: Promise.resolve() });
   // This machine's link to its host: a local feed keeps its last frame while disconnected, so saving waits for it.
   const [connected, setConnected] = useState(true);
   // oxlint-disable-next-line goat/react-effect-budget -- subscribes to the scoped machine's host settings feed for providerOrder
   useEffect(() => {
     if (!client || key === "") return;
+    const onSettings = (settings: HostSettings | null) => {
+      dispatch({ type: "frame", key, settings });
+      dispatchAccounts({ type: "frame", key, settings });
+    };
     const machine = remoteRef.current;
     if (machine) {
       if (typeof client.watchMachineSettings !== "function") return;
-      return client.watchMachineSettings(machine, (feed) => dispatch({ type: "frame", key, settings: feed.status === "live" ? feed.settings : null }));
+      return client.watchMachineSettings(machine, (feed) => onSettings(feed.status === "live" ? feed.settings : null));
     }
     if (typeof client.watchSettings !== "function") return;
-    const stopSettings = client.watchSettings((settings) => dispatch({ type: "frame", key, settings }));
+    const stopSettings = client.watchSettings(onSettings);
     if (typeof client.subscribe !== "function" || typeof client.getSnapshot !== "function") return stopSettings;
     const sync = () => setConnected(client.getSnapshot().connection === "open");
     sync();
@@ -103,7 +133,7 @@ export function useProviderOrder({ scoped }: { scoped: boolean }): ProviderOrder
   const pending = state.pending !== null && state.pending.key === key ? state.pending : null;
   const order = pending?.order ?? live?.order ?? NO_ORDER;
   const canSave = client !== null && live !== null && live.order !== null && (remote !== null || connected);
-  const save = canSave
+  const save = canSave && other === null
     ? async (next: readonly string[]): Promise<string | null> => {
         const sent = [...next];
         dispatch({ type: "saved", key, order: sent });
@@ -114,5 +144,63 @@ export function useProviderOrder({ scoped }: { scoped: boolean }): ProviderOrder
       }
     : null;
 
-  return { order, save };
+  const shown = keepsAccounts && accountsState.key === key && !accountsState.outdated ? shownAccountSettings(accountsState) : null;
+  const canEdit = client !== null && (remote !== null || connected);
+  // One at a time and in order: the second click may build on what the first one changes.
+  const inTurn = <T,>(send: () => Promise<T>): Promise<T> => {
+    const next = sends.current.queue.then(send);
+    sends.current.queue = next.catch(() => undefined);
+    return next;
+  };
+  const edit = canEdit
+    ? async (driver: string, edits: readonly ProviderAccountEdit[]): Promise<string | null> => {
+        const id = ++sends.current.last;
+        dispatchAccounts({ type: "sent", key, id, change: { kind: "accounts", driver, edits } });
+        const refused = await inTurn(async () => {
+          for (const one of edits) {
+            // Each click is a new request. Every edit states the result it wants, so one that ran twice changes nothing,
+            // while a kept key would replay the answer from before a later edit.
+            const r = await client.command({ type: "patch_provider_accounts", driver, edit: one, ...(remote ? { machine: remote } : {}) });
+            if (!r.ok) {
+              if (r.error?.reason === "remote_outdated") dispatchAccounts({ type: "outdated", key });
+              return r.error?.message ?? webT("providers.port.refused");
+            }
+            if (r.value?.providerAccounts) dispatchAccounts({ type: "accounts", key, value: r.value.providerAccounts });
+          }
+          return null;
+        }).catch((error: unknown) => (error instanceof Error ? error.message : String(error)));
+        dispatchAccounts({ type: "settled", key, id, took: refused === null });
+        return refused;
+      }
+    : null;
+  const savePolicy = canEdit && other === null
+    ? async (patch: Partial<AccountPolicy>): Promise<string | null> => {
+        const id = ++sends.current.last;
+        dispatchAccounts({ type: "sent", key, id, change: { kind: "policy", patch } });
+        const outcome = await inTurn(() => saveScopedHostSettings(client, scoped ? scopeCtx : null, patch))
+          .catch((error: unknown) => ({ ok: false as const, error: error instanceof Error ? error.message : String(error) }));
+        dispatchAccounts({ type: "settled", key, id, took: outcome.ok });
+        return outcome.ok ? null : outcome.error;
+      }
+    : null;
+
+  return { order, save, accounts: shown ? { ...shown.prefs, policy: shown.policy, edit, savePolicy } : null };
+}
+
+/** The accounts a picker shows: this machine's, or another machine's when it is known which. "setDefault" makes an account
+ * its provider's default there and answers null or why not; null where that cannot be saved. */
+export function useAccountView({ elsewhere, machine }: { readonly elsewhere: boolean; readonly machine: MachineRef | null }): {
+  readonly view: AccountView;
+  readonly setDefault: ((entries: ReadonlyArray<ServerProviderEntry>, entry: ServerProviderEntry) => Promise<string | null>) | null;
+} {
+  const state = useProviderOrder({ scoped: false, machine: elsewhere ? machine : null });
+  if (elsewhere && machine === null) return { view: NO_ACCOUNT_VIEW, setDefault: null };
+  const accounts = state.accounts ?? null;
+  const edit = accounts?.edit;
+  const save = elsewhere || accounts ? null : state.save;
+  return {
+    view: state,
+    setDefault: edit ? (_entries, entry) => edit(entry.driver, [{ kind: "set_default", instanceId: entry.instanceId }])
+      : save ? (entries, entry) => save(orderWithDefault(entries, entry.instanceId, state.order)) : null,
+  };
 }

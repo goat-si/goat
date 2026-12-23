@@ -85,13 +85,13 @@ internal fun ThreadDetailSnapshot.withLiveAnswer(rowId: String, runId: String?, 
 
 /** Shows what the agent thinks while it is written: the same row that its finished item takes. */
 internal fun ThreadDetailSnapshot.withLiveReasoning(rowId: String, runId: String?, text: String, nowMs: Long): ThreadDetailSnapshot {
-    val call = ToolCallPayload(
-        toolName = "reasoning", commandOrPath = "", summary = LiveGoatCoreClientFeedParser.plainLine(text).take(120).ifEmpty { "Reasoning" },
-        outputPreview = text, status = ToolCallStatus.RUNNING, durationLabel = "", itemType = "reasoning",
-    )
     val index = items.indexOfFirst { it.id == rowId }
     val shown = items.getOrNull(index)
     if (shown != null && !shown.isReasoning) return if (isStreaming) this else copy(isStreaming = true) // What another item shows stays.
+    val call = ToolCallPayload(
+        toolName = "reasoning", commandOrPath = "", summary = LiveGoatCoreClientFeedParser.thoughtLine(text).ifEmpty { "Reasoning" },
+        outputPreview = text, status = ToolCallStatus.RUNNING, durationLabel = "", itemType = "reasoning",
+    )
     val row = shown?.copy(toolCall = call) ?: ThreadFeedItem(
         id = rowId, kind = ThreadMessageKind.TOOL, authorLabel = "Reasoning", body = "", timestampLabel = "now", toolCall = call,
         runId = runId, createdAtEpochMs = nowMs, isReasoning = true,
