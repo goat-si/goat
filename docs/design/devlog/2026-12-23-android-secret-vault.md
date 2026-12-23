@@ -67,3 +67,7 @@ Results on the final commit are in the pull request.
 2. The 6-digit comparison has a screen, but nothing supplies the number yet. The card says so and stays locked.
 3. The composer for a new task, the bot chat, the typed answer to a question and the feedback on a plan do not take pasted keys out.
 4. Taking over and handing back a browser from the sheet is hidden until a caller exists.
+
+## Note of 2026-12-24
+
+The app seals answers for checked machines now, and the six-digit check has a source. See [the mobile sealing entry](2026-12-24-secret-vault-mobile-sealing.md).
