@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.withIndex
 import org.json.JSONObject
 import si.goat.mobile.features.bots.LiveGoatBotFullSupport.withRoute
+import si.goat.mobile.features.bots.chat.GoatBotSendContextBridge
 import si.goat.mobile.features.bots.chat.BotRoutineContext
 import si.goat.mobile.features.bots.chat.GoatBotApprovalRequest
 import si.goat.mobile.features.bots.chat.GoatBotAvailability
@@ -447,7 +448,9 @@ internal class LiveGoatBotFullService(
     override suspend fun uploadAttachments(attachments: List<GoatBotDraftAttachment>): M4CResult<List<GoatBotDraftAttachment>> {
         val route = resolveRoute()
         val rawTid = activeRawThreadId(route, resolveProfile(route, refreshRemote = false))
-        return LiveGoatBotSendAndProactive.uploadAttachments(attachments, route, rawTid, runtime, uploader, uploadedAttachments)
+        // The computer binds a file to the thread that takes the message, so one for another bot goes up without a thread.
+        val uploadTid = if (GoatBotSendContextBridge.isRouted(route.effectiveEnvId, rawTid)) "" else rawTid
+        return LiveGoatBotSendAndProactive.uploadAttachments(attachments, route, uploadTid, runtime, uploader, uploadedAttachments)
     }
 
     override suspend fun sendMessageWithAttachments(text: String, attachments: List<GoatBotDraftAttachment>) = sendMessageInternal(text, attachments)

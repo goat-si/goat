@@ -13,6 +13,7 @@ import si.goat.mobile.features.bots.chat.GoatBotMemoryNote
 import si.goat.mobile.features.bots.chat.GoatBotPeekActivityItem
 import si.goat.mobile.features.bots.chat.GoatBotPeekStep
 import si.goat.mobile.features.bots.chat.GoatBotPeekStepKind
+import si.goat.mobile.features.bots.chat.GoatBotPeerMessages
 import si.goat.mobile.features.bots.chat.GoatBotProactiveBriefing
 import si.goat.mobile.features.bots.chat.GoatBotProactiveBriefingItem
 import si.goat.mobile.features.bots.chat.GoatBotProactiveDraft
@@ -231,6 +232,7 @@ internal object LiveGoatBotFullSupport {
         val projected = ArrayList<GoatBotEntry>(hostItems.size + proposals.size + 4)
         val seenApprovalIds = HashSet<String>()
         val seenArtifactIds = HashSet<String>()
+        val chatEnvironmentId = scopedKey?.let { HostScopedThreadId.parse(it).environmentId }
         var lastTs = 0L
         for (item in hostItems) {
             val ts = item.createdAtEpochMs ?: (lastTs + 1L)
@@ -319,6 +321,13 @@ internal object LiveGoatBotFullSupport {
                                 createdAtMillis = ts,
                             ),
                         )
+                        continue
+                    }
+                    val peer = GoatBotPeerMessages.entryOf(
+                        item, ts, scopedKey, runtime.workspaceFlow.value, runtime.frames.threadsListMetadata.value, chatEnvironmentId,
+                    )
+                    if (peer != null) {
+                        projected.add(peer)
                     } else if (item.body.isNotBlank()) {
                         val classified = ThreadInternalDeliveryClassifier.classify(item)
                         val hidden = ThreadRemoteReportsParser.parse(item.body) != null ||

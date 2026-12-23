@@ -46,6 +46,8 @@ import si.goat.mobile.features.richcontent.ProvideRichContent
 import si.goat.mobile.core.push.ClientPresenceClient
 import si.goat.mobile.R
 import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.features.bots.chat.botChatOpener
+import si.goat.mobile.features.threads.board.decodeRemoteMachineThreadId
 import si.goat.mobile.features.threads.MachineInterestLevel
 import si.goat.mobile.features.threads.ThreadsListClient
 import si.goat.mobile.features.threads.agents.CapsuleStopAction
@@ -249,6 +251,7 @@ fun ThreadDetailScreen(
             } else null,
             onFork = resolvedOnOpenThread?.let { open -> { messageId -> feedController.fork(messageId, open) } },
             onOpenThread = resolvedOnOpenThread,
+            onOpenBot = botChatOpener(navigator),
             onForkNewWorktree = resolvedOnOpenThread?.let { open ->
                 { runId ->
                     vmScope.launch {
@@ -280,6 +283,7 @@ fun ThreadDetailScreen(
             workspaceFlow = coreClient.workspace,
             metadataFlow = (coreClient as? ThreadsListClient)?.threadsListMetadata,
             currentEnvironmentId = environmentId,
+            currentMachine = decodeRemoteMachineThreadId(rawId)?.nodeId,
             onRetryFileChangeDiff = feedController::retryFileChangeDiff,
             onQuoteReply = { quoted ->
                 viewModel.updateDraftText(
@@ -339,20 +343,22 @@ fun ThreadDetailScreen(
         }
         ThreadRewoundBranchBanner(branchControls)
 
-        ThreadComposerSection(
-            threadId = threadId,
-            environmentId = environmentId,
-            coreClient = coreClient,
-            viewModel = viewModel,
-            feedController = feedController,
-            controlCoordinator = controlCoordinator,
-            draftStore = draftStore,
-            wave11f = wave11f,
-            onOpenThread = resolvedOnOpenThread,
-            operations = operations,
-            ref = ref,
-            scope = vmScope,
-        )
+        CompositionLocalProvider(LocalCrossThreadBotSource provides rememberCrossThreadBotSource(feedActions)) {
+            ThreadComposerSection(
+                threadId = threadId,
+                environmentId = environmentId,
+                coreClient = coreClient,
+                viewModel = viewModel,
+                feedController = feedController,
+                controlCoordinator = controlCoordinator,
+                draftStore = draftStore,
+                wave11f = wave11f,
+                onOpenThread = resolvedOnOpenThread,
+                operations = operations,
+                ref = ref,
+                scope = vmScope,
+            )
+        }
     }
     Wave11FBoardSheetHost(wave11f) // Hook for Wave 11F (N5-201): RN MobileBoardHost.tsx
     if (showComputerUseHistory) {

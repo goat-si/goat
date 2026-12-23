@@ -183,6 +183,8 @@ internal data class GoatBotComposerRenderSlice(
     val followUpMode: ComposerDispatchMode? = null,
     /** The text belongs to a message the computer holds, whose files stay as they are. */
     val editsQueued: Boolean = false,
+    /** The other bot the text is written to; null when it goes to this chat's own. */
+    val target: GoatBotComposerTarget? = null,
 ) {
     val canAttach: Boolean get() = canType && attachmentsSupported && !editsQueued
 }
@@ -200,6 +202,7 @@ internal fun buildGoatBotComposerRenderSlice(
         botId = snapshot?.botId,
         botName = botName,
         composerText = state.composerText,
+        target = state.composerTarget?.takeIf { it.botId != snapshot?.botId && state.editingQueuedId == null },
         sendGeneration = state.sendGeneration,
         attachments = state.attachments,
         canSend = snapshot?.isOnline == true,

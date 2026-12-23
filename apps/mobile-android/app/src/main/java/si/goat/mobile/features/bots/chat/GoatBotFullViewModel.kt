@@ -200,18 +200,21 @@ class GoatBotFullViewModel(
         }
     }
 
-    fun send() {
+    fun setComposerTarget(target: GoatBotComposerTarget?) = edit { it.copy(composerTarget = target) }
+
+    /** [routedTo] is the other bot the staged context writes this message to. */
+    fun send(routedTo: GoatBotComposerTarget? = null) {
         val state = _uiState.value
         if (state.isSending || !state.canSubmit || waitingMessages.saveEdit()) return
         val text = state.composerText
         val staged = state.attachments
-        val clearing = staged.isEmpty() && GoatBotComposerRules.isClearCommand(text)
+        val clearing = routedTo == null && staged.isEmpty() && GoatBotComposerRules.isClearCommand(text)
         val outgoing = ComposerContextWireCodec.expandCapabilityMentionsForSend(text.trim())
         edit { it.copy(isSending = true, actionErrorMessage = null) }
         viewModelScope.launch {
             try {
                 writeMutex.withLock {
-                    GoatBotFollowUpBridge.stage(state.snapshot, state.followUpChoice)
+                    if (routedTo == null) GoatBotFollowUpBridge.stage(state.snapshot, state.followUpChoice) else GoatBotFollowUpBridge.clear(state.snapshot)
                     val result = when {
                         clearing -> service.resetSession()
                         staged.isNotEmpty() -> when (val uploaded = service.uploadAttachments(staged)) {
@@ -228,7 +231,7 @@ class GoatBotFullViewModel(
                                 submittedText = text,
                                 submittedAttachmentIds = staged.mapTo(HashSet()) { it.id },
                             )
-                            edit { it.copy(sendGeneration = it.sendGeneration + 1) }
+                            edit { it.copy(sendGeneration = it.sendGeneration + 1, composerTarget = it.composerTarget.takeIf { now -> now != state.composerTarget }) }
                         }
                     }
                 }
@@ -604,7 +607,8 @@ class GoatBotFullViewModel(
             if (showOccupiedAlert) edit { it.copy(draftOccupiedAlertVisible = true) }
             return false
         }
-        edit { it.copy(composerText = draft, draftOccupiedAlertVisible = false) }
+        // The draft is for this chat's bot, so it takes no recipient picked before.
+        edit { it.copy(composerText = draft, composerTarget = null, draftOccupiedAlertVisible = false) }
         return true
     }
 

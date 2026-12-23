@@ -42,7 +42,7 @@ import si.goat.mobile.designsystem.theme.GoatType
 import si.goat.mobile.features.threads.composer.ComposerInlineTokens
 
 /** A thread the message refers to. [link] is what the computer gets, [title] what the person sees. */
-internal data class ThreadMentionChip(val link: String, val title: String, val target: String)
+internal data class ThreadMentionChip(val link: String, val title: String, val target: String, val isBot: Boolean = false)
 
 /**
  * A draft split into what the person types and the threads it refers to.
@@ -77,7 +77,8 @@ internal data class ThreadMentionDraft(val body: String, val chips: List<ThreadM
             """thread:[^)\s]{1,2048}|(?:goat|t3)-thread://v1/[^\s)]{1,400}|(?:goat|t3)-context://v1/thread/[^\s)]{1,200}"""
         private val LINK = Regex("""(?<!!)\[((?:\\.|[^\[\]\n\\]){1,4096})\]\(($TARGET)\)""")
         private val FENCE = Regex("""^[ \t>]*(?:`{3,}|~{3,})[ \t]*$""")
-        private val PREFIX = Regex("""^Thread:\s*""")
+        private val PREFIX = Regex("""^(?:Thread|Bot):\s*""")
+        private const val BOT_PREFIX = "Bot: "
 
         fun of(draft: String): ThreadMentionDraft {
             val split = ComposerReviewComments.split(draft)
@@ -98,7 +99,7 @@ internal data class ThreadMentionDraft(val body: String, val chips: List<ThreadM
                 val end = match.range.last + 1
                 if (code.any { (from, to) -> from <= start && end <= to }) continue
                 val target = match.groupValues[2]
-                chips.getOrPut(target) { ThreadMentionChip(match.value, titleOf(match.groupValues[1], target), target) }
+                chips.getOrPut(target) { ThreadMentionChip(match.value, titleOf(match.groupValues[1], target), target, match.groupValues[1].startsWith(BOT_PREFIX)) }
                 // One space joined the link to the text, so it leaves with the link.
                 val spaceBefore = start > cursor && (draft[start - 1] == ' ' || draft[start - 1] == '\n' && endsWithFence(draft.substring(0, start - 1)))
                 body.append(draft, cursor, if (spaceBefore) start - 1 else start)
@@ -139,13 +140,17 @@ internal fun ThreadMentionChipRow(draft: ThreadMentionDraft, enabled: Boolean, o
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        for (chip in draft.chips) DraftChip(Icons.Outlined.ChatBubbleOutline, chip.title, enabled) { onChange(draft.without(chip)) }
+        for (chip in draft.chips) {
+            // The label is only words. The face shows when the thread really is a bot's own chat.
+            val bot = if (chip.isBot) rememberCrossThreadBot(chip.target.removePrefix("thread:"), null, LocalCrossThreadBotSource.current) else null
+            DraftChip(Icons.Outlined.ChatBubbleOutline, chip.title, enabled, bot) { onChange(draft.without(chip)) }
+        }
         for (comment in draft.comments) DraftChip(Icons.Outlined.RateReview, comment.title, enabled) { onChange(draft.without(comment)) }
     }
 }
 
 @Composable
-private fun DraftChip(icon: ImageVector, title: String, enabled: Boolean, onRemove: () -> Unit) {
+private fun DraftChip(icon: ImageVector, title: String, enabled: Boolean, bot: CrossThreadBot? = null, onRemove: () -> Unit) {
     val colors = GoatTheme.colors
     // The composer has the fill of a card in the dark, so only an outline that differs from it shows.
     val outline = bubbleColors(colors).border
@@ -165,7 +170,11 @@ private fun DraftChip(icon: ImageVector, title: String, enabled: Boolean, onRemo
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Icon(icon, contentDescription = null, tint = colors.foregroundMuted, modifier = Modifier.size(14.dp))
+        if (bot != null) {
+            CrossThreadBotFace(bot, 16.dp)
+        } else {
+            Icon(icon, contentDescription = null, tint = colors.foregroundMuted, modifier = Modifier.size(14.dp))
+        }
         Text(
             title, style = GoatType.Caption, color = colors.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.widthIn(max = ChipTitleMaxWidth),

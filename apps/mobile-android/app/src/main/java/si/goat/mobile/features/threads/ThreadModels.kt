@@ -254,6 +254,9 @@ data class OutboxMessageItem(
     val delivery: ThreadFeedItem? = null,
     /** The id this phone sent the message with; the computer logs it with the message it accepted. */
     val clientRequestId: String? = null,
+    /** The other bot a bot-chat message was written to; it is not a message to the chat it waits in. */
+    val routedBotId: String? = null,
+    val routedBotName: String? = null,
 )
 
 data class ThreadRunBoundary(
@@ -291,6 +294,8 @@ data class ThreadFeedItem(
     val isInternalDelivery: Boolean = false,
     val deliverySenderLabel: String? = null,
     val deliverySenderThreadId: String? = null,
+    /** The sender the computer itself logged. [deliverySenderThreadId] can come from the message's words, which prove nothing. */
+    val recordedSenderThreadId: String? = null,
     val threadCardTargets: List<TurnThreadCardTarget> = emptyList(),
     /** How a user message reached the agent; a steer splits its turn's work and shows the Steer badge. */
     val intent: ThreadFeedInputIntent = ThreadFeedInputIntent.NORMAL,

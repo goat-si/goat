@@ -128,7 +128,8 @@ internal object LiveGoatBotSendAndProactive {
             null
         }
         val ctxRecords = stagedCtx?.contextRecords?.takeIf { it.length() > 0 }
-        if (rawTid == null && ctxRecords != null && (0 until ctxRecords.length()).any { ctxRecords.optJSONObject(it)?.optString("kind") == "bot" }) {
+        val isRouted = ctxRecords?.let(GoatBotSendContextBridge::namesRecipient) == true
+        if (rawTid == null && isRouted) {
             return M4CResult.Failure(M4CServiceError.ValidationFailed("Cannot address another bot before this bot session is ready."))
         }
         val method = if (rawTid != null) LiveGoatCoreClient.METHOD_SEND_INPUT else LiveGoatCoreClient.METHOD_START_THREAD
@@ -172,7 +173,8 @@ internal object LiveGoatBotSendAndProactive {
                 }
                 val responseObj = runCatching { JSONObject(outcome.answer) }.getOrNull()
                 val serverInputId = responseObj?.string("inputId") ?: responseObj?.string("messageId")
-                if (trimmed.isNotEmpty() || userAttachments.isNotEmpty()) {
+                // A message to another bot is logged in that bot's chat, so no row here would ever be confirmed.
+                if (!isRouted && (trimmed.isNotEmpty() || userAttachments.isNotEmpty())) {
                     synchronized(optimisticMessages) {
                         optimisticMessages.add(OptimisticBotMessage(cid, serverInputId, trimmed, runtime.clockMs(), userAttachments))
                     }

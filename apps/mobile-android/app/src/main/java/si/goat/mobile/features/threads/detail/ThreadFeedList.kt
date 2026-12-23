@@ -362,6 +362,7 @@ private fun ThreadFeedRowView(
                     currentEnvironmentId = actions.currentEnvironmentId,
                     resolveSource = actions.resolveDeliverySource,
                     attachments = item.attachments,
+                    feedTitles = row.sourceTitles,
                 )
                 prWatch != null -> ThreadPrWatchEventRow(
                     id = item.id,
@@ -386,16 +387,13 @@ private fun ThreadFeedRowView(
                     boardFlow = actions.boardFlow,
                     attachments = item.attachments,
                 )
-                deliveryNotice != null -> ThreadInternalDeliveryCard(
-                    id = item.id,
-                    presentation = childResult?.let { childResultPresentation(it, deliveryNotice) } ?: deliveryNotice,
-                    timestampLabel = item.timestampLabel,
-                    attachments = item.attachments,
+                deliveryNotice != null -> ThreadDeliveryRow(
+                    item = item,
+                    notice = deliveryNotice,
+                    childResult = childResult,
+                    sourceTitles = row.sourceTitles,
+                    actions = actions,
                     onCopy = { onCopy(row.key, it) },
-                    onOpenThreadLink = actions.onOpenThread,
-                    workspaceFlow = actions.workspaceFlow,
-                    currentEnvironmentId = actions.currentEnvironmentId,
-                    resolveSource = actions.resolveDeliverySource,
                 )
                 item.kind == ThreadMessageKind.SYSTEM &&
                     (item.authorLabel == SECRET_REQUEST_AUTHOR_LABEL || item.authorLabel == HANDOFF_REQUEST_AUTHOR_LABEL) -> {
@@ -484,8 +482,9 @@ private fun ThreadFeedRowView(
                         row.message.checkpoint
                             ?: row.message.runId?.takeIf { it !in foldRunIds }?.let(TurnItemRichMetadataStore::checkpointForRun)
                     }
-                    val threadTargets = remember(row.message.runId, item.runId, storeRevision) {
-                        TurnItemRichMetadataStore.threadCreatedForRun(row.message.runId ?: item.runId)
+                    val threadTargets = remember(row.message.runId, item.runId, storeRevision, row.cardThreadIds) {
+                        // The cards after the reply already show these, with what was said and a title from the feed.
+                        TurnItemRichMetadataStore.threadCreatedForRun(row.message.runId ?: item.runId).filterNot { it.targetThreadId in row.cardThreadIds }
                     }
                     val sanitizedForActions = remember(row.responseText, item.body) {
                         ThreadRemoteReportsParser.visibleAssistantReply(row.responseText.ifBlank { item.body }, streaming = false)
@@ -725,7 +724,9 @@ private fun ThreadFeedRowView(
                 workspaceFlow = actions.workspaceFlow,
                 metadataFlow = actions.metadataFlow,
                 currentEnvironmentId = actions.currentEnvironmentId,
+                currentMachine = actions.currentMachine,
                 onOpenThread = actions.onOpenThread,
+                onOpenBot = actions.onOpenBot,
             )
         }
     }

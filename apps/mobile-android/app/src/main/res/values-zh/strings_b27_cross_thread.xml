@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b27_bots">机器人</string>
+    <string name="b27_bot_target_sending_to">发送给 %1$s</string>
+    <string name="b27_bot_target_clear">取消发送给 %1$s</string>
+    <string name="b27_bot_target_command_refused">请在 %1$s 的聊天中使用此命令</string>
+    <string name="b27_cross_thread_sent_to">已发送给 %1$s</string>
+    <string name="b27_cross_thread_needs_you">需要你处理</string>
+    <string name="b27_cross_thread_updates">%1$d 条更新</string>
+    <string name="b27_cross_thread_attachments">附件：%1$d</string>
+</resources>
