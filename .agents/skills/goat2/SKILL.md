@@ -21,7 +21,7 @@ capability runs the wiring check below before it claims done.
 | **Land** | Getting a PR or branch onto `goat2`: squash on green fast CI, READY, desk gate | `gh pr merge --squash --match-head-commit <head>` | [landing](references/landing.md) |
 | **GOAT 1 lift** | Porting behaviour GOAT 1 already has | pinned GOAT 1 commit `916b5ccc1b2`, `docs/PROVENANCE.md`, `node apps/web/scripts/check-web-flat.mjs` | [GOAT 1 lifts](references/v1-lift.md) |
 | **Release** | Cutting a Nightly or stable build | `node scripts/goat2-release.ts --check-only` | [release](references/release.md) |
-| **Cleanup** | Freeing disk, removing a finished worktree, refreshing an old checkout | `scripts/sweep-lane.sh --list`, `kache clean --dry-run` | [cleanup](references/cleanup.md) |
+| **Cleanup** | Freeing disk, removing a finished worktree, refreshing an old checkout | `scripts/sweep-lane.sh --list` or `--build-output`, `kache clean --dry-run` | [cleanup](references/cleanup.md) |
 | **Machine setup** | A build machine lacks kache, Go or a toolchain | `scripts/dev-machine-check.sh` | [machine setup](references/machine-setup.md) |
 | **UI design system** | Creating, changing or reviewing UI in `apps/web`, `apps/desktop`, `apps/mobile`, `packages/provider-icons`, `packages/bot-face`, `packages/goat2-client`, `packages/shared` or Inline Visualize (`crates/goat2-host-assets`) | root [DESIGN.md](../../../DESIGN.md) (§1.3 `PHIL-01..07` review questions first) and [MOTION.md](../../../docs/MOTION.md), then the module | [design system](references/design-system.md) |
 | **Mobile native boundary** | Editing any `apps/mobile` header, tab, rail, layout, scroll container, sheet, keyboard flow, or native module (`apps/mobile/modules/*`) | answer the 5 ownership questions + obey `MNB-01`..`MNB-10` | [mobile native boundary](references/mobile-native-boundary.md) |
@@ -41,6 +41,8 @@ capability runs the wiring check below before it claims done.
 - Never print process command lines, environments or git remote URLs in tool output; each can hold a credential.
 - Tests, probes and scripts that start a host or engine get a scratch data dir and a scrubbed environment
   (`AGENTS.md` "Self-hosting isolation"); never point them at a live `~/.goat2*` or quit the app running your thread.
+- iOS/Android wave lanes finish with `rm -rf apps/mobile-ios/.build ~/.cache/goat2/derived/<lane>` right after final
+  verification and push. Read-only review and audit subagents never run `swift build` or `swift test`.
 - Report what ran: a `NOT RUN:` line for every check you skipped.
 - Review by risk: full review for store/log, secrets, mesh/Pen, computer use, keyed MCP, process/sandbox and
   contracts; a light check for UI, tests and docs. At most two rounds; only P0/P1 block. Every review asks what

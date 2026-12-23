@@ -134,7 +134,7 @@ case "$VARIANT" in
   *) echo "unknown variant: $VARIANT" >&2; exit 1 ;;
 esac
 BUILD=${BUILD:-$(( $(date +%s) / 60 ))}     # pinned so the output path is known
-SIM="GOAT Dev iPhone"                       # or "iPhone 17e"; never create a per-task simulator
+SIM="GOAT Dev iPhone"                       # or "iPhone 17e", except on mbp-hub (AGENTS.md section 8: live QA); never create a per-task simulator
 OUT="$HOME/.cache/goat2/scratch/${LANE:-release}/sim-gate"   # this lane's own scratch folder
 rm -rf "$OUT"; mkdir -p "$OUT"
 LOG_PID=""

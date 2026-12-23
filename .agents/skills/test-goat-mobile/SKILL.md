@@ -111,7 +111,7 @@ Never run slow `clean`, full Release, IPA, or signed APK rebuilds on every UI tw
    dev-only UI components screen (`--route dev/components`, Debug builds only), pass `--keep-device` so the
    simulator stays booted between harness runs, and cover logic with `pnpm --filter @goat/mobile test`. Tier 1 to 3 captures are
    for you, never PR evidence, and `--keep-device` is only for iterating: at the end of the task still run
-   `xcrun simctl shutdown all` and quit the emulator (`AGENTS.md` section 8).
+   `xcrun simctl shutdown <UDID>` on the simulator you booted (never `shutdown all`) and quit the emulator (`AGENTS.md` section 8).
 2. **Tier 2, native Android views** (Kotlin under `apps/mobile/modules/*/android`). Check them on the JVM first:
    several modules already run Robolectric (`./gradlew :<module>:testDebugUnitTest`, on lidge like every Android
    build). For pixels, Roborazzi screenshot tests (`verifyRoborazziDebug`, `recordRoborazziDebug` for an intended
@@ -163,8 +163,11 @@ Never run slow `clean`, full Release, IPA, or signed APK rebuilds on every UI tw
 4. Upload the target-screen screenshot after every push: `scripts/pr-evidence-upload.sh <pr> <png>`.
 5. Ctrl-C (or SIGTERM) the script. It stops the host (SIGTERM, then SIGKILL after 20 s), waits for its Pen node to
    go, removes its `adb reverse` entries, shuts down a simulator it booted (`--keep-device` skips that) and deletes
-   the run folder (`--keep` keeps it for a look at `host.log`). Then `xcrun simctl shutdown all` / quit the
-   emulator as section 8 says.
+   the run folder (`--keep` keeps it for a look at `host.log`). Quit an emulator you started,
+   and leave simulators you did not boot alone (section 8 names one that is never erased or shut down).
+6. After final verification and push, a wave lane runs
+   `rm -rf apps/mobile-ios/.build ~/.cache/goat2/derived/<lane>`. Read-only review and audit subagents never run
+   `swift build` or `swift test`: they read this lane's results.
 
 ## What the seeded host holds
 

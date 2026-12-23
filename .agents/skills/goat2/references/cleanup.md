@@ -30,7 +30,14 @@ Then `kache clean --dry-run "$W"` and `kache clean --yes "$W"` (pass the folder 
 worktree goes whole with `scripts/sweep-lane.sh <worktree>` (dry run), then `--yes`. Use `git ls-remote` to ask
 whether a branch is pushed: a checkout that fetches only `goat2` cannot see other branches.
 
+## Remove mobile build output, keep the worktree
+
+`scripts/sweep-lane.sh --build-output` shows what every idle worktree holds in `apps/mobile-ios/.build`,
+`apps/mobile-android/app/build` and `apps/mobile-android/.gradle`; `--yes` removes it. Put a worktree path first to
+take only that one. Uncommitted work may stay: only folders git ignores go, and a worktree in use is refused.
+
 ## Devices
 
 Simulators, emulators and DerivedData follow `AGENTS.md` section 8: reuse the shared devices, delete what a task
-created, leave nothing booted.
+created, shut down only what you booted, by UDID (never `shutdown all`), and never erase or shut down the owner's live QA
+simulator named there.

@@ -27,7 +27,7 @@
 //
 // This tool never sends UI input or opens URLs on a device and never shuts a device down. Device runs pair to an
 // isolated GOAT Dev host through scripts/mobile-paired-e2e.ts (printed as pairedHarness) and are driven with GOAT Phone
-// Use; at the end of a task still run "xcrun simctl shutdown all" / quit the emulator (AGENTS.md section 8). Tier 1 is
+// Use; at the end of a task shut down only the simulator you booted / quit the emulator (AGENTS.md section 8). Tier 1 is
 // for iterating: PR evidence stays the Tier 4 Release Hermes build (.agents/skills/test-goat-mobile/SKILL.md).
 import * as cp from "node:child_process";
 import * as fs from "node:fs";
@@ -565,7 +565,7 @@ async function stop(ctx: Context): Promise<Record<string, unknown>> {
     mode: "stop",
     metros,
     reversesRemoved: removed,
-    devices: "left running: at the end of the task run xcrun simctl shutdown all / quit the emulator (AGENTS.md section 8)",
+    devices: "left running: at the end of the task run xcrun simctl shutdown <UDID> on the simulator you booted / quit the emulator (AGENTS.md section 8)",
     ok: keptMetros.length === 0,
   };
 }
