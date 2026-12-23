@@ -458,6 +458,44 @@ impl HelperServiceManager {
         }
     }
 
+    /// [Self::call_active_service_rpc] for a caller with a deadline: waiting for the shared client
+    /// counts against it. `request` gets the time left once the client is free and returns the
+    /// parameters and the time to allow, or None when it is too little. None when time ran out
+    /// before anything was sent.
+    pub async fn call_active_service_rpc_by(
+        &self,
+        bundle_id: &str,
+        method: &str,
+        deadline: tokio::time::Instant,
+        request: impl FnOnce(Duration) -> Option<(Value, Duration)>,
+    ) -> Option<Result<Value, String>> {
+        let entry = {
+            let state = tokio::time::timeout_at(deadline, self.state.lock())
+                .await
+                .ok()?;
+            state.by_bundle.get(bundle_id).cloned()
+        };
+        let Some(entry) = entry else {
+            return Some(Err(format!(
+                "no active shared helper service for bundle {bundle_id}"
+            )));
+        };
+        let mut guard = tokio::time::timeout_at(deadline, entry.client.lock())
+            .await
+            .ok()?;
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let (params, timeout) = request(left)?;
+        if let Some(client) = guard.as_mut()
+            && client.is_alive()
+        {
+            Some(client.request_with_timeout(method, params, timeout).await)
+        } else {
+            Some(Err(format!(
+                "shared helper service for bundle {bundle_id} is not alive"
+            )))
+        }
+    }
+
     /// Best-effort abort + unlink of any active `SCRecordingOutput` recordings across every live
     /// shared helper service generation (called on emergency stop, lock, disable, and shutdown).
     pub async fn abort_all_recordings(&self, reason: &str) {

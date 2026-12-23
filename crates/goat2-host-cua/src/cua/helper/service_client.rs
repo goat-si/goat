@@ -302,7 +302,12 @@ impl HelperServiceClient {
                         .and_then(Value::as_str)
                         .unwrap_or("helper service error");
                     // Structured JSON-RPC error keeps stream framing intact (do not invalidate).
-                    return Err((false, format!("{method} failed: {msg}")));
+                    // The code comes first: callers tell refusals apart by it.
+                    let failure = match err.get("code").and_then(Value::as_str) {
+                        Some(code) => format!("{method} failed: {code}: {msg}"),
+                        None => format!("{method} failed: {msg}"),
+                    };
+                    return Err((false, failure));
                 }
                 return Ok(value.get("result").cloned().unwrap_or(Value::Null));
             }

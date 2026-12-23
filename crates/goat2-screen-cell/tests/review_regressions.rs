@@ -634,7 +634,7 @@ fn legacy_shaped_invalid_targets_never_read_or_send() {
             r#"return await (async () => {{
             const target = await screen.{kind}();
             const obs = await target.observe();
-            const known = new Set(('observe click hover type press scroll setValue drag waitFor verify rightClick selectText selectOption pressKey typeText fillLogin fillOneTimeCode fillCard fillSecret upload dialog evaluate logs status read fetch claim keep goto navigate reload back forward close select screenshot menu launch getWindowState verifyState bringToFront endForeground readSiteNote writeSiteNote getByRole locator emulate network wsFrames analyze waitForFunction pdf exportHar route unroute getByText getByLabel getByPlaceholder getByTestId annotatedScreenshot setViewport clearStorage batch').split(' '));
+            const known = new Set(('observe click hover type press scroll setValue drag waitFor verify rightClick selectText selectOption findText pressKey typeText fillLogin fillOneTimeCode fillCard fillSecret upload dialog evaluate logs status read fetch claim keep goto navigate reload back forward close select screenshot menu launch getWindowState verifyState bringToFront endForeground readSiteNote writeSiteNote getByRole locator emulate network wsFrames analyze waitForFunction pdf exportHar route unroute getByText getByLabel getByPlaceholder getByTestId annotatedScreenshot setViewport clearStorage batch').split(' '));
             if (Object.keys(target).some((key) => typeof target[key] === 'function' && !known.has(key))) return false;
             for (const bad of [undefined, 0, {{mode:'bogus'}}, {{name:''}}, {{role:undefined}}, {{}}, true, false, [], '', null, Symbol('x'), () => 1, {{...obs.ref(1)}}]) {{
                 for (const call of [() => target.click(bad), () => target.setValue(bad, 'x'),
@@ -652,7 +652,7 @@ fn legacy_shaped_invalid_targets_never_read_or_send() {
                         () => target.getByRole(bad), () => target.locator(bad),
                         () => target.fillSecret(bad, 'secret'), ...(bad === undefined ? [] : [() => target.fillLogin('secret', bad),
                         () => target.fillCard('secret', bad), () => target.fillOneTimeCode('secret', bad)])]
-                        : [() => target.selectOption(bad), () => target.selectOption(bad, 'x')])]) {{
+                        : [() => target.selectOption(bad), () => target.selectOption(bad, 'x'), () => target.findText(bad)])]) {{
                     try {{ await call(); return false; }} catch (e) {{ if (!e.nothingSent) return false; }}
                 }}
             }}
@@ -2702,4 +2702,78 @@ fn select_option_sends_the_title_and_refuses_bad_options_unsent() {
         ]),
         "{result}"
     );
+}
+
+#[test]
+fn find_text_reads_once_first_and_returns_a_target_click_takes() {
+    let mut p = ChildProcess::new();
+    p.cell(
+        "find-text",
+        r#"return await (async () => {
+          const app = await screen.app({ bundle_id: 'com.example.editor', window_id: 7 });
+          const codes = [];
+          for (const call of [() => app.findText('a'.repeat(257)), () => app.findText('Save', { accuracy: 'best' }),
+            () => app.findText('Save', { languages: [] }), () => app.findText('Save', { languages: ['ko KR'] }),
+            () => app.findText('Save', { caseSensitive: 1 }), () => app.findText('Save', { timeoutMs: 3001 }),
+            () => app.findText('Save', { timeout: 500 })]) {
+            try { await call(); codes.push('sent'); } catch (e) { codes.push(e.code + ':' + e.nothingSent); }
+          }
+          const hit = await app.findText('Save', { languages: ['ko-KR'], timeoutMs: 900 });
+          await app.click(hit.matches[0].target);
+          const none = await app.findText('Save');
+          return { codes, ok: hit.ok, unique: hit.unique, none };
+        })()"#,
+    );
+    let bind = p.next_work();
+    let reference = json!({"id":"app-1","kind":"app","environmentId":"env","runId":"run","turnId":"turn","generation":1});
+    p.send(json!({"t":"reply","cellId":"find-text","callId":bind["callId"],"result":{"v":{"targetRef":reference,"windowId":7}}}));
+    let read = p.next_work();
+    assert_eq!(read["method"], "get_accessibility_tree", "{read}");
+    p.send(json!({"t":"reply","cellId":"find-text","callId":read["callId"],"result":{"v":{"targetRef":reference,"observationId":"obs","indexedText":"- [1] AXGroup","elements":[
+        {"index":1,"role":"AXGroup","name":"","ref":{"id":"e1","targetId":"app-1","observationId":"obs","surfaceGeneration":1}}
+    ]}}}));
+    let find = p.next_work();
+    assert_eq!(find["method"], "find_text", "{find}");
+    assert_eq!(find["args"][0]["query"], "Save", "{find}");
+    assert_eq!(find["args"][0]["languages"], json!(["ko-KR"]), "{find}");
+    assert_eq!(find["args"][0]["timeoutMs"], 900, "{find}");
+    p.send(json!({"t":"reply","cellId":"find-text","callId":find["callId"],"result":{"v":{
+        "unique":true,"total":1,"truncated":false,"timedOut":false,"warming":false,
+        "matches":[{"text":"Save","line":"Save","confidence":0.5,"exact":true,"target":{"window":[220,106]}}]
+    }}}));
+    let click = p.next_work();
+    assert_eq!(click["method"], "click", "{click}");
+    assert_eq!(click["args"][0]["x"], 220, "{click}");
+    assert_eq!(click["args"][0]["y"], 106, "{click}");
+    assert_eq!(
+        click["args"][0]["coordinate_space"], "window_points",
+        "{click}"
+    );
+    p.send(json!({"t":"reply","cellId":"find-text","callId":click["callId"],"result":{"v":{},"c":"confirmed","e":[]}}));
+    let again = p.next_work();
+    assert_eq!(again["method"], "find_text", "one read is enough: {again}");
+    p.send(json!({"t":"reply","cellId":"find-text","callId":again["callId"],"result":{"v":null,"c":"refused","e":[],"r":{
+        "recoverable":true,"effectStarted":false,"nothingSent":true,"code":"unsupported",
+        "refusalCode":"find_text_unsupported","recoveryAction":"use_different_tool","reason":"r","nextStep":"n"
+    }}}));
+    let result = p.next_work();
+    assert_eq!(result["status"], "completed", "{result}");
+    let value = &result["value"];
+    assert_eq!(
+        (&value["ok"], &value["unique"]),
+        (&json!(true), &json!(true)),
+        "{result}"
+    );
+    assert_eq!(
+        value["codes"],
+        json!(vec!["invalid_argument:true"; 7]),
+        "{result}"
+    );
+    assert_eq!(value["none"]["ok"], false, "{result}");
+    assert_eq!(
+        value["none"]["refusalCode"], "find_text_unsupported",
+        "{result}"
+    );
+    assert_eq!(value["none"]["nothingSent"], true, "{result}");
+    assert!(value["none"].get("unique").is_none(), "{result}");
 }

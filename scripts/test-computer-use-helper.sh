@@ -22,6 +22,7 @@ checks=(
   "PidOwnership.swift:PidOwnershipTests.swift"
   "DisplayLayoutGuard.swift:DisplayLayoutGuardTests.swift"
   "AXWatchdog.swift:AXWatchdogTests.swift"
+  "WindowTextFinder.swift:WindowTextFinderTests.swift"
 )
 failed=0
 for pair in "${checks[@]}"; do

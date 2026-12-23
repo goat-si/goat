@@ -65,7 +65,7 @@ use within::*;
 pub const CELL_RESERVE_MS: i64 = 1_500;
 pub const MIN_CALL_MS: i64 = 250;
 /// v1 DesktopEvidence.ts SETTLE_MS.
-const SETTLE_MS: i64 = 60;
+pub(crate) const SETTLE_MS: i64 = 60;
 
 /// The driver as a read uses it. read and list_windows answer as v1's request did: a driver
 /// failure comes back classified (cua::desktop::driver_replies::driver_error), with its safety.

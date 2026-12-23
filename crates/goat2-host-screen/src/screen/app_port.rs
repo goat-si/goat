@@ -51,13 +51,15 @@ pub enum AppMethod {
     SelectText,
     InvokeMenu,
     SelectOption,
+    /// `app.findText`: where a text is in the window's pixels, read on this machine. A read.
+    FindText,
     /// `app.waitFor`: a verify_state condition, an element gone, or a hidden window (v1
     /// `DesktopWait.ts`). A read: nothing is sent to the app.
     WaitFor,
 }
 
 impl AppMethod {
-    pub const ALL: [AppMethod; 25] = [
+    pub const ALL: [AppMethod; 26] = [
         AppMethod::ListApps,
         AppMethod::ListWindows,
         AppMethod::ListMenuBarExtras,
@@ -82,6 +84,7 @@ impl AppMethod {
         AppMethod::SelectText,
         AppMethod::InvokeMenu,
         AppMethod::SelectOption,
+        AppMethod::FindText,
         AppMethod::WaitFor,
     ];
 
@@ -111,6 +114,7 @@ impl AppMethod {
             AppMethod::SelectText => "select_text",
             AppMethod::InvokeMenu => "invoke_menu",
             AppMethod::SelectOption => "select_option",
+            AppMethod::FindText => "find_text",
             AppMethod::WaitFor => "wait_for",
         }
     }
