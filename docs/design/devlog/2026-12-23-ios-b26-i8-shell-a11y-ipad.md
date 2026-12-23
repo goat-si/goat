@@ -34,7 +34,9 @@ and I-28 of the in-app link audit. Base: 2f3c2e15df.
 - Rust `links/parser.rs` refuses every encoded slash. For a nested repository it checks a copy of the link with the slashes of
   that one segment replaced, so its other rules still apply.
 - A screen can present a sheet the navigator does not know, as Pull Requests does for Issues. A page opened by a link would lie
-  under it, so `GoatLocalSheets` closes such sheets first. A sheet that refuses to be dismissed stays, and the link does not open.
+  under it, so `GoatLocalSheets` closes such sheets first. A sheet that refuses to be dismissed stays, and a link tapped in it does
+  not open. A notification, quick action or link from another app then opens under it, so it is not lost.
+- One window takes a notification link or quick action. With several windows it may not be the window that received the action.
 - A machine name in a thread link follows Web's rule, without separators or whitespace. In web links the computer, project,
   thread and bot are one segment each.
 - A push of kind `needs_you` still opens Inbox, even when it carries a thread.
@@ -47,6 +49,8 @@ and I-28 of the in-app link audit. Base: 2f3c2e15df.
 - `pullRequestLinksOpenInApp` is on by default and has no switch in Settings.
 - Web and RN check that the computer supports pull requests before they open one in the app. iOS exposes no such capability to
   check. It matters once a screen calls `goatOpenWebLink`.
+- In a subagent's transcript sheet, the "Thread unavailable" alert for an id that several computers have still belongs to the
+  thread feed under it. That is in `ThreadFeedScrollView.swift`, another lane's file.
 - The widget shows no data until the App Group exists.
 
 ## Verification
@@ -65,8 +69,16 @@ and I-28 of the in-app link audit. Base: 2f3c2e15df.
 - On e946fd23ee: strict build with 0 warnings and the full suite with only the two base failures.
   `Build24ConversationBranchingTests.testForkLoadsEarlierMessagesWhenThePageStartsAtThePrompt` failed once in an earlier full run
   and passed in eight runs alone and in the next full run. This branch does not change the code it tests.
+- Second review, of e946fd23ee: PASS, with three P2 and one P3. Fixed in 6116ecccc4, which had no review of its own: links in a
+  transcript sheet, links from outside with a sheet open, a notification link opening in every window, and a second tap while a
+  sheet closes. With the fix switched off, three link tests failed.
+- On 6116ecccc4: strict build with 0 warnings, 5,398 XCTest tests with 86 skipped and only the two base failures, 871 Swift
+  Testing tests pass, both simulator builds pass, the ratchets pass and the discipline check has 0 findings.
 - On the iPad simulator with demo data and a temporary test sheet: a thread link and a localhost link in that sheet close it and
   then show the thread and the alert. Command K opens the palette, Down moves the selection and Escape closes it.
+  A settings link sent with `simctl openurl` closes the sheet and shows Appearance, two quick taps open one thread, and a sheet
+  with dismissal disabled stays open.
 - iOS called the scene delegate on each of three launches, which is where a launch's quick action arrives.
 - NOT RUN: choosing a quick action from the Home Screen. Phone Use refused the long press there (`foreground_changed`).
+- NOT RUN: two windows, and installing this build over an older one before choosing a quick action.
 - NOT RUN: Korean input in the palette with a hardware keyboard, the widget on a Home Screen, and any physical device.
