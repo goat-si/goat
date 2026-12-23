@@ -12,7 +12,7 @@ import {
   type TurnItem,
 } from "@goat2/contracts-rs";
 import { describe, expect, it } from "vitest";
-import { openSharedGolden } from "./testing/sharedGolden.ts";
+import { openSharedGolden } from "./testing/sharedGolden.test-utils.ts";
 
 type Mark = readonly [afterSeq: number, tick: number];
 type Birth = readonly [id: string, seen: Mark | null, line: Mark | null, atMs: number | null];

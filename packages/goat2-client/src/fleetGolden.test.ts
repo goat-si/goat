@@ -3,7 +3,7 @@
 import type { FleetMachine } from "@goat2/contracts-rs";
 import { describe, expect, it } from "vitest";
 import { applyFleetSummaryFrame, createFleetSummaryState, sameFleetMembers, type FleetSummaryFrame } from "./fleet.ts";
-import { replaySharedGolden } from "./testing/sharedGolden.ts";
+import { replaySharedGolden } from "./testing/sharedGolden.test-utils.ts";
 
 const nodeIdOf = (machine: FleetMachine) => machine.status.machine.nodeId;
 

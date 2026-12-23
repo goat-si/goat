@@ -40,7 +40,7 @@ import { parseRemoteReports } from "./shared/remoteReports.ts";
 import { runStatusPresentation } from "./shared/scheduledTaskRun.ts";
 import { findThreadSearchOccurrences } from "./shared/threadSearch.ts";
 import { decodeTerminalBinaryFrame } from "./terminalBinaryFrame.ts";
-import { replaySharedGolden, type Json } from "./testing/sharedGolden.ts";
+import { replaySharedGolden, type Json } from "./testing/sharedGolden.test-utils.ts";
 import { decodeRemoteMachineThreadId, encodeRemoteMachineThreadId } from "./threadIdentity.ts";
 import { FINISHED_OUTPUTS_KEPT, advanceReplayGap, mergeReplayGap } from "./threadSync.ts";
 import { usageLimitRecovery } from "./usageLimitRecovery.ts";

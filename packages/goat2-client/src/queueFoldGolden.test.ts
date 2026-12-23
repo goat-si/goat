@@ -3,7 +3,7 @@
 import type { Fold, LogLine, QueuedInput } from "@goat2/contracts-rs";
 import { describe, expect, it } from "vitest";
 import { applyQueueFoldLine, emptyFold, queueRows } from "./queueFold.ts";
-import { replaySharedGolden } from "./testing/sharedGolden.ts";
+import { replaySharedGolden } from "./testing/sharedGolden.test-utils.ts";
 
 const ids = (inputs: readonly QueuedInput[] | undefined) => (inputs ?? []).map((input) => input.inputId).join(",");
 

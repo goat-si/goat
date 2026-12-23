@@ -3,7 +3,7 @@
 import type { ClientFrame } from "@goat2/contracts-rs";
 import { describe, expect, it } from "vitest";
 import { Outbox, memoryStorage } from "./outbox.ts";
-import { replaySharedGolden } from "./testing/sharedGolden.ts";
+import { replaySharedGolden } from "./testing/sharedGolden.test-utils.ts";
 
 type Step =
   | { readonly op: "add"; readonly id: string; readonly threadId: string }
