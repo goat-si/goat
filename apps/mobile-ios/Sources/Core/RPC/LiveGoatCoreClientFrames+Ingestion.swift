@@ -533,16 +533,37 @@ extension LiveGoatCoreClientFrames {
         let changed: Bool = lock.withLock {
             let didChange = (inboxByEnv[environmentID] != projected)
             inboxByEnv[environmentID] = projected
-            inboxMetaByID = inboxMetaByID.filter { $0.value.environmentID != environmentID }
-            for meta in metas {
-                inboxMetaByID[meta.itemID] = meta
-                if !meta.requestID.isEmpty { inboxMetaByID[meta.requestID] = meta }
-            }
+            replaceInboxMetasLocked(metas, environmentID: environmentID)
             return didChange
         }
         threadList.facts.recordInbox(dismissible: dismissible, environmentID: environmentID)
         let feedChanged = threadList.recordInboxFeed(LiveInboxFeedRecord(unreadable: unreadable, metas: metas), environmentID: environmentID)
         if changed { GoatCoreLog.info("Inbox updated env=\(environmentID) openItems=\(projected.count)") }
         return changed || feedChanged
+    }
+
+    /// What an answer to this item or request needs. The computer that asks lists its request whole, and a hub can list the same
+    /// request without its question and options, so the owner's record goes first. Otherwise the newest list counts.
+    func inboxResolutionMeta(for id: String) -> InboxResolutionMeta? {
+        lock.withLock {
+            guard let held = inboxMetaByID[id] else { return nil }
+            let newestFirst = inboxListOrder.reversed().compactMap { held[$0] }
+            guard let newest = newestFirst.first else { return nil }
+            return newestFirst.first { $0.remoteMachineNodeID == nil && $0.threadID == newest.threadID } ?? newest
+        }
+    }
+
+    /// One computer's list replaces only what that computer said before. The caller holds the lock.
+    func replaceInboxMetasLocked(_ metas: [InboxResolutionMeta], environmentID: String) {
+        for (id, held) in inboxMetaByID where held[environmentID] != nil {
+            let others = held.filter { $0.key != environmentID }
+            inboxMetaByID[id] = others.isEmpty ? nil : others
+        }
+        inboxListOrder.removeAll { $0 == environmentID }
+        guard !metas.isEmpty else { return }
+        inboxListOrder.append(environmentID)
+        for meta in metas {
+            for id in [meta.itemID, meta.requestID] where !id.isEmpty { inboxMetaByID[id, default: [:]][environmentID] = meta }
+        }
     }
 }

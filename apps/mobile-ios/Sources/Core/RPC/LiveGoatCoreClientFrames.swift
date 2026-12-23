@@ -78,7 +78,11 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
     )?
     var projectsByEnv: [String: [String: LiveProjectRecord]] = [:]
     var inboxByEnv: [String: [InboxDecisionItem]] = [:]
-    var inboxMetaByID: [String: InboxResolutionMeta] = [:]
+    /// What an answer needs, by item id or request id and then by the computer that lists it. A hub and the computer that asks
+    /// can both list one request.
+    var inboxMetaByID: [String: [String: InboxResolutionMeta]] = [:]
+    /// The computers by their last `inbox` list, the newest last.
+    var inboxListOrder: [String] = []
     private var threadRequestTargetsByID: [String: (environmentID: String, threadID: String)] = [:]
     private var threadRequestTargetOrder: [String] = []
     private static let maxThreadRequestTargets = 512
@@ -256,7 +260,6 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
     func supportsPhoneAlerts(for environmentID: String) -> Bool { lock.withLock { phoneAlertsSupportedByEnv[environmentID] ?? false } }
     func supportsPushCoalescing(for environmentID: String) -> Bool { lock.withLock { pushCoalesceSupportedByEnv[environmentID] ?? false } }
     func phoneID(for environmentID: String) -> String? { lock.withLock { phoneIDByEnv[environmentID] } }
-    func inboxResolutionMeta(for itemID: String) -> InboxResolutionMeta? { lock.withLock { inboxMetaByID[itemID] } }
     func hostLabel(for environmentID: String) -> String? { lock.withLock { hostLabelsByEnv[environmentID] } }
 
     static func buildPongReplyIfPing(root: [String: Any]) -> String? {
@@ -597,7 +600,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
             parsedBotProfilesByEnv.removeValue(forKey: environmentID)
             parsedBotBundlesByKey.removeValue(forKey: "env:\(environmentID)")
             parsedBotBundlesByKey.removeValue(forKey: "hub:\(environmentID)")
-            inboxMetaByID = inboxMetaByID.filter { $0.value.environmentID != environmentID }
+            replaceInboxMetasLocked([], environmentID: environmentID)
             threadRequestTargetsByID = threadRequestTargetsByID.filter { $0.value.environmentID != environmentID }
             threadRequestTargetOrder.removeAll { threadRequestTargetsByID[$0] == nil }
             threadUsageByEnvAndThread.removeValue(forKey: environmentID)

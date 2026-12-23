@@ -19,12 +19,16 @@ extension GoatBotChatRow {
 }
 
 /// Messages one bot sent back to back show as one row that opens to all of them. Anything between them ends the run, so no
-/// message moves past an answer or the person's words, and so does a new day. A message with files keeps its own row.
-func goatBotFoldingPeerRows(_ rows: [GoatBotChatRow], calendar: Calendar = .current) -> [GoatBotChatRow] {
+/// message moves past an answer or the person's words, and so do a new day and the New line, which stands before
+/// `unreadFirstRowID`. A message with files keeps its own row.
+func goatBotFoldingPeerRows(
+    _ rows: [GoatBotChatRow], calendar: Calendar = .current, unreadFirstRowID: String? = nil
+) -> [GoatBotChatRow] {
     guard rows.contains(where: \.isPeer) else { return rows }
     var out: [GoatBotChatRow] = []
     for row in rows {
-        guard case .peer(let next) = row.kind, row.attachments.isEmpty, let last = out.last, last.attachments.isEmpty,
+        guard case .peer(let next) = row.kind, row.id != unreadFirstRowID, row.attachments.isEmpty,
+              let last = out.last, last.attachments.isEmpty,
               case .peer(var held) = last.kind, held.threadID == next.threadID,
               calendar.isDate(held.messages.last?.createdAt ?? last.createdAt, inSameDayAs: row.createdAt) else {
             out.append(row)
@@ -36,6 +40,22 @@ func goatBotFoldingPeerRows(_ rows: [GoatBotChatRow], calendar: Calendar = .curr
         )
     }
     return out
+}
+
+extension GoatBotFullViewModel {
+    private static func peerDisclosureKey(_ messageID: String) -> String { "peer:" + messageID }
+
+    /// Open under any of its messages: an older page can put a new one first, and the New line can part the row.
+    func isPeerUpdateOpen(_ update: GoatBotPeerUpdate) -> Bool { !openPeerKeys(update).isEmpty }
+
+    func togglePeerUpdate(_ update: GoatBotPeerUpdate) {
+        let open = openPeerKeys(update)
+        for key in open.isEmpty ? update.messages.prefix(1).map({ Self.peerDisclosureKey($0.id) }) : open { toggleActivityLine(key) }
+    }
+
+    private func openPeerKeys(_ update: GoatBotPeerUpdate) -> [String] {
+        update.messages.map { Self.peerDisclosureKey($0.id) }.filter(isActivityLineOpen)
+    }
 }
 
 extension GoatBotPageProjection {
