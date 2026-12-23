@@ -35,18 +35,28 @@ Plan audit round 1 (independent, `claude-opus-5-6`, 2026-12-23): FAIL, no P0, si
    account is refused with `account_paused`. A paid API key account is allowed when named and never chosen when omitted.
 4. **An omitted account goes through `resolve_driver_account`**, for the driver named or else the caller's driver. This
    replaces decision 8 of PR 1 for launches and tasks, where a child stayed on its parent's account while it was open.
-   When no account can run, the start is refused with the reason and the earliest reset time.
+   Paused, signed-out, turned-off and failing accounts are passed over, and so is one without the model asked for. An
+   account whose limits are used up is passed over only while `automaticAccountSwitching` is on (origin's rule,
+   2026-12-23). Off, the start is refused with `no_open_account`, the reason and the reset time. An API key in the
+   built-in slot is not used while a subscription is signed in, unless a person made it the default.
 5. **A sign-in is checked before it is stored as finished.** The account is probed first. A duplicate ends the flow as
    failed with `duplicate_account`, names the sibling and signs the new slot out. The driver's default slot is exempt.
    A slot that shares its credential folder with another instance is refused without a sign-out, because that would sign
    the sibling out too. `auth_start` can finish at once, so it takes the same check.
-   An account whose identity the provider does not report cannot be compared and is accepted. The sign-in command answers
+   Codex accounts are compared by account id, since one email can hold several workspaces. An account whose identity the
+   provider does not report cannot be compared and is accepted. The sign-in command answers
    at once and the check runs in the background, so it never holds up other commands.
 6. **`provider.use` shares the approval gate of `provider.set_default`** and writes one map entry on the owning host.
 7. **The owning host edits one account entry at a time.** Remote and local callers send the same small edit, applied under
    the owner's settings lock with a durable receipt, so two edits of different accounts both survive.
 8. **`allHosts` is read-only and bounded.** Each unreachable or older machine is a row with its reason. It never fails
    the whole answer.
+9. **A retry keeps the account its thread has.** The thread of a request key is looked up before an account is checked or
+   chosen, on this machine and on the peer.
+10. **Follow-ups from the review of PR 1.** A turn that started before a revoked sign-in no longer reopens the account. For
+    Codex only an account check ends a used-up quota early, since an idle session can repeat old limits. A sign-out never
+    moves the default to an account that kept its sign-in in the same folder.
+11. **A removed account takes its default, order and pause entries with it**, so a later account with its id starts clean.
 
 ## Work phases
 
@@ -91,7 +101,32 @@ Each is written to fail on the baseline first.
   redaction.
 - NOT RUN: two real machines over Pen 2, a real provider sign-in, macOS and Windows.
 
+### Phases 2, 4, 5 and the merged branch (base `83b874ec9d`)
+
+Observed on 2026-12-23 on Linux. PR 1's head was merged, not rebased, because the branch already held tested merges.
+
+- Sign-in check: 25 tests. Removing the account id, the question to a sibling, the shared folder rule or the Codex
+  session rule makes at least one fail.
+- Starts: 4 tests with one or two hosts in `remote_dispatch_pen2/start_accounts.rs`. Removing the check of a named
+  account, the peer's choice or either retry lookup makes at least one fail.
+- Switching off and on: 2 tests in `account_start_tests.rs` failed before the rule was added.
+- CLI: 147 crate tests and 13 end-to-end tests with the real binary on scratch hosts.
+- `provider_lock` changed: a child that names only a model runs on the account of the same provider that has it. It was
+  refused before. A model no account lists is still refused.
+- `cargo clippy --workspace --all-targets --locked -- -D warnings`, ratchets, layers, discipline, surface parity, the
+  catalog generator and `pnpm -r typecheck` pass.
+- 18 crates: 7,209 tests passed and 4 failed. All of `goat2-host`: 2,035 passed and 5 failed. After the `provider_lock`
+  change and a build of `goat2-sandbox`, the failing suites were run again and pass, except the two headless browser tests
+  of `goat2-host-mcp-dispatch`, which fail on `83b874ec9d` on this machine too. Three of the failures did not come back
+  (`a_slow_probe_never_holds_other_commands` and two in `goat2-client-ffi`).
+- NOT RUN: code review of the finished branch (the origin runs it on the pull request), live provider accounts, two real
+  machines, macOS and Windows, the packaged app, `ci:full`.
+
 ## Open Gaps
 
+- No test covers a remote start on a machine without the capability that names no account (the `accountNote` answer), or a
+  machine updated between two attempts of one request.
+- `claudeOAuthUsageChecks`, which `goat2 provider policy --passive-only` sets, is read by no code yet.
+- The Claude and Codex drivers say that system credential entries are named by folder. That was not checked on a Mac.
 - PR 3: interface. `runningSessionSwitchPolicy` is stored by `goat2 provider policy` and has no effect on running
   sessions yet.
