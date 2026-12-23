@@ -2,7 +2,7 @@
 import rule from "../src/rules/no-hermes-unsupported-apis.js";
 import { code, ruleTester } from "./helpers.js";
 
-const phone = "apps/mobile/src/lib/text.ts";
+const phone = "packages/goat2-client/src/lib/text.ts";
 const intl = (/** @type {string} */ api) => ({ messageId: "missingIntl", data: { api } });
 const missing = (/** @type {string} */ api) => ({ messageId: "missingGlobal", data: { api } });
 const weak = (/** @type {string} */ api) => ({ messageId: "weakReference", data: { api } });
@@ -24,7 +24,7 @@ ruleTester().run("no-hermes-unsupported-apis", rule, {
     { filename: phone, code: "const copy = typeof structuredClone === \"undefined\" ? clone(value) : structuredClone(value);" },
     { filename: phone, code: "const copied = typeof structuredClone !== \"function\" || structuredClone(value);" },
     { filename: phone, code: code("const { Segmenter: Words = FallbackSegmenter } = Intl;", "const words = new Words(\"en\");") },
-    { filename: "apps/mobile/src/features/share/loaders.tsx", code: "export async function LoadSharing() { return import(\"expo-sharing\"); }" },
+    { filename: "packages/client-runtime/src/features/share/loaders.tsx", code: "export async function LoadSharing() { return import(\"expo-sharing\"); }" },
     {
       name: "an early exit on either of two absence tests",
       filename: phone,
@@ -62,9 +62,9 @@ ruleTester().run("no-hermes-unsupported-apis", rule, {
     { filename: phone, code: code("function structuredClone(value) { return clone(value); }", "const copy = structuredClone(input);") },
     { filename: phone, code: "const format = new Intl.NumberFormat(\"en\");" },
     { name: "passing the member along does not throw", filename: phone, code: "installSegmenter(Intl.Segmenter);" },
-    { filename: "apps/mobile/src/lib/text.web.ts", code: "const copy = structuredClone(value);" },
-    { filename: "apps/mobile/src/lib/text.test.ts", code: "const copy = structuredClone(value);" },
-    { filename: "apps/mobile/src/features/heavy/HeavyScreen.tsx", code: "const Heavy = lazy(() => import(\"./Heavy\"));" },
+    { filename: "packages/goat2-client/src/lib/text.web.ts", code: "const copy = structuredClone(value);" },
+    { filename: "packages/goat2-client/src/lib/text.test.ts", code: "const copy = structuredClone(value);" },
+    { filename: "packages/client-runtime/src/features/heavy/HeavyScreen.tsx", code: "const Heavy = lazy(() => import(\"./Heavy\"));" },
     { filename: phone, code: "export async function loadSharing() { return import(\"expo-sharing\"); }" },
   ],
   invalid: [
@@ -104,7 +104,7 @@ ruleTester().run("no-hermes-unsupported-apis", rule, {
     },
     { filename: phone, code: code("let Words;", "Words = Intl.Segmenter;", "const words = new Words(\"en\");"), errors: [intl("Intl.Segmenter")] },
     {
-      filename: "apps/mobile/src/features/share/ShareScreen.tsx",
+      filename: "packages/client-runtime/src/features/share/ShareScreen.tsx",
       code: "export function ShareScreen() { useEffect(() => { void import(\"expo-sharing\"); }, []); return null; }",
       errors: [dynamic("component", "ShareScreen")],
     },
@@ -113,7 +113,7 @@ ruleTester().run("no-hermes-unsupported-apis", rule, {
       code: "export function useLoader() { return import(\"./heavy\"); }",
       errors: [dynamic("hook", "useLoader")],
     },
-    { name: "a Windows relative path", filename: "apps\\mobile\\src\\lib\\clone.ts", code: "const copy = structuredClone(value);", errors: [missing("structuredClone")] },
+    { name: "a Windows relative path", filename: "packages\\goat2-client\\src\\lib\\clone.ts", code: "const copy = structuredClone(value);", errors: [missing("structuredClone")] },
     {
       name: "a Windows absolute path outside the lint directory",
       filename: "C:\\work\\goat\\packages\\goat2-client\\src\\clone.ts",

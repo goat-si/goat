@@ -1,1 +1,0 @@
-../../../../../native/ios/Packages/GoatMobileKit/Sources/GoatTerminalCore/TerminalSurfaceVisibility.swift

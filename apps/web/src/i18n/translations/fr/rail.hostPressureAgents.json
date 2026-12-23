@@ -1,0 +1,17 @@
+{
+  "rail.hostPressureAgents.actionFailed": "L’opération a échoué. Réessayez.",
+  "rail.hostPressureAgents.agentMetrics": "{cpu} % CPU · {memory}",
+  "rail.hostPressureAgents.forceStop": "Forcer l’arrêt",
+  "rail.hostPressureAgents.heaviestAgentsTitle": "Agents les plus gourmands",
+  "rail.hostPressureAgents.keepHere": "Le garder ici",
+  "rail.hostPressureAgents.moveHint": "L’arrête ici et le poursuit dans un nouveau fil sur {name}.",
+  "rail.hostPressureAgents.moveToHost": "Déplacer vers {name}",
+  "rail.hostPressureAgents.movedToHost": "{title} se poursuit sur {name}",
+  "rail.hostPressureAgents.moving": "Déplacement…",
+  "rail.hostPressureAgents.noIdleHost": "Aucune autre machine n’a de place pour un agent en ce moment.",
+  "rail.hostPressureAgents.notMoved": "{title} n’a pas été déplacé",
+  "rail.hostPressureAgents.stop": "Arrêter",
+  "rail.hostPressureAgents.stopping": "Arrêt en cours…",
+  "rail.hostPressureAgents.tryAgain": "Réessayer",
+  "rail.hostPressureAgents.unconfirmed": "{title} est peut-être en cours sur {name}"
+}

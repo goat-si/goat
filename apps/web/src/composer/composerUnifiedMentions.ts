@@ -1,5 +1,5 @@
 import { cardProjectLabel } from "@goat2/contracts-rs";
-import { webT } from "../i18n/index.ts";
+import { webT, type WebLocale } from "../i18n/index.ts";
 // Unified `@` mention assembly bridging GOAT 2's pure ranking & section engines with live composer sources:
 // Skills + Computer Use Apps/Windows + Open Browser Tabs + Workspace Files + Threads + Models.
 import type {
@@ -221,6 +221,8 @@ const UNIFIED_CAPABILITY_CANDIDATES: ReadonlyArray<{
 ];
 
 export interface BuildUnifiedAtMentionItemsInput {
+  /** The language of the item descriptions (the page locale when absent). */
+  readonly locale?: WebLocale | undefined;
   readonly rawQuery: string;
   readonly cwd: string | null;
   readonly threadId: string | null;
@@ -267,13 +269,13 @@ function isCuAppPayload(value: unknown): value is CuApp {
   );
 }
 
-function appItemFromCuApp(app: CuApp, category: "Apps" | "Recent"): UnifiedAppItem {
+function appItemFromCuApp(app: CuApp, category: "Apps" | "Recent", locale: WebLocale | undefined): UnifiedAppItem {
   const displayName = app.localizedName?.trim() || app.name;
   const secondaryParts: string[] = [];
   if (app.localizedName?.trim() && app.localizedName.trim() !== app.name) {
     secondaryParts.push(app.name);
   }
-  secondaryParts.push(webT(app.running ? "settings.machines.card.running" : "providers.badge.installed"));
+  secondaryParts.push(webT(app.running ? "settings.machines.card.running" : "providers.badge.installed", undefined, locale));
   return {
     id: `app:${app.bundleId}`,
     kind: "app",
@@ -520,7 +522,7 @@ export function buildUnifiedAtMentionItems(
         ...(card.machine ? { host: card.machine.nodeId, machine: card.machine } : {}),
         title,
         label: title,
-        description: card.machine ? webT("composer.threadMachine", { machine: card.machine.name.trim() || card.machine.nodeId }) : cwdBase || webT("composer.thread"),
+        description: card.machine ? webT("composer.threadMachine", { machine: card.machine.name.trim() || card.machine.nodeId }, input.locale) : cwdBase || webT("composer.thread", undefined, input.locale),
       };
       const updatedMs = card.updatedAt ? Date.parse(card.updatedAt) : NaN;
       const inCurrentProject = Boolean(
@@ -554,7 +556,7 @@ export function buildUnifiedAtMentionItems(
       threadId: match.threadId,
       ...(match.host ? { host: match.host, machine: { nodeId: match.host, name: hostLabel || match.host } } : {}),
       title, label: title,
-      description: hostLabel ? webT("composer.threadMachine", { machine: hostLabel }) : webT("composer.thread"),
+      description: hostLabel ? webT("composer.threadMachine", { machine: hostLabel }, input.locale) : webT("composer.thread", undefined, input.locale),
     };
     const updatedMs = Date.parse(match.updatedAt);
     const activeProjectId = input.threadId ? input.cards?.[input.threadId]?.projectId : null;
@@ -656,7 +658,7 @@ export function buildUnifiedAtMentionItems(
       const payload = entry.ranked.candidate.data;
       if (!payload) continue;
       if (isCuAppPayload(payload)) {
-        out.push(appItemFromCuApp(payload, isRecent ? "Recent" : "Apps"));
+        out.push(appItemFromCuApp(payload, isRecent ? "Recent" : "Apps", input.locale));
         continue;
       }
       switch (payload.itemType) {

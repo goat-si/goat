@@ -687,7 +687,7 @@ impl WsHost for Host {
                     .map(|m| u32::try_from(m).unwrap_or(u32::MAX)),
             },
             screen_relay_ready: self.inner.screen.screen_relay().serves()
-                && self.inner.screen.screen_relay().is_attached(),
+                && self.inner.screen.screen_relay().tabs_available(),
             provider_routes: self.inner.providers.routes(),
             git_text_generation: crate::git_text::ready(self),
             folders_not_responding: crate::core::folders_not_responding(),
@@ -822,6 +822,13 @@ impl WsHost for Host {
 
     fn fleet(&self) -> Option<Result<goat2_contracts::FleetSnapshot, String>> {
         self.fleet_snapshot()
+    }
+
+    fn offload_target_facts(
+        &self,
+        node_id: &str,
+    ) -> Option<goat2_host_service::offload_fleet::OffloadTargetFacts> {
+        self.offload_facts(node_id)
     }
 
     fn fleet_usage(&self) -> Option<Result<Vec<goat2_contracts::FleetMachineUsage>, String>> {
@@ -970,6 +977,7 @@ impl WsHost for Host {
                     log_category: None,
                     rescan_strays: false,
                     rescan_storage: false,
+                    probe_wsl: false,
                 },
             )
             .await;

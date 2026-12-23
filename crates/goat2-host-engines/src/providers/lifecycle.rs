@@ -61,7 +61,7 @@ impl Providers {
         Arc::clone(
             self.lifecycle_gates
                 .lock()
-                .expect("lifecycle gates")
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .entry(driver.to_owned())
                 .or_default(),
         )
@@ -69,7 +69,10 @@ impl Providers {
 
     /// Whether `driver`'s CLI is being removed.
     pub(super) fn is_removing(&self, driver: &str) -> bool {
-        self.removing.lock().expect("removing").contains(driver)
+        self.removing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(driver)
     }
 
     /// The npm prefix of `driver`'s CLI when this host installed it and the check (`probe`) still finds
@@ -80,7 +83,7 @@ impl Providers {
         let recorded = self
             .managed
             .lock()
-            .expect("managed installs")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(driver)
             .cloned()?;
         (recorded == found).then_some(found)
@@ -129,7 +132,10 @@ impl Providers {
         }) else {
             return;
         };
-        let mut managed = self.managed.lock().expect("managed installs");
+        let mut managed = self
+            .managed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let changed = managed.insert(driver.to_owned(), prefix.clone()) != Some(prefix);
         if changed && settings::save_private(&self.managed_path, &*managed).is_err() {
             tracing::warn!(%driver, "the provider install record could not be saved");
@@ -147,7 +153,11 @@ impl Providers {
         let Some(recipe) = self.install_recipe(&instance, factory.as_ref()) else {
             return Err(ProviderRefusal::NotAvailable(NO_UPDATE.into()));
         };
-        let installed = (self.state.lock().expect("providers").probes)
+        let installed = (self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .probes)
             .get(instance_id)
             .is_some_and(|p| p.installed);
         if !installed {
@@ -202,7 +212,10 @@ impl Providers {
                 )));
             }
             let (running, probe, programs) = {
-                let state = self.state.lock().expect("providers");
+                let state = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let running = (state.installs.get(&instance.driver))
                     .is_some_and(|s| install_running(&s.phase));
                 let programs: Vec<String> = (state.instances.iter())
@@ -227,7 +240,7 @@ impl Providers {
             }
             self.removing
                 .lock()
-                .expect("removing")
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .insert(instance.driver.clone());
             let removing = Removing {
                 set: &self.removing,
@@ -239,7 +252,10 @@ impl Providers {
             .await
             .map_err(ProviderRefusal::Internal)?;
         {
-            let mut managed = self.managed.lock().expect("managed installs");
+            let mut managed = self
+                .managed
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if managed.remove(&instance.driver).is_some()
                 && settings::save_private(&self.managed_path, &*managed).is_err()
             {

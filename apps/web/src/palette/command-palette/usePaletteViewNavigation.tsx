@@ -6,7 +6,7 @@ import {
   sortAddProjectProviderSources,
   type AddProjectRemoteSource,
   type AddProjectRemoteSourceReadiness,
-} from "@goat2/client-runtime/operations/projects";
+} from "@goat2/client/runtime/operations/projects";
 import { canCreateProjectInEnvironment } from "@goat2/client/connection-phase";
 import { type EnvironmentId } from "@goat2/contracts";
 import { FolderGitIcon as FolderGit2Icon, FolderPlusIcon, MonitorIcon } from "../../components/solar";

@@ -727,6 +727,16 @@ macro_rules! host_frame_cards_threads {
                 #[ts(optional)]
                 #[schemars(with = "InheritedHistory")]
                 inherited_history: Option<InheritedHistory>,
+                /// The log epoch these lines were read from, so a client can tell a saved page of a rewritten
+                /// thread from this one. Absent from older hosts, and when the thread was rewritten during the read.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "Epoch")]
+                epoch: Option<Epoch>,
             },
             /// Answer to [ClientFrame::FindInThread]: compact match coordinates in projected display order.
             ThreadFindMatches {
@@ -783,6 +793,16 @@ macro_rules! host_frame_cards_threads {
                 #[ts(optional, as = "Option<u64>")]
                 #[schemars(with = "u64")]
                 next_before_seq: Option<u64>,
+                /// The log epoch these lines were read from, as on [HostFrame::Page]. Absent from older hosts, and when
+                /// the thread was rewritten during the read.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "Epoch")]
+                epoch: Option<Epoch>,
             },
         }
     };

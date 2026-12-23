@@ -1,4 +1,3 @@
-import { RunId } from "@goat2/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -9,11 +8,9 @@ import {
   planPinnedReorder,
   resolveSettledThreadTimestamp,
   sortActiveThreadsByOrderKey,
-  sortSettledThreads,
   sortThreads,
   type ThreadSortInput,
 } from "./threadSort.ts";
-import type { ThreadRunSummary } from "./models.ts";
 
 type TestThread = { readonly id: string } & ThreadSortInput;
 
@@ -57,51 +54,6 @@ describe("resolveSettledThreadTimestamp", () => {
         updatedAt: "2026-03-09T12:00:00.000Z",
       }),
     ).toBe("2026-03-09T12:00:00.000Z");
-  });
-});
-
-describe("sortSettledThreads", () => {
-  const settled = (input: {
-    id: string;
-    settledAt?: string | null;
-    latestUserMessageAt?: string | null;
-    latestRun?: ThreadRunSummary | null;
-    updatedAt?: string;
-  }) => ({
-    id: input.id,
-    settledAt: input.settledAt ?? null,
-    latestUserMessageAt: input.latestUserMessageAt ?? null,
-    latestRun: input.latestRun ?? null,
-    updatedAt: input.updatedAt ?? "2026-03-09T09:00:00.000Z",
-  });
-
-  it("counts a turn completion as activity for auto-settled threads", () => {
-    const sorted = sortSettledThreads([
-      settled({ id: "message-only", latestUserMessageAt: "2026-03-09T10:04:00.000Z" }),
-      settled({
-        id: "completed-later",
-        latestUserMessageAt: "2026-03-09T10:00:00.000Z",
-        latestRun: {
-          runId: RunId.make("run-1"),
-          status: "completed",
-          assistantMessageId: null,
-          requestedAt: "2026-03-09T10:00:00.000Z",
-          startedAt: "2026-03-09T10:00:00.000Z",
-          completedAt: "2026-03-09T10:30:00.000Z",
-        },
-      }),
-    ]);
-
-    expect(sorted.map((thread) => thread.id)).toEqual(["completed-later", "message-only"]);
-  });
-
-  it("breaks timestamp ties by id so the order is stable", () => {
-    const sorted = sortSettledThreads([
-      settled({ id: "b", settledAt: "2026-03-09T10:00:00.000Z" }),
-      settled({ id: "a", settledAt: "2026-03-09T10:00:00.000Z" }),
-    ]);
-
-    expect(sorted.map((thread) => thread.id)).toEqual(["a", "b"]);
   });
 });
 

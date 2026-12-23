@@ -660,6 +660,14 @@ pub trait WsHost: Send + Sync + 'static {
     fn fleet(&self) -> Option<Result<goat2_contracts::FleetSnapshot, String>> {
         None
     }
+    /// What decides beside the fleet snapshot whether work may move to this machine of the fleet.
+    /// None = unknown, and the machine is then never chosen.
+    fn offload_target_facts(
+        &self,
+        _node_id: &str,
+    ) -> Option<goat2_host_service::offload_fleet::OffloadTargetFacts> {
+        None
+    }
     /// Every machine's provider limits for `subscribe_fleet_usage` (lane goat2_p6_fleet_usage):
     /// this machine's providers list and each bound machine's last status, machines without a
     /// reading left out, sorted by node id. None = not known yet (the feed waits); Err = the feed
@@ -1879,6 +1887,18 @@ pub trait McpHost: Send + Sync + 'static {
             false,
         )
     }
+    /// A person's `offload_thread` for a thread of this machine: answers with `threadOffload`.
+    async fn offload_thread(
+        &self,
+        _frame: goat2_contracts::ClientFrame,
+    ) -> Result<goat2_contracts::CommandValue, goat2_contracts::CommandError> {
+        Err(command_error(
+            Reason::NotAvailable,
+            "this host cannot move threads",
+        ))
+    }
+    /// Host start: continues or ends the thread moves the last process left open.
+    fn resume_thread_moves(&self) {}
     /// `thread.launch`: create and optionally start a top-level thread locally or on a remote Pen 2 peer.
     async fn thread_launch(&self, caller: &Caller, args: ThreadLaunchArgs) -> SurfaceResult {
         let _ = (caller, args);

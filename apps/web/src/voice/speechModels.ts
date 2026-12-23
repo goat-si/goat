@@ -3,6 +3,7 @@
 // so a downloaded model survives restarts (GOAT 1 keeps them in its state dir and server settings,
 // apps/server/src/speech/SpeechModelStore.ts, SpeechManagement.ts @ 916b5ccc1b2).
 import { hostAuthToken, hostHttpBase } from "../host/hostHttpBase.ts";
+import { asRecord as record } from "~/lib/records.ts";
 
 export interface SpeechCatalogModel {
   readonly id: string;
@@ -33,9 +34,6 @@ export interface SpeechCatalog {
 export class SpeechModelsError extends Error {
   override readonly name = "SpeechModelsError";
 }
-
-const record = (value: unknown): Record<string, unknown> | null =>
-  typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
 const finite = (value: unknown) => (typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null);
 
 function parseModel(raw: unknown): SpeechCatalogModel | null {

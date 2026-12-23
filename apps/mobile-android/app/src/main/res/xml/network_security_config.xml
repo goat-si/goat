@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  Matches apps/mobile/plugins/withAndroidNetworkSecurityConfig.cjs:
+  Matches the retired React Native app's withAndroidNetworkSecurityConfig.cjs:
   Permits cleartext for local LAN / .local / Tailscale (*.ts.net) host connections while
   enforcing HTTPS with system CAs only for GOAT cloud, relays, GitHub, and Axiom endpoints.
 -->

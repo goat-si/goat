@@ -16,10 +16,7 @@ use goat2_client_rich::detector::{
     parse_fence_metadata, route_rich_fence,
 };
 use goat2_client_rich::genui::parse_and_validate_genui_card;
-use goat2_client_rich::live_html::{
-    LiveHtmlDocumentOptions, LiveHtmlRenderMode, LiveHtmlThemeMode, LiveHtmlThemeTokens,
-    build_isolated_bridge_script, build_live_html_document, csp_for_mode, navigation_decision,
-};
+use goat2_client_rich::live_html::{LiveHtmlRenderMode, navigation_decision};
 use goat2_client_wire::errors::{RpcErrorInput, classify_rpc_error};
 use goat2_client_wire::id::{
     FleetRemoteMachineKey, RemoteMachineThreadId, parse_fleet_remote_machine_key,
@@ -40,6 +37,9 @@ use goat2_client_wire::time::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+mod live_html;
+pub use live_html::rich_build_live_html_document_json;
+
 /// Canonical envelope version for structured `wire_*_json` and `rich_*_json` FFI calls
 /// (excluding `wire_redact_diagnostics_json`, which returns the scrubbed JSON/text directly).
 pub const WIRE_RICH_SCHEMA_VERSION: i32 = 1;
@@ -56,10 +56,10 @@ struct OkEnvelope<T: Serialize> {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct ErrEnvelope {
+struct ErrEnvelope<E: Serialize> {
     schema_version: i32,
     ok: bool,
-    error: FfiJsonError,
+    error: E,
 }
 
 #[derive(Debug, Serialize)]
@@ -83,14 +83,18 @@ fn encode_ok<T: Serialize>(data: T) -> String {
 }
 
 fn encode_err(code: &str, message: impl Into<String>, incomplete: Option<bool>) -> String {
+    encode_error(FfiJsonError {
+        code: code.to_owned(),
+        message: message.into(),
+        incomplete,
+    })
+}
+
+fn encode_error<E: Serialize>(error: E) -> String {
     serde_json::to_string(&ErrEnvelope {
         schema_version: WIRE_RICH_SCHEMA_VERSION,
         ok: false,
-        error: FfiJsonError {
-            code: code.to_owned(),
-            message: message.into(),
-            incomplete,
-        },
+        error,
     })
     .unwrap_or_else(|_| FALLBACK_SERIALIZATION_ERROR_JSON.to_owned())
 }
@@ -485,56 +489,6 @@ struct RichFenceRouteData {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-struct LiveHtmlThemeTokensInput {
-    mode: LiveHtmlThemeMode,
-    font_scale: f32,
-    tokens: BTreeMap<String, String>,
-}
-
-impl Default for LiveHtmlThemeTokensInput {
-    fn default() -> Self {
-        Self {
-            mode: LiveHtmlThemeMode::Dark,
-            font_scale: 1.0,
-            tokens: BTreeMap::new(),
-        }
-    }
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct LiveHtmlOptionsInput {
-    #[serde(default = "default_schema_version", alias = "schema_version")]
-    schema_version: i32,
-    #[serde(default = "default_live_html_mode")]
-    mode: LiveHtmlRenderMode,
-    #[serde(default)]
-    theme: LiveHtmlThemeTokensInput,
-    #[serde(default)]
-    bridge_nonce: String,
-    #[serde(default)]
-    fullscreen: bool,
-    #[serde(default)]
-    compact: bool,
-    #[serde(default = "default_true")]
-    is_final: bool,
-    /// When `true` on non-SVG modes with a non-empty `bridgeNonce`, omits the page-world bridge
-    /// from the HTML document and returns `isolatedBridgeScript` for `WKContentWorld.defaultClient`.
-    #[serde(default)]
-    include_isolated_bridge_script: bool,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct LiveHtmlDocumentData {
-    html: String,
-    csp: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    isolated_bridge_script: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct NavigationDecisionInput {
     #[serde(default = "default_schema_version", alias = "schema_version")]
@@ -773,54 +727,6 @@ pub fn rich_validate_genui_card_json(raw: String, streaming: bool) -> String {
         Ok(spec) => encode_ok(spec),
         Err(failure) => encode_err(&failure.code, failure.message, Some(failure.incomplete)),
     }
-}
-
-/// Builds a CSP-hardened LiveHTML/SVG document with KitCSS tokens and egress lockdown.
-#[uniffi::export]
-pub fn rich_build_live_html_document_json(fragment: String, options_json: String) -> String {
-    let input: LiveHtmlOptionsInput = match decode_object_json(&options_json) {
-        Ok(parsed) => parsed,
-        Err(err_json) => return err_json,
-    };
-    if let Err(err_json) = validate_schema_version(input.schema_version) {
-        return err_json;
-    }
-
-    let use_isolated_bridge = input.include_isolated_bridge_script
-        && input.mode != LiveHtmlRenderMode::Svg
-        && !input.bridge_nonce.is_empty();
-    let isolated_bridge_script = if use_isolated_bridge {
-        Some(build_isolated_bridge_script(&input.bridge_nonce))
-    } else {
-        None
-    };
-
-    let options = LiveHtmlDocumentOptions {
-        mode: input.mode,
-        theme: LiveHtmlThemeTokens {
-            mode: input.theme.mode,
-            font_scale: input.theme.font_scale,
-            tokens: input.theme.tokens,
-        },
-        bridge_nonce: if input.include_isolated_bridge_script
-            || input.mode == LiveHtmlRenderMode::Svg
-        {
-            String::new()
-        } else {
-            input.bridge_nonce
-        },
-        fullscreen: input.fullscreen,
-        compact: input.compact,
-        is_final: input.is_final,
-    };
-
-    let html = build_live_html_document(&fragment, &options);
-    let csp = csp_for_mode(options.mode);
-    encode_ok(LiveHtmlDocumentData {
-        html,
-        csp,
-        isolated_bridge_script,
-    })
 }
 
 /// Evaluates fail-closed WebView navigation policy for a target URL.

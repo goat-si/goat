@@ -1,8 +1,9 @@
 //! End-to-end HTTP MCP integration tests for the extended host control-plane surface:
-//! - `goat_describe` discovery across all 12 extended paths, resources, and queries
+//! - `goat_describe` discovery across all 13 extended paths, resources, and queries
 //! - `environment.settings_schema`
 //! - `mcp_server.list` & `mcp_server.status` (including secret canary redaction)
 //! - `secret.list` (including MCP & provider secret canary redaction)
+//! - `secret.fetch` (reaches the request rules, and stops at a secret without a site)
 //! - `bot.list`, `bot.read`, `bot.create`, `bot.update` (and Main Bot invariants)
 //! - `skill.list` & `skill.set_enabled` (global + built-in persistence and idempotency)
 //! - `channel.list` & `channel.status`
@@ -33,7 +34,7 @@ use goat2_host::store::LaneAStore;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
-const EXTENDED_PATHS: [&str; 12] = [
+const EXTENDED_PATHS: [&str; 13] = [
     "environment.settings_schema",
     "bot.list",
     "bot.read",
@@ -44,6 +45,7 @@ const EXTENDED_PATHS: [&str; 12] = [
     "skill.list",
     "skill.set_enabled",
     "secret.list",
+    "secret.fetch",
     "channel.list",
     "channel.status",
 ];
@@ -572,7 +574,7 @@ async fn describe_discovers_all_twelve_extended_control_paths() {
         ),
         ("mcp_server", vec!["mcp_server.list", "mcp_server.status"]),
         ("skill", vec!["skill.list", "skill.set_enabled"]),
-        ("secret", vec!["secret.list"]),
+        ("secret", vec!["secret.list", "secret.fetch"]),
         ("channel", vec!["channel.list", "channel.status"]),
         ("environment", vec!["environment.settings_schema"]),
     ] {
@@ -1101,6 +1103,55 @@ async fn secret_list_security_canary_returns_metadata_only() {
             .iter()
             .all(|s| s["scope"] == "provider")
     );
+
+    env.shutdown().await;
+}
+
+#[tokio::test]
+async fn secret_fetch_runs_through_mcp_and_stops_at_a_secret_without_a_site() {
+    const CANARY: &str = "shop-canary-value-123456";
+    let env = TestEnv::start().await;
+    let (tid, token) = env.start_thread("fetch", RuntimeMode::FullAccess).await;
+    env.host
+        .command(ClientFrame::CreateSecret {
+            req_id: "fetch-1".into(),
+            client_request_id: "fetch-create".into(),
+            name: "SHOP_KEY".into(),
+            scope: goat2_contracts::SecretScope::Global,
+            domain: None,
+            description: None,
+            value: goat2_contracts::SecretPlaintext::new(CANARY),
+            machine: None,
+        })
+        .await
+        .unwrap();
+
+    // .invalid never resolves, so a call that went past the site check would answer dns_failed.
+    let call = json!({
+        "secret": "SHOP_KEY",
+        "url": "https://api.example.invalid/v1",
+        "headers": {"Authorization": "Bearer {{secret}}"},
+        "clientRequestId": "fetch-call-1",
+    });
+    // Full access asks too. The card does not use up the clientRequestId.
+    let asked = goat_call(&env.mcp_url, &token, "secret.fetch", call.clone()).await;
+    assert_eq!(asked["status"], "needs_human", "{asked}");
+    let handoff_id = asked["handoff"]["handoffId"].as_str().unwrap();
+    approve_handoff(&env.host, &tid, handoff_id, RequestOutcome::Accept).await;
+    let refused = goat_call(&env.mcp_url, &token, "secret.fetch", call.clone()).await;
+    assert_eq!(refused["status"], "error", "{refused}");
+    assert_eq!(refused["error"]["reason"], "host_not_allowed", "{refused}");
+    assert!(!refused.to_string().contains(CANARY), "{refused}");
+
+    for (field, value) in [("host", json!("other-machine")), ("extra", json!(true))] {
+        let mut bad = call.clone();
+        bad[field] = value;
+        let refused = goat_call(&env.mcp_url, &token, "secret.fetch", bad).await;
+        assert_eq!(
+            refused["error"]["reason"], "invalid_params",
+            "{field}: {refused}"
+        );
+    }
 
     env.shutdown().await;
 }

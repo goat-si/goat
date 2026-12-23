@@ -340,7 +340,11 @@ impl Bindings {
 }
 
 pub(super) fn empty() -> MeshCache {
-    serde_json::from_value(serde_json::json!({"machines": []})).expect("an empty mesh cache")
+    MeshCache {
+        machines: Vec::new(),
+        bindings: Vec::new(),
+        extra: BTreeMap::new(),
+    }
 }
 
 /// Identity alerts, in host memory only, keyed by the refused Pen node; each remembers which device id the node

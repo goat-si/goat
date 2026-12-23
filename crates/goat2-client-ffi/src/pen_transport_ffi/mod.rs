@@ -44,6 +44,7 @@ pub(crate) mod device_stream_binary;
 mod device_stream_codec;
 mod lifecycle;
 mod manager;
+mod progress;
 mod terminal_binary;
 #[cfg(test)]
 mod tests;
@@ -51,6 +52,8 @@ mod tests;
 mod tests_device_stream_binary;
 #[cfg(test)]
 mod tests_dispatch;
+#[cfg(test)]
+mod tests_progress;
 #[cfg(test)]
 mod tests_terminal_binary;
 
@@ -63,6 +66,7 @@ pub use device_stream_binary::{
     pen_normalize_device_stream_ws_path, pen_validate_live_voice_pcm16,
 };
 use manager::{ManagerInner, guard_ffi};
+pub use progress::{PenCompression, PenInboundProgress};
 
 pub const DEFAULT_MAX_ACTIVE_SOCKETS: u32 = 64;
 pub const DEFAULT_MAX_PENDING_OPENS: u32 = 64;

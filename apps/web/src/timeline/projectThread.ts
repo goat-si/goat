@@ -767,6 +767,11 @@ export function projectGoat2Lines(
           place({ ...base(threadId, `notify:${line.seq}`, line.runId, line.at, "completed", ordinal++), type: "system_notice", message: line.text, severity: "info" } as Encoded);
           break;
         }
+        // The host's word about the thread itself (a move to another machine that was not confirmed).
+        if (!botThread && line.kind === "notice" && line.source === "fixed") {
+          place({ ...base(threadId, `notify:${line.seq}`, line.runId, line.at, "completed", ordinal++), type: "system_notice", message: line.text, severity: "warning" } as Encoded);
+          break;
+        }
         if (!botThread || ((line.kind === "result" || line.kind === "ack") && isSuppressedBotAssistantReply(line.text))) break;
         const sanitizedText = sanitizeBotAssistantText(line.text);
         if (!sanitizedText.trim()) break;

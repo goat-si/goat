@@ -146,7 +146,7 @@ import {
 import { findChatFileLinkMatch, resolveCrossProjectLocalMediaCwd } from "./chatMarkdownFileLinks";
 import { resolvePullRequestPreviewTarget } from "@goat2/client-runtime/change-request-links";
 import { sourceControlClients } from "@goat2/client-runtime/source-control-clients";
-import { useOpenChangeRequestLink } from "~/lib/openPullRequestLink";
+import { useOpenChangeRequestLink } from "~/forge/openPullRequestLink";
 import { useOpenLink } from "../browser/useOpenLink";
 import { writeTextToClipboard } from "../hooks/useCopyToClipboard";
 import { isPreviewAvailableFor } from "../browser/previewRuntime";

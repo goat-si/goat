@@ -13,7 +13,7 @@ import {
 } from "@goat2/contracts";
 import { useEffect, useRef } from "react";
 
-import { useNewThreadHandler } from "../hooks/useHandleNewThread";
+import { useNewThreadHandler } from "../palette/useHandleNewThread";
 import { useEnvironments } from "../state/environments";
 import {
   isProjectCloneToastSilenced,

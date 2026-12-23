@@ -12,7 +12,7 @@ import { privacyMaskPaletteItem } from "../../privacy/privacyMaskPaletteItem.tsx
 import { usePrivacyMaskEnabled } from "../../privacy/privacyMaskStore.ts";
 import { rightPanelPaletteItems } from "../../components/commandPaletteRightPanelItem";
 import { validateMemorySettingsSearch } from "../../components/settings/MemorySettings.logic";
-import { threadPullRequestLinkMode } from "@goat2/client-runtime/thread-pull-request-compatibility";
+import { threadPullRequestLinkMode } from "@goat2/client/runtime/threadPullRequestCompatibility";
 import { visibleThreadPullRequests } from "@goat2/shared/threadPullRequests";
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import { sourceControlClients } from "@goat2/client-runtime/source-control-clients";

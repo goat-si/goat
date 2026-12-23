@@ -7,7 +7,7 @@ import {
   replaceDescriptorCurrentValue,
   selectableProviderOptionChoices,
   isReasoningSelect,
-} from "@goat2/client-runtime/model-traits";
+} from "@goat2/client/runtime/modelTraits";
 import {
   type ModelSelection,
   type ProviderDriverKind,
@@ -23,7 +23,7 @@ import {
   getProviderOptionDescriptors,
   isClaudeUltrathinkPrompt,
   normalizeModelSlug,
-} from "@goat2/shared/model";
+} from "@goat2/client/runtime/shared/model";
 import { memo, useRef } from "react";
 import { ChevronRightIcon, GaugeIcon } from "~/components/solar";
 import { isImeComposingEvent } from "../../ui-state/ime";

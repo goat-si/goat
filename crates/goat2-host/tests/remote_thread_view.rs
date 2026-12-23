@@ -1293,6 +1293,8 @@ async fn workspace_controls_reach_the_thread_owner() {
     for (req, extra) in [
         ("restore_thread_workspace", json!({"mode":"restore"})),
         ("handoff_worktree", json!({"branch":"topic"})),
+        // Its folder is no worktree of its own: the owner's own check refuses it, before any stop.
+        ("offload_thread", json!({"sourceNodeId":"device-b"})),
     ] {
         let mut frame =
             json!({"type":req,"reqId":req,"clientRequestId":req,"threadId":id,"machine":remote()});
@@ -1313,6 +1315,10 @@ async fn workspace_controls_reach_the_thread_owner() {
         let answer = command_result(&mut ws, req).await;
         assert_eq!(answer["ok"], false, "{answer}");
         assert_eq!(answer["error"]["reason"], owner_error.reason, "{answer}");
+        assert_eq!(answer["error"]["message"], owner_error.message, "{answer}");
+        if req == "offload_thread" {
+            assert!(owner_error.message.contains("cannot move"), "{answer}");
+        }
     }
     drop(ws);
     mesh.close().await;
@@ -3514,6 +3520,7 @@ async fn an_older_owner_gets_the_update_reason_and_no_thread_command() {
             json!({"workspaceStrategy":{"type":"root"}}),
         ),
         ("handoff_worktree", json!({"branch":"topic"})),
+        ("offload_thread", json!({"sourceNodeId":"device-b"})),
         ("remove_worktree", json!({})),
         (
             "approve_worktree_script",

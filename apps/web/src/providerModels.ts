@@ -8,7 +8,7 @@ import {
   type ServerProvider,
   type ServerProviderModel,
 } from "@goat2/contracts";
-import { createModelCapabilities, resolveSelectableModel } from "@goat2/shared/model";
+import { createModelCapabilities, resolveSelectableModel } from "@goat2/client/runtime/shared/model";
 
 const EMPTY_CAPABILITIES: ModelCapabilities = createModelCapabilities({
   optionDescriptors: [],

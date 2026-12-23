@@ -16,6 +16,7 @@ fn permanent_local_only_control_plane_hard_blocked_even_for_mcp_full() {
         "token.revoke",
         "remote_mcp.settings",
         "secret.list",
+        "secret.fetch",
         "secret.read",
         "handoff.create",
         "machine.connect",

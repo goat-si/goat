@@ -7,7 +7,7 @@ import { ThreadTerminalStatusButton } from "../ThreadStatusIndicators";
 import { discardComposerDraft } from "../../lib/discardComposerDraft";
 import { useSupportsMultiplePullRequests } from "~/hooks/useSupportsMultiplePullRequests";
 import { useDeadlinePassed } from "~/hooks/useDeadline";
-import { resolveThreadCurrentPullRequestLink } from "@goat2/client-runtime/thread-pull-requests";
+import { resolveThreadCurrentPullRequestLink } from "@goat2/client/runtime/threadPullRequests";
 import { threadOriginLabel } from "@goat2/client-runtime/state/models";
 import { animateSidebarLayoutChanges } from "../../sidebar/animateSidebarLayoutChanges";
 import { useSortable } from "@dnd-kit/sortable";
@@ -21,7 +21,7 @@ import {
 import {
   resolveSettledThreadTimestamp,
   resolveThreadActivityTimestamp,
-} from "@goat2/client-runtime/state/thread-sort";
+} from "@goat2/client/thread-sort";
 import { type EnvironmentThreadSearchMatch } from "@goat2/client-runtime/state/thread-search";
 import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
 import {
@@ -63,7 +63,7 @@ import {
 } from "react";
 
 import { useRightPanelStore } from "../../rightPanelStore";
-import { useOpenPrLink } from "../../lib/openPullRequestLink";
+import { useOpenPrLink } from "../../forge/openPullRequestLink";
 import { useUiStateStore } from "../../uiStateStore";
 import { useThreadSelectionStore } from "../../threadSelectionStore";
 import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";

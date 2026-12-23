@@ -106,21 +106,6 @@ export function resolveComposerEnterSubmission(input: {
   return { alternateModifier: false };
 }
 
-/**
- * Decides whether an Enter keydown inside the composer should submit the prompt or insert a newline.
- * Honors ClientSettings["sendShortcut"] ("enter" | "mod-enter-multiline" | "mod-enter") and guards IME composition.
- * Adapted from GOAT v1 apps/web/src/composer-logic.ts:51-93.
- */
-export function shouldSubmitComposerOnEnter(input: {
-  readonly event: ComposerEnterEventLike;
-  readonly sendShortcut: ComposerSendShortcut | undefined;
-  readonly prompt: string;
-  readonly macPlatform: boolean;
-  readonly inMultilineBlock?: boolean;
-}): boolean {
-  return resolveComposerEnterSubmission({ ...input, isRunning: false }) !== null;
-}
-
 const MARK_ORDER = ["strike", "bold", "italic", "code"] as const;
 type RichMarkName = (typeof MARK_ORDER)[number];
 

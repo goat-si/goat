@@ -155,6 +155,7 @@ fn read_handle(
         external_tab_id,
         request_id: String::new(),
         deadline,
+        frame: None,
     })
 }
 

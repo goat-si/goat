@@ -3,7 +3,7 @@ import type { MouseEvent } from "react";
 import type { ScopedThreadRef } from "@goat2/contracts";
 import type { EnvironmentProject, EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
 import type { PullRequestSummary } from "@goat2/contracts-rs";
-import { useOpenPrLink } from "../../lib/openPullRequestLink.ts";
+import { useOpenPrLink } from "../../forge/openPullRequestLink.ts";
 import { useQuietThreadShell } from "../../state/entities.ts";
 import { ThreadDetailsPrRows } from "./ThreadDetailsPrRows.tsx";
 
