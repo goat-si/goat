@@ -17,6 +17,7 @@ import * as Option from "effect/Option";
 import { createDeviceSnapshotPoller } from "./deviceSnapshotPoller.ts";
 import { createCanvasFrameSink, type DeviceFrameSink } from "./frame.ts";
 import type { DeviceCurtain } from "./physicalStreamErrors.ts";
+import { snapshotInLiveSpace } from "./snapshotOrientation.ts";
 import {
   createMjpegPainter,
   MJPEG_FIRST_FRAME_TIMEOUT_MS,
@@ -832,7 +833,8 @@ export function createDeviceStreamClient(
     present: (picture) => {
       // Live frames decide an iOS screen's orientation; a snapshot only stands in while there is none.
       if (platform === "android" || screen === null) reportScreenSize(picture.width, picture.height);
-      return sink.present(picture, picture.width, picture.height);
+      const source = platform === "ios" ? snapshotInLiveSpace(picture, screen) : picture;
+      return sink.present(source, source.width, source.height);
     },
     onAnswer: noteAnswer,
     onShown: () => {

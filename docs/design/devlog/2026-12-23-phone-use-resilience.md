@@ -45,7 +45,8 @@ macOS camera part:
 - The new check on an installed, signed Nightly app: 31 files, no issue.
 
 Web part:
-- Device panel, stream client and ticket tests -> 323 passed. `pnpm typecheck`, `check:i18n` (9 languages, 0 missing) and `check:frontend` -> exit 0.
+- iPad Simulator (iPadOS, expo-device-hub 0.19.1): live frames stayed 2064x2752 in all four orientations, while snapshots came upright (2752x2064 in landscape), so a turned device would have shown them sideways. `snapshotOrientation.ts` now turns them into the live space. Pixel test in Chrome -> 3 passed.
+- Device panel, stream client and ticket tests -> 324 passed. `pnpm typecheck`, `check:i18n` (9 languages, 0 missing) and `check:frontend` -> exit 0.
 
 Rust host part, on the branch after merging `goat2` at `090a479ac6`:
 - `cargo test -p goat2-host-device -p goat2-phone` -> 423 and 253 passed, 0 failed, 1 ignored.
@@ -56,6 +57,7 @@ Rust host part, on the branch after merging `goat2` at `090a479ac6`:
 NOT RUN: physical iPhone, iPad, Simulator, emulator and ADB devices, the camera prompt, Linux and Windows builds, and the load runs for tests with a fake child.
 
 ## Open Gaps
+- Snapshot orientation was measured on an iPad. An iPhone held upside down keeps its screen upright, and that case is not measured.
 - A stopped hub, daemon or sidecar is logged when the next request notices it, not at the moment it exits.
 - A hung adb can add up to 10 s to one Android listing.
 - Whether macOS charges camera use to the app is inferred. It needs a live check with a signed build and an iPhone or iPad on iOS 17 to 26, including whether the first frames are black before the person answers.

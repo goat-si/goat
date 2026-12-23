@@ -203,6 +203,30 @@ describe("device stream snapshots", () => {
     client.stop();
   });
 
+  it("shows a turned simulator's upright snapshot in the space of its live video", async () => {
+    const drawn: string[] = [];
+    vi.stubGlobal("OffscreenCanvas", class {
+      name = "turned";
+      readonly width: number;
+      readonly height: number;
+      constructor(width: number, height: number) {
+        this.width = width;
+        this.height = height;
+      }
+      getContext = () => ({ setTransform: () => {}, drawImage: () => drawn.push(`${this.width}x${this.height}`) });
+    });
+    const harness = installStreamHarness();
+    harness.onSocket = (socket) => socket.open();
+    vi.stubGlobal("createImageBitmap", async () => ({ name: "upright", width: 844, height: 390, close: () => {} }));
+    const client = await untilSnapshots(harness);
+    const config = new TextEncoder().encode(JSON.stringify({ width: 390, height: 844, orientation: "landscape_left" }));
+    harness.sockets[0]?.onmessage?.({ data: Uint8Array.of(0x82, ...config).buffer });
+    await vi.advanceTimersByTimeAsync(4_100);
+    expect(harness.drawn.at(-1)).toBe("turned");
+    expect(drawn.at(-1)).toBe("390x844");
+    client.stop();
+  });
+
   it("drops the explanation when the device stops answering or the stream starts over", async () => {
     const harness = installStreamHarness();
     const client = await untilSnapshots(harness);
