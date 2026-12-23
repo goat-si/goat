@@ -37,7 +37,8 @@ public final class GoatBotFullViewModel {
     /// A recoverable failure while rows stay on screen.
     public internal(set) var banner: String?
     public internal(set) var liveStatus: GoatBotLivePhase?
-    public internal(set) var turnRunning = false
+    public internal(set) var turnRunning = false { didSet { if oldValue, !turnRunning { face.turnEndedAt = Date() } } }
+    @ObservationIgnored let face = GoatBotChatFace()
     public internal(set) var stopPending = false
     public var composerText = "" {
         didSet { syncDismissedTrigger() }
@@ -475,6 +476,7 @@ public final class GoatBotFullViewModel {
         resetUnreadStateForChatSwitch()
         liveStatus = nil
         turnRunning = false
+        face.turnEndedAt = nil
         stopPending = false
         snapshotActiveWork = []
         banner = nil

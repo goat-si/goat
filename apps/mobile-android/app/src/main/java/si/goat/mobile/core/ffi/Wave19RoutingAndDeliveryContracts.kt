@@ -27,6 +27,8 @@ data class RustRemoteCommandGateFlags(
     val remoteSkillsMcp: Boolean = false,
     /** The host passes rewinds, version switches and restore previews on to another computer (PR #7061). */
     val remoteConversationBranching: Boolean = false,
+    /** The host answers patch_provider_accounts (PR #7103). Null before its status, false from an older host. */
+    val multiAccountSettingsSupported: Boolean? = null,
 )
 
 data class RustRemoteCommandBlock(

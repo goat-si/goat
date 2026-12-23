@@ -141,14 +141,7 @@ extension GoatBotChatView {
     func feedStack(width: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             if viewModel.rows.isEmpty, viewModel.loadPhase == .loaded, let bot = viewModel.bot {
-                GoatBotEmptyChatView(
-                    botName: bot.name,
-                    isConnected: bot.isConnected,
-                    isMember: !bot.isMain,
-                    canSend: viewModel.chatCanSend
-                ) { draft in
-                    viewModel.applyStarterDraft(draft)
-                }
+                GoatBotEmptyChatView(viewModel: viewModel, bot: bot)
             } else {
                 GoatBotChatFeedContent(
                     viewModel: viewModel,

@@ -134,6 +134,8 @@ data class PairingRouteUiState(
     val penRetryingIdentity: Boolean = false,
     val notificationStatus: NotificationStatus = NotificationStatus.CHECKING,
     val dialog: PairingDialog? = null,
+    /** Whether this phone had no machine when the page opened. Null until its saved machines are read. */
+    val isFirstConnection: Boolean? = null,
 ) {
     val selectingHub: Boolean get() = intent == ConnectHubIntent.HUB || intent == ConnectHubIntent.CHANGE_HUB
 

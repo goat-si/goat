@@ -39,6 +39,7 @@ import si.goat.mobile.features.bots.chat.GoatBotSuggestionId
 import si.goat.mobile.features.bots.chat.GoatBotTaskPeek
 import si.goat.mobile.features.bots.chat.GoatBotTaskSearchResult
 import si.goat.mobile.features.bots.chat.GoatBotUserText
+import si.goat.mobile.features.bots.face.chatFaceInput
 import si.goat.mobile.features.bots.work.LiveBotWorkTasks
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.text
@@ -435,6 +436,7 @@ internal class LiveGoatBotFullService(
             avatarColor = profile?.entry?.avatarColor ?: botSummary?.avatarColor,
             avatarImageUrl = profile?.entry?.avatarImageUrl ?: botSummary?.avatarImageUrl,
             avatarCrop = profile?.entry?.avatarCrop ?: botSummary?.avatarCrop,
+            face = scopedKey?.let { chatFaceInput(ws.threads, it) },
             botId = botKey,
             activeThreadId = rawTid,
             proactive = cachedProactive,
@@ -739,7 +741,10 @@ internal class LiveGoatBotFullService(
         fun Flow<*>.news(): Flow<Unit> = (if (index > 0 || scopedKey != null) this else drop(1)).map { }
         val rawActiveId = scopedKey?.let(LiveGoatBotFullSupport::stripRawThreadId)
         val envId = scopedKey?.let { HostScopedThreadId.parse(it).environmentId.ifBlank { null } } ?: rosterEnvironmentId
-        val activeWorkFlow = runtime.workspaceFlow.map { LiveGoatBotFullSupport.activeWorkSignature(it.threads, botId ?: "goat", rawActiveId, envId) }.distinctUntilChanged().drop(1).map { Unit }
+        val activeWorkFlow = runtime.workspaceFlow.map { ws ->
+            // The face also follows cards that do not run: one that ended, failed or was read elsewhere.
+            LiveGoatBotFullSupport.activeWorkSignature(ws.threads, botId ?: "goat", rawActiveId, envId) to scopedKey?.let { chatFaceInput(ws.threads, it) }
+        }.distinctUntilChanged().drop(1).map { Unit }
         val base = mutableListOf(
             runtime.frames.botRoster.machines.drop(1).map { Unit }, runtime.frames.botRoster.syncVersion.drop(1).map { Unit },
             runtime.frames.fleetVersion.drop(1).map { Unit }, runtime.frames.usageAndCatalog.providersVersion.drop(1).map { Unit }, activeWorkFlow, runtime.frames.botWorkByBotKey.drop(1).map { Unit }, runtime.frames.proactiveStatusByEnv.drop(1).map { Unit },

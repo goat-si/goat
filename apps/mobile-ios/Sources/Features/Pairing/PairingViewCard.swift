@@ -7,6 +7,8 @@ struct PairingViewCard: View {
     @Environment(\.locale) private var locale
     @Bindable var viewModel: PairingViewModel
     let onOpenSettings: () -> Void
+    /// GOAT's face above the card already shows that the phone is connecting.
+    var hasFace = false
 
     private var effectiveLocale: Locale {
         GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
@@ -187,7 +189,7 @@ struct PairingViewCard: View {
 
     private func progress(_ text: String, emphasized: Bool = false) -> some View {
         HStack(spacing: 12) {
-            ProgressView()
+            if !hasFace { ProgressView() }
             Text(text)
                 .font(emphasized ? .callout.weight(.medium) : .callout)
                 .foregroundStyle(palette.foreground.color)
