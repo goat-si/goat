@@ -83,20 +83,28 @@ Round 1, independent reviewer, 2026-12-23, on `bb7d1befcf` against `bb37e4840f`.
 
 | Branch | Scope | Tip |
 |---|---|---|
-| `feat/bot-cross-thread-ux-core` | This entry | Based on `bb37e4840f` (2026-12-23). Reviewed at `bb7d1befcf`. Only this entry and one code comment changed after that. |
+| `feat/bot-cross-thread-ux-core` | This entry | Reviewed at `bb7d1befcf`, then rebased without conflicts onto `b1ce71ef16` (2026-12-23). After the review only this entry and one code comment changed. |
 
 ## Verification Proofs
 
-On `bb7d1befcf`, 2026-12-23, Linux.
+On `57be568b64` (base `b1ce71ef16`), 2026-12-23, Linux. Only this entry changed after that commit.
 
-- `cargo test -p goat2-contracts -p goat2-thread-store -p goat2-client-core` passed, the generated contract drift test
-  included.
-- `cargo test -p goat2-host-mcp-dispatch --lib`: 693 passed, 0 failed, 1 ignored.
-- `cargo test -p goat2-client-ffi`: one failure,
-  `background_time_expiring_ignores_concurrent_phase_and_preceding_resign_under_exclusive_lock`, everything else passed. The
-  file is not part of this change. The same binary then passed 20 of 20 runs of that test and 8 of 8 runs of the file, so
-  it was not reproduced. The test depends on thread timing under a database lock.
-- `pnpm check:parity` and `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings. `pnpm check:ratchets` and
-  `scripts/check-layers.py` passed.
+| Command | Result |
+|---|---|
+| `cargo test -p goat2-contracts -p goat2-thread-store -p goat2-client-core` | 2307 passed, 0 failed, 2 ignored |
+| `cargo test -p goat2-client-ffi` | 584 passed, 0 failed |
+| `cargo test -p goat2-host-mcp-dispatch --lib` | 693 passed, 0 failed, 1 ignored |
+| `cargo test -p goat2-host-screen --lib binding_hints` | 4 passed |
+| `cargo test -p goat2-host-peer --lib` | 88 passed |
+| `cargo test -p goat2-host-core --lib -- owner_context_mentions remote_dispatch_security` | 4 passed |
+| `cargo clippy --all-targets -- -D warnings` on every crate above and `goat2-host` | clean |
+| `cargo fmt --check`, `pnpm check:ratchets`, `pnpm check:parity`, `scripts/check-layers.py` | passed |
+| `node scripts/check-discipline.ts origin/goat2 HEAD` | 0 findings |
 
-NOT RUN: the `goat2-host` integration suite, Swift and Kotlin builds, the web tests, a live host and the full CI lanes.
+One earlier run of the UniFFI suite, on `bb7d1befcf`, failed
+`background_time_expiring_ignores_concurrent_phase_and_preceding_resign_under_exclusive_lock`. The file is not part of this
+change. The same binary then passed 20 of 20 runs of that test and 8 of 8 runs of the file, and the run above passed.
+The test depends on thread timing under a database lock.
+
+NOT RUN: the `goat2-host` integration suite (its changed tests compile under Clippy), Swift and Kotlin builds, the web
+tests, a live host and the full CI lanes.
