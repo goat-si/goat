@@ -17,6 +17,7 @@ pub mod probe;
 pub mod process;
 pub mod project_mcp;
 pub mod protocol;
+mod session_removal;
 mod skill_dispatch;
 pub mod skills;
 pub mod text_generation;

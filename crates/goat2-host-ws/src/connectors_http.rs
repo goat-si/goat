@@ -390,7 +390,15 @@ async fn get_local_snapshot_only(
             goat2_host_ports::connectors::catalog::builtin_github_summary(github_connected),
         );
     }
-    let snap = svc.snapshot(machine_id, true, Some(channels));
+    let mut snap = svc.snapshot(machine_id, true, Some(channels));
+    if let Some(oauth) = s.host.mcp_oauth_api() {
+        snap.needs_reauth_or_disconnect_purge = snap
+            .connectors
+            .iter()
+            .filter(|connector| oauth.needs_reauth_or_disconnect(&connector.id))
+            .map(|connector| connector.id.clone())
+            .collect();
+    }
     finish(&s, &headers, json_response(StatusCode::OK, json!(snap)))
 }
 

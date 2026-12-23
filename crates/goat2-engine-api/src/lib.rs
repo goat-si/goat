@@ -85,6 +85,9 @@ pub use factory::*;
 #[path = "lib/session.rs"]
 mod session;
 pub use session::*;
+#[path = "lib/session_removal.rs"]
+mod session_removal;
+pub use session_removal::*;
 
 #[cfg(test)]
 mod launch_spec_tests {

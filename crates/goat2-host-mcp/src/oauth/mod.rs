@@ -61,9 +61,12 @@ pub trait McpOAuthScope: Send + Sync {
         None
     }
 
-    /// The last line of `thread_id`'s log. None when it is not known.
-    fn log_position(&self, _thread_id: &str) -> Option<u64> {
-        None
+    /// Where `thread_id` stands now: its log's last line, its engine session and its run.
+    fn access_point(
+        &self,
+        _thread_id: &str,
+    ) -> goat2_host_ports::connectors::google_ledger::AccessPoint {
+        Default::default()
     }
 
     /// The id of the bot that owns `thread_id`, if any (per-bot read-only allows, lane W2-B12).
@@ -240,18 +243,53 @@ impl McpOAuthBroker {
             return Ok(());
         };
         let preset = svc.registry.get(server).and_then(|r| r.catalog_preset_id);
-        let after_seq = self
+        if svc.google_purges.blocks_sign_in(server, preset.as_deref()) {
+            return Err("this connector is being disconnected".to_owned());
+        }
+        let point = self
             .scope
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
-            .and_then(|s| s.log_position(thread_id));
+            .map(|s| s.access_point(thread_id))
+            .unwrap_or_default();
         svc.google_access.record(
             preset.as_deref().unwrap_or(server),
             &goat2_contracts::ThreadId::from(thread_id),
-            after_seq,
+            point,
             &goat2_host_kit::util::now_rfc3339(),
         )
+    }
+
+    /// Whether a confirmed disconnect of `server` has not finished: signing in again now would add
+    /// data to what it is removing.
+    pub(crate) fn disconnect_unfinished(&self, server: &str) -> bool {
+        self.connectors_service().is_some_and(|svc| {
+            let preset = svc.registry.get(server).and_then(|r| r.catalog_preset_id);
+            svc.google_purges.blocks_sign_in(server, preset.as_deref())
+        })
+    }
+
+    /// Whether Google refused to renew this connector's sign-in. Its answer (`invalid_grant`) does not
+    /// say whether the person revoked access or the sign-in ran out, so nothing is deleted: the person
+    /// signs in again, or disconnects and deletes the data. An access token that merely ran out does
+    /// not count.
+    pub fn needs_reauth_or_disconnect(&self, server: &str) -> bool {
+        let preset = self
+            .connectors_service()
+            .and_then(|svc| svc.registry.get(server))
+            .and_then(|r| r.catalog_preset_id);
+        if goat2_contracts::google_workspace_connector(preset.as_deref().unwrap_or(server))
+            .is_none()
+        {
+            return false;
+        }
+        let prefix = format!("{server}#account-");
+        let keys = self.store.indexed_servers().unwrap_or_default();
+        keys.iter()
+            .filter(|key| *key == server || key.starts_with(&prefix))
+            .filter_map(|key| self.store.load(key).ok().flatten())
+            .any(|rec| rec.needs_sign_in && rec.spent_refresh)
     }
 
     pub(crate) fn bot_id_for(&self, thread_id: &str) -> Option<String> {

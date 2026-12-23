@@ -303,6 +303,19 @@ impl EngineFactory for ClaudeEngineFactory {
         .await
     }
 
+    async fn remove_session(
+        &self,
+        removal: goat2_engine_api::SessionRemoval,
+    ) -> Result<goat2_engine_api::SessionRemoved, EngineError> {
+        let (launch, _) = instance_launch(&self.options.launch, Some(&removal.target));
+        let Some(config) = crate::launch::resolve_claude_config_dir(&launch.env, None) else {
+            return Ok(goat2_engine_api::SessionRemoved::NotComparable);
+        };
+        tokio::task::spawn_blocking(move || crate::session_removal::remove(&config, &removal))
+            .await
+            .map_err(|e| EngineError::Transport(format!("removing the Claude session: {e}")))?
+    }
+
     fn terminal_resume(
         &self,
         target: &ProviderTarget,

@@ -33,6 +33,9 @@
   "defaultWriteTier": "auto_review",
   "isLocal": true,
   "machineId": "local",
+  "needsReauthOrDisconnectPurge": [
+    "gmail"
+  ],
   "pendingApprovals": [],
   "standingGrants": [],
   "toolTiers": [

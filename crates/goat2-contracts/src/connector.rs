@@ -648,6 +648,11 @@ pub struct ConnectorsSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub default_write_tier: Option<ToolApprovalTier>,
+    /// Google Workspace connectors whose sign-in Google refused to renew. That answer does not say
+    /// whether the person revoked access, so nothing was deleted. Ask: sign in again, or disconnect
+    /// and delete the data.
+    #[serde(default)]
+    pub needs_reauth_or_disconnect_purge: Vec<String>,
 }
 
 /// Request body for `POST /api/connectors/approvals/approve`.

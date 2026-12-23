@@ -86,6 +86,13 @@ pub(crate) async fn fork_thread(host: &Host, request: ForkRequest) -> Result<Thr
         worktree,
         requested,
     } = request;
+    if host.purge_fences(&source_id) {
+        return Err(command_error(
+            Reason::NotAllowed,
+            "This conversation is being cleared after a disconnect. Try again in a moment.",
+        )
+        .into());
+    }
     let target_id = ThreadId::new(format!("thr_fork_{}", &hash(request_id.as_bytes())[..24]));
     let mut arguments = serde_json::json!({
         "domain": "fork_thread",

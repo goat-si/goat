@@ -20,6 +20,9 @@ impl McpOAuthApi for McpOAuthBroker {
         req: McpOAuthLoginRequest,
         redirect_uri: &str,
     ) -> Result<McpOAuthLoginResponse, McpOAuthErrorCode> {
+        if self.disconnect_unfinished(&req.server) {
+            return Err(McpOAuthErrorCode::InvalidRequest);
+        }
         McpOAuthBroker::begin_login(self, req, redirect_uri).await
     }
 
@@ -39,6 +42,10 @@ impl McpOAuthApi for McpOAuthBroker {
         dispatch: &goat2_host_ports::connectors::PendingDraftSendDispatch,
     ) -> Result<serde_json::Value, String> {
         McpOAuthBroker::execute_approved_draft_send(self, dispatch).await
+    }
+
+    fn needs_reauth_or_disconnect(&self, server: &str) -> bool {
+        McpOAuthBroker::needs_reauth_or_disconnect(self, server)
     }
 
     async fn revoke(&self, server: &str) -> Result<(), McpOAuthErrorCode> {

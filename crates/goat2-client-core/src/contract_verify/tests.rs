@@ -274,6 +274,11 @@ fn p0_26_validates_phone_http_routes_and_pen_http_requests() {
     assert!(validate_phone_http_route("POST", "/api/media-gen/generate-image").valid);
     assert!(validate_phone_http_route("GET", "/api/account/room-key").valid);
     assert!(validate_phone_http_route("GET", "/api/connectors/snapshot").valid);
+    for route in ["google-disconnect-preview", "google-disconnect-purge"] {
+        let path = format!("/api/connectors/{route}");
+        assert!(validate_phone_http_route("POST", &path).valid, "{path}");
+        assert!(!validate_phone_http_route("GET", &path).valid, "{path}");
+    }
     assert_eq!(
         validate_phone_http_route("GET", "/api/device/list")
             .error_code

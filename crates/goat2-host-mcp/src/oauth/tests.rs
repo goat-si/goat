@@ -2559,8 +2559,15 @@ async fn a_google_request_is_recorded_before_it_is_sent_and_never_sent_unrecorde
         fn allows(&self, _thread_id: &str, _server: &str) -> bool {
             true
         }
-        fn log_position(&self, _thread_id: &str) -> Option<u64> {
-            Some(41)
+        fn access_point(
+            &self,
+            _thread_id: &str,
+        ) -> goat2_host_ports::connectors::google_ledger::AccessPoint {
+            goat2_host_ports::connectors::google_ledger::AccessPoint {
+                last_seq: Some(41),
+                session_generation: Some(5),
+                run_id: Some(goat2_contracts::RunId::new("r1")),
+            }
         }
     }
 
@@ -2644,6 +2651,7 @@ async fn a_google_request_is_recorded_before_it_is_sent_and_never_sent_unrecorde
     assert_eq!(threads.len(), 1);
     assert_eq!(threads[0].thread_id.as_str(), "t1");
     assert_eq!(threads[0].after_seq, Some(41));
+    assert_eq!(threads[0].session_generation, Some(5));
 
     std::fs::remove_dir_all(e.dir.path().join("connector-access")).unwrap();
     let before = sent();

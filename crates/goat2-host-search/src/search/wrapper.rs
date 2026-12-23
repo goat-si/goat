@@ -52,6 +52,10 @@ enum Work {
         lines: Vec<LogLine>,
         delivered: Delivered,
     },
+    /// A purge rewrote the thread's log: its rows are replaced.
+    Rewritten(ThreadId, mpsc::Sender<SearchResult<bool>>),
+    /// Clear what deleted rows left in the index file.
+    Scrub(mpsc::Sender<SearchResult<bool>>),
     /// The thread was deleted: its rows go unless it was made again since.
     Deleted,
 }
@@ -216,6 +220,34 @@ impl SearchingStore {
             },
         );
     }
+
+    /// Have the indexer do `work` after every write queued before it, and wait for the answer. A
+    /// queued write still holds lines a purge has replaced, so the index must not change earlier.
+    /// Without an indexer nothing is queued and `direct` runs here.
+    fn after_queued_writes(
+        &self,
+        work: impl FnOnce(mpsc::Sender<SearchResult<bool>>) -> Work,
+        direct: impl Fn() -> SearchResult<bool>,
+    ) -> StoreResult<bool> {
+        let failed = |why: String| {
+            crate::store::StoreError::Io(std::io::Error::other(format!("search index: {why}")))
+        };
+        if let Some(jobs) = &self.jobs {
+            let (reply, answer) = mpsc::channel();
+            let job = IndexJob {
+                ticket: self.index.handoff_ticket(),
+                id: ThreadId::new(""),
+                after: 0,
+                work: work(reply),
+            };
+            if jobs.send(job).is_ok()
+                && let Ok(result) = answer.recv()
+            {
+                return result.map_err(|why| failed(why.to_string()));
+            }
+        }
+        direct().map_err(|why| failed(why.to_string()))
+    }
 }
 
 impl Drop for SearchingStore {
@@ -326,6 +358,18 @@ fn run_indexer(
             return;
         }
         let result = match job.work {
+            // The caller waits for these and reports or retries a failure itself.
+            Work::Rewritten(id, reply) => {
+                retries.remove(&id);
+                let _ = reply.send(index.replace_thread(store, &id).map(|()| true));
+                index.handoff_done([job.ticket]);
+                continue;
+            }
+            Work::Scrub(reply) => {
+                let _ = reply.send(index.scrub());
+                index.handoff_done([job.ticket]);
+                continue;
+            }
             Work::Written {
                 card,
                 lines,
@@ -426,6 +470,34 @@ impl ThreadStore for SearchingStore {
             self.queue_written(id, card.clone(), lines, &Delivered::new());
         }
         Ok(card)
+    }
+
+    fn connector_purge_files(
+        &self,
+        id: &ThreadId,
+        purge: &crate::store::ConnectorPurge,
+    ) -> StoreResult<Vec<String>> {
+        self.inner.connector_purge_files(id, purge)
+    }
+
+    fn purge_connector_data(
+        &self,
+        id: &ThreadId,
+        purge: &crate::store::ConnectorPurge,
+        files: &[String],
+    ) -> StoreResult<crate::store::ConnectorPurgeReport> {
+        let report = self.inner.purge_connector_data(id, purge, files)?;
+        self.after_queued_writes(
+            |reply| Work::Rewritten(id.clone(), reply),
+            || self.index.replace_thread(&*self.inner, id).map(|()| true),
+        )?;
+        Ok(report)
+    }
+
+    fn scrub_after_purge(&self) -> StoreResult<bool> {
+        let cards = self.inner.scrub_after_purge()?;
+        let index = self.after_queued_writes(Work::Scrub, || self.index.scrub())?;
+        Ok(cards && index)
     }
 
     fn append(&self, id: &ThreadId, events: Vec<LogEvent>) -> StoreResult<Appended> {

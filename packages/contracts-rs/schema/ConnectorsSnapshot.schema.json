@@ -1080,6 +1080,14 @@
     "machineId": {
       "type": "string"
     },
+    "needsReauthOrDisconnectPurge": {
+      "default": [],
+      "description": "Google Workspace connectors whose sign-in Google refused to renew. That answer does not say\nwhether the person revoked access, so nothing was deleted. Ask: sign in again, or disconnect\nand delete the data.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "pendingApprovals": {
       "default": [],
       "items": {

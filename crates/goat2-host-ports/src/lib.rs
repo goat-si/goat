@@ -18,6 +18,7 @@ pub mod control;
 pub mod core;
 pub mod dev_import;
 pub mod forge;
+pub mod google_disconnect;
 pub mod grants;
 pub mod mcp;
 pub mod mcp_oauth;

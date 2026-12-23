@@ -17,6 +17,19 @@ use super::{FakeCall, FakeEngine, FakeSession, wait_for_release};
 
 #[async_trait]
 impl EngineFactory for FakeEngine {
+    async fn remove_session(
+        &self,
+        removal: crate::engine::SessionRemoval,
+    ) -> Result<crate::engine::SessionRemoved, EngineError> {
+        self.shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .removed_sessions
+            .push(removal);
+        Ok(crate::engine::SessionRemoved::Removed {
+            databases: Vec::new(),
+        })
+    }
     fn supports_cache_keepwarm(&self) -> bool {
         self.shared
             .lock()

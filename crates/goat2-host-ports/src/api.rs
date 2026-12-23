@@ -1050,6 +1050,12 @@ pub trait WsHost: Send + Sync + 'static {
     fn mcp_oauth_api(&self) -> Option<std::sync::Arc<dyn crate::mcp_oauth::McpOAuthApi>> {
         None
     }
+    /// The confirmed disconnect of Google Workspace connectors.
+    fn google_disconnect_api(
+        &self,
+    ) -> Option<std::sync::Arc<dyn crate::google_disconnect::GoogleDisconnectApi>> {
+        None
+    }
     /// Loopback channel OAuth callback handler (`/api/channels/oauth/callback`).
     fn channel_oauth_callback_api(&self) -> Option<std::sync::Arc<dyn ChannelOAuthCallbackApi>> {
         None

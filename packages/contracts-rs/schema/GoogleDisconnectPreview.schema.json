@@ -1,0 +1,110 @@
+{
+  "$defs": {
+    "DisconnectNotice": {
+      "description": "One thing the person is told before a disconnect. A client localises `key` and shows `text` for a\nkey it does not know.",
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "text"
+      ],
+      "type": "object"
+    },
+    "ThreadId": {
+      "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "What a confirmed disconnect would remove now.",
+  "properties": {
+    "affectedChildThreads": {
+      "description": "Of `affectedThreads`: child threads, launched threads, side chats and forks.",
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "affectedEngineSessions": {
+      "description": "Engine sessions that held the data. Those also used outside GOAT are kept.",
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "affectedMemoryEntries": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "affectedThreads": {
+      "description": "Conversations that lose assistant text, children included.",
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "affectedTurns": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "connectorId": {
+      "type": "string"
+    },
+    "irreversible": {
+      "description": "Always true: nothing of this can be brought back.",
+      "type": "boolean"
+    },
+    "lostRecoveryCopies": {
+      "description": "Deleted conversations that could still be restored and no longer can.",
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "nonAutomaticLocations": {
+      "description": "Places the disconnect does not reach.",
+      "items": {
+        "$ref": "#/$defs/DisconnectNotice"
+      },
+      "type": "array"
+    },
+    "notices": {
+      "items": {
+        "$ref": "#/$defs/DisconnectNotice"
+      },
+      "type": "array"
+    },
+    "uncertainThreads": {
+      "description": "Conversations that could not be read, so their data may stay.",
+      "items": {
+        "$ref": "#/$defs/ThreadId"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "connectorId",
+    "affectedThreads",
+    "affectedTurns",
+    "affectedChildThreads",
+    "affectedMemoryEntries",
+    "affectedEngineSessions",
+    "lostRecoveryCopies",
+    "uncertainThreads",
+    "irreversible",
+    "notices",
+    "nonAutomaticLocations"
+  ],
+  "title": "GoogleDisconnectPreview",
+  "type": "object"
+}

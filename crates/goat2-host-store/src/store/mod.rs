@@ -40,6 +40,8 @@ pub use goat2_thread_store::Faults as StoreFaults;
 pub use goat2_thread_store::FlushWaker as StoreFlushWaker;
 /// Cold storage of idle threads (lane A `Store::compact_cold_thread`).
 pub use goat2_thread_store::{ColdPolicy, ColdReport};
+/// Removing a connector's data from a thread (lane A `Store::purge_connector_data`).
+pub use goat2_thread_store::{ConnectorPurge, ConnectorPurgeReport};
 pub use goat2_thread_store::{Result as StoreResult, StartupReport, StoreError};
 use goat2_thread_store::{Store, StoreOptions};
 
@@ -75,6 +77,13 @@ pub enum ReadAfterBounded {
     Lines(Vec<LogLine>),
     /// Reading past `after` exceeded `max_events` or `max_bytes`.
     Exceeded,
+}
+
+fn no_purge() -> StoreError {
+    StoreError::Io(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "this store cannot remove connector data",
+    ))
 }
 
 /// The store operations the host uses.
@@ -244,6 +253,29 @@ pub trait ThreadStore: Send + Sync + 'static {
             std::io::ErrorKind::Unsupported,
             "staged thread restore is not supported by this store",
         )))
+    }
+    /// The blobs only lines this purge changes use (lane A `Store::connector_purge_files`).
+    fn connector_purge_files(
+        &self,
+        _id: &ThreadId,
+        _purge: &ConnectorPurge,
+    ) -> StoreResult<Vec<String>> {
+        Err(no_purge())
+    }
+    /// Rewrite the thread without the connector's data (lane A `Store::purge_connector_data`).
+    /// A store that also keeps its text elsewhere replaces that copy before this returns.
+    fn purge_connector_data(
+        &self,
+        _id: &ThreadId,
+        _purge: &ConnectorPurge,
+        _files: &[String],
+    ) -> StoreResult<ConnectorPurgeReport> {
+        Err(no_purge())
+    }
+    /// Clear what deleted rows left in this store's database files. False: a file was busy and must
+    /// be cleared later.
+    fn scrub_after_purge(&self) -> StoreResult<bool> {
+        Err(no_purge())
     }
     fn thread_epoch(&self, id: &ThreadId) -> Option<Epoch>;
     /// The thread's incarnation (lane A `Store::incarnation`): changes whenever the thread is

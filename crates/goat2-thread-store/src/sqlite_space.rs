@@ -377,6 +377,55 @@ fn auto_vacuum_mode(conn: &Connection) -> rusqlite::Result<i64> {
     conn.pragma_query_value(None, "auto_vacuum", |row| row.get(0))
 }
 
+/// What [compact_deleted] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Compacted {
+    Done,
+    /// Another connection was using the database. Old pages can remain: try again later.
+    Busy,
+    /// Less than twice the database's size is free. Nothing was changed.
+    NoSpace,
+}
+
+/// Rewrite the database at `path` without the pages its deleted rows left, and empty its WAL. For a
+/// file another program owns: SQLite's locks alone decide whether it is free, and this never waits
+/// long. `free` is the space left on its volume. A missing file is done.
+pub fn compact_deleted(path: &Path, free: u64) -> rusqlite::Result<Compacted> {
+    let Ok(size) = std::fs::metadata(path).map(|meta| meta.len()) else {
+        return Ok(Compacted::Done);
+    };
+    let wal = std::fs::metadata(path.with_extension("sqlite-wal")).map_or(0, |meta| meta.len());
+    if free < size.saturating_add(wal).saturating_mul(2) {
+        return Ok(Compacted::NoSpace);
+    }
+    let compact = || {
+        let conn = Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        conn.busy_timeout(Duration::from_secs(2))?;
+        // First, so that VACUUM rewrites the newest pages.
+        conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        conn.execute_batch("VACUUM")?;
+        conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+            row.get::<_, i64>(0)
+        })
+    };
+    match compact() {
+        Ok(0) => Ok(Compacted::Done),
+        Ok(_) => Ok(Compacted::Busy),
+        Err(rusqlite::Error::SqliteFailure(error, _))
+            if matches!(
+                error.code,
+                ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked
+            ) =>
+        {
+            Ok(Compacted::Busy)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 /// Copies src onto dst. On macOS this tries an APFS clone first.
 pub fn clone_or_copy(src: &Path, dst: &Path) -> io::Result<BackupMethod> {
     #[cfg(target_os = "macos")]
@@ -412,6 +461,62 @@ mod preflight_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const CANARY: &str = "SYNTHETIC-CANARY-deleted-row";
+
+    fn on_disk(path: &Path) -> bool {
+        ["sqlite", "sqlite-wal"].iter().any(|ext| {
+            std::fs::read(path.with_extension(ext))
+                .is_ok_and(|raw| raw.windows(CANARY.len()).any(|w| w == CANARY.as_bytes()))
+        })
+    }
+
+    /// A WAL database whose deleted row is still in its pages.
+    fn deleted_row(dir: &Path) -> (PathBuf, Connection) {
+        let path = dir.join("thread_history_1.sqlite");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL; CREATE TABLE t (id INTEGER PRIMARY KEY, x TEXT);",
+        )
+        .unwrap();
+        conn.execute("INSERT INTO t (x) VALUES (?1)", [CANARY])
+            .unwrap();
+        conn.execute_batch("INSERT INTO t (x) VALUES ('kept'); DELETE FROM t WHERE id = 1;")
+            .unwrap();
+        assert!(on_disk(&path));
+        (path, conn)
+    }
+
+    #[test]
+    fn compacting_clears_deleted_rows_and_keeps_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, conn) = deleted_row(dir.path());
+        drop(conn);
+        assert_eq!(compact_deleted(&path, 1 << 30).unwrap(), Compacted::Done);
+        assert!(!on_disk(&path));
+        let kept: String = Connection::open(&path)
+            .unwrap()
+            .query_row("SELECT x FROM t", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(kept, "kept");
+        let missing = dir.path().join("none.sqlite");
+        assert_eq!(compact_deleted(&missing, 0).unwrap(), Compacted::Done);
+        assert!(!missing.exists());
+    }
+
+    #[test]
+    fn a_database_in_use_or_a_full_disk_leaves_the_work_for_later() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, reader) = deleted_row(dir.path());
+        assert_eq!(compact_deleted(&path, 4096).unwrap(), Compacted::NoSpace);
+        assert!(on_disk(&path));
+        reader.execute_batch("BEGIN; SELECT * FROM t;").unwrap();
+        assert_eq!(compact_deleted(&path, 1 << 30).unwrap(), Compacted::Busy);
+        reader.execute_batch("COMMIT").unwrap();
+        drop(reader);
+        assert_eq!(compact_deleted(&path, 1 << 30).unwrap(), Compacted::Done);
+        assert!(!on_disk(&path));
+    }
 
     fn space(page_count: u64, freelist: u64) -> FreeSpace {
         FreeSpace {

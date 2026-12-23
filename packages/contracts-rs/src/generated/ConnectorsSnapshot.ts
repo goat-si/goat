@@ -30,4 +30,10 @@ connectorTools: { [key in string]: Array<ConnectorToolSummary> },
  * The tier a write tool without its own tier gets. Absent keeps the D5 defaults (external
  * sends and high-risk actions ask, other writes run).
  */
-defaultWriteTier?: ToolApprovalTier, };
+defaultWriteTier?: ToolApprovalTier,
+/**
+ * Google Workspace connectors whose sign-in Google refused to renew. That answer does not say
+ * whether the person revoked access, so nothing was deleted. Ask: sign in again, or disconnect
+ * and delete the data.
+ */
+needsReauthOrDisconnectPurge: Array<string>, };

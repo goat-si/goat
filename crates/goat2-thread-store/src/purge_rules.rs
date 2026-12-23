@@ -126,6 +126,11 @@ impl<'a> Rules<'a> {
             LogEvent::ChildReported(e) => {
                 purge.relink(&e.child_thread_id, &mut e.child_cursor.epoch);
             }
+            LogEvent::InputAccepted(e) => {
+                if let Some(source) = e.source.as_mut() {
+                    purge.relink(&source.thread_id, &mut source.epoch);
+                }
+            }
             LogEvent::RunStarted(e) => purge.drop_session(covered, &mut e.engine_ref),
             LogEvent::BranchSwitched(e) => {
                 let had = e.engine_ref.is_some();
