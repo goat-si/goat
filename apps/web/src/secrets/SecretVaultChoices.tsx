@@ -1,7 +1,7 @@
 // Saved items that fit this request. One press tells the host which item to use. The page never receives its value.
-import type { SecretVaultChoice } from "@goat2/client-runtime/secret-request-extras";
-import { useWebT } from "../../i18n/index.ts";
-import { Button } from "../ui/button";
+import type { SecretVaultChoice } from "@goat2/client/secret-request-extras";
+import { useWebT } from "../i18n/index.ts";
+import { Button } from "../components/ui/button";
 
 export function SecretVaultChoices({
   choices,

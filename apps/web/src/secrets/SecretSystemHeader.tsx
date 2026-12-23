@@ -1,11 +1,11 @@
 // The part of a secret request card that GOAT itself vouches for: which machine gets the value, how it travels, which site
 // it is for and whether the agent can read it. Nothing the agent wrote may be rendered here.
-import type { SecretAgentAccess, SecretRouteState } from "@goat2/client-runtime/secret-request-presentation";
-import { useWebT, type WebTranslationKey } from "../../i18n/index.ts";
-import { cn } from "../../lib/utils";
-import type { SecretRequestActions } from "../../dock/useSecretRequestActions.ts";
-import { CircleAlertIcon, LockIcon } from "../solar";
-import { Button } from "../ui/button";
+import type { SecretAgentAccess, SecretRouteState } from "@goat2/client/secret-request-presentation";
+import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
+import { cn } from "../lib/utils";
+import type { SecretRequestActions } from "../dock/useSecretRequestActions.ts";
+import { CircleAlertIcon, LockIcon } from "../components/solar";
+import { Button } from "../components/ui/button";
 
 const ROUTE_KEYS: Readonly<Record<SecretRequestActions["badge"]["tier"], WebTranslationKey>> = {
   checking: "secret.route.checking",

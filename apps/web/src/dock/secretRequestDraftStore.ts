@@ -4,7 +4,7 @@ import { useSyncExternalStore } from "react";
 import {
   createSecretRequestDraftStore,
   type SecretRequestDraft,
-} from "@goat2/client-runtime/secret-request-drafts";
+} from "@goat2/client/secret-request-drafts";
 
 export const secretRequestDrafts = createSecretRequestDraftStore();
 
@@ -12,25 +12,61 @@ export function secretRequestDraftKey(threadId: string, requestId: string): stri
   return threadId + "\u0000" + requestId;
 }
 
-export function useSecretRequestDraft(requestKey: string): SecretRequestDraft {
-  return useSyncExternalStore(
-    secretRequestDrafts.subscribe,
-    () => secretRequestDrafts.read(requestKey),
-    () => secretRequestDrafts.read(requestKey),
-  );
+/** A card on screen, as its form's element id. `pending` ends with the answer, and then its draft is deleted. */
+export interface SecretCardOnScreen {
+  readonly threadId: string;
+  readonly requestId: string;
+  readonly formId: string;
+  readonly pending: boolean;
+  /** One plain value can go into it now, so the composer may offer a pasted key. */
+  readonly takesPastedKey: boolean;
+}
+
+type Subscribe = (listener: () => void) => () => void;
+const cardSubscribers = new Map<string, Subscribe>();
+
+/**
+ * Keeps the draft while the card is subscribed, which is while it is on screen. The same card always gets the same
+ * function, so React subscribes again only when something in it changed.
+ */
+function cardSubscriber(card: SecretCardOnScreen): Subscribe {
+  const { threadId, requestId, formId, pending, takesPastedKey } = card;
+  const requestKey = secretRequestDraftKey(threadId, requestId);
+  const id = [requestKey, formId, pending, takesPastedKey].join("\u0000");
+  const known = cardSubscribers.get(id);
+  if (known) return known;
+  const subscribe: Subscribe = (listener) => {
+    const unsubscribe = secretRequestDrafts.subscribe(listener);
+    if (pending) secretRequestDrafts.hold(requestKey);
+    else secretRequestDrafts.clear(requestKey);
+    const unregister = takesPastedKey ? registerVisibleSecretCard({ threadId, requestKey, formId }) : null;
+    return () => {
+      cardSubscribers.delete(id);
+      unregister?.();
+      if (pending) secretRequestDrafts.release(requestKey);
+      unsubscribe();
+    };
+  };
+  cardSubscribers.set(id, subscribe);
+  return subscribe;
+}
+
+/** The typed values of a card, kept for two minutes after it leaves the screen. */
+export function useSecretRequestDraft(card: SecretCardOnScreen): SecretRequestDraft {
+  const read = () => secretRequestDrafts.read(secretRequestDraftKey(card.threadId, card.requestId));
+  return useSyncExternalStore(cardSubscriber(card), read, read);
 }
 
 export interface VisibleSecretCard {
   readonly threadId: string;
   readonly requestKey: string;
-  /** Moves focus to the card's input, so the person sees what was filled and submits it themselves. */
-  readonly focus: () => void;
+  readonly formId: string;
 }
 
 const visibleCards = new Set<VisibleSecretCard>();
 const visibleListeners = new Set<() => void>();
 
-/** A card that takes one value calls this while it is on screen. Returns the function that removes it. */
+/** A card that takes one value is registered while it is on screen. Returns the function that removes it. */
 export function registerVisibleSecretCard(card: VisibleSecretCard): () => void {
   visibleCards.add(card);
   for (const listener of visibleListeners) listener();
@@ -64,9 +100,9 @@ export function useVisibleSecretCard(threadId: string | null): VisibleSecretCard
   );
 }
 
-/** Puts a pasted key into the card's field. It never submits. */
+/** Puts a pasted key into the card's field and moves focus there. It never submits. */
 export function fillVisibleSecretCard(card: VisibleSecretCard, value: string): void {
   if (!visibleCards.has(card)) return;
   secretRequestDrafts.write(card.requestKey, { ...secretRequestDrafts.read(card.requestKey), secret: value });
-  card.focus();
+  document.getElementById(card.formId)?.querySelector<HTMLInputElement>("input")?.focus();
 }

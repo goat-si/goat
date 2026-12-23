@@ -15,7 +15,7 @@ import type { Goat2DockSecretEntry } from "../../dock/requests.ts";
 import { secretRequestDraftKey, secretRequestDrafts } from "../../dock/secretRequestDraftStore.ts";
 import { toastManager } from "../ui/toast";
 import { childInputBannerItem } from "./ThreadActivityBanners.tsx";
-import { forgetSeenSecretSupport, ROUTE_CHANGE_PAUSE_MS } from "../../dock/useSecretRequestActions.ts";
+import { ROUTE_CHANGE_PAUSE_MS } from "../../dock/useSecretRequestActions.ts";
 import { SecretRequestCard } from "./SecretRequestCard.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -32,7 +32,6 @@ let cleanup: (() => void) | null = null;
 
 beforeEach(() => {
   window.localStorage.clear();
-  forgetSeenSecretSupport();
 });
 
 afterEach(() => {
@@ -40,6 +39,7 @@ afterEach(() => {
   cleanup = null;
   secretRequestDrafts.clear(secretRequestDraftKey(THREAD, "req_1"));
   clearIsolatedSecretsForScope("draft:" + THREAD);
+  vi.useRealTimers();
   document.body.innerHTML = "";
 });
 
@@ -133,9 +133,10 @@ async function submit() {
   });
 }
 
-async function afterPause() {
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, ROUTE_CHANGE_PAUSE_MS + 20));
+/** Ends the pause after a route change. The test turns fake timers on before it sends. */
+function afterPause() {
+  act(() => {
+    vi.advanceTimersByTime(ROUTE_CHANGE_PAUSE_MS);
   });
 }
 
@@ -263,6 +264,7 @@ describe("the connection check", () => {
   });
 
   it("checks again when sending, and a weaker connection needs a second press", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     let reply = trust("direct_encrypted");
     const host = makeHost({ secretIntake: true }, { open_secret_intake: () => reply });
     await mount(host);
@@ -275,7 +277,7 @@ describe("the connection check", () => {
     // The second half of a double press does not count.
     await submit();
     expect(answers(host)).toEqual([]);
-    await afterPause();
+    afterPause();
     await submit();
     expect(answers(host)).toEqual([{ type: "save", secret: VALUE }]);
   });
@@ -299,6 +301,7 @@ describe("the connection check", () => {
   });
 
   it("checks once more after saving, before the value goes to the request", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     let reply = trust("local");
     const host = makeHost(
       { secretIntake: true, secrets: true },
@@ -316,7 +319,7 @@ describe("the connection check", () => {
     await submit();
     expect(host.of("create_secret")).toHaveLength(1);
     expect(answers(host)).toEqual([]);
-    await afterPause();
+    afterPause();
     await submit();
     expect(host.of("create_secret")).toHaveLength(1);
     expect(answers(host)).toHaveLength(1);

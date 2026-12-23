@@ -1,7 +1,7 @@
 // What happened to an answered request, in words that claim no more than GOAT knows.
-import { agentTextLine, type SecretReceipt as SecretReceiptState } from "@goat2/client-runtime/secret-request-presentation";
-import { useWebT } from "../../i18n/index.ts";
-import { CheckIcon, MinusIcon } from "../solar";
+import { agentTextLine, type SecretReceipt as SecretReceiptState } from "@goat2/client/secret-request-presentation";
+import { useWebT } from "../i18n/index.ts";
+import { CheckIcon, MinusIcon } from "../components/solar";
 
 type Translate = ReturnType<typeof useWebT>;
 

@@ -789,8 +789,7 @@ describe("ComposerTriggerMenu + ComposerPromptEditor (W5-S2 integration)", () =>
       "skill:global:goat:review-pr",
       "skill:builtin:goat-discipline",
     ]);
-    expect(optionsWhenEnabled).not.toContain("slash:plan");
-    expect(optionsWhenEnabled).not.toContain("slash:default");
+    for (const hidden of ["slash:plan", "slash:default"]) expect(optionsWhenEnabled).not.toContain(hidden);
 
     // Selecting a skill from `/` inserts `$goat:review-pr ` chip cleanly
     const reviewSkillOpt = document.querySelector<HTMLElement>('[data-composer-item-id="skill:global:goat:review-pr"]');
@@ -811,8 +810,7 @@ describe("ComposerTriggerMenu + ComposerPromptEditor (W5-S2 integration)", () =>
       document.querySelectorAll<HTMLElement>('[data-composer-trigger-menu="true"] [role="option"]'),
     ).map((el) => el.dataset.composerItemId);
     expect(optionsWhenDisabled).toEqual(["slash:side", "slash:model", "slash:fork", "slash:status", "slash:secret"]);
-    expect(optionsWhenDisabled).not.toContain("slash:plan");
-    expect(optionsWhenDisabled).not.toContain("slash:default");
+    for (const hidden of ["slash:plan", "slash:default"]) expect(optionsWhenDisabled).not.toContain(hidden);
 
     // 3. `$` STILL shows skills when showSkillsInSlashMenu is false
     act(() => editorHandle!.setValue(""));

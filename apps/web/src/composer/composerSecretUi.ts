@@ -69,7 +69,7 @@ const PROVIDER_LABELS: Readonly<Record<string, string>> = {
 export async function noteSentSecrets(rawDraftKey: string | null | undefined, sentText: string): Promise<void> {
   const [{ extractIsolatedSecrets }, { detectPastedSecrets }] = await Promise.all([
     import("./composerSecretIsolation.ts"),
-    import("@goat2/client-runtime/secret-paste"),
+    import("@goat2/client/secret-paste"),
   ]);
   const { extracted } = extractIsolatedSecrets({ text: sentText });
   if (extracted.length === 0) return;

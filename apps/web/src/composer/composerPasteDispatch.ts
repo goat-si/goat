@@ -22,7 +22,7 @@ import {
 } from "./composerEditorPerf.ts";
 import { evaluateLargePaste } from "./largePaste.ts";
 import type { SecretIsolationResult } from "./composerSecretIsolation.ts";
-import { mayContainPastedSecret } from "@goat2/client-runtime/secret-paste";
+import { mayContainPastedSecret } from "@goat2/client/secret-paste";
 import { getIsolatedSecretNames, isolateSecretsInScope } from "./composerSecretStore.ts";
 
 export interface ComposerPasteCallbacks {

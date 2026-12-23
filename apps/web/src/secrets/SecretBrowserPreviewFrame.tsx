@@ -1,5 +1,5 @@
 // A picture of the page that asks. The page draws everything inside the frame, so the address stays outside it.
-import { useWebT } from "../../i18n/index.ts";
+import { useWebT } from "../i18n/index.ts";
 
 export function SecretBrowserPreviewFrame({ origin, imageDataUrl }: { readonly origin: string; readonly imageDataUrl: string }) {
   const t = useWebT();

@@ -1,5 +1,4 @@
-import * as NodeFS from "node:fs";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it } from "vitest";
 
 import type { SecretRouteTrust } from "./secretRequestExtras.ts";
 import {
@@ -158,9 +157,12 @@ describe("suggestedVaultChoice", () => {
     expect(suggestedVaultChoice({ ...base, ...patch })).toBeNull();
   });
 
-  it("lists the same protected hosts as the host's own rules", () => {
-    const source = NodeFS.readFileSync(
-      new URL("../../../crates/goat2-host-secrets/src/blocked_hosts.rs", import.meta.url),
+  it("lists the same protected hosts as the host's own rules", async () => {
+    const fs = (await import("node:fs" as string)) as { readFileSync(path: object, encoding: "utf8"): string };
+    const { URL } = globalThis as unknown as { URL: new (input: string, base: string) => object };
+    const here = (import.meta as unknown as { url: string }).url;
+    const source = fs.readFileSync(
+      new URL("../../../../crates/goat2-host-secrets/src/blocked_hosts.rs", here),
       "utf8",
     );
     const between = (start: string) => {

@@ -8,6 +8,13 @@ import type {
   VaultSkipReason,
 } from "./secretRequestExtras.ts";
 
+// This package has no DOM types. Every client that runs it has a URL class.
+declare const URL: new (input: string) => {
+  readonly protocol: string;
+  readonly origin: string;
+  readonly hostname: string;
+};
+
 export type SecretRouteTier =
   | "checking"
   | "local"

@@ -1,11 +1,11 @@
 // The masked inputs of a secret request card: one value, a login or a payment card.
-import type { ProtectedSecretController } from "../../lib/useProtectedSecret.ts";
-import type { SecretRequestDraft } from "@goat2/client-runtime/secret-request-drafts";
-import { useWebT, type WebTranslationKey } from "../../i18n/index.ts";
-import { EyeIcon, EyeOffIcon } from "../solar";
-import { SecretTextInput } from "../SecretTextInput.tsx";
-import { Button } from "../ui/button";
-import { Input } from "../ui/input";
+import type { ProtectedSecretController } from "../lib/useProtectedSecret.ts";
+import type { SecretRequestDraft } from "@goat2/client/secret-request-drafts";
+import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
+import { EyeIcon, EyeOffIcon } from "../components/solar";
+import { SecretTextInput } from "./SecretTextInput.tsx";
+import { Button } from "../components/ui/button";
+import { Input } from "../components/ui/input";
 
 export const EMPTY_CARD = { number: "", expiryMonth: "", expiryYear: "", cvc: "", name: "" };
 export type SecretCardValues = typeof EMPTY_CARD;

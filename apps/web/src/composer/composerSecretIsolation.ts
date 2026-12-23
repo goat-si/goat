@@ -1,8 +1,8 @@
 // Pure high-confidence API-key & secret-token isolation classifier for the composer.
 // Reuses @goat2/secret-redaction/text (canonical rules.json engine) — zero ad-hoc regexes.
 import { findSecretSpans } from "@goat2/secret-redaction/text";
-import { looksRandom, scanPastedSecrets } from "@goat2/client-runtime/secret-paste";
-import { createNameAllocator } from "@goat2/client-runtime/secret-pending-keys";
+import { looksRandom, scanPastedSecrets } from "@goat2/client/secret-paste";
+import { createNameAllocator } from "@goat2/client/secret-pending-keys";
 import { validateSecretName } from "../settings/secrets/types.ts";
 import type { WebTranslationKey } from "../i18n/index.ts";
 

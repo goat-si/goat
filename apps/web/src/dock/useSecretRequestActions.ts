@@ -1,9 +1,9 @@
 // What a secret request card can do: check how the value would travel, save it to the vault of the machine that asked, and
 // answer. A value is never logged, returned or put in an error here.
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useRef, useState, useSyncExternalStore } from "react";
 import type { MachineRef, SecretRequestAnswer } from "@goat2/contracts-rs";
 import { threadKey, threadKeyParts } from "@goat2/client";
-import { readSecretRouteTrust } from "@goat2/client-runtime/secret-request-extras";
+import { readSecretRouteTrust } from "@goat2/client/secret-request-extras";
 import {
   believableRouteTrust,
   canonicalSecretOrigin,
@@ -13,7 +13,7 @@ import {
   type SecretReceipt,
   type SecretRouteBadge,
   type SecretRouteState,
-} from "@goat2/client-runtime/secret-request-presentation";
+} from "@goat2/client/secret-request-presentation";
 import { forgetDeliveredSecret } from "../composer/composerSecretStore.ts";
 import { isElectronRenderer } from "../electronEnv.ts";
 import type { HostClient } from "../host/client.ts";
@@ -80,40 +80,36 @@ const SEEN_KEY = "goat2.secretIntakeSeen";
 /** The host this page talks to. The page's own storage already belongs to one host. */
 const CONNECTED_HOST = "connected";
 
-/** Holds the same ids for this page, in case storage is blocked. */
-const seenHere = new Set<string>();
+/** Holds the same ids for this connection, in case storage is blocked. */
+const seenByClient = new WeakMap<HostClient, Set<string>>();
 
-function readSeen(): ReadonlyArray<string> {
+function readSeen(client: HostClient | null): ReadonlySet<string> {
+  const seen = new Set(client ? seenByClient.get(client) : undefined);
   try {
     const parsed: unknown = JSON.parse(window.localStorage.getItem(SEEN_KEY) ?? "[]");
-    const stored = Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === "string") : [];
-    return [...new Set([...stored, ...seenHere])];
+    if (Array.isArray(parsed)) for (const id of parsed) if (typeof id === "string") seen.add(id);
   } catch {
-    return [...seenHere];
+    // Blocked or damaged storage: what this connection saw still counts.
   }
-}
-
-/** For tests, which share one page. */
-export function forgetSeenSecretSupport(): void {
-  seenHere.clear();
+  return seen;
 }
 
 /** Remembers that a machine supported the connection check, so losing it later locks the input. Ids only. */
-function rememberSupport(ids: ReadonlyArray<string>): void {
-  const seen = readSeen();
-  if (ids.every((id) => seen.includes(id))) return;
-  const added = ids.filter((id) => !seen.includes(id));
-  for (const id of ids) seenHere.add(id);
+function rememberSupport(client: HostClient, id: string): void {
+  const seen = new Set(readSeen(client));
+  if (seenByClient.get(client)?.has(id)) return;
+  seen.add(id);
+  seenByClient.set(client, seen);
   try {
-    window.localStorage.setItem(SEEN_KEY, JSON.stringify([...seen, ...added]));
+    window.localStorage.setItem(SEEN_KEY, JSON.stringify([...seen]));
   } catch {
-    // Without storage the memory lasts as long as this page.
+    // Without storage the memory lasts as long as this connection.
   }
 }
 
-function supportedBefore(machine: MachineRef | undefined): boolean {
-  const seen = readSeen();
-  return seen.includes(CONNECTED_HOST) || (machine !== undefined && seen.includes(machine.nodeId));
+function supportedBefore(client: HostClient | null, machine: MachineRef | undefined): boolean {
+  const seen = readSeen(client);
+  return seen.has(CONNECTED_HOST) || (machine !== undefined && seen.has(machine.nodeId));
 }
 
 /** The desktop app and a page opened from this device talk to a host on this device. Any other page does not. */
@@ -135,12 +131,71 @@ async function openSecretIntake(client: HostClient, target: SecretRequestTarget)
     const intake = reply.secretIntake;
     const trust = isRecord(intake) ? readSecretRouteTrust(intake.routeTrust, target.machine?.name ?? "") : null;
     if (trust === null) return { type: "failed" };
-    if (target.machine) rememberSupport([target.machine.nodeId]);
+    if (target.machine) rememberSupport(client, target.machine.nodeId);
     const viewer = { forwarded: target.machine !== undefined, hostOnThisDevice: hostOnThisDevice() };
     return { type: "reported", trust: believableRouteTrust(trust, viewer) };
   } catch {
     return { type: "failed" };
   }
+}
+
+/** One connection check per request, shared by every card that shows it. It runs when the first card appears. */
+interface RouteCheck {
+  readonly subscribe: Subscribe;
+  readonly read: () => SecretRouteState | null;
+  readonly run: () => Promise<SecretRouteState>;
+}
+
+const routeChecks = new WeakMap<HostClient, Map<string, RouteCheck>>();
+const readNothing = () => null;
+
+function routeCheckFor(client: HostClient, target: SecretRequestTarget): RouteCheck {
+  let checks = routeChecks.get(client);
+  if (!checks) {
+    checks = new Map();
+    routeChecks.set(client, checks);
+  }
+  const key = targetKey(target);
+  const known = checks.get(key);
+  if (known) return known;
+  const listeners = new Set<() => void>();
+  let route: SecretRouteState | null = null;
+  let latest = 0;
+  const run = async () => {
+    latest += 1;
+    const turn = latest;
+    const answer = await openSecretIntake(client, target);
+    // An earlier question can be answered late. Only the newest answer is shown.
+    if (turn === latest) {
+      route = answer;
+      for (const listener of listeners) listener();
+    }
+    return answer;
+  };
+  const check: RouteCheck = {
+    run,
+    read: () => route,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      if (listeners.size === 1) {
+        rememberSupport(client, CONNECTED_HOST);
+        void run();
+      }
+      return () => {
+        listeners.delete(listener);
+        if (listeners.size > 0) return;
+        // The next card asks again, also after a lost connection.
+        latest += 1;
+        route = null;
+      };
+    },
+  };
+  checks.set(key, check);
+  return check;
+}
+
+function targetKey(target: SecretRequestTarget): string {
+  return [target.threadId, target.requestId, target.machine?.nodeId ?? ""].join("\u0000");
 }
 
 export interface SecretRequestTarget {
@@ -315,63 +370,29 @@ export function useSecretRequestActions(input: {
   );
   const machine = input.machine ?? cardMachine;
   const support = useSecretHostSupport(client);
-  // Snapshots rebuild the machine object, so the check depends on its two strings.
-  const machineId = machine?.nodeId;
-  const machineName = machine?.name ?? "";
-  const checkKey = [threadId, requestId, machineId ?? ""].join("\u0000");
-  const [checked, setChecked] = useState<{ readonly key: string; readonly route: SecretRouteState } | null>(null);
+  const target: SecretRequestTarget = { threadId, requestId, machine };
+  const checkKey = targetKey(target);
+  const check = client && support?.intake === true && active ? routeCheckFor(client, target) : null;
+  const reported = useSyncExternalStore(check?.subscribe ?? noSubscribe, check?.read ?? readNothing, readNothing);
   const [trustedKey, setTrustedKey] = useState<string | null>(null);
   const [changedKey, setChangedKey] = useState<string | null>(null);
   const [settling, setSettling] = useState(false);
   const saved = useRef<{ readonly name: string; readonly value: string } | null>(null);
   const inFlight = useRef(false);
-  const intake = support?.intake === true;
 
-  const check = useCallback(async (): Promise<SecretRouteState> => {
-    if (!client) return { type: "failed" };
-    const target = machineId === undefined ? undefined : { nodeId: machineId, name: machineName };
-    const route = await openSecretIntake(client, { threadId, requestId, machine: target });
-    setChecked({ key: checkKey, route });
-    return route;
-  }, [checkKey, client, machineId, machineName, requestId, threadId]);
-
-  // ratchet-allow react-effect-hooks -- Asks the host how a value would travel when the card opens or the host changes.
-  useEffect(() => {
-    if (!intake || !active) return;
-    rememberSupport([CONNECTED_HOST]);
-    void check();
-  }, [active, check, intake]);
-
-  // ratchet-allow react-effect-hooks -- Drops the value kept for a retry when the card leaves the screen.
-  useEffect(
-    () => () => {
-      saved.current = null;
-    },
-    [],
-  );
-
-  // ratchet-allow react-effect-hooks -- Ends the pause after a route change.
-  useEffect(() => {
-    if (!settling) return;
-    const timer = setTimeout(() => setSettling(false), ROUTE_CHANGE_PAUSE_MS);
-    return () => clearTimeout(timer);
-  }, [settling]);
-
-  const reported = checked?.key === checkKey ? checked.route : null;
   const route: SecretRouteState = input.originConflict
     ? { type: "failed" }
     : support === null
       ? { type: "checking" }
       : support.intake
         ? (reported ?? { type: "checking" })
-        : { type: "unsupported", forwarded: machine !== undefined, supportedBefore: supportedBefore(machine) };
+        : { type: "unsupported", forwarded: machine !== undefined, supportedBefore: supportedBefore(client, machine) };
   const badge = secretRouteBadge(route);
   const inputLocked = badge.inputLocked && !(badge.canUnlock === true && trustedKey === checkKey);
 
   const send: SecretRequestActions["send"] = async (answer, options = {}) => {
     if (inFlight.current || (settling && answer.type !== "decline")) return { ok: false, error: "busy" };
     inFlight.current = true;
-    const target: SecretRequestTarget = { threadId, requestId, machine };
     const result = await sendSecret(
       {
         client,
@@ -381,7 +402,7 @@ export function useSecretRequestActions(input: {
         answer: (body) => input.answer(body, target),
         seen: route,
         inputLocked,
-        recheck: intake ? check : null,
+        recheck: check?.run ?? null,
         saved,
       },
       answer,
@@ -390,7 +411,10 @@ export function useSecretRequestActions(input: {
     inFlight.current = false;
     const changed = !result.ok && result.error === "route_changed";
     setChangedKey(changed ? checkKey : null);
-    setSettling(changed);
+    if (changed) {
+      setSettling(true);
+      setTimeout(() => setSettling(false), ROUTE_CHANGE_PAUSE_MS);
+    }
     return result;
   };
 
@@ -403,7 +427,7 @@ export function useSecretRequestActions(input: {
     machine,
     canSave: support !== null && support.vault && (machine === undefined || support.remoteVault),
     trustHub: () => setTrustedKey(checkKey),
-    retryRoute: intake && !input.originConflict && route.type === "failed" ? () => void check() : null,
+    retryRoute: check && !input.originConflict && route.type === "failed" ? () => void check.run() : null,
     send,
   };
 }

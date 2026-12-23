@@ -17,7 +17,7 @@ import {
   type SecretRequestExtras,
   type SecretVaultChoice,
   type VaultSkipReason,
-} from "@goat2/client-runtime/secret-request-extras";
+} from "@goat2/client/secret-request-extras";
 import {
   agentTextLine,
   canonicalSecretOrigin,
@@ -26,12 +26,12 @@ import {
   secretReceipt,
   suggestedVaultChoice,
   type SecretReceipt as SecretReceiptState,
-} from "@goat2/client-runtime/secret-request-presentation";
-import { isValidPendingKeyName } from "@goat2/client-runtime/secret-pending-keys";
+} from "@goat2/client/secret-request-presentation";
+import type { SecretRequestDraft } from "@goat2/client/secret-request-drafts";
+import { isValidPendingKeyName } from "@goat2/client/secret-pending-keys";
 import { openUrlInPreview } from "../../browser/openFileInPreview.ts";
 import { usePreviewAvailable } from "../../browser/previewRuntime.ts";
 import {
-  registerVisibleSecretCard,
   secretRequestDraftKey,
   secretRequestDrafts,
   useSecretRequestDraft,
@@ -52,11 +52,11 @@ import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Switch } from "../ui/switch";
 import { toastManager } from "../ui/toast";
-import { SecretBrowserPreviewFrame } from "./SecretBrowserPreviewFrame.tsx";
-import { SecretReceipt, secretReceiptText } from "./SecretReceipt.tsx";
-import { EMPTY_CARD, SecretCardFields, SecretLoginFields, SecretValueField } from "./SecretRequestFields.tsx";
-import { SecretSystemHeader } from "./SecretSystemHeader.tsx";
-import { SecretVaultChoices } from "./SecretVaultChoices.tsx";
+import { SecretBrowserPreviewFrame } from "../../secrets/SecretBrowserPreviewFrame.tsx";
+import { SecretReceipt, secretReceiptText } from "../../secrets/SecretReceipt.tsx";
+import { EMPTY_CARD, SecretCardFields, SecretLoginFields, SecretValueField } from "../../secrets/SecretRequestFields.tsx";
+import { SecretSystemHeader } from "../../secrets/SecretSystemHeader.tsx";
+import { SecretVaultChoices } from "../../secrets/SecretVaultChoices.tsx";
 
 export type SecretRequestTurnItem = Extract<OrchestrationV2TurnItem, { type: "secret_request" }>;
 
@@ -157,11 +157,11 @@ function SecretRequestCardContent({
   const t = useWebT();
   const localMachineName = useLocalMachineName();
   const previewAvailable = usePreviewAvailable(environmentId);
-  const [receipt, setReceipt] = useState<SecretReceiptState | null>(null);
+  // With the machine's name at that moment, because an answered card no longer asks the host about its route.
+  const [sent, setSent] = useState<{ readonly receipt: SecretReceiptState; readonly machine: string } | null>(null);
   const threadId = threadKeyParts(item.threadId)?.threadId ?? item.threadId;
   const draftKey = secretRequestDraftKey(threadId, item.id);
-  const draft = useSecretRequestDraft(draftKey);
-  const setDraftField = (field: keyof typeof draft, value: string) => {
+  const setDraftField = (field: keyof SecretRequestDraft, value: string) => {
     secretRequestDrafts.write(draftKey, { ...secretRequestDrafts.read(draftKey), [field]: value });
   };
   const [cardValues, setCardValues] = useState(EMPTY_CARD);
@@ -174,7 +174,7 @@ function SecretRequestCardContent({
   const kind: CardKind =
     item.requestKind ?? (hostFacts?.kind === "code" ? "code" : "secret");
   const settled: SecretReceiptState | null =
-    receipt ??
+    sent?.receipt ??
     (item.secretStatus === "pending"
       ? null
       : secretReceipt({
@@ -200,6 +200,14 @@ function SecretRequestCardContent({
     },
   });
 
+  const formId = useId();
+  const draft = useSecretRequestDraft({
+    threadId,
+    requestId: item.id,
+    formId,
+    pending: settled === null,
+    takesPastedKey: open && !disabled && !actions.inputLocked && (kind === "secret" || kind === "code"),
+  });
   const protectedSecret = useProtectedSecret({ active: open && !disabled });
   const imeForm = useImeSafeFormProps({
     onBlur(event) {
@@ -215,28 +223,6 @@ function SecretRequestCardContent({
   const saveNameId = useId();
   const privacyId = useId();
   const errorId = useId();
-
-  // ratchet-allow react-effect-hooks -- Retain the shared draft while the request is visible.
-  useEffect(() => {
-    secretRequestDrafts.hold(draftKey);
-    return () => secretRequestDrafts.release(draftKey);
-  }, [draftKey]);
-
-  // ratchet-allow react-effect-hooks -- A request resolved by the host must not retain its draft.
-  useEffect(() => {
-    if (item.secretStatus !== "pending") secretRequestDrafts.clear(draftKey);
-  }, [draftKey, item.secretStatus]);
-
-  const takesPastedKey = open && !disabled && !actions.inputLocked && (kind === "secret" || kind === "code");
-  // ratchet-allow react-effect-hooks -- Tells the composer that this card can take a pasted key while it is on screen.
-  useEffect(() => {
-    if (!takesPastedKey) return;
-    return registerVisibleSecretCard({
-      threadId,
-      requestKey: draftKey,
-      focus: () => formRef.current?.querySelector<HTMLInputElement>("input")?.focus(),
-    });
-  }, [draftKey, takesPastedKey, threadId]);
 
   // ratchet-allow react-effect-hooks -- Clears sensitive DOM input values on unmount so credentials never linger in detached nodes.
   useEffect(() => {
@@ -263,7 +249,7 @@ function SecretRequestCardContent({
       <SecretReceipt
         receipt={settled}
         label={safeLabel}
-        machineName={machineInText}
+        machineName={sent?.machine ?? machineInText}
         status={item.secretStatus !== "pending" ? item.secretStatus : settled.type === "skipped" ? "declined" : "saved"}
       />
     );
@@ -355,7 +341,7 @@ function SecretRequestCardContent({
     secretRequestDrafts.clear(draftKey);
     protectedSecret.mask();
     setCardValues(EMPTY_CARD);
-    setReceipt(result.receipt);
+    setSent({ receipt: result.receipt, machine: machineInText });
     // The dock removes the card as soon as the host accepts the answer, so its receipt is shown as a notice.
     if (layout === "dock" && answer.type !== "decline") {
       toastManager.add({
@@ -407,6 +393,7 @@ function SecretRequestCardContent({
   return (
     <form
       ref={formRef}
+      id={formId}
       aria-label={t(KIND_KEYS[kind])}
       data-secret-request-card=""
       data-secret-request-status="pending"

@@ -169,15 +169,17 @@ describe("filling the card on screen", () => {
   const key = secretRequestDraftKey(THREAD, "req_1");
 
   it("writes the key into the card's draft and moves focus there, without submitting", async () => {
-    const focus = vi.fn();
-    const unregister = registerVisibleSecretCard({ threadId: THREAD, requestKey: key, focus });
+    const form = document.body.appendChild(document.createElement("form"));
+    form.id = "card-form";
+    const field = form.appendChild(document.createElement("input"));
+    const unregister = registerVisibleSecretCard({ threadId: THREAD, requestKey: key, formId: "card-form" });
     try {
       mountTray(paste(KEY));
       const id = getIsolatedSecretChips(SCOPE)[0]!.id;
       await click('[data-secret-manage="' + id + '"]');
       await click('[data-secret-fill-card="' + id + '"]');
       expect(secretRequestDrafts.read(key).secret).toBe(KEY);
-      expect(focus).toHaveBeenCalledOnce();
+      expect(document.activeElement).toBe(field);
       expect(getIsolatedSecretChips(SCOPE)).toHaveLength(1);
     } finally {
       act(() => {
@@ -189,8 +191,8 @@ describe("filling the card on screen", () => {
 
   it("offers nothing when two cards could take the key, or the card belongs to another thread", async () => {
     const cards = [
-      registerVisibleSecretCard({ threadId: THREAD, requestKey: "a", focus: vi.fn() }),
-      registerVisibleSecretCard({ threadId: THREAD, requestKey: "b", focus: vi.fn() }),
+      registerVisibleSecretCard({ threadId: THREAD, requestKey: "a", formId: "none" }),
+      registerVisibleSecretCard({ threadId: THREAD, requestKey: "b", formId: "none" }),
     ];
     mountTray(paste(KEY));
     const id = getIsolatedSecretChips(SCOPE)[0]!.id;
@@ -201,7 +203,7 @@ describe("filling the card on screen", () => {
     });
     let unregisterOther = () => {};
     act(() => {
-      unregisterOther = registerVisibleSecretCard({ threadId: "thr_other", requestKey: "c", focus: vi.fn() });
+      unregisterOther = registerVisibleSecretCard({ threadId: "thr_other", requestKey: "c", formId: "none" });
     });
     expect(document.querySelector("[data-secret-fill-card]")).toBeNull();
     act(() => unregisterOther());

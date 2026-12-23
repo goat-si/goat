@@ -6,7 +6,7 @@ import {
   type PendingKey,
   type PlaceholderChange,
   type RenameResult,
-} from "@goat2/client-runtime/secret-pending-keys";
+} from "@goat2/client/secret-pending-keys";
 import type { WebTranslationKey } from "../i18n/index.ts";
 import type { SecretsStorePort } from "../settings/secrets/types.ts";
 import type { ExtractedComposerSecret } from "./composerSecretIsolation.ts";

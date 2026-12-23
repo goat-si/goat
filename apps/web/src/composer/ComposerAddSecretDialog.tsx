@@ -1,13 +1,13 @@
 // Adds a key without putting it in the message: the message gets `[secret:NAME]` and the value stays in memory.
 import { useId, useState } from "react";
 import { isOnePasswordReference } from "@goat2/contracts";
-import { readSingleSecretPaste } from "@goat2/client-runtime/secret-paste";
-import { isValidPendingKeyName } from "@goat2/client-runtime/secret-pending-keys";
+import { readSingleSecretPaste } from "@goat2/client/secret-paste";
+import { isValidPendingKeyName } from "@goat2/client/secret-pending-keys";
 import { useWebT } from "../i18n/index.ts";
 import { useProtectedSecret } from "../lib/useProtectedSecret.ts";
 import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
 import { EyeIcon, EyeOffIcon } from "../components/solar";
-import { SecretTextInput } from "../components/SecretTextInput.tsx";
+import { SecretTextInput } from "../secrets/SecretTextInput.tsx";
 import { Button } from "../components/ui/button";
 import {
   Dialog,
