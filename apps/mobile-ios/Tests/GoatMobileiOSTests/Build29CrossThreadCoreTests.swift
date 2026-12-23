@@ -154,6 +154,20 @@ final class Build29CrossThreadCoreTests: XCTestCase {
         XCTAssertNil(index.title(of: "thr_a"))
     }
 
+    func testAnIdOnlyAndANameOnlyMentionDoNotMatch() {
+        func index(host: String?, node: String?) -> CrossThreadTitleIndex {
+            CrossThreadTitleIndex(entries: [.activity(ThreadFeedActivity(
+                id: "a", createdAt: Date(timeIntervalSince1970: 0), runID: nil, kind: .dynamicTool, lifecycle: .completed,
+                turnThreadCards: [ThreadFeedTurnThreadCard(threadID: "thr_a", title: "On A", childKind: .subthread, hostLabel: host, nodeID: node)]
+            ))], context: here)
+        }
+        XCTAssertNil(index(host: nil, node: "node-a").title(of: "thr_a", machines: ["node-c"]))
+        XCTAssertEqual(index(host: nil, node: "node-a").title(of: "thr_a", machines: ["node-a"]), "On A")
+        XCTAssertEqual(index(host: "Alpha", node: "node-a").title(of: "goat2-remote:node-a:thr_a"), "On A")
+        XCTAssertNil(index(host: "Alpha", node: nil).title(of: "goat2-remote:node-a:thr_a"))
+        XCTAssertNil(title([listed("env2::thr_a", "On Mini", machine: "env2", name: "Mini")], node: "node-c"))
+    }
+
     // MARK: - The mention menu
 
     func testTheMentionMenuFindsABotByNameAndHandleWithAParticle() throws {
