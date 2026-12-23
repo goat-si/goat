@@ -8,6 +8,7 @@ import si.goat.mobile.features.threads.InlineDecisionState
 import si.goat.mobile.features.threads.RequestResponseCapability
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadMessageKind
+import si.goat.mobile.features.threads.ThreadNotifiedWork
 import si.goat.mobile.features.threads.ThreadRunBoundary
 import si.goat.mobile.features.threads.ToolCallPayload
 import si.goat.mobile.features.threads.ToolCallStatus
@@ -134,7 +135,9 @@ internal object LiveGoatCoreClientFeedParser {
         }
 
         val threadId = ThreadLogFactsStore.threadIdOf(root, array)
-        val deliveries = ThreadLogFactsStore.record(threadId, (0 until array.length()).mapNotNull(array::optJSONObject))
+        val lines = (0 until array.length()).mapNotNull(array::optJSONObject)
+        ThreadLogNotes.record(threadId, lines, isPage = true)
+        val deliveries = ThreadLogFactsStore.record(threadId, lines)
         ThreadLogFactsStore.outcomesFor(threadId).let { known ->
             suppressedInputIds += known.withdrawnInputIds
             known.readAtMsByInputId.forEach(readAtMsByInputId::putIfAbsent)
@@ -399,13 +402,17 @@ internal object LiveGoatCoreClientFeedParser {
                     null
                 } else {
                     val itemId = obj.optNonNullString("id").ifBlank { if (seq > 0L) "notified-seq-$seq" else "notified-$index" }
+                    val source = obj.optNonNullString("source").trim().lowercase().ifEmpty { null }
                     if (notifyKind == "notice" || stallObj != null) {
                         val stallPayload = stallObj?.optNonNullString("threadId")?.trim()?.takeIf(String::isNotEmpty)?.let { tid ->
                             WorkStallNoticePayload(tid, stallObj.optNonNullString("runId").trim().ifEmpty { null }, stallObj.optNonNullString("lastActivityAt").trim().ifEmpty { null })
                         }
-                        ThreadFeedItem(itemId, ThreadMessageKind.SYSTEM, "System", text.ifEmpty { "Worker stalled" }, timestampLabel, runId = runId, createdAtEpochMs = tsMs, seq = itemSeq, stallNotice = stallPayload)
+                        ThreadFeedItem(itemId, ThreadMessageKind.SYSTEM, "System", text.ifEmpty { "Worker stalled" }, timestampLabel, runId = runId, createdAtEpochMs = tsMs, seq = itemSeq, stallNotice = stallPayload, source = source)
                     } else {
-                        ThreadFeedItem(itemId, ThreadMessageKind.ASSISTANT, "Assistant", text, timestampLabel, runId = runId, createdAtEpochMs = tsMs, seq = itemSeq, isNotificationAck = notifyKind == "ack")
+                        ThreadFeedItem(
+                            itemId, ThreadMessageKind.ASSISTANT, "Assistant", text, timestampLabel, runId = runId, createdAtEpochMs = tsMs, seq = itemSeq,
+                            isNotificationAck = notifyKind == "ack", source = source, work = obj.optJSONObject("work")?.let(::notifiedWork),
+                        )
                     }
                 }
             }
@@ -417,6 +424,12 @@ internal object LiveGoatCoreClientFeedParser {
             "request.opened" -> parseRequestOpenedLine(obj, seq, itemSeq, index, timestampLabel, runId, tsMs)
             else -> LiveGoatCoreClientItemParser.parseFlatFeedItem(obj, index, timestampLabel, runId, tsMs, readAtMsByInputId)
         }
+    }
+
+    private fun notifiedWork(work: JSONObject): ThreadNotifiedWork? {
+        fun text(key: String) = work.optNonNullString(key).trim().ifEmpty { null }
+        val kind = text("kind") ?: return null
+        return ThreadNotifiedWork(kind, text("title").orEmpty(), text("state").orEmpty(), text("threadId"), text("runId"), text("taskId"))
     }
 
     private fun parseRequestOpenedLine(

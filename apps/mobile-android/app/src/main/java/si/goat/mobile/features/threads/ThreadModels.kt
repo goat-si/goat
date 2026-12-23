@@ -262,6 +262,20 @@ data class ThreadRunBoundary(
     val finishedAtEpochMs: Long? = null,
 )
 
+/**
+ * What a `user.notified` line reports on, as newer computers write it beside the text (`UserNotified.work`). An older
+ * computer sends only the text.
+ */
+data class ThreadNotifiedWork(
+    /** `child` for a worker of the bot, `schedule` for a scheduled task. */
+    val kind: String,
+    val title: String,
+    val state: String,
+    val threadId: String? = null,
+    val runId: String? = null,
+    val taskId: String? = null,
+)
+
 data class ThreadFeedItem(
     val id: String,
     val kind: ThreadMessageKind,
@@ -294,6 +308,10 @@ data class ThreadFeedItem(
     val intent: ThreadFeedInputIntent = ThreadFeedInputIntent.NORMAL,
     /** The agent was stopped in the middle of this item. */
     val wasInterrupted: Boolean = false,
+    /** Who wrote a `user.notified` line: `session`, `fallback`, `fixed`, `watchdog` or `proactive`. Null for every other item. */
+    val source: String? = null,
+    /** The finished work this notification is about, when the computer names it. */
+    val work: ThreadNotifiedWork? = null,
 ) {
     /** Stable composite key for 120Hz LazyColumn reuse without ID collisions across item kinds. */
     val compositeKey: String get() = "${kind.wireName}:$id"

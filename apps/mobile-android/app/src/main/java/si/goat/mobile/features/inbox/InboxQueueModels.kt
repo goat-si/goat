@@ -11,6 +11,12 @@ enum class InboxResponseCapability { LIVE, NOT_RESUMABLE, OTHER }
 enum class InboxApprovalRequestKind { COMMAND, FILE_READ, FILE_CHANGE, MCP_ELICITATION, PERMISSION }
 enum class InboxApprovalFullAccessOverride { ASK_RULE, PROVIDER_CHECK }
 
+/**
+ * Whether the request itself is on this phone. A computer that reports on another one sends only a summary, and long texts
+ * arrive cut, so the thread has to be read before the person can answer.
+ */
+enum class InboxRequestState { READY, NEEDS_LOADING, LOADING, FAILED, OWNER_ONLY }
+
 data class InboxApprovalOption(val decision: String, val label: String, val warning: String? = null)
 data class InboxRequestRef(
     val itemId: String,
@@ -103,6 +109,7 @@ data class InboxQueueItem(
     val paused: Boolean = false,
     val responding: Boolean = false,
     val responseCapability: InboxResponseCapability? = null,
+    val requestState: InboxRequestState = InboxRequestState.READY,
     val decisionOptions: List<InboxDecisionOption> = emptyList(),
     val decisionRecommended: String? = null,
     val handoffActions: Set<InboxHandoffAction> = emptySet(),
@@ -155,6 +162,11 @@ data class InboxQueueSnapshot(
 /** Optional queue feed. An unbound client does not implement this interface. */
 interface InboxQueueClient {
     val inboxQueue: StateFlow<InboxQueueSnapshot>
+
+    /** Reads the request of a card that shows only a summary, for as long as the card is open. */
+    fun openInboxRequest(itemId: String) = Unit
+    fun closeInboxRequest(itemId: String) = Unit
+    fun retryInboxRequest(itemId: String) = Unit
     suspend fun respondInboxApproval(ref: InboxRequestRef, decision: String): CoreActionResult
     suspend fun answerInboxQuestions(ref: InboxRequestRef, answers: Map<String, InboxQuestionAnswer>): CoreActionResult
     suspend fun answerInboxDecision(ref: InboxRequestRef, optionId: String): CoreActionResult = throw UnsupportedOperationException("Inbox decisions are unsupported")

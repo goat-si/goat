@@ -645,6 +645,9 @@ internal class CutoverGatedGoatCoreClientDelegates(
 
     // InboxQueueClient, ThreadsListActionsClient, ThreadExtendedActionsClient
     override val inboxQueue: StateFlow<InboxQueueSnapshot> = gatedLazyStateFlow(InboxQueueSnapshot()) { (it as? InboxQueueClient)?.inboxQueue }
+    override fun openInboxRequest(itemId: String) { currentAs<InboxQueueClient>()?.openInboxRequest(itemId) }
+    override fun closeInboxRequest(itemId: String) { currentAs<InboxQueueClient>()?.closeInboxRequest(itemId) }
+    override fun retryInboxRequest(itemId: String) { currentAs<InboxQueueClient>()?.retryInboxRequest(itemId) }
     override suspend fun respondInboxApproval(ref: InboxRequestRef, decision: String) = optAction<InboxQueueClient>("Inbox unavailable.") { it.respondInboxApproval(ref, decision) }
     override suspend fun answerInboxQuestions(ref: InboxRequestRef, answers: Map<String, InboxQuestionAnswer>) = optAction<InboxQueueClient>("Inbox unavailable.") { it.answerInboxQuestions(ref, answers) }
     override suspend fun answerInboxDecision(ref: InboxRequestRef, optionId: String) = optAction<InboxQueueClient>("Inbox unavailable.") { it.answerInboxDecision(ref, optionId) }
