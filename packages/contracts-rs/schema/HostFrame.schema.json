@@ -14546,7 +14546,7 @@
           "type": "boolean"
         },
         "automaticAccountSwitching": {
-          "description": "Let GOAT move work off an account that cannot take it. Default false.",
+          "description": "Let GOAT move work off an account that cannot take it. Default true (owner 2026-12-23).",
           "type": "boolean"
         },
         "automaticGitFetchInterval": {

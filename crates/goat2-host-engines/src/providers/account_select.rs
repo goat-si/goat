@@ -330,7 +330,7 @@ impl Providers {
     }
 
     /// Where new work that inherits own's account goes when that account cannot take it: None keeps own.
-    /// Only while the person lets work move between accounts, and only to an account that offers model.
+    /// Not when the person turned automatic switching off, and only to an account that offers model.
     pub fn move_off_closed_account(
         &self,
         own: &str,

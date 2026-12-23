@@ -2216,7 +2216,8 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
         driver_default_accounts: [("codex".to_owned(), "codex_work".to_owned())].into(),
         provider_account_order: [("codex".to_owned(), vec!["codex_work".to_owned()])].into(),
         paused_accounts: [("codex".to_owned(), vec!["codex_old".to_owned()])].into(),
-        automatic_account_switching: true,
+        // Left out of the JSON while true (its default).
+        automatic_account_switching: false,
         exclude_api_keys_from_auto_switch: false,
         codex_allow_extra_credits: true,
         running_session_switch_policy: Some(goat2_contracts::RunningSessionSwitchPolicy::Keep),
@@ -2347,7 +2348,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
         "pausedAccounts".to_owned(),
         json!({ "codex": ["codex_old"], "claudeAgent": [] }),
     );
-    patch.insert("automaticAccountSwitching".to_owned(), json!(true));
+    patch.insert("automaticAccountSwitching".to_owned(), json!(false));
     patch.insert("excludeApiKeysFromAutoSwitch".to_owned(), json!(false));
     patch.insert("codexAllowExtraCredits".to_owned(), json!(true));
     patch.insert("runningSessionSwitchPolicy".to_owned(), json!("restart"));
@@ -2468,7 +2469,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             let paused = paused_accounts.expect("paused set");
             assert_eq!(paused.len(), 1);
             assert_eq!(paused["codex"], ["codex_old"]);
-            assert_eq!(automatic_account_switching, Some(true));
+            assert_eq!(automatic_account_switching, Some(false));
             assert_eq!(exclude_api_keys_from_auto_switch, Some(false));
             assert_eq!(codex_allow_extra_credits, Some(true));
             assert_eq!(

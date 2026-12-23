@@ -311,7 +311,8 @@ mod tests {
             driver_default_accounts: [("codex".to_owned(), "codex_work".to_owned())].into(),
             provider_account_order: [("codex".to_owned(), vec!["codex_work".to_owned()])].into(),
             paused_accounts: [("codex".to_owned(), vec!["codex_old".to_owned()])].into(),
-            automatic_account_switching: true,
+            // Left out of the JSON while true (its default).
+            automatic_account_switching: false,
             exclude_api_keys_from_auto_switch: false,
             codex_allow_extra_credits: true,
             running_session_switch_policy: Some(goat2_contracts::RunningSessionSwitchPolicy::Keep),

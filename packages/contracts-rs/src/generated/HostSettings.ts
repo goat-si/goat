@@ -373,7 +373,7 @@ providerAccountOrder?: { [key in string]: Array<string> },
  */
 pausedAccounts?: { [key in string]: Array<string> },
 /**
- * Let GOAT move work off an account that cannot take it. Default false.
+ * Let GOAT move work off an account that cannot take it. Default true (owner 2026-12-23).
  */
 automaticAccountSwitching?: boolean,
 /**

@@ -4,6 +4,7 @@ import hostSettingsFileSchema from "@goat2/contracts-rs/schema/HostSettingsFile.
 import {
   DEFAULT_HOST_SETTINGS,
   HOST_SETTINGS_ABSENT_BY_DEFAULT,
+  effectiveAutomaticAccountSwitching,
   effectiveComputerUseEnabled,
   isBuiltInSkillDisabled,
   nextDisabledBuiltInSkills,
@@ -52,6 +53,14 @@ describe("effectiveComputerUseEnabled", () => {
     expect(effectiveComputerUseEnabled({})).toBe(true);
     expect(effectiveComputerUseEnabled({ computerUseEnabled: true })).toBe(true);
     expect(effectiveComputerUseEnabled({ computerUseEnabled: false })).toBe(false);
+  });
+});
+
+describe("effectiveAutomaticAccountSwitching", () => {
+  it("is on while the host leaves it out and off only when a person turned it off", () => {
+    expect(effectiveAutomaticAccountSwitching(DEFAULT_HOST_SETTINGS)).toBe(true);
+    expect(effectiveAutomaticAccountSwitching({ automaticAccountSwitching: true })).toBe(true);
+    expect(effectiveAutomaticAccountSwitching({ automaticAccountSwitching: false })).toBe(false);
   });
 });
 

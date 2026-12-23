@@ -11847,7 +11847,7 @@
           "type": "boolean"
         },
         "automaticAccountSwitching": {
-          "description": "Sets [crate::HostSettings::automatic_account_switching].",
+          "description": "Sets [crate::HostSettings::automatic_account_switching]; false turns it off, absent leaves it.",
           "type": "boolean"
         },
         "automaticGitFetchInterval": {

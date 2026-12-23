@@ -599,7 +599,7 @@ macro_rules! client_frame_host_settings {
                 #[ts(optional)]
                 #[schemars(with = "std::collections::BTreeMap<String, Vec<String>>")]
                 paused_accounts: Option<Box<std::collections::BTreeMap<String, Vec<String>>>>,
-                /// Sets [crate::HostSettings::automatic_account_switching].
+                /// Sets [crate::HostSettings::automatic_account_switching]; false turns it off, absent leaves it.
                 #[serde(
                     default,
                     skip_serializing_if = "Option::is_none",

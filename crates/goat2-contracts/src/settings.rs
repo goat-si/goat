@@ -669,8 +669,8 @@ pub struct HostSettings {
     )]
     #[ts(as = "Option<BTreeMap<String, Vec<String>>>", optional)]
     pub paused_accounts: BTreeMap<String, Vec<String>>,
-    /// Let GOAT move work off an account that cannot take it. Default false.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    /// Let GOAT move work off an account that cannot take it. Default true (owner 2026-12-23).
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
     #[ts(as = "Option<bool>", optional)]
     pub automatic_account_switching: bool,
     /// Never choose an account that signs in with an API key in place of a closed one, since it bills per
@@ -869,7 +869,7 @@ impl Default for HostSettings {
             driver_default_accounts: BTreeMap::new(),
             provider_account_order: BTreeMap::new(),
             paused_accounts: BTreeMap::new(),
-            automatic_account_switching: false,
+            automatic_account_switching: true,
             exclude_api_keys_from_auto_switch: true,
             codex_allow_extra_credits: false,
             running_session_switch_policy: None,
@@ -1044,7 +1044,7 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         provider_account_order: BTreeMap<String, Vec<String>>,
         #[serde(default, deserialize_with = "crate::account_settings::lists_file")]
         paused_accounts: BTreeMap<String, Vec<String>>,
-        #[serde(default)]
+        #[serde(default = "default_true")]
         automatic_account_switching: bool,
         #[serde(default = "default_true")]
         exclude_api_keys_from_auto_switch: bool,

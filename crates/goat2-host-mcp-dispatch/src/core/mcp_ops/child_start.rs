@@ -80,7 +80,7 @@ pub(super) fn child_selection(
     let own = parent.engine.provider_instance_id.to_string();
     let explicit = target.provider_instance_id.is_some();
     // A child that names no account runs on its parent's. When that one cannot take work, it moves to another
-    // account of the same provider, if the person lets work move (automaticAccountSwitching).
+    // account of the same provider, unless the person turned that off (automaticAccountSwitching).
     let moved = if explicit {
         None
     } else {

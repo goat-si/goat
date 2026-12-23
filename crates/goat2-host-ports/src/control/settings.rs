@@ -313,7 +313,7 @@ pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 70] = [
         key: "automaticAccountSwitching",
         value_type: "boolean",
         agent_writable: false,
-        description: "Let GOAT move work off an account that cannot take it (off by default).",
+        description: "Let GOAT move work off an account that cannot take it (on by default).",
     },
     SettingDescriptor {
         key: "excludeApiKeysFromAutoSwitch",

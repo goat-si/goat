@@ -118,7 +118,7 @@ fn a_session_without_an_account_gets_the_default_then_the_next_open_one() {
 }
 
 #[test]
-fn inherited_work_moves_only_when_the_person_allows_it_and_the_account_is_closed() {
+fn inherited_work_moves_off_a_closed_account_unless_the_person_turned_that_off() {
     let f = fixture();
     let moved = |model| {
         f.providers
@@ -126,10 +126,19 @@ fn inherited_work_moves_only_when_the_person_allows_it_and_the_account_is_closed
             .and_then(|d| d.chosen_instance_id)
     };
     f.limit("work", "usageLimitExceeded");
-    assert_eq!(moved("gpt-6-luna"), None, "off by default");
-    f.settings
-        .update(|s| s.automatic_account_switching = true)
-        .unwrap();
+    let switching = |on| {
+        f.settings
+            .update(|s| s.automatic_account_switching = on)
+            .unwrap();
+    };
+    assert_eq!(
+        moved("gpt-6-luna").as_deref(),
+        Some("codex"),
+        "on by default"
+    );
+    switching(false);
+    assert_eq!(moved("gpt-6-luna"), None, "turned off");
+    switching(true);
     assert_eq!(moved("gpt-6-luna").as_deref(), Some("codex"));
     assert_eq!(moved("a-model-nobody-offers"), None);
     f.providers
@@ -146,7 +155,6 @@ fn work_moves_past_an_open_account_without_the_model() {
     let f = fixture();
     f.settings
         .update(|s| {
-            s.automatic_account_switching = true;
             s.provider_account_order
                 .insert("codex".into(), vec!["codex".into(), "home".into()]);
         })
@@ -169,9 +177,6 @@ fn work_moves_past_an_open_account_without_the_model() {
 #[test]
 fn two_codex_workspaces_of_one_email_are_two_accounts() {
     let f = fixture();
-    f.settings
-        .update(|s| s.automatic_account_switching = true)
-        .unwrap();
     let person = signed_in("me@example.com");
     {
         let mut state = f.providers.state.lock().unwrap();

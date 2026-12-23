@@ -35,8 +35,8 @@ fn defaults_cost_no_bytes_and_an_older_file_reads_as_the_defaults() {
         assert!(wire.get(key).is_none(), "{key}");
     }
     let old = file(json!({}));
-    assert!(old.exclude_api_keys_from_auto_switch);
-    assert!(!old.automatic_account_switching && !old.codex_allow_extra_credits);
+    assert!(old.automatic_account_switching && old.exclude_api_keys_from_auto_switch);
+    assert!(!old.codex_allow_extra_credits);
     assert!(!old.claude_oauth_usage_checks && old.running_session_switch_policy.is_none());
 }
 
@@ -46,7 +46,7 @@ fn every_value_survives_the_settings_file() {
         driver_default_accounts: [("codex".to_owned(), "codex_work".to_owned())].into(),
         provider_account_order: [("codex".to_owned(), vec!["b".to_owned(), "a".to_owned()])].into(),
         paused_accounts: [("codex".to_owned(), vec!["c".to_owned()])].into(),
-        automatic_account_switching: true,
+        automatic_account_switching: false,
         exclude_api_keys_from_auto_switch: false,
         codex_allow_extra_credits: true,
         running_session_switch_policy: Some(RunningSessionSwitchPolicy::Ask),
@@ -63,6 +63,23 @@ fn every_value_survives_the_settings_file() {
     }
     let back: HostSettingsFile = serde_json::from_value(raw).unwrap();
     assert_eq!(back.settings, settings);
+}
+
+/// On by default: an older file or peer that leaves it out reads as on, and turning it off is kept.
+#[test]
+fn automatic_switching_is_on_until_a_person_turns_it_off() {
+    assert!(HostSettings::default().automatic_account_switching);
+    let peer = |raw: Value| serde_json::from_value::<HostSettings>(raw).unwrap();
+    let mut wire = serde_json::to_value(HostSettings::default()).unwrap();
+    assert!(wire.get("automaticAccountSwitching").is_none());
+    assert!(peer(wire.clone()).automatic_account_switching);
+    wire["automaticAccountSwitching"] = json!(false);
+    let off = peer(wire);
+    assert!(!off.automatic_account_switching);
+    let sent = serde_json::to_value(&off).unwrap();
+    assert_eq!(sent["automaticAccountSwitching"], json!(false));
+    assert!(!file(json!({"automaticAccountSwitching": false})).automatic_account_switching);
+    assert!(file(json!({"automaticAccountSwitching": true})).automatic_account_switching);
 }
 
 #[test]

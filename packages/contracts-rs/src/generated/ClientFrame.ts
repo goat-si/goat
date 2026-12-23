@@ -571,7 +571,7 @@ providerAccountOrder?: { [key in string]: Array<string> },
  */
 pausedAccounts?: { [key in string]: Array<string> },
 /**
- * Sets [crate::HostSettings::automatic_account_switching].
+ * Sets [crate::HostSettings::automatic_account_switching]; false turns it off, absent leaves it.
  */
 automaticAccountSwitching?: boolean,
 /**
