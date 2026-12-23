@@ -43,19 +43,26 @@ change. Every public path, module visibility and crate layer stays as it was.
 - Path-keyed lists follow the moved code: the MagicDNS UDP entry in
   `scripts/lib/os-side-effect-allowlist.ts` and the `engine.cwd` caps for `part5_ops` in
   `scripts/lib/ratchets.ts` (found by the independent review).
-- Only `rust-file-lines-over-1000` is lowered (134 -> 128). `check-ratchets --lower` would also lower eight
-  ceilings this change does not move; they are left for their owners so open PRs keep their headroom.
+- Only `rust-file-lines-over-1000` is lowered: 134 -> 128 on the original base, then 124 -> 118 after
+  merging `origin/goat2` at `3be45790fe` (#7096 split ten other files and set 124). `check-ratchets --lower`
+  would also lower eight ceilings this change does not move; they are left for their owners so open PRs
+  keep their headroom.
+- #7102 (merged during this work) asks for no mechanical splits of ~1,000-line files. The six files here
+  were 2,354-3,782 lines, each split along its own concerns.
 
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `refactor/foundation-rust-giant-split-w2` | giant-split wave 2 lane | six splits, helper dedup, ratchet | see PR head (2026-12-23) |
+| `refactor/foundation-rust-giant-split-w2` | giant-split wave 2 lane | six splits, helper dedup, ratchet; merged `origin/goat2` `3be45790fe` | see PR head (2026-12-23) |
 
 ## Verification Proofs
 On Windows, at `61aec8e346` plus this entry:
 - `cargo clippy` on the six crates `--all-targets -- -D warnings` -> exit 0.
 - `cargo fmt -p <crate> --check` for each of the six crates -> exit 0.
-- `node scripts/check-ratchets.ts` (Node 24) -> exit 0; `rust-file-lines-over-1000` 128 / 134 before lowering.
+- `node scripts/check-ratchets.ts` (Node 24) -> exit 0; `rust-file-lines-over-1000` 128 / 134 before lowering;
+  after merging `origin/goat2` (`3be45790fe`) -> exit 0, 118 / 124 before lowering to 118.
+- Independent review (two rounds): round 1 found one P1 (stale path-keyed ratchet exceptions), fixed in
+  `61aec8e346`; round 2 PASS with no P0/P1.
 - `python scripts/check-layers.py --manifests` -> 76 crates, 0 violations.
 - `node scripts/check-discipline.ts origin/goat2 HEAD` -> 0 findings.
 - A token-multiset comparison of each original file (`origin/goat2`) against its new files shows only
