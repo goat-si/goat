@@ -298,7 +298,8 @@ export function scanPastedSecrets(text: string, stats?: PastedSecretScanStats): 
         !isReferenceValue(text, valueStart);
       for (const token of lineTokens) {
         const isWholeValue = token.start === valueStart && token.end === valueEnd;
-        if (isWholeValue && isPublic) continue;
+        // A Google browser key is meant to be public. Any other provider key here is a mistake worth catching.
+        if (isWholeValue && isPublic && token.kind === "google") continue;
         secrets.push(
           isWholeValue && nameIsSafe ? { ...token, envName: name, suggestedName: name } : token,
         );
@@ -315,6 +316,15 @@ export function scanPastedSecrets(text: string, stats?: PastedSecretScanStats): 
 
 export function detectPastedSecrets(text: string): ReadonlyArray<PastedSecretSpan> {
   return scanPastedSecrets(text).secrets;
+}
+
+/** Cheap test for text worth a full scan: a known prefix, or an assignment to a secret-looking name. */
+export function mayContainPastedSecret(text: string): boolean {
+  if (PREFIX_RULES.some((rule) => text.includes(rule.prefix))) return true;
+  if (!text.includes("=")) return false;
+  const upper = text.toUpperCase();
+  for (const word of SECRET_NAME_WORDS) if (upper.includes(word)) return true;
+  return false;
 }
 
 /**

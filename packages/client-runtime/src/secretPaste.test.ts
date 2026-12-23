@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   detectPastedSecrets,
   isKeyShaped,
+  mayContainPastedSecret,
   readSingleSecretPaste,
   scanPastedSecrets,
   type PastedSecretScanStats,
@@ -85,7 +86,7 @@ describe("detectPastedSecrets", () => {
     const scan = scanPastedSecrets(text);
     expect(scan.secrets).toEqual([]);
     expect(scan.publicValues.map((span) => text.slice(span.start, span.end))).toEqual([google, "public-value-1"]);
-    expect(found("VITE_KEY=prefix:sk-ant-" + body(40))).toHaveLength(1);
+    expect(found("VITE_CLAUDE_KEY=sk-ant-" + body(40))).toHaveLength(1);
   });
 
   it("never shows a key-shaped variable name as a name", () => {
@@ -117,6 +118,16 @@ describe("detectPastedSecrets", () => {
     };
     expect(cost(1_200_000)).toBeLessThanOrEqual(6);
     expect(cost(1_200_000)).toBeLessThanOrEqual(cost(60_000) * 1.05);
+  });
+});
+
+describe("mayContainPastedSecret", () => {
+  it("is true for everything the scan can find and false for ordinary text", () => {
+    for (const text of ["x sk-ant-" + body(40), "db_password = hunter22", "AKIA" + upper]) {
+      expect(detectPastedSecrets(text)).toHaveLength(1);
+      expect(mayContainPastedSecret(text)).toBe(true);
+    }
+    expect(mayContainPastedSecret("const total = price * count;")).toBe(false);
   });
 });
 

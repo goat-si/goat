@@ -27,6 +27,8 @@ export interface NewPendingKey<Meta> {
   readonly value: string;
   readonly maskedPreview: string;
   readonly meta: Meta;
+  /** The name before a caller made it unique, so a clash with an older key can still be offered as a replacement. */
+  readonly wantedName?: string;
 }
 
 export interface PlaceholderChange {
@@ -63,6 +65,10 @@ export interface PendingKeyStore<Meta> {
   ) => PendingKey<Meta> | null;
   /** Moves a new thread's keys to the thread its first message created. */
   readonly moveScope: (from: string, to: string) => void;
+  /** Drops chips whose value is already in the vault. */
+  readonly dropSaved: (scopeKey: string) => void;
+  /** Forgets every key in the scope with this value, once a card has delivered it. */
+  readonly forgetValue: (scopeKey: string, value: string) => void;
   readonly clearScope: (scopeKey: string) => void;
 }
 
@@ -82,6 +88,11 @@ export function isValidPendingKeyName(name: string): boolean {
 
 export function pendingKeyPlaceholder(name: string): string {
   return "[secret:" + name + "]";
+}
+
+/** A saved key gave its placeholder up for a vault reference, so its name is free again. */
+function isNameTaken(keys: ReadonlyArray<PendingKey<unknown>>, name: string): boolean {
+  return keys.some((key) => key.status !== "saved" && key.name === name);
 }
 
 export function createPendingKeyStore<Meta>(options?: {
@@ -139,9 +150,10 @@ export function createPendingKeyStore<Meta>(options?: {
           continue;
         }
         const base = isValidPendingKeyName(key.name) ? key.name : "SECRET";
-        const taken = current.find((item) => item.name === base);
+        const wanted = key.wantedName ?? base;
+        const taken = current.find((item) => item.status !== "saved" && item.name === wanted);
         let name = base;
-        for (let suffix = 2; current.some((item) => item.name === name); suffix += 1) {
+        for (let suffix = 2; isNameTaken(current, name); suffix += 1) {
           name = base + "_" + suffix;
         }
         const id = nextId();
@@ -168,7 +180,7 @@ export function createPendingKeyStore<Meta>(options?: {
       if (!key) return { ok: false, reason: "not_found" };
       if (key.status === "saving" || key.status === "saved") return { ok: false, reason: "busy" };
       if (!isValidPendingKeyName(name)) return { ok: false, reason: "invalid_name" };
-      if (list(scopeKey).some((item) => item.id !== id && item.name === name)) {
+      if (isNameTaken(list(scopeKey).filter((item) => item.id !== id), name)) {
         return { ok: false, reason: "name_taken" };
       }
       const { duplicateOfId: _resolved, errorMessage: _error, ...rest } = key;
@@ -224,6 +236,14 @@ export function createPendingKeyStore<Meta>(options?: {
       if (from === to || moving.length === 0) return;
       scopes.delete(from);
       write(to, [...list(to), ...moving.map((key) => ({ ...key, scopeKey: to }))]);
+    },
+    dropSaved: (scopeKey) => {
+      const keys = list(scopeKey);
+      const kept = keys.filter((key) => key.status !== "saved");
+      if (kept.length !== keys.length) write(scopeKey, kept);
+    },
+    forgetValue: (scopeKey, value) => {
+      for (const key of list(scopeKey)) if (values.get(key.id) === value) drop(scopeKey, key.id);
     },
     clearScope: (scopeKey) => {
       const keys = list(scopeKey);

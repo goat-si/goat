@@ -78,6 +78,28 @@ describe("createPendingKeyStore", () => {
     expect(store.read(b!.id)).toBeUndefined();
   });
 
+  it("frees a saved key's name, and forgets a delivered value", () => {
+    const store = createPendingKeyStore<null>();
+    const [a] = store.add("t1", [key("A", "value-1")]);
+    store.beginSave("t1", a!.id);
+    store.finishSave("t1", a!.id, { savedRef: "vault:A" });
+    const [again] = store.add("t1", [key("A", "value-2")]);
+    expect(again).toMatchObject({ name: "A" });
+    expect(again?.duplicateOfId).toBeUndefined();
+    store.dropSaved("t1");
+    expect(store.list("t1").map((item) => item.id)).toEqual([again!.id]);
+    store.forgetValue("t1", "value-2");
+    expect(store.list("t1")).toEqual([]);
+    expect(store.read(again!.id)).toBeUndefined();
+  });
+
+  it("links a key that was renamed to stay unique to the older one", () => {
+    const store = createPendingKeyStore<null>();
+    const [older] = store.add("t1", [key("API_KEY", "value-1")]);
+    const [newer] = store.add("t1", [{ ...key("API_KEY_2", "value-2"), wantedName: "API_KEY" }]);
+    expect(newer).toMatchObject({ name: "API_KEY_2", duplicateOfId: older!.id });
+  });
+
   it("moves a new thread's keys to the created thread and keeps threads apart", () => {
     const store = createPendingKeyStore<null>();
     const [a] = store.add("draft:new", [key("A", "value-1")]);
