@@ -6,7 +6,7 @@ import { botIdentityOfThread, reachableBots, remoteBotSignature } from "../host/
 import { publishCardRevision } from "../host/cardRevisions.ts";
 import { item, line } from "../host/fakeHost.ts";
 import type { LogLine } from "../host/wire.ts";
-import { projectGoat2Thread } from "../timeline/projectThread.ts";
+import { projectGoat2Thread } from "../timeline/testing/projectGoat2Thread.ts";
 import { computeStableMessagesTimelineRows } from "../timeline/messages-timeline/rowStability.ts";
 import { findableItems } from "../timeline/findableItems.ts";
 import { botChatRows } from "./botChatRows.ts";

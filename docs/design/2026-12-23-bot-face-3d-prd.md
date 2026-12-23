@@ -66,7 +66,7 @@ Member bots replace headbutt with nod and ear flick with a quick shiver.
 
 - Each state draws moves from a shuffled bag, so the same move never repeats back to back. The bot id seeds the order, so two bots do not move together. The seed is FNV-1a (32 bit) over the UTF-16 units of the id, and 1 when the result is 0.
 - Full turns (spin, flip) happen at most once every 15 s by themselves, across state changes. A turn the person asks for by touch is not limited.
-- After 60 s in one state, pauses between moves become three times longer.
+- After 60 s in one state, pauses between moves become three times longer. In working they become eight times longer, and its small bob stops too.
 
 ### 3.5 Touch
 
@@ -77,7 +77,7 @@ Member bots replace headbutt with nod and ear flick with a quick shiver.
 | Click or tap | Hero size, only where a click does nothing today | Nod, hop, spin, headbutt in turn. Four quick clicks make it dizzy |
 | Drag | Hero size | The head turns with the pointer, keeps its speed on release, then faces front |
 | Typing | Composer focused and a hero face on screen | Looks down toward the text |
-| Send | Same | Nods |
+| Send | Same | Nods. A sleeping bot plays the wake move instead, without the nod |
 
 Direct touch takes the screen's one motion slot until 3 s after the last input, then gives it back. A face inside a button keeps the button's click. Vertical page scroll always wins over a drag on touch screens. The face stays decorative for assistive technology and keeps its current state label.
 
@@ -216,7 +216,7 @@ GPU time and phones are not measured yet.
 | Engine step plus frame, desktop Chrome | p95 at most 0.05 ms |
 | Engine step plus frame through FFI, release build on a phone | p95 at most 0.3 ms |
 | Rest between moves, any state | No frames scheduled. A timer wakes the face |
-| Rest share | Idle at least 40 percent. Working and waiting at least 40 percent after the first 60 s. Sleeping at least 95 percent after the first 15 s |
+| Rest share | Idle at least 40 percent. Working and waiting at least 40 percent after the first 60 s. Sleeping at least 95 percent after the first 15 s. Reading has no share of its own, because goat2 ends it after 90 s (`GOAT_BOT_READING_LIMIT_MS`) |
 | Off screen, background, reduced motion | No frames, no timers |
 | 100 bots in a list | One engine at most. Still faces add no work after the first paint |
 | Web start-up bundle | No growth over 2 KB gzip. The engine and rig load in their own chunk, after first paint, when a face first has to move |
