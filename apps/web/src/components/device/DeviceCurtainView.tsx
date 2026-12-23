@@ -16,8 +16,8 @@ export function DeviceCurtainView(props: { readonly curtain: DeviceCurtain }) {
   return (
     <DeviceLoadingFrame role="status">
       <div data-device-curtain={props.curtain} className="space-y-1">
-        <p className="text-sm font-medium [html:lang(ko)_&]:break-keep">{t(text.title)}</p>
-        <p className="text-xs text-muted-foreground [html:lang(ko)_&]:break-keep">{t(text.body)}</p>
+        <p className="text-sm font-medium [&:lang(ko)]:break-keep">{t(text.title)}</p>
+        <p className="text-xs text-muted-foreground [&:lang(ko)]:break-keep">{t(text.body)}</p>
       </div>
     </DeviceLoadingFrame>
   );

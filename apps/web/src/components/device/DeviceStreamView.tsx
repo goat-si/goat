@@ -522,7 +522,7 @@ export function DeviceStreamView(props: DeviceStreamViewProps) {
         ) : null}
         {inputState.detail === "control_disabled" ? (
           <div className="pointer-events-none absolute inset-x-0 bottom-0 z-40 flex justify-center p-2">
-            <span className="rounded-md bg-background/85 px-2 py-1 text-xs text-muted-foreground [html:lang(ko)_&]:break-keep">{t("deviceUi.controlDisabled")}</span>
+            <span className="rounded-md bg-background/85 px-2 py-1 text-xs text-muted-foreground [&:lang(ko)]:break-keep">{t("deviceUi.controlDisabled")}</span>
           </div>
         ) : null}
         {snapshotFallback && status === "streaming" && !secureScreen ? (
@@ -537,7 +537,7 @@ export function DeviceStreamView(props: DeviceStreamViewProps) {
                 <Button
                   size="xs"
                   variant="ghost"
-                  className="pointer-events-auto ms-1"
+                  className="pointer-events-auto ms-1 text-xs"
                   onClick={session.retryLiveVideo}
                 >
                   {t("deviceUi.tryLiveVideo")}
@@ -605,7 +605,7 @@ export function DeviceStreamView(props: DeviceStreamViewProps) {
                   {streamError?.code === "sensor_conflict_9022" ? t("deviceUi.resetStream") : "Reconnect"}
                 </Button>
               ) : null}
-              {resetFailed ? <p role="alert" className="text-xs text-muted-foreground [html:lang(ko)_&]:break-keep">{t("deviceUi.resetStreamFailed")}</p> : null}
+              {resetFailed ? <p role="alert" className="text-xs text-muted-foreground [&:lang(ko)]:break-keep">{t("deviceUi.resetStreamFailed")}</p> : null}
             </DeviceLoadingView>}
           </div>
         ) : null}
