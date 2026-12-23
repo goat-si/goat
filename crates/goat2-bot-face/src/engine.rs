@@ -8,7 +8,7 @@ use crate::motion::FaceMotion;
 use crate::moves::FaceMove;
 use crate::picture::FaceFrame;
 use crate::pose::{FacePose, rest_pose};
-use crate::rig::{Face, Rig, rig};
+use crate::rig::{Face, MEMBERS, Rig, SHAPES, rig};
 use crate::state::FaceState;
 
 /// The middle of the face, which squash and zoom keep in place.
@@ -145,8 +145,9 @@ impl Painter {
         let (face, head) = if shape == "goat" {
             (&rig.goat.face, Head::Goat(GoatHead::new(&rig.goat)))
         } else {
-            let shapes = &rig.member.shapes;
-            let member = shapes.get(shape).unwrap_or(&shapes[FALLBACK_SHAPE]);
+            let named = |wanted: &str| SHAPES.iter().position(|name| *name == wanted);
+            let at = named(shape).or_else(|| named(FALLBACK_SHAPE)).unwrap_or(0);
+            let member = &MEMBERS[at];
             (&member.face, Head::Member(MemberHead::new(member)))
         };
         Self {
@@ -161,12 +162,10 @@ impl Painter {
         let rig = self.rig;
         let out = &mut self.picture;
         out.clear();
+        let state = pose.art as usize;
         match &mut self.head {
-            Head::Goat(head) => head.draw(rig, out, &rig.art[&pose.art], pose),
-            Head::Member(head) => {
-                let art = rig.member_art.get(&pose.art).unwrap_or(&rig.art[&pose.art]);
-                head.draw(rig, out, art, pose);
-            }
+            Head::Goat(head) => head.draw(rig, out, &rig.art[state], pose),
+            Head::Member(head) => head.draw(rig, out, &rig.member_art[state], pose),
         }
         out.lift = (-pose.ty).max(0.0);
 

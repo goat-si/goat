@@ -356,3 +356,36 @@ async fn inline_wait_timeout_boundary_never_double_delivers_or_drops_completion(
         }
     }
 }
+
+#[tokio::test]
+async fn long_output_keeps_start_end_exit_code_and_the_whole_log() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mgr = BgProcessManager::new();
+    let sink = Arc::new(RecordingSink::default());
+    let command = "echo START; seq 1 20000; echo 'error: last line'; exit 3";
+    let params = base_params(&tmp, "thr_long", command, "long-output-1");
+    let snap = mgr.start(sink.clone(), params).await.unwrap();
+    assert_eq!(snap.exit_code, Some(3));
+    let output = snap.output.as_deref().unwrap();
+    assert!(output.starts_with("START\n1\n"), "{output}");
+    assert!(output.ends_with("20000\nerror: last line\n"), "{output}");
+    assert!(output.len() < 16 * 1024 + 100);
+    let marker = format!("[... {} bytes omitted ...]\n", snap.omitted_bytes);
+    let (head, tail) = output
+        .split_once(&marker)
+        .expect("one marker with the count");
+    assert_eq!(
+        snap.omitted_bytes,
+        snap.output_bytes - (head.len() + tail.len()) as u64,
+        "every byte is shown or counted"
+    );
+    let log = std::fs::read_to_string(snap.log_path.unwrap()).unwrap();
+    assert_eq!(log.len() as u64, snap.output_bytes);
+
+    let thread = ThreadId::new("thr_long");
+    let tail = mgr.read(&thread, &snap.process_id, Some(32)).unwrap();
+    assert!(log.ends_with(tail.output.as_deref().unwrap()));
+    assert_eq!(tail.output.unwrap().len(), 32);
+    let both = mgr.read(&thread, &snap.process_id, None).unwrap();
+    assert_eq!(both.output.as_deref(), Some(output));
+}

@@ -12,10 +12,13 @@ final class FileEditModel {
     private let client: any GoatWorkspaceFilesClientProtocol
     private(set) var original: String
     private(set) var version: String?
-    private var textFormat: WorkspaceFileTextFormat?
+    private(set) var textFormat: WorkspaceFileTextFormat?
     /// Line endings are plain newlines here. The host restores the file's own from the text format.
     var draft: String {
-        didSet { if isDirty, !isDiscarded { drafts?.keep(self) } }
+        didSet {
+            guard !isDiscarded else { return }
+            if isDirty { drafts?.keep(self) } else { drafts?.textChanged(self) }
+        }
     }
     let draftKey: FileDraftStore.Key
     @ObservationIgnored private weak var drafts: FileDraftStore?
@@ -30,7 +33,7 @@ final class FileEditModel {
 
     init(
         scope: FilesScope, path: String, file: GoatEditableFile, client: any GoatWorkspaceFilesClientProtocol,
-        drafts: FileDraftStore, draftKey: FileDraftStore.Key
+        drafts: FileDraftStore, draftKey: FileDraftStore.Key, draft restored: String? = nil
     ) {
         self.scope = scope
         self.path = path
@@ -41,7 +44,7 @@ final class FileEditModel {
         textFormat = file.textFormat
         let text = Self.plainNewlines(file.contents)
         original = text
-        draft = text
+        draft = restored ?? text
     }
 
     var isDirty: Bool { draft != original }
@@ -124,6 +127,8 @@ final class FileEditModel {
         version = file.version
         saved = file
         revision += 1
+        // Text typed during the save starts from the saved version now.
+        drafts?.textChanged(self)
         return file
     }
 
@@ -135,26 +140,6 @@ final class FileEditModel {
         }
         conflict = .changed
         return nil
-    }
-}
-
-/// Unsaved text outlives its screen: on iPad another file can take the screen's place at any time. An editor puts itself
-/// back here with every unsaved change, so a screen that is done with it cannot drop what is typed on another one.
-@MainActor
-final class FileDraftStore {
-    static let shared = FileDraftStore()
-
-    struct Key: Hashable {
-        let scope: FilesScope
-        let path: String
-    }
-
-    private var editors: [Key: FileEditModel] = [:]
-
-    func editor(scope: FilesScope, path: String) -> FileEditModel? { editors[Key(scope: scope, path: path)] }
-    func keep(_ editor: FileEditModel) { editors[editor.draftKey] = editor }
-    func remove(_ editor: FileEditModel) {
-        if editors[editor.draftKey] === editor { editors[editor.draftKey] = nil }
     }
 }
 
@@ -186,7 +171,7 @@ extension FileScreenViewModel {
         lineSelection = nil
         mode = .source
         // Another window may have started on this file since this screen opened.
-        if let kept = drafts.editor(scope: scope, path: path) {
+        if let kept = drafts.editor(scope: scope, path: path, client: filesClient) {
             if kept.isDirty || kept.isSaving || kept.version == loadedFile.version {
                 editor = kept
                 return

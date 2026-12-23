@@ -13,7 +13,8 @@ use crate::moves::{NO_OFFSETS, Offsets, Running, offsets};
 use crate::plans::{Plan, Planned, Plans};
 use crate::pose::{FacePose, rest_pose};
 use crate::rig::{
-    BagEntry, Cue, Gesture, Move, MoveName, Order, Range, Rig, SizeRule, StateMotion,
+    BagEntry, Cue, GESTURES, Gesture, Move, MoveName, Order, Range, Rig, SizeRule, StateMotion,
+    TAPS,
 };
 use crate::size::size_rule;
 use crate::springs::Springs;
@@ -25,13 +26,6 @@ const NEVER: i64 = (1 << 53) - 1;
 const MAX_ADVANCE_MS: f64 = 1e12;
 /// Longest drag one call can add.
 const MAX_DRAG_PX: f64 = 1e6;
-
-/// What the state drew from its bag last, after the size and the shape had their say.
-#[derive(Clone, Copy, PartialEq)]
-enum Played {
-    Gesture(&'static str),
-    Move(MoveName),
-}
 
 pub(crate) struct FaceMotion {
     rig: &'static Rig,
@@ -58,8 +52,9 @@ pub(crate) struct FaceMotion {
 
     plan: Plans,
     running: Vec<Running>,
-    bag: Vec<&'static BagEntry>,
-    last: Option<Played>,
+    bag: Vec<BagEntry>,
+    /// What the state drew from its bag last, after the size and the shape had their say.
+    last: Option<BagEntry>,
     turn_in_order: usize,
     next_move: i64,
     next_blink: i64,
@@ -109,10 +104,10 @@ impl FaceMotion {
             step_ms,
             step_seconds: 1.0 / rig.steps_per_second,
             max_steps: nearest(rig.max_motion_ms / step_ms) as u32,
-            size: size_rule(rig, size_px),
+            size: size_rule(size_px),
             size_px,
             state,
-            rule: &rig.states[&state],
+            rule: &rig.states[state as usize],
             shown: state,
             tick: 0,
             carry_ms: 0.0,
@@ -165,7 +160,7 @@ impl FaceMotion {
         }
         let wakes = self.state == FaceState::Sleeping;
         self.state = state;
-        self.rule = &self.rig.states[&state];
+        self.rule = &self.rig.states[state as usize];
         if self.is_still() {
             self.settle_at_rest();
             return;
@@ -190,7 +185,7 @@ impl FaceMotion {
         self.still_until = 0;
         let was_still = self.is_still();
         self.size_px = size_px;
-        let size = size_rule(self.rig, size_px);
+        let size = size_rule(size_px);
         if std::ptr::eq(size, self.size) {
             return;
         }
@@ -250,19 +245,19 @@ impl FaceMotion {
         self.last_tap = self.tick;
         if self.quick_taps >= touch.dizzy_taps {
             self.quick_taps = 0;
-            let ends = touch.dizzy.iter().filter_map(|cue| {
+            let ends = touch.dizzy.list().iter().filter_map(|cue| {
                 let len = self.move_data(cue.play?).len;
                 Some(self.steps(cue.at) + self.steps(len))
             });
             self.make_way(ends.max().unwrap_or(0));
-            for cue in &touch.dizzy {
+            for cue in touch.dizzy.list() {
                 self.plan_cue(self.tick, *cue, 1.0, true);
             }
             // The first move starts now, so one more tap finds a face that is busy.
             self.run_due();
         } else if self.running.is_empty() {
-            let wanted = touch.taps[self.next_tap % touch.taps.len()];
-            self.next_tap = (self.next_tap + 1) % touch.taps.len();
+            let wanted = TAPS[self.next_tap % TAPS.len()];
+            self.next_tap = (self.next_tap + 1) % TAPS.len();
             self.play(wanted);
         }
     }
@@ -435,10 +430,10 @@ impl FaceMotion {
             self.go_home();
         }
         let rule = self.rule;
-        for cue in &rule.enter {
+        for cue in rule.enter.list() {
             self.plan_cue(start, *cue, 1.0, false);
         }
-        self.next_move = if rule.bag.is_empty() {
+        self.next_move = if rule.bag.entries().is_empty() {
             NEVER
         } else {
             let wait = self.pick(rule.first);
@@ -550,16 +545,17 @@ impl FaceMotion {
         let rule = self.rule;
         let entry = match rule.order {
             Order::Loop => {
-                let entry = &rule.bag[self.turn_in_order % rule.bag.len()];
-                self.turn_in_order = (self.turn_in_order + 1) % rule.bag.len();
+                let bag = rule.bag.entries();
+                let entry = bag[self.turn_in_order % bag.len()];
+                self.turn_in_order = (self.turn_in_order + 1) % bag.len();
                 Some(entry)
             }
             Order::Shuffle => self.draw(),
         };
         let steps = match entry {
             None => 0,
-            Some(BagEntry::Move(wanted)) => self.start(*wanted, false),
-            Some(BagEntry::Gesture(name)) => self.gesture(&self.rig.gestures[name]),
+            Some(BagEntry::Move(wanted)) => self.start(wanted, false),
+            Some(BagEntry::Gesture(i)) => self.gesture(&GESTURES[usize::from(i)]),
         };
         let times = if self.is_calm() { rule.calm_pause } else { 1.0 };
         let pause = self.pick(rule.pause) * times;
@@ -575,7 +571,7 @@ impl FaceMotion {
         };
         let len = self.pick(gesture.len);
         let steps = self.steps(len);
-        for cue in &gesture.cues {
+        for cue in gesture.cues.list() {
             self.plan_cue(self.tick, *cue, side, false);
         }
         if gesture.home {
@@ -588,8 +584,8 @@ impl FaceMotion {
     }
 
     /// Next entry of the shuffled bag: never what was drawn last, and no full turn too soon after another.
-    fn draw(&mut self) -> Option<&'static BagEntry> {
-        let source = &self.rule.bag;
+    fn draw(&mut self) -> Option<BagEntry> {
+        let source = self.rule.bag.entries();
         for _ in 0..2 {
             if self.bag.is_empty() {
                 self.bag.extend(source);
@@ -601,11 +597,11 @@ impl FaceMotion {
             for i in (0..self.bag.len()).rev() {
                 let entry = self.bag[i];
                 let (played, too_soon) = match entry {
-                    BagEntry::Gesture(name) => (Played::Gesture(name), false),
+                    BagEntry::Gesture(_) => (entry, false),
                     BagEntry::Move(wanted) => {
-                        let name = self.variant(*wanted);
-                        let turns = self.rig.moves[&name].full_turn;
-                        (Played::Move(name), turns && !self.may_turn())
+                        let name = self.variant(wanted);
+                        let turns = self.rig.moves[name as usize].full_turn;
+                        (BagEntry::Move(name), turns && !self.may_turn())
                     }
                 };
                 if !too_soon && self.last == Some(played) && source.len() > 1 {
@@ -627,16 +623,16 @@ impl FaceMotion {
 
     /// The move this size and this face make when they are asked for another.
     fn variant(&self, wanted: MoveName) -> MoveName {
-        let sized = self.size.replace.get(&wanted).copied().unwrap_or(wanted);
+        let sized = self.size.replace[wanted as usize];
         if self.has_ears {
             sized
         } else {
-            self.rig.member_moves.get(&sized).copied().unwrap_or(sized)
+            self.rig.member_moves[sized as usize]
         }
     }
 
     fn move_data(&self, wanted: MoveName) -> &'static Move {
-        &self.rig.moves[&self.variant(wanted)]
+        &self.rig.moves[self.variant(wanted) as usize]
     }
 
     fn may_turn(&self) -> bool {
@@ -658,12 +654,12 @@ impl FaceMotion {
             start: self.tick,
             end: self.tick + steps,
         });
-        for cue in &data.gaze {
+        for cue in data.gaze.list() {
             self.plan_cue(self.tick, *cue, 1.0, asked);
         }
         if self.rule.blink {
-            for at in &data.blink {
-                let at = self.tick + self.steps(*at);
+            for [at] in data.blink.groups() {
+                let at = self.tick + self.steps(at);
                 let what = Plan::Blink;
                 self.plan.add(Planned { at, asked, what });
             }
@@ -737,7 +733,7 @@ impl FaceMotion {
     /// The most closed of a blink, a state change and a move's own lids.
     fn open(&self) -> f64 {
         let moves = self.running.iter().filter_map(|running| {
-            let lid = running.data.lid.as_ref()?;
+            let lid = running.data.lid?;
             Some(lid.at(self.time_since(running.start)))
         });
         let timers = self.lids.open(self.tick).into_iter();
@@ -810,7 +806,7 @@ impl FaceMotion {
             0.0_f64
         };
         for running in &self.running {
-            if let Some(track) = &running.data.round {
+            if let Some(track) = running.data.round {
                 round = round.max(track.at(self.time_since(running.start)));
             }
         }

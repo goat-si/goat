@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 use crate::api::{Caller, Handoff, HandoffApproval, SurfaceResult};
 use crate::core::Host;
 
-const PREFIX: &str = "escalation_";
+const PREFIX: &str = goat2_contracts::ESCALATION_REQUEST_PREFIX;
 const TTL_MS: i64 = 24 * 60 * 60 * 1000;
 const LIMIT: usize = 32;
 static STORE_LOCK: Mutex<()> = Mutex::new(());

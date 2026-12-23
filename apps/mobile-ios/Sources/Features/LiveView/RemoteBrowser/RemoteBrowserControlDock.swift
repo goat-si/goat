@@ -6,19 +6,11 @@ enum RemoteBrowserPhoneCopy {
     static func stopDisclosure(machineName: String?, locale: Locale = GoatL10n.activeLocale) -> String {
         let name = machineName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let machine = name.isEmpty ? RemoteBrowserL10n.defaultMachineLabel(locale: locale) : name
-        return GoatL10n.isKoreanLocale(locale)
-            ? "\(machine)의 브라우저, 화면 및 기기에 대한 모든 에이전트 제어를 즉시 중지해요. 대화는 계속되며, 재개는 컴퓨터의 GOAT에서 할 수 있어요."
-            : "Stop pauses all agent control of browsers, screens and devices on \(machine) right away. The conversation keeps going. You can resume from GOAT on your computer."
+        return String(format: RemoteBrowserL10n.string(.stopDisclosure, locale: locale), machine)
     }
 
     static func resumeOnComputer(surface: RemoteBrowserSurface, locale: Locale = GoatL10n.activeLocale) -> String {
-        let korean = GoatL10n.isKoreanLocale(locale)
-        switch surface {
-        case .browser:
-            return korean ? "브라우저 제어를 재개하려면 컴퓨터의 GOAT를 여세요." : "To resume browser control, open GOAT on your computer."
-        case .desktop:
-            return korean ? "컴퓨터 사용을 재개하려면 컴퓨터의 GOAT를 여세요." : "To resume computer use, open GOAT on your computer."
-        }
+        RemoteBrowserL10n.string(surface == .browser ? .resumeBrowser : .resumeDesktop, locale: locale)
     }
 }
 
@@ -30,6 +22,7 @@ struct RemoteBrowserControlDock: View {
     @Bindable var viewModel: RemoteBrowserViewModel
     @Environment(\.locale) private var locale
     private var language: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
+    private func t(_ key: RemoteBrowserL10n.Key) -> String { RemoteBrowserL10n.string(key, locale: language) }
 
     @State private var addressSelection: TextSelection?
     @State private var isEditingAddress = false
@@ -61,17 +54,19 @@ struct RemoteBrowserControlDock: View {
             }
             // RN flex-wrap row: history on the left, Stop and Take/Release on the right, wrapping to a second
             // line when the phone is too narrow for both groups.
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 12) {
-                    if viewModel.surface == .browser { historyButtons }
-                    Spacer(minLength: 0)
-                    controlButtons
-                }
-                VStack(alignment: .leading, spacing: 8) {
-                    if viewModel.surface == .browser { historyButtons }
-                    HStack(spacing: 8) {
+            if viewModel.showsDockControls {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 12) {
+                        if viewModel.surface == .browser { historyButtons }
                         Spacer(minLength: 0)
                         controlButtons
+                    }
+                    VStack(alignment: .leading, spacing: 8) {
+                        if viewModel.surface == .browser { historyButtons }
+                        HStack(spacing: 8) {
+                            Spacer(minLength: 0)
+                            controlButtons
+                        }
                     }
                 }
             }
@@ -102,21 +97,21 @@ struct RemoteBrowserControlDock: View {
     private var notices: [String] {
         [
             viewModel.statusNotice,
-            viewModel.showsStop ? RemoteBrowserPhoneCopy.stopDisclosure(machineName: viewModel.remoteMachineName) : nil,
-            viewModel.displayBrowserStoppedNotice == nil ? nil : RemoteBrowserL10n.browserStoppedNotice(canResume: false),
-            viewModel.showsDockResume ? RemoteBrowserPhoneCopy.resumeOnComputer(surface: viewModel.surface) : nil,
+            viewModel.showsStop ? RemoteBrowserPhoneCopy.stopDisclosure(machineName: viewModel.remoteMachineName, locale: language) : nil,
+            viewModel.displayBrowserStoppedNotice == nil ? nil : t(.browserStopped),
+            viewModel.showsDockResume ? RemoteBrowserPhoneCopy.resumeOnComputer(surface: viewModel.surface, locale: language) : nil,
         ].compactMap { $0 }
     }
 
     private var historyButtons: some View {
         HStack(spacing: 6) {
-            historyPill(symbol: "chevron.left", label: "Back", isEnabled: viewModel.hasControlLease) {
+            historyPill(symbol: "chevron.left", label: t(.back), isEnabled: viewModel.hasControlLease) {
                 viewModel.goBack()
             }
-            historyPill(symbol: "chevron.right", label: "Forward", isEnabled: viewModel.hasControlLease) {
+            historyPill(symbol: "chevron.right", label: t(.forward), isEnabled: viewModel.hasControlLease) {
                 viewModel.goForward()
             }
-            historyPill(symbol: "arrow.clockwise", label: "Reload page", isEnabled: viewModel.hasControlLease) {
+            historyPill(symbol: "arrow.clockwise", label: t(.reload), isEnabled: viewModel.hasControlLease) {
                 viewModel.reload()
             }
         }
@@ -154,7 +149,7 @@ struct RemoteBrowserControlDock: View {
                             Image(systemName: "stop.fill")
                                 .font(.system(size: 11, weight: .semibold))
                         }
-                        Text(viewModel.isStopping ? "Stopping..." : viewModel.surface.stopLabel)
+                        Text(viewModel.isStopping ? t(.stopping) : viewModel.surface.stopLabel)
                             .font(.system(size: 13, weight: .semibold))
                             .lineLimit(1)
                     }
@@ -170,11 +165,11 @@ struct RemoteBrowserControlDock: View {
                 .fixedSize()
             }
             if viewModel.isInControl {
-                secondaryControlPill("Release control", isDisabled: viewModel.isControlBusy || viewModel.isStopping) {
+                secondaryControlPill(t(.releaseControl), isDisabled: viewModel.isControlBusy || viewModel.isStopping) {
                     Task { await viewModel.releaseControl() }
                 }
             } else if viewModel.showsTakeControl {
-                secondaryControlPill("Take control", isDisabled: !viewModel.canTakeControl) {
+                secondaryControlPill(t(.takeControl), isDisabled: !viewModel.canTakeControl) {
                     Task { await viewModel.takeControl() }
                 }
             }
@@ -228,7 +223,7 @@ struct RemoteBrowserControlDock: View {
                                     Image(systemName: "xmark.circle.fill")
                                 }
                                 .buttonStyle(.plain)
-                                .accessibilityLabel("Clear address")
+                                .accessibilityLabel(t(.clearAddress))
                             }
                         }
                     } else {
@@ -250,7 +245,7 @@ struct RemoteBrowserControlDock: View {
                         viewModel.cancelNewTab()
                     }
                 }
-                GoatSecondaryButton("Go", isDisabled: !canSubmit) { submitAddress() }
+                GoatSecondaryButton(t(.go), isDisabled: !canSubmit) { submitAddress() }
                     .fixedSize()
             }
             if let addressError = viewModel.addressError {
@@ -321,7 +316,7 @@ struct RemoteBrowserControlDock: View {
                     }
                 }
             }
-            GoatSecondaryButton("Send", isDisabled: viewModel.textDraft.isEmpty) { viewModel.sendText() }
+            GoatSecondaryButton(t(.send), isDisabled: viewModel.textDraft.isEmpty) { viewModel.sendText() }
                 .fixedSize()
         }
         .onChange(of: textFocused) { _, focused in

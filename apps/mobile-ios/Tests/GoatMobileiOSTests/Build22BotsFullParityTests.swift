@@ -425,7 +425,7 @@ final class Build22BotsFullParityTests: XCTestCase {
 
     func testAttachmentsReplaceTheirNamesButNotWords() throws {
         let photoOnly = try XCTUnwrap(Self.project([Self.sentLine("", attachments: [Self.photo])]).rows.first)
-        XCTAssertEqual(photoOnly.text, "desk.png")
+        XCTAssertEqual(photoOnly.text, "", "a photo's file name is an internal one")
         XCTAssertFalse(photoOnly.showsText)
         let worded = try XCTUnwrap(Self.project([Self.sentLine("Look", attachments: [Self.photo])]).rows.first)
         XCTAssertTrue(worded.showsText)

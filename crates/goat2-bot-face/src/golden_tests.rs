@@ -8,7 +8,7 @@ use crate::FaceEngine;
 use crate::moves::FaceMove;
 use crate::picture::FaceFrame;
 use crate::pose::FacePose;
-use crate::rig::rig;
+use crate::rig::SHAPES;
 use crate::state::{FaceInput, FaceState, FaceTrack, advance_face, wanted_face};
 
 const FRAMES: &str = include_str!("../../../packages/bot-face/fixtures/face-frames.json");
@@ -196,13 +196,7 @@ fn frames_match_the_typescript_engine() {
             case.name
         );
     }
-    for shape in rig()
-        .member
-        .shapes
-        .keys()
-        .map(String::as_str)
-        .chain(["goat"])
-    {
+    for shape in SHAPES.into_iter().chain(["goat"]) {
         assert!(
             file.cases.iter().any(|case| case.rig == shape),
             "no case draws {shape}"

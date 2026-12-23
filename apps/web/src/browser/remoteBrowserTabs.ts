@@ -158,10 +158,11 @@ export function watchRemoteBrowserTabs(
     lastCards = cards;
     lastThreads = threads;
     const live = new Set<string>();
-    for (const [threadKey, card] of Object.entries(cards)) {
-      if (!card || (!card.machine && !includeHostThreads) || !card.activeRunId || card.archivedAt !== null || card.fenced) continue;
+    // Only a thread held here has lines to read, and streamed text wakes this too: never walk every card.
+    for (const threadKey in threads) {
       const view = threads[threadKey];
-      if (!view) continue;
+      const card = cards[threadKey];
+      if (!view || !card || (!card.machine && !includeHostThreads) || !card.activeRunId || card.archivedAt !== null || card.fenced) continue;
       live.add(threadKey);
       const before = scanned.get(threadKey);
       const lines = view.lines;

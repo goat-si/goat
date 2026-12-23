@@ -14,6 +14,8 @@ public struct RemoteBrowserViewportView: View {
     /// Changing this forgets a touch in progress (tab switch, stop, curtain, lease change).
     public let interactionEpoch: Int
     public let onIntent: (RemoteBrowserGestureIntent, CGSize) -> Bool
+    /// VoiceOver's name of the picture.
+    public let pageLabel: String
 
     @State private var interpreter = RemoteBrowserGestureInterpreter()
     @State private var touchActive = false
@@ -25,6 +27,7 @@ public struct RemoteBrowserViewportView: View {
         agentCursor: RemoteBrowserNormalizedPoint?,
         isInteractive: Bool,
         interactionEpoch: Int,
+        pageLabel: String = RemoteBrowserSurface.browser.title,
         onIntent: @escaping (RemoteBrowserGestureIntent, CGSize) -> Bool
     ) {
         self.image = image
@@ -33,6 +36,7 @@ public struct RemoteBrowserViewportView: View {
         self.agentCursor = agentCursor
         self.isInteractive = isInteractive
         self.interactionEpoch = interactionEpoch
+        self.pageLabel = pageLabel
         self.onIntent = onIntent
     }
 
@@ -63,14 +67,14 @@ public struct RemoteBrowserViewportView: View {
                         .shadow(color: .white, radius: 0.8)
                         .position(x: position.x + 5, y: position.y + 8)
                         .allowsHitTesting(false)
-                        .accessibilityLabel("Agent cursor")
+                        .accessibilityLabel(RemoteBrowserL10n.string(.agentCursor))
                 }
                 // A stable touch layer: a new frame redraws the image underneath without cancelling the drag.
                 Color.clear
                     .contentShape(Rectangle())
                     .gesture(touchGesture(size: proxy.size), including: isInteractive ? .all : .none)
                     .accessibilityElement()
-                    .accessibilityLabel("Browser page")
+                    .accessibilityLabel(pageLabel)
                     .accessibilityAddTraits(isInteractive ? .allowsDirectInteraction : [])
                     .accessibilityAction {
                         guard isInteractive else { return }

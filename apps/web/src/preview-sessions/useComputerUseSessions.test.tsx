@@ -562,6 +562,63 @@ it("keeps the projection through a routine frame of an active card and changes i
   expect(archived.cards).toEqual([]);
 });
 
+it("keeps the projection while text streams and changes it for the lines, running items or checkpoint the sessions read", () => {
+  const project = createActiveProjection();
+  let state = emptyState();
+  state.cards.t = { ...thread_card__example, id: "t", status: "running", activeRunId: "r", archivedAt: null, fenced: null, machine: null } as never;
+  state.threads.t = emptyThread("t", null);
+  const view = (patch: Partial<ReturnType<typeof emptyThread>>) => {
+    state = { ...state, threads: { ...state.threads, t: { ...state.threads.t!, ...patch } } };
+    return project({ state });
+  };
+  let last = project({ state });
+  expect(view({ streaming: { m: "Hel" } })).toBe(last);
+  expect(view({ streaming: { m: "Hello" } })).toBe(last);
+  for (const patch of [{ lines: [] }, { running: {} }, { checkpointFold: {} as never }]) {
+    const next = view(patch);
+    expect(next).not.toBe(last);
+    last = next;
+  }
+  const { t: _gone, ...threads } = state.threads;
+  state = { ...state, threads };
+  expect(project({ state })).not.toBe(last);
+});
+
+it("watches and releases only the threads whose run started or ended", async () => {
+  let state = emptyState();
+  const running = (id: string, activeRunId: string | null = "r") => ({ ...thread_card__example, id, status: activeRunId ? "running" : "idle", activeRunId, archivedAt: null, fenced: null, machine: null }) as never as ReturnType<typeof emptyState>["cards"][string];
+  for (let i = 0; i < 20; i++) state.cards["t" + i] = running("t" + i);
+  let snapshot = { state, connection: "open" };
+  const listeners = new Set<() => void>();
+  const calls: string[] = [];
+  const client = {
+    setDocumentHidden: () => {}, getSnapshot: () => snapshot,
+    subscribe: (fn: () => void) => { listeners.add(fn); return () => listeners.delete(fn); },
+    watchThread: (id: string) => { calls.push("+" + id); return () => calls.push("-" + id); },
+    subscribeAgentCursor: () => () => {}, subscribeAgentCursorReset: () => () => {},
+  };
+  const put = async (card: ReturnType<typeof running>) => {
+    state = { ...state, cards: { ...state.cards, [card.id]: card } };
+    snapshot = { ...snapshot, state };
+    await act(async () => { for (const listener of listeners) listener(); });
+  };
+  const root = createRoot(document.createElement("div"));
+  function Probe() { useComputerUseSessions({ trackPreviewExpiry: false }); return null; }
+  try {
+    await act(async () => root.render(<HostProvider value={{ client: client as never, now: () => new Date(), desktop: false, build: null } as HostContextValue}><Probe /></HostProvider>));
+    expect(calls).toHaveLength(20);
+    calls.length = 0;
+    await put(running("t20"));
+    expect(calls).toEqual(["+t20"]);
+    calls.length = 0;
+    await put(running("t3", null));
+    expect(calls).toEqual(["-t3"]);
+    calls.length = 0;
+  } finally { await act(async () => root.unmount()); }
+  expect(calls).toHaveLength(20);
+  expect(calls.every((call) => call.startsWith("-"))).toBe(true);
+});
+
 it("preserves :popup:<n> imageRef on multi-target cells and keeps live opener popup binding until closed (UI-BR-1)", async () => {
   const at = "2026-12-08T00:00:00.000Z";
   vi.useFakeTimers();

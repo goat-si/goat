@@ -52,7 +52,7 @@ struct GoatBotQueuedTray: View {
     private func message(_ row: GoatBotChatRow, _ copy: GoatBotParityCopy) -> some View {
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 1) {
-                Text(row.text.isEmpty ? row.attachments.map(\.name).joined(separator: ", ") : row.plainText)
+                Text(row.showsText ? row.plainText : row.attachmentLabel(GoatL10n.activeLocale))
                     .font(.footnote)
                     .foregroundStyle(palette.foreground.color)
                     .lineLimit(1)

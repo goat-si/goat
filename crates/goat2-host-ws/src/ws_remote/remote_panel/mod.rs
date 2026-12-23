@@ -27,7 +27,9 @@ pub(crate) use validate::{
     WorkspaceAccess, validate_peer_git_repo_boundary, validate_peer_terminal_owner,
     validate_peer_thread_cwd,
 };
-use validate::{canonical_project_text, validate_peer_terminal_owner_info};
+use validate::{
+    canonical_project_text, validate_peer_terminal_close, validate_peer_terminal_owner_info,
+};
 
 /// Headroom reserved for the `PeerRpcResponse` outer JSON wrapper so a near-cap
 /// `workspace_read_file` reply never crosses `HOST_FRAME_MAX_BYTES` on `/mesh/rpc`.
@@ -566,11 +568,14 @@ async fn execute_terminal_panel(
             .map_err(|e| command_error(Reason::Internal, e.to_string()))
         }
         ClientFrame::TerminalClose { terminal_id, .. } => {
-            let service = validate_peer_terminal_owner(host, thread_id, &terminal_id).await?;
-            service
-                .close(&terminal_id)
-                .await
-                .map_err(crate::terminal::ws::command_err)?;
+            if let Some(service) =
+                validate_peer_terminal_close(host, thread_id, &terminal_id).await?
+            {
+                service
+                    .close(&terminal_id)
+                    .await
+                    .map_err(crate::terminal::ws::command_err)?;
+            }
             serde_json::to_value(CommandValue {
                 accepted: Some(true),
                 ..Default::default()

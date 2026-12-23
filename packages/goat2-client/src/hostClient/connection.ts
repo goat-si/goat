@@ -133,6 +133,7 @@ export abstract class HostClientConnection extends HostClientForge {
   override close() {
     this.pageReads.cancel(false);
     this.projectPages.disconnect();
+    this.cache?.flush?.();
     super.close();
   }
 

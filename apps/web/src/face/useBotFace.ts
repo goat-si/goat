@@ -16,6 +16,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { useReducedMotion } from "../hooks/useAppearancePrefs.ts";
 import { useDeadlinePassed } from "../hooks/useDeadline.ts";
+import { readMotionRest, subscribeMotionRest } from "../motion/motionRest.ts";
 
 /**
  * The face to show. It re-reads the clock only when the inputs change or a hold, the finished
@@ -42,6 +43,10 @@ function subscribePageVisibility(onChange: () => void) {
   return () => document.removeEventListener("visibilitychange", onChange);
 }
 const readPageVisible = () => document.visibilityState === "visible";
+
+const serverMotionRest = () => "awake" as const;
+/** Faces with nothing to report breathe and blink as ambient motion, so they are still while the page rests. */
+const AMBIENT_FACES: ReadonlySet<GoatBotFaceState> = new Set(["idle", "sleeping"]);
 
 const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)";
 function subscribeReducedMotion(onChange: () => void) {
@@ -87,10 +92,12 @@ export function useGoatBotFaceMotion(
   const settingReducedMotion = useReducedMotion();
   const reducedMotion = osReducedMotion || settingReducedMotion;
   const alwaysAnimate = options?.alwaysAnimate === true;
+  const rest = useSyncExternalStore(subscribeMotionRest, readMotionRest, serverMotionRest);
+  const still = rest === "away" || (rest === "resting" && state !== undefined && AMBIENT_FACES.has(state));
   const eligible =
     state !== undefined &&
     place !== undefined &&
-    faceMotionEligible({ state, visible: onScreen, active: pageVisible, reducedMotion });
+    faceMotionEligible({ state, visible: onScreen, active: pageVisible && !still, reducedMotion });
   const priority = state !== undefined ? faceMotionStatePriority(state) : 0;
   const rank = priority * 10 + (place?.rank ?? 0);
   const since = place?.since ?? null;

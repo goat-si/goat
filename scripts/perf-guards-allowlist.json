@@ -164,19 +164,9 @@
     ],
     "sync-callback-cards-scan": [
       {
-        "file": "apps/web/src/desktop/trayMenuFeed.ts",
-        "site": "apps/web/src/desktop/trayMenuFeed.ts#sync:startTrayMenuFeed:subscribe#1",
-        "reason": "Pre-existing baseline (Object.values(cards) scan inside high-frequency sync callback (subscribe))"
-      },
-      {
         "file": "apps/web/src/features/board/boardClient.ts",
         "site": "apps/web/src/features/board/boardClient.ts#sync:useMemberCard:useSyncExternalStore#1",
         "reason": "Pre-existing baseline (Object.values(cards) scan inside high-frequency sync callback (useSyncExternalStore))"
-      },
-      {
-        "file": "apps/web/src/inbox/InboxBridge.tsx",
-        "site": "apps/web/src/inbox/InboxBridge.tsx#sync:InboxBridge:useHostSelector#1",
-        "reason": "Pre-existing baseline (Object.values(cards) scan inside high-frequency sync callback (useHostSelector))"
       },
       {
         "file": "apps/web/src/preview-sessions/useComputerUseSessions.ts",

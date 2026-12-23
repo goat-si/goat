@@ -255,6 +255,8 @@ public struct ThreadsTabView: View {
             sessions: viewModel.scopedTerminalSessions(connectedMachineIDs: onlineIDs),
             machines: connected,
             threadTitles: titles,
+            closes: viewModel.terminalCloses,
+            client: workspace.client,
             onNewTerminal: destinations.newTerminal,
             onOpenTerminal: destinations.openTerminal
         )
@@ -686,8 +688,8 @@ private struct ThreadsLiveObservers: ViewModifier {
             .onReceive(
                 NotificationCenter.default.publisher(for: .goatLiveTerminalsDidChange)
                     .receive(on: DispatchQueue.main)
-            ) { _ in
-                viewModel.noteTerminalsChanged()
+            ) { signal in
+                viewModel.noteTerminalsChanged(signal)
             }
             .onReceive(
                 NotificationCenter.default.publisher(for: .goatVolatileCachesShouldTrim)

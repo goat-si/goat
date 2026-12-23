@@ -577,6 +577,21 @@ impl McpHost for McpSurface {
         Some(self.options().data_dir.clone())
     }
 
+    fn write_tool_output(
+        &self,
+        thread: &ThreadId,
+        name: &str,
+        text: &str,
+    ) -> Option<std::path::PathBuf> {
+        self.may_read_saved_files(thread)
+            .then(|| Host::write_tool_output(self, thread, name, text))
+            .flatten()
+    }
+
+    fn mark_private_cells(&self, thread: &ThreadId) {
+        self.mcp_state().mark_private_cells(thread);
+    }
+
     fn save_long_output(
         &self,
         thread: &ThreadId,

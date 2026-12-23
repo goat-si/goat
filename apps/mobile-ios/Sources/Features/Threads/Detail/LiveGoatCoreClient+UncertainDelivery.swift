@@ -185,16 +185,14 @@ extension LiveGoatCoreClient {
 @MainActor
 extension ThreadDetailViewModel {
     /// Moves a message whose send was cut off from the feed to the queue.
-    func showKeptMessage(_ entry: OutboxMessageEntry, replacing optimisticID: String? = nil) {
+    func showKeptMessage(_ entry: OutboxMessageEntry, replacing optimistic: ThreadMessageItem? = nil) {
         silentRefreshGeneration &+= 1
-        if let optimisticID {
-            pendingOptimisticMessages.removeAll { $0.id == optimisticID }
-            removeMessage(id: optimisticID)
-        }
         if !outboxEntries.contains(where: { $0.id == entry.id }) {
             locallyQueuedOutboxEntries.append(LocallyQueuedOutboxEntry(entry: entry, queuedAfter: snapshotRequestCounter))
             outboxEntries.append(entry)
         }
+        // After the queue holds the files.
+        if let optimistic { withdrawSentMessage(optimistic, waits: true) }
         sendErrorMessage = GoatL10n.isKoreanLocale()
             ? "호스트의 응답이 없습니다. 연결되면 메시지를 다시 보냅니다."
             : "The host did not answer. The message is sent again once it is connected."

@@ -42,6 +42,7 @@ mod types;
 
 // `DeviceService` methods, one `impl` block per theme; each part reaches the fields, imports and
 // helpers of this module through `use super::*`.
+mod service_absence;
 mod service_build;
 mod service_control;
 mod service_ops;
@@ -226,6 +227,9 @@ struct DeviceServiceInner {
     /// Android serials whose grant discovery dropped (unplugged, or moved from USB to Wi-Fi): the phone
     /// engine's control of them is ended by the next [DeviceService::settle_android_grants].
     pending_android_revokes: Vec<String>,
+    /// Phones and emulators with an open session that the last complete listings did not show
+    /// (service_absence.rs), keyed by `(host_id, upper-case device id)`.
+    missing_devices: HashMap<(String, String), service_absence::Absence>,
     shutting_down: bool,
 }
 
@@ -314,6 +318,7 @@ pub struct DeviceService {
     android_keep_awake: Arc<android_keep_awake::AndroidKeepAwake>,
     presence_watch: StdMutex<Option<AbortHandle>>,
     presence_probe: StdMutex<PresenceProbe>,
+    simulator_probe: StdMutex<SimulatorProbe>,
     /// Set by the first full device list (a person or agent asked for devices) and cleared when device support
     /// turns off. Device support is on by default, so presence polling waits for this: event subscribers alone
     /// (the host's own phone-policy watcher subscribes at startup) never start usbmuxd/adb probes or the hub.
@@ -349,7 +354,18 @@ pub(crate) type PresenceProbe = Arc<
         + Sync,
 >;
 
-/// How often the presence watcher looks for attached/detached phones while a client listens.
+/// The ids of the simulators running now; None when that could not be read.
+pub(crate) type SimulatorProbe = Arc<
+    dyn Fn() -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<Output = Option<std::collections::BTreeSet<String>>> + Send,
+            >,
+        > + Send
+        + Sync,
+>;
+
+/// How often the presence watcher looks for attached/detached phones while a client listens or a
+/// device session is open.
 pub(crate) const PRESENCE_WATCH_INTERVAL: Duration = Duration::from_secs(6);
 
 impl Drop for DeviceService {
@@ -657,6 +673,9 @@ mod android_control_tests;
 #[cfg(test)]
 #[path = "physical_control_tests.rs"]
 mod physical_control_tests;
+
+#[cfg(test)]
+mod session_absence_tests;
 
 /// Whether a usbmuxd `ListDevices` XML plist response contains an attached physical iOS device.
 pub(crate) fn parse_usbmuxd_list_has_devices(xml: &str) -> bool {
