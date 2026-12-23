@@ -74,12 +74,20 @@ Shells that an engine runs itself (Codex, Claude, OpenCode, Pi) are bounded by t
 | `bg_process` | The new long-output test fails on the baseline, which drops the start. |
 | `pi::pre_compaction` | Thresholds, pending images, the wait after a weak compaction and when it ends. |
 
-Failures that are not from this change:
-- Seven `mcp::stdio_pool` tests in `goat2-host-mcp` and two install recipe tests in `goat2-host-engines` fail the same way on the baseline on this machine.
-- `version_probe_bounds_stdout_stderr_and_kills_process_group_on_timeout` arms a 500 ms deadline before its child is up and fails under load. It passes alone.
+Independent review: the code passed at `55592831d3` with no P0 or P1.
+
+Failures seen on this machine that are not from this change (base `bb37e4840f`):
+- `force_stop_answers_when_the_engine_never_stops` fails in the full `goat2-host-mcp-dispatch` suite on the base too, and passes alone.
+- Seven `mcp::stdio_pool` tests in `goat2-host-mcp` fail on the base too.
+- Two `binary_identity` and two `install_recipes` tests in `goat2-host-engines` fail in full runs on the base too, not each time, and pass alone.
+- `h28_dynamic_workflow_real_os_sandbox_toctou_and_1mib_cap` fails on the base too: the `python3` stub cannot load the developer tools inside the sandbox.
+- `timeout_kills_grandchild_process_group` in `goat2-engine-acp` hung, as it did in a base run. The rest of that crate passes.
+- `version_probe_bounds_stdout_stderr_and_kills_process_group_on_timeout` arms a 500 ms deadline before its child is up and fails under load. It passes alone. Not run on the base.
+- `host_stall_monitor_wakes_idle_member_on_unanswered_instruction_and_caps_at_three` failed once in a full run and passes alone. Not run on the base.
 
 ## Open Gaps
-- NOT RUN: Windows builds, and a live session with each provider.
+- NOT RUN: Windows builds, a live session with each provider, and the whole `goat2-host` suite at the final head. 18 of its test files around MCP, code cells, ACP, memory and secrets ran there.
+- A completion wake with Korean and plain text mixed at its ends can show about 2,000 characters in place of 4,000. Its omitted count is right and `process.read` returns more.
 - A code cell that reads a page through `screen` does not carry the untrusted frame in its inline answer. That was so before this change, and such an answer is never written to a file.
 - The code cell journal keeps completed step results, replies of `secret.fetch` included. That was so before this change.
 - `process.run` and `process.stop` now answer at most 16 KiB of start and end. The process log keeps the rest.
