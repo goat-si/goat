@@ -206,9 +206,24 @@ fn is_row_like(role: &str) -> bool {
     )
 }
 
+/// A label's place, and whether the label is a row or a cell of its own.
+#[derive(Clone, Copy)]
+struct LabelPlace {
+    frame: Rect,
+    row_like: bool,
+}
+
+/// Whether a control sits on a label's row. A row or cell may be taller than what it holds; any other
+/// label has to share at least half of its own height, or a tall sidebar would be on every row.
+fn on_label_row(label: LabelPlace, control: Rect) -> bool {
+    on_same_row(label.frame, control)
+        && (label.row_like
+            || overlap(label.frame.y, label.frame.h, control.y, control.h) >= label.frame.h * 0.5)
+}
+
 /// The one place that shows `wanted`. A label and the text element inside it are one place, the inner
 /// one; two places that show the same text are none. The candidates themselves never count.
-fn label_frame(wanted: &str, rows: &[AnchorRow<'_>], candidates: &[&str]) -> Option<Rect> {
+fn label_frame(wanted: &str, rows: &[AnchorRow<'_>], candidates: &[&str]) -> Option<LabelPlace> {
     let wanted = wanted.trim().to_lowercase();
     if wanted.is_empty() {
         return None;
@@ -225,20 +240,24 @@ fn label_frame(wanted: &str, rows: &[AnchorRow<'_>], candidates: &[&str]) -> Opt
             .filter_map(|row| row.frame)
             .any(|control| encloses(frame, control))
     };
-    let mut found: Option<Rect> = None;
+    let mut found: Option<LabelPlace> = None;
     for row in rows
         .iter()
         .filter(|row| !candidates.contains(&row.token) && shows(row))
     {
         // A label that cannot be placed might be a second one, so it proves nothing.
         let frame = row.frame.filter(|frame| usable(*frame))?;
-        if holds_a_candidate(frame) && !is_row_like(row.role) {
+        let place = LabelPlace {
+            frame,
+            row_like: is_row_like(row.role),
+        };
+        if holds_a_candidate(frame) && !place.row_like {
             continue;
         }
         found = match found {
-            None => Some(frame),
-            Some(kept) if encloses(kept, frame) => Some(frame),
-            Some(kept) if encloses(frame, kept) => Some(kept),
+            None => Some(place),
+            Some(kept) if encloses(kept.frame, frame) => Some(place),
+            Some(kept) if encloses(frame, kept.frame) => Some(kept),
             Some(_) => return None,
         };
     }
@@ -267,10 +286,10 @@ pub fn pick_by_anchor<'a>(
     }
     if let Some(row_text) = anchor.row_anchor.as_deref() {
         let label = label_frame(row_text, rows, candidates)?;
-        placed.retain(|(_, frame)| on_same_row(label, *frame));
+        placed.retain(|(_, frame)| on_label_row(label, *frame));
     }
     if let Some(near) = anchor.near_label.as_deref() {
-        let label = label_frame(near, rows, candidates)?;
+        let label = label_frame(near, rows, candidates)?.frame;
         let mut by_gap: Vec<(f64, &'a str, Rect)> = placed
             .iter()
             .map(|(token, frame)| (frame_gap(label, *frame), *token, *frame))
@@ -356,7 +375,7 @@ fn label_offset(
     rows: &[AnchorRow<'_>],
     alike: &[&str],
 ) -> Option<(f64, f64)> {
-    let label = label_frame(near, rows, alike)?;
+    let label = label_frame(near, rows, alike)?.frame;
     let frame = rows
         .iter()
         .find(|row| row.token == token)?
@@ -808,6 +827,9 @@ mod tests {
             .as_deref(),
             Some("t-delete-Bob")
         );
+        // Neither is a tall sidebar beside the list.
+        rows[0] = holder("AXGroup", at(-200.0, 0.0, 180.0, 400.0));
+        assert_eq!(pick(&["t-delete-Alice"], &rows, &row_anchor("Bob")), None);
         // A row that carries the text itself holds its own controls.
         rows[0] = holder("table row", at(0.0, 90.0, 600.0, 40.0));
         assert_eq!(

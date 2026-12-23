@@ -7,7 +7,7 @@
 use super::*;
 use crate::cua::desktop::ax_text::is_secure_ax_role_or_subrole;
 use crate::cua::desktop::element_recovery::{
-    AnchorRow, ElementFingerprint, RecoveryCandidate, Relocation, SpatialAnchor, carried_tokens,
+    AnchorRow, ElementFingerprint, RecoveryCandidate, Relocation, SpatialAnchor,
     fingerprint_from_row, fingerprint_target, is_recoverable_stale_refusal, pick_by_anchor,
     relocate_element,
 };
@@ -25,7 +25,7 @@ pub(super) fn ambiguous_target() -> AppError {
     )
 }
 
-fn stale_target() -> AppError {
+pub(super) fn stale_target() -> AppError {
     not_sent(
         "stale_reference",
         "The target or element is from an older read.",
@@ -119,6 +119,13 @@ impl FreshTree {
             bound.snapshot_id = Some(snapshot_id);
         }
     }
+}
+
+/// What a read between two steps of a batch says about the value the first one wrote.
+pub(super) struct BatchReadback {
+    pub(super) verdict: crate::cua::desktop::ax_text::AxValueReadbackVerdict,
+    /// The field shows neither the wanted value nor a new form of it.
+    pub(super) not_taken: bool,
 }
 
 /// Whether a reply is a stale-token refusal that proves nothing was sent.
@@ -380,15 +387,16 @@ impl CuaAppEngine {
     }
 
     /// Reads a written value back for a batch that goes on. None when no whole read could be made.
-    /// The read gives the window new tokens. The references of rows that are certain follow it, and a
-    /// later step on any other row is refused as stale.
+    /// The read gives the window new tokens. The elements this step and the ones behind it name follow
+    /// it by the rules stale recovery has, anchors included. One that is not certain keeps its old token.
     pub(super) async fn read_back_batch_value_locked(
         &self,
         inner: &mut Inner,
         ctx: &AppCallCtx,
         key: &(ThreadId, String),
         written: &super::reliability::PreWriteAxSnapshot,
-    ) -> Result<Option<crate::cua::desktop::ax_text::AxValueReadbackVerdict>, AppError> {
+        named: &[(String, Option<ElementFingerprint>)],
+    ) -> Result<Option<BatchReadback>, AppError> {
         let Some((pid, window_id)) = inner.bound.get(key).map(|b| (b.pid, b.window_id)) else {
             return Ok(None);
         };
@@ -402,12 +410,20 @@ impl CuaAppEngine {
         let Some(bound) = inner.bound.get_mut(key) else {
             return Ok(None);
         };
-        let found = written.fingerprint.as_ref().and_then(|fingerprint| {
-            match relocate_element(fingerprint, &fresh.candidates(), true) {
-                Relocation::Found(found) => Some(found.driver_token),
-                Relocation::NotFound | Relocation::Ambiguous => None,
-            }
-        });
+        let candidates = fresh.candidates();
+        let locate = |fingerprint: Option<&ElementFingerprint>| match relocate_element(
+            fingerprint?,
+            &candidates,
+            true,
+        ) {
+            Relocation::Found(found) => Some(found.driver_token),
+            Relocation::NotFound | Relocation::Ambiguous => None,
+        };
+        let own = named
+            .iter()
+            .find(|(token, _)| *token == written.element_token)
+            .and_then(|(_, fingerprint)| fingerprint.as_ref());
+        let found = locate(own);
         let row = fresh
             .rows
             .iter()
@@ -421,21 +437,41 @@ impl CuaAppEngine {
         let unchanged = !before.is_empty()
             && !fresh.rows.is_empty()
             && crate::cua::desktop::tree_effect::tree_change(before, &fresh.rows).is_none();
+        // An earlier step may have changed the field since it was observed, so an old value that equals
+        // the wanted one proves nothing: only the value just read does.
+        let asked = written.requested_value.as_str();
+        let old = written.before_value.as_deref();
+        let now = row.and_then(|row| row.text.as_deref());
         let verdict = crate::cua::desktop::ax_text::evaluate_ax_value_readback(
-            written.before_value.as_deref(),
-            &written.requested_value,
-            row.and_then(|row| row.text.as_deref()),
+            old.filter(|old| *old != asked),
+            asked,
+            now,
             row.map_or(written.role.as_str(), |row| row.role.as_str()),
             subrole.or(written.subrole.as_deref()),
             unchanged,
         );
-        let carried = carried_tokens(before, &fresh.rows);
+        let not_taken =
+            now.is_some_and(|now| now != asked && (old == Some(now) || old == Some(asked)));
+        let mut carried = HashMap::new();
+        let mut uncertain = HashSet::new();
+        for (token, fingerprint) in named {
+            match locate(fingerprint.as_ref()) {
+                // Two steps can name one element by different labels: both have to agree.
+                Some(new) if carried.get(token).is_none_or(|kept| *kept == new) => {
+                    carried.insert(token.clone(), new);
+                }
+                _ => {
+                    uncertain.insert(token.clone());
+                }
+            }
+        }
+        carried.retain(|token, _| !uncertain.contains(token));
         fresh.adopt(bound);
         let target_id = bound.target_id.clone();
         if let Some(seen) = inner.observations.get_mut(&ctx.thread) {
             seen.index.carry_tokens(&target_id, &carried);
         }
-        Ok(Some(verdict))
+        Ok(Some(BatchReadback { verdict, not_taken }))
     }
 
     /// The same single read for a batch whose first step was refused as stale with nothing sent.

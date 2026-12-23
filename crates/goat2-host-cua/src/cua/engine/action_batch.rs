@@ -21,10 +21,14 @@ mod report;
 
 use self::plan::{PlannedStep, batch_tool, exclusion_of, step_args};
 use self::report::{mark_step, not_run_step, run_steps_outcomes, stops_batch};
-use super::stale_relocation::is_unsent_stale_refusal;
+use super::stale_relocation::{is_unsent_stale_refusal, stale_target};
+use crate::cua::desktop::element_recovery::ElementFingerprint;
 use crate::screen::app_port::MAX_BATCH_STEPS;
 
 type StepOutcome = Result<AppReply, AppError>;
+
+/// The element a step names, as it was when the step was planned.
+type BatchElement = (String, Option<ElementFingerprint>);
 
 /// The least time a cell must have left for another driver call of a batch.
 const MIN_SEND_MS: i64 = 1_500;
@@ -262,7 +266,8 @@ impl CuaAppEngine {
         // Under a lease a single call may go on in the foreground, which a batch step never does.
         if lease
             && calls.iter().any(|(_, method, raw)| {
-                *method != AppMethod::PressKey && !crate::screen::app_port::is_step_batch(raw)
+                let plain_key = *method == AppMethod::PressKey && raw.get("elementRef").is_none();
+                !plain_key && !crate::screen::app_port::is_step_batch(raw)
             })
         {
             return None;
@@ -368,21 +373,29 @@ impl CuaAppEngine {
                 outcomes.push(Err(error));
                 break;
             }
-            let rides: Vec<plan::Ride> = steps.iter().map(PlannedStep::ride).collect();
+            // After a read between two steps, one that did not show for certain where a step's element
+            // is now ends the batch there.
+            let replanned = again.is_some();
+            let rides: Vec<plan::Ride> = steps
+                .iter()
+                .take_while(|step| !replanned || Self::is_known_element(inner, target, step))
+                .map(PlannedStep::ride)
+                .collect();
+            if rides.is_empty() {
+                outcomes.push(Err(stale_target()));
+                break;
+            }
             let end = start + plan::next_call_len(&rides);
             self.commit_steps(inner, target, &calls[start..end]);
             let snapshot = Self::window_snapshot(inner, target);
             if end - start == 1 {
-                let more_follow = end < calls.len();
+                let named: Vec<BatchElement> = steps
+                    .iter()
+                    .filter_map(|step| step.element.clone())
+                    .collect();
+                let read_back = (end < calls.len()).then_some(named.as_slice());
                 let outcome = self
-                    .send_step_alone(
-                        inner,
-                        target,
-                        &calls[start].0,
-                        &steps[0],
-                        start,
-                        more_follow,
-                    )
+                    .send_step_alone(inner, target, &calls[start].0, &steps[0], start, read_back)
                     .await;
                 outcomes.push(outcome);
             } else {
@@ -396,6 +409,11 @@ impl CuaAppEngine {
             }
             if end < calls.len() && Self::window_snapshot(inner, target) != snapshot {
                 let Some(rest) = self.plan_batch(inner, target, &calls[end..]) else {
+                    outcomes.push(Err(not_sent(
+                        "stale_reference",
+                        "The window changed while this batch ran, and the remaining steps no longer fit it.",
+                        "Observe the window, then send the remaining steps in a new cell.",
+                    )));
                     break;
                 };
                 again = Some(rest);
@@ -405,6 +423,17 @@ impl CuaAppEngine {
             outcomes.push(Err(not_run_step()));
         }
         outcomes
+    }
+
+    /// Whether the window's current read holds the element a step names.
+    fn is_known_element(inner: &Inner, target: &BatchTarget, step: &PlannedStep) -> bool {
+        step.element.as_ref().is_none_or(|(token, _)| {
+            inner
+                .bound
+                .get(&target.key)
+                .and_then(|bound| bound.elements_by_token.as_ref())
+                .is_some_and(|known| known.contains_key(token))
+        })
     }
 
     fn window_snapshot(inner: &Inner, target: &BatchTarget) -> Option<String> {
@@ -564,7 +593,7 @@ impl CuaAppEngine {
         ctx: &AppCallCtx,
         step: &PlannedStep,
         index: usize,
-        more_follow: bool,
+        read_back: Option<&[BatchElement]>,
     ) -> StepOutcome {
         let started = std::time::Instant::now();
         let args = Value::Object(step.call_args.clone());
@@ -600,7 +629,7 @@ impl CuaAppEngine {
                         target,
                         step,
                         &envelope,
-                        written.filter(|_| more_follow),
+                        written.zip(read_back),
                     )
                     .await
                 }
@@ -625,7 +654,7 @@ impl CuaAppEngine {
         target: &BatchTarget,
         step: &PlannedStep,
         envelope: &Value,
-        written: Option<reliability::PreWriteAxSnapshot>,
+        written: Option<(reliability::PreWriteAxSnapshot, &[BatchElement])>,
     ) -> StepOutcome {
         if step.clears_clicked_cell
             && driver_value(envelope).is_some_and(focus_landed)
@@ -634,23 +663,29 @@ impl CuaAppEngine {
             bound.last_clicked_table_cell = None;
         }
         let mut result = without_unproven_close(step.tool, driver_result(step.tool, envelope));
-        if let Some(written) = written.filter(|_| {
+        if let Some((written, named)) = written.filter(|_| {
             matches!(
                 result.category,
                 DispatchCategory::Unverifiable
                     | DispatchCategory::Partial
                     | DispatchCategory::SuspectedNoop
             )
-        }) && let Some(verdict) = self
-            .read_back_batch_value_locked(inner, ctx, &target.key, &written)
+        }) && let Some(read) = self
+            .read_back_batch_value_locked(inner, ctx, &target.key, &written, named)
             .await?
         {
             let (updated, dropped) =
-                crate::cua::desktop::ax_text::apply_readback_verdict(result, verdict);
+                crate::cua::desktop::ax_text::apply_readback_verdict(result, read.verdict);
             if let Some(dropped) = dropped {
                 return Ok(dropped);
             }
             result = updated;
+            if read.not_taken {
+                result.category = DispatchCategory::SuspectedNoop;
+                result
+                    .evidence
+                    .push("observed:ax_value_unchanged".to_owned());
+            }
         }
         Ok(input_reply_from_result(
             step.tool,

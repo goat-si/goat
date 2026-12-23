@@ -108,10 +108,10 @@ interface App extends TargetBase { menu(path: string[], o?: { send?: boolean; ve
   // selectText (macOS): selects text in a field named by number, id or role and name (never a point) without changing its value; the text must match once
   // unless a zero-based occurrence picks one (prefix and suffix narrow matches); cursor_before or cursor_after places the caret instead.
   windowId?: number; launched: boolean } // launched: screen.app started or reopened it
-type AppStep = { method: string; target?: Target; [arg: string]: unknown }; // click, rightClick, type, setValue, press, scroll, menu, selectText, plus text, value, key, path, ...; no points
-type AppBatch = { ok: boolean; verdict: string; completedSteps: number; halted: boolean; nothingSent: boolean; steps: object[]; settle?: object; observation?: Observation };
+type AppStep = { method: string; target?: Target; [arg: string]: unknown }; // click, rightClick, type, setValue, press, scroll, menu, selectText; with text, value, key, path; no points
+type AppBatch = { ok: boolean; verdict: string; completedSteps: number; halted: boolean; nothingSent: boolean; steps: object[]; settle?: object; observation?: Observation; observationError?: object };
 // batch checks every step before the first is sent and stops at the first failure; steps has one result each.
-// It throws, nothing sent, on secret fills, copy/cut/paste, password fields, foreground input and quit, lock or app-switch keys. This machine only.
+// It throws unsent on secret fills, copy/cut/paste, password fields, foreground input and quit, lock or app-switch keys. This machine only.
 // Repeated labels (apps): { name: "Delete", rowAnchor: "Bob" } or { name, nearLabel }, text beside it; else ambiguous_target.`;
 
 const SCREEN_TAB = `  tab(q: string | { tabId?: string; url?: string; mentionId?: string }): Promise<Tab>; // a string is a tab id or URL; reuse a matching open tab

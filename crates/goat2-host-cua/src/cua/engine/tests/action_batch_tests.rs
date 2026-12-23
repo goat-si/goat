@@ -53,6 +53,10 @@ const BATCH_DRIVER: &str = r#"
             ]
             if flag("bob_gone"):
                 rows = rows[:6]
+            if flag("filtered") and snap() > 1:
+                rows = [r if r[1] != "Alice" else ("AXStaticText", "Bob") + r[2:] for r in rows[:6]]
+            elif flag("filtered"):
+                rows = rows[:6]
             typed = open(os.path.join(FLAGS, "value")).read() if flag("value") else "old"
             els = []
             for i, (role, label, _, f, sub) in enumerate(rows):
@@ -114,10 +118,17 @@ const BATCH_DRIVER: &str = r#"
 #[cfg(unix)]
 impl BatchRig {
     async fn start() -> Self {
+        Self::start_with(&[]).await
+    }
+
+    async fn start_with(flags: &[&str]) -> Self {
         let dir = tempfile::Builder::new()
             .prefix("cua-mixed-batch-")
             .tempdir_in("/tmp")
             .unwrap();
+        for flag in flags {
+            std::fs::write(dir.path().join(flag), "").unwrap();
+        }
         let log = dir.path().join("calls.jsonl");
         let extra = format!("\n        FLAGS = {:?}{BATCH_DRIVER}", dir.path());
         let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, &extra);
@@ -439,8 +450,12 @@ async fn an_unproven_value_is_read_back_and_later_steps_follow_the_new_tokens() 
         (AppMethod::Click, rig.on(5, json!({}))),
     ]);
     let outcomes = rig.engine.call_action_batch(&calls).await.expect("batched");
-    // Save is found under its new token. One of two Delete buttons is not, so that step is refused.
-    assert_eq!(tell(&outcomes), ["confirmed", "confirmed", "refused"]);
+    // Save is found under its new token. One of two Delete buttons is not, so that step never goes out.
+    assert_eq!(
+        tell(&outcomes),
+        ["confirmed", "confirmed", "stale_reference NotSent"]
+    );
+    assert_eq!(rig.sent(), ["set_value", "click"]);
     assert_eq!(rig.logged("get_window_state").len() - reads, 1);
     assert_eq!(rig.logged("click")[0]["args"]["element_token"], "s2:1");
     // The last step of a batch has nothing behind it and is not read back.
@@ -451,6 +466,40 @@ async fn an_unproven_value_is_read_back_and_later_steps_follow_the_new_tokens() 
     let outcomes = rig.engine.call_action_batch(&last).await.expect("batched");
     assert_eq!(tell(&outcomes), ["confirmed", "unverifiable"]);
     assert_eq!(rig.logged("get_window_state").len() - reads, 1);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_read_between_steps_never_moves_a_step_to_another_row() {
+    // Typing a filter leaves one Delete, which was beside Alice and is now beside Bob.
+    let rig = BatchRig::start_with(&["filtered", "unread"]).await;
+    let target = rig.anchored(&[5], "rowAnchor", "Alice");
+    let calls = BatchRig::calls(vec![
+        (AppMethod::SetValue, rig.on(2, json!({"value": "Bob"}))),
+        (AppMethod::Click, target),
+    ]);
+    let outcomes = rig.engine.call_action_batch(&calls).await.expect("batched");
+    assert_eq!(
+        tell(&outcomes),
+        ["confirmed", "stale_reference NotSent"]
+    );
+    assert_eq!(rig.sent(), ["set_value"]);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_old_value_that_matches_does_not_prove_a_later_write() {
+    // The field held "old", an earlier step changed it, and setting it back is dropped.
+    let rig = BatchRig::start().await;
+    std::fs::write(rig.dir.path().join("value"), "typed").unwrap();
+    rig.flag("dropped");
+    let calls = BatchRig::calls(vec![
+        (AppMethod::SetValue, rig.on(2, json!({"value": "old"}))),
+        (AppMethod::Click, rig.on(1, json!({}))),
+    ]);
+    let outcomes = rig.engine.call_action_batch(&calls).await.expect("batched");
+    assert_eq!(tell(&outcomes), ["suspected_noop", "not_run NotSent"]);
+    assert_eq!(rig.sent(), ["set_value"]);
 }
 
 #[cfg(unix)]

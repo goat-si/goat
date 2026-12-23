@@ -87,12 +87,16 @@ An independent review of the code found no P0 and three P1 points, all fixed wit
 Also fixed from that review: a window or group title no longer counts as a row label, the clicked table cell is cleared after a batch, a
 mixed `Promise.all` group under a foreground lease goes one by one as before, and a pause in the middle of a batch is reported as a pause.
 
+A second round found one more P1, in the read-back that fixed point 2: it moved later steps to new tokens by role, name and ancestors only, so a
+Delete tied to one row could become another row's. Later steps now follow the read by the same relocation that stale recovery uses, anchor
+and repeated names included, and the host refuses a step whose element that read did not place. An old value that equals the wanted one no
+longer proves a later write, and a tall container beside a list no longer counts as a row.
+
 ## Verification
 
 - `cargo test -p goat2-host-cua`, `-p goat2-screen-cell`, `-p goat2-host-skills` and `-p goat2-host-mcp-catalog` pass, and clippy with `-D warnings` is clean.
 - `goat2-host-screen`: all pass except `direct_cdp::ops_wait::function::tests::a_function_wait_is_read_only_bounded_and_masked`, which fails the
   same way with that crate at `3c7479401e` on this machine.
 - Discipline reports 0 findings. The only ratchet over its limit is `host-core-src-lines`, which this change does not touch.
-- `goat2-host-mcp`: three tests that hand `/tmp/x` to the upload guard fail on this machine, because an unrelated file with that name and a
-  credential pattern in it exists here. The other tests pass.
+- `goat2-host-mcp`: three upload-guard tests fail on this machine for a reason outside this change. The other tests pass.
 - NOT RUN: a live app on macOS, Windows or a real Linux desktop, workspace-wide tests and clippy, and CI.
