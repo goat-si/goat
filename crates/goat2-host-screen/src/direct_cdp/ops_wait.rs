@@ -299,6 +299,46 @@ async fn value_met(
     }
 }
 
+fn shows_text(element: &Value, needle: &str) -> bool {
+    !out_of_sight(element)
+        && ["text", "name"]
+            .iter()
+            .any(|key| element[*key].as_str().is_some_and(|t| t.contains(needle)))
+}
+
+/// Whether text the observation shows is really in view. An element counts as in view when any part of it is, so for a
+/// long text only the page can say whether these words are. The names of elements and the text of frames, which its
+/// script does not read, keep the observation's answer, and so does text that overlaps a secret, which the page is
+/// never asked about.
+async fn text_in_view(handle: &TabHandle, observation: Option<&Value>, needle: &str) -> bool {
+    let Some(observation) = observation else {
+        return true;
+    };
+    let main_frame = &observation["frames"][0]["frameId"];
+    let own_text_only = observation["elements"].as_array().is_some_and(|all| {
+        all.iter().filter(|e| shows_text(e, needle)).all(|e| {
+            e["frameId"] == *main_frame && e["text"].as_str().is_some_and(|t| t.contains(needle))
+        })
+    });
+    let known = super::ops::known_secrets(handle)
+        .await
+        .map(|k| k.secret_values());
+    if !own_text_only || text_overlaps_secret(needle, known.as_deref()) {
+        return true;
+    }
+    let args = PageWaitArgs {
+        text: Some(needle.to_owned()),
+        ..Default::default()
+    };
+    let args = [serde_json::to_value(&args).unwrap_or(Value::Null)];
+    let place = handle
+        .call_world(scripts::PAGE_WAIT_FN, &args)
+        .await
+        .ok()
+        .and_then(|v| scripts::parse_page_wait_result(&v));
+    place.is_none_or(|p| p.reason.as_deref() != Some("text_offscreen"))
+}
+
 /// conditions.ts evaluateCondition over a status and an optional observation.
 pub(crate) fn evaluate_condition(
     status: (&str, &str, &str),
@@ -327,14 +367,7 @@ pub(crate) fn evaluate_condition(
         .unwrap_or_default();
     if met && let (Some(needle), Some(_)) = (&condition.text, observation) {
         // Text a person can see now, as on Desktop: never the page title, never text out of view or covered.
-        met = elements.iter().any(|e| {
-            !out_of_sight(e)
-                && ["text", "name"].iter().any(|key| {
-                    e[*key]
-                        .as_str()
-                        .is_some_and(|t| t.contains(needle.as_str()))
-                })
-        });
+        met = elements.iter().any(|e| shows_text(e, needle));
     }
     if met && let (Some(target), Some(_)) = (&condition.target, observation) {
         let element = find_target(&elements, target, selector_node);
@@ -466,6 +499,11 @@ async fn check_full(handle: &TabHandle, condition: &Condition) -> Option<Checked
             selector_node,
         )
         .await;
+    if checked.met
+        && let Some(needle) = &condition.text
+    {
+        checked.met = text_in_view(handle, observation.as_ref(), needle).await;
+    }
     Some(checked)
 }
 

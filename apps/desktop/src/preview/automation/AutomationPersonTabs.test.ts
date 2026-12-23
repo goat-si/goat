@@ -273,7 +273,7 @@ test("S10: emulation is cleared before the page counts as given back, and a new 
   h.setOnSend((method) => (method === "Emulation.clearDeviceMetricsOverride" ? new Promise((resolve) => (clear.go = () => resolve({}))) : undefined));
   await release(port, id(2));
   assert.equal(h.ports.isAgentTab(runtime), false);
-  while (clear.go === undefined) await new Promise((resolve) => setTimeout(resolve, 5));
+  while (clear.go === undefined) await flush();
   assert.ok(!h.calls.includes(`restore ${runtime}`));
   const claiming = claim(port, 5, runtime);
   await flush();
@@ -415,7 +415,7 @@ test("S10: what the agent set on a popup the person keeps is cleared too", async
   const before = h.sent.length;
   await release(port, id(4));
   const cleared = () => h.sent.slice(before).filter(([tab]) => tab === shown.tabId).map(([, method]) => method);
-  for (let i = 0; i < 100 && !h.calls.includes(`restore ${shown.tabId}`); i += 1) await new Promise((resolve) => setTimeout(resolve, 5));
+  for (let i = 0; i < 1_000 && !h.calls.includes(`restore ${shown.tabId}`); i += 1) await flush();
   assert.ok(cleared().includes("Emulation.clearDeviceMetricsOverride") && cleared().includes("Fetch.disable"), JSON.stringify(cleared()));
   assert.equal(shown.closed, false);
 });

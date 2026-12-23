@@ -482,7 +482,7 @@ impl RoutingTabPort {
                     .send_with_upload_roots(thread, request.clone(), deadline, upload_roots)
                     .await;
                 attempts.push(attempt(engine, &sent));
-                return self.settle(thread, thread_key, &plan, engine, previous, attempts, sent);
+                return self.settle(thread, &plan, engine, previous, attempts, sent);
             }
             let Some(external) = self.external(engine) else {
                 attempts.push(EngineAttempt {
@@ -507,7 +507,7 @@ impl RoutingTabPort {
                 continue;
             }
             // Opened, or possibly opened: the tab stays here and is never opened twice.
-            let sent = self.settle(thread, thread_key, &plan, engine, previous, attempts, sent);
+            let sent = self.settle(thread, &plan, engine, previous, attempts, sent);
             self.bind_chrome(&sent, chrome_auth);
             return sent;
         }
@@ -566,7 +566,6 @@ impl RoutingTabPort {
             let attempts = vec![attempt(&BrowserEngine::Builtin, &sent)];
             return self.settle(
                 thread,
-                thread_key,
                 &plan,
                 &BrowserEngine::Builtin,
                 previous,
@@ -589,7 +588,7 @@ impl RoutingTabPort {
                 reason: Some(routing::diagnosis_reason(&diagnosis)),
             }];
             let sent = refused(diagnosis_to_refusal(&diagnosis.state));
-            return self.settle(thread, thread_key, &plan, &engine, previous, attempts, sent);
+            return self.settle(thread, &plan, &engine, previous, attempts, sent);
         }
         let sent = external
             .send(
@@ -603,7 +602,7 @@ impl RoutingTabPort {
             )
             .await;
         let attempts = vec![attempt(&engine, &sent)];
-        let sent = self.settle(thread, thread_key, &plan, &engine, previous, attempts, sent);
+        let sent = self.settle(thread, &plan, &engine, previous, attempts, sent);
         self.bind_chrome(&sent, chrome_auth);
         sent
     }
@@ -647,7 +646,7 @@ impl RoutingTabPort {
             };
             let sent = self.builtin.send(thread, request, deadline).await;
             let attempts = vec![attempt(&engine, &sent)];
-            return self.settle(thread, thread_key, &plan, &engine, previous, attempts, sent);
+            return self.settle(thread, &plan, &engine, previous, attempts, sent);
         }
         let Some(external) = self.external(&engine) else {
             return refused(missing_engine(&engine));
@@ -669,22 +668,23 @@ impl RoutingTabPort {
         };
         let sent = external.send(thread_key, request, deadline).await;
         let attempts = vec![attempt(&engine, &sent)];
-        let sent = self.settle(thread, thread_key, &plan, &engine, previous, attempts, sent);
+        let sent = self.settle(thread, &plan, &engine, previous, attempts, sent);
         self.bind_chrome(&sent, chrome_auth);
         sent
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn settle(
         &self,
         thread: &ThreadId,
-        thread_key: &ScreenRelayThreadKey,
         plan: &routing::EnginePlan,
         engine: &BrowserEngine,
         previous: Option<BrowserEngine>,
         attempts: Vec<EngineAttempt>,
         sent: TabSend,
     ) -> TabSend {
+        let Some(thread_key) = self.builtin.thread_key(thread) else {
+            return sent;
+        };
         let opened = match &sent {
             TabSend::Answered(ScreenTabOutcome::Ok {
                 tab_ref: Some(tab), ..
