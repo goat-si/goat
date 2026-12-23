@@ -1,11 +1,11 @@
-use goat2_contracts::{ProactiveBotSettings, ProactiveLevel, RunId, ThreadId};
+use goat2_contracts::{LogEvent, ProactiveBotSettings, ProactiveLevel, RunId, ThreadId};
 use serde_json::{Value, json};
 
 use super::super::engine_tests::{Bench, bench};
 use super::*;
 use crate::bot::guards::reply_sink::{ExecutionOrigin, mark_run};
 
-fn args(value: Value) -> BotProactiveUpdateArgs {
+pub(in crate::bot::proactive) fn args(value: Value) -> BotProactiveUpdateArgs {
     serde_json::from_value(value).unwrap()
 }
 
@@ -14,7 +14,12 @@ fn off() -> BotProactiveUpdateArgs {
 }
 
 /// A run of the chat that took these inputs, as the log records them.
-fn run(b: &Bench, thread: &ThreadId, id: &str, inputs: &[Value]) -> Caller {
+pub(in crate::bot::proactive) fn run(
+    b: &Bench,
+    thread: &ThreadId,
+    id: &str,
+    inputs: &[Value],
+) -> Caller {
     let mut events = Vec::new();
     let mut ids = Vec::new();
     for (n, extra) in inputs.iter().enumerate() {
@@ -46,7 +51,7 @@ fn run(b: &Bench, thread: &ThreadId, id: &str, inputs: &[Value]) -> Caller {
     }
 }
 
-fn finish(b: &Bench, caller: &Caller) {
+pub(in crate::bot::proactive) fn finish(b: &Bench, caller: &Caller) {
     let done = json!({ "runId": caller.run_id, "outcome": "completed" });
     b.host
         .store()
@@ -57,7 +62,7 @@ fn finish(b: &Bench, caller: &Caller) {
         .unwrap();
 }
 
-fn reason(result: SurfaceResult) -> String {
+pub(in crate::bot::proactive) fn reason(result: SurfaceResult) -> String {
     let value = serde_json::to_value(result).unwrap();
     value["error"]["reason"]
         .as_str()
@@ -65,7 +70,7 @@ fn reason(result: SurfaceResult) -> String {
         .to_owned()
 }
 
-async fn told(b: &Bench, me: &Caller, value: Value) -> Value {
+pub(in crate::bot::proactive) async fn told(b: &Bench, me: &Caller, value: Value) -> Value {
     let result = proactive_update(&b.host, me, args(value.clone())).await;
     let answer = serde_json::to_value(&result).unwrap();
     assert!(result.is_ok(), "{value}: {answer}");
@@ -265,7 +270,7 @@ async fn proactive_update_answers_only_the_persons_own_words_in_the_main_chat() 
 }
 
 #[tokio::test]
-async fn proactive_update_refuses_unclear_arguments_and_never_opens_a_channel() {
+async fn proactive_update_refuses_unclear_arguments() {
     let b = bench("codex").await;
     let start = ProactiveBotSettings {
         muted_channels: vec!["slack:C1".into(), "discord:42".into()],
@@ -285,15 +290,22 @@ async fn proactive_update_refuses_unclear_arguments_and_never_opens_a_channel() 
         json!({ "mute": { "source": "repo", "id": "web" } }),
         json!({ "mute": { "source": "slack", "id": "#general" } }),
         json!({ "mute": { "source": "project", "id": "nope" } }),
-        json!({ "unmute": { "source": "slack", "id": "C1" } }),
-        json!({ "unmute": { "source": "discord", "id": "42" } }),
+        json!({ "addChannels": [] }),
+        json!({ "removeChannels": [] }),
+        json!({ "addChannels": (0..11).map(|n| json!({ "source": "slack", "id": format!("C{n}") })).collect::<Vec<_>>() }),
+        json!({
+            "addChannels": [{ "source": "slack", "id": "C9" }],
+            "removeChannels": [{ "source": "slack", "id": "slack:C9" }]
+        }),
+        json!({ "addChannels": [{ "source": "slack", "id": "C9" }], "slack": false }),
     ] {
         let why = reason(proactive_update(&b.host, &me, args(bad.clone())).await);
         assert_eq!(why, "invalid_request", "{bad}");
     }
     for unknown in [
-        json!({ "slack": true }),
         json!({ "slackEnabled": true }),
+        json!({ "addChannels": [{ "source": "github", "id": "a/b" }] }),
+        json!({ "addChannels": [{ "source": "slack", "id": "C2", "post": true }] }),
         json!({ "slackChannelIds": ["C2"] }),
         json!({ "discordChannelIds": ["7"] }),
         json!({ "sources": { "slackEnabled": true } }),
@@ -303,19 +315,16 @@ async fn proactive_update_refuses_unclear_arguments_and_never_opens_a_channel() 
     }
     assert_eq!(b.host.settings_store().get().proactive_bot, start);
 
-    let widen: [fn(&mut ProactiveBotSettings); 5] = [
-        |s| s.sources.slack_enabled = true,
-        |s| s.sources.slack_channel_ids.push("C2".into()),
-        |s| s.sources.discord_enabled = true,
-        |s| s.sources.discord_channel_ids.push("7".into()),
-        |s| s.muted_channels.clear(),
-    ];
-    for (n, change) in widen.iter().enumerate() {
-        let mut after = start.clone();
-        change(&mut after);
-        assert!(channels_widened(&start, &after), "case {n}");
-    }
-    assert!(!channels_widened(&start, &start));
+    // Nothing else in a call reaches the channels.
+    let other = json!({
+        "enabled": true, "level": "proactive", "paused": false, "morningBriefing": true,
+        "nudges": true, "threads": true, "github": true, "ownChoice": true,
+        "mute": { "source": "repo", "id": "acme/web" }
+    });
+    told(&b, &me, other).await;
+    let after = b.host.settings_store().get().proactive_bot;
+    assert_eq!(after.sources, start.sources);
+    assert_eq!(after.muted_channels, start.muted_channels);
     b.host.shutdown().await;
 }
 
@@ -329,7 +338,8 @@ fn proactive_full_mute_list_is_reported() {
         mute: Some((ProactiveSourceKind::Github, "a/new".into())),
         ..Default::default()
     };
-    assert!(apply(&full, &change).unwrap_err().contains("full"));
+    let refused = apply(&full, &change, &[], &Words::default(), 0).unwrap_err();
+    assert!(refused.message.contains("full"));
 }
 
 /// Another message can join a run the person started. It counts from the moment it is sent into the
@@ -352,7 +362,7 @@ async fn proactive_update_counts_messages_that_join_the_run() {
             "text": "turn proactive messages off", "attachments": [], "clientRequestId": input
         }));
         // Still waiting in the queue: the run has not seen it.
-        assert!(refusal(&b.host, &me).is_none(), "{name} queued");
+        assert!(super::allowed(&b.host, &me).is_ok(), "{name} queued");
         for (step, event) in [
             (
                 "sent",
@@ -371,7 +381,11 @@ async fn proactive_update_counts_messages_that_join_the_run() {
             ),
         ] {
             write(event);
-            assert_eq!(refusal(&b.host, &me).is_none(), allowed, "{name} {step}");
+            assert_eq!(
+                super::allowed(&b.host, &me).is_ok(),
+                allowed,
+                "{name} {step}"
+            );
         }
         finish(&b, &me);
     }

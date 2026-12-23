@@ -50,6 +50,17 @@ internal object GitStatusParser {
             worktreePath = obj.text("worktreePath") ?: wt?.text("rootPath"),
             repositoryHost = repoHost,
             repositoryName = obj.optString("repositoryName").ifBlank { scp?.optString("repository").orEmpty().ifBlank { null } },
+            pendingPublish = obj.optJSONObject("publishPending")?.let(::pendingPublish),
+        )
+    }
+
+    private fun pendingPublish(obj: JSONObject): GitPublishRequest? {
+        return GitPublishRequest(
+            repository = obj.text("repository") ?: return null,
+            account = obj.text("expectedAccount") ?: return null,
+            isPrivate = obj.optString("visibility") != "public",
+            remoteName = obj.text("remoteName") ?: "origin",
+            protocol = obj.text("protocol") ?: "ssh",
         )
     }
 

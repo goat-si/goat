@@ -964,4 +964,33 @@ describe("PreviewSessionPicture live computer-use frames", () => {
     expect(remaining[0]!.textContent).toContain("TextEdit");
     expect(remaining[0]!.textContent).toContain("App closed");
   });
+
+  it("fades an unpinned browser card 1.5s after its tab is gone, not between two live steps", async () => {
+    vi.useFakeTimers();
+    const tab: PreviewCard = { id: "tab-gone", threadId: "t-1", runId: "run-1", target: "example.test", tabId: "tab-1", thread: "Draft", status: "stopped", keepLive: true, kind: "browser" };
+    const { fake, container } = await mountWithFakeHost([tab]);
+    const emit = (event: Parameters<FakeHost["emitPreviewFrame"]>[1]) => act(async () => { fake.emitPreviewFrame("t-1", event); await flushMicrotasks(); });
+    const pass = (ms: number) => act(async () => { vi.advanceTimersByTime(ms); await flushMicrotasks(); });
+    // Between two steps the finished card keeps its live page and stays.
+    await emit({ type: "frame", seq: 1, width: 320, height: 200, mime: "image/jpeg", data: JPEG_1, capturedAt: Date.now() });
+    await pass(2_000);
+    expect(container.querySelectorAll("article")).toHaveLength(1);
+
+    await emit({ type: "unavailable", reason: "windowGone" });
+    expect(container.querySelector("article")?.getAttribute("data-auto-dismissing")).toBe("true");
+    await pass(1_400);
+    expect(container.querySelectorAll("article")).toHaveLength(1);
+    await pass(150);
+    expect(container.querySelectorAll("article")).toHaveLength(0);
+  });
+
+  it("keeps a pinned browser card whose tab is gone", async () => {
+    vi.useFakeTimers();
+    const tab: PreviewCard = { id: "tab-pinned", threadId: "t-1", runId: "run-1", target: "example.test", tabId: "tab-1", thread: "Draft", status: "stopped", keepLive: true, kind: "browser" };
+    const { fake, container } = await mountWithFakeHost([tab]);
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Pin"]')?.click());
+    await act(async () => { fake.emitPreviewFrame("t-1", { type: "unavailable", reason: "windowGone" }); await flushMicrotasks(); });
+    await act(async () => { vi.advanceTimersByTime(5_000); await flushMicrotasks(); });
+    expect(container.querySelectorAll("article")).toHaveLength(1);
+  });
 });

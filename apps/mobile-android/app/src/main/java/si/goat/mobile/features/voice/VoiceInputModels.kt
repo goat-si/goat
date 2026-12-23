@@ -310,6 +310,9 @@ interface VoiceTranscriber {
     suspend fun requestPermission(): VoicePermission
     suspend fun prepare(locale: String)
     suspend fun record(forDurationSeconds: Int)
+
+    /** Gets the loudness in dBFS while a recording runs, from a thread of the recorder. Null stops that. */
+    fun setMeterListener(listener: ((db: Double) -> Unit)?) = Unit
     suspend fun stop(): String?
     suspend fun transcribe(uri: String, locale: String): String
     fun release(uri: String?)

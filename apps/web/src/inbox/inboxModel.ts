@@ -171,9 +171,9 @@ export function resolveInboxItemMeta(
 
 /**
  * The thread's own open request behind an inbox item. Another machine's ask is listed as a summary without a request
- * id, so its question, resend, sign-in, secret or handoff is the thread's open request of the same kind: the one the
- * card already shows while it is open, else the newest with the same summary, else the newest (the host lists the
- * thread's newest ask and shortens a long summary).
+ * id, so it is the thread's open request of the same kind: the one the card already shows while it is open, else the
+ * newest with the same summary, else the newest (the host lists the thread's newest ask and shortens a long summary).
+ * The card shows that request's own words, so an approval or decision is never answered from its summary.
  */
 export function liveRequestForItem(
   item: DecisionItem,
@@ -184,7 +184,7 @@ export function liveRequestForItem(
   const own = open.find((r) => r.requestId === meta.requestId);
   if (own) return own;
   const { hostItem } = meta;
-  if (item.kind !== "user_input" || hostItem === undefined || hasAuthoritativeHostRequestId(hostItem)) return null;
+  if (item.kind === "handoff" || hostItem === undefined || hasAuthoritativeHostRequestId(hostItem)) return null;
   const sameKind = open.filter((r) => r.kind === hostItem.kind);
   return (
     sameKind.find((r) => r.requestId === shownRequestId) ??
@@ -193,6 +193,9 @@ export function liveRequestForItem(
     null
   );
 }
+
+/** A full-access escalation (host bot/escalation.rs): only a person in the app of the asking machine may answer it. */
+export const isOwnerMachineOnlyRequest = (requestId: string): boolean => requestId.startsWith("escalation_");
 
 export function cardRowCategory(
   row: InboxCardRow,

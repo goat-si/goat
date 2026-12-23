@@ -162,14 +162,15 @@ describe("another machine's asks, answered from the Inbox", () => {
     const cardsSub = sent("subscribe_cards")[0]!;
     transport.emit({ type: "card_changed", subId: cardsSub.subId, card: makeCard("far", 1, { status: "needs_you", openAsks: 1, needsYou: { kind, summary } as ThreadCard["needsYou"], machine }) });
     transport.emit({ type: "cards_caught_up", subId: cardsSub.subId, cursor: { epoch: "e", cardSeq: 1 } });
-    for (const sub of sent("subscribe_host_status")) transport.emit({ type: "host_status", subId: sub.subId, remoteThreadCommands: true } as unknown as HostFrame);
+    for (const sub of sent("subscribe_host_status")) transport.emit({ type: "host_status", subId: sub.subId, remoteThreadCommands: true, remoteSecretAnswers: true } as unknown as HostFrame);
     const host = document.createElement("div");
     document.body.appendChild(host);
     const root = createRoot(host);
     act(() => root.render(createElement(HostProvider, { value: { client, now: () => new Date("2026-12-06T01:15:00Z"), desktop: false, build: null },
       children: [createElement(InboxBridge, { key: "bridge" }), createElement(InboxScreen, { key: "screen", onOpenThread: () => {} })] })));
     const list = (title: string) => act(() => transport.emit({ type: "inbox", subId: sent("subscribe_inbox").at(-1)!.subId, items: [{
-      id: "pending:far:remote-peer-a-" + kind, machine, source: "pending_request", kind, counted: true, dock: null, from: { threadId: "far", threadTitle: "Far" },
+      // A decision is listed as a durable one, any other ask as a pending request (ws/feeds_inbox.rs).
+      id: (kind === "decision" ? "decision" : "pending") + ":far:remote-peer-a-" + kind, machine, source: kind === "decision" ? "decision" : "pending_request", kind, counted: true, dock: null, from: { threadId: "far", threadTitle: "Far" },
       title, context: "", options: [], recommended: null, expiresAt: null, status: "open", answer: null, answeredBy: null,
       createdAt: at, updatedAt: at, humanRequired: false, routedTo: "person", truncated: true,
     }] } as unknown as HostFrame));
@@ -204,7 +205,13 @@ describe("another machine's asks, answered from the Inbox", () => {
       });
     };
     const opened = (requestId: string, runId: string, context?: string, asked = summary) => ({ type: "request.opened", requestId, runId, itemId: null, kind, summary: asked, ...(context ? { context } : {}) });
-    return { host, sent, list, emitLines, failThread, opened, option: (value: string) => host.querySelector<HTMLButtonElement>("[data-inbox-option='" + value + "']")!,
+    /** The host's answer to the newest frame of this type. */
+    const answer = (type: ClientFrame["type"], result: Record<string, unknown>) => act(async () => {
+      const frame = sent(type).at(-1) as { readonly reqId?: string } | undefined;
+      transport.emit({ type: "command_result", reqId: frame?.reqId, ...result } as unknown as HostFrame);
+      await Promise.resolve();
+    });
+    return { host, sent, list, emitLines, failThread, opened, answer, option: (value: string) => host.querySelector<HTMLButtonElement>("[data-inbox-option='" + value + "']")!,
       submit: () => host.querySelector<HTMLButtonElement>("[data-inbox-submit]")!,
       close: () => { act(() => root.unmount()); client.close(); } };
   }
@@ -286,6 +293,150 @@ describe("another machine's asks, answered from the Inbox", () => {
     await inbox.emitLines(inbox.opened("signin:codex", "r1"));
     await act(async () => accept().click());
     expect(inbox.sent("resolve_request")).toEqual([expect.objectContaining({ threadId: "far", requestId: "signin:codex", outcome: "accept" })]);
+    inbox.close();
+  });
+
+  const approve = (inbox: ReturnType<typeof mountRemoteAsk>, outcome: string) => inbox.host.querySelector<HTMLButtonElement>("[data-inbox-approval-action='" + outcome + "']")!;
+  const choices = [{ id: "keep", label: "Keep", consequence: "Nothing changes." }, { id: "purge", label: "Purge", consequence: "Files are deleted." }];
+  const secret = { kind: "secret", label: "Deploy token", reason: "Release upload" };
+  const handoff = { target: { kind: "browser", tabId: "tab-1" }, title: "Finish a step", location: "The agent's browser tab" };
+
+  it("enables an approval once its thread names it, and sends the thread's own request to its machine", async () => {
+    const inbox = mountRemoteAsk("approval");
+    expect(approve(inbox, "accept").disabled).toBe(true);
+    // A summary is not a dead provider: the card says its details are still to come.
+    expect(inbox.host.querySelector("[data-inbox-details-pending]")).not.toBeNull();
+    expect(inbox.host.textContent).not.toContain("Provider process is gone");
+
+    await inbox.emitLines(inbox.opened("ap-1", "r1", "rm -rf build"));
+    expect(inbox.host.querySelector("[data-inbox-approval-card='ap-1']")?.textContent).toContain("rm -rf build");
+    expect(inbox.host.querySelector("[data-inbox-details-pending]")).toBeNull();
+    await act(async () => approve(inbox, "accept").click());
+    expect(inbox.sent("resolve_request")).toEqual([expect.objectContaining({ threadId: "far", requestId: "ap-1", outcome: "accept", machine: expect.objectContaining({ nodeId: "peer-a" }) })]);
+    inbox.close();
+  });
+
+  it("shows a decision's options once its thread names it, and sends the choice to its machine", async () => {
+    const inbox = mountRemoteAsk("decision");
+    expect(inbox.host.querySelector("[data-inbox-option]")).toBeNull();
+    await inbox.emitLines({ ...inbox.opened("dec-1", "r1", "The disk is full."), options: choices, recommended: "keep" });
+    expect(inbox.host.querySelector("[data-inbox-decision-card='dec-1']")?.textContent).toContain("The disk is full.");
+    act(() => inbox.option("purge").click());
+    await act(async () => inbox.submit().click());
+    expect(inbox.sent("resolve_request")).toEqual([expect.objectContaining({ threadId: "far", requestId: "dec-1", outcome: "decided", optionId: "purge", machine: expect.objectContaining({ nodeId: "peer-a" }) })]);
+    inbox.close();
+  });
+
+  it("keeps the approval on screen when the thread asks for another one, then shows the next", async () => {
+    const inbox = mountRemoteAsk("approval");
+    await inbox.emitLines(inbox.opened("ap-1", "r1", "ls"));
+    await inbox.emitLines(inbox.opened("ap-2", "r2", "rm -rf /", "Delete everything?"));
+    inbox.list("Delete everything?");
+    expect(inbox.host.querySelector("[data-inbox-approval-card='ap-1']")?.textContent).toContain("ls");
+    await act(async () => approve(inbox, "accept").click());
+    expect(inbox.sent("resolve_request")).toEqual([expect.objectContaining({ requestId: "ap-1" })]);
+    await inbox.emitLines({ type: "request.resolved", requestId: "ap-1", outcome: "accept" });
+    expect(inbox.host.querySelector("[data-inbox-approval-card='ap-2']")).not.toBeNull();
+    inbox.close();
+  });
+
+  it("keeps a decision's choice while a newer one waits, and never carries it over", async () => {
+    const inbox = mountRemoteAsk("decision");
+    await inbox.emitLines({ ...inbox.opened("dec-1", "r1"), options: choices });
+    act(() => inbox.option("purge").click());
+    await inbox.emitLines({ ...inbox.opened("dec-2", "r2", undefined, "Delete the archive?"), options: choices });
+    inbox.list("Delete the archive?");
+    expect(inbox.host.querySelector("[data-inbox-decision-card='dec-1']")).not.toBeNull();
+    expect(inbox.option("purge").getAttribute("data-selected")).toBe("true");
+    await inbox.emitLines({ type: "request.resolved", requestId: "dec-1", outcome: "cancel" });
+    expect(inbox.host.querySelector("[data-inbox-decision-card='dec-2']")).not.toBeNull();
+    expect(inbox.host.querySelector("[data-inbox-option][data-selected='true']")).toBeNull();
+    expect(inbox.submit().disabled).toBe(true);
+    inbox.close();
+  });
+
+  it("sends a full-access escalation back to its own machine's app", async () => {
+    const inbox = mountRemoteAsk("approval");
+    await inbox.emitLines(inbox.opened("escalation_abc", "r1", "Send to a full-access thread"));
+    expect(inbox.host.querySelector("[data-inbox-owner-only]")?.textContent).toContain("Answer this in GOAT on Peer A");
+    expect(inbox.host.querySelector("[data-inbox-approval-card='escalation_abc']")?.textContent).toContain("Send to a full-access thread");
+    expect(inbox.host.querySelectorAll("[data-inbox-approval-action]:not(:disabled)")).toHaveLength(0);
+    inbox.close();
+  });
+
+  it("takes over a handoff with the thread's raw id and its machine", async () => {
+    const inbox = mountRemoteAsk("handoff");
+    await inbox.emitLines({ ...inbox.opened("ho-1", "r1"), handoff });
+    const button = inbox.host.querySelector<HTMLButtonElement>("[data-handoff-take-over]")!;
+    // A handoff's actions arm after the clickjacking delay (#5152).
+    await vi.waitFor(() => expect(button.disabled).toBe(false), { timeout: 5_000 });
+    await act(async () => button.click());
+    expect(inbox.sent("handoff_take_over")).toEqual([expect.objectContaining({ threadId: "far", requestId: "ho-1", machine: expect.objectContaining({ nodeId: "peer-a" }) })]);
+    inbox.close();
+  });
+
+  it("answers a secret request with the thread's raw id and its machine", async () => {
+    const inbox = mountRemoteAsk("secret");
+    await inbox.emitLines({ ...inbox.opened("sec-1", "r1"), secret });
+    const decline = [...inbox.host.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Decline")!;
+    await act(async () => decline.click());
+    expect(inbox.sent("answer_secret_request")).toEqual([expect.objectContaining({ threadId: "far", requestId: "sec-1", answer: { type: "decline" }, machine: expect.objectContaining({ nodeId: "peer-a" }) })]);
+    inbox.close();
+  });
+
+  it("lets another answer go after the person left the card, and keeps the key for the same one", async () => {
+    const inbox = mountRemoteAsk("resend");
+    await inbox.emitLines(inbox.opened("resend:r1", "r1"));
+    const keys = () => inbox.sent("resolve_request").map((f) => (f as { readonly clientRequestId?: string }).clientRequestId);
+    const unknown = { ok: false, error: { code: "unknown_outcome", reason: "no_answer", message: "No answer yet.", retryable: false } };
+    act(() => inbox.option("Drop").click());
+    await act(async () => inbox.submit().click());
+    await inbox.answer("resolve_request", unknown);
+    // Leaving the card loses what was typed or chosen there, so the held answer can no longer be asked for word by word.
+    const reopen = async () => {
+      act(() => inbox.host.querySelector<HTMLButtonElement>("[data-inbox-filter='decisions']")!.click());
+      expect(inbox.host.querySelector("[data-inbox-question-card]")).toBeNull();
+      act(() => inbox.host.querySelector<HTMLButtonElement>("[data-inbox-filter='all']")!.click());
+      await inbox.emitLines();
+    };
+    await reopen();
+    act(() => inbox.option("Drop").click());
+    await act(async () => inbox.submit().click());
+    expect(keys()[1]).toBe(keys()[0]);
+    await inbox.answer("resolve_request", unknown);
+
+    await reopen();
+    act(() => inbox.option("Resend").click());
+    await act(async () => inbox.submit().click());
+    expect(keys()).toHaveLength(3);
+    expect(keys()[2]).not.toBe(keys()[0]);
+    inbox.close();
+  });
+
+  it("retries an answer whose outcome is unknown with the same command key, and holds back a different one", async () => {
+    const inbox = mountRemoteAsk("resend");
+    await inbox.emitLines(inbox.opened("resend:r1", "r1"));
+    const keys = () => inbox.sent("resolve_request").map((f) => (f as { readonly clientRequestId?: string }).clientRequestId);
+    const unknown = { ok: false, error: { code: "unknown_outcome", reason: "no_answer", message: "No answer from Peer A yet.", retryable: false } };
+    act(() => inbox.option("Drop").click());
+    await act(async () => inbox.submit().click());
+    await inbox.answer("resolve_request", unknown);
+
+    act(() => inbox.option("Resend").click());
+    await act(async () => inbox.submit().click());
+    expect(keys()).toHaveLength(1);
+    expect(inbox.host.querySelector("[data-inbox-error]")?.textContent).toContain("may already have been applied");
+
+    act(() => inbox.option("Drop").click());
+    await act(async () => inbox.submit().click());
+    expect(keys()).toHaveLength(2);
+    expect(keys()[1]).toBe(keys()[0]);
+
+    // A definite refusal settles it: the next try is a new command.
+    await inbox.answer("resolve_request", { ok: false, error: { code: "unavailable", reason: "remote_unreachable", message: "Offline.", retryable: true } });
+    await act(async () => inbox.submit().click());
+    expect(keys()).toHaveLength(3);
+    expect(keys()[2]).not.toBe(keys()[0]);
     inbox.close();
   });
 });

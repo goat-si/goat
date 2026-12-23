@@ -720,6 +720,11 @@ pub struct ServerProviderEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub code_mode_note: Option<String>,
+    /// Whether this account can take work and, if not, why and until when. Absent while the account is open
+    /// with nothing to say, on an older host, and before the first check.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub account_health: Option<crate::ProviderAccountHealth>,
 }
 
 fn deserialize_true<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {

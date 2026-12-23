@@ -151,12 +151,17 @@ async fn dial_ops_and_features_need_an_opener() {
 }
 
 #[tokio::test]
-async fn an_unverified_dial_never_reaches_the_opener() {
+async fn a_dial_without_the_check_reaches_the_opener() {
     let mut n = node(&["wss://relay.example"], None, |_| {}).await;
     let mut c = Client::connect(&n.s).await;
     c.send(&n.dial_line("service.dial", "")).await;
-    assert_eq!(c.line().await, UNVERIFIED);
-    assert!(n.opens.try_recv().is_err());
+    let (req, _remote) = n.accept("wss://relay.example").await;
+    assert_eq!(req.target, Target::Service("echo".into()));
+    let ready: serde_json::Value = serde_json::from_slice(&c.line().await).unwrap();
+    assert_eq!(
+        (&ready["t"], &ready["impl"]),
+        (&json!("ready"), &json!("rust"))
+    );
 }
 
 #[tokio::test]

@@ -113,6 +113,12 @@ impl UnifiedBotChannelsManager {
             .fold(SlackToolGate::default(), SlackToolGate::union)
     }
 
+    /// The transport of a one-click workspace and its lease, for the proactive reader. None while
+    /// this host does not hold it.
+    pub fn managed_slack_io(&self, connection_id: &str) -> Option<(Arc<dyn SlackToolIo>, u64)> {
+        live_io(&self.supervisor().deps, connection_id)
+    }
+
     pub fn managed_slack_gate_for(&self, target: &Target) -> SlackToolGate {
         active(&self.supervisor().deps, &target.connection_id)
             .filter(|w| self.slack().authorizes_tool_target(&w.cfg, target))

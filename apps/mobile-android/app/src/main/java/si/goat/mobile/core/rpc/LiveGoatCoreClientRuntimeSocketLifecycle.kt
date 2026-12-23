@@ -265,13 +265,14 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
             val parsedEnv = HostScopedThreadId.parse(scopedKey, rt.activeEnvironmentId.orEmpty()).environmentId
             return parsedEnv == envId || rt.resolveRouteTarget(parsedEnv)?.transportEnvironmentId == envId
         }
-        rt.subscribedThreads.removeAll { belongsToHub(it) }
-        rt.threadSubIdsByScopedId.keys.removeAll { belongsToHub(it) }
+        // The connection that carries a subscription decides. A paired computer can also be subscribed through a hub.
+        val carriers = rt.threadSubIdsByScopedId.mapValues { it.value.first }
+        fun wentAway(scopedKey: String) = carriers[scopedKey]?.let { it == envId } ?: belongsToHub(scopedKey)
+        rt.subscribedThreads.removeAll { wentAway(it) }
+        rt.threadSubIdsByScopedId.keys.removeAll { wentAway(it) }
         for ((scopedKey, flow) in rt.threadFlows) {
-            if (belongsToHub(scopedKey)) {
-                rt.streamingDeltaFlows[scopedKey]?.value = ""
-                flow.update { cur -> if (cur == null || (!cur.isStreaming && cur.isOffline)) cur else cur.copy(isStreaming = false, isOffline = true) }
-            }
+            // Only the connection is gone. The log says whether the turn ended, once it is back.
+            if (wentAway(scopedKey)) flow.update { cur -> if (cur == null || cur.isOffline) cur else cur.copy(isOffline = true) }
         }
         rt.rpc.failPendingRpcsForEnvironment(envId, "Host connection closed (${closeCode ?: 1006}).")
         rt.frames.onEnvironmentDisconnected(envId)
@@ -502,6 +503,11 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
                     continue
                 }
                 val threadScope = sub.scopeId.removePrefix("thread:").takeIf { sub.topic == LiveGoatCoreClient.TOPIC_SUBSCRIBE_THREAD && it != sub.scopeId }
+                val carrier = threadScope?.let { rt.threadSubIdsByScopedId[it]?.first }
+                if (carrier != null && carrier != id && rt.attachedSockets.containsKey(carrier)) {
+                    rt.rpcCoordinator.removeScope(id, sub.scopeId) // It lives on another connection now.
+                    continue
+                }
                 // Its messages come first, as when it is opened. The live subscription follows once they are there.
                 if (!replaceSubscriptions && threadScope != null && rt.screenThreads[threadScope] == true && rt.outboxSync.needsPage(threadScope)) {
                     rt.rpcCoordinator.removeScope(id, sub.scopeId)

@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b25h_message_too_large">Esta mensagem é grande demais para ser carregada aqui.</string>
+</resources>

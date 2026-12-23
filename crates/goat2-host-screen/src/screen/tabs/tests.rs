@@ -154,8 +154,8 @@ fn desktop(request: &ScreenTabRequest) -> Option<ScreenTabOutcome> {
         ScreenTabRequest::Observe { .. } => ok(Some(page())),
         ScreenTabRequest::Screenshot { .. } => ok(Some(json!({
             "base64": sample_png_base64(),
-            "width": 1280,
-            "height": 800,
+            "width": 1280, "pixelWidth": 1280,
+            "height": 800, "pixelHeight": 800,
         }))),
         ScreenTabRequest::Logs { .. } => ok(Some(
             json!({"version":1,"entries":[{"seq":3,"timestamp":1,"kind":"console.log","text":"ready"}],
@@ -1034,7 +1034,7 @@ async fn observe_truncates_giant_ascii_page_to_fit_return_bytes() {
     );
     let text = v["indexedText"].as_str().expect("indexedText string");
     assert!(text.starts_with("[1] heading \"Top Stories\""));
-    assert!(text.ends_with("…[truncated]"));
+    assert!(text.contains("…[truncated]"));
     assert!(v["elements"].as_array().is_some_and(|a| !a.is_empty()));
 
     // Also verify end-to-end through a real cell invocation.
@@ -1215,12 +1215,17 @@ async fn observe_truncates_large_elements_array_to_fit_return_bytes() {
         "expected trimmed elements, got {}",
         kept.len()
     );
-    for (idx, el) in kept.iter().enumerate() {
-        assert_eq!(el["index"], json!(idx + 1));
-    }
+    // The first and the last rows, in order, without a stretch in the middle.
+    let numbers: Vec<u64> = kept.iter().filter_map(|e| e["index"].as_u64()).collect();
+    assert_eq!(numbers.len(), kept.len());
+    assert!(numbers.is_sorted_by(|a, b| a < b));
+    assert_eq!((numbers[0], numbers[numbers.len() - 1]), (1, 1_200));
+    let jumps = numbers.windows(2).filter(|w| w[1] != w[0] + 1).count();
+    assert_eq!(jumps, 1);
     let text = v["indexedText"].as_str().expect("indexedText string");
     assert!(text.contains("[1] link \"Item 1\""));
-    assert!(!text.contains("[1200] link"));
+    assert!(text.contains("[1200] link"));
+    assert!(!text.contains("[600] link"));
     assert!(serde_json::to_vec(&reply["result"]).unwrap().len() <= return_bytes);
 
     // End-to-end cell execution confirms kept elements resolve via o.ref(1) and trimmed ones do not.
@@ -1233,7 +1238,7 @@ async fn observe_truncates_large_elements_array_to_fit_return_bytes() {
             const o = await t.observe(); \
             const first = o.ref(1); \
             let missingCode = null; \
-            try { o.ref(1200); } catch (e) { missingCode = e.code; } \
+            try { o.ref(600); } catch (e) { missingCode = e.code; } \
             return ({ truncated: o.truncated, hasFirst: Boolean(first), missingCode })",
     )
     .await;
@@ -1420,7 +1425,7 @@ async fn read_page_on_giant_cjk_page_truncates_utf8_safely_within_return_bytes()
         "read-cjk",
         "const t = await screen.openTab({url:'https://sports.naver.com'}); \
             const r = await t.read(); \
-            return { truncated: r.truncated, len: r.text.length, startsWith: r.text.startsWith('안세영') }",
+            return { truncated: r.truncated, len: r.text.length, startsWith: r.text.startsWith('안세영'), gap: r.text.includes('left out ...]') }",
     )
     .await;
     assert_eq!(res.frame["status"], json!("completed"), "{}", res.frame);
@@ -1436,6 +1441,8 @@ async fn read_page_on_giant_cjk_page_truncates_utf8_safely_within_return_bytes()
         "{}",
         res.frame
     );
+    // The middle is what goes: both ends of the page are there.
+    assert_eq!(res.frame["value"]["gap"], json!(true), "{}", res.frame);
     assert!(res.frame["value"]["len"].as_u64().unwrap_or(0) > 1_000);
     let forwarded = seen_max_chars
         .lock()
@@ -1673,18 +1680,24 @@ async fn browser_cursor_high_dpi_normalizes_point_by_screenshot_and_ref_by_css_a
         "cell-dpi",
         "const t = await screen.openTab({url:'http://localhost:3000'}); \
              const obs = await t.observe({ screenshot: true }); \
-             await t.hover(obs.ref(1)); \
              await t.click({ x: 1280, y: 800, coordinateSpace: 'screenshot' }); \
              await t.screenshot({ region: { x: 100, y: 100, width: 200, height: 100 } }); \
-             await t.click({ x: 1280, y: 800, coordinateSpace: 'screenshot' }); \
-             const obs2 = await t.observe(); \
+             const whole = { observationId: obs.image.observationId, regionId: obs.image.regionId }; \
+             await t.click({ x: 1280, y: 800, coordinateSpace: 'screenshot', ...whole }); \
+             await t.click({ x: 200, y: 100, coordinateSpace: 'screenshot' }); \
+             const obs2 = await t.observe({ diff: false }); \
              await t.hover(obs2.ref(1)); \
+             const obs3 = await t.observe({ diff: false }); \
+             await t.hover(obs3.ref(1)); \
+             await t.screenshot(); \
              await t.navigate('http://localhost:3000/next'); \
-             await t.click({ x: 640, y: 400, coordinateSpace: 'screenshot' }); \
-             return true;",
+             try { await t.click({ x: 640, y: 400, coordinateSpace: 'screenshot' }); return 'clicked'; } \
+             catch (e) { return [e.code, e.nothingSent]; }",
     )
     .await;
     assert_eq!(res.frame["status"], json!("completed"), "{}", res.frame);
+    // Pixels of the page before the navigation name nothing on the new one.
+    assert_eq!(res.frame["value"], json!(["stale_reference", true]));
 
     let recorded = events.lock().unwrap().clone();
     let acting_points: Vec<_> = recorded
@@ -1709,10 +1722,10 @@ async fn browser_cursor_high_dpi_normalizes_point_by_screenshot_and_ref_by_css_a
         "region crop must not clobber full-tab screenshot viewport: {:?}",
         acting_points[1]
     );
-    // Click 3 (after navigate on same tab.generation): keeps screenshot_viewport -> (640/2560, 400/1600) = (0.25, 0.25).
+    // Click 3: the middle of the crop (CSS 100..300 by 100..200) -> (200/1280, 150/800).
     assert!(
-        (acting_points[2].fx - 0.25).abs() < 1e-6 && (acting_points[2].fy - 0.25).abs() < 1e-6,
-        "navigate without generation bump must preserve screenshot pixel normalization: {:?}",
+        (acting_points[2].fx - 0.15625).abs() < 1e-6 && (acting_points[2].fy - 0.1875).abs() < 1e-6,
+        "a pixel of the crop must count from the crop's place on the page: {:?}",
         acting_points[2]
     );
 
@@ -1746,6 +1759,7 @@ async fn browser_cursor_high_dpi_normalizes_point_by_screenshot_and_ref_by_css_a
         url_stale: false,
         viewport: Some((1280.0, 800.0)),
         screenshot_viewport: Some((1, 2560.0, 1600.0)),
+        shots: std::collections::VecDeque::new(),
         element_centers: std::collections::HashMap::new(),
         element_bounds: std::collections::HashMap::new(),
         last_point: None,
@@ -3021,9 +3035,11 @@ async fn tab_screenshot_supports_region_jpeg_quality_and_dimensions() {
     assert_eq!(shot["mimeType"], "image/jpeg");
     assert_eq!(shot["pixelWidth"], 32);
     assert_eq!(shot["pixelHeight"], 16);
-    assert_eq!(shot["width"], 16);
-    assert_eq!(shot["height"], 8);
+    // width and height count the delivered picture's pixels, as [x, y] does.
+    assert_eq!(shot["width"], 32);
+    assert_eq!(shot["height"], 16);
     assert_eq!(shot["scale"], 2.0);
+    assert_eq!(shot["pointsPerPixel"], json!({"x": 0.5, "y": 0.5}));
     // Must have called screenshot directly without an extra observe.
     let ops = seen_ops.lock().unwrap();
     assert_eq!(ops.len(), 1, "{ops:?}");
@@ -6476,6 +6492,48 @@ async fn tab_emulate_sends_checked_options_and_the_cell_end_resets_the_tab() {
     );
     assert_eq!(seen[2]["emulation"], json!({"reset": true}));
     assert_eq!(seen[2]["tab"], seen[0]["tab"]);
+}
+
+/// The agent sees a picture only after its cell, when the emulated layout is gone.
+#[tokio::test]
+async fn a_picture_of_an_emulated_layout_is_not_clickable_in_the_next_cell() {
+    let relay = relay();
+    let clicks = Arc::new(std::sync::Mutex::new(0usize));
+    let clicks_c = clicks.clone();
+    let _desktop = FakeDesktop::attach(&relay, move |req| match req {
+        ScreenTabRequest::Emulate { .. } => Some(ok(Some(json!({})))),
+        ScreenTabRequest::Click { .. } => {
+            *clicks_c.lock().unwrap() += 1;
+            desktop(req)
+        }
+        other => desktop(other),
+    });
+    let s = supervisor(&relay, None);
+    let click = "try { await t.click([1, 1]); return 'sent'; } catch (e) { return [e.code, e.nothingSent]; }";
+    let stale = json!(["stale_reference", true]);
+    for (n, (look, then, wanted)) in [
+        ("await t.setViewport(390, 844); await t.screenshot();", click, stale.clone()),
+        // Network options leave the page, and a picture of it, where it is.
+        ("await t.emulate({ latencyMs: 5 }); await t.screenshot();", click, json!("sent")),
+        ("await t.emulate({ colorScheme: 'dark' }); await t.emulate({ offline: true }); await t.screenshot();", click, stale.clone()),
+        // Another binding of the same tab is laid out again too.
+        ("globalThis.t = await screen.tab({ tabId: 'tab-2' }); globalThis.u = await screen.tab({ tabId: 'tab-2' }); await t.screenshot(); await u.setViewport(390, 844);", click, stale),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let before = *clicks.lock().unwrap();
+        let turn = format!("turn-layout-{n}");
+        let first = format!(
+            "globalThis.t = await screen.openTab({{url: 'http://localhost:3000'}}); {look} return 1"
+        );
+        let res = cell(&s, &turn, &format!("look-{n}"), &first).await;
+        assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+        let res = cell(&s, &turn, &format!("act-{n}"), then).await;
+        assert_eq!(res.frame["value"], wanted, "{look}: {}", res.frame);
+        let sent = usize::from(wanted == "sent");
+        assert_eq!(*clicks.lock().unwrap() - before, sent, "{look}");
+    }
 }
 
 #[tokio::test]

@@ -15935,9 +15935,25 @@ export const proactive_bot_settings__example = {
   "paused": false,
   "proactivityLevel": "balanced",
   "sources": {
+    "channels": [
+      {
+        "addedAtMs": 1798000000000,
+        "addedBy": "bot",
+        "connectionId": "default",
+        "id": "C01234567",
+        "name": "releases",
+        "source": "slack"
+      }
+    ],
+    "channelsChosen": [
+      "slack"
+    ],
     "discordChannelIds": [],
     "discordEnabled": false,
     "githubEnabled": true,
+    "removedChannels": [
+      "slack:C07654321"
+    ],
     "slackChannelIds": [
       "C01234567"
     ],

@@ -68,6 +68,7 @@
   "deviceUi.remoteStatusWorking": "Agent arbeitet",
   "deviceUi.remoteThreadDevices": "Geräte dieses Threads",
   "deviceUi.remoteTitle": "Geräte auf {machine}",
+  "deviceUi.removeFromThread": "Aus Thread entfernen",
   "deviceUi.reopenAuth": "Aktion auf {device} erforderlich",
   "deviceUi.reset3d": "3D-Ansicht zurücksetzen",
   "deviceUi.resetStream": "Stream zurücksetzen",

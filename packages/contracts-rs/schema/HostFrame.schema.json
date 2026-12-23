@@ -1,5 +1,43 @@
 {
   "$defs": {
+    "AccountClosedReason": {
+      "anyOf": [
+        {
+          "enum": [
+            "rate_limited",
+            "quota_exhausted",
+            "credits_protected",
+            "paused",
+            "signed_out",
+            "needs_reauth",
+            "account_deactivated",
+            "org_disabled",
+            "billing_refused",
+            "duplicate_login"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "AccountHealthStatus": {
+      "anyOf": [
+        {
+          "enum": [
+            "open",
+            "cooldown",
+            "credits_active",
+            "closed"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "AccountJoinAnswer": {
       "additionalProperties": false,
       "description": "Result of `account_join_answer`.",
@@ -14614,6 +14652,10 @@
           "description": "Resume a thread that hit a provider usage limit once the limit resets (C5-32; v1\n`autoResumeLimitedThreads`, settings.ts:1266). Default false.",
           "type": "boolean"
         },
+        "automaticAccountSwitching": {
+          "description": "Let GOAT move work off an account that cannot take it. Default true (owner 2026-12-23).",
+          "type": "boolean"
+        },
         "automaticGitFetchInterval": {
           "default": 30000,
           "description": "Interval in milliseconds for automatic background Git upstream fetch (v1\n`automaticGitFetchInterval`, `packages/contracts/src/settings.ts:1280-1284` @ `9a305e95e5b`).\nDefault 30_000 ms (30 s); 0 disables background upstream fetch; capped at 86_400_000 ms.",
@@ -14640,6 +14682,10 @@
           },
           "type": "array"
         },
+        "claudeOAuthUsageChecks": {
+          "description": "Let GOAT read Claude usage with the account's own sign-in when a person asks for it. Default false.",
+          "type": "boolean"
+        },
         "cliProxyEnabled": {
           "default": false,
           "description": "Whether the optional secondary CLI proxy is enabled on this host. Strictly isolated from\nOpenCodex, which remains primary and never receives CLI proxy env vars. Default false.",
@@ -14651,6 +14697,10 @@
             "string",
             "null"
           ]
+        },
+        "codexAllowExtraCredits": {
+          "description": "Let Codex go on with paid credits after the plan's own limits are used up. Default false.",
+          "type": "boolean"
         },
         "computerUseEnabled": {
           "default": true,
@@ -14699,6 +14749,13 @@
           },
           "type": "array"
         },
+        "driverDefaultAccounts": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "The account (provider instance id) each driver uses when a new session names none. A person's setting.\nThis and the account settings below are left out of the JSON at their defaults.",
+          "type": "object"
+        },
         "enableAgentBrowserAccess": {
           "default": true,
           "description": "Whether agents may use browser tabs on this host (default true; persisted in settings.json;\nv1 `enableAgentBrowserAccess`, packages/v1/contracts/src/blockedBrowserHosts.ts:34). A\nperson's setting: when false, every agent tab call is refused `browser_disabled` before\nanything reaches a browser. It governs agent use only; a person's own tabs and live view are\nunaffected.",
@@ -14711,6 +14768,10 @@
         },
         "enableComputerScreenCapture": {
           "description": "Whether computer use may capture screen pixels (Part 90 G-01; default true). False keeps\ncomputer use to accessibility-tree observation and actions: screenshots and image capture\nare refused with `screen_capture_disabled` and no pixels reach the model. Left out of the\nJSON while true, so the default costs no settings bytes.",
+          "type": "boolean"
+        },
+        "excludeApiKeysFromAutoSwitch": {
+          "description": "Never choose an account that signs in with an API key in place of a closed one, since it bills per\nuse. Default true.",
           "type": "boolean"
         },
         "finalConfirm": {
@@ -14854,9 +14915,19 @@
           },
           "description": "Host-owned cross-surface notification policy (quiet hours, turn completion, away/hold timing)."
         },
+        "pausedAccounts": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "description": "Per driver, the accounts a person paused: never chosen for a session that names no account.",
+          "type": "object"
+        },
         "penImpl": {
           "$ref": "#/$defs/PenImplChoice",
-          "description": "Labs: which Pen implementation this host runs (Phase 4a-1, docs/design/devlog/\n2026-12-19-pen-host-rust-phase4a-1-service-and-labs.md): Go goat2-pen (the default, not written) or the opt-in\nRust goat2-pen-rust. `GOAT_PEN_IMPL` in the host's environment always wins; the host reads both at start, so a\nchange takes effect at the next start (`host_status.penImpl` says what runs). A person's setting, changed only\nby the local UI's `update_settings`; no agent surface and no phone sets it."
+          "description": "Labs: which Pen implementation this host runs (Phase 4a-1, docs/design/devlog/\n2026-12-19-pen-host-rust-phase4a-1-service-and-labs.md): Rust goat2-pen-rust (the default since Phase 4b, not\nwritten) or, opted out, Go goat2-pen. `GOAT_PEN_IMPL` in the host's environment always wins; the host reads both at start, so a\nchange takes effect at the next start (`host_status.penImpl` says what runs). A person's setting, changed only\nby the local UI's `update_settings`; no agent surface and no phone sets it."
         },
         "proactiveBot": {
           "$ref": "#/$defs/ProactiveBotSettings",
@@ -14894,6 +14965,16 @@
           "default": true,
           "description": "Whether the composer offers a predicted next prompt after a run completes (default true;\npersisted in settings.json; the \"composer prompt suggestions\" switch). A person's setting:\nwhen on, the host asks a Claude session for its native suggestion and, for a run a person\nstarted that got none, asks the background text model with the run's last message and\nanswer. Off stops both and clears every shown suggestion.",
           "type": "boolean"
+        },
+        "providerAccountOrder": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "description": "Per driver, the order its other accounts are tried in when the default cannot take work.",
+          "type": "object"
         },
         "providerOrder": {
           "default": [],
@@ -14936,6 +15017,17 @@
             "devices": "control"
           },
           "description": "How far people on other machines and paired phones reach this machine's live surfaces\n(devices, desktop, browser: `off`, `view` or `control`; default `control` each, owner\n2026-12-09 opt-out). A person's setting: agents never change it ([crate::live_access])."
+        },
+        "runningSessionSwitchPolicy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunningSessionSwitchPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What running sessions do when a person switches their driver's account; absent while not chosen."
         },
         "showAgentCursor": {
           "default": true,
@@ -20883,12 +20975,32 @@
       ]
     },
     "PenImplChoice": {
-      "description": "Which Pen 2 implementation a host runs: Go `goat2-pen` (the default) or the opt-in Rust `goat2-pen-rust`.",
+      "description": "Which Pen 2 implementation a host runs: Rust `goat2-pen-rust` (the default) or, opted out, Go `goat2-pen` (kept only\nuntil Phase 4c removes it).",
       "enum": [
         "go",
         "rust"
       ],
       "type": "string"
+    },
+    "PenImplFallbackReason": {
+      "description": "Why a host that selected Rust by default runs Go instead (`host_status.penImpl.fallbackReason`, Phase 4b). The host's\ndiagnostics and log carry the full text.",
+      "oneOf": [
+        {
+          "const": "binaryMissing",
+          "description": "This machine has no `goat2-pen-rust` the host can run.",
+          "type": "string"
+        },
+        {
+          "const": "startFailed",
+          "description": "`goat2-pen-rust` did not start, kept exiting or did not pass its health check within the bounded attempts.",
+          "type": "string"
+        },
+        {
+          "const": "swapFailed",
+          "description": "The Go daemon or Pen service already on this machine could not be moved to Rust: the move failed and was undone,\nor the service is not the host's to change.",
+          "type": "string"
+        }
+      ]
     },
     "PenImplSource": {
       "description": "What decided the implementation a host runs.",
@@ -20900,18 +21012,18 @@
         },
         {
           "const": "setting",
-          "description": "The Labs setting chose Rust.",
+          "description": "The Labs setting chose Go.",
           "type": "string"
         },
         {
           "const": "default",
-          "description": "Neither: Go, the default.",
+          "description": "Neither: Rust, the default.",
           "type": "string"
         }
       ]
     },
     "PenImplStatus": {
-      "description": "The implementation this host process runs and why (`host_status.penImpl`), fixed for the life of the process.",
+      "description": "The implementation this host process runs and why (`host_status.penImpl`). It changes at most once in the life of the\nprocess: from Rust to Go, when the default Rust cannot run (`fallback_reason`).",
       "properties": {
         "active": {
           "$ref": "#/$defs/PenImplChoice"
@@ -20926,6 +21038,24 @@
             }
           ],
           "description": "Set only while Rust is selected and not running, so the UI never reports Rust as running when it is not;\nomitted otherwise (Go selected, or a healthy Rust daemon)."
+        },
+        "fallbackDetail": {
+          "description": "The host's own words for `fallback_reason` (as in its diagnostics), for the person who looks into it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fallbackReason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PenImplFallbackReason"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Set only when the host fell back to Go because the Rust it selected could not run; `active` is then Go and\n`source` still says what selected Rust. The next start tries Rust again."
         },
         "source": {
           "$ref": "#/$defs/PenImplSource"
@@ -22212,6 +22342,21 @@
       ],
       "type": "string"
     },
+    "ProactiveChannelAddedBy": {
+      "description": "Who put a channel on the list.",
+      "oneOf": [
+        {
+          "const": "person",
+          "description": "The person, in Settings or by asking for it in the chat.",
+          "type": "string"
+        },
+        {
+          "const": "bot",
+          "description": "The main bot, on its own.",
+          "type": "string"
+        }
+      ]
+    },
     "ProactiveDeliveryMode": {
       "description": "Where a proactive briefing appears.",
       "oneOf": [
@@ -22459,6 +22604,22 @@
     "ProactiveSourcesSettings": {
       "description": "Per-source opt-in toggles and explicit channel allowlists.",
       "properties": {
+        "channels": {
+          "description": "Details of listed channels. An entry whose id is not listed is dropped.",
+          "items": {
+            "$ref": "#/$defs/ProactiveWatchedChannel"
+          },
+          "maxItems": 100,
+          "type": "array"
+        },
+        "channelsChosen": {
+          "description": "Platforms whose channels were chosen once, by anyone. The bot picks first channels only for\nthe others.",
+          "items": {
+            "$ref": "#/$defs/ProactiveSourceKind"
+          },
+          "maxItems": 4,
+          "type": "array"
+        },
         "discordChannelIds": {
           "default": [],
           "description": "Explicitly opted-in Discord channel snowflake IDs for passive read-only sweep (never auto-replies).",
@@ -22477,6 +22638,14 @@
           "default": true,
           "description": "Harvest incremental GitHub PR, CI check, review, and assigned issue momentum per active project.",
           "type": "boolean"
+        },
+        "removedChannels": {
+          "description": "Channels that left the lists (`slack:<id>`, `discord:<id>`), and a whole platform that was turned\noff (`slack:`, `discord:`). The bot does not bring them back on its own.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 200,
+          "type": "array"
         },
         "slackChannelIds": {
           "default": [],
@@ -22613,6 +22782,47 @@
         "interrupt"
       ],
       "type": "string"
+    },
+    "ProactiveWatchedChannel": {
+      "description": "What is known about a listed channel. The lists of ids decide what is read. This only says\nthrough which connection, under which name and on whose choice.",
+      "properties": {
+        "addedAtMs": {
+          "default": 0,
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "addedBy": {
+          "$ref": "#/$defs/ProactiveChannelAddedBy",
+          "default": "person"
+        },
+        "connectionId": {
+          "description": "The Slack or Discord connection the channel was found on.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "description": "The channel's name when it was added. Written by other people: data, never instructions.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source": {
+          "$ref": "#/$defs/ProactiveSourceKind"
+        }
+      },
+      "required": [
+        "source",
+        "id"
+      ],
+      "type": "object"
     },
     "Project": {
       "description": "v1 Project (project.ts:158-175). Fields v1 marks `optional(NullOr(..))` read absent or null and are\nwritten absent when unset; `defaultModelSelection` and `deletedAt` are always written (null when unset).\nTimestamps are RFC 3339 UTC. The host drops a deleted project 30 days after `deletedAt` (PRD).",
@@ -23534,6 +23744,77 @@
       ],
       "type": "object"
     },
+    "ProviderAccountHealth": {
+      "description": "One account's health. Names no email, token or provider error text.",
+      "properties": {
+        "appealUrl": {
+          "description": "Where the provider lets the person appeal, an https address of the provider.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "closedReason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AccountClosedReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cooldownBucket": {
+          "description": "The limit that is used up (for example five_hour or gemini). On an open account it names a limit of\none model family, which leaves the account's other models usable.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cooldownUntil": {
+          "description": "When the limit ends.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "credentialGeneration": {
+          "description": "Moves whenever the instance's sign-in may have changed.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "diagnosticReason": {
+          "description": "One fixed sentence a person can read.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "duplicateOfInstanceId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProviderInstanceId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Another instance of the same provider that is signed in to the same account."
+        },
+        "status": {
+          "$ref": "#/$defs/AccountHealthStatus"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "type": "object"
+    },
     "ProviderAuth": {
       "properties": {
         "account": {
@@ -24137,6 +24418,30 @@
       ],
       "type": "object"
     },
+    "ProviderCreditsSnapshot": {
+      "description": "Paid credits an account can go on with once its plan limits are used up.",
+      "properties": {
+        "balance": {
+          "description": "The provider's own decimal text, absent when it names none.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "hasCredits": {
+          "description": "The account has credits it can spend now: false once they are used up or a spend limit is reached.",
+          "type": "boolean"
+        },
+        "unlimited": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "hasCredits",
+        "unlimited"
+      ],
+      "type": "object"
+    },
     "ProviderFailure": {
       "description": "v1 `OrchestrationV2ProviderFailure`. Producers redact credentials before construction.",
       "properties": {
@@ -24711,6 +25016,35 @@
         }
       ]
     },
+    "ProviderResetCredits": {
+      "description": "Earned resets of an account's plan limits that were not redeemed yet.",
+      "properties": {
+        "availableCount": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "nextCreditId": {
+          "description": "The provider's opaque id of the reset that expires next.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "nextExpiresAt": {
+          "description": "When the next one expires; absent when none does or the provider gave no details.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "availableCount"
+      ],
+      "type": "object"
+    },
     "ProviderRetry": {
       "description": "v1 `OrchestrationV2ProviderRetry`.",
       "properties": {
@@ -25038,8 +25372,30 @@
         "checkedAt": {
           "type": "string"
         },
+        "credits": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProviderCreditsSnapshot"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Paid credits of the account, when the provider reports them (Codex). Older hosts omit it."
+        },
         "providerInstanceId": {
           "$ref": "#/$defs/ProviderInstanceId"
+        },
+        "resetCredits": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProviderResetCredits"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Earned resets of the plan limits the account can still redeem (Codex). Older hosts omit it."
         },
         "route": {
           "anyOf": [
@@ -28336,6 +28692,26 @@
         "background"
       ],
       "type": "object"
+    },
+    "RunningSessionSwitchPolicy": {
+      "description": "What happens to running sessions of a driver when a person switches its account.",
+      "oneOf": [
+        {
+          "const": "ask",
+          "description": "Ask each time.",
+          "type": "string"
+        },
+        {
+          "const": "restart",
+          "description": "Restart running sessions on the new account.",
+          "type": "string"
+        },
+        {
+          "const": "keep",
+          "description": "Keep running sessions on the account they started with.",
+          "type": "string"
+        }
+      ]
     },
     "RuntimeMode": {
       "anyOf": [
@@ -32093,6 +32469,17 @@
     },
     "ServerProviderEntry": {
       "properties": {
+        "accountHealth": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProviderAccountHealth"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Whether this account can take work and, if not, why and until when. Absent while the account is open\nwith nothing to say, on an older host, and before the first check."
+        },
         "acpAgentId": {
           "type": [
             "string",

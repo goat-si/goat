@@ -111,6 +111,7 @@ mod app_engine;
 mod approve_list;
 mod batch_preflight;
 mod bind;
+mod cached_zoom;
 mod call;
 mod callbacks;
 mod construct;
@@ -142,6 +143,7 @@ mod remote_proxy_guard;
 mod secret_fill;
 mod session;
 mod settings_overlay;
+mod shot_ingest;
 mod silent_freeze;
 mod stop;
 mod v0792_capabilities;
@@ -155,7 +157,7 @@ use self::activity_stop::{
 use self::driver_adapters::{LaunchVia, ObserveVia, SettleVia, UnlockedWaitVia};
 pub use self::errors_redaction::{app_error, secure_input_active};
 pub use self::remote_proxy_guard::{
-    REMOTE_SCREENSHOT_MAX_EDGE, cap_screenshot_jpeg, is_remote_blocked_app, is_remote_blocked_tool,
+    REMOTE_SCREENSHOT_MAX_EDGE, is_remote_blocked_app, is_remote_blocked_tool,
 };
 
 /// `computer_use_disabled`: computer use is off on this host (#4146). Only a person turns it on,

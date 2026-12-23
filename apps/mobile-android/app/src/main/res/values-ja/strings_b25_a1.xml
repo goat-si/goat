@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b25a1_publish_title">GitHub に公開</string>
+    <string name="b25a1_publish_detail">%1$s アカウントの非公開リポジトリ</string>
+    <string name="b25a1_publish_folder_note">コンピューターがプロジェクトのフォルダーを作り、Git と最初のコミットを用意します。</string>
+    <string name="b25a1_publish_creating">プロジェクトを作成中…</string>
+    <string name="b25a1_publish_running">%1$s を公開中…</string>
+    <string name="b25a1_publish_failed_title">プロジェクトは作成されましたが、GitHub への公開は完了しませんでした</string>
+    <string name="b25a1_publish_unanswered">コンピューターから応答がありません。もう一度公開する前に GitHub を確認してください。</string>
+    <string name="b25a1_create_unanswered">コンピューターから応答がありません。同じタイトルでもう一度お試しください。</string>
+    <string name="b25a1_no_first_commit">最初のコミットなしで作成しました</string>
+    <string name="b25a1_create_branch_failed">ブランチを作成できませんでした</string>
+    <string name="b25a1_model_unavailable">%1$s はコンピューターで利用できません</string>
+    <string name="b25a1_model_not_offered">%1$s は現在コンピューターで提供されていません。別のモデルを選ぶか、後でもう一度お試しください。</string>
+    <string name="b25a1_publish_checking">このコンピューターの GitHub を確認中…</string>
+    <string name="b25a1_publish_not_ready">このコンピューターでは GitHub の準備ができていません。そこでサインインするか、これをオフにしてください。</string>
+</resources>

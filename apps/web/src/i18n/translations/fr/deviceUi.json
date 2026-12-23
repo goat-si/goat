@@ -68,6 +68,7 @@
   "deviceUi.remoteStatusWorking": "Agent au travail",
   "deviceUi.remoteThreadDevices": "Appareils de ce fil",
   "deviceUi.remoteTitle": "Appareils sur {machine}",
+  "deviceUi.removeFromThread": "Retirer du fil",
   "deviceUi.reopenAuth": "Action requise sur {device}",
   "deviceUi.reset3d": "Réinitialiser la vue 3D",
   "deviceUi.resetStream": "Réinitialiser le flux",

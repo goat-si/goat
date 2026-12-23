@@ -39,6 +39,7 @@ pub mod live_access;
 pub mod low_memory_watchdog;
 pub mod media_turn;
 pub mod net;
+pub mod output_spill;
 pub mod owner_log;
 pub mod remote_audit;
 // Moved to goat2-engine-api (layer 0) so engine drivers share it; re-exported at its old path.

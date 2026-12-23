@@ -215,12 +215,12 @@ describe("Settings › Machines", () => {
       { machines: available ? [makeMachine("local", "Studio")] : [] },
       { hash: "#machines-labs" },
     );
-    emitHostStatusPhones(null, { penImpl: { active: "go", source: "default" } });
+    emitHostStatusPhones(null, { penImpl: { active: "rust", source: "default" } });
     emitSettings(defaultFakeHostSettings({}));
     expect(container.querySelector("[data-settings-detail-open=true]")).not.toBeNull();
     const labs = container.querySelector("#machines-labs");
     expect(labs?.getAttribute("aria-label")).toBe("Labs");
-    expect(labs?.querySelector('[aria-label="Rust Pen"]')?.getAttribute("aria-checked")).toBe("false");
+    expect(labs?.querySelector('[aria-label="Rust Pen"]')?.getAttribute("aria-checked")).toBe("true");
     expect(container.querySelectorAll('[data-machine-control="pen-impl"]')).toHaveLength(1);
   });
 

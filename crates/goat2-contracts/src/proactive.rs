@@ -7,6 +7,11 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+mod sources;
+pub use sources::{
+    ProactiveChannelAddedBy, ProactiveSourceKind, ProactiveSourcesSettings, ProactiveWatchedChannel,
+};
+
 /// Default local wall-clock time for the Morning Briefing (`"08:30"`).
 pub const DEFAULT_MORNING_BRIEFING_TIME: &str = "08:30";
 /// Default daily proactive token/work budget.
@@ -23,6 +28,8 @@ pub const MIN_PROACTIVE_NUDGE_COOLDOWN_MINUTES: u16 = 5;
 pub const MAX_PROACTIVE_NUDGE_COOLDOWN_MINUTES: u16 = 1_440;
 /// Maximum opt-in channel IDs per messenger platform.
 pub const MAX_PROACTIVE_CHANNEL_IDS: usize = 50;
+/// Maximum remembered removals across both messenger platforms.
+pub const MAX_PROACTIVE_REMOVED_CHANNELS: usize = 200;
 /// Maximum muted repo, project, or channel entries per list.
 pub const MAX_PROACTIVE_MUTED_ENTRIES: usize = 200;
 
@@ -55,55 +62,6 @@ pub enum ProactiveDeliveryMode {
 impl ProactiveDeliveryMode {
     fn is_default(&self) -> bool {
         *self == Self::default()
-    }
-}
-
-/// Supported incremental activity sources.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum ProactiveSourceKind {
-    Threads,
-    Github,
-    Slack,
-    Discord,
-}
-
-/// Per-source opt-in toggles and explicit channel allowlists.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct ProactiveSourcesSettings {
-    /// Harvest incremental thread completions, failures, and needs-you deltas per project.
-    #[serde(default = "default_true")]
-    pub threads_enabled: bool,
-    /// Harvest incremental GitHub PR, CI check, review, and assigned issue momentum per active project.
-    #[serde(default = "default_true")]
-    pub github_enabled: bool,
-    /// Opt-in passive read-only context sweep for listed Slack channels (default false).
-    #[serde(default)]
-    pub slack_enabled: bool,
-    /// Explicitly opted-in Slack channel IDs for passive read-only sweep (never auto-replies).
-    #[serde(default)]
-    #[schemars(length(max = 50))]
-    pub slack_channel_ids: Vec<String>,
-    /// Opt-in passive read-only context sweep for listed Discord channels (default false).
-    #[serde(default)]
-    pub discord_enabled: bool,
-    /// Explicitly opted-in Discord channel snowflake IDs for passive read-only sweep (never auto-replies).
-    #[serde(default)]
-    #[schemars(length(max = 50))]
-    pub discord_channel_ids: Vec<String>,
-}
-
-impl Default for ProactiveSourcesSettings {
-    fn default() -> Self {
-        Self {
-            threads_enabled: true,
-            github_enabled: true,
-            slack_enabled: false,
-            slack_channel_ids: Vec::new(),
-            discord_enabled: false,
-            discord_channel_ids: Vec::new(),
-        }
     }
 }
 
@@ -214,6 +172,7 @@ impl ProactiveBotSettings {
             dedup_trimmed(self.sources.slack_channel_ids, MAX_PROACTIVE_CHANNEL_IDS);
         self.sources.discord_channel_ids =
             dedup_trimmed(self.sources.discord_channel_ids, MAX_PROACTIVE_CHANNEL_IDS);
+        self.sources.settle_channels();
         self.muted_repos = dedup_trimmed(self.muted_repos, MAX_PROACTIVE_MUTED_ENTRIES);
         self.muted_channels = dedup_trimmed(self.muted_channels, MAX_PROACTIVE_MUTED_ENTRIES);
         self.muted_projects = dedup_trimmed(self.muted_projects, MAX_PROACTIVE_MUTED_ENTRIES);
@@ -226,6 +185,55 @@ impl ProactiveBotSettings {
             MAX_PROACTIVE_NUDGE_COOLDOWN_MINUTES,
         );
         self
+    }
+
+    /// These settings as the next state after `before`. A client sends the whole object and may not
+    /// know every field, so details it left out stay, a channel that left a list is remembered as
+    /// removed, and a changed list or a source switched off counts as a choice.
+    pub fn following(self, before: &Self) -> Self {
+        let mut next = self.normalized();
+        let was = &before.sources;
+        let mut removed = was.removed_channels.clone();
+        removed.append(&mut next.sources.removed_channels);
+        let mut chosen = was.channels_chosen.clone();
+        chosen.append(&mut next.sources.channels_chosen);
+        for source in ProactiveSourceKind::CHANNEL_SOURCES {
+            let gone: Vec<String> = was
+                .channel_ids(source)
+                .iter()
+                .filter(|id| !next.sources.lists(source, id))
+                .filter_map(|id| source.channel_key(id))
+                .collect();
+            let came = next
+                .sources
+                .channel_ids(source)
+                .iter()
+                .any(|id| !was.lists(source, id));
+            let stopped = was.is_on(source) && !next.sources.is_on(source);
+            if came || !gone.is_empty() || stopped {
+                chosen.push(source);
+            }
+            if stopped {
+                removed.extend(source.channel_key(""));
+            }
+            // Removed again counts as the newest removal.
+            removed.retain(|key| !gone.contains(key));
+            removed.extend(gone);
+        }
+        next.sources.removed_channels = removed;
+        next.sources.channels_chosen = chosen;
+        next.sources.channels.extend(was.channels.iter().cloned());
+        next.sources.settle_channels();
+        next
+    }
+
+    /// Whether a Slack or Discord channel is read now: listed, its source on, and not muted.
+    pub fn reads_channel(&self, source: ProactiveSourceKind, id: &str) -> bool {
+        self.sources.is_on(source)
+            && self.sources.lists(source, id)
+            && source
+                .channel_key(id)
+                .is_some_and(|key| !self.muted_channels.contains(&key))
     }
 
     /// Strict validation for explicit user updates.

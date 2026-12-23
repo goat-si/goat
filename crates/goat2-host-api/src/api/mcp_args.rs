@@ -947,8 +947,26 @@ pub struct ProactiveMuteTarget {
     pub id: String,
 }
 
-/// `bot.proactive_update` / `goat_bot_proactive_update`. A field left out stays as it is. No field
-/// adds, turns on or unmutes a Slack or Discord channel: only a person does that, in Settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProactiveChannelSource {
+    Slack,
+    Discord,
+}
+
+/// A channel to watch, or to stop watching.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProactiveChannelTarget {
+    pub source: ProactiveChannelSource,
+    pub id: String,
+    /// Left out, the host finds the connection that sees the channel.
+    #[serde(default)]
+    pub connection_id: Option<String>,
+}
+
+/// `bot.proactive_update` / `goat_bot_proactive_update`. A field left out stays as it is. Watching a
+/// channel only reads it: no field lets the bot post.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BotProactiveUpdateArgs {
@@ -982,6 +1000,19 @@ pub struct BotProactiveUpdateArgs {
     pub mute: Option<ProactiveMuteTarget>,
     #[serde(default)]
     pub unmute: Option<ProactiveMuteTarget>,
+    #[serde(default)]
+    pub add_channels: Option<Vec<ProactiveChannelTarget>>,
+    #[serde(default)]
+    pub remove_channels: Option<Vec<ProactiveChannelTarget>>,
+    /// Whether the listed Slack channels are read.
+    #[serde(default)]
+    pub slack: Option<bool>,
+    /// Whether the listed Discord channels are read.
+    #[serde(default)]
+    pub discord: Option<bool>,
+    /// The bot chose this itself; the person did not ask for these channels.
+    #[serde(default)]
+    pub own_choice: Option<bool>,
 }
 
 /// `handoff.withdraw` / `goat_handoff_withdraw` (v1 `HandoffWithdrawInput`).

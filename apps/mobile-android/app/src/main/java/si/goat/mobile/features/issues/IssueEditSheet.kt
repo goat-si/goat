@@ -95,24 +95,22 @@ internal fun IssueEditForm(editor: IssueEditorState, isSaving: Boolean, locale: 
                 )
             }
             if (editor.canEditMetadata) {
-                GoatSearchField(
-                    query = editor.query,
-                    placeholder = IssuesStrings.searchLabelsAndPeople(locale),
-                    onQueryChange = viewModel::searchCandidates,
-                    modifier = Modifier.fillMaxWidth(),
+                IssuePeopleAndLabels(
+                    metadata = NewIssueMetadata(
+                        labels = editor.labels,
+                        assignees = editor.assignees,
+                        query = editor.query,
+                        labelOptions = editor.labelOptions,
+                        assigneeOptions = editor.assigneeOptions,
+                        optionsTruncated = editor.optionsTruncated,
+                        isLoadingOptions = editor.isLoadingOptions,
+                    ),
+                    enabled = !isSaving,
+                    locale = locale,
+                    onSearch = viewModel::searchCandidates,
+                    onToggleLabel = { name -> viewModel.updateEditor { copy(labels = labels.toggled(name)) } },
+                    onToggleAssignee = { name -> viewModel.updateEditor { copy(assignees = assignees.toggled(name)) } },
                 )
-                NameChoices(IssuesStrings.labels(locale), editor.labels, editor.labelOptions, !isSaving) { name ->
-                    viewModel.updateEditor { copy(labels = labels.toggled(name)) }
-                }
-                NameChoices(IssuesStrings.assignees(locale), editor.assignees, editor.assigneeOptions, !isSaving) { name ->
-                    viewModel.updateEditor { copy(assignees = assignees.toggled(name)) }
-                }
-                val note = when {
-                    editor.isLoadingOptions -> IssuesStrings.loading(locale)
-                    editor.optionsTruncated -> IssuesStrings.partOfTheList(locale)
-                    else -> null
-                }
-                if (note != null) Text(note, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
             }
         }
         GoatPrimaryButton(
@@ -122,6 +120,35 @@ internal fun IssueEditForm(editor: IssueEditorState, isSaving: Boolean, locale: 
             fullWidth = true,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
         )
+    }
+}
+
+/** One search over labels and people, with the found ones as chips; the edit sheet and the new issue form share it. */
+@Composable
+internal fun IssuePeopleAndLabels(
+    metadata: NewIssueMetadata,
+    enabled: Boolean,
+    locale: Locale,
+    onSearch: (String) -> Unit,
+    onToggleLabel: (String) -> Unit,
+    onToggleAssignee: (String) -> Unit,
+) {
+    val colors = GoatTheme.colors
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        GoatSearchField(
+            query = metadata.query,
+            placeholder = IssuesStrings.searchLabelsAndPeople(locale),
+            onQueryChange = onSearch,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        NameChoices(IssuesStrings.labels(locale), metadata.labels, metadata.labelOptions, enabled, onToggleLabel)
+        NameChoices(IssuesStrings.assignees(locale), metadata.assignees, metadata.assigneeOptions, enabled, onToggleAssignee)
+        val note = metadata.error ?: when {
+            metadata.isLoadingOptions -> IssuesStrings.loading(locale)
+            metadata.optionsTruncated -> IssuesStrings.partOfTheList(locale)
+            else -> null
+        }
+        if (note != null) Text(note, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
     }
 }
 

@@ -289,6 +289,8 @@ export function PreviewSessionPicture({
   // oxlint-disable-next-line goat/react-effect-budget -- reports live-frame unavailable reasons (e.g. windowGone) to PreviewSessionCards for unpinned auto-dismiss
   useEffect(() => {
     onUnavailableReasonRef.current?.(card.id, reportedReason, hasLiveFrame);
+    // A picture that leaves (the card's tab is drawn by its own webview now) takes its reason along.
+    return () => onUnavailableReasonRef.current?.(card.id, undefined);
   }, [card.id, reportedReason, hasLiveFrame]);
 
   const sameCardMemory = memory?.cardId === card.id ? memory : null;

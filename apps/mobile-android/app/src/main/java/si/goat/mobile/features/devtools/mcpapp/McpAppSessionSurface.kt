@@ -50,6 +50,7 @@ import kotlinx.coroutines.isActive
 import si.goat.mobile.R
 import si.goat.mobile.core.media.GoatRichContentHost
 import si.goat.mobile.core.media.HostCallResult
+import si.goat.mobile.features.richcontent.markdown.isWebLinkNeverFromAMessage
 import si.goat.mobile.core.media.McpAppBridge
 import si.goat.mobile.core.media.McpAppDocument
 import si.goat.mobile.core.media.McpAppHostContext
@@ -499,7 +500,7 @@ internal fun McpAppConfirmDialog(
 }
 
 internal fun openExternalHttpLink(context: Context, url: String): Boolean {
-    if (!isAllowedMcpAppExternalUrl(url)) return false
+    if (!isAllowedMcpAppExternalUrl(url) || isWebLinkNeverFromAMessage(url)) return false
     return runCatching {
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

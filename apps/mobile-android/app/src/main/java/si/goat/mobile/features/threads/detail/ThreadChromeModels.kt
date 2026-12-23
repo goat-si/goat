@@ -19,6 +19,8 @@ data class ThreadProjectScript(
     val label: String,
     val command: String,
     val symbolName: String = "play",
+    /** Saved in GOAT. The terminal looks the others up in the checkout's goat.json. */
+    val isSavedInGoat: Boolean = false,
 )
 
 /** The thread's Board summary while its board is available (RN `BoardEntry`, `threadBoardEntry.ts:9-15`). */
@@ -59,6 +61,7 @@ data class ThreadChromeSnapshot(
     val hasThreadCwd: Boolean = false,
     val hasWorkspaceRoot: Boolean = false,
     val canOpenTerminal: Boolean = false,
+    val isComputerOnline: Boolean = false,
     val canOperateTerminal: Boolean = false,
     val liveTerminalCount: Int = 0,
     val localWorkspaceAvailable: Boolean = true,

@@ -247,6 +247,7 @@ fn shot_of(v: &Value) -> target_points::ScreenshotBasis {
         capture_id: opt_str(v.get("captureId")),
         point_basis: opt_str(v.get("pointBasis")),
         point_basis_missing: opt_str(v.get("pointBasisMissing")),
+        delivered: None,
     }
 }
 fn shot_json(b: &target_points::ScreenshotBasis) -> Value {
