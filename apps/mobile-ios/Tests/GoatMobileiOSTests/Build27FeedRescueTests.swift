@@ -94,9 +94,9 @@ final class Build27FeedRescueTests: XCTestCase {
         tracker.userScrolling = true
         XCTAssertTrue(tracker.mayMoveReadingPlace, "a finger is")
         tracker.userScrolling = false
-        tracker.blankRescue = nil
-        tracker.handleGeometryChange(atEnd)
-        XCTAssertTrue(tracker.endFollow.isFollowing)
+        tracker.rescueEnded()
+        XCTAssertNil(tracker.blankRescue)
+        XCTAssertTrue(tracker.endFollow.isFollowing, "it ended at the end, and no later change has to say so")
     }
 
     // MARK: What holds the rescue back
