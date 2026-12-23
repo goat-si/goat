@@ -251,10 +251,9 @@ pub struct ConnectAppItem {
     pub enabled: bool,
     pub state: ConnectAppState,
     pub state_reason: Option<ConnectAppStateReason>,
-    /// A person has to sign in or consent again. Counted in `needs_reauth_count`. Also true for a working app with one
-    /// signed-out account: that app stays `Connected` and counts as connected, because its other accounts still work. It is
-    /// `NeedsReauth` only when every account is signed out. False while nobody could sign in: the app has no sign-in, is
-    /// closed, or is being installed, approved or signed in.
+    /// A person has to sign in or consent again. Counted in `needs_reauth_count`. Also true for an app
+    /// with one signed-out account, which keeps its state: a working app stays `Connected` and counts as connected, because its
+    /// other accounts still work. `signedOutAccountRule` in the shared fixture has every case.
     pub needs_reauth: bool,
     pub allowed_actions: Vec<ConnectAppAction>,
     /// Set while sign-in cannot start without it.
@@ -369,7 +368,9 @@ pub struct ConnectAppsProjection {
     pub google_ai_transfer: GoogleAiTransferState,
     /// The rule of every bot the host lists, by bot ID, whatever bot the query names.
     pub google_ai_transfer_per_bot: BTreeMap<String, GoogleAiTransferState>,
-    /// The rule for a bot that is not in that map.
+    /// The rule for a bot that is not in that map: the one of the computer, or a stricter one when the bot rules cannot be
+    /// read. It does not look at the provider of the bot. A client that knows the provider also applies the rule in
+    /// `google_ai_transfer_per_provider`, and the stricter of the two counts.
     pub google_ai_transfer_unlisted_bot: GoogleAiTransferState,
     /// Rules of other providers by the host's key, such as `live-voice:openai`.
     pub google_ai_transfer_per_provider: BTreeMap<String, GoogleAiTransferState>,

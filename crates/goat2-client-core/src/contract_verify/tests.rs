@@ -556,27 +556,49 @@ const PHONE_DEVICE_ROUTES: [(&str, &str); 13] = [
 
 #[test]
 fn phone_device_routes_match_the_ones_the_host_mounts() {
-    // The router itself is the source, so a route added or removed there fails here.
+    // The router itself is the source, so a route or method added or removed there fails here.
     let source = std::fs::read_to_string(
         workspace_root().join("crates/goat2-host-ws/src/ws/phone_device_preview.rs"),
     )
     .expect("the host's phone device router");
-    let router = source
+    let (router, after) = source
         .split_once("Router::new()")
-        .and_then(|(_, rest)| rest.split_once(".with_state(state)"))
-        .expect("the route table")
-        .0;
+        .and_then(|(_, rest)| rest.split_once("\n}\n"))
+        .and_then(|(body, _)| body.split_once(".with_state(state)"))
+        .expect("the route table");
+    for call in [
+        ".route(",
+        ".route_service(",
+        ".merge(",
+        ".nest",
+        ".fallback",
+    ] {
+        assert!(!after.contains(call), "{call} after the route table");
+    }
+    assert!(
+        router.trim_start().starts_with(".route("),
+        "routes come first"
+    );
     let mut mounted: Vec<(String, String)> = router
         .split(".route(")
         .skip(1)
         .map(|route| {
             let path = route.split('"').nth(1).expect("a path");
+            // Every call up to the next route: a second method, a merge or a nest is one call too many.
             let handler = route.rsplit_once('"').expect("a handler").1;
-            let method = ["get", "post"]
-                .into_iter()
-                .find(|name| handler.contains(&format!("{name}(")))
-                .expect("a method this test knows");
-            (method.to_uppercase(), path.to_owned())
+            let calls: Vec<&str> = handler
+                .split('(')
+                .rev()
+                .skip(1)
+                .map(|before| {
+                    let start = before
+                        .rfind(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                        .map_or(0, |at| at + 1);
+                    &before[start..]
+                })
+                .collect();
+            assert!(calls == ["get"] || calls == ["post"], "{path}: {calls:?}");
+            (calls[0].to_uppercase(), path.to_owned())
         })
         .collect();
     mounted.sort();

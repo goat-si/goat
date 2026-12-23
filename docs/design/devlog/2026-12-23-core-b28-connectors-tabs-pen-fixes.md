@@ -15,7 +15,7 @@ Audit-B28-2. What was found here:
 |---|---|---|
 | An unknown policy that ends in `_blocked` became the personal plan question | `crates/goat2-client-core/src/domains/connectors/google.rs:134` | observed, test failed first |
 | The rules of single bots were read and not returned | `crates/goat2-client-core/src/domains/connectors/project.rs:106` | observed, test failed first |
-| The email address of an account was dropped | `crates/goat2-client-core/src/domains/connectors/wire.rs:158` | observed, test failed first |
+| The email address of an account was dropped | `crates/goat2-client-core/src/domains/connectors/wire.rs:148` | observed, test failed first |
 | The host contract has no email field for an account yet | `crates/goat2-contracts/src/connector.rs:235` | inferred from code |
 | iOS and Android read `displayEmail` and `email` on `goat2_ios_apps_hub_connect_apps` (`93b5e17373`) and `goat2_android_apps_hub_connect_apps` (`3cdad0dd74`). iOS prefers `displayEmail`, Android `email` | same branches | inferred from code |
 | On those branches one signed-out account marks the whole app as signed out, and it no longer counts as connected | same branches | inferred from code |
@@ -36,15 +36,22 @@ The same test file had a second flake (1 of 20 runs of the whole file). The fina
   because that lifts only the block it is about.
 - `googleAiTransferUnlistedBot` comes with `googleAiTransferPerBot`. `googleAiTransfer` is the rule of the bot in the query, so a client
   that switches to a bot outside the map had no rule to use. When the bot rules cannot be read, the map is empty and this
-  field is stricter than the computer.
+  field is stricter than the computer. It does not look at the provider of a bot, so a client that knows the provider also
+  applies `googleAiTransferPerProvider` and takes the stricter rule.
 - One signed-out account keeps a working app `connected` and sets `needsReauth`. The host keeps such an app connected
-  (`crates/goat2-host-connectors/src/lib.rs:328`), and its other accounts work. The core already did this. The rule is now
-  `signedOutAccountRule` in the shared fixture, with cases. iOS and Android have to change to match.
+  (`crates/goat2-host-connectors/src/lib.rs:328`), and its other accounts work. The core already did this. An
+  app that is off, failed or waits for consent keeps that state. The rule is now `signedOutAccountRule` in the shared
+  fixture, with cases. iOS and Android have to change to match.
 - `tabsComplete` is three-valued in the core. The contract reads a missing field as false, so the core looks at the raw frame.
   TypeScript needs no change: its clients read the contract frame itself, which has the field.
-- The route table takes all 13 phone device routes. A test reads the host's router source, so the two cannot drift apart.
+- The route table takes all 13 phone device routes. A test reads the host's router source and fails when a route or method
+  is added or removed there. It does not see device routes that another router would mount.
 - Once a shutdown has begun, a held call always reports `ERR_PEN_RS_SHUT_DOWN`, even if its request ended with a result in the
   same moment. A result is not kept, because a probe cannot tell its own "no" from the shutdown's.
+- The independent review (Opus 5.6, read-only, at `32fb8ace14`) returned PASS with no P0 or P1. Its three P2 findings were fixed
+  afterwards: the rule text covered states it was wrong for, the provider rule for a bot outside the map was not mentioned, and
+  the route test missed a second method. Two of its P3 findings were fixed too: a call could still store a stream or room
+  just after the shutdown began, and a test comment was wrong.
 
 ## Active Branches/SHAs
 
@@ -54,17 +61,17 @@ The same test file had a second flake (1 of 20 runs of the whole file). The fina
 
 ## Verification Proofs
 
-Observed on 2026-12-23 on Linux, on the code of this branch. The builds ran with one job, because `goat2-contracts` needs about
+Observed on 2026-12-23 on Linux, on the final code of this branch, rebased on `79d1410dee`. The builds ran with one job, because `goat2-contracts` needs about
 7 GB of memory to compile.
 
 | Command | Result |
 |---|---|
 | New tests on the code before the fixes | 8 failed: 6 in `goat2-client-core`, 2 in `goat2-client-ffi` |
-| `cargo test -j 1 -p goat2-client-core -p goat2-client-ffi --no-fail-fast` | exit 0, 1,467 passed, 0 failed, 0 ignored |
+| `cargo test -j 1 -p goat2-client-core -p goat2-client-ffi --no-fail-fast` | exit 0, 1,468 passed, 0 failed, 0 ignored |
 | `pen_pairing_ffi` whole file, no load | 10 of 10 runs passed |
 | `pen_pairing_ffi` whole file, `RUST_TEST_THREADS=4` and a busy loop on every core | 50 of 50 runs passed |
-| `shutdown_ends_a_held_call_and_refuses_every_later_one` under the same load | 0 of 2,401 runs failed, 9 of 1,140 before |
-| `room_events_carry_their_room_id_survive_a_failing_sink_and_end_at_stop` under the same load | 0 of 546 runs failed |
+| `shutdown_ends_a_held_call_and_refuses_every_later_one` under the same load | 0 of 1,517 runs failed, 9 of 1,140 before |
+| `room_events_carry_their_room_id_survive_a_failing_sink_and_end_at_stop` under the same load | 0 of 557 runs failed |
 | `cargo clippy -j 1 -p goat2-client-core -p goat2-client-ffi --all-targets -- -D warnings` | exit 0 |
 | `cargo fmt --check`, `pnpm check:parity`, `pnpm check:ratchets` | exit 0, 0 findings |
 
@@ -76,4 +83,8 @@ Observed on 2026-12-23 on Linux, on the code of this branch. The builds ran with
 ## Open Gaps
 
 1. The host does not send an account email yet. Until the contract and the host do, `displayEmail` is always null.
-2. iOS and Android still use their own rules until they adopt this projection.
+2. Nobody has confirmed the order of bot, provider and computer rules with the host lane. Android asks the bot, then the
+   provider, then the computer. iOS asks the bot, then the computer.
+3. An app that is switched off and has a signed-out account lights the sign-in dot, and offers `enable` first. This is older
+   behavior.
+4. iOS and Android still use their own rules until they adopt this projection.

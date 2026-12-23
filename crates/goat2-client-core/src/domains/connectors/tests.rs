@@ -916,3 +916,97 @@ fn one_signed_out_account_asks_for_a_sign_in_and_does_not_end_the_connection() {
         assert!(!projection.show_reauth_dot, "{accounts}");
     }
 }
+
+/// The second half of that rule: an app that does not work keeps its own state.
+#[test]
+fn a_signed_out_account_does_not_replace_another_state() {
+    let accounts = json!([{ "id": "a", "needsSignIn": false }, { "id": "b", "needsSignIn": true }]);
+    for (onboarding, health, enabled, state, reason, needs_reauth, first) in [
+        (
+            "connected",
+            "healthy",
+            false,
+            State::NotConnected,
+            Some(Reason::TurnedOff),
+            true,
+            Action::Enable,
+        ),
+        (
+            "connected",
+            "degraded",
+            true,
+            State::Failed,
+            Some(Reason::CheckFailed),
+            true,
+            Action::SignIn,
+        ),
+        (
+            "needs_reconsent",
+            "needs_reconsent",
+            true,
+            State::NeedsReconsent,
+            None,
+            true,
+            Action::ReviewConsent,
+        ),
+        (
+            "expired",
+            "needs_auth",
+            true,
+            State::NeedsReauth,
+            Some(Reason::SessionExpired),
+            true,
+            Action::SignIn,
+        ),
+        (
+            "verifying",
+            "healthy",
+            true,
+            State::Connecting,
+            Some(Reason::Verifying),
+            false,
+            Action::Disable,
+        ),
+        (
+            "pending_approval",
+            "stopped",
+            false,
+            State::PendingApproval,
+            None,
+            false,
+            Action::ManageOnComputer,
+        ),
+        (
+            "failed",
+            "refused",
+            false,
+            State::Failed,
+            Some(Reason::InstallFailed),
+            false,
+            Action::Connect,
+        ),
+        (
+            "disabled",
+            "stopped",
+            false,
+            State::NotConnected,
+            Some(Reason::InstallDeclined),
+            false,
+            Action::Connect,
+        ),
+    ] {
+        let mut record = with(
+            connector("a", onboarding, health),
+            "accounts",
+            accounts.clone(),
+        );
+        record["enabled"] = json!(enabled);
+        let projection = project(host(vec![entry("a")], vec![record]), json!({}));
+        let item = only(&projection);
+        let name = format!("{onboarding} {health} {enabled}");
+        assert_eq!((item.state, item.state_reason), (state, reason), "{name}");
+        assert_eq!(item.needs_reauth, needs_reauth, "{name}");
+        assert_eq!(item.allowed_actions.first(), Some(&first), "{name}");
+        assert_eq!(projection.connected_count, 0, "{name}");
+    }
+}

@@ -270,7 +270,7 @@ fn a_tab_list_marker_keeps_whether_the_list_is_complete() {
     };
     assert_eq!(route(r#","tabsComplete":true"#), true);
     assert_eq!(route(r#","tabsComplete":false"#), false);
-    // An older host leaves the field out. That is no statement about the tabs.
+    // Older hosts leave the field out, and so does a host whose list may be short. It says nothing about the tabs then.
     assert_eq!(route(""), Value::Null);
 
     let other = parse_and_route_host_frame(r#"{"type":"projects","subId":"s","projects":[]}"#)

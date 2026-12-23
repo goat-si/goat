@@ -215,11 +215,12 @@ impl PenPairingService {
 
     /// Release every stream and room and stop the runtime (idempotent). Nothing is called under the lock.
     pub(super) fn close_all(&self) {
-        // First, so that a call which fails because of any step below sees it.
-        self.inner.canceled.store(true, Ordering::Release);
         let (runtime, pairings, rooms) = {
             let mut t = self.inner.tables();
             t.shutdown = true;
+            // Together with the flag above and before anything is taken, so a call that fails because of a step below sees
+            // it, and no call stores a stream or room after it.
+            self.inner.canceled.store(true, Ordering::Release);
             (
                 t.runtime.take(),
                 std::mem::take(&mut t.pairings),
