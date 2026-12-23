@@ -114,7 +114,10 @@ class BridgeScreenTest {
         ready.copy(batteryExempt = false),
         link = LinkState.CONNECTED,
         exitCause = ExitCause.STOPPED_BY_SYSTEM,
-        protectedApps = listOf(ProtectedApp("com.example.bank", "Example Bank", false)),
+        apps = listOf(
+            ProtectedApp("com.example.bank", "Example Bank", allowed = false, sensitive = true),
+            ProtectedApp("com.example.notes", "Notes", allowed = true, sensitive = false),
+        ),
     )
 
     @Test
@@ -123,8 +126,11 @@ class BridgeScreenTest {
         compose.onNodeWithText("Pause").performClick()
         compose.onNodeWithText("Revoke all access").performClick()
         compose.onNodeWithText("Example Bank").performScrollTo().performClick()
-        assertEquals(listOf("pause", "revoke", "allow com.example.bank true"), calls)
         save("status-light")
+        compose.onNodeWithText("Notes").assertDoesNotExist()
+        compose.onNodeWithText("Show all apps").performScrollTo().performClick()
+        compose.onNodeWithText("Notes").performScrollTo().performClick()
+        assertEquals(listOf("pause", "revoke", "allow com.example.bank true", "allow com.example.notes false"), calls)
     }
 
     @Test

@@ -39,14 +39,14 @@ class NotificationBridgeService : NotificationListenerService(), NotificationPor
 
     override fun onNotificationPosted(posted: StatusBarNotification) {
         changes.tryEmit(posted.key to ReplyAck.UPDATED)
-        val item = runtime.notificationReader.read(posted) ?: return
+        val item = runtime.notificationReader.readOrNull(posted) ?: return
         if (filter.isNew(item)) runtime.emitContent("notification_posted", item.toJson())
     }
 
     override fun onNotificationRemoved(posted: StatusBarNotification) {
         changes.tryEmit(posted.key to ReplyAck.REMOVED)
         filter.forget(posted.key)
-        val item = runtime.notificationReader.read(posted) ?: return
+        val item = runtime.notificationReader.readOrNull(posted) ?: return
         val payload = JSONObject()
             .put("key", item.key)
             .put("identityHash", item.identityHash)
@@ -54,14 +54,15 @@ class NotificationBridgeService : NotificationListenerService(), NotificationPor
         runtime.emitContent("notification_removed", payload)
     }
 
-    override fun items(): List<NotificationItem> = current().mapNotNull(runtime.notificationReader::read)
+    override fun items(): List<NotificationItem> = current().mapNotNull(runtime.notificationReader::readOrNull)
 
-    override fun find(key: String): NotificationItem? = live(key)?.let(runtime.notificationReader::read)
+    override fun find(key: String): NotificationItem? = live(key)?.let(runtime.notificationReader::readOrNull)
 
-    override suspend fun reply(key: String, identityHash: String, text: String, beforeSend: () -> Unit): ReplyResult {
+    override suspend fun reply(key: String, identityHash: String, text: String, reserve: () -> Unit, check: () -> Unit): ReplyResult {
         val posted = live(key) ?: return ReplyResult.NotFound
         val reader = runtime.notificationReader
-        if (reader.identity(posted) != identityHash) return ReplyResult.ConversationChanged
+        val identity = reader.identity(posted) ?: return ReplyResult.Unavailable
+        if (identity != identityHash) return ReplyResult.ConversationChanged
         val action = reader.replyAction(posted.notification) ?: return ReplyResult.Unavailable
         val input = reader.freeFormInput(action) ?: return ReplyResult.Unavailable
         val intent = action.actionIntent ?: return ReplyResult.Unavailable
@@ -80,7 +81,12 @@ class NotificationBridgeService : NotificationListenerService(), NotificationPor
                 withTimeoutOrNull(ACK_TIMEOUT_MS) { changes.first { it.first == key }.second } ?: ReplyAck.NONE
             }
             try {
-                beforeSend()
+                reserve()
+                // Writing the reservation took a moment, and the app may have reused the notification for another chat.
+                val now = live(key) ?: return@coroutineScope ReplyResult.NotFound
+                val same = reader.identity(now) == identityHash && reader.replyAction(now.notification)?.actionIntent == intent
+                if (!same) return@coroutineScope ReplyResult.ConversationChanged
+                check()
                 intent.send(this@NotificationBridgeService, 0, filled)
                 ReplyResult.Sent(ack.await())
             } catch (_: PendingIntent.CanceledException) {

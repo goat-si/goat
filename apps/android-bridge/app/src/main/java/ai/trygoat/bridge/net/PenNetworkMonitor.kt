@@ -72,6 +72,8 @@ class PenNetworkMonitor(private val connectivity: ConnectivityManager) {
         started = false
         connectivity.unregisterNetworkCallback(all)
         connectivity.unregisterNetworkCallback(default)
+        // What was true now can be wrong at the next start.
+        mutable.value = table.clear()
     }
 
     private fun transportName(capabilities: NetworkCapabilities): String = when {

@@ -52,6 +52,10 @@ class BridgeControlState(private val store: ControlStore) {
         listeners += listener
     }
 
+    fun removeListener(listener: Listener) {
+        listeners -= listener
+    }
+
     fun pause(origin: Origin) = change(origin) {
         val by = if (origin == Origin.PERSON || it.pausedBy == PausedBy.PERSON) PausedBy.PERSON else PausedBy.HOST
         it.copy(pausedBy = by)

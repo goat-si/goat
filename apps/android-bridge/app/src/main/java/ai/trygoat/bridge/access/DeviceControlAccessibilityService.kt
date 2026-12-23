@@ -34,12 +34,10 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import java.util.concurrent.ConcurrentHashMap
 
 /** The hands and eyes of the bridge. It only acts when the dispatcher calls it, and never logs what is on the screen. */
 class DeviceControlAccessibilityService : AccessibilityService(), DevicePort {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val lastSecure = ConcurrentHashMap<Int, Boolean>()
     private var overlay: AgentPresenceOverlay? = null
 
     @Volatile
@@ -48,7 +46,7 @@ class DeviceControlAccessibilityService : AccessibilityService(), DevicePort {
     override fun onServiceConnected() {
         super.onServiceConnected()
         val runtime = (application as BridgeApplication).runtime
-        val overlay = AgentPresenceOverlay(this, runtime.control, scope)
+        val overlay = AgentPresenceOverlay(this, runtime.control, scope, ::screenSize)
         this.overlay = overlay
         runtime.attachDevice(this, overlay)
     }
@@ -98,7 +96,6 @@ class DeviceControlAccessibilityService : AccessibilityService(), DevicePort {
             val secure = checkSecure && kind == WindowKind.APPLICATION && isSecure(info.id)
             UiWindow(info.id, kind, bounds, info.isActive, root?.packageName?.toString(), secure, root?.let(::AndroidUiNode))
         }
-        lastSecure.keys.retainAll(infos.map { it.id }.toSet())
         val read = ScreenRead(size, list, null)
         val name = activity?.takeIf { it.first == read.active?.packageName }?.second
         ScreenRead(size, list, name)
@@ -120,6 +117,17 @@ class DeviceControlAccessibilityService : AccessibilityService(), DevicePort {
     /** Android 14 refuses to capture a protected window on its own. Older versions cannot be asked. */
     private suspend fun isSecure(windowId: Int): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return false
+        var answer = tryWindow(windowId)
+        if (answer == ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) {
+            // An app can turn protection on at any time, so an earlier answer is not good enough.
+            delay(CAPTURE_INTERVAL_MS)
+            answer = tryWindow(windowId)
+        }
+        return answer != CAPTURED
+    }
+
+    @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    private suspend fun tryWindow(windowId: Int): Int? {
         val answer = CompletableDeferred<Int>()
         takeScreenshotOfWindow(
             windowId,
@@ -135,12 +143,7 @@ class DeviceControlAccessibilityService : AccessibilityService(), DevicePort {
                 }
             },
         )
-        return when (withTimeoutOrNull(CAPTURE_TIMEOUT_MS) { answer.await() }) {
-            CAPTURED -> false.also { lastSecure[windowId] = false }
-            // Asked again within a third of a second: the last answer still holds. Without one the window stays hidden.
-            ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT -> lastSecure[windowId] ?: true
-            else -> true.also { lastSecure[windowId] = true }
-        }
+        return withTimeoutOrNull(CAPTURE_TIMEOUT_MS) { answer.await() }
     }
 
     override suspend fun capture(): CapturedImage {
@@ -219,6 +222,7 @@ class DeviceControlAccessibilityService : AccessibilityService(), DevicePort {
         beforeCommit: () -> Unit,
     ): TextResult {
         val info = (node as AndroidUiNode).info
+        beforeCommit()
         if (!info.isFocused && !info.performAction(AccessibilityNodeInfo.ACTION_FOCUS)) {
             info.performAction(AccessibilityNodeInfo.ACTION_CLICK)
         }

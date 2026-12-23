@@ -30,6 +30,7 @@ class DeviceBridgeForegroundService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val runtime: BridgeRuntime get() = (application as BridgeApplication).runtime
     private var watching = false
+    private val listener = BridgeControlState.Listener { _, _, _ -> scope.launch { refresh() } }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -59,6 +60,7 @@ class DeviceBridgeForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        runtime.control.removeListener(listener)
         runtime.disconnect()
         scope.cancel()
         super.onDestroy()
@@ -67,7 +69,6 @@ class DeviceBridgeForegroundService : Service() {
     private fun watch() {
         if (watching) return
         watching = true
-        val listener = BridgeControlState.Listener { _, _, _ -> scope.launch { refresh() } }
         runtime.control.addListener(listener)
         scope.launch { runtime.link.state.collect { refresh() } }
     }

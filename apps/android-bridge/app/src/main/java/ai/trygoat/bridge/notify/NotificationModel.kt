@@ -1,8 +1,6 @@
 package ai.trygoat.bridge.notify
 
-import ai.trygoat.bridge.pairing.toHex
 import org.json.JSONObject
-import java.security.MessageDigest
 
 class NotificationItem(
     val key: String,
@@ -27,24 +25,6 @@ class NotificationItem(
 
 enum class ReplyAck(val wire: String) { UPDATED("updated"), REMOVED("removed"), NONE("none") }
 
-object NotificationIdentity {
-    /** Names one conversation. Apps reuse a notification key for another chat, and then this value differs. */
-    fun hash(packageName: String, room: String, title: String): String = digest(listOf(packageName, room, title)).copyOf(8).toHex()
-
-    fun fingerprint(key: String, identityHash: String, text: String): String = digest(listOf(key, identityHash, text)).toHex()
-
-    /** Each part is hashed with its length, so parts cannot run into each other. */
-    private fun digest(parts: List<String>): ByteArray {
-        val sha = MessageDigest.getInstance("SHA-256")
-        for (part in parts) {
-            val bytes = part.toByteArray()
-            sha.update((bytes.size.toString() + ":").toByteArray())
-            sha.update(bytes)
-        }
-        return sha.digest()
-    }
-}
-
 /** What the notification service offers to the dispatcher. */
 interface NotificationPort {
     /** Current notifications a host may see. */
@@ -54,9 +34,10 @@ interface NotificationPort {
 
     /**
      * Sends a reply if the notification under [key] still has [identityHash], and waits up to two seconds for the app to react.
-     * [beforeSend] runs directly before the send and throws to stop it.
+     * [reserve] runs first and can take a moment. Then the conversation is looked up again, and [check] runs directly before the
+     * send. Both throw to stop it.
      */
-    suspend fun reply(key: String, identityHash: String, text: String, beforeSend: () -> Unit): ReplyResult
+    suspend fun reply(key: String, identityHash: String, text: String, reserve: () -> Unit, check: () -> Unit): ReplyResult
 }
 
 sealed interface ReplyResult {

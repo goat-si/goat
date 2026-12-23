@@ -1,5 +1,6 @@
 package ai.trygoat.bridge.pairing
 
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.net.URI
 import java.net.URLDecoder
 
@@ -36,6 +37,8 @@ class PairingLink(val endpoint: String, val token: String) {
         fun isSafeEndpoint(endpoint: String, allowLoopback: Boolean): Boolean {
             val uri = runCatching { URI(endpoint) }.getOrNull() ?: return false
             if (uri.host.isNullOrEmpty() || uri.rawUserInfo != null || uri.rawFragment != null) return false
+            // The library that dials is stricter than URI, for example about ports.
+            if (endpoint.replaceFirst("ws", "http").toHttpUrlOrNull() == null) return false
             return when (uri.scheme) {
                 "wss" -> true
                 "ws" -> allowLoopback && uri.host == "127.0.0.1"

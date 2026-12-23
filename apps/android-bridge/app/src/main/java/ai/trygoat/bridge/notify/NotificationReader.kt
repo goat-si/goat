@@ -7,7 +7,14 @@ import androidx.core.app.NotificationCompat
 import ai.trygoat.bridge.access.SensitivePackageGuard
 
 /** Reads what a host may know about a notification. */
-class NotificationReader(private val guard: SensitivePackageGuard, private val matcher: ProtectedTextMatcher) {
+class NotificationReader(
+    private val guard: SensitivePackageGuard,
+    private val matcher: ProtectedTextMatcher,
+    private val hashes: KeyedHash,
+) {
+    /** Like [read], and null for a notification whose content cannot be unpacked, which an app can cause on older versions. */
+    fun readOrNull(posted: StatusBarNotification): NotificationItem? = runCatching { read(posted) }.getOrNull()
+
     /** Null for protected apps, progress, media, background services and the summary of a group. */
     fun read(posted: StatusBarNotification): NotificationItem? {
         val notification = posted.notification
@@ -18,25 +25,31 @@ class NotificationReader(private val guard: SensitivePackageGuard, private val m
         val text = latestMessage(notification)
             ?: extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.takeIf { it.isNotBlank() }
             ?: extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
+        val (shownTitle, shownText, shownRoom) =
+            matcher.maskMessage(title?.take(MAX_TEXT), text?.take(MAX_TEXT), conversation?.take(MAX_TEXT))
         return NotificationItem(
             key = posted.key,
-            identityHash = identity(posted),
+            identityHash = identity(posted).orEmpty(),
             packageName = posted.packageName,
-            title = matcher.mask(title?.take(MAX_TEXT)),
-            text = matcher.mask(text?.take(MAX_TEXT)),
-            conversationTitle = matcher.mask(conversation?.take(MAX_TEXT)),
-            canReply = replyAction(notification) != null,
+            title = shownTitle,
+            text = shownText,
+            conversationTitle = shownRoom,
+            canReply = replyAction(notification) != null && identity(posted) != null,
             postedAtMs = posted.postTime,
         )
     }
 
-    /** In a group chat the title names the sender of the last message, so the name of the room is used where there is one. */
-    fun identity(posted: StatusBarNotification): String {
+    /**
+     * In a group chat the title names the sender of the last message, so the name of the room is used where there is one. Null when
+     * nothing names the conversation: Android 15 empties the title of notifications it considers sensitive.
+     */
+    fun identity(posted: StatusBarNotification): String? {
         val extras = posted.notification.extras
         val conversation = extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()?.takeIf { it.isNotBlank() }
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
         val room = posted.notification.shortcutId ?: conversation.orEmpty()
-        return NotificationIdentity.hash(posted.packageName, room, conversation ?: title)
+        if (room.isBlank() && title.isBlank()) return null
+        return hashes.short(posted.packageName, room, conversation ?: title)
     }
 
     fun replyAction(notification: Notification): Notification.Action? {
@@ -76,7 +89,7 @@ class NotificationEventFilter {
 
     @Synchronized
     fun isNew(item: NotificationItem): Boolean {
-        val content = NotificationIdentity.fingerprint(item.identityHash, item.title.orEmpty(), item.text.orEmpty())
+        val content = listOf(item.identityHash, item.title.orEmpty(), item.text.orEmpty()).joinToString("\u0000")
         return seen.put(item.key, content) != content
     }
 

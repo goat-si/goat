@@ -28,6 +28,7 @@ class PairingTest {
             code("http://host.example/"),
             code("wss://user:pw@host.example/"),
             code("wss://host.example/#x"),
+            code("wss://host.example:99999/"),
             code("wss://host.example/", version = "2"),
             code("wss://host.example/", more = "&token=$token"),
             "goat2-bridge://pair?v=1&endpoint=wss%3A%2F%2Fhost.example&token=short",

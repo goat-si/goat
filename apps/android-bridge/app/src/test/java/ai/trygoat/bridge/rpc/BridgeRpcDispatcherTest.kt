@@ -25,6 +25,7 @@ import org.robolectric.RobolectricTestRunner
 
 private const val BANK = "com.kakaobank.channel"
 
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 class BridgeRpcDispatcherTest {
     private val field = FakeNode(isEditable = true, isFocused = true, className = "android.widget.EditText")
@@ -173,6 +174,23 @@ class BridgeRpcDispatcherTest {
     }
 
     @Test
+    fun theStatusBarDoesNotGiveAwayNotificationTitles() = runTest {
+        val icon = FakeNode(contentDescription = "Example Bank notification: You received 100", bounds = Bounds(100, 0, 160, 100))
+        val bar = window("com.android.systemui", icon, WindowKind.SYSTEM, Bounds(0, 0, 1080, 130), active = false, id = 5)
+        val rig = Rig(listOf(bar, window("com.example.notes", FakeNode(text = "Notes"))))
+        val seen = rig.call("observe").result
+        assertEquals("Notes", seen.getJSONArray("nodes").getJSONObject(0).getString("text"))
+        assertFalse(seen.toString().contains("Bank"))
+    }
+
+    @Test
+    fun homeWorksAlsoWhileTheScreenChanges() = runTest {
+        val rig = Rig(listOf(window(null, root = null)))
+        assertTrue(rig.call("press", "key" to "home").getBoolean("ok"))
+        assertEquals("accessibility_unavailable", rig.call("press", "key" to "back").code)
+    }
+
+    @Test
     fun anUnknownWindowIsNeverUsed() = runTest {
         val rig = Rig(listOf(window(null, root = null)))
         assertEquals("accessibility_unavailable", rig.call("observe").code)
@@ -225,8 +243,42 @@ class BridgeRpcDispatcherTest {
         val rig = Rig(listOf(keyboard, window("com.example.notes")))
         rig.device.focused = passwordField
         assertEquals("password_field_protected", rig.call("tap", "x" to 300, "y" to 1900).code)
+        rig.device.focused = FakeNode(isEditable = true, isDataSensitive = true)
+        assertEquals("password_field_protected", rig.call("tap", "x" to 300, "y" to 1900).code)
+        rig.device.focused = null
+        assertEquals("accessibility_unavailable", rig.call("tap", "x" to 300, "y" to 1900).code)
         rig.device.focused = field
         assertTrue(rig.call("tap", "x" to 300, "y" to 1900).getBoolean("ok"))
+        rig.call("screenshot")
+        assertTrue("suggestions are painted over", keyboard.bounds in rig.device.image.hidden.orEmpty())
+    }
+
+    @Test
+    fun aTouchThatWouldCoverThePillIsNotSent() = runTest {
+        val rig = Rig()
+        rig.presence.blocked = true
+        for (op in listOf("tap", "swipe")) {
+            assertEquals(op, "invalid_params", rig.call(op, *controlCalls.first { it.first == op }.second).code)
+        }
+        assertTrue(rig.touches.isEmpty())
+    }
+
+    @Test
+    fun androidSettingsAreProtectedUntilThePersonAllowsThem() = runTest {
+        val rig = Rig(listOf(window("com.android.settings", FakeNode(text = "Notification access"))))
+        assertEquals("sensitive_app_blocked", rig.call("tap", "x" to 5, "y" to 500).code)
+        assertEquals("sensitive_app_blocked", rig.call("open_app", "packageName" to "com.android.settings").code)
+        assertTrue(rig.call("observe").result.getBoolean("secureScreen"))
+        rig.allowed = setOf("com.android.settings")
+        assertTrue(rig.call("tap", "x" to 5, "y" to 500).getBoolean("ok"))
+    }
+
+    @Test
+    fun aSystemWindowWithoutAnOwnerIsPaintedOver() = runTest {
+        val area = Bounds(0, 0, 1080, 400)
+        val rig = Rig(listOf(window(null, null, WindowKind.SYSTEM, area, active = false, id = 6), window("com.example.notes")))
+        rig.call("screenshot")
+        assertTrue(area in rig.device.image.hidden.orEmpty())
     }
 
     @Test
@@ -378,6 +430,17 @@ class BridgeRpcDispatcherTest {
         rig.notifications.onReply = { rig.control.pause(Origin.PERSON) }
         assertEquals("paused", rig.reply("op-4").code)
         assertTrue(rig.notifications.sent.isEmpty())
+    }
+
+    @Test
+    fun aPauseWhileTheReplyIsRecordedStopsItAndFreesTheId() = runTest {
+        val rig = Rig()
+        rig.notifications.onReserved = { rig.control.pause(Origin.PERSON) }
+        assertEquals("paused", rig.reply("op-5").code)
+        rig.control.resume(Origin.PERSON)
+        rig.notifications.onReserved = {}
+        assertEquals("sent", rig.reply("op-5").result.getString("status"))
+        assertEquals(1, rig.notifications.sent.size)
     }
 
     @Test

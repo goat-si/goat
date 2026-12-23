@@ -11,6 +11,7 @@ object BridgeProtocol {
     /** The service a Pen 2 stream adapter dials. Pen accepts phones on this service only. */
     const val PEN_SERVICE = "goat2"
     const val MAX_FRAME_BYTES = 8 * 1024 * 1024
+    const val MAX_REQUEST_CHARS = 256 * 1024
     const val MAX_SCREENSHOT_BYTES = 4 * 1024 * 1024
 }
 
@@ -50,7 +51,23 @@ class BridgeException(
 class BridgeRequest(val id: String, val op: String, val operationId: String?, val params: JSONObject)
 
 object BridgeWire {
+    private const val MAX_DEPTH = 200
+
+    /** The JSON parser calls itself for every level, so a message with thousands of levels would end the app. */
+    private fun isTooDeep(text: String): Boolean {
+        var depth = 0
+        for (char in text) {
+            // Brackets inside strings count too. Text with 200 open ones in a row is not worth a second parser.
+            if (char == '{' || char == '[') depth++ else if (char == '}' || char == ']') depth--
+            if (depth > MAX_DEPTH) return true
+        }
+        return false
+    }
+
     fun parse(text: String): BridgeRequest {
+        if (text.length > BridgeProtocol.MAX_REQUEST_CHARS || isTooDeep(text)) {
+            throw BridgeException(ErrorCode.INVALID_REQUEST, "The request is too large.")
+        }
         val json = try {
             JSONTokener(text).nextValue() as? JSONObject
         } catch (_: JSONException) {

@@ -29,8 +29,9 @@ and limit, and one handshake with its proofs. `WireFixtureTest` runs them throug
 ## What a host cannot do
 
 - See or fill password fields. Only `type` with `vaultSecret` may write into one.
-- See or use banking, payment, password and sign-in apps, unless the person allows one on the phone. This app, permission screens
-  and the notification shade are always closed to it.
+- See or use banking, payment, password and sign-in apps, Android settings and app stores, unless the person allows one on the
+  phone. The person can protect any other app too. This app, permission screens and the notification shade are always closed to it.
+- Touch the control bar. The bar moves out of the way, and a swipe that would cross it at both edges is refused.
 - Lift a pause that the person made on the phone.
 - Read one time codes, card numbers or text typed from the vault. They are replaced in text and painted over in pictures.
 
@@ -40,5 +41,8 @@ and limit, and one handshake with its proofs. `WireFixtureTest` runs them throug
   for black pictures decide, and text of a protected window of an unlisted app stays readable.
 - Android 10 has no screenshots for accessibility services.
 - Pictures of other apps in the list of recent apps are not covered, unless those apps protect themselves.
+- A host can paste the clipboard into a field it can see, through the menu that Android shows there.
 - A swipe that already started runs to its end after a pause. It takes three seconds at most.
+- Android 15 and later replace the text of notifications they consider sensitive before any app sees them. Such a notification takes
+  a reply only when the app names the chat in another way.
 - Vault text is remembered in memory only, so it is no longer hidden after the app process restarts.

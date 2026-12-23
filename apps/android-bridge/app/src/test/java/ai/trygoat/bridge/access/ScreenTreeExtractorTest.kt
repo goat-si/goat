@@ -80,6 +80,15 @@ class ScreenTreeExtractorTest {
     }
 
     @Test
+    fun aFloatingKeyboardHidesOnlyItself() {
+        val floating = Bounds(100, 900, 700, 1400)
+        val keyboard = window("com.example.keyboard", kind = WindowKind.INPUT_METHOD, bounds = floating, active = false, id = 2)
+        val tree = extract(FakeNode(text = "Code 482913", bounds = Bounds(0, 1800, 1080, 1900)), above = listOf(keyboard))
+        assertEquals("Code " + ProtectedTextMatcher.MASK, tree.elements.single().text)
+        assertEquals(listOf(floating, Bounds(0, 1800, 1080, 1900)), tree.hiddenAreas)
+    }
+
+    @Test
     fun onlySmallImagesWithoutTextAreIcons() {
         fun image(size: Int, description: String? = null) =
             FakeNode(className = "android.widget.ImageView", contentDescription = description, isClickable = true, bounds = Bounds(0, 0, size, size))
@@ -99,7 +108,8 @@ class ScreenTreeExtractorTest {
     @Test
     fun guardKnowsProtectedAppsWithoutCatchingOthers() {
         val guard = SensitivePackageGuard("ai.trygoat.bridge") { emptySet() }
-        for (name in listOf("viva.republica.toss", "com.example.mybank", "com.foo.authenticator", "com.samsung.android.spay")) {
+        for (name in listOf("viva.republica.toss", "com.example.mybank", "com.foo.authenticator", "com.samsung.android.spay",
+            "com.samsung.android.samsungpass", "com.naverfin.payapp", "org.fedorahosted.freeotp", "com.android.vending")) {
             assertTrue(name, guard.isBlocked(name))
         }
         for (name in listOf("com.example.player", "com.example.notes", "com.google.android.youtube", "com.example.display")) {
@@ -109,11 +119,16 @@ class ScreenTreeExtractorTest {
 
     @Test
     fun thePillLeavesTheBandOfATouch() {
-        val placement = PillPlacement(2400, 150, 150, 50)
-        assertEquals(PillEdge.TOP, placement.edgeFor(PillEdge.TOP, 1200, 1200))
-        assertEquals(PillEdge.BOTTOM, placement.edgeFor(PillEdge.TOP, 200, 200))
-        assertEquals(PillEdge.TOP, placement.edgeFor(PillEdge.BOTTOM, 2300, 2300))
-        assertNull(placement.edgeFor(PillEdge.TOP, 100, 2350))
+        val placement = PillPlacement(SCREEN, 600, 150, 150, 20)
+        fun tap(x: Int, y: Int) = TouchPath(x, y, x, y)
+        assertEquals(PillEdge.TOP, placement.edgeFor(PillEdge.TOP, tap(540, 1200)))
+        assertEquals(PillEdge.BOTTOM, placement.edgeFor(PillEdge.TOP, tap(540, 200)))
+        assertEquals(PillEdge.TOP, placement.edgeFor(PillEdge.BOTTOM, tap(540, 2200)))
+        assertEquals("beside the pill", PillEdge.TOP, placement.edgeFor(PillEdge.TOP, tap(100, 200)))
+        assertEquals("along the side", PillEdge.TOP, placement.edgeFor(PillEdge.TOP, TouchPath(100, 10, 100, 2390)))
+        assertEquals("starts in the middle", PillEdge.BOTTOM, placement.edgeFor(PillEdge.TOP, TouchPath(540, 1500, 540, 100)))
+        assertNull(placement.edgeFor(PillEdge.TOP, TouchPath(540, 10, 540, 2390)))
+        assertNull(placement.edgeFor(PillEdge.TOP, TouchPath(300, 10, 800, 2390)))
     }
 
     @Test

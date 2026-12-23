@@ -42,6 +42,13 @@ class NetworkTable {
     }
 
     @Synchronized
+    fun clear(): NetworkState {
+        networks.clear()
+        defaultHandle = null
+        return state()
+    }
+
+    @Synchronized
     fun state(): NetworkState = NetworkState(networks.values.toList(), defaultHandle)
 }
 

@@ -27,6 +27,10 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.colorResource
@@ -42,7 +46,8 @@ import ai.trygoat.bridge.control.PausedBy
 import ai.trygoat.bridge.diag.ExitCause
 import ai.trygoat.bridge.net.LinkState
 
-data class ProtectedApp(val packageName: String, val label: String, val allowed: Boolean)
+/** [sensitive] apps start out protected. The person can protect any other app too. */
+data class ProtectedApp(val packageName: String, val label: String, val allowed: Boolean, val sensitive: Boolean)
 
 data class BridgeUiState(
     val setup: SetupState,
@@ -55,7 +60,7 @@ data class BridgeUiState(
     val replacesPairing: Boolean = false,
     val codeError: Boolean = false,
     val exitCause: ExitCause? = null,
-    val protectedApps: List<ProtectedApp> = emptyList(),
+    val apps: List<ProtectedApp> = emptyList(),
 )
 
 interface BridgeActions : SetupActions {
@@ -147,7 +152,7 @@ private fun StatusContent(state: BridgeUiState, actions: BridgeActions) {
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         HealthRow(R.string.step_battery, state.setup.batteryExempt, actions::openBatteryExemption)
     }
-    if (state.protectedApps.isNotEmpty()) ProtectedApps(state.protectedApps, actions)
+    if (state.apps.isNotEmpty()) Apps(state.apps, actions)
     QuietButton(stringResource(R.string.copy_phone_id), actions::copyPhoneId)
 }
 
@@ -178,9 +183,10 @@ private fun HealthRow(@StringRes title: Int, on: Boolean, fix: () -> Unit) {
 }
 
 @Composable
-private fun ProtectedApps(apps: List<ProtectedApp>, actions: BridgeActions) {
+private fun Apps(apps: List<ProtectedApp>, actions: BridgeActions) {
+    var showAll by rememberSaveable { mutableStateOf(false) }
     Section(stringResource(R.string.protected_title), stringResource(R.string.protected_body)) {
-        apps.forEachIndexed { index, app ->
+        apps.filter { showAll || it.sensitive || !it.allowed }.forEachIndexed { index, app ->
             if (index > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Row(
                 Modifier.fillMaxWidth().heightIn(min = 52.dp).toggleable(app.allowed, role = Role.Switch) {
@@ -192,6 +198,7 @@ private fun ProtectedApps(apps: List<ProtectedApp>, actions: BridgeActions) {
                 Switch(checked = app.allowed, onCheckedChange = null)
             }
         }
+        if (!showAll) QuietButton(stringResource(R.string.protect_more)) { showAll = true }
     }
 }
 

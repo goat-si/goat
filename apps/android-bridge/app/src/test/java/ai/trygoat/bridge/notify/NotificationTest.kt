@@ -23,8 +23,10 @@ import org.robolectric.RobolectricTestRunner
 @RunWith(RobolectricTestRunner::class)
 class NotificationTest {
     private val context = ApplicationProvider.getApplicationContext<Context>()
-    private val matcher = ProtectedTextMatcher(ByteArray(32) { 1 })
-    private val reader = NotificationReader(SensitivePackageGuard("ai.trygoat.bridge") { emptySet() }, matcher)
+    private val hashes = KeyedHash(ByteArray(32) { 1 })
+    private val matcher = ProtectedTextMatcher(hashes)
+    private val guard = SensitivePackageGuard("ai.trygoat.bridge") { emptySet() }
+    private val reader = NotificationReader(guard, matcher, hashes)
 
     private fun posted(notification: Notification, app: String = "com.example.chat") =
         StatusBarNotification(app, app, 1, null, 10_000, 0, 0, notification, Process.myUserHandle(), 77L)
@@ -81,6 +83,36 @@ class NotificationTest {
             Notification.Builder(context, "c").setContentTitle("Kim").addAction(action).build()
         assertTrue(reader.read(posted(notification(action(true))))!!.canReply)
         assertFalse(reader.read(posted(notification(action(false))))!!.canReply)
+    }
+
+    @Test
+    fun aNotificationThatNamesNoConversationTakesNoReply() {
+        // Android 15 empties the title of notifications it considers sensitive. Two chats would then look the same.
+        val intent = PendingIntent.getBroadcast(context, 0, Intent("reply"), PendingIntent.FLAG_MUTABLE)
+        val action = Notification.Action.Builder(null, "Reply", intent).addRemoteInput(RemoteInput.Builder("text").build()).build()
+        fun notification(title: String, shortcut: String?) =
+            Notification.Builder(context, "c").setContentTitle(title).setShortcutId(shortcut).addAction(action).build()
+        assertFalse(reader.read(posted(notification("", null)))!!.canReply)
+        assertNull(reader.identity(posted(notification(" ", null))))
+        assertTrue(reader.read(posted(notification("", "chat-1")))!!.canReply)
+        assertNotEquals(reader.identity(posted(notification("", "chat-1"))), reader.identity(posted(notification("", "chat-2"))))
+    }
+
+    @Test
+    fun aCodeIsHiddenWhenTheWordsAreInTheTitle() {
+        for (code in listOf("123456", "482 913", "G-482913", "Use 4829 now")) {
+            val item = reader.read(posted(builder("Your verification code", code).build()))!!
+            assertFalse(code, item.text!!.contains(Regex("\\d{3}")))
+        }
+        assertEquals("123456", reader.read(posted(builder("Ticket", "123456").build()))!!.text)
+    }
+
+    @Test
+    fun theIdentityCannotBeGuessedWithoutTheKeyOfThePhone() {
+        val other = NotificationReader(guard, matcher, KeyedHash(ByteArray(32) { 2 }))
+        val notification = posted(builder("Your code is 482913").build())
+        assertNotEquals(reader.identity(notification), other.identity(notification))
+        assertEquals(16, reader.identity(notification)!!.length)
     }
 
     @Test

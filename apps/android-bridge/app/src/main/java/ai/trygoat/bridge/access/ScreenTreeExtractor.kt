@@ -1,6 +1,7 @@
 package ai.trygoat.bridge.access
 
 import ai.trygoat.bridge.notify.ProtectedTextMatcher
+import ai.trygoat.bridge.notify.ProtectedTextMatcher.CodeWords
 
 class ScreenElement(
     val ref: String,
@@ -28,18 +29,24 @@ class ScreenTreeExtractor(private val policy: ScreenPolicy, private val matcher:
         val hidden = ArrayList<Bounds>()
         val found = ArrayList<UiNode>()
         for (window in read.windows) {
-            // Keyboard keys and suggestions show what is being typed, so they are never listed.
-            if (window.kind == WindowKind.INPUT_METHOD || window.kind == WindowKind.OTHER) continue
+            if (window.kind == WindowKind.INPUT_METHOD) {
+                // Suggestions can show a code, the clipboard or what is being typed.
+                hidden += window.bounds.intersect(read.size.bounds)
+                continue
+            }
+            if (window.kind == WindowKind.OTHER) continue
             if (policy.isProtected(window, read.size)) {
                 hidden += window.bounds.intersect(read.size.bounds)
                 continue
             }
+            if (policy.hidesElements(window)) continue
             window.root?.let { collect(it, area, found, hidden) }
         }
         val asksForCode = found.any { node -> matcher.asksForCode(node.text) || matcher.asksForCode(node.contentDescription) }
+        val words = if (asksForCode) CodeWords.ELSEWHERE_ON_SCREEN else CodeWords.NONE
         val hashes = LinkedHashSet<String>()
         // A code can sit in any element, so all of them are scanned, also those that do not fit into the answer.
-        val described = found.map { node -> describe(node, area, read.size, asksForCode, hidden, hashes) }
+        val described = found.map { node -> describe(node, area, read.size, words, hidden, hashes) }
         val elements = choose(described, area).mapIndexed { index, it -> it.toElement("@e" + (index + 1)) }
         return ScreenTree(elements, hidden.filterNot { it.isEmpty }, hashes.toList())
     }
@@ -81,7 +88,7 @@ class ScreenTreeExtractor(private val policy: ScreenPolicy, private val matcher:
         node: UiNode,
         area: Bounds,
         size: ScreenSize,
-        asksForCode: Boolean,
+        words: CodeWords,
         hidden: MutableList<Bounds>,
         hashes: MutableSet<String>,
     ): Described {
@@ -92,7 +99,7 @@ class ScreenTreeExtractor(private val policy: ScreenPolicy, private val matcher:
         }
         fun clean(raw: CharSequence?): String? {
             if (raw.isNullOrBlank()) return null
-            val scan = matcher.scan(raw, asksForCode)
+            val scan = matcher.scan(raw, words)
             if (scan.hashes.isNotEmpty()) {
                 hashes += scan.hashes
                 hidden += node.bounds

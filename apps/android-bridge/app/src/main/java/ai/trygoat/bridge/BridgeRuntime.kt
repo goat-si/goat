@@ -19,6 +19,7 @@ import ai.trygoat.bridge.net.LinkState
 import ai.trygoat.bridge.net.PenNetworkMonitor
 import ai.trygoat.bridge.net.ReconnectPolicy
 import ai.trygoat.bridge.net.WebSocketBridgeTransport
+import ai.trygoat.bridge.notify.KeyedHash
 import ai.trygoat.bridge.notify.NotificationPort
 import ai.trygoat.bridge.notify.NotificationReader
 import ai.trygoat.bridge.notify.OperationIdempotencyStore
@@ -53,9 +54,10 @@ class BridgeRuntime(
     private val settings = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
     val control = BridgeControlState(PreferencesControlStore(context.getSharedPreferences("control", Context.MODE_PRIVATE)))
     val pairing = PairingStore(context.getSharedPreferences("pairing", Context.MODE_PRIVATE), box, BuildConfig.ALLOW_LOOPBACK_WS)
-    val guard = SensitivePackageGuard(context.packageName) { allowedApps }
-    private val matcher = ProtectedTextMatcher(matcherKey())
-    val notificationReader = NotificationReader(guard, matcher)
+    val guard = SensitivePackageGuard(context.packageName, { blockedApps }) { allowedApps }
+    private val hashes = KeyedHash(hashKey())
+    private val matcher = ProtectedTextMatcher(hashes)
+    val notificationReader = NotificationReader(guard, matcher, hashes)
 
     @Volatile
     private var device: DevicePort? = null
@@ -73,6 +75,7 @@ class BridgeRuntime(
         control = control,
         guard = guard,
         matcher = matcher,
+        hashes = hashes,
         idempotency = OperationIdempotencyStore(context.getSharedPreferences("operations", Context.MODE_PRIVATE)),
         device = { device },
         presence = { overlay },
@@ -108,11 +111,23 @@ class BridgeRuntime(
     }
 
     /** Apps the person allowed although they count as protected. */
-    var allowedApps: Set<String>
+    private var allowedApps: Set<String>
         get() = settings.getStringSet("allowedApps", null).orEmpty()
         set(value) {
             settings.edit().putStringSet("allowedApps", value.toSet()).apply()
         }
+
+    /** Apps the person protects although this app does not know them as sensitive. */
+    private var blockedApps: Set<String>
+        get() = settings.getStringSet("blockedApps", null).orEmpty()
+        set(value) {
+            settings.edit().putStringSet("blockedApps", value.toSet()).apply()
+        }
+
+    fun setAppAllowed(packageName: String, allowed: Boolean) {
+        blockedApps = if (allowed) blockedApps - packageName else blockedApps + packageName
+        allowedApps = if (allowed && guard.isSensitive(packageName)) allowedApps + packageName else allowedApps - packageName
+    }
 
     val isScreenControlOn: Boolean get() = device != null
 
@@ -224,10 +239,10 @@ class BridgeRuntime(
         penConnected = link.state.value == LinkState.CONNECTED,
     )
 
-    private fun matcherKey(): ByteArray {
-        settings.getString("matcherKey", null)?.let { return Base64.getDecoder().decode(it) }
+    private fun hashKey(): ByteArray {
+        settings.getString("hashKey", null)?.let { return Base64.getDecoder().decode(it) }
         val key = ByteArray(32).also(SecureRandom()::nextBytes)
-        settings.edit().putString("matcherKey", Base64.getEncoder().encodeToString(key)).commit()
+        settings.edit().putString("hashKey", Base64.getEncoder().encodeToString(key)).commit()
         return key
     }
 }

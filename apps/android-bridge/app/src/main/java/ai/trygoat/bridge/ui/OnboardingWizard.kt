@@ -45,7 +45,7 @@ interface SetupActions {
     fun enterCode(text: String): Boolean
 }
 
-private class StepText(@StringRes val title: Int, @StringRes val body: Int, @StringRes val button: Int)
+private class StepText(@param:StringRes val title: Int, @param:StringRes val body: Int, @param:StringRes val button: Int)
 
 private fun textFor(step: SetupStep) = when (step) {
     SetupStep.APP_INFO -> StepText(R.string.step_app_info, R.string.step_app_info_body, R.string.open_app_info)

@@ -15,11 +15,12 @@ import android.widget.TextView
 import ai.trygoat.bridge.R
 import ai.trygoat.bridge.control.BridgeControlState
 import ai.trygoat.bridge.control.Origin
+import ai.trygoat.bridge.rpc.BridgeException
+import ai.trygoat.bridge.rpc.ErrorCode
 import ai.trygoat.bridge.rpc.PresencePort
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -32,6 +33,7 @@ class AgentPresenceOverlay(
     private val service: AccessibilityService,
     private val control: BridgeControlState,
     private val scope: CoroutineScope,
+    private val screenSize: () -> ScreenSize,
 ) : PresencePort {
     private val windows = service.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val density = service.resources.displayMetrics.density
@@ -58,6 +60,7 @@ class AgentPresenceOverlay(
     private var suppressed = false
     private var glowUntil: Job? = null
     private var edge = PillEdge.TOP
+    private val listener = BridgeControlState.Listener { _, _, _ -> scope.launch(Dispatchers.Main.immediate) { render() } }
 
     init {
         pause.setOnClickListener {
@@ -65,7 +68,7 @@ class AgentPresenceOverlay(
         }
         revoke.setText(R.string.revoke_all)
         revoke.setOnClickListener { control.revoke(Origin.PERSON) }
-        control.addListener { _, _, _ -> scope.launch(Dispatchers.Main.immediate) { render() } }
+        control.addListener(listener)
     }
 
     fun setConnected(value: Boolean) {
@@ -84,6 +87,7 @@ class AgentPresenceOverlay(
     }
 
     fun detach() {
+        control.removeListener(listener)
         glowUntil?.cancel()
         connected = false
         render()
@@ -144,33 +148,17 @@ class AgentPresenceOverlay(
         }
     }
 
-    override suspend fun <T> keepClear(fromY: Int, toY: Int, block: suspend () -> T): T {
-        val passThrough = withContext(Dispatchers.Main.immediate) {
-            if (!attached) return@withContext false
-            val height = windows.maximumHeight()
-            val next = PillPlacement(height, dp(PILL_HEIGHT_DP), dp(INSET_DP), dp(16)).edgeFor(edge, fromY, toY)
-            if (next != null && next != edge) {
-                edge = next
-                windows.updateViewLayout(pill, pillParams.apply { place(this) })
-                delay(MOVE_MS)
-            } else if (next == null) {
-                // A swipe over the whole height has no free edge. The pill lets it through and takes touches again afterwards.
-                setPillTouchable(false)
-                delay(MOVE_MS)
-            }
-            next == null
-        }
-        try {
-            return block()
-        } finally {
-            if (passThrough) withContext(NonCancellable + Dispatchers.Main.immediate) { setPillTouchable(true) }
-        }
-    }
-
-    private fun setPillTouchable(touchable: Boolean) {
-        val flag = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-        pillParams.flags = if (touchable) pillParams.flags and flag.inv() else pillParams.flags or flag
-        if (attached) windows.updateViewLayout(pill, pillParams)
+    /** The pill always takes touches, so the person can stop the host at any moment. It moves, or the touch is refused. */
+    override suspend fun keepClear(path: TouchPath) = withContext(Dispatchers.Main.immediate) {
+        if (!attached) return@withContext
+        val screen = screenSize()
+        val width = if (pill.width > 0) pill.width else screen.width
+        val next = PillPlacement(screen, width, dp(PILL_HEIGHT_DP), dp(INSET_DP), dp(8)).edgeFor(edge, path)
+            ?: throw BridgeException(ErrorCode.INVALID_PARAMS, "The swipe runs over the control bar at both edges. Make it shorter.")
+        if (next == edge) return@withContext
+        edge = next
+        windows.updateViewLayout(pill, pillParams.apply { place(this) })
+        delay(MOVE_MS)
     }
 
     private fun place(params: WindowManager.LayoutParams) {
@@ -218,12 +206,6 @@ class AgentPresenceOverlay(
     }
 
     private fun dp(value: Int): Int = (value * density).toInt()
-
-    private fun WindowManager.maximumHeight(): Int = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-        maximumWindowMetrics.bounds.height()
-    } else {
-        service.resources.displayMetrics.heightPixels
-    }
 
     private companion object {
         const val PILL_HEIGHT_DP = 52

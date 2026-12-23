@@ -53,7 +53,8 @@
     <string name="on">켜짐</string>
     <string name="turn_on">켜기</string>
     <string name="protected_title">보호된 앱</string>
-    <string name="protected_body">컴퓨터는 이 앱들을 보거나 쓸 수 없습니다. 꼭 필요한 앱만 켜세요.</string>
+    <string name="protected_body">컴퓨터는 여기서 켜진 앱만 보고 쓸 수 있습니다.</string>
+    <string name="protect_more">모든 앱 보기</string>
     <string name="exit_system">휴대폰이 백그라운드에서 GOAT Bridge를 종료했습니다. 앱 정보에서 백그라운드 활동과 자동 실행을 허용해 주세요.</string>
     <string name="exit_person">GOAT Bridge를 직접 종료해서 연결이 끊겼습니다.</string>
     <string name="exit_crash">오류로 GOAT Bridge가 멈췄다가 다시 시작했습니다.</string>

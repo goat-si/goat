@@ -14,10 +14,12 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import ai.trygoat.bridge.BridgeApplication
@@ -35,14 +37,25 @@ import ai.trygoat.bridge.security.WindowHardening
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+/** Keeps a code while the screen turns. It lives in memory only, because a saved state would be written outside the app. */
+class PairingCodes : ViewModel() {
+    var pending: PairingLink? = null
+    var confirmed: PairingLink? = null
+}
+
 class MainActivity : ComponentActivity(), BridgeActions {
     private val runtime: BridgeRuntime get() = (application as BridgeApplication).runtime
     private val preferences by lazy { getSharedPreferences("setup", MODE_PRIVATE) }
     private val askForNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { finishPairing() }
-    private var pending: PairingLink? = null
+    private val codes: PairingCodes by viewModels()
+    private var pending: PairingLink?
+        get() = codes.pending
+        set(value) {
+            codes.pending = value
+        }
     private var codeError = false
     private var exit: Pair<ExitCause, Long>? = null
-    private var protectedApps: List<ProtectedApp> = emptyList()
+    private var apps: List<ProtectedApp> = emptyList()
     private var shown by mutableStateOf<BridgeUiState?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -55,7 +68,7 @@ class MainActivity : ComponentActivity(), BridgeActions {
         setContent { BridgeTheme { shown?.let { BridgeScreen(it, this) } } }
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.RESUMED) {
-                protectedApps = findProtectedApps()
+                apps = findApps()
                 // Android sends no event for most of these settings, so the checklist looks again every second.
                 while (true) {
                     refresh()
@@ -97,7 +110,7 @@ class MainActivity : ComponentActivity(), BridgeActions {
             replacesPairing = runtime.isReadyToConnect,
             codeError = codeError,
             exitCause = exit?.first,
-            protectedApps = protectedApps,
+            apps = apps,
         )
     }
 
@@ -110,14 +123,15 @@ class MainActivity : ComponentActivity(), BridgeActions {
             .getOrNull() == AppOpsManager.MODE_ALLOWED
     }
 
-    private fun findProtectedApps(): List<ProtectedApp> {
+    private fun findApps(): List<ProtectedApp> {
         val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        val allowed = runtime.allowedApps
         return packageManager.queryIntentActivities(launcher, 0)
             .distinctBy { it.activityInfo.packageName }
-            .filter { runtime.guard.isSensitive(it.activityInfo.packageName) }
             .filterNot { runtime.guard.isAlwaysBlocked(it.activityInfo.packageName) }
-            .map { ProtectedApp(it.activityInfo.packageName, it.loadLabel(packageManager).toString(), it.activityInfo.packageName in allowed) }
+            .map {
+                val name = it.activityInfo.packageName
+                ProtectedApp(name, it.loadLabel(packageManager).toString(), !runtime.guard.isBlocked(name), runtime.guard.isSensitive(name))
+            }
             .sortedBy { it.label.lowercase() }
     }
 
@@ -181,6 +195,9 @@ class MainActivity : ComponentActivity(), BridgeActions {
     }
 
     override fun confirmPairing() {
+        // Another link can arrive while Android asks about notifications. Only the address the person saw counts.
+        codes.confirmed = pending ?: return
+        pending = null
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             // The notification with Pause and Revoke all needs this. Pairing goes on either way.
             askForNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -190,8 +207,8 @@ class MainActivity : ComponentActivity(), BridgeActions {
     }
 
     private fun finishPairing() {
-        val link = pending ?: return
-        pending = null
+        val link = codes.confirmed ?: return
+        codes.confirmed = null
         codeError = !runtime.pair(link)
         refresh()
     }
@@ -217,8 +234,8 @@ class MainActivity : ComponentActivity(), BridgeActions {
     }
 
     override fun setAppAllowed(packageName: String, allowed: Boolean) {
-        runtime.allowedApps = if (allowed) runtime.allowedApps + packageName else runtime.allowedApps - packageName
-        protectedApps = protectedApps.map { if (it.packageName == packageName) it.copy(allowed = allowed) else it }
+        runtime.setAppAllowed(packageName, allowed)
+        apps = apps.map { if (it.packageName == packageName) it.copy(allowed = allowed) else it }
         refresh()
     }
 

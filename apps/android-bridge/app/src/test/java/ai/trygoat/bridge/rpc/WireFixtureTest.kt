@@ -78,6 +78,7 @@ class WireFixtureTest {
     fun theLimitsMatchTheFixture() {
         val limits = fixture("operations.json").getJSONObject("limits")
         assertEquals(BridgeProtocol.MAX_FRAME_BYTES, limits.getInt("maxFrameBytes"))
+        assertEquals(BridgeProtocol.MAX_REQUEST_CHARS, limits.getInt("maxRequestChars"))
         assertEquals(BridgeProtocol.MAX_SCREENSHOT_BYTES, limits.getInt("maxScreenshotBytes"))
         assertEquals(BridgeRpcDispatcher.MAX_SWIPE_MS, limits.getInt("maxSwipeMs"))
     }
@@ -101,7 +102,7 @@ class WireFixtureTest {
     fun badRequestsKeepTheirIdWhenThereIsOne() {
         val noOp = runCatching { BridgeWire.parse("""{"id":"r1"}""") }.exceptionOrNull() as InvalidRequest
         assertEquals("r1", noOp.id)
-        for (text in listOf("", "[]", "{", "{}", """{"id":5,"op":"health"}""")) {
+        for (text in listOf("", "[]", "{", "{}", """{"id":5,"op":"health"}""", "[".repeat(100_000), " ".repeat(300_000))) {
             val error = runCatching { BridgeWire.parse(text) }.exceptionOrNull() as BridgeException
             assertEquals(ErrorCode.INVALID_REQUEST, error.code)
         }

@@ -63,7 +63,11 @@ class UiWindow(
 class ScreenRead(val size: ScreenSize, val windows: List<UiWindow>, val activityName: String?) {
     val active: UiWindow? get() = windows.firstOrNull { it.isActive && it.kind != WindowKind.INPUT_METHOD }
         ?: windows.firstOrNull { it.kind == WindowKind.APPLICATION }
-    val inputMethodTop: Int? get() = windows.filter { it.kind == WindowKind.INPUT_METHOD && !it.bounds.isEmpty }
+
+    /** The top of a keyboard that fills the bottom of the screen. A floating one covers only its own area. */
+    val inputMethodTop: Int? get() = windows
+        .filter { it.kind == WindowKind.INPUT_METHOD && !it.bounds.isEmpty }
+        .filter { it.bounds.width >= size.width * 0.9f && it.bounds.bottom >= size.height * 0.9f }
         .minOfOrNull { it.bounds.top }
 
     fun windowAt(x: Int, y: Int): UiWindow? = windows.firstOrNull { it.bounds.contains(x, y) }

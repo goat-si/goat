@@ -5,10 +5,12 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -84,14 +86,17 @@ class BridgeLinkSupervisor(
     private suspend fun connect(target: PairingLink): LinkEnd {
         val end = CompletableDeferred<LinkEnd>()
         val lock = Any()
+        val dial = currentCoroutineContext().job
         var session: Session? = null
         val listener = object : BridgeTransport.Listener {
-            override fun onOpen(link: BridgeTransport.Link) = synchronized(lock) {
-                // A stop that came in while the dial was under way wins.
-                if (end.isCompleted) return
-                policy.onConnected()
-                session = openSession(link)
-                mutable.value = LinkState.CONNECTED
+            override fun onOpen(link: BridgeTransport.Link) = synchronized(this@BridgeLinkSupervisor) {
+                synchronized(lock) {
+                    // A stop that came in while the dial was under way wins.
+                    if (end.isCompleted || !dial.isActive) return
+                    policy.onConnected()
+                    session = openSession(link)
+                    mutable.value = LinkState.CONNECTED
+                }
             }
 
             override fun onText(text: String) {
@@ -104,7 +109,8 @@ class BridgeLinkSupervisor(
             }
         }
         val dialedOn = network.value.defaultHandle
-        val link = transport.open(target, deviceId(), listener)
+        // A dial that cannot even start is a failed dial. It must not end the app.
+        val link = runCatching { transport.open(target, deviceId(), listener) }.getOrNull() ?: return LinkEnd.LOST
         try {
             return coroutineScope {
                 val watcher = launch {

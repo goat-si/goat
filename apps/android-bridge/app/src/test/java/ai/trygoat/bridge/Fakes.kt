@@ -7,12 +7,14 @@ import ai.trygoat.bridge.access.Bounds
 import ai.trygoat.bridge.access.ScreenRead
 import ai.trygoat.bridge.access.ScreenSize
 import ai.trygoat.bridge.access.SensitivePackageGuard
+import ai.trygoat.bridge.access.TouchPath
 import ai.trygoat.bridge.access.UiNode
 import ai.trygoat.bridge.access.UiWindow
 import ai.trygoat.bridge.access.WindowKind
 import ai.trygoat.bridge.control.BridgeControlState
 import ai.trygoat.bridge.control.ControlStore
 import ai.trygoat.bridge.control.PausedBy
+import ai.trygoat.bridge.notify.KeyedHash
 import ai.trygoat.bridge.notify.NotificationItem
 import ai.trygoat.bridge.notify.NotificationPort
 import ai.trygoat.bridge.notify.OperationIdempotencyStore
@@ -20,11 +22,13 @@ import ai.trygoat.bridge.notify.ProtectedTextMatcher
 import ai.trygoat.bridge.notify.ReplyAck
 import ai.trygoat.bridge.notify.ReplyResult
 import ai.trygoat.bridge.pairing.SecretBox
+import ai.trygoat.bridge.rpc.BridgeException
 import ai.trygoat.bridge.rpc.BridgeRequest
 import ai.trygoat.bridge.rpc.BridgeRpcDispatcher
 import ai.trygoat.bridge.rpc.CapturedImage
 import ai.trygoat.bridge.rpc.DeviceKey
 import ai.trygoat.bridge.rpc.DevicePort
+import ai.trygoat.bridge.rpc.ErrorCode
 import ai.trygoat.bridge.rpc.HealthInfo
 import ai.trygoat.bridge.rpc.PresencePort
 import ai.trygoat.bridge.rpc.TextResult
@@ -143,6 +147,7 @@ class FakeDevice(var windows: List<UiWindow>) : DevicePort {
 
 class FakePresence(private val log: MutableList<String>) : PresencePort {
     var onGlide: () -> Unit = {}
+    var blocked = false
 
     override suspend fun glideTo(x: Int, y: Int) {
         log += "glide"
@@ -150,7 +155,9 @@ class FakePresence(private val log: MutableList<String>) : PresencePort {
     }
 
     override suspend fun showTouch(x: Int, y: Int) = Unit
-    override suspend fun <T> keepClear(fromY: Int, toY: Int, block: suspend () -> T): T = block()
+    override suspend fun keepClear(path: TouchPath) {
+        if (blocked) throw BridgeException(ErrorCode.INVALID_PARAMS, "no free place")
+    }
 
     override suspend fun suppressForScreenshot(suppressed: Boolean) {
         log += "suppress $suppressed"
@@ -162,15 +169,18 @@ class FakeNotifications : NotificationPort {
     var result: ReplyResult = ReplyResult.Sent(ReplyAck.UPDATED)
     val sent = ArrayList<String>()
     var onReply: () -> Unit = {}
+    var onReserved: () -> Unit = {}
 
     override fun items() = listOfNotNull(item)
     override fun find(key: String) = item?.takeIf { it.key == key }
 
-    override suspend fun reply(key: String, identityHash: String, text: String, beforeSend: () -> Unit): ReplyResult {
+    override suspend fun reply(key: String, identityHash: String, text: String, reserve: () -> Unit, check: () -> Unit): ReplyResult {
         val now = item ?: return ReplyResult.NotFound
         if (now.identityHash != identityHash) return ReplyResult.ConversationChanged
         onReply()
-        beforeSend()
+        reserve()
+        onReserved()
+        check()
         if (result is ReplyResult.Sent) sent += text
         return result
     }
@@ -205,7 +215,8 @@ class Rig(windows: List<UiWindow> = listOf(window("com.example.notes"))) {
     val device = FakeDevice(windows)
     val presence = FakePresence(device.log)
     val notifications = FakeNotifications()
-    val matcher = ProtectedTextMatcher(ByteArray(32) { 7 })
+    private val hashes = KeyedHash(ByteArray(32) { 7 })
+    val matcher = ProtectedTextMatcher(hashes)
     val guard = SensitivePackageGuard("ai.trygoat.bridge") { allowed }
     var hasDevice = true
     var penConnected = true
@@ -213,6 +224,7 @@ class Rig(windows: List<UiWindow> = listOf(window("com.example.notes"))) {
         control = control,
         guard = guard,
         matcher = matcher,
+        hashes = hashes,
         idempotency = OperationIdempotencyStore(preferences("operations")) { nowMs },
         device = { device.takeIf { hasDevice } },
         presence = { presence },

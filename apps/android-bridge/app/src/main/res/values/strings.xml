@@ -53,7 +53,8 @@
     <string name="on">On</string>
     <string name="turn_on">Turn on</string>
     <string name="protected_title">Protected apps</string>
-    <string name="protected_body">Your computer cannot see or use these apps. Turn one on only if you want to allow it.</string>
+    <string name="protected_body">Your computer can only see and use apps that are turned on here.</string>
+    <string name="protect_more">Show all apps</string>
     <string name="exit_system">Your phone stopped GOAT Bridge in the background. In App info, allow background activity and automatic start.</string>
     <string name="exit_person">GOAT Bridge was stopped by hand, so the connection ended.</string>
     <string name="exit_crash">GOAT Bridge stopped because of an error and has started again.</string>

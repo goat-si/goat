@@ -1,13 +1,17 @@
 package ai.trygoat.bridge.access
 
 /**
- * Apps a host may not read or control: banking, payment, password and sign-in apps. The person can allow one of them on the
- * phone. This app itself and the screens that grant permissions or install apps always stay blocked, because a host could use
- * them to give itself more access.
+ * Apps a host may not read or control: banking, payment, password and sign-in apps, and Android settings and app stores, where a
+ * host could give itself more access. The person can allow one of these on the phone, or protect any other app. This app itself
+ * and the screens that grant permissions or install apps always stay blocked.
  */
-class SensitivePackageGuard(private val ownPackage: String, private val allowedByPerson: () -> Set<String>) {
-    fun isBlocked(packageName: String): Boolean =
-        isAlwaysBlocked(packageName) || (isSensitive(packageName) && packageName !in allowedByPerson())
+class SensitivePackageGuard(
+    private val ownPackage: String,
+    private val protectedByPerson: () -> Set<String> = { emptySet() },
+    private val allowedByPerson: () -> Set<String>,
+) {
+    fun isBlocked(packageName: String): Boolean = isAlwaysBlocked(packageName) || packageName in protectedByPerson() ||
+        (isSensitive(packageName) && packageName !in allowedByPerson())
 
     fun isAlwaysBlocked(packageName: String): Boolean = packageName == ownPackage || packageName in PERMISSION_SCREENS
 
@@ -25,11 +29,26 @@ class SensitivePackageGuard(private val ownPackage: String, private val allowedB
             "com.android.packageinstaller",
             "com.google.android.packageinstaller",
             "com.samsung.android.permissioncontroller",
+            "com.samsung.android.packageinstaller",
+            "com.miui.packageinstaller",
+            "com.miui.securitycenter",
+            "com.coloros.safecenter",
+            "com.oplus.safecenter",
+            "com.huawei.systemmanager",
+            "com.vivo.permissionmanager",
+            "com.iqoo.secure",
         )
         val WHOLE_PARTS = setOf("otp", "totp", "passwords", "passkey", "stock", "securities", "finance", "wallet", "vault", "pass")
         val PART_ENDINGS = listOf("bank", "banking", "pay", "wallet")
-        val PART_CONTENTS = listOf("authenticator", "passwordmanager", "keepass", "creditcard", "bitcoin", "crypto", "mobilebank", "smartbank")
+        val PART_CONTENTS = listOf("authenticator", "passwordmanager", "keepass", "creditcard", "bitcoin", "crypto", "mobilebank", "smartbank", "samsungpass", "freeotp")
         val KNOWN = setOf(
+            // Android settings and app stores
+            "com.android.settings",
+            "com.google.android.settings.intelligence",
+            "com.samsung.android.settings.intelligence",
+            "com.android.vending",
+            "com.sec.android.app.samsungapps",
+            "com.skt.skaf.A000Z00040",
             // Sign-in and passwords
             "com.azure.authenticator",
             "com.authy.authy",
@@ -41,6 +60,10 @@ class SensitivePackageGuard(private val ownPackage: String, private val allowedB
             "com.lastpass.lpandroid",
             "com.dashlane",
             "proton.android.pass",
+            "com.nordpass.android.app.password.manager",
+            "com.callpod.android_apps.keeper",
+            "com.beemdevelopment.aegis",
+            "com.twofasapp",
             // Payment and money
             "com.google.android.apps.walletnfcrel",
             "com.google.android.apps.nbu.paisa.user",
@@ -72,6 +95,12 @@ class SensitivePackageGuard(private val ownPackage: String, private val allowedB
             "com.kt.ktauth",
             "com.lguplus.smartotp",
             "kr.go.mobileid",
+            "com.naverfin.payapp",
+            "com.kakaopay.app",
+            "com.kbcard.cxh.appcard",
+            "com.kbcard.kbkookmincard",
+            "com.shcard.smartpay",
+            "com.hyundaicard.appcard",
         )
     }
 }

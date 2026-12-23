@@ -105,6 +105,19 @@ class BridgeRuntimeTest {
     }
 
     @Test
+    fun thePersonCanProtectAndAllowApps() {
+        assertFalse(runtime.guard.isBlocked("com.example.notes"))
+        runtime.setAppAllowed("com.example.notes", false)
+        assertTrue(runtime.guard.isBlocked("com.example.notes"))
+        runtime.setAppAllowed("com.example.notes", true)
+        assertFalse(runtime.guard.isBlocked("com.example.notes"))
+        runtime.setAppAllowed("com.android.settings", true)
+        assertFalse(runtime.guard.isBlocked("com.android.settings"))
+        runtime.setAppAllowed("com.android.settings", false)
+        assertTrue(runtime.guard.isBlocked("com.android.settings"))
+    }
+
+    @Test
     fun healthWorksWithoutTheAccessibilityService() {
         connect()
         listener!!.onText("""{"id":"h","op":"health"}""")

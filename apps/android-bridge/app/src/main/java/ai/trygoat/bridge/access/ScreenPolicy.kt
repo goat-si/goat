@@ -7,8 +7,11 @@ import ai.trygoat.bridge.rpc.ErrorCode
 class ScreenPolicy(private val guard: SensitivePackageGuard) {
     /** The shade, quick settings and pop-up notifications can show text of any app. The thin bars at the edges cannot. */
     fun isNotificationSurface(window: UiWindow, size: ScreenSize): Boolean =
-        window.kind == WindowKind.SYSTEM && window.packageName == SYSTEM_UI &&
+        window.kind == WindowKind.SYSTEM && (window.packageName == null || window.packageName == SYSTEM_UI) &&
             minOf(window.bounds.width, window.bounds.height) > BAR_DP * size.density
+
+    /** The status bar describes each icon with the title of its notification, so none of its elements may be listed. */
+    fun hidesElements(window: UiWindow): Boolean = window.packageName == SYSTEM_UI
 
     fun isProtected(window: UiWindow, size: ScreenSize): Boolean = when (window.kind) {
         WindowKind.INPUT_METHOD, WindowKind.OTHER -> false

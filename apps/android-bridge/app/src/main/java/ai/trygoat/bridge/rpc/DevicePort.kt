@@ -2,6 +2,7 @@ package ai.trygoat.bridge.rpc
 
 import ai.trygoat.bridge.access.Bounds
 import ai.trygoat.bridge.access.ScreenRead
+import ai.trygoat.bridge.access.TouchPath
 import ai.trygoat.bridge.access.UiNode
 
 enum class DeviceKey(val wire: String) {
@@ -61,8 +62,8 @@ interface PresencePort {
     suspend fun glideTo(x: Int, y: Int)
     suspend fun showTouch(x: Int, y: Int)
 
-    /** Moves the control pill out of the way of a touch between [fromY] and [toY] while [block] runs. */
-    suspend fun <T> keepClear(fromY: Int, toY: Int, block: suspend () -> T): T
+    /** Moves the control pill out of the way of [path], or throws when there is no free place for it. */
+    suspend fun keepClear(path: TouchPath)
     suspend fun suppressForScreenshot(suppressed: Boolean)
 }
 

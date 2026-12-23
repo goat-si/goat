@@ -1,20 +1,20 @@
 package ai.trygoat.bridge.notify
 
-import ai.trygoat.bridge.pairing.toHex
-import javax.crypto.Mac
-import javax.crypto.spec.SecretKeySpec
-
 /**
  * Finds one time codes, card numbers and text that came from the person's vault, and replaces them before anything leaves the
  * phone. The hashes use a key that stays on the phone: a host can see that the same protected text is still there, and cannot
  * work out what it is. Vault text is remembered as hashes in memory only and forgotten when the app process ends.
  */
-class ProtectedTextMatcher(key: ByteArray) {
+class ProtectedTextMatcher(private val hashes: KeyedHash) {
+    constructor(key: ByteArray) : this(KeyedHash(key))
+
+    /** Where words that announce a code were found. */
+    enum class CodeWords { NONE, ELSEWHERE_ON_SCREEN, SAME_MESSAGE }
+
     class Scan(val text: String, val hashes: List<String>)
 
     private class Secret(val length: Int, val sum: Int, val hash: String)
 
-    private val keySpec = SecretKeySpec(key, "HmacSHA256")
     private val secrets = ArrayDeque<Secret>()
 
     @Synchronized
@@ -28,22 +28,25 @@ class ProtectedTextMatcher(key: ByteArray) {
 
     fun asksForCode(text: CharSequence?): Boolean = text != null && CODE_WORDS.containsMatchIn(text)
 
-    /** [nearCodeWords] is true when another element of the same screen talks about a code. */
-    fun scan(raw: CharSequence, nearCodeWords: Boolean = false): Scan {
+    private fun mentionsCode(text: CharSequence?): Boolean =
+        text != null && (asksForCode(text) || LOOSE_CODE.containsMatchIn(text))
+
+    fun scan(raw: CharSequence, words: CodeWords = CodeWords.NONE): Scan {
         val text = raw.toString().take(MAX_SCAN)
+        val inMessage = words == CodeWords.SAME_MESSAGE || mentionsCode(text)
         val ranges = ArrayList<IntRange>()
         ranges += secretRanges(text)
         DIGIT_RUN.findAll(text).forEach { match ->
             val digits = match.value.count(Char::isDigit)
             val card = digits in 13..19 && isCardNumber(match.value.filter(Char::isDigit))
-            val code = digits in 4..8 && (asksForCode(text) || LOOSE_CODE.containsMatchIn(text))
-            val alone = digits in 6..8 && nearCodeWords && match.value.trim() == text.trim()
+            val code = digits in 4..8 && inMessage
+            val alone = digits in 4..8 && words == CodeWords.ELSEWHERE_ON_SCREEN && match.value == text.trim()
             if (card || code || alone) ranges += match.range
         }
-        if (nearCodeWords || asksForCode(text)) LETTER_CODE.findAll(text).forEach { ranges += it.range }
+        if (inMessage || words != CodeWords.NONE) LETTER_CODE.findAll(text).forEach { ranges += it.range }
         if (ranges.isEmpty()) return Scan(text, emptyList())
         val merged = merge(ranges)
-        val hashes = merged.map { hash(text.substring(it.first, it.last + 1)) }.distinct()
+        val found = merged.map { hash(text.substring(it.first, it.last + 1)) }.distinct()
         val out = StringBuilder()
         var from = 0
         for (range in merged) {
@@ -51,10 +54,14 @@ class ProtectedTextMatcher(key: ByteArray) {
             from = range.last + 1
         }
         out.append(text, from, text.length)
-        return Scan(out.toString(), hashes)
+        return Scan(out.toString(), found)
     }
 
-    fun mask(raw: CharSequence?): String? = raw?.let { scan(it).text }
+    /** Masks the parts of one message. Apps often put the words into the title and the code into the text. */
+    fun maskMessage(vararg parts: String?): List<String?> {
+        val words = if (parts.any(::mentionsCode)) CodeWords.SAME_MESSAGE else CodeWords.NONE
+        return parts.map { part -> part?.let { scan(it, words).text } }
+    }
 
     @Synchronized
     private fun secretRanges(text: String): List<IntRange> = buildList {
@@ -85,11 +92,7 @@ class ProtectedTextMatcher(key: ByteArray) {
         return merged
     }
 
-    private fun hash(text: String): String {
-        val mac = Mac.getInstance("HmacSHA256")
-        mac.init(keySpec)
-        return mac.doFinal(text.toByteArray()).copyOf(8).toHex()
-    }
+    private fun hash(text: String): String = hashes.short("protected", text)
 
     private fun isCardNumber(digits: String): Boolean {
         var sum = 0
@@ -106,7 +109,7 @@ class ProtectedTextMatcher(key: ByteArray) {
         private const val MAX_SECRETS = 16
         private const val MAX_SCAN = 4000
         private val DIGIT_RUN = Regex("""(?<![\d])\d(?:[ \-]?\d){3,18}(?![\d])""")
-        private val LETTER_CODE = Regex("""\b(?=[A-Z0-9-]*\d)(?=[A-Z0-9-]*[A-Z])[A-Z0-9]{2,4}-?[A-Z0-9]{3,6}\b""")
+        private val LETTER_CODE = Regex("""\b(?=[A-Z0-9-]*\d)(?=[A-Z0-9-]*[A-Z])[A-Z0-9]{1,4}-?[A-Z0-9]{3,8}\b""")
         private val CODE_WORDS = Regex(
             """\b(otp|one[- ]time|verification|passcode|2fa|security code|login code|sign[- ]in code|auth(entication)? code)\b""" +
                 """|\uC778\uC99D\s*(\uBC88\uD638|\uCF54\uB4DC)|\uBCF4\uC548\s*\uCF54\uB4DC|\uC77C\uD68C\uC6A9|\uD655\uC778\s*\uCF54\uB4DC""",

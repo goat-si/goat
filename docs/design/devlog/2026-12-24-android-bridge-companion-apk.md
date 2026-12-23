@@ -15,6 +15,9 @@ the phone and answer its notifications, and the person can stop it from the phon
 - A pause made on the phone can only be lifted on the phone. A host can lift its own pause.
 - `isAccessibilityTool` is true as the brief asks. It also shows the service views that apps marked as sensitive data, so the app
   withholds those itself.
+- Android settings and app stores are protected until the person allows them, because a host could use them to turn on more access.
+- `identityHash` is keyed with a secret of the phone. A plain hash let a reviewer recover a hidden code from a title in a second.
+- The control bar never lets touches through. A swipe that would cross it at both edges is refused.
 - The notification shade is closed to a host, because it shows text of protected apps. `notifications_list` is the filtered way.
 - Plain `ws` to 127.0.0.1 works in debug builds only.
 

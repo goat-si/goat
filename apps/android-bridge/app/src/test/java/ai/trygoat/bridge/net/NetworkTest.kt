@@ -167,6 +167,16 @@ class NetworkTest {
     }
 
     @Test
+    fun aDialThatCannotStartIsAFailedDial() = runTest {
+        val setup = Setup(this, wifi)
+        setup.answer = { throw IllegalArgumentException("bad address") }
+        setup.supervisor.start()
+        advanceTimeBy(5000)
+        assertEquals(3, setup.dials.size)
+        assertEquals(LinkState.WAITING, setup.supervisor.state.value)
+    }
+
+    @Test
     fun aPortForwardWorksWithoutNetwork() = runTest {
         val setup = Setup(this, NetworkState(), "ws://127.0.0.1:9000/android-bridge/v1")
         setup.supervisor.start()
@@ -200,6 +210,9 @@ class NetworkTest {
         assertTrue(table.lost(1).isOnline)
         assertEquals("rmnet0", table.state().current?.interfaceName)
         assertFalse(table.lost(2).isOnline)
+        table.setDefault(3)
+        table.update(3) { it.copy(hasInternet = true) }
+        assertFalse(table.clear().isOnline)
     }
 }
 

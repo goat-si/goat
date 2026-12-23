@@ -309,6 +309,7 @@
   },
   "limits": {
     "maxFrameBytes": 8388608,
+    "maxRequestChars": 262144,
     "maxScreenshotBytes": 4194304,
     "maxSwipeMs": 3000,
     "maxWaitingRequests": 32
