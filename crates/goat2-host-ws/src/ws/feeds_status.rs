@@ -393,7 +393,7 @@ pub(super) async fn host_status(
                         // R2 remote parity S1: provider install, cancel and sign-out for another machine.
                         remote_provider_setup: true,
                         remote_provider_flows: true,
-                        secret_intake: false,
+                        secret_intake: host.takes_sealed_answers(),
                         machine_check: host
                             .phones()
                             .is_some_and(|phones| phones.machine_checks().is_some()),

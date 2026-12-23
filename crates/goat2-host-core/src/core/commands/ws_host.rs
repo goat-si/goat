@@ -506,6 +506,10 @@ impl WsHost for Host {
         self.providers_subscribe()
     }
 
+    fn takes_sealed_answers(&self) -> bool {
+        self.secret_intake().is_some()
+    }
+
     fn provider_handoff(&self) -> bool {
         self.inner.opts.provider_handoff
     }

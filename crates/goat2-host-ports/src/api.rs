@@ -300,6 +300,10 @@ pub trait WsHost: Send + Sync + 'static {
             "sealed answers are not available on this machine",
         ))
     }
+    /// Whether this host makes offers for sealed answers (HostFrame::HostStatus.secretIntake).
+    fn takes_sealed_answers(&self) -> bool {
+        false
+    }
     /// Phone commands carry a trusted transport identity, never a client-supplied flag.
     /// Hosts that do not implement phone workspace authorization fail closed for rebinds.
     async fn command_from_phone_connection(
