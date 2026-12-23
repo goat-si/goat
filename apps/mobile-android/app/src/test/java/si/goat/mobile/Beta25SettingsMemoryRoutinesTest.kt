@@ -663,6 +663,70 @@ class Beta25SettingsMemoryRoutinesTest {
     }
 
 
+    // ---- review findings ----
+
+    @Test
+    fun signingOutOneComputerInSettingsKeepsTheOthers() = runTest {
+        val phone = Phone(this, STUDIO)
+        phone.signIn("node-cloud")
+        phone.client.cloudAuthController.connectAccountMachine("node-cloud")
+        LiveSettingsSuiteRuntimeBindings.updateScope(SettingsScope(selectedEnvironmentIds = setOf(STUDIO)))
+        phone.http = { _, _, _ -> 200 to "{}" }
+        phone.service.apply(SettingsMutation.RunConfirmed(SettingsConfirmation.SignOut("Jun", "Studio")))
+        runCurrent()
+        assertTrue(phone.posts.any { it.first == "/api/account/logout" })
+        assertEquals("The row says: this machine only", setOf(STUDIO, "env-node-cloud"), phone.saved())
+    }
+
+    @Test
+    fun aQrPairingWithANewNodeIdStaysAfterSigningOut() = runTest {
+        val phone = Phone(this, STUDIO)
+        phone.signIn("node-new")
+        phone.bridge.accountPhoneAdmitHandler = { _, _, _, _ -> """{"admitted":true,"environmentId":"$STUDIO","deviceId":"d"}""" }
+        phone.client.cloudAuthController.connectAccountMachine("node-new")
+        phone.client.cloudAuthController.signOutAccount()
+        runCurrent()
+        assertEquals(setOf(STUDIO), phone.saved())
+    }
+
+    @Test
+    fun anEmptyRevisionReachesTheComputerOnEveryPath() = runTest {
+        val phone = Phone(this, STUDIO)
+        phone.service.writeMemoryFile(STUDIO, "notes.md", "text", "")
+        val sent = JSONObject(phone.bridge.sentRpcs.single { it.method == "memory_write_file" }.paramsJson)
+        assertEquals("Without it the computer overwrites a file that exists", "", sent.optString("baseRevision", "missing"))
+    }
+
+    @Test
+    fun textTypedWhileAPageIsCreatedStays() = runTest {
+        Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
+        val answer = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val service = object : SettingsSuiteService by PreviewSettingsSuiteService(), SettingsMemoryWriter {
+            override suspend fun readMemoryFile(environmentId: String, path: String) =
+                M4CResult.Success(SettingsMemoryV2FileDraft(environmentId, path, "old", baseRevision = "r1"))
+            override suspend fun saveMemoryFile(environmentId: String, path: String, content: String, baseRevision: String?, allowShrink: Boolean): MemoryWriteOutcome {
+                answer.await()
+                return MemoryWriteOutcome.Saved(previewSnapshot(), SettingsMemoryV2FileDraft(environmentId, path, content, baseRevision = "r2"))
+            }
+        }
+        val viewModel = SettingsSuiteViewModel(service)
+        viewModel.openMemoryV2Editor(STUDIO, "notes.md")
+        runCurrent()
+        viewModel.createMemoryPage(STUDIO, NewMemoryPage("projects/a.md", "new"))
+        viewModel.updateMemoryV2DraftContent("typed meanwhile")
+        answer.complete(Unit)
+        runCurrent()
+        assertEquals("notes.md" to "typed meanwhile", viewModel.uiState.value.memoryV2Editor?.let { it.path to it.content })
+    }
+
+    @Test
+    fun aComputerThatCannotAnswerIsNotAskedForEverySwitch() = runTest {
+        val phone = Phone(this, STUDIO)
+        phone.bridge.rpcResponder = { rpc -> (rpc.method != "computer_use_permissions") to "{}" }
+        repeat(3) { phone.service.loadSnapshot() }
+        assertEquals(1, phone.bridge.sentRpcs.count { it.method == "computer_use_permissions" })
+    }
+
     // ---- helpers ----
 
     private fun previewSnapshot() = SettingsSuiteSnapshot(

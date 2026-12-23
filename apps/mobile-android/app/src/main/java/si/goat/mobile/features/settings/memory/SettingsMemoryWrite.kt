@@ -224,7 +224,9 @@ internal fun launchCreateMemoryPageOp(
                     .saveMemoryFile(environmentId, page.path, page.content, baseRevision = "", allowShrink = false)
                 if (outcome is MemoryWriteOutcome.Saved) bumpLoadGeneration()
                 state.update { current ->
-                    fun opening(file: SettingsMemoryV2FileDraft) = if (gen == currentEditorGen()) file else current.memoryV2Editor
+                    // Text typed into another file in the meantime stays on screen; the page is in the list.
+                    val mayOpen = gen == currentEditorGen() && current.memoryV2Editor?.dirty != true
+                    fun opening(file: SettingsMemoryV2FileDraft) = if (mayOpen) file else current.memoryV2Editor
                     when (outcome) {
                         is MemoryWriteOutcome.Saved -> reconcile(
                             current.copy(loadState = SettingsSuiteLoadState.Loaded(outcome.snapshot), memoryV2Editor = opening(outcome.draft)),
@@ -233,7 +235,7 @@ internal fun launchCreateMemoryPageOp(
                             memoryV2Editor = opening(
                                 SettingsMemoryV2FileDraft(environmentId, page.path, outcome.theirs.content, baseRevision = outcome.theirs.revision),
                             ),
-                            actionErrorMessage = MEMORY_PAGE_EXISTS,
+                            actionErrorMessage = if (mayOpen) MEMORY_PAGE_EXISTS else outcome.message,
                         )
                         is MemoryWriteOutcome.ShrinkRefused -> current.copy(actionErrorMessage = outcome.message)
                         is MemoryWriteOutcome.Failed -> current.copy(actionErrorMessage = outcome.error.message)

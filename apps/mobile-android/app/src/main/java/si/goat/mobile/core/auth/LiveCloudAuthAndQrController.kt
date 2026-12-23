@@ -386,7 +386,9 @@ internal class LiveCloudAuthAndQrController(
                 val envId = parsed.optString("environmentId", "").trim().ifEmpty { existingHost?.environmentId ?: memberMeta.nodeId }
                 val deviceId = parsed.optString("deviceId", "").trim().ifEmpty { existingHost?.deviceId.orEmpty() }
                 val label = parsed.optString("label", "").trim().ifEmpty { machineName }
-                val addedByAccount = existingHost == null || existingHost.environmentId in accountComputers.ids()
+                // A computer whose node id is new is still the one saved under its environment id.
+                val saved = existingHost ?: pairing.getHost(envId)
+                val addedByAccount = saved == null || saved.environmentId in accountComputers.ids()
                 val upserted = pairing.upsertCloudAdmittedHost(envId, memberMeta.nodeId, label, memberMeta.noisePub, deviceId, relays, memberMeta.direct)
                 if (addedByAccount) accountComputers.add(upserted.environmentId)
                 _accountSession.update { it.copy(status = AccountSessionStatus.SIGNED_IN, pendingApproval = null, busyMachineId = null, error = null) }

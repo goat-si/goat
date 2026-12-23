@@ -98,7 +98,7 @@ internal suspend fun LiveSettingsSuiteService.writeMemoryFileV2Impl(
     content: String,
     baseRevision: String?,
 ): M4CResult<Pair<SettingsSuiteSnapshot, SettingsMemoryV2FileDraft>> =
-    when (val outcome = saveMemoryFileV2Impl(environmentId, path, content, baseRevision?.ifBlank { null }, allowShrink = false)) {
+    when (val outcome = saveMemoryFileV2Impl(environmentId, path, content, baseRevision, allowShrink = false)) {
         is MemoryWriteOutcome.Saved -> M4CResult.Success(outcome.snapshot to outcome.draft)
         is MemoryWriteOutcome.Conflict -> desktopOnlyFailure(outcome.message)
         is MemoryWriteOutcome.ShrinkRefused -> desktopOnlyFailure(outcome.message)

@@ -154,6 +154,7 @@ internal class LiveSettingsSuiteService(
     internal val revokedDeviceIds = ConcurrentHashMap.newKeySet<String>()
     internal val confirmedServerControlsByEnv = ConcurrentHashMap<String, SettingsServerControls>()
     internal val computerUseByEnv = ConcurrentHashMap<String, ComputerUseSignal>()
+    internal val computerUseAskedAtByEnv = ConcurrentHashMap<String, Long>()
     internal val cachedReadinessByEnv = ConcurrentHashMap<String, si.goat.mobile.features.settings.pages.ServerControlsComputerUseReadiness>()
     internal val cachedSkillsByEnv = ConcurrentHashMap<String, si.goat.mobile.features.settings.pages.SettingsSkillsSnapshot>()
 
@@ -502,7 +503,7 @@ internal class LiveSettingsSuiteService(
         is SettingsConfirmation.SignOut -> postAccountHttp(
             envId, "/api/account/logout", JSONObject(),
             { if (it == 403) "A remote caller cannot log out, unbind, or switch the account on this machine. Sign out directly on GOAT Desktop." else "Could not sign out on this machine." },
-        ) { cloudCallsProvider()?.signOutCloudAccount(); cachedAccountState = cachedAccountState?.copy(signedIn = false); loadSnapshot() }
+        ) { cachedAccountState = cachedAccountState?.copy(signedIn = false); loadSnapshot() } // Only this computer. The phone has its own sign-out, which takes the account's computers along.
         is SettingsConfirmation.UnbindMesh -> postAccountHttp(
             envId, "/api/account/unbind", JSONObject().put("confirm", true),
             { if (it == 403) "A remote caller cannot log out, unbind, or switch the account on this machine. Unbind directly on GOAT Desktop." else "Could not unbind mesh from account." },

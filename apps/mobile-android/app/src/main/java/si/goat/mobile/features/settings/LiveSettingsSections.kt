@@ -41,8 +41,10 @@ internal suspend fun LiveSettingsSuiteService.loadSectionsImpl(envId: String?) =
     launch {
         // Only the setup checklist shows this, so a slow answer holds up neither a page nor the switch that was just
         // flipped. It is kept when it comes later. A computer answers for itself alone.
-        val known = computerUseByEnv[envId]
-        if (!runtime.isDirectlyConnected(envId) || (known != null && runtime.clockMs() - known.askedAtMs < COMPUTER_USE_FRESH_MS)) return@launch
+        val now = runtime.clockMs()
+        val asked = computerUseAskedAtByEnv[envId]
+        if (!runtime.isDirectlyConnected(envId) || (asked != null && now - asked < COMPUTER_USE_FRESH_MS)) return@launch
+        computerUseAskedAtByEnv[envId] = now
         val answer = runtime.scope.async { refreshComputerUseImpl(envId) }
         if (withTimeoutOrNull(COMPUTER_USE_WAIT_MS) { answer.await() } == true) settle(emptySet())
     }
@@ -77,7 +79,7 @@ private suspend fun LiveSettingsSuiteService.refreshMemoryFilesImpl(envId: Strin
 }
 
 /** What the setup checklist needs to know about Computer Use on one computer. */
-internal data class ComputerUseSignal(val platform: String?, val ready: Boolean, val askedAtMs: Long)
+internal data class ComputerUseSignal(val platform: String?, val ready: Boolean)
 
 private const val COMPUTER_USE_WAIT_MS = 1_500L
 private const val COMPUTER_USE_FRESH_MS = 30_000L
@@ -89,7 +91,6 @@ private suspend fun LiveSettingsSuiteService.refreshComputerUseImpl(envId: Strin
     computerUseByEnv[envId] = ComputerUseSignal(
         platform = status.optNullableString("platform"),
         ready = status.optBoolean("enabled", true) && status.optString("state") == "ready",
-        askedAtMs = runtime.clockMs(),
     )
     return true
 }

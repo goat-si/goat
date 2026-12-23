@@ -45,6 +45,8 @@ so the test was shown to fail with that fix taken out again.
   (crates/goat2-host-scheduler/src/runner/dispatch.rs), and a phone may not bind or unbind one later (phone_policy_routines.rs).
 - **The account's computers are remembered in a list of their own,** because a saved pairing does not say how it was made. Pairing a computer again by
   QR code takes it off the list. A list that cannot be read is empty, so a sign-out removes too little and never too much.
+- **Signing out one computer in Settings no longer signs the phone out of the account.** The row says "this machine only", and the phone's sign-out now
+  removes computers. Current hosts refuse this request from a phone, so it matters for older ones.
 - **The size question comes before the save,** with the computer's own rule (over 4 KiB, more than half). A refusal from the computer asks the same
   question.
 - **In a conflict the other version is read again,** because the details of the refusal do not reach this app.
@@ -66,6 +68,11 @@ Full counts are recorded with the final commit.
 - NOT RUN: Dev, DevCutover and Production variants, and a release build.
 - Computers an account added before this version are not on the new list, so the first sign-out after the update leaves them. They look the same as QR
   pairings.
+- From review (P2): the added and removed counts in the work log keep green and red in Light with blue and orange chosen. ThreadWorkLogComponents.kt
+  belongs to another lane.
+- From review (P3): the host contracts have no time zone for routines yet, so the zone stays blank. The revoke question does not mention the computers
+  that go along. An account list that cannot be read when a computer is added is replaced. A startup list that is being written while it is cleared can
+  come back until the next save. After a switch to an offline computer the web session error of the one before stays.
 - Inline visuals take the high contrast colors but not the data-high-contrast attribute. LiveVisualTheme.kt belongs to another lane.
 - The home screen widget and the image viewer use fixed colors and ignore both choices.
 - The machine that ran this has no kache. No Rust was built.
