@@ -16,11 +16,10 @@ pub const HELD_LIFE: Duration = Duration::from_secs(10 * 60);
 struct Held {
     thread: ThreadId,
     until: Instant,
-    /// None until the answer is stored.
     value: Option<Zeroizing<Vec<u8>>>,
-    /// An answer is being stored. The entry stays then, so that the value cannot end up on disk.
-    answering: bool,
-    /// The run ended meanwhile, so nothing may be stored any more.
+    /// Answers that are being stored right now.
+    answering: u32,
+    /// Nothing may be stored any more: the value was used, its time is over or the run ended.
     ended: bool,
 }
 
@@ -39,7 +38,8 @@ impl Held {
     }
 }
 
-/// The store of [SecretRequests]: names that are held live in memory, all others in the store below.
+/// The store of [SecretRequests]: names that are held live in memory, all others in the store below. A held name stays
+/// known without its value after the end, so that a late write fails and never reaches the store below.
 pub(super) struct HeldStore {
     below: Arc<dyn SecretStore>,
     held: Mutex<HashMap<String, Held>>,
@@ -56,12 +56,9 @@ impl HeldStore {
     fn held(&self) -> MutexGuard<'_, HashMap<String, Held>> {
         let mut held = self.held.lock().unwrap_or_else(|p| p.into_inner());
         let now = Instant::now();
-        held.retain(|_, item| {
-            if item.until <= now {
-                item.end();
-            }
-            !item.ended || item.answering
-        });
+        for item in held.values_mut().filter(|item| item.until <= now) {
+            item.end();
+        }
         held
     }
 
@@ -71,13 +68,10 @@ impl HeldStore {
             thread: thread.clone(),
             until: Instant::now() + life,
             value: None,
-            answering: true,
+            answering: 0,
             ended: false,
         };
-        self.held()
-            .entry(name.to_owned())
-            .and_modify(|item| item.answering = true)
-            .or_insert(item);
+        self.held().entry(name.to_owned()).or_insert(item).answering += 1;
         // Wipes the value also when nobody asks for it any more.
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             let store: Weak<Self> = Arc::downgrade(self);
@@ -94,12 +88,12 @@ impl HeldStore {
         self.held().contains_key(name)
     }
 
-    /// The answer is stored, or it failed and nothing is left.
-    pub(super) fn answered(&self, name: &str) {
+    /// The answer is stored, or it failed and nothing is left. After a failure the name is free for another answer.
+    pub(super) fn answered(&self, name: &str, stored: bool) {
         let mut held = self.held();
         if let Some(item) = held.get_mut(name) {
-            item.answering = false;
-            if item.value.is_none() {
+            item.answering = item.answering.saturating_sub(1);
+            if !stored && item.answering == 0 && item.value.is_none() {
                 held.remove(name);
             }
         }
@@ -108,14 +102,10 @@ impl HeldStore {
     pub(super) fn forget_thread(&self, thread: &ThreadId) -> usize {
         let mut held = self.held();
         let mut ended = 0;
-        held.retain(|_, item| {
-            if item.thread != *thread {
-                return true;
-            }
+        for item in held.values_mut().filter(|item| item.thread == *thread) {
             ended += usize::from(item.value.is_some());
             item.end();
-            item.answering
-        });
+        }
         ended
     }
 }
@@ -128,8 +118,9 @@ impl HeldStore {
             return false;
         };
         let was_there = item.value.take().is_some();
-        if !item.answering {
-            held.remove(name);
+        // A value taken back while it is being stored can be stored again by the same answer.
+        if item.answering == 0 {
+            item.end();
         }
         was_there
     }
@@ -190,19 +181,34 @@ impl SecretStore for HeldStore {
 
     fn names(&self) -> Result<Vec<String>, StoreError> {
         let mut names = self.below.names()?;
-        names.extend(self.held().keys().cloned());
+        let held = self.held();
+        let live = held.iter().filter(|(_, item)| item.value.is_some());
+        names.extend(live.map(|(name, _)| name.clone()));
         Ok(names)
     }
 }
 
-struct Answering<'a> {
+/// Holds a name while one answer is being stored, also when that answer is dropped while it waits.
+pub(super) struct Answering<'a> {
     store: &'a HeldStore,
     name: &'a str,
+    pub(super) stored: bool,
+}
+
+impl<'a> Answering<'a> {
+    pub(super) fn new(store: &'a Arc<HeldStore>, name: &'a str, thread: &ThreadId) -> Self {
+        store.hold(name, thread, HELD_LIFE);
+        Self {
+            store,
+            name,
+            stored: false,
+        }
+    }
 }
 
 impl Drop for Answering<'_> {
     fn drop(&mut self) {
-        self.store.answered(self.name);
+        self.store.answered(self.name, self.stored);
     }
 }
 
@@ -213,14 +219,7 @@ impl SecretRequests {
         &self,
         input: SecretRequestAnswerInput,
     ) -> Result<(), SecretRequestError> {
-        let name = self.name_of(&input.thread_id, &input.request_id);
-        self.held.hold(&name, &input.thread_id, HELD_LIFE);
-        // Also when this future is dropped while it waits.
-        let _answering = Answering {
-            store: &self.held,
-            name: &name,
-        };
-        self.answer(input).await
+        self.answer_as(input, true).await
     }
 
     /// Ends the values that other machines sent for this thread, at the end of its run.

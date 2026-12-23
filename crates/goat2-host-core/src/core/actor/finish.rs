@@ -24,6 +24,13 @@ impl Actor {
             .collect()
     }
 
+    /// Values that other machines sent for this run end with it.
+    pub(super) fn forget_from_other_vaults(&self) {
+        if let Some(secrets) = self.host.secret_requests() {
+            secrets.forget_from_other_vaults(&self.id);
+        }
+    }
+
     /// Ends a run whose turn never started (the engine declined or refused the start) the way
     /// [Actor::finish_run] ends a running one. The run was published for MCP before the start
     /// was answered, so an agent may have acted for it: a write in progress commits first under
@@ -60,6 +67,7 @@ impl Actor {
                 gate.state.send_if_modified(crate::core::refuse);
             }
         });
+        self.forget_from_other_vaults();
         // Built under the fence: MCP writes for the run in the start window are all in by now.
         let mut combined = Vec::new();
         if let Some(fold) = self.host.inner.store.fold(&self.id) {
@@ -253,9 +261,7 @@ impl Actor {
             cut.into_iter()
                 .map(|c| LogEvent::ItemCompleted(Box::new(c))),
         );
-        if let Some(secrets) = self.host.secret_requests() {
-            secrets.forget_from_other_vaults(&self.id);
-        }
+        self.forget_from_other_vaults();
         // Lane P3-U (cua::desk) and Blocker S6 (RequestKind::Secret): read `fold.open_requests`
         // AFTER all sign-in `.await`s, under `fenced` and right before `self.append(events)`, so
         // no concurrent `HostSecretLedger::record` can interleave and have its `Saved` overwritten.

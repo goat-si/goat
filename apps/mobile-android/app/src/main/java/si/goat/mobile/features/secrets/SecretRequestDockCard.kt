@@ -49,6 +49,7 @@ data class SecretCardConnections(
     val envelopeSender: SecretEnvelopeSender? = null,
     val onTakeOver: (() -> Unit)? = null,
     val onHandBack: (() -> Unit)? = null,
+    val remoteVault: RemoteVaultCalls? = null,
 )
 
 data class SecretHub(val id: String, val name: String? = null)

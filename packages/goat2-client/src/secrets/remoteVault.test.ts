@@ -66,5 +66,6 @@ it("tells a missing approval from other failures", () => {
   expect(remoteVaultFailure("approve_on_vault_host")).toBe("approve_there");
   expect(remoteVaultFailure("already_answered")).toBe("request_closed");
   expect(remoteVaultFailure("unknown_outcome")).toBe("unknown");
-  expect(remoteVaultFailure(undefined)).toBe("failed");
+  expect(remoteVaultFailure(undefined)).toBe("unknown");
+  expect(remoteVaultFailure("peer_unreachable")).toBe("failed");
 });

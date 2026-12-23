@@ -249,6 +249,23 @@ pub(crate) async fn send_vault_item(
         ));
     }
     let node = client.peer_node_id.clone();
+    // The asker takes a value for a phone's answer unless this identity is the one of the running Pen session.
+    let trusted = host
+        .inner
+        .secrets
+        .memory()
+        .peer_access()
+        .is_some_and(|access| {
+            access.self_id() == me.node_id()
+                && access.peer_may(&node, goat2_host_peer::peer::PeerCapability::ControlThreads)
+        });
+    if !trusted {
+        return Err(refusal(
+            ErrorCode::PermissionDenied,
+            "not_allowed",
+            "This machine may not send Vault items to that machine, so nothing was sent",
+        ));
+    }
     let clock = host.clone();
     let vault = VaultPlace {
         secrets_dir: host.inner.opts.data_dir.join("secrets"),
@@ -260,9 +277,9 @@ pub(crate) async fn send_vault_item(
         &node,
         order.thread_id.as_str(),
         approved_by,
-        sent.as_ref().err().map(|error| error.reason.as_str()),
+        sent.as_ref().err().map(|failed| failed.cause.as_str()),
     );
-    sent.map(|_| ())
+    sent.map(|_| ()).map_err(|failed| failed.error)
 }
 
 struct PeerLink(PeerRpcClient);

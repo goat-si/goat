@@ -85,3 +85,9 @@ Names used here: the **owner** has the Vault item, the **asker** runs the task t
 - A, round 1 (independent, Opus 5.6): **FAIL** with 1 P1, 8 P2 and 2 P3. The P1 was the value that waited on the asker's
   disk for up to 24 hours. Decisions 4 and 7 to 10 and the list of limits answer the findings. A limit on lookups per peer
   was not added, because the same peers can read the whole list.
+- A, round 2 (same reviewer, at `ad7b3c407b`): **PASS**, no P0 or P1, 2 P2 and 5 P3. All seven are fixed:
+  - A name whose value was used or ran out stays known without the value, so a late write fails and cannot reach the disk.
+  - Once the envelope is on its way, only a refusal that proves it stayed unopened is reported as such. Everything else is
+    `unknown_outcome`, and the audit row keeps the original reason.
+  - The value is held under the answer lock, holds are counted, and two more ways a run can end wipe it.
+  - The owner sends only to a full peer, and only when its Pen identity file matches the running Pen session.

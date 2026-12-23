@@ -16,6 +16,7 @@ use super::*;
 
 const SITE: &str = "https://deploy.example";
 const PHONE: &str = "cccccccccccccccccccccccccc";
+const READER: &str = "eeeeeeeeeeeeeeeeeeeeeeeeee";
 
 fn identity(seed: u8) -> PenIdentity {
     PenIdentity::from_seeds([seed; 32], [seed + 100; 32]).unwrap()
@@ -83,6 +84,10 @@ fn serve(test: &TestHost, me: u8) -> (mpsc::Sender<(PeerIo, Peer)>, tokio::task:
     });
     let access = PeerAccess::new(identity(me).node_id());
     access.set_members([A, B].map(|seed| identity(seed).node_id()).into());
+    test.host
+        .secrets_state()
+        .memory()
+        .set_peer_access(Some(access.clone()));
     let (streams, rx) = mpsc::channel(32);
     let server = tokio::spawn(serve_peers(
         rx,
@@ -210,7 +215,7 @@ impl Two {
         self.servers.iter().for_each(|server| server.abort());
         for dir in [&self.a, &self.b].map(|test| test._dir.path().to_path_buf()) {
             for file in files_containing(&dir, SECRET_CANARY) {
-                // A's index holds the description. Nothing on B may hold the value, at any time.
+                // A's index holds the description. Nothing on B may hold the value.
                 assert!(
                     file.ends_with("secrets/managed-secrets.json")
                         && file.starts_with(self.a._dir.path()),
@@ -341,6 +346,9 @@ async fn only_a_person_at_the_vault_can_approve() {
     let list = json!({"phones": [{
         "id": PHONE, "noisePub": URL_SAFE_NO_PAD.encode(identity(20).noise_pub()),
         "name": "Phone", "platform": "ios", "pairedAt": "2026-12-01T00:00:00Z",
+    }, {
+        "id": READER, "noisePub": URL_SAFE_NO_PAD.encode(identity(22).noise_pub()), "scopes": ["orchestration:read"],
+        "name": "Reader", "platform": "ios", "pairedAt": "2026-12-01T00:00:00Z",
     }]});
     std::fs::create_dir_all(two.a._dir.path().join("mesh")).unwrap();
     std::fs::write(two.a._dir.path().join("mesh/phones.json"), list.to_string()).unwrap();
@@ -358,6 +366,7 @@ async fn only_a_person_at_the_vault_can_approve() {
         SealedSender::WebSession,
         SealedSender::Browser,
         phone(PHONE, 21),
+        phone(READER, 22),
         phone("dddddddddddddddddddddddddd", 20),
     ] {
         let refused = two
@@ -469,14 +478,19 @@ async fn running_there_tells_the_agent_where_and_leaves_no_item_name_in_the_log(
 #[tokio::test]
 async fn the_general_command_path_refuses_it() {
     let two = Two::new().await;
+    let item = two.save("DEPLOY", "deploy.example");
     let request = two.ask(SecretRequestKindKnown::Secret, "one").await;
-    let frame = json!({"type": "remote_vault", "reqId": "r", "clientRequestId": "c", "threadId": two.thread,
-        "requestId": request, "action": {"type": "locate"}});
-    let reply = two
-        .b
-        .host
-        .command(serde_json::from_value(frame).unwrap())
-        .await;
-    assert_eq!(reason(reply), "not_available");
+    for action in [json!({"type": "locate"}), send_once(&item, SITE)] {
+        for test in [&two.a, &two.b] {
+            let frame = json!({"type": "remote_vault", "reqId": "r", "clientRequestId": "c", "threadId": two.thread,
+                "requestId": request, "action": action});
+            let reply = test
+                .host
+                .command(serde_json::from_value(frame).unwrap())
+                .await;
+            assert_eq!(reason(reply), "not_available");
+        }
+    }
+    assert!(two.is_open(&request));
     two.close().await;
 }

@@ -201,6 +201,8 @@ internal fun SecretRequestSheetContent(
             }
         }
 
+        RemoteVaultLocationBanner(flow, enabled = enabled && !flow.busy)
+
         context.previewImageDataUrl?.let { SecretPagePreview(it) }
 
         context.skip?.let { Text(text.skip(it, context.route.targetMachine), style = type.caption, color = colors.foregroundMuted) }

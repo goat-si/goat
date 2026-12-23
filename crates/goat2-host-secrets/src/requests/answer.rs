@@ -6,6 +6,7 @@ impl SecretRequests {
     pub(super) async fn answer_inner(
         &self,
         input: SecretRequestAnswerInput,
+        from_other_vault: bool,
     ) -> Result<(), SecretRequestError> {
         let SecretRequestAnswerInput {
             thread_id,
@@ -108,7 +109,7 @@ impl SecretRequests {
         };
         let name = self.name_of(&thread_id, &item.request_id);
         // A value of another machine's Vault goes into a page and nowhere else.
-        if self.held.is_held(&name) && (item.delivery.is_some() || item.site_origin.is_none()) {
+        if from_other_vault && (item.delivery.is_some() || item.site_origin.is_none()) {
             return Err(Reason::AnswerMismatch.into());
         }
         // One answer per request at a time from here to the recording and its cleanup (final
@@ -130,6 +131,9 @@ impl SecretRequests {
             return Err(Reason::AgentStopped.into());
         }
         let declined = matches!(answer, SecretRequestAnswer::Decline);
+        // Before the guard below, so that a failed value goes first and its hold after it.
+        let mut hold =
+            from_other_vault.then(|| super::held::Answering::new(&self.held, &name, &thread_id));
         // Until this answer is recorded and confirmed, a stored value is removed on every way out,
         // including this future being dropped mid-await (final review 6): nothing is left behind
         // for a later decline or retry to find.
@@ -280,6 +284,9 @@ impl SecretRequests {
             _ => return Err(Reason::StoreFailed.into()),
         }
         unconfirmed.armed = false;
+        if let Some(hold) = &mut hold {
+            hold.stored = true;
+        }
         Ok(())
     }
 }

@@ -1,6 +1,8 @@
+use async_trait::async_trait;
 use goat2_contracts::{
-    HostSecret, RequestId, SecretDelivery, SecretIntakeOffer, SecretPlaintext, SecretRequestAnswer,
-    SecretRequestKind, SecretScope, ThreadId,
+    ClientFrame, CommandError, CommandValue, HostSecret, RequestId, SecretDelivery,
+    SecretIntakeOffer, SecretPlaintext, SecretRequestAnswer, SecretRequestKind, SecretScope,
+    ThreadId,
 };
 use goat2_host_secrets::{
     CreateManagedSecretInput, ManagedSecretsVault, VaultBackend, system_clock,
@@ -9,7 +11,7 @@ use goat2_pen_proto::identity::PenIdentity;
 use goat2_pen_proto::secret_seal::SealError;
 use serde_json::json;
 
-use super::send::{Target, check, device};
+use super::send::{Link, Order, Target, VaultPlace, check, device, send_once};
 use super::*;
 use crate::secret_intake::{
     Ingress, IntakeError, IntakeKeys, IntakeRequest, SecretIntake, Submission,
@@ -294,5 +296,97 @@ fn without_a_person_every_single_condition_is_needed() {
         off(|f| f.asker = VaultAskerProtection::default()),
     ] {
         assert!(!facts.allowed(), "{facts:?}");
+    }
+}
+
+/// The asker behind a connection. What it answers to the envelope is given, None when the connection drops first.
+struct Wire {
+    ask: Ask,
+    node: String,
+    envelopes: usize,
+    answer: Option<&'static str>,
+}
+
+#[async_trait]
+impl Link for Wire {
+    fn pen_node_id(&self) -> &str {
+        &self.node
+    }
+
+    async fn call(
+        &mut self,
+        frame: ClientFrame,
+        _: Box<goat2_host_peer::rpc::EnvelopeDevice>,
+    ) -> Result<CommandValue, CommandError> {
+        if matches!(frame, ClientFrame::OpenSecretIntake { .. }) {
+            let offer = self.ask.offer(&SecretRequestKind::Secret, None, Some(SITE));
+            return Ok(serde_json::from_value(json!({
+                "secretIntake": {"routeTrust": {"kind": "local", "targetMachine": "B"}, "offer": offer}
+            }))
+            .unwrap());
+        }
+        self.envelopes += 1;
+        Err(crate::secret_intake::command::refusal(
+            goat2_contracts::AgentSurfaceErrorCode::Unavailable,
+            self.answer.unwrap_or("host_unavailable"),
+            "",
+        ))
+    }
+}
+
+async fn send(value: &str, answer: Option<&'static str>) -> (String, String, usize) {
+    let dir = tempfile::tempdir().unwrap();
+    let place = VaultPlace {
+        secrets_dir: dir.path().join("secrets"),
+        clock: std::sync::Arc::new(|| NOW),
+    };
+    let vault = ManagedSecretsVault::open(place.secrets_dir.clone(), system_clock()).unwrap();
+    let item = vault
+        .create(CreateManagedSecretInput {
+            name: "DEPLOY".into(),
+            scope: SecretScope::Global,
+            domain: Some(SITE.into()),
+            description: None,
+            value: SecretPlaintext::new(value),
+        })
+        .unwrap();
+    let ask = Ask::new();
+    let order = Order {
+        thread_id: ask.thread.clone(),
+        request_id: ask.request.clone(),
+        item_id: item.id,
+        canonical_origin: SITE.into(),
+    };
+    let mut wire = Wire {
+        ask,
+        node: identity(1).node_id(),
+        envelopes: 0,
+        answer,
+    };
+    let failed = send_once(&mut wire, &identity(2), &order, place)
+        .await
+        .unwrap_err();
+    (failed.error.reason, failed.cause, wire.envelopes)
+}
+
+#[tokio::test]
+async fn a_lost_answer_never_says_that_nothing_was_sent() {
+    for cause in [None, Some("agent_stopped"), Some("secret_request_closed")] {
+        let expected = cause.unwrap_or("host_unavailable").to_owned();
+        assert_eq!(
+            send(CANARY, cause).await,
+            ("unknown_outcome".into(), expected, 1)
+        );
+    }
+    // The envelope came back unopened.
+    let refused = send(CANARY, Some("secret_request_not_open")).await;
+    assert_eq!(refused.0, "secret_request_not_open");
+}
+
+#[tokio::test]
+async fn a_value_that_a_page_cannot_take_stays_here() {
+    for value in ["abc", "  ab  ", &"x".repeat(60_000)] {
+        let (reason, _, envelopes) = send(value, None).await;
+        assert_eq!((reason.as_str(), envelopes), ("vault_item_unusable", 0));
     }
 }

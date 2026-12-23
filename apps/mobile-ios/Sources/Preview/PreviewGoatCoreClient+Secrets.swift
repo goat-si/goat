@@ -51,3 +51,13 @@ extension PreviewGoatCoreClient: SecretVaultActionsClient {
     func createVaultSecret(threadID: String, name: String, marker: String, value: SecretBytes, pin: SecretRoutePin?) async -> VaultSaveResult { .refused }
     func findVaultSecret(threadID: String, marker: String, pin: SecretRoutePin?) async throws -> (id: String, name: String)? { nil }
 }
+
+/// The demo request has its item on another machine too.
+extension PreviewGoatCoreClient: RemoteVaultClient {
+    func locateRemoteVaultItems(threadID: String, requestID: String, origin: String) async throws -> [RemoteVaultItem] {
+        guard requestID == "req-secret-demo" else { return [] }
+        return [RemoteVaultItem(id: "sec_demo_remote", label: "npm release", origin: origin, hostID: "demo-mac-studio", hostName: "Mac Studio")]
+    }
+
+    func useRemoteVault(threadID: String, requestID: String, action: RemoteVaultAction) async throws {}
+}

@@ -774,6 +774,14 @@ impl SecretRequests {
 
     /// v1 `answer` (:157-325): a person's answer to a pending request.
     pub async fn answer(&self, input: SecretRequestAnswerInput) -> Result<(), SecretRequestError> {
+        self.answer_as(input, false).await
+    }
+
+    async fn answer_as(
+        &self,
+        input: SecretRequestAnswerInput,
+        from_other_vault: bool,
+    ) -> Result<(), SecretRequestError> {
         let span = tracing::info_span!(
             "SecretRequests.answer",
             thread_id = %input.thread_id,
@@ -782,7 +790,9 @@ impl SecretRequests {
         // A handle, not the lock itself (answer_inner locks it later): from the start,
         // [Self::discard_answer] sees an answer that has not stored yet.
         let _in_progress = AnswerSlot::take(self.name_of(&input.thread_id, &input.request_id));
-        self.answer_inner(input).instrument(span).await
+        self.answer_inner(input, from_other_vault)
+            .instrument(span)
+            .await
     }
 }
 

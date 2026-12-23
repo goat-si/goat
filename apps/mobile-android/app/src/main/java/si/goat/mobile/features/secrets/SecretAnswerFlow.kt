@@ -41,6 +41,10 @@ internal class SecretAnswerFlow(
     var notice by mutableStateOf<SecretFlowNotice?>(null)
         private set
 
+    /** Asks for saved items of other machines the same way as an answer goes. */
+    class RemoteVault(val calls: RemoteVaultCalls, val delivery: String?, val path: () -> SecretAnswerPath)
+    val remoteVault = connections.remoteVault?.let { RemoteVault(it, connections.binding?.delivery, connections.path) }
+
     private val current: SecretAnswerTarget get() = context.answerTarget(draft.key.requestId, draft.kind)
 
     /** The route differs from the one the person started to answer on. */

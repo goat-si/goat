@@ -30,6 +30,7 @@ struct SecretRequestSheet: View {
                 VStack(alignment: .leading, spacing: 20) {
                     checkedSection
                     agentSection
+                    RemoteVaultLocationBanner(client: viewModel.client, threadID: viewModel.actionThreadID, card: card, machine: machine)
                     if let vault = card.vault { SecretPreviewFrame(details: vault, origin: card.siteOrigin) }
                     if let skip = card.vault?.skip { note(SecretVaultL10n.skip(skip, machine: machine)) }
                     choicesSection

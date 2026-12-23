@@ -220,7 +220,7 @@ async fn the_store_wipes_by_itself_and_never_falls_back_to_disk() {
 
     store.hold("secret-request-a", &thread, Duration::from_millis(40));
     store.create("secret-request-a", b"v").unwrap();
-    store.answered("secret-request-a");
+    store.answered("secret-request-a", true);
     assert!(
         store
             .create("secret-request-a", b"w")
@@ -230,7 +230,16 @@ async fn the_store_wipes_by_itself_and_never_falls_back_to_disk() {
     assert_eq!(below.get("secret-request-a").unwrap(), None);
     tokio::time::sleep(Duration::from_millis(60)).await;
     assert_eq!(store.get("secret-request-a").unwrap(), None);
-    assert!(!store.is_held("secret-request-a"));
+    assert!(
+        !store
+            .names()
+            .unwrap()
+            .contains(&"secret-request-a".to_owned())
+    );
+    // A fill that was under way writes its value back too late.
+    assert!(store.set("secret-request-a", b"v").is_err());
+    assert!(store.create("secret-request-a", b"v").is_err());
+    assert_eq!(below.names().unwrap(), Vec::<String>::new());
 
     // The run ends between the hold and the write.
     store.hold("secret-request-b", &thread, Duration::from_secs(60));
@@ -238,6 +247,20 @@ async fn the_store_wipes_by_itself_and_never_falls_back_to_disk() {
     assert!(store.create("secret-request-b", b"v").is_err());
     assert!(store.set("secret-request-b", b"v").is_err());
     assert_eq!(below.get("secret-request-b").unwrap(), None);
+
+    // The same after the value was used, and after the run ended with a stored one.
+    for (name, by_run_end) in [("secret-request-d", false), ("secret-request-e", true)] {
+        store.hold(name, &thread, Duration::from_secs(60));
+        store.create(name, b"v").unwrap();
+        store.answered(name, true);
+        if by_run_end {
+            assert_eq!(store.forget_thread(&thread), 1);
+        } else {
+            store.remove(name).unwrap();
+        }
+        assert!(store.set(name, b"v").is_err());
+        assert_eq!(below.get(name).unwrap(), None);
+    }
 
     // A value taken back while it is being stored does not open the way to the disk.
     store.hold("secret-request-c", &thread, Duration::from_secs(60));

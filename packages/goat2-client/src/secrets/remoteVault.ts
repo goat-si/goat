@@ -82,6 +82,8 @@ export function remoteVaultFailure(reason: string | undefined): RemoteVaultFailu
       return "request_closed";
     case "remote_outdated":
       return "outdated";
+    // Without a reason the connection was lost before the host answered.
+    case undefined:
     case "unknown_outcome":
       return "unknown";
     default:

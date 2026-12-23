@@ -131,6 +131,46 @@ pub struct VaultPlace {
     pub clock: Clock,
 }
 
+/// Why an item was not sent, or may have been.
+#[derive(Debug)]
+pub struct NotSent {
+    /// For the person.
+    pub error: CommandError,
+    /// The reason of the failure itself, for the audit log.
+    pub cause: String,
+}
+
+impl From<CommandError> for NotSent {
+    fn from(error: CommandError) -> Self {
+        Self {
+            cause: error.reason.clone(),
+            error,
+        }
+    }
+}
+
+/// What the other machine says when it refused the envelope without opening it.
+const REFUSED_UNOPENED: [&str; 3] = ["secret_request_not_open", "already_answered", "not_allowed"];
+
+/// Once the envelope is on its way, every other failure leaves open whether it arrived.
+fn after_sending(error: CommandError) -> NotSent {
+    if REFUSED_UNOPENED.contains(&error.reason.as_str()) {
+        return error.into();
+    }
+    NotSent {
+        cause: error.reason,
+        error: maybe_sent(),
+    }
+}
+
+fn maybe_sent() -> CommandError {
+    refusal(
+        Code::UnknownOutcome,
+        "unknown_outcome",
+        "The other machine did not say whether it took the item; check the request before trying again",
+    )
+}
+
 /// Sends the item. The caller has checked that it may be sent. Nothing is read from the Vault before the offer is
 /// checked, and a value that the other machine could not use is refused before it uses the request up.
 pub async fn send_once(
@@ -138,7 +178,7 @@ pub async fn send_once(
     me: &PenIdentity,
     order: &Order,
     vault: VaultPlace,
-) -> Result<SecretReceipt, CommandError> {
+) -> Result<SecretReceipt, NotSent> {
     let id = || format!("vault-{}", uuid::Uuid::new_v4().simple());
     let reply = link
         .call(
@@ -185,7 +225,8 @@ pub async fn send_once(
             Code::FailedPrecondition,
             "vault_item_unusable",
             "This Vault item cannot be filled into a sign-in page",
-        ));
+        )
+        .into());
     }
     let envelope = checked.seal(me, &value).map_err(|_| {
         refusal(
@@ -208,14 +249,12 @@ pub async fn send_once(
             },
             device(me),
         )
-        .await?;
-    reply.secret_receipt.map(|receipt| *receipt).ok_or_else(|| {
-        refusal(
-            Code::UnknownOutcome,
-            "unknown_outcome",
-            "The other machine did not say whether it took the item; check the request before trying again",
-        )
-    })
+        .await
+        .map_err(after_sending)?;
+    reply
+        .secret_receipt
+        .map(|receipt| *receipt)
+        .ok_or_else(|| maybe_sent().into())
 }
 
 /// The rules the other machine applies to a value for a page, so that it cannot fail after the request is used.
