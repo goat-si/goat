@@ -4,8 +4,8 @@ private struct FixtureFailure: Error, CustomStringConvertible {
   let description: String
 }
 
-private func require(_ condition: @autoclosure () -> Bool, _ message: String) throws {
-  if !condition() { throw FixtureFailure(description: message) }
+private func require(_ condition: @autoclosure () throws -> Bool, _ message: String) throws {
+  if try !condition() { throw FixtureFailure(description: message) }
 }
 
 private func snapshot(_ token: String, invalidated: [String] = [], degraded: Bool = false)
@@ -30,14 +30,18 @@ private struct Harness {
   var observing = false
   var sampleActive = false
   var cancelledSamples = 0
+  /// Answers page-load probes at once; nil leaves them open for the test to answer.
+  var pageLoading: Bool? = false
+  var probes: [Int64] = []
 
-  init(start: Int64 = 0, quietMs: Int64 = 200, timeoutMs: Int64 = 1000,
-    begin: Bool = true) throws
+  init(start: Int64 = 0, quietMs: Int64 = 200, timeoutMs: Int64 = 1000, noisyCeilingMs: Int64? = nil,
+    pageLoadTimeoutMs: Int64? = nil, begin: Bool = true) throws
   {
     now = start
     state = WindowSettleState(
-      request: SettleRequest(pid: 41, windowID: 73, quietMs: quietMs,
-        timeoutMs: timeoutMs, session: "fixture-session"), now: start)
+      request: SettleRequest(pid: 41, windowID: 73, quietMs: quietMs, timeoutMs: timeoutMs,
+        noisyCeilingMs: noisyCeilingMs, pageLoadTimeoutMs: pageLoadTimeoutMs,
+        session: "fixture-session"), now: start)
     if begin { try apply(state.begin()) }
   }
 
@@ -63,6 +67,10 @@ private struct Harness {
       case .scheduleDeadline(let at): deadline = at
       case .cancelQuiet: quiet = nil
       case .cancelDeadline: deadline = nil
+      case .probePageLoad:
+        try require(!state.isFinished && !sampleActive, "page-load probe during a read or after the end")
+        probes.append(now)
+        if let pageLoading { try apply(state.receive(.pageLoad(loading: pageLoading), now: now)) }
       case .sample(let final, let timeoutMs):
         try require(!state.isFinished && !sampleActive, "terminal or overlapping sample dispatch")
         try require(timeoutMs >= 100, "driver budget below minimum")
@@ -91,7 +99,7 @@ private struct Harness {
     let count = dispatches.count
     let outputs = completions.count
     let events: [SettleEvent] = [
-      .ready(coverage: ["late"]), .changed, .destroyed, .unsupported("late"),
+      .ready(coverage: ["late"]), .changed, .resized, .pageLoad(loading: false), .destroyed, .unsupported("late"),
       .quiet(1), .deadline, .sampled(snapshot("late", invalidated: ["late-token"])), .cancel,
     ]
     for event in events {
@@ -118,6 +126,9 @@ enum WindowSettleFixture {
     case "destruction": try destruction()
     case "cancellation": try cancellation()
     case "invalidations": try invalidations()
+    case "noisy-ceiling": try noisyCeiling()
+    case "resize": try resize()
+    case "page-load": try pageLoad()
     default: throw FixtureFailure(description: "unknown scenario \(name)")
     }
     print("PASS \(name)")
@@ -362,6 +373,172 @@ enum WindowSettleFixture {
         "in-flight cancellation was not reflected")
       try h.assertTerminalIsSilent()
     }
+  }
+
+  private static func noisyCeiling() throws {
+    // A window that changes every 50 ms never goes quiet; the ceiling answers with a fresh read.
+    var noisy = try Harness(quietMs: 80)
+    try noisy.send(.ready(coverage: ["window"]), at: 0)
+    try noisy.send(.sampled(snapshot("baseline")), at: 20)
+    var at: Int64 = 40
+    while at < 640 {
+      try noisy.send(.received, at: at)
+      try noisy.send(.changed, at: at + 2)
+      try require(noisy.dispatches.count == 1, "final read before quiet or ceiling at \(at)")
+      at += 50
+    }
+    // The first change was at 42, so the ceiling is 642 and a timer waits for it.
+    try require(noisy.quiet?.at == 642, "no timer at the ceiling: \(String(describing: noisy.quiet))")
+    try noisy.fireQuiet(at: 642)
+    try require(noisy.dispatches.last?.final == true && noisy.dispatches.last?.at == 642, "no read at the ceiling")
+    try noisy.send(.changed, at: 660)
+    try require(noisy.quiet == nil, "a change past the ceiling must not arm a timer that is already due")
+    try noisy.send(.sampled(snapshot("fresh")), at: 700)
+    let result = try noisy.completion("settled")
+    try require(result.reason == "noisy_ceiling" && result.sample?.result == Data("fresh".utf8)
+      && result.sampleStartedAt == 642 && result.observedQuietMs == 40, "wrong ceiling result: \(result)")
+    try noisy.assertTerminalIsSilent()
+
+    // Changes keep arriving around the read, so every reply lands while a receipt is unresolved.
+    var held = try Harness(quietMs: 80)
+    try held.send(.ready(coverage: ["window"]), at: 0)
+    try held.send(.sampled(snapshot("baseline")), at: 10)
+    try held.send(.changed, at: 20)
+    try held.send(.changed, at: 600)
+    try held.send(.received, at: 610)
+    try held.fireQuiet(at: 620)
+    try require(held.dispatches.count == 1, "the ceiling overtook an unresolved receipt")
+    try held.send(.changed, at: 630)
+    try require(held.dispatches.last?.final == true && held.dispatches.last?.at == 630,
+      "a change resolved past the ceiling must start the read itself")
+    try held.send(.received, at: 640)
+    try held.send(.sampled(snapshot("held")), at: 650)
+    try require(held.completions.isEmpty, "the ceiling settled during unresolved attribution")
+    try held.send(.changed, at: 660)
+    let released = try held.completion("settled")
+    try require(released.reason == "noisy_ceiling" && released.sample?.result == Data("held".utf8),
+      "the held read must settle once its receipt is a plain change")
+
+    // A refusal or a closed window found while the read is held still wins.
+    for terminal in [SettleEvent.unsupported("private"), .destroyed] {
+      var fenced = try Harness(quietMs: 80)
+      try fenced.send(.ready(coverage: ["window"]), at: 0)
+      try fenced.send(.sampled(snapshot("baseline")), at: 10)
+      try fenced.send(.changed, at: 20)
+      try fenced.send(.changed, at: 610)
+      try fenced.fireQuiet(at: 620)
+      try fenced.send(.received, at: 630)
+      try fenced.send(.sampled(snapshot("held")), at: 640)
+      try fenced.send(terminal, at: 650)
+      try require(fenced.completions.count == 1 && fenced.completions[0].outcome != "settled"
+        && fenced.completions[0].sample == nil, "the ceiling outranked a refusal or destruction")
+    }
+
+    // One change and then quiet is the ordinary case and keeps its reason.
+    var quiet = try Harness(quietMs: 80)
+    try quiet.send(.ready(coverage: ["window"]), at: 0)
+    try quiet.send(.sampled(snapshot("baseline")), at: 10)
+    try quiet.send(.changed, at: 30)
+    try quiet.fireQuiet(at: 110)
+    try quiet.send(.sampled(snapshot("fresh")), at: 130)
+    try require(try quiet.completion("settled").reason == "quiet_window", "quiet must keep its own reason")
+
+    func ceiling(_ value: Int64?, quiet: Int64 = 80, timeout: Int64 = 1000) -> Int64 {
+      SettleRequest(pid: 1, windowID: 1, quietMs: quiet, timeoutMs: timeout, noisyCeilingMs: value,
+        session: nil).noisyCeilingMs
+    }
+    try require(ceiling(nil) == 600 && ceiling(1) == 100 && ceiling(5000) == 1000 && ceiling(nil, timeout: 300) == 300,
+      "ceiling default or clamp")
+    try require(ceiling(nil, quiet: 900) == 900 && ceiling(600, quiet: 900) == 600,
+      "only the default ceiling makes room for a longer quiet period")
+  }
+
+  private static func resize() throws {
+    var h = try Harness(quietMs: 50)
+    try h.send(.ready(coverage: ["window"]), at: 0)
+    try h.send(.sampled(snapshot("baseline")), at: 10)
+    try h.send(.resized, at: 20)
+    try require(h.quiet?.at == 140, "a resize needs 120 ms of quiet, not the caller's 50")
+    try h.send(.changed, at: 30)
+    try require(h.quiet?.at == 140, "a later change must not shorten the resize quiet")
+    try h.fireQuiet(at: 140)
+    try h.send(.sampled(snapshot("fresh")), at: 150)
+    try require(try h.completion("settled").sampleStartedAt == 140, "settled on a read from inside the resize")
+
+    // The ceiling waits for a resize too, and a read the resize overtook does not count.
+    var late = try Harness(quietMs: 80)
+    try late.send(.ready(coverage: ["window"]), at: 0)
+    try late.send(.sampled(snapshot("baseline")), at: 10)
+    try late.send(.changed, at: 20)
+    try late.send(.changed, at: 600)
+    try late.fireQuiet(at: 620)
+    try late.send(.resized, at: 630)
+    try late.send(.sampled(snapshot("mid-resize")), at: 640)
+    try require(late.completions.isEmpty && late.quiet?.at == 750, "a read from before the resize settled the wait")
+    try late.send(.changed, at: 740)
+    try late.fireQuiet(at: 750)
+    try late.send(.sampled(snapshot("after")), at: 760)
+    let result = try late.completion("settled")
+    try require(result.reason == "noisy_ceiling" && result.sample?.result == Data("after".utf8), "wrong resize result")
+  }
+
+  private static func pageLoad() throws {
+    var h = try Harness(quietMs: 80, timeoutMs: 2000)
+    h.pageLoading = true
+    try h.send(.ready(coverage: ["window"]), at: 0)
+    try h.send(.sampled(snapshot("baseline")), at: 10)
+    for at in [80, 160, 240] as [Int64] {
+      try h.fireQuiet(at: at)
+      try require(h.dispatches.count == 1 && h.quiet?.at == at + 80, "a loading tab must hold the read and ask again")
+    }
+    h.pageLoading = false
+    try h.fireQuiet(at: 320)
+    try h.send(.sampled(snapshot("loaded")), at: 330)
+    let loaded = try h.completion("settled")
+    try require(loaded.reason == "quiet_window" && !loaded.pageLoading && h.probes == [80, 160, 240, 320],
+      "wrong result after the load: \(h.probes)")
+
+    // Noise past the ceiling must neither pass the gate nor ask faster than the poll.
+    var noisy = try Harness(quietMs: 80, timeoutMs: 2000, noisyCeilingMs: 100)
+    noisy.pageLoading = true
+    try noisy.send(.ready(coverage: ["window"]), at: 0)
+    try noisy.send(.sampled(snapshot("baseline")), at: 10)
+    for at in stride(from: Int64(20), through: 420, by: 10) { try noisy.send(.changed, at: at) }
+    try require(noisy.dispatches.count == 1 && noisy.probes == [120, 200, 280, 360], "noisy probes: \(noisy.probes)")
+
+    // A page that never finishes: the bound leaves room for the read, and the result says so.
+    var endless = try Harness(quietMs: 80, timeoutMs: 1000)
+    endless.pageLoading = true
+    try endless.send(.ready(coverage: ["window"]), at: 0)
+    try endless.send(.sampled(snapshot("baseline")), at: 10)
+    while endless.dispatches.count == 1, let timer = endless.quiet, timer.at < 1000 { try endless.fireQuiet(at: timer.at) }
+    try require(endless.dispatches.count == 2 && endless.now <= 720, "the default bound left no time to read: \(endless.now)")
+    try endless.send(.sampled(snapshot("partial")), at: endless.now + 100)
+    try require(try endless.completion("settled").pageLoading, "a settle on a loading page must say so")
+
+    // A change while the probe is open needs a new quiet period; a receipt holds the read back.
+    var open = try Harness(quietMs: 80)
+    open.pageLoading = nil
+    try open.send(.ready(coverage: ["window"]), at: 0)
+    try open.send(.sampled(snapshot("baseline")), at: 10)
+    try open.fireQuiet(at: 80)
+    try open.send(.changed, at: 85)
+    try open.send(.pageLoad(loading: false), at: 90)
+    try require(open.dispatches.count == 1 && open.quiet?.at == 165, "a stale probe answer started a read")
+    try open.fireQuiet(at: 165)
+    try open.send(.received, at: 170)
+    try open.send(.pageLoad(loading: false), at: 175)
+    try require(open.dispatches.count == 1, "a probe answer overtook an unresolved receipt")
+    open.pageLoading = false
+    try open.send(.ignored, at: 180)
+    try require(open.dispatches.count == 2 && open.dispatches[1].at == 180, "the released receipt must resume the read")
+
+    var off = try Harness(quietMs: 80, pageLoadTimeoutMs: 0)
+    off.pageLoading = true
+    try off.send(.ready(coverage: ["window"]), at: 0)
+    try off.send(.sampled(snapshot("baseline")), at: 10)
+    try off.fireQuiet(at: 80)
+    try require(off.probes.isEmpty && off.dispatches.count == 2, "a zero bound must skip the probe")
   }
 
   private static func invalidations() throws {

@@ -703,6 +703,12 @@ impl CuaDriver {
         manifest::manifest_allows_tool(&guard.text, tool)
     }
 
+    /// True for the settle wait of a driver behind GOAT's helper. The helper answers it itself,
+    /// within the apps of the same manifest, so the driver's tool list says nothing about it.
+    pub(crate) fn helper_answers(&self, tool: &str) -> bool {
+        self.helper.is_some() && tool == super::capabilities::WAIT_FOR_WINDOW_SETTLE_TOOL
+    }
+
     /// Latest SHA-256 digest of the capability manifest published for this driver.
     pub fn manifest_sha256(&self) -> String {
         self.manifest
