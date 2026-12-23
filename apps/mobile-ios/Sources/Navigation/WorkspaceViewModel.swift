@@ -267,6 +267,8 @@ public final class WorkspaceViewModel {
         #endif
         registerWorkspaceRoutes()
         newTerminalAction = { [weak self] in self?.isNewTerminalLauncherPresented = true }
+        // The first use deletes the keys an earlier build stored with unsaved file text, also when nobody opens a file.
+        _ = FileDraftStore.shared
         if Self.observesLiveWorkspaceChanges(client) {
             let token = NotificationCenter.default.addObserver(
                 forName: .goatLiveWorkspaceDidChange,
@@ -326,7 +328,7 @@ public final class WorkspaceViewModel {
                 next: cachedHotShell,
                 nextLiveToken: nil
             )
-            applyPreparedSnapshotUpdate(prepared, previousMachineID: nil)
+            applyPreparedSnapshotUpdate(prepared)
             didHydrateFromHotShell = true
             tuneLiveClientBotHydrationGrace(hasCachedState: true, firstFrameReady: coldStartGate.isFirstFrameReady)
         }
@@ -363,7 +365,7 @@ public final class WorkspaceViewModel {
                 return
             }
             _ = expectedGeneration
-            self.applyPreparedSnapshotUpdate(prepared, previousMachineID: nil)
+            self.applyPreparedSnapshotUpdate(prepared)
             self.didHydrateFromHotShell = true
             self.tuneLiveClientBotHydrationGrace(hasCachedState: true, firstFrameReady: self.coldStartGate.isFirstFrameReady)
         }
@@ -678,7 +680,7 @@ public final class WorkspaceViewModel {
                         nextLiveToken: nil
                     )
                 }), requestGen == workspaceGeneration, _latestSnapshot == nil {
-                    applyPreparedSnapshotUpdate(preparedHotShell, previousMachineID: nil)
+                    applyPreparedSnapshotUpdate(preparedHotShell)
                     didHydrateFromHotShell = true
                     tuneLiveClientBotHydrationGrace(hasCachedState: true, firstFrameReady: coldStartGate.isFirstFrameReady)
                 }
