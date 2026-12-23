@@ -385,8 +385,13 @@ pub(super) async fn list_bot_rooms(
         if bot_ids.len() < 2 {
             continue;
         }
-        let Some(summary) = service.summary(&BoardCaller::Person, &board_id).await? else {
-            continue;
+        let summary = match service.summary(&BoardCaller::Person, &board_id).await {
+            Ok(Some(summary)) => summary,
+            Ok(None) => continue,
+            Err(error) => {
+                tracing::warn!(board = %board_id, code = ?error.code(), "board left out of the bot rooms");
+                continue;
+            }
         };
         if summary.tombstoned {
             continue;
