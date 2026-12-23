@@ -25,7 +25,7 @@ extension LiveGoatCoreClientFrames {
         let routed = HostFrameRouter.route(rawJSON: rawJSON, preParsedRoot: root, environmentID: environmentID, socketID: socketID)
         if frameType != "phone_hello" {
             memory.handle(frameType, root: root, environmentID: environmentID, socketID: socketID)
-            livePreview.handleFrame(frameType, root: root, environmentID: environmentID)
+            livePreview.handleFrame(frameType, root: root, environmentID: environmentID, routed: routed)
         }
         threadList.facts.record(frameType: frameType, root: root, environmentID: environmentID,
                                 terminalNodeID: botSettings.terminalOutput.remoteNodeID(forSubID: root["subId"] as? String))

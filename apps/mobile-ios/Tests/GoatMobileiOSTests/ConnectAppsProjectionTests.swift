@@ -53,7 +53,8 @@ final class ConnectAppsProjectionTests: XCTestCase {
         try check(F.connector("notion", state: "needs_auth", health: "needs_auth", accounts: [ended]), .needsSignIn, .signInAgain)
         try check(F.connector("notion", accounts: [ended]), .needsSignIn, .signInAgain)
         try check(F.connector("notion", state: "expired", health: "healthy"), .needsSignIn, .signInAgain)
-        try check(F.connector("notion", oauth: false, accounts: [ended]), .needsSignIn, .details, .finishOnComputer)
+        // Nobody could clear a reminder without a sign-in, so there is none (signedOutAccountRule D).
+        try check(F.connector("notion", oauth: false, accounts: [ended]), .connected, .details)
     }
 
     func testFailed() throws {

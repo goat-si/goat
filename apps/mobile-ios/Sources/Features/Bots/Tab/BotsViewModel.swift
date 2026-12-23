@@ -17,6 +17,8 @@ public final class BotRosterDiskCache: @unchecked Sendable {
         let machineID: String
         let activeThreadID: String?
         let isOwnedAgent: Bool
+        /// Missing in rosters saved by an older version.
+        let isMain: Bool?
         let face: BotFaceDescriptor?
     }
 
@@ -145,6 +147,7 @@ public final class BotRosterDiskCache: @unchecked Sendable {
                 machineID: bot.machineID,
                 activeThreadID: bot.activeThreadID,
                 isOwnedAgent: bot.isOwnedAgent,
+                isMain: bot.isMain,
                 face: bot.face ?? known[BotKnownFaces.key(bot.machineID, bot.id)]
             )
         }
@@ -198,7 +201,7 @@ public final class BotRosterDiskCache: @unchecked Sendable {
             guard !dto.machineID.isEmpty, pairedIDs.contains(dto.machineID) else {
                 return nil
             }
-            return BotRosterItem(
+            var bot = BotRosterItem(
                 id: dto.id,
                 name: dto.name,
                 roleSummary: dto.roleSummary,
@@ -213,6 +216,8 @@ public final class BotRosterDiskCache: @unchecked Sendable {
                 latestAnswerExcerpt: nil,
                 face: dto.face
             )
+            bot.isMain = dto.isMain
+            return bot
         }
     }
 
@@ -235,7 +240,7 @@ public final class BotRosterDiskCache: @unchecked Sendable {
 }
 
 /// Cached derived roster projection for `BotsTabView`, eliminating O(N²) dictionary scans,
-/// repeated `BotRosterEntry.entries(from:)` passes, and per-render `UserDefaults` reads.
+/// repeated layouts, and per-render `UserDefaults` reads.
 public struct BotsRosterProjection: Sendable, Equatable {
     public let botsByID: [String: BotRosterItem]
     public let sections: BotRosterSections
@@ -426,38 +431,13 @@ public final class BotsViewModel {
             return cachedProjection.projection
         }
         perfProjectionComputeCount &+= 1
-        let entries = BotRosterEntry.entries(from: bots)
-        var botsByCanonical: [String: BotRosterItem] = [:]
-        botsByCanonical.reserveCapacity(bots.count)
-        var hasWorking = false
-        for bot in bots {
-            let key = "\(bot.machineID)::\(bot.id)"
-            if botsByCanonical[key] == nil {
-                botsByCanonical[key] = bot
-            }
-            if bot.activityState == .working {
-                hasWorking = true
-            }
-        }
-        var botsByID: [String: BotRosterItem] = [:]
-        botsByID.reserveCapacity(entries.count)
-        for entry in entries {
-            let rawID = HostScopedThreadID.parse(entry.id)?.threadID ?? entry.id
-            let key = "\(entry.machineID)::\(rawID)"
-            if let matched = botsByCanonical[key] ?? bots.first(where: { entry.matches($0) }) {
-                botsByID[entry.id] = matched
-            }
-        }
-        let sections = BotRosterSections.resolve(
-            entries: entries,
-            customPinnedIds: resolvedPinnedIDs(),
-            showAll: showAll,
-            hiddenIDs: Set(hiddenStore.hiddenIDs(for: currentComputerID))
+        let layout = BotRosterLayout(
+            bots, pinnedIDs: resolvedPinnedIDs(), hiddenIDs: hiddenStore.hiddenIDs(for: currentComputerID), showAll: showAll
         )
         let projection = BotsRosterProjection(
-            botsByID: botsByID,
-            sections: sections,
-            hasWorkingBot: hasWorking
+            botsByID: layout.botsByID,
+            sections: layout.sections,
+            hasWorkingBot: bots.contains { $0.activityState == .working }
         )
         cachedProjection = (
             bots: bots,
@@ -474,30 +454,16 @@ public final class BotsViewModel {
         rosterProjection(for: bots).sections
     }
 
-    public func pin(botID: String, in bots: [BotRosterItem]) {
-        let entries = BotRosterEntry.entries(from: bots)
-        guard entries.contains(where: { $0.id == botID && $0.kind == .member }) else { return }
-        let live = Set(entries.map(\.id))
-        let defaults = BotRosterSections.resolve(entries: entries, customPinnedIds: nil, showAll: false).defaultPinnedIds
-        var base = (resolvedPinnedIDs() ?? defaults).filter { live.contains($0) }
-        guard !base.contains(botID) else { return }
-        base.append(botID)
-        let saved = Array(base.prefix(BotRosterSections.maxPinnedBots))
+    public func pin(botID: String, in bots: [BotRosterItem]) { changePin(botID, pinned: true, in: bots) }
+    public func unpin(botID: String, in bots: [BotRosterItem]) { changePin(botID, pinned: false, in: bots) }
+
+    private func changePin(_ botID: String, pinned: Bool, in bots: [BotRosterItem]) {
+        guard let saved = BotRosterLayout.changingPin(
+            botID, pinned: pinned, in: bots, pinnedIDs: resolvedPinnedIDs(), hiddenIDs: hiddenStore.hiddenIDs(for: computerID)
+        ) else { return }
         pinStore.setPinnedIDs(saved, for: computerID)
         pinRevision += 1
         cachedPinnedIDs = (computerID: computerID, revision: pinRevision, ids: saved)
-        cachedProjection = nil
-    }
-
-    public func unpin(botID: String, in bots: [BotRosterItem]) {
-        let entries = BotRosterEntry.entries(from: bots)
-        guard entries.contains(where: { $0.id == botID && $0.kind == .member }) else { return }
-        let live = Set(entries.map(\.id))
-        let defaults = BotRosterSections.resolve(entries: entries, customPinnedIds: nil, showAll: false).defaultPinnedIds
-        let base = (resolvedPinnedIDs() ?? defaults).filter { live.contains($0) && $0 != botID }
-        pinStore.setPinnedIDs(base, for: computerID)
-        pinRevision += 1
-        cachedPinnedIDs = (computerID: computerID, revision: pinRevision, ids: base)
         cachedProjection = nil
     }
 
@@ -510,8 +476,7 @@ public final class BotsViewModel {
     }
 
     public func hide(botID: String, in bots: [BotRosterItem]) {
-        let entries = BotRosterEntry.entries(from: bots)
-        guard entries.contains(where: { $0.id == botID && $0.kind == .member }) else { return }
+        guard BotRosterLayout(bots).entries.contains(where: { $0.id == botID && $0.kind == .member }) else { return }
         var ids = hiddenStore.hiddenIDs(for: computerID)
         guard !ids.contains(botID) else { return }
         ids.append(botID)

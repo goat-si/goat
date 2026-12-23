@@ -344,12 +344,12 @@ final class Wave10ARNExactCloneTests: XCTestCase {
         let bots = PreviewGoatCoreFixtures.sampleBots
         let botsVM = BotsViewModel(pinStore: UserDefaultsBotPinStore(defaults: defaults), computerID: "mac-studio")
         let sections = botsVM.sections(for: bots)
-        XCTAssertEqual(sections.pinned.map(\.id), ["bot-main", "bot-review", "bot-ci-shared"])
-        XCTAssertEqual(sections.unpinned.map(\.id), ["bot-builder", "bot-triage", "bot-scribe", "bot-watch"],
-                       "Roster order stays put; needs-you does not reorder rows")
+        XCTAssertEqual(sections.pinned.map(\.id), ["bot-main", "bot-ci-shared", "bot-review"])
+        XCTAssertEqual(sections.unpinned.map(\.id), ["bot-scribe", "bot-builder", "bot-triage", "bot-watch"],
+                       "Members go by name, as in the shared core; needs-you does not reorder rows")
         botsVM.unpin(botID: "bot-review", in: bots)
         XCTAssertEqual(botsVM.sections(for: bots).pinned.map(\.id), ["bot-main", "bot-ci-shared"])
-        XCTAssertEqual(botsVM.sections(for: bots).unpinned.map(\.id), ["bot-review", "bot-builder", "bot-triage", "bot-scribe", "bot-watch"])
+        XCTAssertEqual(botsVM.sections(for: bots).unpinned.map(\.id), ["bot-review", "bot-scribe", "bot-builder", "bot-triage", "bot-watch"])
         botsVM.unpin(botID: "bot-main", in: bots)
         XCTAssertEqual(botsVM.sections(for: bots).pinned.first?.id, "bot-main")
 
@@ -373,12 +373,8 @@ final class Wave10ARNExactCloneTests: XCTestCase {
         await workspace.selectMachine(id: "macbookpro2")
         XCTAssertNil(BotsDockRoute.goatBotID)
         let duplicatedBots = PreviewGoatCoreFixtures.sampleBots + [PreviewGoatCoreFixtures.sampleBots[0]]
-        let duplicated = BotRosterSections.resolve(
-            entries: BotRosterEntry.entries(from: duplicatedBots),
-            customPinnedIds: nil,
-            showAll: false
-        )
-        XCTAssertEqual(duplicated.pinned.map(\.id), ["bot-main", "bot-review", "bot-ci-shared"])
+        let duplicated = BotRosterLayout(duplicatedBots).sections
+        XCTAssertEqual(duplicated.pinned.map(\.id), ["bot-main", "bot-ci-shared", "bot-review"])
 
         // 3. Library follows the shared machine selection (RN LibraryTabScreen.tsx:154-185)
         let libraryModel = LibraryTabModel(store: InMemoryLibraryMachineStore())

@@ -226,6 +226,8 @@ public struct SettingsConnectorCatalog: Equatable, Sendable {
     public let aiTransfer: SettingsGoogleAITransfer?
     /// Bots that answer with another AI than `aiTransfer` describes.
     public let aiTransferPerBot: [String: SettingsGoogleAITransfer]
+    /// For a bot that is not listed. Nil when only `aiTransfer` counts.
+    public let aiTransferUnlistedBot: SettingsGoogleAITransfer?
     /// Voice and background use by provider, such as "live-voice:openai". The computer decides there. No screen asks about it.
     public let aiTransferPerProvider: [String: SettingsGoogleAITransfer]
     /// False when the computer did not answer which bots may use what.
@@ -234,18 +236,18 @@ public struct SettingsConnectorCatalog: Equatable, Sendable {
     public let googleDisconnectPurgeSupported: Bool
     /// What this app can do, never what a computer sends. Only tests pass another value.
     let googleDisconnectPurgeConfirmationUIImplemented: Bool
-    public init(entries: [SettingsConnectorCatalogEntry], recommendedIDs: [String] = [], phoneCanInstall: Bool = false, reviewTools: [String: [String]] = [:], ownClientIDs: Set<String> = [], aiTransfer: SettingsGoogleAITransfer? = nil, aiTransferPerBot: [String: SettingsGoogleAITransfer] = [:], aiTransferPerProvider: [String: SettingsGoogleAITransfer] = [:], botsAreKnown: Bool = true, googleDisconnectPurgeSupported: Bool = false) {
+    public init(entries: [SettingsConnectorCatalogEntry], recommendedIDs: [String] = [], phoneCanInstall: Bool = false, reviewTools: [String: [String]] = [:], ownClientIDs: Set<String> = [], aiTransfer: SettingsGoogleAITransfer? = nil, aiTransferPerBot: [String: SettingsGoogleAITransfer] = [:], aiTransferUnlistedBot: SettingsGoogleAITransfer? = nil, aiTransferPerProvider: [String: SettingsGoogleAITransfer] = [:], botsAreKnown: Bool = true, googleDisconnectPurgeSupported: Bool = false) {
         self.init(
             entries: entries, recommendedIDs: recommendedIDs, phoneCanInstall: phoneCanInstall, reviewTools: reviewTools, ownClientIDs: ownClientIDs,
-            aiTransfer: aiTransfer, aiTransferPerBot: aiTransferPerBot, aiTransferPerProvider: aiTransferPerProvider, botsAreKnown: botsAreKnown,
+            aiTransfer: aiTransfer, aiTransferPerBot: aiTransferPerBot, aiTransferUnlistedBot: aiTransferUnlistedBot, aiTransferPerProvider: aiTransferPerProvider, botsAreKnown: botsAreKnown,
             googleDisconnectPurgeSupported: googleDisconnectPurgeSupported,
             googleDisconnectPurgeConfirmationUIImplemented: ConnectAppsGoogle.googleDisconnectPurgeConfirmationUIImplemented
         )
     }
-    init(entries: [SettingsConnectorCatalogEntry], recommendedIDs: [String] = [], phoneCanInstall: Bool = false, reviewTools: [String: [String]] = [:], ownClientIDs: Set<String> = [], aiTransfer: SettingsGoogleAITransfer? = nil, aiTransferPerBot: [String: SettingsGoogleAITransfer] = [:], aiTransferPerProvider: [String: SettingsGoogleAITransfer] = [:], botsAreKnown: Bool = true, googleDisconnectPurgeSupported: Bool = false, googleDisconnectPurgeConfirmationUIImplemented: Bool) {
+    init(entries: [SettingsConnectorCatalogEntry], recommendedIDs: [String] = [], phoneCanInstall: Bool = false, reviewTools: [String: [String]] = [:], ownClientIDs: Set<String> = [], aiTransfer: SettingsGoogleAITransfer? = nil, aiTransferPerBot: [String: SettingsGoogleAITransfer] = [:], aiTransferUnlistedBot: SettingsGoogleAITransfer? = nil, aiTransferPerProvider: [String: SettingsGoogleAITransfer] = [:], botsAreKnown: Bool = true, googleDisconnectPurgeSupported: Bool = false, googleDisconnectPurgeConfirmationUIImplemented: Bool) {
         self.entries = entries; self.recommendedIDs = recommendedIDs; self.phoneCanInstall = phoneCanInstall
         self.reviewTools = reviewTools; self.ownClientIDs = ownClientIDs
-        self.aiTransfer = aiTransfer; self.aiTransferPerBot = aiTransferPerBot; self.aiTransferPerProvider = aiTransferPerProvider
+        self.aiTransfer = aiTransfer; self.aiTransferPerBot = aiTransferPerBot; self.aiTransferUnlistedBot = aiTransferUnlistedBot; self.aiTransferPerProvider = aiTransferPerProvider
         self.botsAreKnown = botsAreKnown
         self.googleDisconnectPurgeSupported = googleDisconnectPurgeSupported
         self.googleDisconnectPurgeConfirmationUIImplemented = googleDisconnectPurgeConfirmationUIImplemented
