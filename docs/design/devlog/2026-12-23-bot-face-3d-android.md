@@ -40,10 +40,18 @@ All paths are under `apps/mobile-android/app/src/main/java/si/goat/mobile`.
   because the PRD puts the face above the title. This is decided once for a screen, its bars and a text size. A camera that
   is on from the start does not delay it, and the card counts with its height at rest. When the screen changes during a
   pairing, the face keeps its size and is decided for again afterwards.
-- A pairing link opens a sheet of 55 to 70 percent of the height, which has no face. Only `settings/environment-new?pen=` opens
-  the whole page with a link. Its card then counts, and the size is decided for again when the link is cancelled. Next to
-  that card a phone of 412 x 915 has no room for the face and one of 430 x 932 has 72 dp. A link that comes to an open page
-  does not change the size.
+- A pairing link opens a sheet of 55 to 70 percent of the height, which has no face. Only
+  `settings/environment-new?pen=` opens the whole page with a link. Its card then counts, and the size is decided for
+  again when the link is cancelled. Next to that card a phone of 412 x 915 has no room for the face and one of 430 x 932
+  has 72 dp. A link that comes to an open page does not change the size.
+- When the screen turns, the size is decided for again and the page goes back to the top, or the bar would cut the horns.
+  It stays where it is while the person types in the link field.
+- The first notification question pauses the app, and it came 0.7 s after the pairing, in the middle of the happy move. The
+  app root asks as soon as a computer is connected. The face now holds the question (`PhoneAlertQuestion`) from the start
+  of the pairing to the end of the 4 s, and gives it free when it leaves the page. Without a face or animations nothing
+  holds it. "Enable notifications" on the card counts as the question, so nobody is asked twice.
+- Every pairing link carries the intent to add a machine, so that it never replaces the main one. The page then called the
+  first machine "another" one. The intent stays, only the title is chosen by whether this phone had a machine.
 - A face that stops leaves its engine with the arbiter. The same bot goes on with it, in the same place or another one,
   from the still picture and after the time in between. A new engine would not know that the bot has just turned, and
   would turn again. The screen has one engine, moving or kept. It is closed when another bot starts to move or when the
@@ -57,11 +65,11 @@ All paths are under `apps/mobile-android/app/src/main/java/si/goat/mobile`.
 
 ## Checks
 
-#7162 was merged at `feea163bb6`. #7177 has what came after it. These runs are on that branch with goat2 `b21a10f85d`, on
-Linux.
+#7162 was merged at `feea163bb6`. #7177 has what came after it. These runs are on that branch with goat2 `8a1c5612e3`
+(Beta .27, #7170, #7176) and a library built from it, on Linux.
 
-- `:app:testPreviewDebugUnitTest`: 5560 tests, 0 failed, 19 skipped. That build has no Rust library.
-- With the Rust library built for the test machine, the 91 face, first connection and cross-thread tests pass and none is
+- `:app:testPreviewDebugUnitTest`: 5706 tests, 0 failed, 19 skipped. That build has no Rust library.
+- With the Rust library built for the test machine, the 142 face, pairing and cross-thread tests pass and none is
   skipped. With the same library, `:app:contactSheetPreviewDebug` drew the face, bot and pairing screens again.
 - No recomposition per frame: `BotFaceComposeTest` counts the changes of the recomposer while pictures are drawn, and the
   count stays the same. No frames at rest: `BotFaceMotionTest` asks the frame clock whether somebody waits for one, and
@@ -71,9 +79,12 @@ Linux.
   the head instead of scrolling, and a first connection face that went away for a frame when the navigation bar changed.
   And the four findings of the last review: no face when the camera was already allowed, a size that stayed wrong after the
   screen changed during a pairing or with the camera refused, and a failed face frozen in the middle of a move. And the one
-  of the review after it: no face for a whole pairing when a link opens the page.
+  of the review after it: no face for a whole pairing when a link opens the page. And the three of the live run: the
+  question during the happy move, the scrolled page after a turn, and the title. The turn changes the window's size.
 - Independent review: two rounds before `c5c0c03582`, one of the changes up to `bf6d27f19f`, and #7177 at `9ca41623d7` and at
-  `2f4c587d5c`, no P0 or P1. The fix for the P2 of the last one is tested, not reviewed.
+  `2f4c587d5c`, no P0 or P1, and the fix for the P2 of the last one. The three fixes after the live run are tested, not
+  reviewed.
+- The live run was on the shared emulator of another machine, at `b55ce30e1b`. Its report is not part of this file.
 - A `--tests` filter turns off the separate processes for Compose tests. With many bot classes in one filter, chat tests
   then fail at "Loading messages", also without this work.
 
@@ -87,13 +98,10 @@ version parsed the rig's JSON at run time. #7164 turned it into constant tables.
 | x86 | +418,552 | +122,304 |
 | x86_64 | +383,440 | +111,360 |
 
-NOT RUN: everything on an emulator or a phone (live captures, recordings, frame statistics, time per step), TalkBack, a
-signed or minified release build.
+NOT RUN here: an emulator or a phone with these last three fixes, time per step on a phone, TalkBack, a signed or minified
+release build. The sizes were not measured again after #7176, which changes numbers in the rig.
 
 ## Open
 
 - The tiles of the bot roster have 8 dp above them and a flip reaches 9.9 dp. In the first row without the search field it
   can lose about 2 dp. The row is in `BotsRosterContent.kt`, which another lane owns.
-- The mouth of the star shape runs off its body and cuts the stem. That is in the shared rig.
-- Web saves the colour of a bot by name, and the host proposes new bots with `zinc`. The app reads only hex colours, so
-  these bots have the plain ink here and their own colour on web. That is older than this change.

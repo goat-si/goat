@@ -107,6 +107,9 @@ The size of that face follows the room on the screen, by the same rule in both a
 - The page visibly goes on below the scan card, at least with the upper part of the paste button. There is no extra hint for it.
 - A common screen size is never within a unit or two of the next step, whatever its system bars.
 - The order and labels for screen readers stay. The size is decided once, so nothing jumps when the keyboard opens or pairing starts.
+- When the screen turns, the size is decided again and the page starts at the top, unless the person is typing.
+- With no machine paired when the page opened, its title stays "Pair a machine" until the person leaves it.
+- Android asks about notifications after the happy face, 4 s after pairing. Without a face or animations, or when the person leaves the page, it asks at once.
 
 | Screen on Android, in dp | Face |
 |---|---|
