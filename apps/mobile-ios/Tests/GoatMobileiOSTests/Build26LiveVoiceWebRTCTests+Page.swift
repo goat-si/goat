@@ -18,11 +18,13 @@ extension Build26LiveVoiceWebRTCTests {
       far.ondatachannel = e => { window.opened(e.channel); e.channel.onmessage = m => window.hear(m.data); };
       await far.setRemoteDescription({type:'offer',sdp:offer});
       await far.setLocalDescription(await far.createAnswer());
-      if (far.iceGatheringState !== 'complete') await new Promise(done => {
-        // discipline-allow: test-fixed-sleep an upper limit, the gathering event ends the wait
-        const timer = setTimeout(done, 1000);
-        far.onicegatheringstatechange = () => { if (far.iceGatheringState === 'complete') { clearTimeout(timer); done(); } };
-      });
+      // A busy machine lists its addresses late, or never says that the list is complete. Each side gets them as they come.
+      const late = [];
+      far.onicecandidate = e => { if (e.candidate) late.push(e.candidate); };
+      setInterval(() => {
+        if (peer.remoteDescription) late.splice(0).forEach(c => peer.addIceCandidate(c).catch(() => {}));
+      }, 20);
+      peer.onicecandidate = e => { if (e.candidate) far.addIceCandidate(e.candidate).catch(() => {}); };
       return far.localDescription.sdp;
     };
     """

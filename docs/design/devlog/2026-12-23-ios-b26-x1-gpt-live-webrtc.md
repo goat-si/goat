@@ -52,9 +52,21 @@ Build 25 parity audit. Only `apps/mobile-ios/Sources/Features/Voice`, the iOS te
   computer's limit and waits for the channel.
 - **Found while checking the P1 fix, fixed.** The live words of an answer were hidden when an earlier turn had been writing.
 
+## Review, round 2 (`a6d177d7e5`, FAIL)
+
+- **P1, fixed.** In a bot chat a long turn looked finished, because the bot's page holds the newest 100 lines and no longer the start of
+  the turn. The call then spoke text from the middle of the turn, or of an earlier turn, and lost the answer. The state of the turn now
+  comes from the same chat read as a thread, and the words still come from the bot's page. The live client test runs turns of 120 steps
+  for a thread, a bot, and a bot that answers with a notice. It failed for the bot before the fix.
+- **Cost.** A call with a bot over local speech reads the chat twice for each change.
+
 ## Checks
 
 - `swift build --build-tests`: 0 warnings.
+- Full `swift test`: 5,381 XCTest (86 skipped) and 871 Swift Testing tests, 0 failures. The build machine was under heavy load, and four
+  other full runs each failed in one or two tests that need fast timing. In three the tests belong to other features and were different
+  each time. The fourth included the page test of this lane, whose two sides now exchange addresses as they appear. It passed in the
+  two full runs after that change.
 - `GOAT2Native` Debug for the simulator: succeeded without the Rust core, whose iOS targets are not installed on the build machine.
 - `ios-swift-file-lines-over-800`: 0 / 0. `check-discipline` from `17c6ac7a24`: 0 findings.
 

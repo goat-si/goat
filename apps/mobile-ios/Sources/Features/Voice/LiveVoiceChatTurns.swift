@@ -58,7 +58,9 @@ struct LiveVoiceAnswerReading {
         let start = fresh.firstIndex { $0.author == .person && ($0.id == sentID || $0.text == question) }
         wasSeen = wasSeen || start != nil
         guard wasSeen else { return false }
-        isWaiting = start.map { view.waitingIDs.contains(fresh[$0].id) } ?? false
+        // A bot's send names no message. Its row does, and the name still counts when a long turn pushed the row off the page.
+        if let start { sentID = fresh[start].id }
+        isWaiting = sentID.map(view.waitingIDs.contains) ?? false
         guard !isWaiting else {
             // Whatever is written now answers an earlier message.
             otherLines.formUnion(fresh.lazy.filter { $0.author == .assistant && $0.id != Self.liveRow }.map(\.id))
@@ -119,7 +121,7 @@ final class LiveVoiceChatTurns: LiveVoiceChatTurning {
         guard let core = client as? any GoatCoreClientProtocol else { return nil }
         self.init(chat: { target in
             guard let bot = target.botID else { return Self.thread(target, core) }
-            return (core as? any GoatBotClientCalls).map { Self.bot(bot, target, $0) }
+            return (core as? any GoatBotClientCalls).map { Self.bot(bot, target, $0, core) }
         }, pause: pause)
     }
 
@@ -153,26 +155,7 @@ final class LiveVoiceChatTurns: LiveVoiceChatTurning {
     private static func thread(_ target: LiveVoiceV2Target, _ core: any GoatCoreClientProtocol) -> Chat {
         let id = HostScopedThreadID.format(environmentID: target.environmentID, threadID: target.threadID)
         return Chat(
-            load: {
-                let detail = try await core.loadThreadDetail(threadID: id, machineID: target.environmentID)
-                let isRunning = switch detail.runState.phase {
-                case .preparing, .starting, .running: true
-                default: detail.isStreamingActive || detail.feed?.latestRun?.isUnsettled == true
-                }
-                let runs = Dictionary((detail.feed?.entries ?? []).compactMap { entry -> (String, String)? in
-                    guard case .message(let message) = entry, let runID = message.runID else { return nil }
-                    return (message.id, runID)
-                }, uniquingKeysWith: { first, _ in first })
-                return LiveVoiceChatView(lines: detail.messages.compactMap { message in
-                    switch message.role {
-                    case .user: .init(id: message.id, author: .person, text: message.body, runID: runs[message.id])
-                    case .assistant: .init(
-                        id: message.id, author: .assistant, text: message.body, isStreaming: message.isStreaming, runID: runs[message.id]
-                    )
-                    case .tool, .system: nil
-                    }
-                }, isRunning: isRunning, latestRunID: detail.feed?.latestRun?.runID, waitingIDs: Set(detail.hostQueuedInputs.map(\.inputID)))
-            },
+            load: { view(of: try await core.loadThreadDetail(threadID: id, machineID: target.environmentID)) },
             send: { text in
                 try await core.dispatchMessage(
                     threadID: id, text: text, attachments: [], configuration: nil, dispatchMode: .queue
@@ -181,19 +164,53 @@ final class LiveVoiceChatTurns: LiveVoiceChatTurning {
         )
     }
 
-    private static func bot(_ botID: String, _ target: LiveVoiceV2Target, _ calls: any GoatBotClientCalls) -> Chat {
+    private static func view(of detail: ThreadDetailSnapshot) -> LiveVoiceChatView {
+        let isRunning = switch detail.runState.phase {
+        case .preparing, .starting, .running: true
+        default: detail.isStreamingActive || detail.feed?.latestRun?.isUnsettled == true
+        }
+        let runs = Dictionary((detail.feed?.entries ?? []).compactMap { entry -> (String, String)? in
+            guard case .message(let message) = entry, let runID = message.runID else { return nil }
+            return (message.id, runID)
+        }, uniquingKeysWith: { first, _ in first })
+        return LiveVoiceChatView(lines: detail.messages.compactMap { message in
+            switch message.role {
+            case .user: .init(id: message.id, author: .person, text: message.body, runID: runs[message.id])
+            case .assistant: .init(
+                id: message.id, author: .assistant, text: message.body, isStreaming: message.isStreaming, runID: runs[message.id]
+            )
+            case .tool, .system: nil
+            }
+        }, isRunning: isRunning, latestRunID: detail.feed?.latestRun?.runID, waitingIDs: Set(detail.hostQueuedInputs.map(\.inputID)))
+    }
+
+    /// The bot's page says what the bot told the person. It holds the newest lines only, so in a long turn it no longer knows that
+    /// the turn runs, or whose words are whose. The same chat read as a thread does.
+    private static func bot(
+        _ botID: String, _ target: LiveVoiceV2Target, _ calls: any GoatBotClientCalls, _ core: any GoatCoreClientProtocol
+    ) -> Chat {
         let id = HostScopedThreadID.format(environmentID: target.environmentID, threadID: botID)
+        let threadID = HostScopedThreadID.format(environmentID: target.environmentID, threadID: target.threadID)
         return Chat(
             load: {
+                // The turn first: words that arrive between the two reads are then never missing from a turn that is over.
+                let turn = view(of: try await core.loadThreadDetail(threadID: threadID, machineID: target.environmentID))
                 let chat = try await calls.goatBotLoadChat(botID: id, chatID: target.threadID)
+                let runs = Dictionary(turn.lines.compactMap { line in
+                    line.runID.map { (line.id.replacingOccurrences(of: "user-notified-", with: "user-notified:"), $0) }
+                }, uniquingKeysWith: { first, _ in first })
+                // A listed message that the newer read no longer holds back has begun its turn.
+                let begun = Set(chat.rows.filter { $0.kind == .user && $0.delivery != .queued }.map(\.id))
                 return LiveVoiceChatView(lines: chat.rows.compactMap { row in
                     switch row.kind {
-                    case .user: .init(id: row.id, author: .person, text: row.text)
+                    case .user: .init(id: row.id, author: .person, text: row.text, runID: runs[row.id])
                     // What the bot says on its own is no answer to this call.
-                    case .bot where !row.isProactive: .init(id: row.id, author: .assistant, text: row.text, isStreaming: row.isStreaming)
+                    case .bot where !row.isProactive: .init(
+                        id: row.id, author: .assistant, text: row.text, isStreaming: row.isStreaming, runID: runs[row.id]
+                    )
                     default: nil
                     }
-                }, isRunning: chat.turnRunning, waitingIDs: Set(chat.rows.filter { $0.delivery == .queued }.map(\.id)))
+                }, isRunning: turn.isRunning || chat.turnRunning, latestRunID: turn.latestRunID, waitingIDs: turn.waitingIDs.subtracting(begun))
             },
             send: { text in
                 try await calls.goatBotSend(

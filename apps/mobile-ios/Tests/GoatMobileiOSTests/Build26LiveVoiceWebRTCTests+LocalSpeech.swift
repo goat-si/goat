@@ -262,7 +262,7 @@ extension Build26LiveVoiceWebRTCTests {
     func testTheLiveClientWaitsForItsOwnTurn() async throws {
         typealias Bots = Build22BotsFullParityTests
         let hub = try await Bots().hub()
-        let reads = Build24Box(0), isSent = Build24Box(false)
+        let reads = Build24Box(0), isSent = Build24Box(false), notifies = Build24Box(false)
         hub.answer("send_input") { _ in
             isSent.value = true
             return (true, #"{"inputId":"in-1"}"#, nil, nil)
@@ -272,7 +272,8 @@ extension Build26LiveVoiceWebRTCTests {
                 ["seq": seq, "at": "2026-12-23T00:00:00Z", "type": type].merging(more) { first, _ in first }
             }
             func said(_ seq: Int, _ run: String, _ text: String) -> [String: Any] {
-                line(seq, "item.completed", ["runId": run, "item": ["id": "a\(seq)", "type": "assistant_message", "text": text, "status": "completed"]])
+                if notifies.value { return line(seq, "user.notified", ["runId": run, "kind": "result", "text": text]) }
+                return line(seq, "item.completed", ["runId": run, "item": ["id": "a\(seq)", "type": "assistant_message", "text": text, "status": "completed"]])
             }
             func input(_ seq: Int, _ id: String, _ text: String, starts: Bool) -> [String: Any] {
                 line(seq, "input.accepted", ["inputId": id, "from": ["kind": "user"], "createdBy": "user", "text": text, "mode": "followup", "startsRun": starts])
@@ -280,30 +281,43 @@ extension Build26LiveVoiceWebRTCTests {
             func delivered(_ seq: Int, _ id: String, _ run: String) -> [String: Any] {
                 line(seq, "input.delivered", ["inputId": id, "runId": run, "as": "turn", "outcome": "accepted"])
             }
+            // Long turns: the start of each, and the message itself, leave the newest page before the turn ends.
+            func work(_ first: Int, _ run: String) -> [[String: Any]] {
+                (first..<(first + 120)).map { seq in
+                    line(seq, "item.completed", ["runId": run, "item": ["id": "c\(seq)", "type": "command_execution", "command": "ls", "status": "completed"]])
+                }
+            }
             let log: [[String: Any]] = [
                 input(1, "in-0", "Refactor", starts: true), line(2, "run.started", ["runId": "r0", "inputIds": ["in-0"]]), delivered(3, "in-0", "r0"),
-                input(4, "in-1", "How are the tests?", starts: false), said(5, "r0", "Refactor finished."),
-                line(6, "run.finished", ["runId": "r0", "outcome": "completed"]),
-                line(7, "run.started", ["runId": "r1", "inputIds": ["in-1"]]), delivered(8, "in-1", "r1"), said(9, "r1", "All green."),
-                line(10, "run.finished", ["runId": "r1", "outcome": "completed"]),
+                input(4, "in-1", "How are the tests?", starts: false),
+            ] + work(5, "r0") + [
+                said(125, "r0", "Refactor finished."), line(126, "run.finished", ["runId": "r0", "outcome": "completed"]),
+                line(127, "run.started", ["runId": "r1", "inputIds": ["in-1"]]), delivered(128, "in-1", "r1"), said(129, "r1", "Let me look."),
+            ] + work(130, "r1") + [
+                said(250, "r1", "All green."), line(251, "run.finished", ["runId": "r1", "outcome": "completed"]),
             ]
             if isSent.value { reads.value += 1 }
-            let shown = isSent.value ? min(log.count, 3 + reads.value) : 3
-            let page: [String: Any] = ["type": "page", "threadId": params["threadId"] ?? "", "lines": Array(log.prefix(shown)), "hasMore": false]
+            // Every line near a change of turns, larger steps through the work.
+            let steps = [4, 60, 118, 124, 125, 126, 127, 128, 129, 130, 190, 240, 249, 250, 251]
+            let shown = isSent.value ? steps[min(steps.count - 1, reads.value - 1)] : 3
+            let page: [String: Any] = [
+                "type": "page", "threadId": params["threadId"] ?? "", "lines": Array(log.prefix(shown).suffix(100)), "hasMore": shown > 100,
+            ]
             return (true, LiveGoatCoreClientProjections.encodeJSON(page), nil, nil)
         }
         let client: LiveGoatCoreClient = hub.client
-        for target in [
-            LiveVoiceV2Target(environmentID: Bots.hub, threadID: "thr-1"),
-            LiveVoiceV2Target(environmentID: Bots.hub, threadID: "thr-helper", botID: "helper"),
-        ] {
+        let bot = LiveVoiceV2Target(environmentID: Bots.hub, threadID: "thr-helper", botID: "helper")
+        // A bot also speaks to the person through a notice in place of a message.
+        for (target, isNotice) in [(LiveVoiceV2Target(environmentID: Bots.hub, threadID: "thr-1"), false), (bot, false), (bot, true)] {
             isSent.value = false
             reads.value = 0
+            notifies.value = isNotice
             let turns = try XCTUnwrap(LiveVoiceChatTurns(client: client, pause: { _ in await Task.yield() }))
             var partials: [String] = []
             let answer = try await turns.reply(to: "How are the tests?", in: target, onPartial: { partials.append($0) })
             XCTAssertEqual(answer, "All green.", target.threadID)
-            XCTAssertEqual(partials, ["All green."], target.threadID)
+            XCTAssertEqual(partials.last, "All green.", target.threadID)
+            XCTAssertFalse(partials.contains("Refactor finished."), "\(target.threadID) \(partials)")
         }
     }
 }
