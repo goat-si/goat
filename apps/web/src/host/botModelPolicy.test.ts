@@ -2,8 +2,11 @@
 // HostClient gate that sends send_input.modelOverride only to a host advertising host_status.botModelPolicy.
 import { describe, expect, it } from "vitest";
 import {
+  approvedFallbacksFields,
   approvedFallbacksProblem,
+  confirmedExecution,
   modelDockPlan,
+  parseActualExecution,
   parseModelUnavailable,
   policyThreadFacts,
   providerConsent,
@@ -26,7 +29,13 @@ describe("bot model policy wire helpers", () => {
     expect(parseModelUnavailable("not_available")).toBeNull();
   });
 
-  
+  it("never presents the requested model as what ran: unknown facts stay unknown", () => {
+    const ae = parseActualExecution({ requested: { instanceId: "codex", model: "gpt-5-pro" }, provider: { status: "confirmed", value: "codex" }, model: { status: "unknown" }, options: { status: "unknown" }, machine: { status: "confirmed", value: "n1" } });
+    expect(ae).not.toBeNull();
+    expect(confirmedExecution(ae!)).toEqual({ model: null, provider: "codex", machine: "n1", fallback: null });
+    expect(parseActualExecution({ requested: SEL, provider: { status: "confirmed" }, model: { status: "unknown" }, options: { status: "unknown" }, machine: { status: "unknown" } })).toBeNull();
+  });
+
   it("finds the newest refused run while its resend request is open, and forgets it once answered or superseded", () => {
     const lines = [
       { type: "input.accepted", inputId: "i1", text: "hello" },
@@ -43,7 +52,12 @@ describe("bot model policy wire helpers", () => {
     expect(policyThreadFacts(partial).refusal?.inputs).toEqual([{ inputId: "i1", text: "hello", extras: false }, { inputId: "i0", text: "", extras: true }]);
   });
 
-  
+  it("writes approvedFallbacks only for a host that runs the policy", () => {
+    expect(approvedFallbacksFields(true, [])).toEqual({ approvedFallbacks: [] });
+    expect(approvedFallbacksFields(false, [])).toEqual({});
+    expect(approvedFallbacksFields(null, [{ selection: SEL }])).toEqual({});
+  });
+
   it("another provider for one reply needs matching one_reply consent", () => {
     const other = { instanceId: "claudeAgent", model: "claude-opus-5-5" };
     expect(replyModelOverride(other, "codex")).toBeNull();

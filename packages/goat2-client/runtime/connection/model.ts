@@ -176,4 +176,3 @@ export class ConnectionAttemptSuperseded extends Schema.TaggedError<ConnectionAt
     return this.detail;
   }
 }
-

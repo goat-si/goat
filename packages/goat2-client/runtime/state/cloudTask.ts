@@ -430,4 +430,3 @@ function presentRegisteredCloudTask(projection: CloudRunProjection) {
     retry: null,
   };
 }
-

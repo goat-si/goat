@@ -38,4 +38,3 @@ export function canForkProjectedAssistantItem(input: {
     capabilities.identity.nativeThreadIds === "strong";
   return canForkNatively || capabilities.context.supportsFullThreadHandoff;
 }
-

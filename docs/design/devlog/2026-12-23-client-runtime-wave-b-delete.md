@@ -6,7 +6,7 @@ Delete `packages/client-runtime` (877 files, 242,219 lines). `apps/web` is its o
 Native app. The modules the web still reaches move to `@goat2/client` or into `apps/web`, and code in other packages whose
 last caller was client-runtime goes with it.
 
-Out of scope: `packages/shared` modules that lose their last caller (Open Gaps), any behaviour change, any native app file.
+Out of scope: any behaviour change and any native app file.
 
 ## Baseline & Audit Evidence
 
@@ -26,20 +26,20 @@ Out of scope: `packages/shared` modules that lose their last caller (Open Gaps),
 
 | Module | New home | Change besides imports |
 |---|---|---|
-| `state/{cloudTask,contextWindow,fleet,fleetHeat,itemSupport,launchFold,models,projectGrouping,subagentDisplay,threadExecution,threadListPriority,threadSettled,threadWorkflows,turnItemPresentation}` | `packages/goat2-client/runtime/state/` | none planned |
-| `state/threadInbox` | `packages/goat2-client/runtime/state/` | `createInboxReturnTracker` takes `timers`, as `createDuoControl` does (Zone B has no timer globals) |
-| `state/hubFleet`, `hubDevices` | `packages/goat2-client/runtime/` | `hubFleet` keeps what `hubDevices` reads |
-| `mediaSource`, `work-log/{computerUse,itemDetail,presentation,turnItemEntry}` | `packages/goat2-client/runtime/` | none planned |
+| `state/{cloudTask,contextWindow,fleet,fleetHeat,itemSupport,launchFold,models,projectGrouping,subagentDisplay,threadExecution,threadInbox,threadListPriority,threadSettled,threadWorkflows,turnItemPresentation}` | `packages/goat2-client/runtime/state/` | exports without a caller removed |
+| `hubDevices` | `packages/goat2-client/runtime/` | exports without a caller removed |
+| `mediaSource`, `work-log/{computerUse,itemDetail,presentation,turnItemEntry}` | `packages/goat2-client/runtime/` | exports without a caller removed |
 | `assemblyHighlighting`, `state/attachmentUploadRegistry`, `work-log/fileChangeDiff` | `apps/web/src/lib/` (their callers are in the kit layer) | none |
-| `work-log/{embeddedScripts,userInput}`, `state/commandOutput` | `apps/web/src/timeline/` | none |
+| `work-log/{embeddedScripts,userInput}` | `apps/web/src/timeline/` | `userInput` is named `workLogUserInput` |
 | `pullRequestMarkdown` | `apps/web/src/forge/` | none |
-| `state/threadSearch` | `apps/web/src/threads/` | none. It needs `@goat2/shared/paletteSearch` (1260 lines), which Zone B refuses |
-| `device/{stream,frame}` | none | the web already runs its own copies in `apps/web/src/device/` |
-| `state/threadSort`, `errors/{index,transport}` | none | callers name `@goat2/client/thread-sort` and `@goat2/client/safe-error-log` |
+| `state/threadSearch` | `apps/web/src/threads/` | exports without a caller removed. It needs `@goat2/shared/paletteSearch` (1260 lines), which Zone B refuses |
+| `goat2/testing/{hostDouble,longThreadFixture}` | `apps/web/src/perf/testing/` | none |
+| `device/{stream,frame}`, `state/commandOutput` | none | the web already runs its own copies |
+| `state/{threadSort,hubFleet}`, `errors/{index,transport}` | none | callers name `@goat2/client/thread-sort` and `@goat2/client/safe-error-log`; nothing reads `hubFleet` |
 
-Zone B refuses `@goat2/shared`, so what the moved files read there moves to `packages/goat2-client/runtime/shared/` and the old
-path re-exports it, as #7106 did: `threadLaunchState`, `quotaVerdict`, `orchestrationV2PendingBackgroundWork`,
-`orchestrationV2ManualContinuation`, `commandOutput`, the tool-activity readers of `toolActivity` and `formatTokens`.
+Zone B refuses `@goat2/shared`, so what the moved files read there moves to `packages/goat2-client/runtime/shared/`. The old path
+re-exports `orchestrationV2PendingBackgroundWork`, `quotaVerdict`, the tool labels of `toolActivity` and `formatTokens`, as #7106
+did. `orchestrationV2ManualContinuation` and `pairingCode` had no caller left and are deleted.
 
 ### Rules
 
@@ -47,9 +47,15 @@ path re-exports it, as #7106 did: `threadLaunchState`, `quotaVerdict`, `orchestr
 - An export only tests call is removed with those tests. An export the deletion orphans is removed. A file with no production
   caller left is deleted with its test. The unwired-seams baseline only goes down.
 - A test of code that survives moves next to that code. A test that also drives deleted code is trimmed to the surviving cases.
+- `createInboxReturnTracker`, `sortInboxThreadsByReturn` and `sortWorkingThreadsBySend` had no production caller and are deleted.
+- Six client parity pairs from #7133 lost their TypeScript side. Four had vectors, which move unchanged to
+  `crates/goat2-client-core/tests/fixtures/native-rules.json` and are replayed by `native_rules_golden.rs`. The web's own default
+  branch confirmation and history page sizes are named in `counterpartElsewhere`.
 - The forwarder binding test keeps covering `packages/shared` from there.
 - `phone_alert` and `subscribe_fleet_summary` are used by the native apps. The audit gets a list of frames only the native apps
-  use, and it checks that a native source file still names each one.
+  use, and it checks that an iOS or Android source file still
+  names each one. The shared Rust core does not count, because its tables name every frame.
+- The `rpc-protocol-racefirst-pull` perf guard scanned one file of the package and goes with it.
 - `client-runtime-nonshim-prod-files` stays as a guard with ceiling 0, so a file added at the old path fails.
 - Comments and docs that point to the package as current code are corrected. Dated records (devlogs, lane reports, provenance rows,
   native source comments naming where a port came from) keep the historical path.
@@ -86,4 +92,8 @@ Pending.
 
 ## Open Gaps
 
-Pending.
+- Native bug recorded by #7133, not fixed here. A child row on the phone is not told when only `persistencePausedRunId` changes,
+  because `view_equal` in `crates/goat2-client-core/src/indexes/card.rs` does not compare it. The fix adds the field to `ChildCard`
+  and to its UniFFI record in `goat2-client-ffi`, and changes the generated Swift and Kotlin bindings.
+- `card-indexes.json` was written by the deleted TypeScript registry. It is now a frozen fixture that only the Rust test reads.
+- `isSidebarThreadWorking` in `apps/web/src/components/Sidebar.logic.ts` has no caller outside tests, as on the base.

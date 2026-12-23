@@ -136,7 +136,7 @@ const readySetup = (overrides: Partial<OpenCodexChildSetup> = {}) =>
 
 describe("Hub Child readiness", () => {
   const child = (status: OpenCodexChildBootstrapStatus) => presentChildSetup(status);
-  
+
   it("says nothing about a linked Child, whether its proof makes it Ready or not", () => {
     expect(presentChildSetup({ state: "child", checkedAt: 1, setup: readySetup() })).toBeNull();
     expect(presentChildSetup({ state: "child", checkedAt: 1, setup: childSetupFixture() })).toBeNull();

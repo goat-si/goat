@@ -24,4 +24,3 @@ export function runRanAfter(
       : DateTime.toEpochMillis(candidate.completedAt);
   return end(run) === end(other) ? run.ordinal > other.ordinal : end(run) > end(other);
 }
-

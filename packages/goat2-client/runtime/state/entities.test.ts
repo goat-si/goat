@@ -213,6 +213,4 @@ describe("V2 client presentation", () => {
       { taskId: "bg-1", description: "Watch build", kind: "monitor", awaited: true },
     ]);
   });
-  
-    
   });

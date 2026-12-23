@@ -50,7 +50,6 @@ describe("workEntryIndicatesToolFailure", () => {
     label: "Read",
   };
 
-  
   it.each([
     "logs/app.log:12: Error: ENOENT: no such file or directory",
     "fixtures/ci.txt:3: Process exited with exit code 2",

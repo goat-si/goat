@@ -318,7 +318,6 @@ describe("sortActiveThreadsByOrderKey", () => {
     }
   });
 
-  
   it("materializes a large active list without changing the requested order", () => {
     const threads = Array.from({ length: 1_200 }, (_, index) => ({
       id: String(index),

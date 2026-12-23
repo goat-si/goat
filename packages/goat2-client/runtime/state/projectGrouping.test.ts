@@ -200,7 +200,6 @@ describe("buildProjectGroups", () => {
     }
   });
 
-  
   it("keeps a fork apart from its upstream checkout and labels it by its own remote", () => {
     const fork = makeProject("fork", "/work/exampleapp-fork", {
       repositoryIdentity: {
@@ -464,4 +463,3 @@ describe("project pins and archives", () => {
     expect(pickable.map((entry) => entry.key)).toEqual(["c", "a"]);
   });
 });
-

@@ -15,4 +15,3 @@ export const isGoatBotLaunch = (
   (launcher.workKind !== undefined ||
     isGoatBotConversationThreadId(launcher.threadId) ||
     isChannelWorkerThreadId(launcher.threadId));
-

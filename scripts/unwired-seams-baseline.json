@@ -17,7 +17,7 @@
       "items": []
     },
     "ts-orphan-exports-and-stubs": {
-      "count": 210,
+      "count": 209,
       "description": "Exported TS declarations no other production file uses (and unused in their own file), and 'not implemented' throws",
       "items": [
         "orphan:apps/desktop/src/app/desktopChannel.ts#penChannelForDataDir",
@@ -225,7 +225,6 @@
         "orphan:packages/contracts-rs/src/turnItem.ts#isKnownTurnItemBody",
         "orphan:packages/contracts-rs/src/worktreeStatus.ts#isKnownWorktreeMcpContinuationStatus",
         "orphan:packages/runtime-stamp/src/index.ts#formatRuntimeShort",
-        "orphan:packages/secret-redaction/src/index.ts#isSecretName",
         "orphan:packages/secret-redaction/src/index.ts#isSensitiveFieldLabel",
         "orphan:packages/usage-model/src/drivers.ts#PROVIDER_DRIVER_KINDS",
         "orphan:packages/usage-model/src/drivers.ts#isLimitReportingDriver",

@@ -339,10 +339,10 @@ export const NATIVE_ONLY_FRAMES: Readonly<Record<"client_frame" | "host_frame", 
   },
 };
 
-/** Production Swift, Kotlin and Rust of the native apps and their shared client core. */
+/** Production Swift and Kotlin of the native apps. Their shared Rust core names every frame in its tables, so it proves no use. */
 export function isNativeClientCode(file: string): boolean {
-  if (/(?:^|\/)(?:Tests?|tests?|testing)\/|(?:Tests?\.(?:swift|kt)|(?:^|[_/])tests?\.rs)$/u.test(file)) return false;
-  return /^(?:apps\/mobile-ios\/Sources\/.*\.swift|apps\/mobile-android\/app\/src\/main\/.*\.kt|crates\/goat2-client-core\/src\/.*\.rs)$/u.test(file);
+  if (/(?:^|\/)(?:Tests?|tests?|testing)\/|Tests?\.(?:swift|kt)$/u.test(file)) return false;
+  return /^(?:apps\/mobile-ios\/Sources\/.*\.swift|apps\/mobile-android\/app\/src\/main\/.*\.kt)$/u.test(file);
 }
 
 export function auditDeviceActionAndFrameParity(repo: SeamRepo): string[] {

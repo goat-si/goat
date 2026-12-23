@@ -1,8 +1,8 @@
 import { expect, it } from "vitest";
-import { EnvironmentId, ProviderThreadId, RunId } from "@goat2/contracts";
+import { EnvironmentId, ProviderThreadId, RunId, ThreadId } from "@goat2/contracts";
 import * as DateTime from "effect/DateTime";
 import { v2ThreadShell } from "./__tests__/orchestrationV2Fixtures.ts";
-import { presentThreadShell } from "./models.ts";
+import { presentThreadShell, threadOriginLabel } from "./models.ts";
 import {
   resolveThreadListStatus,
   resolveThreadListRowStatus,
@@ -97,4 +97,20 @@ it("acknowledges failed runs after visiting without changing raw status", () => 
     "failed",
   );
   expect(resolveThreadListRowStatus({ ...thread, latestRun: null })).toBe("failed");
+});
+
+it("labels threads an outside agent or GOAT Bot started, and leaves delegated and personal work unlabelled", () => {
+  const launched = (threadId: string, extra: object = {}) =>
+    threadOriginLabel({
+      launchedBy: { kind: "launch", threadId: ThreadId.make(threadId), via: "thread_launch", ...extra },
+    } as Parameters<typeof threadOriginLabel>[0]);
+  expect(launched("channel-worker:general")).toBe("from GOAT Bot");
+  expect(launched("channel-bot:general")).toBe("from GOAT Bot");
+  expect(launched("personal", { workKind: "coding" })).toBe("from GOAT Bot");
+  expect(launched("channel-worker:general", { via: "delegate_task" })).toBeNull();
+  expect(launched("personal")).toBeNull();
+  expect(threadOriginLabel({} as Parameters<typeof threadOriginLabel>[0])).toBeNull();
+  expect(
+    threadOriginLabel({ externalLauncher: "Slack" } as unknown as Parameters<typeof threadOriginLabel>[0]),
+  ).toBe("via Slack");
 });

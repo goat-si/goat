@@ -1,5 +1,6 @@
-//! Replays the rule vectors of the rules only the native apps use (tests/fixtures/native-rules.json). The web app has no
-//! copy of these rules: the TypeScript ones they were ported from served the retired React Native app.
+//! Replays the rule vectors with no TypeScript copy in goat2-client (tests/fixtures/native-rules.json): the ones these rules
+//! were ported from served the retired React Native app. The web app keeps its own default branch confirmation and history
+//! page sizes, which "counterpartElsewhere" in scripts/client-parity-pairs.json names.
 
 use goat2_client_core::domains::bot_session::projections::run_status_presentation;
 use goat2_client_core::domains::conversation_find::wire::{

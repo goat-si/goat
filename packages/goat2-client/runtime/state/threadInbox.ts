@@ -1,10 +1,4 @@
-// @effect-diagnostics globalTimers:off - Shelf placement timers run in web and native clients, outside an Effect runtime.
 import { threadRuntimeIsActive, type EnvironmentThreadShell } from "./models.ts";
-import {
-  threadLastPromptAt,
-  toSortableTimestamp,
-  type ThreadLastPromptInput,
-} from "@goat2/client/thread-sort";
 
 type WorkingThreadInput = Pick<
   EnvironmentThreadShell,
@@ -72,46 +66,3 @@ export function isActiveThreadWork(thread: ActiveThreadWorkInput): boolean {
   if (threadRuntimeIsActive(thread.runtime)) return true;
   return thread.runtime?.status === "idle" && thread.pendingBackgroundTasks.length > 0;
 }
-
-type InboxThreadInput = Pick<
-  EnvironmentThreadShell,
-  "id" | "environmentId" | "createdAt" | "unsettledAt" | "latestRun"
->;
-
-export function sortInboxThreadsByReturn<T extends InboxThreadInput>(
-  threads: readonly T[],
-  observedReturnAt?: (thread: T) => number | undefined,
-): T[] {
-  return sortNewestFirst(threads, (thread) =>
-    Math.max(
-      toSortableTimestamp(thread.createdAt) ?? 0,
-      toSortableTimestamp(thread.unsettledAt ?? undefined) ?? 0,
-      toSortableTimestamp(thread.latestRun?.requestedAt ?? undefined) ?? 0,
-      toSortableTimestamp(thread.latestRun?.completedAt ?? undefined) ?? 0,
-      observedReturnAt?.(thread) ?? 0,
-    ),
-  );
-}
-
-type WorkingSortInput = Pick<EnvironmentThreadShell, "id" | "environmentId"> &
-  ThreadLastPromptInput;
-
-export function sortWorkingThreadsBySend<T extends WorkingSortInput>(threads: readonly T[]): T[] {
-  return sortNewestFirst(threads, threadLastPromptAt);
-}
-
-function sortNewestFirst<T extends Pick<EnvironmentThreadShell, "id" | "environmentId">>(
-  threads: readonly T[],
-  timestampOf: (thread: T) => number,
-): T[] {
-  return threads
-    .map((thread) => ({ thread, at: timestampOf(thread) }))
-    .sort(
-      (left, right) =>
-        right.at - left.at ||
-        left.thread.id.localeCompare(right.thread.id) ||
-        left.thread.environmentId.localeCompare(right.thread.environmentId),
-    )
-    .map(({ thread }) => thread);
-}
-

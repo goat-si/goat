@@ -1321,11 +1321,7 @@ export function firstValidTimestampMs(
 }
 
 export { sortActiveThreadsByOrderKey as sortThreadsForSidebar } from "@goat2/client/thread-sort";
-export {
-  isThreadWorking as isSidebarThreadWorking,
-  sortInboxThreadsByReturn,
-  sortWorkingThreadsBySend,
-} from "@goat2/client/runtime/state/threadInbox";
+export { isThreadWorking as isSidebarThreadWorking } from "@goat2/client/runtime/state/threadInbox";
 // Pinned-reorder key math and the keyed sort live in @goat2/client/thread-sort.
 export { pinOrderKeyBetween } from "@goat2/client/thread-sort";
 export { sortPinnedThreadsByOrderKey as sortPinnedThreadsForSidebar } from "@goat2/client/thread-sort";

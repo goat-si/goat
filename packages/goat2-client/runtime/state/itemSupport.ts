@@ -32,4 +32,3 @@ export const EMPTY_V2_ITEM_SUPPORT: V2ItemSupport<never> = Object.freeze({
   contextHandoff: null,
   contextTransfer: null,
 });
-

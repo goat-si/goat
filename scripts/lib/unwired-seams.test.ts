@@ -173,7 +173,7 @@ test("a native-only frame needs a native production source instead of shipped TS
   assert.equal(isNativeClientCode("apps/mobile-ios/Sources/Core/RPC/Frames.swift"), true);
   assert.equal(isNativeClientCode("apps/mobile-ios/Tests/GoatMobileiOSTests/FramesTests.swift"), false);
   assert.equal(isNativeClientCode("apps/mobile-android/app/src/test/java/si/goat/mobile/FramesTest.kt"), false);
-  assert.equal(isNativeClientCode("crates/goat2-client-core/src/rpc/tests.rs"), false);
+  assert.equal(isNativeClientCode("crates/goat2-client-core/src/rpc/remote_gates_tables.rs"), false);
   const wiredTs = " act({ type: \"shake\" }); send({ type: \"hello_there\" });";
   const wiredRust = " fn s() { let _ = DeviceActionInput::Shake { device_id: d }; let _ = ClientFrame::Hello {}; }";
   const files = frameFiles(wiredRust, wiredTs);

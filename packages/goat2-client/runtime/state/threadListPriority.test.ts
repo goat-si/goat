@@ -35,4 +35,3 @@ describe("resolveThreadPriorityRank", () => {
     expect(rank(lane("completed"), unread)).toBe(2);
   });
 });
-

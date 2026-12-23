@@ -169,4 +169,3 @@ describe("mapProviderUsageWindowToV1 and providerUsageToV1Limits", () => {
     expect(decoded.windows[0]?.usedPercent).toBe(42);
   });
 });
-

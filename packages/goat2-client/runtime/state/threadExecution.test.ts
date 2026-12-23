@@ -135,15 +135,6 @@ describe("thread execution presentation", () => {
     ).toEqual([]);
     expect(deriveProviderExtensionStatuses(null)).toEqual([]);
   });
-  
-  
-  
-  
-  
-  
-  
-    
-  
   });
 
 describe("presentRunStop", () => {

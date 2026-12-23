@@ -63,7 +63,6 @@ describe("terminal session reducers", () => {
     ).toBeNull();
   });
 
-  
   it("preserves a BOM code point at a new output chunk boundary", () => {
     const initial = applyTerminalAttachStreamEvent(EMPTY_TERMINAL_BUFFER_STATE, {
       type: "snapshot",

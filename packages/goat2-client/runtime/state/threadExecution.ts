@@ -402,4 +402,3 @@ export function notificationChildThreadId(
       return undefined;
   }
 }
-

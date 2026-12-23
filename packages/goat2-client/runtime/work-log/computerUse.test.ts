@@ -251,7 +251,6 @@ describe("computerUseResult", () => {
     expect(computerUseItemResult(settle, "succeeded", undefined, full).status).toBe("unsettled");
   });
 
-  
   it("a settled wait, other tools and other lifecycles keep their status", () => {
     expect(computerUseResult(settle, "succeeded", structured("settled", "quiet_window"))).toEqual({
       status: "succeeded",

@@ -103,4 +103,3 @@ export const moreUrgentLaunchLift = (left: LaunchLift | null, right: LaunchLift 
 
 export const launchStateOfLift = (lift: LaunchLift | null): LaunchChildState =>
   lift === null || lift === "unseen" ? "finished" : lift === "working" ? "working" : "attention";
-

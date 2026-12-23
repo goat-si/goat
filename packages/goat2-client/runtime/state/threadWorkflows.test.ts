@@ -26,19 +26,6 @@ const capabilities = (input?: {
   }) as never;
 
 describe("thread workflows", () => {
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
   it("allows native, portable, and capability-unknown exact-run forks", () => {
     const projectedItem = {
       item: { type: "assistant_message", runId: "run", status: "completed" },
@@ -65,6 +52,5 @@ describe("thread workflows", () => {
       }),
     ).toBe(false);
   });
-  
-  });
 
+  });

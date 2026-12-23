@@ -469,7 +469,6 @@ describe("presentCloudRun", () => {
     });
   });
 
-  
   it("keeps the card running after a follow-up is accepted", () => {
     const card = presentCloudRun(
       cloudProjection({

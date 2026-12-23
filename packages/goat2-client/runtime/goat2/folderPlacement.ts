@@ -14,4 +14,3 @@ export {
   type FolderPlacement,
   type FolderPlacementCard,
 } from "@goat2/contracts-rs";
-

@@ -106,4 +106,3 @@ export function visibleFailover(brain: PoolBrainStatus | null | undefined, dismi
   const notice = brain?.failover ?? null;
   return notice && !dismissed.includes(notice.id) ? notice : null;
 }
-

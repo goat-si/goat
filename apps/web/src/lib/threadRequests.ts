@@ -60,4 +60,3 @@ export function fullAccessOverrideExplanation(
 
 // Moved to @goat2/client (Cut 2B) from v1 threadRequests.ts:313; seeds a question's initialAnswer into its draft.
 export { seedUserInputDraftAnswers } from "@goat2/client/user-input-draft";
-

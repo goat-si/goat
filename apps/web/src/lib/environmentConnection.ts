@@ -48,4 +48,3 @@ export function connectionStatusTitle(connection: EnvironmentConnectionPresentat
 export function connectionStatusText(connection: EnvironmentConnectionPresentation): string {
   return connectionStatusTitle(connection);
 }
-

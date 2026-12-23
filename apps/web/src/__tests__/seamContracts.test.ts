@@ -112,8 +112,7 @@ describe("cross-language seam contracts", () => {
     expect(variants.has("git_init")).toBe(false);
     expect(variants.has("subscribe_memory")).toBe(false);
     expect(variants.has("update_scheduled_task")).toBe(false); // conditionally allowed
-    // Every webhook routine frame is LocalUiOnly on a phone, including test and replay, which the
-    // runtime builds outside the `.command({ type })` shape the scan above reads.
+    // Every webhook routine frame is LocalUiOnly on a phone, including test and replay.
     for (const frame of ["list_webhook_deliveries", "test_webhook_task", "replay_webhook_delivery", "rotate_webhook_token"]) {
       expect(variants.has(frame), frame).toBe(true);
     }

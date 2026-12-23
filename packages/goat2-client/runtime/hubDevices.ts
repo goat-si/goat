@@ -208,4 +208,3 @@ export function presentChildSetup(status: OpenCodexChildBootstrapStatus | undefi
   if (setup === null || setup.state === "child" || setup.tone === "success") return null;
   return { ...setup, tone: setup.tone };
 }
-
