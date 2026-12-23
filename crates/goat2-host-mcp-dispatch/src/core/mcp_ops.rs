@@ -50,6 +50,7 @@ mod decisions_tasks;
 mod environment;
 mod handoffs;
 mod inbox_watch;
+mod long_output;
 mod mailbox;
 mod organize;
 mod peer_search;
@@ -573,6 +574,14 @@ impl McpHost for McpSurface {
     }
     fn data_dir(&self) -> Option<std::path::PathBuf> {
         Some(self.options().data_dir.clone())
+    }
+
+    fn save_long_output(
+        &self,
+        thread: &ThreadId,
+        text: &str,
+    ) -> Option<goat2_host_kit::output_spill::SavedOutput> {
+        self.mcp_save_long_output(thread, text)
     }
 
     fn redact_untrusted_value(&self, value: &mut serde_json::Value) {
