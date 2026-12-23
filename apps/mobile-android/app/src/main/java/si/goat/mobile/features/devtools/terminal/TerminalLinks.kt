@@ -94,7 +94,34 @@ internal fun isTerminalLinkRefused(url: String): Boolean {
     return route?.name in NEVER_FROM_A_TERMINAL
 }
 
-private val LOOPBACK_LINK = Regex("""^https?://((?:localhost|(?:[^/?#@:]+\.)?localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[::1?])\.?(?::\d{1,5})?)(?=[/?#]|$)""", RegexOption.IGNORE_CASE)
+private val WEB_AUTHORITY = Regex("""^https?://([^/?#\\]*)""", RegexOption.IGNORE_CASE)
+
+/** The host and port in [url] when they name the computer itself, in any spelling a browser accepts. */
+internal fun loopbackAuthority(url: String): String? {
+    val authority = WEB_AUTHORITY.find(url.trim())?.groupValues?.get(1)?.substringAfterLast('@') ?: return null
+    if (authority.startsWith("[")) {
+        val address = authority.substring(1).substringBefore(']').lowercase()
+        val mapped = address.removePrefix("::ffff:").takeIf { it != address }
+        return authority.takeIf { address.trimStart('0', ':') in setOf("", "1") || (mapped != null && isLoopbackV4(mapped)) }
+    }
+    val host = authority.substringBefore(':').trimEnd('.').lowercase()
+    return authority.takeIf { host == "localhost" || host.endsWith(".localhost") || isLoopbackV4(host) }
+}
+
+/** 127.0.0.1 and 0.0.0.0, also as 127.1, 0x7f.1 or 2130706433. */
+private fun isLoopbackV4(host: String): Boolean {
+    val parts = host.split('.').map { part ->
+        when {
+            part.startsWith("0x") -> part.drop(2).ifEmpty { "0" }.toLongOrNull(16)
+            part.length > 1 && part.startsWith("0") -> part.toLongOrNull(8)
+            else -> part.toLongOrNull()
+        } ?: return false
+    }
+    if (parts.size > 4 || parts.any { it < 0L }) return false
+    // The last part fills all bytes that are left.
+    val first = if (parts.size == 1) parts[0] shr 24 else parts[0]
+    return first == 127L || parts.all { it == 0L }
+}
 
 /**
  * Opens a link of a terminal on the computer [environmentId]: in this app, or in the browser. `localhost` there is that
@@ -112,7 +139,7 @@ internal fun openTerminalLink(
     val route = terminalLinkRoute(url, client.newTaskCatalog.value, environmentId)?.takeIf { navigator?.canDraw(it) == true }
     if (route != null && navigator != null) return if (navigator.push(route)) null else context.getString(R.string.b25_a4_link_failed)
     var address = url
-    LOOPBACK_LINK.find(url)?.groupValues?.get(1)?.let { there ->
+    loopbackAuthority(url)?.let { there ->
         val scope = (client as? GoatRichContentHost)?.let { RichContentScope(it, environmentId.orEmpty(), threadId = null, machineLabel = "") }
         when (val target = scope?.let { RichContentWebLinks.loopback(it, url) }) {
             is LoopbackTarget.Reachable -> address = target.url

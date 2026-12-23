@@ -10,6 +10,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -484,7 +485,10 @@ internal class LiveDevicePreviewSource(
         if (conn.closed) return
         conn.pollJob?.cancel()
         conn.pollJob = conn.connScope.launch {
-            if (!refreshDevices(conn.threadId, conn.environmentId)) return@launch
+            if (!refreshDevices(conn.threadId, conn.environmentId)) {
+                // The error stays with its Retry until [watchDevices] hears from the computer.
+                machine(conn.environmentId ?: return@launch).devices.first { it != null }
+            }
             while (isActive) {
                 val snap = conn.viewModel.uiState.value
                 val selected = snap.selected
@@ -546,9 +550,7 @@ internal class LiveDevicePreviewSource(
             activeViewModels.add(viewModel)
         }
         restartPollJob(conn)
-        val watch = watchDevices(threadId)
         return AutoCloseable {
-            watch.close()
             synchronized(connectionLock) {
                 conn.closed = true
                 if (activeConnections[viewModel] === conn) { activeConnections.remove(viewModel); activeViewModels.remove(viewModel) }
@@ -575,8 +577,9 @@ internal class LiveDevicePreviewSource(
                 machine.watchJob = scope.launch {
                     var first = true
                     while (isActive) {
-                        // The device screen loads the list itself when it opens.
-                        val screenLoads = first && synchronized(connectionLock) { activeConnections.values.any { it.environmentId == envId } }
+                        // A device screen that just opened loads the first list itself.
+                        val screenLoads = first && machine.devices.value == null &&
+                            synchronized(connectionLock) { activeConnections.values.any { it.environmentId == envId } }
                         val answered = screenLoads || refreshQuietly(envId)
                         first = false
                         withTimeoutOrNull(if (answered) DEVICE_LIST_INTERVAL_MS else DEVICE_LIST_RETRY_MS) { machine.refreshNow.receive() }
