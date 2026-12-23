@@ -14,8 +14,9 @@ use goat2_mesh::remote::Feed;
 
 use super::*;
 
-const OWNER_PHONE: (&str, &str) = ("phone-owner", "key-owner");
-const READER_PHONE: (&str, &str) = ("phone-reader", "key-reader");
+// Pen phone ids: 26 characters of a-z and 2-7 (phone_hello refuses any other).
+const OWNER_PHONE: (&str, &str) = ("aaaaaaaaaaaaaaaaaaaaaaaaaa", "key-owner");
+const READER_PHONE: (&str, &str) = ("bbbbbbbbbbbbbbbbbbbbbbbbbb", "key-reader");
 
 fn paired((id, key): (&str, &str)) -> PhoneDeliveryClient {
     PhoneDeliveryClient::Client(ServiceClient {
@@ -27,8 +28,9 @@ fn paired((id, key): (&str, &str)) -> PhoneDeliveryClient {
 
 fn temporary_web() -> PhoneDeliveryClient {
     PhoneDeliveryClient::TemporaryWeb(ServiceTempWeb {
-        session_id: "tws_b27".into(),
-        noise_pub: "key-temporary".into(),
+        session_id: "tws_b27_phone_answers".into(),
+        // A Noise key is 43 characters of base64.
+        noise_pub: "V".repeat(43),
         origin: "https://web.trygoat.ai".into(),
         expires_at_ms: u64::MAX / 2,
         idle_timeout_ms: 600_000,
@@ -283,7 +285,7 @@ async fn a_phone_answers_resend_and_drop_from_the_hub_s_inbox_item() {
     let mut ws = hub.door.connect(paired(OWNER_PHONE)).await;
     send(&mut ws, json!({"type":"subscribe_inbox","subId":"inbox"})).await;
     for outcome in ["resend", "dropped"] {
-        let (id, request) = failed_start(&hub.mesh, outcome).await;
+        let (id, request) = failed_start(&hub.mesh, &format!("start-{outcome}")).await;
         hub.sync_card(&id);
         let item = inbox_item(&mut ws, &id, "resend").await;
         assert_eq!(item["id"], format!("pending:{id}:{request}"));
@@ -383,6 +385,18 @@ async fn a_phone_answers_a_question_an_approval_and_a_decision_after_opening_the
         let item = inbox_item(&mut ws, &id, &name).await;
         assert_eq!(item["dock"]["requestId"], request.as_str(), "{item}");
         assert_eq!(item["dock"]["threadId"], id.as_str(), "{item}");
+        assert_ne!(
+            item["id"],
+            format!(
+                "{}:{id}:{request}",
+                if kind == RequestKind::Decision {
+                    "decision"
+                } else {
+                    "pending"
+                }
+            ),
+            "a summary never takes the id of the owner's complete item"
+        );
         assert_eq!(item["truncated"], true, "{item}");
         assert!(item["pending"].is_null(), "{item}");
         assert!(!item.to_string().contains("consequence"), "{item}");
@@ -579,7 +593,8 @@ async fn a_hub_that_is_no_full_peer_of_the_owner_is_refused_by_the_owner() {
 
 /// Owner decision 2026-12-23: a full-access escalation is approved only in the desktop app of the machine that asks.
 /// Its id leaves that machine neither on the card nor in the hub's Inbox, and an answer that names it anyway is
-/// refused from a phone on the hub, from the hub's own desktop and from a phone paired to the owner itself.
+/// refused from a phone on the hub, from the hub's own desktop, from the hub as a peer and from a phone paired to the
+/// owner itself.
 #[tokio::test]
 async fn an_escalation_is_answered_by_no_other_device() {
     let mut hub = HubPhone::new().await;
@@ -616,8 +631,37 @@ async fn an_escalation_is_answered_by_no_other_device() {
         send(ws, resolve(who, &id, &request, json!({"outcome":"accept"}))).await;
         let refused = command_result(ws, who).await;
         assert_eq!(refused["ok"], false, "{who}: {refused}");
+        // The hub refuses it itself: only its own open escalations get past this check there.
+        assert_eq!(
+            refused["error"]["message"], "this approval is no longer open",
+            "{who}: {refused}"
+        );
         assert!(hub.is_open(&id, &request), "{who}");
     }
+
+    // A hub that forwards the answer anyway: the owner refuses every peer, also one with the full role.
+    let mut frame = resolve("forwarded", &id, &request, json!({"outcome":"accept"}));
+    frame.as_object_mut().unwrap().remove("machine");
+    let hub_peer = Peer {
+        node_id: "node-a".into(),
+        name: "A".into(),
+    };
+    let forwarded = WsHost::handle_peer_rpc_with_access(
+        &hub.mesh.b.host,
+        &hub_peer,
+        PeerRpcRequest::new(
+            "forwarded",
+            goat2_host_peer::rpc::PeerRpcBody::UiThreadControl {
+                frame: serde_json::from_value(frame).unwrap(),
+                from_phone: false,
+            },
+        ),
+        &hub.mesh.access,
+    )
+    .await;
+    assert!(!forwarded.ok, "{forwarded:?}");
+    assert_eq!(forwarded.error.unwrap().reason, "human_required");
+    assert!(hub.is_open(&id, &request));
 
     let owner_door = PhoneDoor::open(Arc::new(hub.mesh.b.host.clone()));
     let mut direct = owner_door.connect(paired(OWNER_PHONE)).await;
@@ -627,6 +671,11 @@ async fn an_escalation_is_answered_by_no_other_device() {
     let refused = command_result(&mut direct, "direct").await;
     assert_eq!(refused["ok"], false, "{refused}");
     assert_eq!(refused["error"]["reason"], "not_allowed", "{refused}");
+    // Refused for who answers, before the approval is looked up.
+    assert_eq!(
+        refused["error"]["message"], "this approval requires a person in the local app",
+        "{refused}"
+    );
     assert!(hub.is_open(&id, &request));
     drop((phone, desktop, direct, owner_door));
     hub.close().await;

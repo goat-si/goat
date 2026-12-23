@@ -77,13 +77,14 @@ fn a_resend_stays_answerable_when_its_thread_title_is_cut() {
 }
 
 /// Informed approval: the summary never holds the command, the choices or the warnings, so these
-/// name their request and stay truncated with nothing to answer from.
+/// name their request and stay truncated with nothing to answer from. Their id is never the owner's:
+/// a phone paired to both machines would replace the owner's complete item with this summary.
 #[test]
 fn a_question_an_approval_and_a_decision_name_their_request_but_stay_a_summary() {
     for (kind, id) in [
-        ("question", "pending:thr-1:req-1"),
-        ("approval", "pending:thr-1:req-1"),
-        ("decision", "decision:thr-1:req-1"),
+        ("question", "pending:thr-1:remote-node-owner-question"),
+        ("approval", "pending:thr-1:remote-node-owner-approval"),
+        ("decision", "decision:thr-1:remote-node-owner-decision"),
     ] {
         let item = wire(json!({"kind":kind,"summary":"Run the migration","requestId":"req-1"}));
         assert_eq!(item["id"], id, "{kind}");

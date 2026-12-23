@@ -224,9 +224,12 @@ pub fn closed_status(
 ///
 /// A card carries a summary, so what an item lets a client do depends on the request's kind
 /// ([named_request], docs/design/devlog/2026-12-23-host-b27-cross-device-answers.md):
-/// - Resend: complete. Its answers are fixed (Resend, Drop), so the summary hides nothing.
+/// - Resend: complete, under the owner's own item id. Its answers are fixed (Resend, Drop), so the
+///   summary hides nothing.
 /// - Question, approval, decision: names the request (`dock`) but stays `truncated` with no `pending`: a
-///   client shows the thread's own content before it offers an answer.
+///   client shows the thread's own content before it offers an answer. It keeps this hub's
+///   placeholder id: a phone paired to the owner too holds the owner's complete item under the owner's
+///   id, and a summary with the same id would take its options away.
 /// - Anything else, or no request named: a placeholder the client can only open.
 pub fn remote_inbox_items(hub: &goat2_mesh::remote::RemoteCards) -> Vec<DecisionItem> {
     let mut out = Vec::new();
@@ -269,7 +272,7 @@ fn remote_inbox_item(
             thread_id: card.id.clone(),
             request_id,
         }),
-        id: match &named {
+        id: match named.as_ref().filter(|_| complete) {
             Some(request) => request_item_id(&card.id, &needs.kind, request),
             None => placeholder_id(machine, &card.id, &needs.kind),
         },
@@ -344,7 +347,7 @@ fn named_request(thread: &ThreadId, needs: &NeedsYou) -> Option<RequestId> {
     (!request.as_str().is_empty() && !too_long).then_some(request)
 }
 
-/// The item id of a request the card does not name: one per machine, thread and kind.
+/// The item id of a request this hub knows only as a summary: one per machine, thread and kind.
 fn placeholder_id(machine: &MachineRef, thread: &ThreadId, kind: &RequestKind) -> String {
     let slug = |text: &str, max: usize| -> String {
         text.chars()
