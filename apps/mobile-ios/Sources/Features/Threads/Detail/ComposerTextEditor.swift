@@ -292,6 +292,8 @@ struct ComposerTextEditor: UIViewRepresentable {
     var onPasteImages: ([ComposerPastedImagePayload]) -> Void = { _ in }
     /// Called with pasted text; anything but `.insert` keeps it out of the field.
     var onPasteText: (_ text: String, _ selectionLength: Int) -> ComposerPasteHandling = { _, _ in .insert }
+    /// Where the picked references stand in this text, to tint each as one token.
+    var mentionRanges: (String) -> [NSRange] = { _ in [] }
     let onSubmit: (_ alternate: Bool) -> Void
 
     static let font = UIFont.systemFont(ofSize: 16)
@@ -341,7 +343,8 @@ struct ComposerTextEditor: UIViewRepresentable {
             to: view,
             baseFont: Self.font,
             baseTextColor: textColor,
-            isDark: isDark
+            isDark: isDark,
+            mentions: mentionRanges(text)
         ) {
             context.coordinator.lastHighlightedText = text
             context.coordinator.lastHighlightedIsDark = isDark
@@ -539,7 +542,8 @@ struct ComposerTextEditor: UIViewRepresentable {
                 to: textView,
                 baseFont: ComposerTextEditor.font,
                 baseTextColor: parent.textColor,
-                isDark: isDark
+                isDark: isDark,
+                mentions: parent.mentionRanges(currentText)
             ) {
                 lastHighlightedText = currentText
                 lastHighlightedIsDark = isDark

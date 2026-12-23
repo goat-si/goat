@@ -395,6 +395,7 @@ struct ThreadMarkdownProseSegmentView: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.goatOpenThreadReference) private var envOpenThreadReference
     @Environment(\.goatOpenFeedFile) private var openFeedFile
+    @Environment(\.goatOpenForgeLink) private var openForgeLink
     @Environment(\.threadWorkspaceMediaLoader) private var workspaceMediaLoader
     @Environment(\.threadWorkspaceRoot) private var workspaceRoot
     @Environment(\.goatHaptics) private var haptics
@@ -549,8 +550,8 @@ struct ThreadMarkdownProseSegmentView: View {
                 break
             }
         }
-        switch ThreadInlineMarkdownRenderer.resolveOpenURL(url, handler: activeThreadHandler) {
-        case .handledInternally:
+        switch ThreadInlineMarkdownRenderer.resolveOpenURL(url, handler: activeThreadHandler, openForgeLink: openForgeLink) {
+        case .handledInternally, .handledForgeLink:
             return .handled
         case .fallbackToSystemURL:
             return .system

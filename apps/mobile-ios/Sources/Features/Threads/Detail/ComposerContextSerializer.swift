@@ -232,7 +232,7 @@ public enum ComposerContextSerializer {
         currentEnvironmentID: String? = nil,
         threadRegistry: ComposerThreadMentionRegistry = .shared
     ) -> PreparedComposerSendPayload {
-        guard text.contains("](goat-context://") || text.contains("](goat-thread://") || text.contains("](capability:") else {
+        guard mayHoldReferences(text) else {
             return PreparedComposerSendPayload(text: text, contextRecords: [])
         }
         let occurrences = collectOccurrencesOutsideCode(in: text)
@@ -282,9 +282,10 @@ public enum ComposerContextSerializer {
                 let remoteMachine: ComposerWireContextRecord.MachineRef? = {
                     guard let nodeID = candidateNodeID?.trimmingCharacters(in: .whitespacesAndNewlines),
                           !nodeID.isEmpty,
-                          let curEnv = currentEnvironmentID?.trimmingCharacters(in: .whitespacesAndNewlines),
-                          !curEnv.isEmpty, nodeID != curEnv,
                           MobileWireRoutingBridge.isValidHostEnvironmentID(nodeID) else { return nil }
+                    let curEnv = currentEnvironmentID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    // A link that names its machine keeps it when nobody says where the message goes.
+                    guard curEnv.isEmpty ? parsedID.remoteNodeID != nil : nodeID != curEnv else { return nil }
                     return ComposerWireContextRecord.MachineRef(nodeID: nodeID, name: sanitizeLabel(registered?.machineName) ?? nodeID)
                 }()
                 if let safeThreadID = sanitizeField(rawThreadID), records.count < maxContextRecords {
@@ -337,7 +338,7 @@ public enum ComposerContextSerializer {
 
     /// Extracts visible composer context chips (outside closed code blocks & matched inline code spans).
     public static func extractChips(from text: String) -> [ComposerDraftContextChip] {
-        guard text.contains("](goat-context://") || text.contains("](goat-thread://") || text.contains("](capability:") else {
+        guard mayHoldReferences(text) else {
             return []
         }
         return collectOccurrencesOutsideCode(in: text).enumerated().map { index, occ in
@@ -481,6 +482,23 @@ public enum ComposerContextSerializer {
         return ranges
     }
 
+    // MARK: - Threads as the host keeps them
+
+    /// `thread:id` and `thread:machine:id`, what `prepareForSend` writes. A message that comes back to the composer has it.
+    static let sentThreadPattern = #"thread:[^\s):/][^\s)]{0,511}"#
+
+    static func mayHoldReferences(_ text: String) -> Bool {
+        text.contains("](goat-context://") || text.contains("](goat-thread://") || text.contains("](capability:") || text.contains("](thread:")
+    }
+
+    /// The title in `[Thread: title](thread:id)`.
+    static func title(ofSentThreadLabel label: String) -> String {
+        var title = label.trimmingCharacters(in: .whitespaces)
+        if title.hasPrefix("Thread: ") { title.removeFirst("Thread: ".count) }
+        return title.replacingOccurrences(of: "&#91;", with: "[").replacingOccurrences(of: "&#93;", with: "]")
+            .replacingOccurrences(of: "\\\\", with: "\\")
+    }
+
     // MARK: - Parsing & Escaping Internals
 
     private enum ParsedToken {
@@ -498,7 +516,7 @@ public enum ComposerContextSerializer {
 
     /// ICU-escaped character class disallowing `[`, `]`, and `\n` in labels (`composerContextReferences.ts:44`).
     private static let linkRegex: NSRegularExpression? = try? NSRegularExpression(
-        pattern: #"(?<!!)\[([^\[\]\n]{0,512})\]\(((?:goat-context://v1/[a-z][a-z0-9-]{0,39}/[A-Za-z0-9_-]{1,128})|(?:goat-thread://v1/[^\s)]{1,256})|(?:capability:(?:browser|computer-use|phone)))\)"#,
+        pattern: #"(?<!!)\[([^\[\]\n]{0,512})\]\(((?:goat-context://v1/[a-z][a-z0-9-]{0,39}/[A-Za-z0-9_-]{1,128})|(?:goat-thread://v1/[^\s)]{1,256})|(?:\#(sentThreadPattern))|(?:capability:(?:browser|computer-use|phone)))\)"#,
         options: []
     )
 
@@ -515,8 +533,9 @@ public enum ComposerContextSerializer {
             let mEnd = mStart + match.range.length
             while spanIdx < codeSpans.count && codeSpans[spanIdx].end <= mStart { spanIdx += 1 }
             if spanIdx < codeSpans.count && mEnd > codeSpans[spanIdx].start { continue }
-            let label = ns.substring(with: match.range(at: 1))
             let href = ns.substring(with: match.range(at: 2))
+            let written = ns.substring(with: match.range(at: 1))
+            let label = href.hasPrefix("thread:") ? title(ofSentThreadLabel: written) : written
             guard let parsed = parseHref(href) else { continue }
             results.append(TokenOccurrence(startUTF16: mStart, endUTF16: mEnd, label: label, parsed: parsed))
         }
@@ -529,6 +548,12 @@ public enum ComposerContextSerializer {
         case "capability:computer-use": return .capability(id: "capability_computer-use", defaultLabel: "Computer")
         case "capability:phone": return .capability(id: "capability_phone", defaultLabel: "Phone")
         default: break
+        }
+        if href.hasPrefix("thread:") {
+            let parts = href.dropFirst("thread:".count).split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+                .map { $0.removingPercentEncoding ?? String($0) }
+            guard parts.allSatisfy({ !$0.isEmpty }) else { return nil }
+            return .thread(rawOrRemoteID: parts.count == 2 ? "goat2-remote:\(parts[0]):\(parts[1])" : parts[0], contextIDHint: nil)
         }
         if href.hasPrefix("goat-thread://v1/") {
             let rawID = String(href.dropFirst("goat-thread://v1/".count)).trimmingCharacters(in: .whitespacesAndNewlines)

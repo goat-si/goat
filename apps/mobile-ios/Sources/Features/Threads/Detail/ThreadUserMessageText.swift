@@ -15,8 +15,25 @@ enum ThreadUserMessageText {
         replacingApps(in: ComposerMentionText.collapse(draft(text)).text) { "@" + $0 }
     }
 
-    /// The message as a composer draft: capabilities and apps as links again, so sending it asks for them again.
-    static func draft(_ text: String) -> String { appReferences(in: extractCapabilities(text) ?? text) }
+    /// The message as a composer draft: capabilities, apps and threads as links again, so sending it asks for them again.
+    static func draft(_ text: String) -> String { threadReferences(in: appReferences(in: extractCapabilities(text) ?? text)) }
+
+    // MARK: - Threads
+
+    /// `[Thread: Fix login](thread:thr_1)`, what a sent mention reads like (`ComposerContextSerializer.prepareForSend`).
+    private static let threadLinkRegex = try? NSRegularExpression(pattern: #"(?<!!)\[Thread: ([^\[\]\n]{1,512})\]\(thread:([^\s):/]+)\)"#)
+
+    /// The form a picked thread has. A title with brackets and a thread that names its machine stay as sent: the composer reads
+    /// those too.
+    private static func threadReferences(in text: String) -> String {
+        guard text.contains("](thread:") else { return text }
+        return replacing(threadLinkRegex, in: text) { source, match in
+            let title = ComposerContextSerializer.title(ofSentThreadLabel: source.substring(with: match.range(at: 1)))
+            let target = source.substring(with: match.range(at: 2))
+            guard !title.contains(where: "[]".contains) else { return nil }
+            return "[\(title)](goat-thread://v1/\(target.removingPercentEncoding ?? target))"
+        }
+    }
 
     // MARK: - Apps
 

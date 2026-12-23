@@ -524,6 +524,7 @@ public struct ThreadComposerBarView: View {
                 viewModel.stageComposerPastedImages(payloads)
             },
             onPasteText: { viewModel.handlePastedText($0, selectionLength: $1) },
+            mentionRanges: { viewModel.mentionRanges(inShown: $0) },
             onSubmit: { alternate in
                 guard viewModel.canSendDraft else { return }
                 send(alternate ? .alternate : .primary)

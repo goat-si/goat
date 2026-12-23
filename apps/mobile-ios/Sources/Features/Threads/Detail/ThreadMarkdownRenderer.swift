@@ -28,6 +28,8 @@ public extension EnvironmentValues {
 /// Deterministic link dispatch classification for markdown URLs (`goat-thread://` vs web vs unsafe).
 public enum ThreadOpenURLResolution: Sendable, Equatable {
     case handledInternally(threadID: String)
+    /// The app opened a pull request or an issue.
+    case handledForgeLink
     case fallbackToSystemURL(URL)
     case discarded
 }
@@ -586,6 +588,7 @@ private struct ThreadMarkdownTableView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.goatOpenThreadReference) private var envOpenThreadReference
     @Environment(\.goatOpenFeedFile) private var openFeedFile
+    @Environment(\.goatOpenForgeLink) private var openForgeLink
     @Environment(\.threadFeedStaticRendering) private var staticRendering
     let headers: [String]
     let alignments: [MarkdownTableAlignment]
@@ -755,8 +758,8 @@ private struct ThreadMarkdownTableView: View {
                     openFeedFile(path, line)
                     return .handled
                 }
-                switch ThreadInlineMarkdownRenderer.resolveOpenURL(url, handler: activeThreadHandler) {
-                case .handledInternally: return .handled
+                switch ThreadInlineMarkdownRenderer.resolveOpenURL(url, handler: activeThreadHandler, openForgeLink: openForgeLink) {
+                case .handledInternally, .handledForgeLink: return .handled
                 case .fallbackToSystemURL: return .systemAction
                 case .discarded: return .discarded
                 }

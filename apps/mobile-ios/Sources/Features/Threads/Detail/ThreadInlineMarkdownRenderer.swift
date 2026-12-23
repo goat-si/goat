@@ -329,7 +329,8 @@ public enum ThreadInlineMarkdownRenderer {
     /// Resolves URL dispatch without silently swallowing taps when no internal handler is injected.
     public static func resolveOpenURL(
         _ url: URL,
-        handler: ((String) -> Void)?
+        handler: ((String) -> Void)?,
+        openForgeLink: ((URL) -> Bool)? = nil
     ) -> ThreadOpenURLResolution {
         guard let scheme = url.scheme?.lowercased() else {
             return .discarded
@@ -350,6 +351,7 @@ public enum ThreadInlineMarkdownRenderer {
             return .fallbackToSystemURL(url)
         }
         if scheme == "http" || scheme == "https" || scheme == "mailto" {
+            if openForgeLink?(url) == true { return .handledForgeLink }
             return .fallbackToSystemURL(url)
         }
         return .discarded
@@ -432,6 +434,7 @@ struct ThreadInlineProseView: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.goatOpenThreadReference) private var envOpenThreadReference
     @Environment(\.goatOpenFeedFile) private var openFeedFile
+    @Environment(\.goatOpenForgeLink) private var openForgeLink
     @Environment(\.threadWorkspaceMediaLoader) private var workspaceMediaLoader
     @Environment(\.threadWorkspaceRoot) private var workspaceRoot
     @Environment(\.goatHaptics) private var haptics
@@ -671,8 +674,8 @@ struct ThreadInlineProseView: View {
                 break
             }
         }
-        switch ThreadInlineMarkdownRenderer.resolveOpenURL(url, handler: activeThreadHandler) {
-        case .handledInternally:
+        switch ThreadInlineMarkdownRenderer.resolveOpenURL(url, handler: activeThreadHandler, openForgeLink: openForgeLink) {
+        case .handledInternally, .handledForgeLink:
             return .handled
         case .fallbackToSystemURL:
             return .system

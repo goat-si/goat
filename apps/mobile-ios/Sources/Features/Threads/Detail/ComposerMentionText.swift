@@ -13,7 +13,7 @@ struct ComposerMentionText {
     /// `@Browser` by hand asks for nothing.
     private var written: String?
 
-    func shown(for draft: String) -> Shown { Self.collapse(draft, known: draft == written ? links : [:]) }
+    func shown(for draft: String) -> Shown { Self.collapse(draft, known: draft == written ? links : [:], shortensThreads: true) }
 
     /// The draft to store after an edit of the shown text. A mention that was changed is plain text from then on.
     mutating func draft(forShown shown: String, replacing current: String) -> String {
@@ -21,7 +21,7 @@ struct ComposerMentionText {
         if current != written || shown.isEmpty { links = [:] }
         links.merge(before) { _, newer in newer }
         let draft = Self.expand(shown, links: links)
-        links.merge(Self.collapse(draft, known: links).links) { _, newer in newer }
+        links.merge(Self.collapse(draft, known: links, shortensThreads: true).links) { _, newer in newer }
         if draft.isEmpty { links = [:] }
         written = draft
         return draft
@@ -29,7 +29,7 @@ struct ComposerMentionText {
 
     /// The caret in the shown text for the end of `head`, a start of the text just stored.
     func caret(afterHead head: String) -> Int {
-        Self.collapse(Self.expand(head, links: links), known: links).text.utf16.count
+        Self.collapse(Self.expand(head, links: links), known: links, shortensThreads: true).text.utf16.count
     }
 
     /// The person removed a reference: what is left in the draft is all that still stands for a link.
@@ -41,15 +41,17 @@ struct ComposerMentionText {
     // MARK: - Links to mentions
 
     private static let linkRegex = try? NSRegularExpression(
-        pattern: #"(?<!!)\[([^\[\]\n]{0,512})\]\((goat-context://v1/[^\s)]+|goat-thread://v1/[^\s)]+|capability:(?:browser|computer-use|phone))\)"#
+        pattern: #"(?<!!)\[([^\[\]\n]{0,512})\]\((goat-context://v1/[^\s)]+|goat-thread://v1/[^\s)]+|\#(ComposerContextSerializer.sentThreadPattern)|capability:(?:browser|computer-use|phone))\)"#
     )
+    /// The longest thread name the editor shows. Its chip and the sent message hold the whole title.
+    static let maxThreadNameLength = 24
 
     /// Replaces reference links outside code with `@label`. `include` picks the links by their target. A link in `known`
-    /// keeps the text it has there.
+    /// keeps the text it has there. `shortensThreads` cuts long thread titles, for the editor.
     static func collapse(
-        _ text: String, known: [String: String] = [:], include: (String) -> Bool = { _ in true }
+        _ text: String, known: [String: String] = [:], shortensThreads: Bool = false, include: (String) -> Bool = { _ in true }
     ) -> Shown {
-        guard text.contains("](goat-") || text.contains("](capability:"), let linkRegex else { return (text, [:], []) }
+        guard ComposerContextSerializer.mayHoldReferences(text), let linkRegex else { return (text, [:], []) }
         let source = text as NSString
         let code = ComposerContextSerializer.closedCodeRanges(in: text)
         var links: [String: String] = [:]
@@ -67,8 +69,10 @@ struct ComposerMentionText {
             let href = source.substring(with: match.range(at: 2)), target = target(of: href)
             guard include(target), !code.contains(where: { $0.start < end && range.location < $0.end }) else { continue }
             var label = source.substring(with: match.range(at: 1)).trimmingCharacters(in: .whitespaces)
+            if href.hasPrefix("thread:") { label = ComposerContextSerializer.title(ofSentThreadLabel: label) }
             if label.hasPrefix("@") { label.removeFirst() }
             if label.isEmpty { label = defaultLabel(for: target) }
+            if shortensThreads, isThread(target) { label = shortened(label) }
             let link = source.substring(with: range)
             var token = tokens[link] ?? "@" + label, number = 2
             // Two threads can share a title. The second one shows a number, and its link keeps the title.
@@ -102,12 +106,24 @@ struct ComposerMentionText {
         }
     }
 
+    private static func isThread(_ target: String) -> Bool {
+        ["goat-thread://", "goat-context://v1/thread/", "thread:"].contains(where: target.hasPrefix)
+    }
+
+    /// Cuts at a word when one ends in the second half.
+    private static func shortened(_ title: String) -> String {
+        guard title.count > maxThreadNameLength else { return title }
+        var head = title.prefix(maxThreadNameLength - 1)
+        if let space = head.lastIndex(of: " "), head.distance(from: head.startIndex, to: space) >= maxThreadNameLength / 2 { head = head[..<space] }
+        return head.trimmingCharacters(in: .whitespaces) + "…"
+    }
+
     private static func defaultLabel(for target: String) -> String {
         switch target {
         case "goat-context://v1/capability/capability_browser": "Browser"
         case "goat-context://v1/capability/capability_computer-use": "Computer"
         case "goat-context://v1/capability/capability_phone": "Phone"
-        default: target.hasPrefix("goat-thread://") ? "thread" : "context"
+        default: isThread(target) ? "thread" : "context"
         }
     }
 
@@ -180,6 +196,11 @@ extension ComposerMentionDrafting {
     }
 
     /// Puts in text that may hold a picked reference as a link, and returns the caret for the shown text.
+    func mentionRanges(inShown text: String) -> [NSRange] {
+        let shown = composerMentions.shown(for: storedDraft)
+        return shown.text == text ? shown.mentions : []
+    }
+
     @discardableResult
     func applyComposerText(_ text: String, cursorUTF16: Int) -> Int {
         composerText = text
