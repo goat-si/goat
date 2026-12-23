@@ -389,7 +389,8 @@ struct NewTaskDraftComposer: View {
             }
         case .chooseFiles:
             isFileImporterPresented = true
-        case .mediaStudio, .persistence:
+        // A key needs a thread whose agent can ask for it, so a new task does not offer one.
+        case .secret, .mediaStudio, .persistence:
             break
         }
     }

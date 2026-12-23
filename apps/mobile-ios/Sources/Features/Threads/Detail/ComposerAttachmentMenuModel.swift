@@ -5,6 +5,7 @@ public enum ComposerAttachmentAction: String, Sendable, Equatable, Hashable {
     case photoLibrary
     case takePhoto
     case chooseFiles
+    case secret
     case mediaStudio
     case persistence
 }
@@ -18,6 +19,7 @@ public enum ComposerAttachmentMenuModel {
         public var hasMediaStudio: Bool
         public var offersPersistence: Bool
         public var persistenceEnabled: Bool
+        public var offersSecret = false
 
         public init(
             fileAttachments: Bool,
@@ -53,6 +55,9 @@ public enum ComposerAttachmentMenuModel {
         ]
         if context.fileAttachments {
             result.append(Item(action: .chooseFiles, title: "Choose Files", symbol: "folder", subtitle: nil, isChecked: false))
+        }
+        if context.offersSecret {
+            result.append(Item(action: .secret, title: SecretVaultL10n.pick("비공개 키", "Secret"), symbol: "lock", subtitle: nil, isChecked: false))
         }
         if !context.isDraft && context.hasMediaStudio {
             result.append(

@@ -20,7 +20,7 @@ extension ThreadDetailViewModel {
     func persistDraft() {
         guard !isRestoringDraft, let draftStore else { return }
         // Until the thread (and so its outbox) has loaded, a save never prunes saved copies an outbox entry may read.
-        draftStore.setDraft(draftText, attachments: stagedAttachments, for: draftKey, pruneUnlisted: hasAppliedDetail)
+        draftStore.setDraft(ComposerSecretScanner.redactedForStorage(draftText), attachments: stagedAttachments, for: draftKey, pruneUnlisted: hasAppliedDetail)
         draftPersistenceError = draftStore.lastWriteError
     }
 

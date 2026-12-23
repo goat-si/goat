@@ -116,7 +116,7 @@ public final class PreviewGoatCoreClient: GoatCoreClientProtocol, @unchecked Sen
         self.legacyMemory = PreviewLegacyMemoryCollection(fixture: legacyMemoryFixture, now: legacyMemoryNow)
         self.snapshot = snapshot
         self.page2Threads = page2Threads
-        self.messagesByThreadID = messagesByThreadID
+        self.messagesByThreadID = Self.addingSecretDemo(to: messagesByThreadID)
         self.composerConfigByThreadID = [:]
         self.outboxEntriesByID = [:]
         self.streamingActiveByThreadID = ["thr-ios-scaffold": true]

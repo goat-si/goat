@@ -7,7 +7,7 @@ enum ThreadUserMessageText {
     /// The message as its bubble draws it: `@Browser` for a capability or an app, and no instruction block. Links to threads
     /// stay links, so that they open.
     static func display(_ text: String) -> String {
-        replacingApps(in: ComposerMentionText.collapse(draft(text), include: isCapabilityOrApp).text) { "@" + $0 }
+        replacingApps(in: ComposerMentionText.collapse(draft(SentSecretReferences.split(text).body), include: isCapabilityOrApp).text) { "@" + $0 }
     }
 
     /// The message where nothing draws markdown (a queued row, Copy, Find): every reference as `@label`.
@@ -16,7 +16,7 @@ enum ThreadUserMessageText {
     }
 
     /// The message as a composer draft: capabilities and apps as links again, so sending it asks for them again.
-    static func draft(_ text: String) -> String { appReferences(in: extractCapabilities(text) ?? text) }
+    static func draft(_ text: String) -> String { SentSecretReferences.plain(appReferences(in: extractCapabilities(text) ?? text)) }
 
     // MARK: - Apps
 

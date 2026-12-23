@@ -4,7 +4,8 @@ import Foundation
 enum ComposerPastePlan: Equatable { case inline, attach(String), tooLarge }
 
 /// What the text view does after asking: insert the text itself, or nothing because a file took it or it was refused.
-enum ComposerPasteHandling: Equatable { case insert, attached, refused }
+/// `replace` inserts other text instead, such as the paste without its keys.
+enum ComposerPasteHandling: Equatable { case insert, attached, refused, replace(String) }
 
 /// RN `classifyComposerPaste` and `nextPastedTextFileName` (`packages/goat2-client/src/composerPaste.ts`).
 enum ComposerPasteAttachment {
@@ -66,6 +67,7 @@ enum ComposerPasteAttachment {
 extension ThreadDetailViewModel {
     /// RN `onPasteText` (`ThreadComposer.tsx`): a long paste is staged as a text file and the draft stays as it is.
     func handlePastedText(_ text: String, selectionLength: Int) -> ComposerPasteHandling {
+        if let handled = handlePastedSecret(text) { return handled }
         let capabilities = attachmentCapabilities
         let plan = ComposerPasteAttachment.plan(text: text, draft: draftText, selectionLength: selectionLength) { bytes in
             capabilities.fileAttachments && capabilities.attachmentUploads

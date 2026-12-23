@@ -58,6 +58,7 @@ final class LiveHostCatalogStore: @unchecked Sendable {
 
     @discardableResult
     func updateBotChatTabsSupport(from root: [String: Any], environmentID: String) -> Bool {
+        SecretIntakeCapability.shared.record(root, environmentID: environmentID)
         if let supported = root["botChatTabs"] as? Bool {
             return lock.withLock {
                 let changed = botChatTabsSupportedByEnv[environmentID] != supported

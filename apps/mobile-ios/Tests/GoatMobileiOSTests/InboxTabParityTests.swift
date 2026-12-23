@@ -67,7 +67,7 @@ final class InboxTabParityTests: XCTestCase {
         )
         XCTAssertEqual(inboxActionLabels(for: question(id: "q")), ["Submit answers"])
         XCTAssertEqual(inboxActionLabels(for: decisionItem(id: "d")), ["Submit decision"])
-        XCTAssertEqual(inboxActionLabels(for: secret(id: "s")), ["Save securely", "Decline"])
+        XCTAssertEqual(inboxActionLabels(for: secret(id: "s")), ["Open in thread", "Decline"])
         XCTAssertEqual(inboxActionLabels(for: handoff(id: "h")), ["Review request", "Decline"])
         XCTAssertEqual(
             inboxActionLabels(for: handoff(id: "h2", canCancel: true)),

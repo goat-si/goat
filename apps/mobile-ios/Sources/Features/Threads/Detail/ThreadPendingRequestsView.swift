@@ -85,16 +85,7 @@ public struct ThreadPendingRequestsView: View {
                     if let secret = secrets[safe: min(secretIndex, secrets.count - 1)] {
                         VStack(spacing: 8) {
                             ThreadPendingPagerBar(label: "Pending secrets", index: $secretIndex, count: secrets.count)
-                            ThreadSecretRequestCardView(
-                                card: secret,
-                                isSubmitting: viewModel.isDecisionBusy(secret.decisionID),
-                                onSubmit: { submission in
-                                    await viewModel.submitSecretRequest(decisionID: secret.decisionID, submission: submission)
-                                },
-                                onDecline: {
-                                    await viewModel.declineSecretRequest(decisionID: secret.decisionID)
-                                }
-                            )
+                            SecretRequestDock(viewModel: viewModel, card: secret).id(secret.decisionID)
                         }
                         .threadFeedTapExcluded()
                     }

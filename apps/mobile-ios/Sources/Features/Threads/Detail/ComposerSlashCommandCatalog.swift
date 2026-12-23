@@ -11,6 +11,7 @@ public struct ComposerSlashCommand: Identifiable, Sendable, Equatable {
         case insert(String)
         case fork
         case clear
+        case addSecret
     }
 
     public var id: String { name }
@@ -33,6 +34,7 @@ public struct ComposerSlashContext: Sendable, Equatable {
     public var offersFork: Bool = false
     public var reservesFork: Bool = false
     public var canClear: Bool = false
+    public var offersSecret: Bool = false
     public var hasCompactableConversation: Bool = true
     public var providerCommands: [ComposerProviderSlashCommand] = []
     /// User-invocable skills appended to the `/` menu as `/skill:<name>` (inserting `$<name> `).
@@ -54,6 +56,9 @@ public enum ComposerSlashCommandCatalog {
         let offersBoard = context.hasThread && context.canOpenBoard
         if offersBoard {
             result.append(ComposerSlashCommand(name: "board", description: "Open the board", action: .openBoard))
+        }
+        if context.offersSecret {
+            result.append(ComposerSlashCommand(name: "secret", description: SecretVaultL10n.pick("비공개 키 추가", "Add a private key"), action: .addSecret))
         }
         if ComposerPlanMode.isEnabled && context.providerOffersPlan {
             result.append(
@@ -293,7 +298,7 @@ public enum ComposerSlashCommandCatalog {
         case .insert(let text):
             let trimmed = text.hasSuffix(" ") ? String(text.dropLast()) : text
             action = .insert(trimmed)
-        case .openModelPicker, .openStatus, .openBoard, .setInteractionMode, .fork, .clear:
+        case .openModelPicker, .openStatus, .openBoard, .setInteractionMode, .fork, .clear, .addSecret:
             action = .clearToken(command: command.name)
         }
         return ComposerTriggerRow(
@@ -326,7 +331,7 @@ struct ComposerSlashMenu: View {
     }
 
     private var context: ComposerSlashContext {
-        viewModel.slashContext(
+        var context = viewModel.slashContext(
             canOpenStatus: onOpenStatus != nil,
             canOpenBoard: onOpenBoard != nil,
             offersFork: onFork != nil,
@@ -334,6 +339,8 @@ struct ComposerSlashMenu: View {
             cursorUTF16: cursorUTF16,
             skills: skillCatalog.skills
         )
+        context.offersSecret = viewModel.editingQueuedEntry == nil
+        return context
     }
 
     var body: some View {

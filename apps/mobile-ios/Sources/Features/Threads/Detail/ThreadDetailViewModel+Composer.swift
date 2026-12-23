@@ -33,7 +33,7 @@ extension ThreadDetailViewModel {
 
     public var trailingControlInput: ComposerTrailingControlInput {
         ComposerTrailingControlInput(
-            draftIsEmpty: draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && stagedAttachments.isEmpty,
+            draftIsEmpty: draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && stagedAttachments.isEmpty && composerSecretChips.isEmpty,
             isStopping: isStoppingRun,
             run: runState,
             followUp: effectiveFollowUp,
