@@ -228,9 +228,8 @@ impl GoogleDisconnect {
         journal: &mut PurgeJournal,
     ) -> Result<(), Refusal> {
         let mut stopped = BTreeSet::new();
-        // Forks and restores that began before the journal was written have ended after this.
-        let settle = async || drop(svc.google_purges.changes.write().await);
-        settle().await;
+        // What began before the journal was written has ended after this.
+        svc.google_purges.settle().await;
         let (scan, found) = loop {
             let (scan, found) = self.scan_affected(svc, &journal.connector_id).await?;
             journal
@@ -267,7 +266,7 @@ impl GoogleDisconnect {
             }
             // The fence is durable before a thread stops, so none starts again.
             svc.google_purges.put(journal.clone()).map_err(unfinished)?;
-            settle().await;
+            svc.google_purges.settle().await;
             for (id, clear) in new {
                 self.stop_for_purge(&id, clear).await?;
                 stopped.insert(id);

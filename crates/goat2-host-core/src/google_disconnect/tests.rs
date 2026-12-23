@@ -797,6 +797,17 @@ async fn a_side_chat_waits_while_its_main_thread_is_cleared() {
     };
     store.create(&id("side"), side).unwrap();
     assert!(!f.host.purge_fences(&id("side")));
+    // Its run is past the fence and waits for the engine when the disconnect begins.
+    f.engine.hold_starts(true);
+    let sent = message("KEEP question", None);
+    ask(&f.host, &id("side"), |reply| Msg::Input(sent, reply))
+        .await
+        .unwrap();
+    let started = || f.log("side").contains("run.started");
+    eventually("the engine is starting", || {
+        f.engine.starts_in_flight() == 1
+    })
+    .await;
     let card = store.card(&id("mail")).unwrap();
     let held = PurgeThread {
         start_seq: None,
@@ -824,5 +835,13 @@ async fn a_side_chat_waits_while_its_main_thread_is_cleared() {
         .unwrap();
     assert!(f.host.purge_fences(&id("side")) && f.host.purge_fences(&id("mail")));
     assert!(!f.host.purge_fences(&id("plain")));
+    f.engine.hold_starts(false);
+    // discipline-allow: test-fixed-sleep gives a wrong start the time to show, and passing early proves less
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!started(), "no run may read the main thread now");
+
+    f.connectors().google_purges.finish("gmail").unwrap();
+    f.host.wake(&id("side"));
+    eventually("the message starts afterwards", started).await;
     f.host.shutdown().await;
 }

@@ -386,7 +386,7 @@ impl Rules<'_> {
             let old_id = std::mem::replace(&mut question.id, new_id.clone());
             let old_id = digest(&old_id);
             self.texts.push((old_id.clone(), question.question.clone()));
-            let offered = question
+            let offered: Vec<String> = question
                 .options
                 .iter()
                 .flat_map(|option| [Some(&option.label), option.value.as_ref()])
@@ -396,7 +396,13 @@ impl Rules<'_> {
             self.asked
                 .questions
                 .entry(old_id)
-                .or_insert(AskedQuestion { new_id, offered });
+                .or_insert_with(|| AskedQuestion {
+                    new_id,
+                    offered: BTreeSet::new(),
+                })
+                // An agent can use one id for several questions.
+                .offered
+                .extend(offered);
             question.header = gone();
             question.question = gone();
             question.initial_answer = None;
@@ -570,5 +576,36 @@ mod tests {
             "outcome": "decided", "optionId": "CANARY"}));
         after.apply(4, &mut line);
         assert!(!serde_json::to_string(&line).unwrap().contains("CANARY"));
+    }
+
+    #[test]
+    fn two_questions_with_one_id_both_lose_the_offered_answers() {
+        let purge = ConnectorPurge {
+            connector_id: "gmail".into(),
+            start_seq: Some(1),
+            cutoff_seq: 9,
+            new_epoch: Epoch::new("new"),
+            epochs: BTreeMap::new(),
+            engine_sessions: BTreeSet::new(),
+            inherited_title: false,
+            asked: Asked::default(),
+        };
+        let mut rules = Rules::new(&purge);
+        for (seq, offered) in [(1, "CANARY first"), (3, "CANARY second")] {
+            let mut asked: LogEvent = serde_json::from_value(json!({"type": "item.completed",
+                "runId": "r", "item": {"id": "ask", "threadId": "t", "ordinal": 1,
+                "status": "completed", "updatedAt": "2026-12-23T00:00:00Z",
+                "type": "user_input_request", "requestId": "q", "questions": [{"id": "choice",
+                "header": "h", "question": "Which?", "options": [
+                {"label": offered, "description": "d"}]}]}}))
+            .unwrap();
+            rules.apply(seq, &mut asked);
+            let mut answered: LogEvent = serde_json::from_value(json!({"type": "request.resolved",
+                "requestId": "q", "outcome": "answered", "answers": {"choice": offered}}))
+            .unwrap();
+            rules.apply(seq + 1, &mut answered);
+            let line = serde_json::to_string(&answered).unwrap();
+            assert!(!line.contains("CANARY"), "{line}");
+        }
     }
 }

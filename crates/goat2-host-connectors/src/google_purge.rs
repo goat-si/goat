@@ -131,6 +131,9 @@ pub struct PurgeJournals {
     /// Read-held while a thread is forked or restored, which can make a new thread out of old text. A
     /// disconnect takes it for writing after it put up a fence, so what began earlier has finished.
     pub changes: tokio::sync::RwLock<()>,
+    /// Read-held from the moment a run asks for the fence until its start is in the log. A disconnect
+    /// takes it for writing like `changes`, so its next scan sees every run that got past the fence.
+    pub starts: std::sync::RwLock<()>,
     /// How many disconnects of each connector have finished since the host started.
     finished: Mutex<BTreeMap<String, u64>>,
     /// Held by the one disconnect or cleanup that runs.
@@ -161,6 +164,7 @@ impl PurgeJournals {
             results: Mutex::new(results),
             unpurged: Mutex::new(unpurged),
             changes: tokio::sync::RwLock::default(),
+            starts: std::sync::RwLock::default(),
             finished: Mutex::default(),
             running: tokio::sync::Mutex::default(),
         })
@@ -172,6 +176,12 @@ impl PurgeJournals {
 
     pub fn all(&self) -> Vec<PurgeJournal> {
         self.held().values().cloned().collect()
+    }
+
+    /// Wait until every fork, restore and run start that may have missed a fence has ended.
+    pub async fn settle(&self) {
+        drop(self.changes.write().await);
+        drop(self.starts.write().unwrap_or_else(|e| e.into_inner()));
     }
 
     /// Whether a disconnect holds this thread: it starts no run and takes no message from an agent.
