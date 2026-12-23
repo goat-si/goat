@@ -62,6 +62,8 @@ final class PhonePhotoThumbnails: @unchecked Sendable {
     /// The copy, if it was made already.
     func ready(_ item: ComposerAttachmentItem) -> Data? { lock.withLock { made[Self.key(item)] } }
 
+    func isMissing(anyOf items: [ComposerAttachmentItem]) -> Bool { items.contains { $0.mimeType.hasPrefix("image/") && ready($0) == nil } }
+
     /// Starts on every photo that has no copy yet. Returns whether there was any.
     @discardableResult
     func prepare(_ items: [ComposerAttachmentItem]) -> Bool {

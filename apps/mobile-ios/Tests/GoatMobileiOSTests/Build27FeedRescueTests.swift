@@ -74,6 +74,31 @@ final class Build27FeedRescueTests: XCTestCase {
         XCTAssertNil(tracker.placeToReturn(among: ["z"]))
     }
 
+    func testTheWayAwayNeverEndsAtTheEndOfTheFeed() {
+        func away(_ goal: Int, _ rows: Int) -> Int { ChatFeedBlankRescue.awayRow(from: goal, rowsAway: rows, rowsPerScreen: 6, count: 400) }
+        XCTAssertEqual(away(100, 6), 94)
+        XCTAssertEqual(away(100, 2_048), 0, "as far as the feed goes")
+        XCTAssertEqual(away(2, 2_048), 8, "near the top it is a screen further down")
+    }
+
+    func testTheRescuesOwnScrollsAreNotTheReaders() {
+        let tracker = ThreadFeedScrollTracker()
+        tracker.endFollow.disclosed()
+        tracker.blankRescue = Task {}
+        let atEnd = ThreadFeedCoarseScrollState(
+            nearBottom: true, nearTop: false, contentFits: false, topFadeBucket: 2, roundedContentHeight: 9_000, roundedViewportHeight: 700
+        )
+        tracker.handleGeometryChange(atEnd)
+        XCTAssertFalse(tracker.endFollow.isFollowing, "passing the end is no wish to follow it")
+        XCTAssertFalse(tracker.mayMoveReadingPlace)
+        tracker.userScrolling = true
+        XCTAssertTrue(tracker.mayMoveReadingPlace, "a finger is")
+        tracker.userScrolling = false
+        tracker.blankRescue = nil
+        tracker.handleGeometryChange(atEnd)
+        XCTAssertTrue(tracker.endFollow.isFollowing)
+    }
+
     // MARK: What holds the rescue back
 
     func testLoadingAnOlderPageDoesNotStopTheRescue() {

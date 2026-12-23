@@ -30,10 +30,13 @@ final class Build27ParityTests: XCTestCase {
         XCTAssertEqual(open("https://user:pw@goat.si/pair?code=abc"), .refused)
         XCTAssertEqual(open("https://goat.si//pair?code=abc"), .refused)
         XCTAssertEqual(open("https://goat.si/%70air?code=abc"), .refused)
+        for hidden in ["./pair?code=abc", "x/../pair?code=abc", "%2e/pair?code=abc", "x/%2E%2e/approve/1", "../web-login?token=x", "threads/env-1/x/../thr-1/git-confirm"] {
+            XCTAssertEqual(open("https://goat.si/\(hidden)"), .refused, hidden)
+        }
     }
 
     func testOtherWebLinksStillOpen() {
-        for link in ["https://goat.si", "https://goat.si/blog/pairing", "https://example.com/pair?code=abc", "https://github.com/a/b/pull/3", "https://goat.si/threads/env-1/thr-1"] {
+        for link in ["https://goat.si", "https://goat.si/blog/pairing", "https://goat.si/pair/../blog", "https://example.com/pair?code=abc", "https://github.com/a/b/pull/3", "https://goat.si/threads/env-1/thr-1"] {
             guard case .external = open(link) else { XCTFail("\(link) is refused"); continue }
         }
     }

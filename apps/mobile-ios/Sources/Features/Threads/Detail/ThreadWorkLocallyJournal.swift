@@ -52,11 +52,19 @@ final class ThreadWorkLocallyJournal: @unchecked Sendable {
         try change(evenWithoutDisk: true) { $0[Self.key(thread)] = Entry(start: nil, firstSentAt: now) }
     }
 
+    /// The computer was removed from this phone. What a start said goes; that a thread moved stays, since it may be paired again.
+    func discardStarts(environmentID: String) throws {
+        try change { $0 = $0.filter { key, entry in entry.start == nil || (!key.hasPrefix("\(environmentID)::") && entry.start?.transportEnvironmentID != environmentID) } }
+    }
+
     func forget(_ thread: GoatThreadRef) throws { try change { $0[Self.key(thread)] = nil } }
 
     private func read() throws -> [String: Entry] {
         if let entries { return entries }
-        guard FileManager.default.fileExists(atPath: file.path) else { return [:] }
+        guard FileManager.default.fileExists(atPath: file.path) else {
+            entries = [:]
+            return [:]
+        }
         let data = try Data(contentsOf: file)
         guard let read = try? JSONDecoder().decode([String: Entry].self, from: data) else {
             // Damaged. It is set aside, or no thread could work locally any more.

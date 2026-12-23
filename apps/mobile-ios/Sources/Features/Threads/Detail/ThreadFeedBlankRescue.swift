@@ -66,6 +66,15 @@ struct ChatFeedBlankRescue: Equatable, Sendable {
     }
 }
 
+extension ChatFeedBlankRescue {
+    /// The row to scroll away to from `goal`: before it, or within a screen after it near the top. Never the end of the feed,
+    /// which would count as the reader's wish to follow it.
+    static func awayRow(from goal: Int, rowsAway: Int, rowsPerScreen: Int, count: Int) -> Int {
+        guard goal < rowsPerScreen else { return max(0, goal - rowsAway) }
+        return min(count - 1, goal + min(rowsAway, rowsPerScreen))
+    }
+}
+
 extension ThreadFeedScrollTracker {
     /// Rows exist, the feed has room for them, and none is on screen.
     var isBlank: Bool {
@@ -75,9 +84,12 @@ extension ThreadFeedScrollTracker {
         )
     }
 
+    /// The rescue scrolls away and back. What shows on its way was not chosen by the reader, unless they touch the feed.
+    var mayMoveReadingPlace: Bool { blankRescue == nil || userScrolling }
+
     /// Remembers what is being read, for the way back out of a blank viewport.
     func noteReadingPlace(in rows: [ThreadFeedRow]) {
-        guard let now = places.current else { return }
+        guard mayMoveReadingPlace, let now = places.current else { return }
         remember(now, in: rows, shown: places.shownCount)
     }
 

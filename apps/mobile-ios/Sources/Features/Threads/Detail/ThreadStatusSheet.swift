@@ -138,6 +138,8 @@ struct ThreadStatusSheet: View {
         )
     }
 
+    private var canStopTasks: Bool { floating.canStopTasks && !viewModel.turnRunsOrStarts }
+
     private var tasksSection: some View {
         let isStopping = floating.isStopping(thread: thread)
         return section(copy.tasksTitle, showAll: destinations.floating.openBackgroundWork) {
@@ -147,14 +149,14 @@ struct ThreadStatusSheet: View {
                     Text(row.item.label).font(.subheadline).foregroundStyle(palette.foreground.color).lineLimit(2)
                     Spacer(minLength: 0)
                     // The host has one stop for all tasks of a thread, so several share the button below.
-                    if floating.canStopTasks, floating.tasks.count == 1 { stopTasks(isStopping) }
+                    if canStopTasks, floating.tasks.count == 1 { stopTasks(isStopping) }
                 }
                 .frame(minHeight: GoatTokens.Layout.minTouchTarget)
             }
-            if floating.canStopTasks, floating.tasks.count > 1 { stopTasks(isStopping) }
+            if canStopTasks, floating.tasks.count > 1 { stopTasks(isStopping) }
             if floating.tasksBelongToTurn {
                 note(copy.endsWithTurn)
-            } else if floating.canStopTasks, floating.agentsRun, floating.backgroundWork?.delegatesChildStopToParent == true {
+            } else if canStopTasks, floating.agentsRun, floating.backgroundWork?.delegatesChildStopToParent == true {
                 note(copy.stopsAgentsToo)
             }
         }
@@ -162,7 +164,7 @@ struct ThreadStatusSheet: View {
 
     private func stopTasks(_ isStopping: Bool) -> some View {
         button(isStopping ? copy.stopping : (floating.tasks.count > 1 ? copy.stopTasks : copy.stop)) {
-            await floating.stopTasks(thread: thread, client: viewModel.client)
+            await floating.stopTasks(thread: thread, client: viewModel.client, turnRuns: viewModel.turnRunsOrStarts)
         }
         .disabled(isStopping)
         .accessibilityLabel(copy.stopTasks)

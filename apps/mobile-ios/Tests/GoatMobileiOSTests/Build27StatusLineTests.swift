@@ -113,6 +113,8 @@ final class Build27StatusLineTests: XCTestCase {
         }
     }
 
+    #if canImport(UIKit)
+    /// Text on a Mac does not follow the text size.
     func testTheLargestTextSizesTakeTwoLines() throws {
         let facts = Line.Facts(goal: goal("active"), isWorking: true, agents: .init(live: 2, total: 2), stop: .agents)
         let line = try XCTUnwrap(Line.resolve(facts, locale: Self.ko)), view = ThreadStatusLineView(line: line, onOpen: {}, onStop: {})
@@ -120,6 +122,7 @@ final class Build27StatusLineTests: XCTestCase {
             .environment(\.dynamicTypeSize, .accessibility3))
         XCTAssertGreaterThan(height(view.environment(\.dynamicTypeSize, .accessibility3)), one + 20, "the agents stay readable")
     }
+    #endif
 
     // MARK: Stop
 
@@ -170,6 +173,8 @@ final class Build27StatusLineTests: XCTestCase {
         let busy = model(items: [command], busy: true)
         XCTAssertNil(busy.statusStop)
         let client = StopRecordingClient()
+        await model(items: [command], busy: false).stopTasks(thread: thread, client: client, turnRuns: true)
+        XCTAssertEqual(client.calls, [], "a turn began and the list of background work does not know yet")
         await busy.stopTasks(thread: thread, client: client)
         XCTAssertEqual(client.calls, [])
     }

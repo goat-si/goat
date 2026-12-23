@@ -257,6 +257,54 @@ final class Build27SendTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: url.path), "the echo does")
     }
 
+    // MARK: Messages that wait
+
+    func testAMessageWhoseAnswerGotLostKeepsItsRowUntilItIsSentAgain() async throws {
+        let held = try await HeldSendHost(), file = try photo("a.png"), url = try XCTUnwrap(URL(string: file.localURI))
+        held.vm.ownedStagedFileURLsByID[file.id] = url
+        let answer = held.host.bridge.inner.rpcStructuredResponder, lost = SendableBox(true)
+        held.host.bridge.inner.rpcStructuredResponder = { method, params in
+            if method == "send_input", lost.value { return (false, nil, nil, "RPC 'send_input' timed out after 10 s") }
+            return answer?(method, params) ?? (true, "{}", nil, nil)
+        }
+        let sending = send("Look", [file], on: held)
+        await eventually("the bubble shows") { !held.sentRows.isEmpty }
+        let row = try XCTUnwrap(held.sentRows.first?.id)
+        held.upload.open()
+        held.answer.open()
+        _ = await sending.value
+        let entry = try XCTUnwrap(held.vm.outboxEntries.first, "it waits")
+        XCTAssertEqual(held.sentRows.map(\.id), [row], "waiting")
+        lost.value = false
+        await held.vm.retryOutboxEntry(id: entry.id)
+        XCTAssertNil(held.vm.sendErrorMessage)
+        XCTAssertEqual(held.sentRows.map(\.id), [row], "sent again")
+        await held.vm.waitForPendingAttachmentCleanup()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path), "the bubble still reads it")
+        held.echo("Look", attachments: [["type": "image", "id": "att-a.png", "name": "a.png", "mimeType": "image/png", "sizeBytes": 10]])
+        await held.refresh()
+        XCTAssertEqual(held.sentRows.map(\.id), [row], "the machine's copy")
+        await held.vm.waitForPendingAttachmentCleanup()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+    }
+
+    /// Making small copies of large photos takes a moment. If the app ends then, the draft still holds the message.
+    func testTheSavedDraftStaysWhileThePicturesAreMade() async throws {
+        let store = ComposerDraftStore(fileURL: directory.appendingPathComponent("drafts/drafts.json"), scheduler: ManualDraftScheduler().schedule)
+        let vm = ThreadDetailViewModel(threadID: "thr-ios-scaffold", machineID: "mac-studio", client: TestGoatCoreClient(), draftStore: store)
+        await vm.load()
+        vm.stagedAttachments = [try item("large.png", "image/png", image(6_000, 4_000))]
+        vm.draftText = "Look at this"
+        let sending = Task { await vm.sendDraft() }
+        await eventually("Send was tapped") { vm.draftText.isEmpty }
+        XCTAssertFalse(vm.messages.contains { $0.body == "Look at this" }, "the pictures are still being made")
+        XCTAssertEqual(store.draft(for: vm.draftKey)?.text, "Look at this")
+        let sent = await sending.value
+        XCTAssertTrue(sent)
+        XCTAssertNil(store.draft(for: vm.draftKey), "the message is out")
+        XCTAssertTrue(vm.messages.contains { $0.body == "Look at this" })
+    }
+
     // MARK: Height
 
     func testASendingPhotoIsAsTallAsTheSentPhoto() async throws {
