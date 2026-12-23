@@ -103,7 +103,37 @@ missing setting still shows as Go. The row says nothing while Rust runs normally
 
 ## Verification
 
-VERIFICATION_PLACEHOLDER
+Linux x86_64, rustc 1.95.0, Go 1.26.0, Node 22. Code head `f56b4206a2`. The commit that adds this section changes only this file.
+
+Passed:
+
+- `goat2-host` on the code head: `--lib` 58, and `pen_supervisor`, `pen_ssh_isolation`, `pen_supervisor_default_relays`, `pen_supervisor_idle`,
+  `pen_supervisor_public`, `windows_pen_lifetime`. The lib includes a real process test: a `goat2-pen-rust` that keeps exiting gives way to a
+  running `goat2-pen` after 3 starts, and with `GOAT_PEN_IMPL=rust` it never does.
+- `goat2-host` lib and 26 Pen, peer, phone, join and settings suites on `143a863be6` (before the last review fix): 415 passed.
+- `goat2-host-mesh` 428, `goat2-host-mcp-dispatch` 669, `goat2-host-testkit`, with the last review fix.
+- `goat2-mesh` 245, `goat2-contracts`, `goat2-host-ports`, `goat2-host-diagnostics`, `goat2-host-ws`, `goat2-host-cli` on the first commit.
+- `cargo clippy --all-targets -- -D warnings` for the ten changed crates.
+- Settings web tests 100 passed, web typecheck, nine-language check. The Settings row was also rendered and looked at, in Light only.
+- By hand: Go's `goat2-pen` against a real Rust daemon in a scratch folder (`ls`, `lock on`, `lock off`, `relay ls`, `relay add`, `revoke`, `down`), then
+  a Go daemon on the same folder with the same node identity.
+
+Known failures:
+
+- `goat2-pen-cli --test g2b_phones` is unstable: 3 of 7 runs failed because one delivery did not arrive in time. In at least one of them the
+  Go-only pair missed it, where no Rust daemon runs. NOT RUN: the comparison with the control check still in place, so a contribution of this
+  change is not excluded. All other tests of `goat2-pen-node`, `goat2-pen-proto` and `goat2-pen-cli` passed in that run (752).
+- 4 diagnostic bundle tests in `apps/web/src/developerSettings.test.tsx` fail here with `object.stream is not a function`. The file from the base
+  fails in the same way.
+
+Independent review by Opus 5.6 (high), two rounds. Round 1 found one P0 and two P1, round 2 one P1. All are fixed. The fix for the last P1
+(`f56b4206a2`) was not reviewed again.
+
+NOT RUN: a last repeat of `goat2-mesh`, `goat2-contracts`, `goat2-pen-node` and `goat2-pen-proto` on the code head. The compiler ran out of memory on this
+15 GB machine. They run in CI with `ci:rust-test` and `ci:rust-full`.
+NOT RUN: the other `goat2-host` integration tests and the full workspace suite.
+NOT RUN: real launchd, systemd or Task Scheduler. Service handover, rollback and the stop before Go runs as a child are tested with fakes.
+NOT RUN: any build or test on macOS or Windows, and the packaged desktop app.
 
 ## Open gaps
 
@@ -145,4 +175,3 @@ Counted in this tree: 511 `.go` files and 35 Rust files that run `go`.
 
 Done since the plan was written: accounts, clients and dashboard lanes, `relay serve`, the service lifecycle, packaging in every bundle, the Settings
 switch and the mobile test's Rust mode.
-
