@@ -120,6 +120,32 @@ final class Build28FileSecretsTests: XCTestCase {
         XCTAssertEqual(try comment("C:\\app\\.pgpass", ["db:5432:app:me:pa=ss"]), ["••••"], "the password starts before the sign")
     }
 
+    /// The last line of a long value can end in "=", and must not pass for a name. The person may choose that line alone.
+    func testTheEndOfALongKeyIsNoName() throws {
+        let body = String(key.suffix(48))
+        for padding in ["", "=", "=="] {
+            let last = body.dropLast(padding.count) + padding
+            let onOneLine = "  \"private_key\": \"-----BEGIN PRIVATE KEY-----\\n\(body)\\n\(last)\\n-----END PRIVATE KEY-----\\n\","
+            let files: [(String, [String])] = [
+                ("credentials", ["{", onOneLine, "  \"type\": \"service_account\"", "}"]),
+                (".env", ["GOOGLE='{", onOneLine, "}'", "PORT=1"]),
+                (".env", ["KEY=\"-----BEGIN PRIVATE KEY-----", body, "\(last)", "-----END PRIVATE KEY-----\"", "PORT=1"]),
+                (".env", ["DATA=\"\(body)", "\(last)\"", "PORT=1"]), (".env", ["DATA='\(body)", "\(last)',", "PORT=1"]),
+            ]
+            for (path, lines) in files {
+                for number in 1...lines.count {
+                    let shown = try XCTUnwrap(FileLineComment.target(path: path, lines: lines, selection: number...number)?.selectedLines.first?.content)
+                    XCTAssertFalse(shown.contains(body.prefix(12)), "\(path), line \(number), padding \(padding): \(shown.count) characters")
+                }
+            }
+        }
+        XCTAssertEqual(
+            try comment(".npmrc", ["//registry.example.invalid/:_authToken=abc", "@team:registry=https://x", "always-auth = true"]),
+            ["//registry.example.invalid/:_authToken=••••", "@team:registry=••••", "always-auth =••••"]
+        )
+        XCTAssertEqual(try comment(".aws/credentials", ["[default]", "aws_secret_access_key = abc"]), ["••••", "aws_secret_access_key =••••"])
+    }
+
     func testACommentOnAnyFileHidesAKnownKey() throws {
         XCTAssertEqual(try comment("main.swift", ["let a = 1", "send(\"\(key)\")"]), ["let a = 1", "send(\"••••\")"])
         XCTAssertEqual(try comment("main.swift", ["let password = readLine()", "a = b"]), ["let password = readLine()", "a = b"])

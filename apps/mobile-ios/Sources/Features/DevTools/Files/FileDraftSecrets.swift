@@ -18,14 +18,16 @@ enum FileSecrets {
     /// The lines as a comment may quote them: known keys are hidden in every file, and every value in a file of keys. Give it the
     /// whole file, because a key can be longer than the chosen lines. Each line stays at its number.
     static func hidingKeys(in lines: [String], of path: String) -> [String] {
-        let name = fileName(path)
-        let assigns = name.hasPrefix(".env") || name == ".npmrc" || name == "credentials"
-        let shown = isSecretFile(path) ? lines.map { hidingValue(in: $0, assigns: assigns) } : lines
-        let text = shown.joined(separator: "\n")
-        let result = split(ComposerSecretScanner.replacingSecrets(in: text) { match in
+        // The known keys go first. Hiding values can take away the marks a longer key is known by.
+        let text = lines.joined(separator: "\n")
+        let shown = split(ComposerSecretScanner.replacingSecrets(in: text) { match in
             split(text[match.range]).map { $0.isEmpty ? "" : hidden }.joined(separator: "\n")
         })
-        return result.count == lines.count ? result : lines.map { _ in hidden }
+        guard shown.count == lines.count else { return lines.map { _ in hidden } }
+        guard isSecretFile(path) else { return shown }
+        let name = fileName(path)
+        let assigns = name.hasPrefix(".env") || name == ".npmrc" || name == "credentials"
+        return shown.map { hidingValue(in: $0, assigns: assigns) }
     }
 
     /// By scalars, because "\r\n" is one character.
@@ -43,11 +45,13 @@ enum FileSecrets {
         return line[...sign] + hidden
     }
 
-    /// The last line of a longer value can end in "=" too.
-    private static func isName(_ name: Substring, before value: Substring) -> Bool {
-        let value = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !value.isEmpty { return !value.allSatisfy { $0 == "=" } }
-        return !name.contains(where: \.isLowercase)
+    /// The last line of a longer value can end in "=" too, with the quote that closes it. It is no name.
+    private static func isName(_ text: Substring, before value: Substring) -> Bool {
+        var name = text.trimmingCharacters(in: .whitespaces)
+        if name.hasPrefix("export ") { name = name.dropFirst(7).trimmingCharacters(in: .whitespaces) }
+        guard !name.isEmpty, name.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "_-.:/@".contains($0)) }) else { return false }
+        let isPadding = value.allSatisfy { $0.isWhitespace || "=\"',;".contains($0) }
+        return !isPadding || !name.contains(where: \.isLowercase)
     }
 
     static func fileName(_ path: String) -> String {
