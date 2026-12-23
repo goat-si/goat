@@ -4,6 +4,7 @@ import android.Manifest
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.content.pm.PackageManager
+import android.media.AudioRecord
 import android.os.Handler
 import android.os.Looper
 import android.speech.tts.TextToSpeech
@@ -25,7 +26,7 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import java.time.Duration
 import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.CopyOnWriteArraySet
 import kotlin.math.PI
 import kotlin.math.sin
 import kotlinx.coroutines.CoroutineScope
@@ -109,7 +110,9 @@ class Beta25LiveVoiceWebRTCTest {
     private val frames = BroadcastFrameClock()
     private var frameNanos = 0L
     private lateinit var recomposer: Recomposer
-    private val recordersOpened = AtomicInteger()
+
+    /** The recorders that were read from. Robolectric asks for the source again on every read. */
+    private val recorders = CopyOnWriteArraySet<AudioRecord>()
 
     @Before
     fun setUp() {
@@ -124,7 +127,7 @@ class Beta25LiveVoiceWebRTCTest {
         PreferencesLiveVoicePrivacyRecord(RuntimeEnvironment.getApplication()).accept(ENV)
         ShadowTextToSpeech.reset()
         ShadowAudioRecord.setSourceProvider {
-            recordersOpened.incrementAndGet()
+            recorders += it
             Tone()
         }
     }
@@ -158,7 +161,7 @@ class Beta25LiveVoiceWebRTCTest {
 
         app.says("connected", true)
         until("the call runs") { app.state() == LiveVoiceV2SessionState.LISTENING }
-        assertEquals("The WebView has the microphone alone", 0, recordersOpened.get())
+        assertEquals("The WebView has the microphone alone", 0, recorders.size)
 
         app.computer.caption(1, "user", "Ship it")
         until("captions come from the computer") { app.captions() == listOf("Ship it") }
@@ -362,6 +365,7 @@ class Beta25LiveVoiceWebRTCTest {
             val sockets = LiveVoiceWsTransportRegistry.registerProvider { _, _ -> computer }
             cleanups.addLast {
                 store.end()
+                untilRecordersAreReleased()
                 http.close()
                 sockets.close()
             }
@@ -527,6 +531,7 @@ class Beta25LiveVoiceWebRTCTest {
             composer.attach()
             cleanups.addLast {
                 registry.dispose()
+                untilRecordersAreReleased()
                 scope.cancel()
             }
         }
@@ -599,6 +604,10 @@ class Beta25LiveVoiceWebRTCTest {
         }
         assertTrue("Never happened: $what", done())
     }
+
+    /** Recorders stop on threads of their own. One that still runs would read into the next test, so a test ends without any. */
+    private fun untilRecordersAreReleased() =
+        until("every recorder is released") { recorders.all { it.state == AudioRecord.STATE_UNINITIALIZED } }
 
     private companion object {
         const val ENV = "env-1"

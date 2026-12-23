@@ -74,8 +74,7 @@ Built from 3070647e36, version code 29966964, the same signing key as Beta .24.
   a bot chat marked the message read and showed its reply once.
 - AS-01 stays open. No `google-services.json` was found on the build machine, so this build has no push. The release notes say so.
 
-NOT RUN: pairing the signed APKs with a computer, returning to a thread on a device while its turn still runs (Phone Use refused taps during the
-animation, tests cover it), a change of network, a real ChatGPT or OpenAI call, real connector accounts, a physical phone, and the unit suites with the
+NOT RUN: pairing the signed APKs with a computer, the secret flows of #7095 on a device, a change of network, a real ChatGPT or OpenAI call, real connector accounts, a physical phone, and the unit suites with the
 real bindings.
 
 ## After the release
@@ -90,6 +89,18 @@ conflicted, and both sides are kept:
   checked. A secret request in a bot chat now opens the thread.
 
 No independent reviewer has read this merge.
+
+Proofs on 2e7d9c295b:
+
+- The same test tasks: preview 4,551 unit and 678 Compose tests, dev and production 4,551 and 676. 0 failed, 14 skipped in each.
+- On `goat-dev`, a Dev cutover debug build paired with a scratch host. A thread was left and opened again through its link while its turn ran. It
+  showed the thinking, the tool call and the answer being written, and the finished answer once.
+
+**A test that failed once in CI.** `bo06_aChatGptCallRunsInTheHiddenWebView` counted a microphone recorder in a WebRTC call, in the production variant
+only. The recorder belonged to the test before it. That test asked dictation to stop and cancelled its scope before the stop had a thread to run on, so
+the recorder went on reading. With the thread pool filled for 300 ms the old test failed at the same line and the new one passed (one run each). The new one
+also passed 10 of 10 runs in the production variant with all 16 cores busy. The tests of
+this class now end only when their recorders are released. The app never cancels that scope, so no app code changed.
 
 ## Open
 
