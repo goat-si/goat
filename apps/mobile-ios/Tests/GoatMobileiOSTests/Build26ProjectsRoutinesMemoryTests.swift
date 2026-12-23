@@ -249,7 +249,7 @@ final class Build26ProjectsRoutinesMemoryTests: XCTestCase {
         let moved = await model.changeProjectFolder("/work/docs", member: member)
         XCTAssertTrue(moved)
         let roots = try XCTUnwrap(service.patches.last?.patch.wireFields["memberRoots"] as? [[String: Any]])
-        XCTAssertEqual(json(roots), json([["path": "/work/docs", "primary": true]]), "The host keeps what the folder already has")
+        XCTAssertEqual(json(roots), json([["path": "/work/docs", "primary": true], ["path": "/work/goat"]]), "Both folders stay, so the host keeps what each one has")
     }
 
     func testMovingTheProjectFolderKeepsItsIDAndTheNameThePersonGaveIt() async throws {
@@ -261,6 +261,21 @@ final class Build26ProjectsRoutinesMemoryTests: XCTestCase {
         let first = try XCTUnwrap((service.patches.last?.patch.wireFields["memberRoots"] as? [[String: Any]])?.first)
         XCTAssertEqual(first["id"] as? String, "goat")
         XCTAssertEqual(first["label"] as? String, "Main")
+    }
+
+    func testAProjectMovedOnTheComputerCanBeMovedBack() async throws {
+        let service = ProjectService(["mac": try Self.record()])
+        let model = SettingsProjectEditingModel(service: service)
+        let member = Self.member("mac")
+        await model.load([member])
+        service.change("mac") { $0.workspaceRoot = "/work/elsewhere" }
+        let moved = await model.changeProjectFolder("/work/goat", member: member)
+        XCTAssertTrue(moved)
+        XCTAssertEqual(model.record(for: member)?.workspaceRoot, "/work/goat")
+        XCTAssertEqual(service.patches.count, 1)
+        let again = await model.changeProjectFolder("/work/goat/", member: member)
+        XCTAssertTrue(again)
+        XCTAssertEqual(service.patches.count, 1, "The folder it already has is not saved again")
     }
 
     func testAnEditChangesOnlyWhatThePersonChanged() async throws {
@@ -289,6 +304,12 @@ final class Build26ProjectsRoutinesMemoryTests: XCTestCase {
         draft.command = "pnpm lint"
         _ = await model.saveScript(draft, editingID: nil, member: member)
         XCTAssertEqual(model.record(for: member)?.scripts.last?.id, "lint-2", "A shortcut names an action by its ID alone")
+        draft.name = "Docs"
+        service.change("mac") { $0.memberRoots = SettingsProjectRecord.parse(Self.project(["memberRoots": [
+            ["id": "docs", "path": "/work/docs", "label": "docs", "primary": false, "scripts": [["id": "docs", "name": "Docs", "command": "x"]]],
+        ]]))!.memberRoots }
+        _ = await model.saveScript(draft, editingID: nil, member: member)
+        XCTAssertEqual(model.record(for: member)?.scripts.last?.id, "docs-2", "A folder's own action with the same ID would run in its place")
     }
 
     func testAnIconForACheckoutThatCouldNotBeReadIsSavedOrSaysWhy() async throws {

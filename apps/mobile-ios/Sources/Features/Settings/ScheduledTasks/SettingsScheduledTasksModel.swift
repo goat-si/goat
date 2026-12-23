@@ -478,7 +478,7 @@ public final class SettingsScheduledTasksModel {
         canManage(target)
     }
 
-    /// A routine an app event starts is set up on the computer. Here it can only run or pause.
+    /// A routine an app event starts is set up on the computer. Here it can only pause or resume.
     public func canEdit(_ target: SettingsScheduledTasksTarget, _ task: GoatScheduledTask) -> Bool {
         task.appEvent == nil && canEditRow(target)
     }

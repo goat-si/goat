@@ -116,6 +116,12 @@ extension SettingsProjectMemberRoot {
         preservedJSON = LiveGoatCoreClientProjections.encodeJSON(wire)
     }
 
+    /// The IDs of the actions only this folder has.
+    var ownScriptIDs: [String] {
+        let stored = preservedJSON.flatMap(LiveGoatCoreClientProjections.parseJSONObject)
+        return (stored?["scripts"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String }
+    }
+
     /// `TaskFolderMemberInput`: the host keeps the ID, label, actions and secrets of a folder it knows by its path, so only a
     /// folder that moved has to bring its own. A name the host made from the old folder is made again from the new one.
     var wire: [String: Any] {

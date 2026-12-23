@@ -32,7 +32,8 @@ Baseline `2f3c2e15df`. Read in the source:
   sent back as they came.
 - **One role, one action**: only one action can set up worktrees, run on settle or be the check. The form names the action that loses the role.
 - **Moving a task folder project** sends its folders in the same edit, because its own folder is also the first member. That member brings its own
-  actions, secret references, ID and chosen name along. A folder that already is a member keeps its own.
+  actions, secret references, ID and chosen name along. When the new folder already is a member, the
+  old one stays a member too, and both keep their own settings.
 - **Only the changed fields of an action are saved**, so a form left open does not undo a change made on the computer.
 - **Icon**: letters or an emoji, saved on every checkout shown. A symbol chosen on the computer stays, and only its color can be changed here.
 - **Saved tasks**: the picker offers only what the host accepts. The bot and conversation of a saved task are shown, and a note says to change them on

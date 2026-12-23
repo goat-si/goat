@@ -100,7 +100,7 @@ public final class SettingsProjectEditingModel {
         guard draft.isComplete else { return false }
         return await edit(member, fresh: true) { record, all in
             // A keyboard shortcut names an action by its ID alone, so a new one is unique on the whole computer (web allScriptIds).
-            let taken = Set(all.flatMap(\.scripts).map(\.id))
+            let taken = Set(all.flatMap { $0.scripts.map(\.id) + $0.memberRoots.flatMap(\.ownScriptIDs) })
             guard let next = SettingsProjectScriptEdits.upsert(
                 draft, editingID: editingID, original: original, into: record.scripts, takenIDs: taken
             ) else {
@@ -138,25 +138,28 @@ public final class SettingsProjectEditingModel {
     }
 
     /// Points the project at another folder. A task folder's own folder is its first member, so both move together. A folder that
-    /// already is a member takes that place with its own actions and secrets.
+    /// already is a member takes that place, and the old one stays a member, so both keep their own actions and secrets.
     @discardableResult
     public func changeProjectFolder(_ path: String, member: SettingsProjectOverviewMember) async -> Bool {
         guard let path = Self.folder(path) else { return false }
-        if let shown = records[member.id], Self.folder(shown.workspaceRoot) == path { return true }
         return await edit(member, fresh: true) { record, _ in
-            guard var first = record.memberRoots.first(where: { Self.folder($0.path) == path }) ?? record.memberRoots.first(where: \.isPrimary) else {
-                return .workspaceRoot(path, memberRoots: [])
+            if Self.folder(record.workspaceRoot) == path { return nil }
+            var roots = record.memberRoots
+            if let index = roots.firstIndex(where: { Self.folder($0.path) == path }) {
+                roots.insert(roots.remove(at: index), at: 0)
+            } else if let index = roots.firstIndex(where: \.isPrimary) {
+                roots[index].path = path
+                roots.insert(roots.remove(at: index), at: 0)
             }
-            let others = record.memberRoots.filter { !$0.isPrimary && $0.id != first.id }
-            first.path = path
-            first.isPrimary = true
-            return .workspaceRoot(path, memberRoots: [first] + others)
+            for index in roots.indices { roots[index].isPrimary = index == 0 }
+            return .workspaceRoot(path, memberRoots: roots)
         }
     }
 
+    /// Saves one edit. `patch` returns nil when the computer already has what the person asked for.
     private func edit(
         _ member: SettingsProjectOverviewMember, fresh: Bool = false,
-        _ patch: (_ record: SettingsProjectRecord, _ all: [SettingsProjectRecord]) throws -> SettingsProjectPatch
+        _ patch: (_ record: SettingsProjectRecord, _ all: [SettingsProjectRecord]) throws -> SettingsProjectPatch?
     ) async -> Bool {
         guard saving.insert(member.id).inserted else { return false }
         errors[member.id] = nil
@@ -174,7 +177,8 @@ public final class SettingsProjectEditingModel {
                 base = current
                 records[member.id] = current
             }
-            records[member.id] = try await service.save(environmentID: member.environmentID, projectID: member.projectID, patch: patch(base, all))
+            guard let change = try patch(base, all) else { return true }
+            records[member.id] = try await service.save(environmentID: member.environmentID, projectID: member.projectID, patch: change)
         } catch is CancellationError {
             return false
         } catch {
