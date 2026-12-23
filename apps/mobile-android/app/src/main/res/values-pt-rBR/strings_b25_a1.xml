@@ -11,4 +11,7 @@
     <string name="b25a1_no_first_commit">Criado sem um primeiro commit</string>
     <string name="b25a1_create_branch_failed">Não foi possível criar o branch</string>
     <string name="b25a1_model_unavailable">%1$s não está disponível no computador</string>
+    <string name="b25a1_model_not_offered">O computador não oferece %1$s no momento. Escolha outro modelo ou tente novamente mais tarde.</string>
+    <string name="b25a1_publish_checking">Verificando o GitHub neste computador…</string>
+    <string name="b25a1_publish_not_ready">O GitHub não está pronto neste computador. Entre na conta nele ou desative esta opção.</string>
 </resources>

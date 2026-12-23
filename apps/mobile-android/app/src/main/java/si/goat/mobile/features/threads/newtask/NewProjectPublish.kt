@@ -55,8 +55,8 @@ sealed interface NewProjectState {
     /** Nothing was published. [unanswered] when the computer did not say whether it made the project. */
     data class NotCreated(val message: String, val unanswered: Boolean) : NewProjectState
 
-    /** The project is there. [unanswered] when the computer did not say whether it published it. */
-    data class NotPublished(val message: String, val unanswered: Boolean) : NewProjectState
+    /** The project is there. [unanswered] when the computer did not say whether it published it. [commitError] as in [Done]. */
+    data class NotPublished(val message: String, val unanswered: Boolean, val commitError: String? = null) : NewProjectState
 
     val isRunning: Boolean get() = this is Creating || this is Publishing
 }
@@ -94,17 +94,18 @@ class NewProjectPublisher(private val scope: CoroutineScope) {
             is CoreValueResult.Success -> JSONObject(res.value).let { it.optJSONObject("projectCreated") ?: it }
         }
         unanswered = null
+        val commitError = created.text("commitError").ifEmpty { null }
         val folder = created.text("workspaceRoot")
         val name = workspaceFolderName(folder)
-        if (name.isNullOrEmpty()) return NewProjectState.NotPublished("The computer did not say where the project is.", unanswered = false)
+        if (name.isNullOrEmpty()) return NewProjectState.NotPublished("The computer did not say where the project is.", unanswered = false, commitError)
         val repository = "$account/$name"
         current.value = NewProjectState.Publishing(repository)
         // The host refuses a Git write that names neither a thread nor this intent (execute_10_16.rs:362).
         val params = JSONObject().put("cwd", folder).put("provider", GITHUB).put("repository", repository).put("expectedAccount", account)
             .put("visibility", "private").put("remoteName", "origin").put("protocol", "auto").put("cwdOnlyIntent", "project")
         return when (val res = rpc.performLiveViewRpc(environmentId, "publish_repository", params, freshCid())) {
-            is CoreValueResult.Failure -> NewProjectState.NotPublished(res.message, res.isUnanswered)
-            is CoreValueResult.Success -> NewProjectState.Done(created.text("commitError").ifEmpty { null })
+            is CoreValueResult.Failure -> NewProjectState.NotPublished(res.message, res.isUnanswered, commitError)
+            is CoreValueResult.Success -> NewProjectState.Done(commitError)
         }
     }
 
@@ -142,18 +143,21 @@ internal fun rememberNewProjectPublisher(): NewProjectPublisher {
     return remember(activity) { activity?.let { ViewModelProvider(it)[NewProjectHolder::class.java].publisher } ?: NewProjectPublisher(scope) }
 }
 
-/** The account [environmentId] can publish with; null while it is asked, and when it has none. */
+/** The GitHub account of one computer. [name] is null when it cannot publish, and until it is [checked]. */
+internal data class PublishAccount(val environmentId: String?, val name: String? = null, val checked: Boolean = false)
+
+/** The account [environmentId] can publish with. Another computer's account is never shown for it. */
 @Composable
-internal fun rememberPublishAccount(rpc: LiveViewHostRpc?, environmentId: String?, wanted: Boolean): String? {
-    val account by produceState<String?>(null, rpc, environmentId, wanted) {
-        value = null
-        if (wanted && rpc != null && environmentId != null) value = loadPublishAccount(rpc, environmentId)
+internal fun rememberPublishAccount(rpc: LiveViewHostRpc?, environmentId: String?, wanted: Boolean): PublishAccount {
+    val account by produceState(PublishAccount(environmentId), rpc, environmentId, wanted) {
+        value = PublishAccount(environmentId)
+        if (wanted && rpc != null && environmentId != null) value = PublishAccount(environmentId, loadPublishAccount(rpc, environmentId), checked = true)
     }
-    return account
+    return account.takeIf { it.environmentId == environmentId } ?: PublishAccount(environmentId)
 }
 
 @Composable
-internal fun PublishToGitHubCard(account: String, checked: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
+internal fun PublishToGitHubCard(account: PublishAccount, checked: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
     val colors = GoatTheme.colors
     NewTaskGroupedCard {
         Row(
@@ -164,7 +168,12 @@ internal fun PublishToGitHubCard(account: String, checked: Boolean, enabled: Boo
         ) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(stringResource(R.string.b25a1_publish_title), style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
-                Text(stringResource(R.string.b25a1_publish_detail, account), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+                val detail = when {
+                    account.name != null -> stringResource(R.string.b25a1_publish_detail, account.name)
+                    account.checked -> stringResource(R.string.b25a1_publish_not_ready)
+                    else -> stringResource(R.string.b25a1_publish_checking)
+                }
+                Text(detail, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
             }
             Switch(
                 checked = checked,
@@ -201,7 +210,10 @@ internal fun NewProjectProgress(publisher: NewProjectPublisher, onLeave: () -> U
     val alert = when (val now = state) {
         is NewProjectState.NotPublished -> NewTaskAlert(
             stringResource(R.string.b25a1_publish_failed_title),
-            if (now.unanswered) stringResource(R.string.b25a1_publish_unanswered) else now.message,
+            listOfNotNull(
+                if (now.unanswered) stringResource(R.string.b25a1_publish_unanswered) else now.message,
+                now.commitError?.let { stringResource(R.string.b25a1_no_first_commit) + "\n" + it },
+            ).joinToString("\n\n"),
         )
         is NewProjectState.Done -> now.commitError?.let { NewTaskAlert(stringResource(R.string.b25a1_no_first_commit), it) }
         else -> null

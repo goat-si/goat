@@ -6,6 +6,7 @@ import si.goat.mobile.core.models.ALL_TIME_USAGE_WINDOW
 import si.goat.mobile.core.models.usageTotalsKey
 import si.goat.mobile.features.threads.newtask.LiveNewTaskBranchCalls
 import si.goat.mobile.features.threads.newtask.LiveNewTaskDefaults
+import si.goat.mobile.features.threads.newtask.NewTaskModelLists
 import si.goat.mobile.features.threads.newtask.NewTaskStartJournal
 import si.goat.mobile.features.threads.newtask.newTaskModelSelection
 import si.goat.mobile.features.threads.newtask.readyDefaultSelection
@@ -17,6 +18,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
@@ -149,7 +151,8 @@ internal class LiveNewTaskAndHistoryCalls(
     }
 
     val newTaskCatalog: StateFlow<NewTaskCatalog> = combine(
-        runtime.workspaceFlow, runtime.frames.projectsVersion, runtime.newTaskCatalogFlow, lastProjectFlow, combine(fleetProjectsVersion, defaults.version) { a, b -> a + b },
+        runtime.workspaceFlow, runtime.frames.projectsVersion, runtime.newTaskCatalogFlow, lastProjectFlow, 
+        combine(fleetProjectsVersion, defaults.version, runtime.frames.usageAndCatalog.providersVersion.onEach { NewTaskModelLists.changed() }) { a, b, _ -> a + b },
     ) { workspace, _, runtimeCatalog, lastProject, _ ->
         buildNewTaskCatalog(workspace, runtimeCatalog, lastProject)
     }.stateInWhileSubscribedOnDemand(runtime.scope, NewTaskCatalog(attached = true)) {

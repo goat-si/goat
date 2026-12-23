@@ -93,6 +93,7 @@ class Beta25NewTaskPartsTest {
         assertEquals("a signed-out account is not swapped for another", work, ComposerSelection("opus", providerInstanceId = "claude-work").optionIn(both))
         assertEquals("no account was named", home, ComposerSelection("opus").optionIn(both))
         assertNull("the account was turned off", ComposerSelection("opus", providerInstanceId = "claude-work").optionIn(listOf(home)))
+        assertNull("a longer name is another account", ComposerSelection("opus", providerInstanceId = "claude").optionIn(listOf(home)))
         assertEquals("claude-home", readyDefaultSelection(both, ComposerSelection("opus", providerInstanceId = "claude-work"))?.providerInstanceId)
         assertNull(readyDefaultSelection(listOf(work)))
     }
@@ -155,6 +156,8 @@ class Beta25NewTaskPartsTest {
         assertEquals(QueuedDelivery.FINISHED, NewTaskDraftController(client, store, scope).deliverQueued("q"))
         assertEquals("the work account was turned off", 0, client.starts)
         assertTrue(store.get("q").deliveryError.orEmpty().startsWith("The chosen model is no longer available."))
+        assertEquals("the draft would send another model", "claude-work", store.get("q").selection?.providerInstanceId)
+        assertFalse(newTaskSendGate(store.get("q"), PROJECT, CATALOG).allowed)
     }
 
     // ---- Pasted images ----
@@ -264,7 +267,7 @@ class Beta25NewTaskPartsTest {
     fun aPublishWithoutAnAnswerSaysSo() {
         val publisher = NewProjectPublisher(scope)
         publisher.create(Computer("create_project" to made, "publish_repository" to lost), HUB, "My App", "jun")
-        assertEquals(NewProjectState.NotPublished("Request timed out.", unanswered = true), publisher.state.value)
+        assertEquals(NewProjectState.NotPublished("Request timed out.", unanswered = true, commitError = "Tell Git who you are."), publisher.state.value)
         publisher.consume()
         assertEquals(NewProjectState.Idle, publisher.state.value)
     }

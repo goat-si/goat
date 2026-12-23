@@ -1178,7 +1178,7 @@ class AndroidTF5EWireAndWave11FTest {
                         JSONObject()
                             .put("instanceId", "codex")
                             .put("driver", "codex")
-                            .put("models", JSONArray().put(JSONObject().put("slug", "gpt-5.4").put("name", "GPT-5.4"))),
+                            .put("models", JSONArray().put(JSONObject().put("slug", "gpt-5.4").put("name", "GPT-5.4").put("capabilities", JSONObject().put("supportsReasoning", true)))),
                     ),
                 ).toString(),
         )

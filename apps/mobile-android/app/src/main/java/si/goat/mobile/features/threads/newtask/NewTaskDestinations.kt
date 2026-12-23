@@ -361,8 +361,8 @@ private fun AddProjectFlowScreen(
     val creating = publishState.isRunning
     val publishAccount = rememberPublishAccount(coreClient as? LiveViewHostRpc, machineId, wanted = mode == AddProjectMode.NEW)
     var publishWanted by rememberSaveable { mutableStateOf(false) }
-    // The account is asked again after the phone turned; a project on its way keeps the screen as it was.
-    val publishes = mode == AddProjectMode.NEW && publishWanted && (publishAccount != null || creating)
+    // Also while the account is not known: the project must not be made without the repository that was asked for.
+    val publishes = mode == AddProjectMode.NEW && publishWanted
 
     val supportsBrowse = mode == AddProjectMode.LOCAL || mode == AddProjectMode.DESTINATION || mode == AddProjectMode.NEW
     // Only the newest folder answer counts, also after the machine changed.
@@ -483,7 +483,7 @@ private fun AddProjectFlowScreen(
                     enabled = !creating,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                if (mode == AddProjectMode.NEW && publishAccount != null) {
+                if (mode == AddProjectMode.NEW && (publishAccount.name != null || publishWanted)) {
                     PublishToGitHubCard(publishAccount, publishWanted, enabled = !creating) { publisher.consume(); publishWanted = it }
                 }
                 if (mode == AddProjectMode.NEW) NewProjectProgress(publisher) { navigator.goBack() }
@@ -559,7 +559,12 @@ private fun AddProjectFlowScreen(
                 }
                 statusMessage?.let { Text(it, color = colors.foregroundMuted) }
                 Button(
-                    enabled = if (publishes) name.isNotBlank() && publishAccount != null && !creating else pathOrUrl.isNotBlank() || name.isNotBlank(),
+                    // Only a new project can do without a folder: the computer makes one from the title.
+                    enabled = when {
+                        publishes -> name.isNotBlank() && publishAccount.name != null && !creating
+                        mode == AddProjectMode.NEW -> pathOrUrl.isNotBlank() || name.isNotBlank()
+                        else -> pathOrUrl.isNotBlank()
+                    },
                     onClick = {
                         val rpc = coreClient as? LiveViewHostRpc
                         if (rpc == null) {
@@ -567,7 +572,7 @@ private fun AddProjectFlowScreen(
                             return@Button
                         }
                         if (publishes) {
-                            publisher.create(rpc, machineId, name.trim(), publishAccount ?: return@Button)
+                            publisher.create(rpc, machineId, name.trim(), publishAccount.name ?: return@Button)
                             return@Button
                         }
                         scope.launch {

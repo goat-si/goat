@@ -87,7 +87,7 @@ data class NewTaskDraftState(
     /** The pull request a worktree draft starts from; its head is [selectedBranch]. */
     val pullRequestReference: String? = null,
     val selection: ComposerSelection? = null,
-    /** The model a draft falls back to when its selection is no longer offered (RN flow.selectedModel). */
+    /** The model a draft starts with until the person picks one (RN flow.selectedModel). */
     val defaultSelection: ComposerSelection? = null,
     val unavailableModelIds: Set<String> = emptySet(),
     val turnedOffModelIds: Set<String> = emptySet(),
@@ -342,14 +342,14 @@ class NewTaskFlowStore(private val persistence: NewTaskDraftPersistence = NewTas
     }
 }
 
-/** The composer selection a model option starts with: its default effort, else the first, and its first mode. */
+/** The composer selection a model option starts with: its default effort, else the first, and no speed of its own. */
 fun ComposerModelOption.defaultSelection(): ComposerSelection {
     val fallback = ComposerSelection()
     return ComposerSelection(
         modelId = id,
         modelLabel = label,
         effort = defaultEffort ?: efforts.firstOrNull() ?: fallback.effort,
-        mode = modes.firstOrNull() ?: fallback.mode,
+        mode = restingMode() ?: fallback.mode,
         providerInstanceId = providerInstanceId,
     )
 }

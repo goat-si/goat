@@ -10,12 +10,17 @@ import si.goat.mobile.features.usage.ModelDescriptorsRecord
 import si.goat.mobile.features.usage.ModelSwitchOptionsSanitizer
 
 /**
- * The offered model this selection names. An account that no longer offers it is not replaced by another account; a
- * selection without an account takes one that can run.
+ * The offered model this selection names. An account that no longer offers it is not replaced by another account, not even
+ * by one whose name starts the same; a selection without an account takes one that can run.
  */
 internal fun ComposerSelection.optionIn(models: List<ComposerModelOption>): ComposerModelOption? {
-    if (!providerInstanceId.isNullOrBlank()) return ComposerModelOption.resolve(models, modelId, providerInstanceId)
-    val same = models.filter { it.id == modelId }
+    val same = models.filter { it.id == modelId.trim() }
+    val account = providerInstanceId?.trim().orEmpty()
+    if (account.isNotEmpty()) {
+        return same.firstOrNull { it.providerInstanceId == account }
+            // An older relayed machine lists its models without accounts.
+            ?: same.firstOrNull { it.providerInstanceId == null && it.provider.equals(account, ignoreCase = true) }
+    }
     return same.firstOrNull { !it.isUnavailable } ?: same.firstOrNull()
 }
 
@@ -38,14 +43,18 @@ internal fun newTaskModelSelection(selection: ComposerSelection, instanceId: Str
     }
 }
 
-/** The draft with the models its machine lists now, and the model it then starts with. */
+/** Whether the draft's model was picked, or already waits to be sent. Such a model is never replaced by the project's own. */
+internal val NewTaskDraftState.keepsSelection: Boolean
+    get() = !selection?.modelId.isNullOrBlank() && (selectionChosen || queued != null || sent?.params != null)
+
+/**
+ * The draft with the models its machine lists now, and the model it then starts with. A kept model may be missing from the
+ * list for a moment: the host lists a provider without models while it checks a new sign-in, and leaves out a disabled one.
+ */
 internal fun NewTaskDraftState.withModels(catalog: NewTaskModelCatalog): NewTaskDraftState {
     val models = catalog.models
-    val kept = selection?.takeIf { it.optionIn(models) != null }
     val default = catalog.defaultSelection?.takeIf { it.optionIn(models)?.isUnavailable == false }
         ?: models.firstOrNull { !it.isUnavailable }?.defaultSelection()
-    // Only a model the person picked, or one already waiting to be sent, outlives the project's own.
-    val fallback = if (selectionChosen || queued != null || sent?.params != null) kept ?: default else default
     val linked = pendingNotice?.provider?.let { resolveLinkedModel(models, it, pendingNotice.model) }
     return copy(
         models = NewTaskLoad.Loaded(models),
@@ -54,7 +63,7 @@ internal fun NewTaskDraftState.withModels(catalog: NewTaskModelCatalog): NewTask
         turnedOffModelIds = catalog.turnedOffModelIds,
         // An offline machine may list no models yet; the draft keeps its own.
         selectionChosen = selectionChosen || linked?.selection != null,
-        selection = linked?.selection ?: fallback ?: selection.takeIf { models.isEmpty() },
+        selection = linked?.selection ?: selection.takeIf { keepsSelection } ?: default ?: selection.takeIf { models.isEmpty() },
         pendingNotice = if (linked == null) pendingNotice else pendingNotice.copy(provider = null, model = null, modelUnavailable = !linked.exact),
     )
 }
@@ -68,6 +77,15 @@ internal fun blockedModelRefusal(option: ComposerModelOption) = NewTaskStartOutc
         null -> "${option.provider} is not available on the computer. Choose another model."
     },
 )
+
+/** The mode of a model whose speed nobody chose. The computer's own speed then applies, which may be Fast. */
+internal fun ComposerModelOption.restingMode(): String? = modes.firstOrNull { it == "Code" } ?: ModelPickerState.defaultMode(this)
+
+/** [next] without the first speed of [model], which the picker fills in when the mode before it does not fit. */
+internal fun ModelPickerState.withoutImpliedSpeed(next: ModelPickerState, model: ComposerModelOption?): ModelPickerState {
+    if (next.draft.mode == draft.mode || next.draft.mode != ModelPickerState.defaultMode(model)) return next
+    return next.copy(draft = next.draft.copy(mode = model?.restingMode() ?: next.draft.mode))
+}
 
 /** Picks a speed. A tier that came with the project's model would otherwise return once Persistent takes the mode's place. */
 internal fun ModelPickerState.chooseSpeedMode(mode: String): ModelPickerState = chooseMode(mode).let {

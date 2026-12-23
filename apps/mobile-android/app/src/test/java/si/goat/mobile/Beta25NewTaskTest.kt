@@ -52,6 +52,7 @@ import si.goat.mobile.features.threads.newtask.NewTaskDraftScreen
 import si.goat.mobile.features.threads.newtask.NewTaskDraftState
 import si.goat.mobile.features.threads.newtask.NewTaskFlow
 import si.goat.mobile.features.threads.newtask.NewTaskFlowStore
+import si.goat.mobile.features.threads.newtask.NewTaskModelPickerScreen
 import si.goat.mobile.features.threads.newtask.NewTaskRuntime
 import si.goat.mobile.features.threads.newtask.NewTaskStartOutcome
 import si.goat.mobile.features.threads.newtask.NewTaskThreadSettingsScreen
@@ -98,25 +99,22 @@ class Beta25NewTaskTest {
         val refs = mutableListOf(ref("main", current = true), ref("origin/feature", remote = true))
         var github: JSONObject? = github("jun")
         var publishAnswer: Pair<Boolean, String> = true to """{"publishRepository":{"repository":{"provider":"github","url":"https://github.com/jun/my-app"}}}"""
-        val bridge = FakeNativeClientBridge().apply { rpcResponder = { answer(it.method, JSONObject(it.paramsJson)) } }
+        val bridge = FakeNativeClientBridge().apply { rpcResponder = { answer(it.environmentId, it.method, JSONObject(it.paramsJson)) } }
         val live = LiveGoatCoreClient(penChannel = PenChannel.DEV, bridge = bridge, ioDispatcher = mainDispatcher, applicationContext = context)
         val controller = NewTaskDraftController(live, store, scope)
         val flow = NewTaskFlow(store, controller)
 
+        /** What the relayed Studio offers. */
+        var studio = listOf(CLAUDE)
+
         init {
-            bridge.emitChange(
-                NativeClientChange(
-                    revision = 1L, kind = NativeChangeKind.SOCKET_STATE_CHANGED, environmentId = HUB,
-                    socketId = "sock", attachmentEpoch = 1L, connected = true,
-                ),
-            )
-            frame(JSONObject().put("type", "phone_hello").put("environmentId", HUB).put("label", "Hub Mac"))
+            connect(HUB, "Hub Mac")
             providers(CODEX, CLAUDE, OPENCODE)
             projects(null)
         }
 
         /** crates/goat2-host-core/src/core/commands/execute_10_16.rs and goat2-host-projects/src/projects/frames.rs. */
-        private fun answer(method: String, params: JSONObject): Pair<Boolean, String> {
+        private fun answer(environment: String, method: String, params: JSONObject): Pair<Boolean, String> {
             val gitWrite = method in setOf("git_checkout_branch", "git_create_branch", "publish_repository")
             if (gitWrite && !params.has("threadId") && !params.has("cwdOnlyIntent")) return refuse("Git writes require a thread or explicit cwd-only intent.")
             return when (method) {
@@ -129,7 +127,7 @@ class Beta25NewTaskTest {
                     refs += ref(params.getString("branch"), current = true)
                     true to JSONObject().put("gitCreateBranch", JSONObject().put("branch", params.getString("branch")).put("checkedOut", true).put("commitSha", "abc")).toString()
                 }
-                "forge_providers" -> true to JSONObject().put("forgeProviders", JSONArray(listOfNotNull(github))).toString()
+                "forge_providers" -> true to JSONObject().put("forgeProviders", JSONArray(listOfNotNull(github.takeIf { environment == HUB }))).toString()
                 "list_desktop_apps" -> true to """{"desktopApps":{"apps":[{"name":"Notes [beta]","bundleId":"com.apple.Notes"}]}}"""
                 "browse_directory" -> true to """{"directoryBrowse":{"parentPath":"/home/jun","entries":[]}}"""
                 "create_project" -> when {
@@ -138,11 +136,25 @@ class Beta25NewTaskTest {
                     else -> true to """{"projectCreated":{"id":"p-new","title":"My App","workspaceRoot":"/home/jun/.goat2/projects/my-app"}}"""
                 }
                 "publish_repository" -> publishAnswer
+                "get_machine_new_thread_options" -> true to JSONObject().put(
+                    "machineNewThreadOptions",
+                    JSONObject().put("projects", JSONArray().put(JSONObject().put("id", "goat").put("title", "goat").put("workspaceRoot", "/studio/goat"))).put("providers", JSONArray(studio)),
+                ).toString()
                 else -> true to "{}"
             }
         }
 
-        fun frame(json: JSONObject) = bridge.emitInboundFrame(HUB, "sock", json.toString())
+        fun connect(id: String, label: String) {
+            bridge.emitChange(
+                NativeClientChange(
+                    revision = 1L, kind = NativeChangeKind.SOCKET_STATE_CHANGED, environmentId = id,
+                    socketId = "sock-$id", attachmentEpoch = 1L, connected = true,
+                ),
+            )
+            frame(JSONObject().put("type", "phone_hello").put("environmentId", id).put("label", label), id)
+        }
+
+        fun frame(json: JSONObject, env: String = HUB) = bridge.emitInboundFrame(env, "sock-$env", json.toString())
 
         fun providers(vararg list: JSONObject) = frame(JSONObject().put("type", "providers").put("subId", "pr").put("providers", JSONArray(list.toList())))
 
@@ -317,6 +329,79 @@ class Beta25NewTaskTest {
         assertEquals("opus", phone.send().getJSONObject("modelSelection").getString("model"))
     }
 
+    /** goat2-host-engines auth.rs:871 publishes the row without models while it checks a new sign-in, and a disabled one is not listed. */
+    @Test
+    fun fr13_aChosenModelIsNeverSwappedWhileItsProviderIsCheckedOrTurnedOff() = runBlocking<Unit> {
+        for (gone in listOf(JSONObject(CLAUDE.toString()).apply { getJSONObject("probe").put("models", JSONArray()) }, CLAUDE.put("enabled", false))) {
+            val phone = Phone()
+            phone.open()
+            phone.pick("opus")
+            phone.providers(CODEX, gone)
+            phone.open()
+            assertEquals("opus", phone.draft().selection?.modelId)
+            assertFalse(phone.gate().allowed)
+            assertFalse(phone.start() is NewTaskStartOutcome.Started)
+            assertEquals(0, phone.sent("start_thread").size)
+            phone.controller.consumeStartResult("r1")
+            phone.providers(CODEX, CLAUDE)
+            phone.open()
+            assertEquals("opus", phone.send().getJSONObject("modelSelection").getString("model"))
+        }
+    }
+
+    @Test
+    fun fr13_anOpenDraftFollowsTheSignInByItself() {
+        val phone = Phone()
+        phone.open()
+        phone.pick("opus")
+        phone.controller.setText("r1", "Fix it")
+        phone.screen(null) { NewTaskDraftScreen(DRAFT, phone.live, phone.flow) }.use {
+            phone.providers(CODEX, CLAUDE.put("enabled", false))
+            settle()
+            assertTrue("${texts()}", has("opus is not offered by the computer right now. Choose another model or try again later."))
+            phone.providers(CODEX, CLAUDE)
+            settle()
+            assertFalse("${texts()}", has("opus is not offered by the computer right now. Choose another model or try again later."))
+            assertTrue(phone.gate().allowed)
+        }
+    }
+
+    @Test
+    fun fr13_aRelayedMachinesDraftFollowsTheSignInThere() {
+        val phone = Phone().apply { studio = listOf(signedOut(CLAUDE), CODEX) }
+        phone.frame(
+            JSONObject().put("type", "fleet_summary").put("subId", "f").put("seq", 1).put("alertCount", 0).put(
+                "machines",
+                JSONArray().put(JSONObject().put("nodeId", HUB).put("name", "Hub Mac").put("state", "online").put("self", true))
+                    .put(JSONObject().put("nodeId", STUDIO).put("name", "Studio").put("state", "online")),
+            ),
+        )
+        runBlocking { phone.live.openNewTaskFleetMachine(HUB, STUDIO) }
+        val there = phone.live.newTaskCatalog.value.project(NewTaskProjectRef(STUDIO, "goat"))!!
+        phone.controller.ensureLoaded("r1", there)
+        phone.controller.setText("r1", "Fix it")
+        phone.controller.setSelection("r1", ComposerSelection("opus", "Opus", providerInstanceId = "claude"))
+        phone.screen(null) { NewTaskDraftScreen(DRAFT.copy(environmentId = STUDIO), phone.live, phone.flow) }.use {
+            assertTrue("${texts()}", settleUntil { has("Sign in to Claude on the computer") })
+            phone.studio = listOf(CLAUDE, CODEX)
+            assertTrue("${texts()}", settleUntil { !has("Sign in to Claude on the computer") })
+        }
+    }
+
+    @Test
+    fun d1New04_pickingAModelDoesNotChooseASpeedForThePerson() {
+        val phone = Phone()
+        phone.providers(CLAUDE, CODEX)
+        phone.open()
+        phone.screen(GoatRoute.NewTaskModelPicker) { NewTaskModelPickerScreen(phone.flow) }.use {
+            click("Codex")
+            click("gpt-6.3-astra")
+        }
+        val sent = runBlocking { phone.send() }
+        assertEquals("gpt-6.3-astra", sent.getJSONObject("modelSelection").getString("model"))
+        assertFalse("the computer's own tier is replaced: ${sent.options()}", "serviceTier" in sent.options())
+    }
+
     @Test
     fun fr13_theDraftSaysWhyItCannotBeSent() {
         val phone = Phone()
@@ -381,6 +466,36 @@ class Beta25NewTaskTest {
                 assertTrue("asked", phone.sent("forge_providers").isNotEmpty())
                 assertFalse("${texts()}", has("Publish to GitHub"))
             }
+        }
+    }
+
+    @Test
+    fun rp09_aComputerWithoutGitHubDoesNotMakeAnUnpublishedProject() {
+        val phone = Phone().apply { connect(BOX, "Linux box") }
+        newProject(phone) {
+            settleUntil { has("Publish to GitHub") }
+            click("Publish to GitHub")
+            type("My App", "Project title")
+            click(BOX)
+            assertTrue("${texts()}", settleUntil { has("GitHub is not ready on this computer. Sign in there, or turn this off.") })
+            assertFalse(isEnabled("Add project"))
+            assertFalse("${texts()}", has("Folder path"))
+            click("Publish to GitHub")
+            assertTrue("${texts()}", settleUntil { has("Folder path") })
+        }
+        assertEquals(0, phone.sent("create_project").size)
+    }
+
+    @Test
+    fun rp09_anExistingFolderNeedsItsPath() {
+        val phone = Phone()
+        phone.screen(GoatRoute.AddProjectLocal()) { nav -> nav.topRoute?.let { route -> registryOf(nav).Content(route) } }.use {
+            settleUntil { has("/home/jun") }
+            type("My App", "Project title")
+            type("", "Folder path")
+            assertFalse("a new project would be made instead", isEnabled("Add project"))
+            type("/home/jun/app", "Folder path")
+            assertTrue(isEnabled("Add project"))
         }
     }
 
@@ -558,6 +673,8 @@ class Beta25NewTaskTest {
 
     private companion object {
         const val HUB = "env-hub-1"
+        const val BOX = "env-box-1"
+        const val STUDIO = "studio-node"
         const val TEN_MB = 10L * 1024 * 1024
         val DRAFT = GoatThreadDraft("r1", HUB, "goat")
         val WIRE_KEYS = setOf("type", "reqId", "clientRequestId")

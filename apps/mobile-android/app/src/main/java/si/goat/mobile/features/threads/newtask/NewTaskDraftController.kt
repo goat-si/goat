@@ -528,7 +528,7 @@ class NewTaskDraftController(
     }
 
     private fun giveBack(requestId: String, reason: String): QueuedDelivery {
-        store.updateExisting(requestId) { it.copy(queued = null, startResult = null, deliveryError = reason) }
+        store.updateExisting(requestId) { it.copy(queued = null, selectionChosen = true, startResult = null, deliveryError = reason) }
         return QueuedDelivery.FINISHED
     }
 

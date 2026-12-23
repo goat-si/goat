@@ -58,7 +58,6 @@ import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.NewTaskConnectionPhase
 import si.goat.mobile.core.models.NewTaskProject
 import si.goat.mobile.core.models.NewTaskWorkspaceMode
-import si.goat.mobile.features.usage.ProviderSlashCommandParser
 import si.goat.mobile.navigation.GoatFilesScope
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
@@ -129,7 +128,8 @@ fun NewTaskDraftScreen(
         }
     }
     // Also when the machine returns and sends its providers: an offline one may have listed no models.
-    val providersVersion by ProviderSlashCommandParser.version.collectAsStateWithLifecycle()
+    val providersVersion by NewTaskModelLists.version.collectAsStateWithLifecycle()
+    RelayedModelRecovery(coreClient, state, project, catalog)
     LaunchedEffect(project?.ref, providersVersion, catalog.connectionOf(catalog.environment(project?.environmentId.orEmpty()))?.phase) {
         val ready = project ?: return@LaunchedEffect
         if (state.project != ready.ref) store.update(requestId) { it.copy(project = ready.ref) }
@@ -318,7 +318,7 @@ fun NewTaskDraftScreen(
         val effectiveSelection = state.resolveSendSelection(project.ref, deferred = isNewTaskDeliveryDeferred(environment?.fleet != null, connected))
         val modelsSettled = modelsForProject && (state.models is NewTaskLoad.Loaded || state.models is NewTaskLoad.Failed)
         val uploadEnvironmentId = environment?.fleet?.transportEnvironmentId ?: project.environmentId
-        if (effectiveSelection == null && modelsSettled) {
+        if (effectiveSelection == null && modelsSettled && state.missingSelection(project.ref) == null) {
             NoModelDraft(
                 requestId = requestId,
                 uploadEnvironmentId = uploadEnvironmentId,
@@ -370,6 +370,7 @@ fun NewTaskDraftScreen(
         // RN disables Send while a guard blocks the start and says why (review finding 8, pass 6 N7-201).
         val sendGate = newTaskSendGate(state, project, catalog)
         val sendBlockedReason = sendGate.reason ?: sendGate.blockedModel?.let { modelBlockText(it) ?: stringResource(R.string.b25a1_model_unavailable, it.provider) }
+            ?: sendGate.missingModel?.let { stringResource(R.string.b25a1_model_not_offered, it.modelLabel.ifBlank { it.modelId }) }
         sendBlockedReason?.let { reason ->
             Text(reason, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted, modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp))
         }
@@ -401,7 +402,7 @@ fun NewTaskDraftScreen(
                 )
             }
         }
-        val activeSelection = effectiveSelection ?: ComposerSelection()
+        val activeSelection = effectiveSelection ?: sendGate.missingModel ?: ComposerSelection()
         val availableModels = if (modelsForProject) state.availableModels else emptyList()
         val isFleetTarget = environment?.fleet != null
         NewTaskDraftComposerBar(

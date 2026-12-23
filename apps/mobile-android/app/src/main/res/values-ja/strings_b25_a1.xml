@@ -11,4 +11,7 @@
     <string name="b25a1_no_first_commit">最初のコミットなしで作成しました</string>
     <string name="b25a1_create_branch_failed">ブランチを作成できませんでした</string>
     <string name="b25a1_model_unavailable">%1$s はコンピューターで利用できません</string>
+    <string name="b25a1_model_not_offered">%1$s は現在コンピューターで提供されていません。別のモデルを選ぶか、後でもう一度お試しください。</string>
+    <string name="b25a1_publish_checking">このコンピューターの GitHub を確認中…</string>
+    <string name="b25a1_publish_not_ready">このコンピューターでは GitHub の準備ができていません。そこでサインインするか、これをオフにしてください。</string>
 </resources>
