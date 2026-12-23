@@ -205,13 +205,18 @@ reading. Everything but the last point is fixed, with a test that fails without 
 - Round 2 at 8e4eb7e9e5: PASS, 0 P0, 0 P1. Its reproductions of the P1 and P2s now show the fixed behaviour. Only this devlog changed after it.
 - After round 2, found by the web unit suite once goat2 was merged in: the P3 fix for partial caches skipped every direct save until the
   first card sync, so a cold start that ended early lost its projects and transcripts. Now only a reset holds saves back, until
-  the cards are complete again. A client test covers the cold start.
+  the next catch-up. A client test covers the cold start. With several machines resetting at once, the first one's catch-up ends
+  the hold, so a copy can miss another machine's cards until the next save (P3, open).
+- Round 3 at 53aca6af75, with goat2 merged in: PASS, 0 P0, 0 P1. Only this devlog changed after it.
 - Open (P3): every page load counts as use, so a parked page that reloads itself more often than every 90 s is never throttled.
 
 ## Checks on the reviewed code
 - Client 3,378 tests, web unit 10,098 tests, typecheck of web, desktop and client, ratchets, frontend layers, lint, entry bundle, parity
   and discipline: pass. The web unit suite had run at 4dcae347fc only, on the wrong ground that no web source changed after it: its
-  tests run the client package, and two of them failed on the review fix described above. The merged tree runs all of it again.
+  tests run the client package, and two of them failed on the review fix described above. 
+- On the merged tree at 53aca6af75: client 3,725 and web unit 10,294 pass, with typecheck, ratchets, lint, entry bundle, parity and
+  discipline. Desktop: 2,279 pass, 1 fail (the Linux file name expectation), 8 skipped. Web browser: 1,352 pass, 2 fail. The counts
+  below are from before the merge.
 - Web browser suite, 1,335 tests, two full runs on a busy machine (load average up to 49): 2 and then 6 failures, no test in both. All
   eight files pass three times out of three on their own.
 - Desktop suite: 2,274 pass, 2 fail, 8 skipped. One failure expects Linux file names and fails on macOS without this change. The other
@@ -221,5 +226,5 @@ reading. Everything but the last point is fixed, with a test that fails without 
 ## Bundle ceiling
 After the merge of goat2 at a6f83724d8 the first frame of "bots with a worker panel" is 2,599,940 B gzip, 940 B over its ceiling of
 2,599,000 B. goat2 alone is at 2,598,410 B, 590 B below it; this change adds about 1.5 KB there (the lazy cache write, the reset and
-rest rules, the bounded maps). All of it runs in the first frame, so none of it can load later. The ceiling of that one start state
+rest rules, the bounded maps). All of it sits in modules the first frame imports, so none of it can load later. The ceiling of that one start state
 goes up by 2,000 B (0.08%) to 2,601,000 B. The other ceilings stay.
