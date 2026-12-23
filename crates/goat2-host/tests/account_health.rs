@@ -9,8 +9,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use goat2_contracts::{
-    AccountClosedReason, AccountHealthStatus, ClientFrame, ModelSelection, ProviderAccountHealth,
-    ThreadId, ThreadKind,
+    AccountClosedReason, AccountHealthStatus, ClientFrame, InputMode, ModelSelection,
+    ProviderAccountHealth, ThreadId, ThreadKind,
 };
 use goat2_engine_api::{AccountErrorCode, AccountSignal, EngineEvent};
 use goat2_host::api::WsHost;
@@ -216,4 +216,53 @@ async fn a_failed_sign_out_moves_nothing() {
             .driver_default_accounts
             .is_empty()
     );
+}
+
+/// A stated reset outlives the turn that ran when the limit was met, and ends with the next one that completes.
+#[tokio::test]
+async fn a_turn_started_after_a_stated_limit_reopens_the_account() {
+    let (host, fake, _dir) = setup().await;
+    let running = running_thread(&host, &fake, "codex").await;
+    let in_six_days = goat2_engine_api::now_ms() + 6 * 24 * 3_600_000;
+    let signal = AccountSignal {
+        reset_at_ms: Some(in_six_days),
+        ..AccountSignal::of(AccountErrorCode::UsageLimit)
+    };
+    fake.emit(&running, EngineEvent::AccountSignal { signal });
+    let cooling =
+        || health(&host, "codex").is_some_and(|h| h.status == AccountHealthStatus::Cooldown);
+    eventually("the account cools down", cooling).await;
+    assert!(fake.finish_turn(&running, "done"));
+    let idle = || {
+        host.store()
+            .card(&running)
+            .is_some_and(|card| card.active_run_id.is_none())
+    };
+    eventually("the first run ends", idle).await;
+    assert!(cooling(), "that turn started before the limit");
+
+    host.command(ClientFrame::SendInput {
+        machine: None,
+        context_records: None,
+        req_id: "again".into(),
+        client_request_id: "again".into(),
+        thread_id: running.clone(),
+        text: "again".into(),
+        mode: InputMode::Followup,
+        attachments: None,
+        workspace_strategy: None,
+        expected_pool_owner: None,
+        model_override: None,
+    })
+    .await
+    .unwrap();
+    eventually("the next turn runs", || {
+        fake.active_turn(&running).is_some()
+    })
+    .await;
+    assert!(fake.finish_turn(&running, "done"));
+    eventually("a later turn reopens the account", || {
+        health(&host, "codex").is_none()
+    })
+    .await;
 }

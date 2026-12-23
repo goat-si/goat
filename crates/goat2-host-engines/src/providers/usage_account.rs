@@ -13,6 +13,11 @@ use goat2_contracts::{ProviderProbeResult, ServerProviderAuthStatus, UsageAccoun
 /// by email alone (that key would change once the id arrives).
 const ACCOUNT_SCOPED_DRIVERS: &[&str] = &["codex"];
 
+/// Whether an account of driver is known only with the provider's account id.
+pub(super) fn needs_account_id(driver: &str) -> bool {
+    ACCOUNT_SCOPED_DRIVERS.contains(&driver)
+}
+
 /// An instance's signed-in email (trimmed, lowercased) and the workspace id the first probe that
 /// named it reported (None when that probe named none).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -108,7 +113,7 @@ pub(super) fn identity<'a>(
         .filter_map(|(seq, account)| non_blank(account).map(|account| (seq, account)))
         .max_by_key(|(seq, _)| *seq)
         .map(|(_, account)| account);
-    if account.is_none() && ACCOUNT_SCOPED_DRIVERS.contains(&driver) {
+    if account.is_none() && needs_account_id(driver) {
         return None;
     }
     let scope = account.or(non_blank(workspace));

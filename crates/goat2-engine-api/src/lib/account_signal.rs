@@ -98,6 +98,8 @@ const MARKERS: &[(C, &[&str])] = &[
             "projectspendlimitexceeded",
             "organizationspendlimitexceeded",
             "gatewayspendlimitexceeded",
+            "workspace_owner_usage_limit_reached",
+            "workspace_member_usage_limit_reached",
         ],
     ),
     (
@@ -111,7 +113,6 @@ const MARKERS: &[(C, &[&str])] = &[
         C::BillingRequired,
         &[
             "billing_error",
-            "payment required",
             "credit balance is too low",
             "insufficient_quota",
             "needs billing or credits",
@@ -176,12 +177,35 @@ impl AccountSignal {
         }
     }
 
-    /// Reads a provider error. None when it says nothing about the account. No text is kept.
+    /// Reads a provider error. None when it says nothing about the account. No text is kept. A refusal (HTTP
+    /// 401, 402 or 403) counts only from http_status or a field of data: error text can quote a tool's or a
+    /// web page's own refusal.
     pub fn from_error(
         http_status: Option<u16>,
         texts: &[&str],
         data: Option<&Value>,
         now_ms: i64,
+    ) -> Option<Self> {
+        Self::read(http_status, texts, data, now_ms, false)
+    }
+
+    /// [Self::from_error] for a provider that states its refusals only in the error text. The host must not
+    /// close an account for long on one of them.
+    pub fn from_error_text(
+        http_status: Option<u16>,
+        texts: &[&str],
+        data: Option<&Value>,
+        now_ms: i64,
+    ) -> Option<Self> {
+        Self::read(http_status, texts, data, now_ms, true)
+    }
+
+    fn read(
+        http_status: Option<u16>,
+        texts: &[&str],
+        data: Option<&Value>,
+        now_ms: i64,
+        refusals_in_text: bool,
     ) -> Option<Self> {
         let mut all = String::new();
         for text in texts {
@@ -193,9 +217,9 @@ impl AccountSignal {
             facts.walk(data, 0, &mut budget, &mut all);
         }
         let lower = all.to_ascii_lowercase();
-        let status = http_status
-            .or(facts.status)
-            .or_else(|| stated_status(&lower));
+        let status = http_status.or(facts.status).or_else(|| {
+            stated_status(&lower).filter(|status| refusals_in_text || matches!(status, 429 | 529))
+        });
         let refused = matches!(status, Some(401 | 403)) || word(&lower, "permission_denied");
         let mut code = MARKERS
             .iter()

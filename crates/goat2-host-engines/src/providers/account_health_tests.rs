@@ -288,7 +288,7 @@ fn a_terminal_error_closes_at_once_and_a_later_limit_does_not_reopen_it() {
         ..facts("codex", None)
     };
     assert_eq!(evaluate(&book, &later).status, S::Open);
-    assert!(book.worked("codex", None));
+    assert!(book.worked("codex", None, NOW - 1));
     assert_eq!(evaluate(&book, &facts("codex", None)).status, S::Open);
 }
 
@@ -307,8 +307,107 @@ fn a_stated_reset_replaces_an_estimate_and_never_the_other_way() {
     assert_eq!(until(&book), at(NOW + 30_000));
     book.record("grok", "grok", read("quota exceeded, retry after 2h"), NOW);
     assert_eq!(until(&book), at(NOW + 2 * HOUR));
-    // A turn that began before the limit and ended after it does not lift a stated reset.
-    assert!(!book.worked("grok", None));
+}
+
+#[test]
+fn a_short_stated_wait_never_shortens_a_long_limit() {
+    let mut book = CooldownBook::default();
+    let until = |book: &CooldownBook| evaluate(book, &facts("codex", None)).cooldown_until;
+    let read = |text: &str| classify("codex", None, &signal(Some(429), text), NOW).unwrap();
+    let long = Some(goat2_engine_api::rfc3339_ms(NOW + 5 * 24 * HOUR));
+    book.record(
+        "codex",
+        "codex",
+        read("usageLimitExceeded, retry after 5d"),
+        NOW,
+    );
+    assert!(!book.record("codex", "codex", read("retry after 2s"), NOW + 10));
+    assert_eq!(until(&book), long);
+    // The account refused again at NOW + 10: a turn that started before that proves nothing.
+    assert!(!book.worked("codex", None, NOW + 5));
+    assert_eq!(until(&book), long);
+    assert!(book.worked("codex", None, NOW + 11));
+    assert_eq!(until(&book), None);
+}
+
+#[test]
+fn only_a_turn_that_started_after_a_stated_limit_ends_it() {
+    let mut book = CooldownBook::default();
+    let limit = signal(Some(429), "retry after 6d");
+    let limit = classify("claudeAgent", None, &limit, NOW).unwrap();
+    book.record("claudeAgent", "claudeAgent", limit, NOW);
+    assert!(!book.worked("claudeAgent", None, NOW - 1));
+    assert!(book.worked("claudeAgent", None, NOW + 1));
+    let open = evaluate(&book, &facts("claudeAgent", None));
+    assert_eq!(open.status, S::Open);
+}
+
+fn claude_usage(at: i64, windows: &[(&str, f64)]) -> ProviderUsageSnapshot {
+    let windows: Vec<_> = windows
+        .iter()
+        .map(|(id, used)| {
+            json!({"id": id, "kind": if *id == "five_hour" { "session" } else { "weekly" }, "label": id,
+                "usedPercent": used, "resetsAt": goat2_engine_api::rfc3339_ms(NOW + 100 * HOUR)})
+        })
+        .collect();
+    serde_json::from_value(json!({
+        "providerInstanceId": "claudeAgent", "checkedAt": goat2_engine_api::rfc3339_ms(at),
+        "windows": windows,
+    }))
+    .unwrap()
+}
+
+#[test]
+fn a_newer_claude_reading_ends_only_the_limits_it_shows_free() {
+    let with = |bucket: Option<&str>| {
+        let mut book = CooldownBook::default();
+        let signal = signal(None, "usage limit reached, retry after 6d").with_bucket(bucket);
+        let verdict = classify("claudeAgent", None, &signal, NOW).unwrap();
+        book.record("claudeAgent", "claudeAgent", verdict, NOW);
+        book
+    };
+    let ends = |bucket, at, windows: &[(&str, f64)]| {
+        with(bucket).note_reading("claudeAgent", &claude_usage(at, windows), NOW + 2)
+    };
+    let free = [
+        ("five_hour", 12.0),
+        ("seven_day", 30.0),
+        ("seven_day_opus", 100.0),
+    ];
+    assert!(ends(None, NOW + 1, &free));
+    assert!(ends(Some("five_hour"), NOW + 1, &free));
+    assert!(
+        !ends(Some("five_hour"), NOW - 1, &free),
+        "read before the limit"
+    );
+    assert!(
+        !ends(Some("five_hour"), NOW + 1, &free[1..]),
+        "not in the reading"
+    );
+    assert!(!ends(Some("seven_day_opus"), NOW + 1, &free));
+    assert!(!ends(
+        None,
+        NOW + 1,
+        &[("five_hour", 100.0), ("seven_day", 30.0)]
+    ));
+}
+
+#[test]
+fn an_account_key_learned_after_the_cooldown_is_written() {
+    let mut book = CooldownBook::default();
+    let quiet = book.revision();
+    book.note_account("codex", "acct1_a");
+    assert_eq!(
+        book.revision(),
+        quiet,
+        "nothing to write without a cooldown"
+    );
+    let mut book = CooldownBook::default();
+    let limit = classify("codex", None, &signal(None, "usageLimitExceeded"), NOW).unwrap();
+    book.record("codex", "codex", limit, NOW);
+    let saved = book.revision();
+    book.note_account("codex", "acct1_a");
+    assert_ne!(book.revision(), saved);
 }
 
 #[test]
@@ -552,6 +651,7 @@ fn candidate(id: &str, closed: Option<R>, api_key: bool) -> AccountCandidate {
         instance_id: id.to_owned(),
         health,
         api_key,
+        offers_model: true,
     }
 }
 
@@ -644,21 +744,50 @@ fn accounts_are_the_same_by_email_and_workspace_only() {
             })
             .unwrap()
     };
+    let same = |driver: &str, a: &ServerProviderAuth, b: &ServerProviderAuth| {
+        let sign_in = |auth| SignIn {
+            auth,
+            account_id: None,
+        };
+        same_account(driver, sign_in(a), sign_in(b))
+    };
     let one = auth(Some("Me@Example.com "), Some("w1"));
-    assert!(same_account(
-        "codex",
-        &one,
-        &auth(Some("me@example.com"), Some("w1"))
-    ));
-    assert!(!same_account(
-        "codex",
-        &one,
-        &auth(Some("me@example.com"), Some("w2"))
-    ));
-    assert!(!same_account("codex", &auth(None, None), &auth(None, None)));
-    let mut custom = one.clone();
-    custom.endpoint = Some("http://127.0.0.1:1".into());
-    assert!(!same_account("codex", &one, &custom));
+    for driver in ["claudeAgent", "codex"] {
+        assert!(same(
+            driver,
+            &one,
+            &auth(Some("me@example.com"), Some("w1"))
+        ));
+        assert!(!same(
+            driver,
+            &one,
+            &auth(Some("me@example.com"), Some("w2"))
+        ));
+        assert!(!same(driver, &auth(None, None), &auth(None, None)));
+        let mut custom = one.clone();
+        custom.endpoint = Some("http://127.0.0.1:1".into());
+        assert!(!same(driver, &one, &custom));
+    }
+}
+
+/// One email, a personal account and a Team workspace: only the account id tells them apart.
+#[test]
+fn codex_accounts_of_one_email_are_the_same_only_by_account_id() {
+    let auth: ServerProviderAuth =
+        serde_json::from_value(json!({"status": "authenticated", "email": "me@example.com"}))
+            .unwrap();
+    let same = |driver, a, b| {
+        let sign_in = |account_id| SignIn {
+            auth: &auth,
+            account_id,
+        };
+        same_account(driver, sign_in(a), sign_in(b))
+    };
+    assert!(!same("codex", Some("personal"), Some("team")));
+    assert!(!same("codex", None, None), "not known yet");
+    assert!(!same("codex", Some("personal"), None));
+    assert!(same("codex", Some("team"), Some(" team ")));
+    assert!(same("claudeAgent", None, None));
 }
 
 #[test]
@@ -672,10 +801,14 @@ fn a_reading_with_plan_usage_left_ends_a_used_up_quota_but_not_a_request_pause()
         read("usageLimitExceeded retry after 3h"),
         NOW,
     );
-    assert!(book.limits_cleared("codex"), "an earned reset was redeemed");
+    let left = codex_usage(10.0, json!(null));
+    assert!(
+        book.note_reading("codex", &left, NOW),
+        "an earned reset was redeemed"
+    );
     assert_eq!(of(&book), None);
     // Percentages say nothing about how fast requests may come.
     book.record("codex", "codex", read("rateLimitExceeded"), NOW);
-    assert!(!book.limits_cleared("codex"));
+    assert!(!book.note_reading("codex", &left, NOW));
     assert_eq!(of(&book), Some(R::RateLimited));
 }

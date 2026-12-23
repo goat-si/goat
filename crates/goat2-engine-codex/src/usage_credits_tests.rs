@@ -55,6 +55,8 @@ fn depleted_or_capped_credits_cannot_be_spent() {
     for extra in [
         json!({"rateLimitReachedType": "workspace_owner_credits_depleted"}),
         json!({"rateLimitReachedType": "workspace_member_credits_depleted"}),
+        json!({"rateLimitReachedType": "workspace_owner_usage_limit_reached"}),
+        json!({"rateLimitReachedType": "workspace_member_usage_limit_reached"}),
         json!({"spendControlReached": true}),
     ] {
         let mut value = json!({"credits": {"hasCredits": true, "unlimited": true}});

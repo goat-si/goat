@@ -292,7 +292,38 @@ pub fn resolve_rate_limit_stop(
         })
 }
 
-/// What a `session/prompt` error says about the account. `auth`: the flavor read it as a refused sign-in;
+/// The JSON-RPC code of ACP's "authentication required".
+const AUTH_REQUIRED_CODE: i32 = -32000;
+
+/// Whether the agent's message is itself a refused sign-in: its first sentence says that and nothing else. A
+/// message that only quotes one (a tool or an MCP server that was refused) is not.
+fn states_refused_sign_in(message: &str) -> bool {
+    let first = message
+        .split(['.', ',', '\n'])
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    matches!(
+        first.as_str(),
+        "auth_required"
+            | "authentication required"
+            | "authentication failed"
+            | "unauthenticated"
+            | "unauthorized"
+            | "not authenticated"
+            | "not logged in"
+            | "not signed in"
+            | "login required"
+            | "sign in required"
+            | "invalid api key"
+            | "invalid_api_key"
+            | "token expired"
+    )
+}
+
+/// What a `session/prompt` error says about the account. `auth`: the flavor read it as a refused sign-in
+/// (some look for a word anywhere in the text, so the error must also be one by its code or its own words);
 /// `usage_limit`: as a used-up limit, with the reset it found.
 pub(crate) fn prompt_account_signal(
     driver: &str,
@@ -305,8 +336,14 @@ pub(crate) fn prompt_account_signal(
     let status = u16::try_from(error.code)
         .ok()
         .filter(|s| (400..600).contains(s));
-    let mut read =
-        AccountSignal::from_error(status, &[&error.message], error.data.as_ref(), now_ms);
+    // Antigravity names 401 and 403 only in its text, and they pause it for a minute at most.
+    let read_error = if driver == "antigravity" {
+        AccountSignal::from_error_text
+    } else {
+        AccountSignal::from_error
+    };
+    let mut read = read_error(status, &[&error.message], error.data.as_ref(), now_ms);
+    let auth = auth && (error.code == AUTH_REQUIRED_CODE || states_refused_sign_in(&error.message));
     if driver == "grok"
         && error.code == GROK_RATE_LIMIT_CODE
         && read.as_ref().is_none_or(|s| s.code.is_none())
@@ -431,6 +468,49 @@ mod tests {
             read("fx", &error(-32603, "file not found", None), false),
             None
         );
+    }
+
+    /// A prompt error can carry a tool's own refusal. Grok and Cursor also look for such words anywhere in the
+    /// text, so their verdict alone closes nothing.
+    #[test]
+    fn a_refusal_a_tool_met_does_not_close_the_account() {
+        let read = |driver, code, message: &str, data, auth| {
+            let error = PromptError {
+                code,
+                message: message.into(),
+                data,
+            };
+            prompt_account_signal(driver, &error, auth, None, 0)
+        };
+        for driver in ["grok", "fx", "cursor"] {
+            for text in [
+                "MCP server github failed: HTTP 401 Unauthorized",
+                "tool web_fetch failed: HTTP 403 forbidden",
+                "Internal error: gh is not logged in",
+            ] {
+                assert_eq!(
+                    read(driver, -32603, text, None, true),
+                    None,
+                    "{driver} {text}"
+                );
+                let data = Some(json!({"details": text}));
+                assert_eq!(read(driver, -32603, "Internal error", data, true), None);
+            }
+        }
+        // The agent's own refusals still count.
+        let refused = |code, message, data| {
+            read("grok", code, message, data, true).and_then(|s| s.http_status)
+        };
+        assert_eq!(refused(-32000, "Authentication required", None), Some(401));
+        assert_eq!(refused(401, "x", None), Some(401));
+        assert_eq!(refused(-32603, "Unauthorized.", None), Some(401));
+        assert_eq!(
+            refused(-32603, "x", Some(json!({"status": 403}))),
+            Some(403)
+        );
+        // Antigravity states a passing refusal only in its text.
+        let agy = read("antigravity", -32603, "HTTP 403 forbidden", None, false);
+        assert_eq!(agy.unwrap().http_status, Some(403));
     }
 
     #[test]

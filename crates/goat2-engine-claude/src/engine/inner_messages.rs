@@ -760,9 +760,6 @@ impl Inner {
             outcome = TurnOutcome::Failed { reason: text };
         }
         if !account_switch_refusal && matches!(outcome, TurnOutcome::Failed { .. }) {
-            let reset_at = usage_limit_reset_at
-                .clone()
-                .or_else(|| self.cached_usage_limit_reset_at());
             let mut signal = results::account_signal(
                 message,
                 auth_failure || api_key_refused,
@@ -778,11 +775,9 @@ impl Inner {
             if usage_limit_emitted && limit {
                 signal = None;
             } else if limit || (signal.is_none() && usage_limit && !usage_limit_emitted) {
-                signal = Some(
-                    signal
-                        .unwrap_or_else(|| goat2_engine_api::AccountSignal::usage_limit(None))
-                        .with_reset_at(reset_at.as_deref()),
-                );
+                let bare =
+                    signal.unwrap_or_else(|| goat2_engine_api::AccountSignal::usage_limit(None));
+                signal = Some(self.with_account_window(bare));
             }
             if let Some(signal) = signal {
                 self.emit(EngineEvent::AccountSignal { signal });

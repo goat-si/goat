@@ -99,7 +99,9 @@ fn waits_follow_the_order_retry_info_then_metadata_then_prose() {
 
 #[test]
 fn a_status_is_read_from_data_or_named_text_only() {
-    let status = |text: &str| read(None, text).and_then(|s| s.http_status);
+    let status = |text: &str| {
+        AccountSignal::from_error_text(None, &[text], None, NOW).and_then(|s| s.http_status)
+    };
     assert_eq!(status("HTTP 429"), Some(429));
     assert_eq!(status("401 Unauthorized"), Some(401));
     assert_eq!(status("API Error: 402 payment"), Some(402));
@@ -134,4 +136,32 @@ fn a_bucket_is_a_plain_name() {
     let of = |b| AccountSignal::default().with_bucket(Some(b)).bucket;
     assert_eq!(of("seven_day_opus").as_deref(), Some("seven_day_opus"));
     assert_eq!(of("Some provider text"), None);
+}
+
+/// Error text can quote a tool's or a web page's own refusal: only a structured status counts.
+#[test]
+fn a_refusal_quoted_in_error_text_says_nothing_about_the_account() {
+    for text in [
+        "MCP server github failed: HTTP 401 Unauthorized",
+        "tool output: status: 403 forbidden, token revoked",
+        "fetch failed with 402 Payment Required",
+    ] {
+        assert_eq!(read(None, text), None, "{text}");
+    }
+    assert_eq!(read(Some(401), "x").unwrap().http_status, Some(401));
+    assert_eq!(read(None, "HTTP 429").unwrap().http_status, Some(429));
+}
+
+#[test]
+fn a_reached_workspace_spend_limit_is_a_spend_limit() {
+    for text in [
+        "workspace_owner_usage_limit_reached",
+        "workspace_member_usage_limit_reached",
+    ] {
+        assert_eq!(
+            read(None, text).unwrap().code,
+            Some(C::SpendLimit),
+            "{text}"
+        );
+    }
 }

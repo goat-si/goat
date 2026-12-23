@@ -305,14 +305,20 @@ pub fn credits(snapshot: &RateLimitSnapshot) -> Option<ProviderCreditsSnapshot> 
         return None;
     }
     let credits = snapshot.credits.as_ref()?.as_ref()?;
+    let reached = snapshot
+        .rate_limit_reached_type
+        .as_ref()
+        .and_then(|t| t.as_deref());
     let depleted = matches!(
-        snapshot
-            .rate_limit_reached_type
-            .as_ref()
-            .and_then(|t| t.as_deref()),
+        reached,
         Some("workspace_owner_credits_depleted" | "workspace_member_credits_depleted")
     );
-    let spend_limit = snapshot.spend_control_reached == Some(Some(true));
+    // Codex names the workspace's spend limit a usage limit (GOAT 1 codexUsageLimits.ts:204).
+    let spend_limit = snapshot.spend_control_reached == Some(Some(true))
+        || matches!(
+            reached,
+            Some("workspace_owner_usage_limit_reached" | "workspace_member_usage_limit_reached")
+        );
     Some(ProviderCreditsSnapshot {
         has_credits: credits.has_credits && !depleted && !spend_limit,
         unlimited: credits.unlimited,

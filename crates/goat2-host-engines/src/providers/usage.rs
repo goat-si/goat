@@ -302,15 +302,24 @@ pub(super) fn forget_usage(state: &mut State, instance_id: &str) {
     state.health.bump_generation(instance_id);
 }
 
-/// Codex says when its limits are free again before their stated reset (an earned reset was redeemed): the
-/// cooldown they caused ends with it.
+/// A reading can show that a used-up quota is over before its stated reset ([account_health]).
 fn note_reading(state: &mut State, usage: &goat2_contracts::ProviderUsageSnapshot) {
-    let id = usage.provider_instance_id.as_str();
-    if account_select::driver_of(state, id).as_deref() == Some("codex")
-        && account_health::shows_no_spent_window("codex", usage, goat2_engine_api::now_ms())
-    {
-        state.health.limits_cleared(id);
+    if let Some(driver) = account_select::driver_of(state, usage.provider_instance_id.as_str()) {
+        let now = goat2_engine_api::now_ms();
+        state.health.note_reading(&driver, usage, now);
     }
+}
+
+/// The account id the provider sent last with this instance's limits.
+pub(super) fn reported_account_id<'a>(state: &'a State, instance_id: &str) -> Option<&'a str> {
+    state
+        .usage
+        .iter()
+        .filter(|((instance, _), _)| instance == instance_id)
+        .filter_map(|((_, account), (seq, _, _))| Some((*seq, account.as_deref()?.trim())))
+        .filter(|(_, account)| !account.is_empty())
+        .max_by_key(|(seq, _)| *seq)
+        .map(|(_, account)| account)
 }
 
 pub(super) fn sanitize_usage_status_detail(detail: Option<String>) -> Option<String> {

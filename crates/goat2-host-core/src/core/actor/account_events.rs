@@ -6,12 +6,15 @@ impl Actor {
     /// Hands an engine's account signal, and the proof that a completed turn gives, to the providers module,
     /// with the sign-in the session started on and the model it runs.
     pub(super) fn note_account_event(&self, event: &EngineEvent) {
-        let signal = match event {
-            EngineEvent::AccountSignal { signal } => Some(signal),
-            EngineEvent::TurnFinished {
-                turn_id,
-                outcome: TurnOutcome::Done,
-            } if matches!(&self.phase, Phase::Running(run) if run.turn_id == *turn_id) => None,
+        let (signal, started_ms) = match (event, &self.phase) {
+            (EngineEvent::AccountSignal { signal }, _) => (Some(signal), 0),
+            (
+                EngineEvent::TurnFinished {
+                    turn_id,
+                    outcome: TurnOutcome::Done,
+                },
+                Phase::Running(run),
+            ) if run.turn_id == *turn_id => (None, run.started_ms),
             _ => return,
         };
         let Some(session) = self.session.as_ref() else {
@@ -32,7 +35,15 @@ impl Actor {
             Some(signal) => {
                 providers.record_account_signal(&self.host, id, epoch, model.as_deref(), signal);
             }
-            None => providers.record_account_worked(&self.host, id, epoch, model.as_deref()),
+            None => {
+                providers.record_account_worked(
+                    &self.host,
+                    id,
+                    epoch,
+                    model.as_deref(),
+                    started_ms,
+                );
+            }
         }
     }
 }

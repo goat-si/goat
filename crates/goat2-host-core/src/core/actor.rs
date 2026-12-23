@@ -243,6 +243,8 @@ mod checkpoint_stop_tests;
 struct ActiveRun {
     run_id: RunId,
     turn_id: String,
+    /// When the engine took the turn (ms since the epoch).
+    started_ms: i64,
     permit: RunPermit,
     /// The actual settings of the turn. Changes to the card apply to subsequent turns.
     settings: Box<TurnSettings>,
