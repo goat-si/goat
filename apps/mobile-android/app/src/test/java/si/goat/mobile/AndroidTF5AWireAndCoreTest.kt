@@ -1,5 +1,10 @@
 package si.goat.mobile
 
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -1372,7 +1377,8 @@ class AndroidTF5AWireAndCoreTest {
                 ),
             ),
         )
-        assertEquals(CoreActionResult.Accepted, sendResult)
+        assertFalse("The message is saved: $sendResult", sendResult is CoreActionResult.Rejected)
+        awaitSentInput(bridge)
 
         // Loading the sent photo by remote peer environmentId MUST hit optimistic cache immediately
         val loaded = client.loadThreadAttachment(
@@ -1428,5 +1434,10 @@ class AndroidTF5AWireAndCoreTest {
         assertEquals(1, snap.threads.size)
         assertEquals("Cached Hot Shell Thread", snap.threads.single().title)
         assertEquals("Studio Frame0", snap.threads.single().environmentName)
+    }
+
+    /** The file is read on a real thread, and the wait for the answer runs on the test's clock. */
+    private suspend fun TestScope.awaitSentInput(bridge: FakeNativeClientBridge) = withContext(Dispatchers.Default) {
+        withTimeout(5_000) { while (bridge.sentRpcs.toList().none { it.method == "send_input" }) delay(5) }
     }
 }

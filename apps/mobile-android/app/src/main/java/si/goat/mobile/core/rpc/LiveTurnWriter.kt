@@ -10,7 +10,7 @@ import si.goat.mobile.features.threads.ThreadFeedItem
 /** Puts what the agents write right now into the threads that phones show: [text] holds the words, the snapshots hold the rows. */
 internal class LiveTurnWriter(
     private val threadFlows: ConcurrentHashMap<String, MutableStateFlow<ThreadDetailSnapshot?>>,
-    private val shownFlows: ConcurrentHashMap<String, MutableStateFlow<String>>,
+    shownFlows: ConcurrentHashMap<String, MutableStateFlow<String>>,
     private val clockMs: () -> Long,
 ) {
     val text = LiveTurnText(shownFlows)
@@ -86,7 +86,7 @@ internal class LiveTurnWriter(
         if (hasAnswer) {
             // Text that names no item ends with any answer.
             text.finish(scopedId, "", null)
-            if (text.rowIds(scopedId).isEmpty()) shownFlows[scopedId]?.value = ""
+            if (text.rowIds(scopedId).isEmpty()) text.clearShown(scopedId)
         }
         return rows
     }

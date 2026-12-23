@@ -212,6 +212,9 @@ fun FilesBrowserScreen(
         null
     }
 
+    val gitStatus = rememberFileGitStatus(coreClient, viewModel::resolveLiveFilesTarget, revision = state.snapshot?.visibleEntries)
+    val lineComments = rememberFileLineComments(coreClient, threadId, viewModel::resolveLiveFilesTarget)
+    CompositionLocalProvider(LocalFileGitStatus provides gitStatus, LocalFileLineComments provides lineComments) {
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -513,6 +516,7 @@ fun FilesBrowserScreen(
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
         }
+    }
     }
 
     if (newFolderDialogOpen && effectiveCreateFolder != null) {

@@ -28,6 +28,8 @@ interface ThreadExtendedActionsClient {
         threadId: String,
         targetRunId: String,
         newText: String? = null,
+        /** The same for every try of one edit. Null makes a new one. */
+        clientRequestId: String? = null,
     ): CoreActionResult = CoreActionResult.Unavailable("Branch rewind is not supported.")
 
     suspend fun switchThreadBranch(threadId: String, targetRunId: String): CoreActionResult =

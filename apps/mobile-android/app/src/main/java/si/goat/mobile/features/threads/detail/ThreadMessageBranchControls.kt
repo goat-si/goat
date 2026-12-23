@@ -31,6 +31,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -62,7 +63,9 @@ internal fun rememberThreadBranchControls(
     draftStore: ThreadDraftStore?,
     onOpenThread: ((String) -> Unit)?,
 ): ThreadBranchController {
+    val context = LocalContext.current
     val controller = remember(session) {
+        ThreadBranchRequests.attach(context)
         ThreadBranchController.of(session) {
             ThreadBranchController(
                 coreClient = session.coreClient, threadKey = session.threadKey, scope = session.scope, drafts = draftStore,

@@ -164,7 +164,7 @@ internal class LiveGoatCoreClientRuntime(
         isAttachedSocketCurrent = { envId, socketId -> attachedSockets[envId]?.socketId == socketId },
         resolveRouteTarget = ::resolveRouteTarget, activeEnvironmentIdProvider = { activeEnvironmentId },
         resolveTransportAndMachine = { resolveTransportAndMachine(it) }, monotonicOutboxGeneration = ::monotonicOutboxGeneration,
-        performCanonicalRpc = { envId, method, params, cid -> performCanonicalRpc(envId, method, params, cid) }, clockMs = clockMs,
+        performCanonicalRpc = { envId, method, params, cid -> performCanonicalRpc(envId, method, params, cid) }, clockMs = clockMs, scope = scope,
     )
 
     /** Restarts the card lists once "Clear caches" removed the saved ones. */

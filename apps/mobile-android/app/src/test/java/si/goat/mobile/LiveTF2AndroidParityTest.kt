@@ -16,6 +16,10 @@ import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.LifecycleOwner
 import java.io.ByteArrayInputStream
 import java.io.File
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -369,9 +373,10 @@ class LiveTF2AndroidParityTest {
             selection = ComposerSelection(),
             attachments = listOf(localPickerPhoto),
         )
+        assertFalse("The message is saved: $result", result is CoreActionResult.Rejected)
+        // The file is read on a real thread, and the wait for the answer runs on the test's clock.
+        withContext(Dispatchers.Default) { withTimeout(5_000) { while (bridge.sentRpcs.toList().none { it.method == "send_input" }) delay(5) } }
         runCurrent()
-
-        assertEquals(CoreActionResult.Accepted, result)
         val uploadRpc = bridge.sentRpcs.lastOrNull { it.method == "create_attachment_upload_url" }
         assertNotNull("Expected create_attachment_upload_url routed via hub env-mbp", uploadRpc)
         // Closed wire frame `closed_create_attachment_upload_url` forbids `machine` and omits remote `threadId` (unbound draft on hub).

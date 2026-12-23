@@ -333,4 +333,9 @@ data class ThreadDetailSnapshot(
     val hasLoadedHistory: Boolean = true,
     /** Non-null when `read_page` failed while uncached (distinct from offline). */
     val loadError: String? = null,
+    /** What the thread showed when its computer began the log anew. It stays until the new log says something. */
+    val outdated: ThreadOutdatedRows? = null,
 )
+
+/** The rows and turns of a log that is gone. */
+data class ThreadOutdatedRows(val itemIds: Set<String>, val runIds: Set<String>)

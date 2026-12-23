@@ -76,6 +76,8 @@ internal fun ThreadComposerSection(
     ref: GoatThreadRef,
     /** Outlives the composition, so a send in progress is not cut off by leaving the thread. */
     scope: CoroutineScope,
+    /** The cards of open requests. They share the height of the other bars. */
+    requests: @Composable () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val feedSliceFlow = remember(feedController) {
@@ -91,6 +93,7 @@ internal fun ThreadComposerSection(
         if (state.hasSnapshot) providerSubagentThread(coreClient, threadKey, feedSlice.canOperateThread) else null
     }
     if (providerSubagent != null) {
+        requests()
         ThreadProviderSubagentBar(
             modelLabel = state.composerSelection.modelLabel.ifBlank { state.title },
             status = stringResource(if (state.isStreaming) R.string.bots_status_running else R.string.bots_status_idle),
@@ -176,47 +179,55 @@ internal fun ThreadComposerSection(
         (answer as? CoreValueResult.Success<ComposerFileAttachmentCapability>)?.value?.takeIf { it.supported }?.maxUploadBytes
     }
 
-    ThreadWorkspaceBannerSlot(
-        coreClient = coreClient,
-        threadKey = threadKey,
-        isOnline = !state.isOffline,
-        canOperateThread = feedSlice.canOperateThread,
-        turnEpoch = state.runBoundaries.lastOrNull(),
+    ThreadBarsColumn(
+        hasOpenRequest = feedSlice.hasOpenRequest,
+        notices = {
+            requests()
+            ThreadWorkspaceBannerSlot(
+                coreClient = coreClient,
+                threadKey = threadKey,
+                isOnline = !state.isOffline,
+                canOperateThread = feedSlice.canOperateThread,
+                turnEpoch = state.runBoundaries.lastOrNull(),
+            )
+            ThreadComputerUseGrantSlot(
+                coreClient = coreClient, threadKey = threadKey, isActive = state.isStreaming && !state.isOffline, canOperateThread = feedSlice.canOperateThread,
+                turnEpoch = state.runBoundaries.lastOrNull()?.runId, newestUse = remember(state.items) { newestComputerUse(state.items) },
+                onProblem = viewModel::showFeedback,
+            )
+            ThreadOperationalBanners(
+                operations = operations,
+                coreClient = coreClient,
+                ref = ref,
+                state = state,
+                canOperateThread = feedSlice.canOperateThread,
+                hasOpenRequest = feedSlice.hasOpenRequest,
+                showsUsageLimitCard = feedSlice.hasUsageLimitCard,
+                onChangeModel = viewModel::openModelPicker,
+                onStop = viewModel::stopRun,
+            )
+        },
+        line = {
+            ThreadStatusLineSlot(
+                operations = operations, coreClient = coreClient, ref = ref, state = state,
+                canOperateThread = feedSlice.canOperateThread, navigator = si.goat.mobile.navigation.LocalGoatNavigator.current,
+            )
+        },
+        queue = {
+            ThreadQueueStripSlot(
+                coreClient = coreClient,
+                isRunning = state.isStreaming,
+                onFeedback = viewModel::showFeedback,
+                outbox = state.outbox,
+                heldTurnId = feedSlice.heldTurnId,
+                canOperateThread = feedSlice.canOperateThread,
+                controlCoordinator = controlCoordinator,
+                onCancelOutbox = viewModel::cancelOutbox,
+            )
+            ThreadCompactBeforeSendNotice(compactFirst)
+            ThreadModelSwitchHoldNotice(viewModel.modelSwitchHold)
+        },
     )
-
-    ThreadComputerUseGrantSlot(
-        coreClient = coreClient, threadKey = threadKey, isActive = state.isStreaming && !state.isOffline, canOperateThread = feedSlice.canOperateThread,
-        turnEpoch = state.runBoundaries.lastOrNull()?.runId, onProblem = viewModel::showFeedback,
-    )
-
-    ThreadOperationalBannersSlot {
-        ThreadOperationalBanners(
-            operations = operations,
-            coreClient = coreClient,
-            ref = ref,
-            state = state,
-            canOperateThread = feedSlice.canOperateThread,
-            hasOpenRequest = feedSlice.hasOpenRequest,
-            showsUsageLimitCard = feedSlice.hasUsageLimitCard,
-            navigator = si.goat.mobile.navigation.LocalGoatNavigator.current,
-            onChangeModel = viewModel::openModelPicker,
-            onStop = viewModel::stopRun,
-        )
-    }
-
-    ThreadQueueStripSlot(
-        coreClient = coreClient,
-        isRunning = state.isStreaming,
-        onFeedback = viewModel::showFeedback,
-        outbox = state.outbox,
-        heldTurnId = feedSlice.heldTurnId,
-        canOperateThread = feedSlice.canOperateThread,
-        controlCoordinator = controlCoordinator,
-        onCancelOutbox = viewModel::cancelOutbox,
-    )
-
-    ThreadCompactBeforeSendNotice(compactFirst)
-    ThreadModelSwitchHoldNotice(viewModel.modelSwitchHold)
 
     // The capsule's send button reads the choice from here: a long press offers Steer or Queue while a run is active.
     CompositionLocalProvider(

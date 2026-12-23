@@ -372,6 +372,7 @@ internal fun NewTaskDraftComposerBar(
                         enabled = !submitting,
                         externalRevision = externalRevision,
                         resetKey = requestId,
+                        onSelectionChange = { cursor = it },
                         onPasteImageUris = onPasteImageUris.takeIf { !submitting },
                         onTextLayout = { layout ->
                             if (layout.lineCount != wrappedLineCount) wrappedLineCount = layout.lineCount
@@ -405,8 +406,9 @@ internal fun NewTaskDraftComposerBar(
                                 transcriber = voiceTranscriber,
                                 draftText = text,
                                 disabled = submitting,
-                                onDraftChange = { updated ->
-                                    cursor = updated.length
+                                caret = cursor,
+                                onDraftChange = { updated, caret ->
+                                    cursor = caret
                                     lastObservedText = updated
                                     externalRevision += 1L
                                     onTextChange(updated)

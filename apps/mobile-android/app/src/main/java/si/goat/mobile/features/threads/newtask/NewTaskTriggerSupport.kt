@@ -668,26 +668,26 @@ internal class NewTaskVoiceDraftBinding(
     private val ownerKey: String,
 ) : VoiceDraftBinding {
     private var currentText: String = ""
-    private var currentOnChange: (String) -> Unit = {}
+    private var caret: Int = 0
+    private var currentOnChange: (text: String, caret: Int) -> Unit = { _, _ -> }
     private var revision: Long = 0L
 
-    fun sync(text: String, onChange: (String) -> Unit) {
+    fun sync(text: String, caret: Int, onChange: (text: String, caret: Int) -> Unit) {
         if (text != currentText) {
             currentText = text
             revision += 1L
         }
+        this.caret = caret.coerceIn(0, text.length)
         currentOnChange = onChange
     }
 
-    override fun capture(): VoiceDraftSnapshot {
-        val caret = currentText.length
-        return VoiceDraftSnapshot(ownerKey, currentText, caret, caret, revision)
-    }
+    override fun capture(): VoiceDraftSnapshot = VoiceDraftSnapshot(ownerKey, currentText, caret, caret, revision)
 
     override fun commit(text: String, caret: Int) {
         currentText = text
+        this.caret = caret.coerceIn(0, text.length)
         revision += 1L
-        currentOnChange(text)
+        currentOnChange(text, this.caret)
     }
 }
 
@@ -705,13 +705,15 @@ internal fun NewTaskDictationControl(
     transcriber: VoiceTranscriber,
     draftText: String,
     disabled: Boolean,
-    onDraftChange: (String) -> Unit,
+    /** Where the spoken words go in. */
+    caret: Int,
+    onDraftChange: (text: String, caret: Int) -> Unit,
     onSend: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val ownerKey = newTaskDictationOwnerKey(requestId)
     val binding = remember(ownerKey) { NewTaskVoiceDraftBinding(ownerKey) }
-    binding.sync(draftText, onDraftChange)
+    binding.sync(draftText, caret, onDraftChange)
     VoiceInputBar(
         ownerKey = ownerKey,
         draft = binding,

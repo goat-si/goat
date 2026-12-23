@@ -57,6 +57,7 @@ import si.goat.mobile.core.media.McpAppSession
 import si.goat.mobile.features.richcontent.RichContentSharing
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.features.richcontent.markdown.isWebLinkNeverFromAMessage
 
 private val RestorePlaceholderShape = RoundedCornerShape(12.dp)
 
@@ -500,6 +501,8 @@ internal fun McpAppConfirmDialog(
 
 internal fun openExternalHttpLink(context: Context, url: String): Boolean {
     if (!isAllowedMcpAppExternalUrl(url)) return false
+    // Android would hand a pairing or approval page of our own site back to this app.
+    if (isWebLinkNeverFromAMessage(url)) return false
     return runCatching {
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

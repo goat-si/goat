@@ -15,6 +15,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
@@ -28,12 +29,22 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.io.File
 import java.util.UUID
 import kotlin.math.roundToInt
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import si.goat.mobile.R
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
+import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
 import si.goat.mobile.designsystem.components.GoatPillButton
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.features.devtools.CoreValueResult
@@ -41,7 +52,9 @@ import si.goat.mobile.features.liveview.LiveViewHostRpc
 import si.goat.mobile.features.threads.AttachmentKind
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.ComposerModelOption
+import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadsListClient
+import si.goat.mobile.features.threads.resolveLiveThreadRuntime
 
 /** Sends one request about this thread to the machine that owns it. */
 internal suspend fun callThreadHost(coreClient: GoatCoreClient, threadKey: String, method: String, params: JSONObject, namesThread: Boolean = true): CoreValueResult<JSONObject> {
@@ -86,6 +99,8 @@ internal fun unavailableModel(state: ThreadUiState): ComposerModelOption? = Comp
 @Composable
 internal fun ThreadComputerUseGrantSlot(
     coreClient: GoatCoreClient, threadKey: String, isActive: Boolean, canOperateThread: Boolean, turnEpoch: Any?, onProblem: (String) -> Unit,
+    /** The newest computer use call. An app the person allowed or took back on the computer changes the list between two of them. */
+    newestUse: String? = null,
 ) {
     var apps by remember(coreClient, threadKey) { mutableStateOf<List<String>>(emptyList()) }
     var confirming by remember(coreClient, threadKey) { mutableStateOf(false) }
@@ -95,6 +110,24 @@ internal fun ThreadComputerUseGrantSlot(
         confirming = false
         apps = if (!isActive) emptyList() else {
             (callThreadHost(coreClient, threadKey, "list_computer_use_apps", JSONObject()) as? CoreValueResult.Success)?.let { grantedApps(it.value) }.orEmpty()
+        }
+    }
+    suspend fun reload() {
+        (callThreadHost(coreClient, threadKey, "list_computer_use_apps", JSONObject()) as? CoreValueResult.Success)?.let { apps = grantedApps(it.value) }
+    }
+    val active by rememberUpdatedState(isActive)
+    LaunchedEffect(coreClient, threadKey, newestUse) {
+        if (newestUse == null || !active) return@LaunchedEffect
+        delay(COMPUTER_USE_RELOAD_DELAY_MS) // Calls come in quick succession.
+        reload()
+    }
+    // The computer says so at once when somebody ends or resumes computer use on it.
+    LaunchedEffect(coreClient, threadKey) {
+        observeComputerUseStopped(coreClient, threadKey).collect { isStopped ->
+            if (isStopped) {
+                apps = emptyList()
+                confirming = false
+            } else if (active) reload()
         }
     }
     if (apps.isEmpty()) return
@@ -117,6 +150,27 @@ internal fun ThreadComputerUseGrantSlot(
         }
     }
 }
+
+private const val COMPUTER_USE_RELOAD_DELAY_MS = 1_000L
+
+/** Each word of the thread's computer on whether computer use is stopped there. */
+@OptIn(ExperimentalCoroutinesApi::class)
+internal fun observeComputerUseStopped(coreClient: GoatCoreClient, threadKey: String): Flow<Boolean> {
+    val environmentId = HostScopedThreadId.parse(threadKey).environmentId
+    return coreClient.workspace.map { resolveLiveThreadRuntime(coreClient) }.distinctUntilChanged().flatMapLatest { runtime ->
+        if (runtime == null) emptyFlow() else callbackFlow {
+            val route = runtime.frames.registerComputerUseStateListener { transport, frame ->
+                val node = frame.optJSONObject("machine")?.optString("nodeId")?.trim().orEmpty()
+                val sender = if (node.isEmpty()) transport else LiveGoatCoreClientProjections.canonicalizeMachineNodeId(node, runtime.frames.localNodeIdToEnvironmentIdSnapshot()) ?: node
+                if (sender == environmentId && frame.has("emergencyStopped")) trySend(frame.optBoolean("emergencyStopped"))
+            }
+            awaitClose { route.close() }
+        }
+    }
+}
+
+internal fun newestComputerUse(items: List<ThreadFeedItem>): String? =
+    items.firstOrNull { it.toolCall != null && resolveWorkLogGlyph(it) == WorkLogMicroGlyphKind.COMPUTER }?.id
 
 internal fun grantedApps(root: JSONObject): List<String> {
     val list = (root.optJSONObject("computerUseApps") ?: root).optJSONArray("apps") ?: return emptyList()

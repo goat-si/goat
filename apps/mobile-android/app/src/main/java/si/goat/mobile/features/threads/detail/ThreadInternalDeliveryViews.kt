@@ -1,6 +1,5 @@
 package si.goat.mobile.features.threads.detail
 
-import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -215,8 +214,7 @@ private fun ThreadSingleRemoteReportCard(
         tonalElevation = 0.dp,
         shadowElevation = 0.dp,
         modifier = Modifier
-            .fillMaxWidth()
-            .animateContentSize(),
+            .fillMaxWidth(),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
@@ -469,8 +467,7 @@ internal fun ThreadInternalDeliveryCard(
         shadowElevation = 0.dp,
         modifier = modifier
             .fillMaxWidth()
-            .padding(vertical = 4.dp)
-            .animateContentSize(),
+            .padding(vertical = 4.dp),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(

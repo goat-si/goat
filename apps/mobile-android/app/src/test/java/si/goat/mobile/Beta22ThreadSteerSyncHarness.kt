@@ -6,6 +6,7 @@ import android.view.ViewGroup
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.node.RootForTest
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.SemanticsActions
@@ -202,10 +203,12 @@ abstract class Beta22ThreadSteerSyncHarness {
         }
     }
 
+    @OptIn(ExperimentalComposeUiApi::class)
     internal class Screen(private val root: RootForTest) {
         fun idle() = repeat(6) {
             Snapshot.sendApplyNotifications()
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100))
+            root.measureAndLayoutForTest() // Nothing is drawn here, and a change inside a list waits for the next drawing.
         }
 
         private fun roots(view: View?, out: MutableList<RootForTest>) {

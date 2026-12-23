@@ -684,7 +684,7 @@ internal class CutoverGatedGoatCoreClientDelegates(
 
     override suspend fun clearThreadSession(threadId: String) = optAction<ThreadExtendedActionsClient>("Session clear unavailable.") { it.clearThreadSession(threadId) }
     override suspend fun createSideChat(threadId: String, prompt: String?) = optPair<ThreadExtendedActionsClient>("Side chat unavailable.") { it.createSideChat(threadId, prompt) }
-    override suspend fun rewindThreadBranch(threadId: String, targetRunId: String, newText: String?) = optAction<ThreadExtendedActionsClient>("Branch rewind unavailable.") { it.rewindThreadBranch(threadId, targetRunId, newText) }
+    override suspend fun rewindThreadBranch(threadId: String, targetRunId: String, newText: String?, clientRequestId: String?) = optAction<ThreadExtendedActionsClient>("Branch rewind unavailable.") { it.rewindThreadBranch(threadId, targetRunId, newText, clientRequestId) }
     override suspend fun switchThreadBranch(threadId: String, targetRunId: String) = optAction<ThreadExtendedActionsClient>("Branch switch unavailable.") { it.switchThreadBranch(threadId, targetRunId) }
     override suspend fun preCompactForkThread(threadId: String) = optPair<ThreadExtendedActionsClient>("Pre-compact fork unavailable.") { it.preCompactForkThread(threadId) }
     override suspend fun sendChatApproval(threadId: String, text: String, binding: ChatApprovalBinding) = optAction<ThreadExtendedActionsClient>("Chat approval unavailable.") { it.sendChatApproval(threadId, text, binding) }

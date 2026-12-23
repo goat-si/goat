@@ -81,7 +81,8 @@ internal fun ThreadInlineVideoCard(
     scope: RichContentScope?,
     modifier: Modifier = Modifier,
 ) {
-    val directHost = scope?.host as? DirectDiskRichMediaHost
+    val directHost = (scope?.host as? DirectDiskRichMediaHost)?.takeIf { attachment.localUri == null }
+    val context = LocalContext.current
     ThreadInlineVideoPlayerCard(
         cacheKey = "att:${attachment.attachmentId}",
         displayName = attachment.name,
@@ -102,11 +103,7 @@ internal fun ThreadInlineVideoCard(
         },
         loadHostPayload = {
             val activeScope = scope ?: return@ThreadInlineVideoPlayerCard null
-            activeScope.host.loadThreadAttachment(
-                activeScope.environmentId,
-                activeScope.threadId,
-                attachment.attachmentId,
-            )
+            activeScope.loadAttachment(context, attachment)
         },
         modifier = modifier,
     )
