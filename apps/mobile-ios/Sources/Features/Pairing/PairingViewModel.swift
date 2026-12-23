@@ -221,7 +221,6 @@ public final class PairingViewModel: Identifiable {
     /// Loads the saved machines and hub; actions stay disabled until both are known (ConnectionsNewRouteScreen.tsx:105-131).
     public func load() async {
         cameraPermission = services.camera.currentStatus()
-        await refreshNotificationPermission()
         machines = (try? await client.loadMachines()) ?? []
         // The greeting face comes with the moment the buttons start to work, so none of them moves under a finger.
         let mayBeFirst = machines.isEmpty && route.routeFor == nil
@@ -239,6 +238,8 @@ public final class PairingViewModel: Identifiable {
         }
         if !mayBeFirst { await refreshPairedMachines(showLoading: true) }
         await inspectIncomingLink()
+        // Last, because iOS can take many seconds to answer after a restart. Pairing does not need it.
+        await refreshNotificationPermission()
     }
 
     /// Called when the page knows its machines, and again when it opens again.

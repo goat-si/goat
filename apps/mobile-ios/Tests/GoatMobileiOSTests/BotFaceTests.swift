@@ -180,6 +180,20 @@ final class BotFaceTests: XCTestCase {
         XCTAssertFalse(model.isFirstConnection, "The page opened again looks as it always did")
     }
 
+    /// iOS can take many seconds to answer after a restart.
+    func testPairingDoesNotWaitForTheNotificationPermission() async {
+        let model = PairingViewModel(
+            client: SpyPairingClient(), identity: .from(infoDictionary: nil, bundleIdentifier: nil), route: .init(intent: .hub),
+            services: PairingServices(
+                pen: UnattachedPenPairingService(), approvalScan: PairingApprovalScan.notWired, camera: SpyCameraAccess(isCameraAvailable: true),
+                clipboard: SpyClipboard(), hubStore: SpyHubStore(), isNetworkOffline: { false }, notifications: SilentNotifications()
+            )
+        )
+        let load = Task { await model.load() }
+        await waitUntilPolled("the buttons work") { model.pairingReady && model.isFirstConnection }
+        load.cancel()
+    }
+
     func testTheGuideFollowsThePairing() async {
         let model = pairing()
         await model.load()
@@ -223,4 +237,15 @@ final class BotFaceTests: XCTestCase {
         room.measure(cardEnd: 680, width: 360, text: .xxxLarge, isDecided: true)
         XCTAssertNil(room.face, "The person picked larger text")
     }
+}
+
+/// iOS that does not answer.
+private final class SilentNotifications: LocalNotificationControlling {
+    func currentPermission() async -> SettingsNotificationPermission {
+        try? await Task.sleep(for: .seconds(3600))
+        return .undetermined
+    }
+
+    func requestPermission() async -> LocalNotificationRequestOutcome { .granted }
+    func sendTestNotification() async -> Bool { false }
 }
