@@ -134,8 +134,8 @@ private fun FirstConnectionFace(state: PairingRouteUiState, isUsingPage: Boolean
     val cues = remember { BotFaceCues() }
     val looksDown = isUsingPage || state.penView is PenPairingView.Code
     LaunchedEffect(looksDown, shown) {
-        // A hold of 0 ends the look.
-        if (shown == BotFaceState.IDLE) cues.lookAt(0f, -1f, if (looksDown) LOOK_MS else 0L)
+        // A hold of 0 ends the look. The connecting and the happy face look at the person again.
+        if (shown != BotFaceState.SLEEPING) cues.lookAt(0f, -1f, if (looksDown && shown == BotFaceState.IDLE) LOOK_MS else 0L)
     }
     BotDrawnFace("goat", accent = null, FaceSize, seed = "goat", shown, BotFacePlace.HERO, modifier, cues = cues)
 }

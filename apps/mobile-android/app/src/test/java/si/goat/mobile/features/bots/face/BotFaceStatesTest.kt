@@ -84,6 +84,19 @@ class BotFaceStatesTest {
         fun tasks(worker: ThreadSummary) = botFaceInput(session, listOf(worker), 0).tasks
         assertEquals(BotFaceTasks(active = 1), tasks(running))
         assertEquals(BotFaceTasks(), tasks(ended))
+
+        // An older failure does not show in between.
+        val older = card("older", "failed", "parent" to JSONObject().put("threadId", "session").put("via", "delegate_task"))
+        assertEquals(BotFaceTasks(), botFaceInput(session, listOf(older, ended), 0).tasks)
+        assertEquals(BotFaceTaskOutcome.FAILED, botFaceInput(session, listOf(older), 0).tasks?.ended)
+    }
+
+    @Test fun anAnsweredRequestNoLongerWaitsBeforeTheNextCard() {
+        val parent = "parent" to JSONObject().put("threadId", "session").put("via", "delegate_task")
+        val asks = card("child", "needs_you", parent, "needsYou" to JSONObject().put("kind", "question"), "activeRunId" to "run")
+        fun tasks(worker: ThreadSummary) = botFaceInput(card("session", "idle"), listOf(worker), 0).tasks
+        assertEquals(BotFaceTasks(waiting = 1), tasks(asks))
+        assertEquals(BotFaceTasks(active = 1), tasks(asks.copy(needsAttention = false)))
     }
 
     @Test fun aWorkerOnAnotherComputerCounts() {

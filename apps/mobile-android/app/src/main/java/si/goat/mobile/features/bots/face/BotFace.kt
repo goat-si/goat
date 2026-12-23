@@ -54,16 +54,17 @@ internal fun BotFace(
     val paint = remember(look, size) {
         BotFacePaint(look, size.value, checkNotNull(BotFaceLibrary.rest(look.rig, BotFaceState.IDLE)).bounds())
     }
+    // Saved, so a failed row that scrolls away and comes back does not shake its head again. It also outlives a time in
+    // which the face holds still because its computer is away.
+    val motion = rememberSaveable(look.rig, seed, saver = BotFaceMotion.saver { BotFaceMotion(look.rig, seed) }) {
+        BotFaceMotion(look.rig, seed)
+    }
     if (place == BotFacePlace.STILL) {
         Canvas(modifier.size(size)) {
             drawIntoCanvas { paint.draw(it.nativeCanvas, still, this.size.width) }
             overlay(paint.bounds)
         }
         return
-    }
-    // Saved, so a failed row that scrolls away and comes back does not shake its head again.
-    val motion = rememberSaveable(look.rig, seed, saver = BotFaceMotion.saver { BotFaceMotion(look.rig, seed) }) {
-        BotFaceMotion(look.rig, seed)
     }
     MovingFace(motion, still, paint, state, size, place, modifier, sinceMs, cues, overlay)
 }

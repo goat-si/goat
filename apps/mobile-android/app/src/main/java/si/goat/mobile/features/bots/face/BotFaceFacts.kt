@@ -33,11 +33,19 @@ data class ThreadFaceFacts(
 private val ThreadSummary.faceStatus: String
     get() = when {
         needsAttention -> ThreadFaceFacts.WAITING
-        // A live event ended the run. The next card says how.
-        face != null -> if (face.status == ThreadFaceFacts.RUNNING && !isRunning) ThreadFaceFacts.IDLE else face.status
+        isAheadOfItsCard -> if (isRunning) ThreadFaceFacts.RUNNING else ThreadFaceFacts.IDLE
+        face != null -> face.status
         isRunning -> ThreadFaceFacts.RUNNING
         lastMessagePreview.isNotEmpty() -> ThreadFaceFacts.COMPLETED
         else -> ThreadFaceFacts.IDLE
+    }
+
+/** A live event ended the run or answered the request. The next card says what came of it. */
+private val ThreadSummary.isAheadOfItsCard: Boolean
+    get() = when (face?.status) {
+        ThreadFaceFacts.RUNNING -> !isRunning
+        ThreadFaceFacts.WAITING -> !needsAttention
+        else -> false
     }
 
 /**
@@ -85,7 +93,8 @@ private fun botFaceTasks(workers: List<ThreadSummary>): BotFaceTasks? {
             ThreadFaceFacts.FAILED, ThreadFaceFacts.COMPLETED -> if (last == null || worker.updatedEpochMs > last.updatedEpochMs) last = worker
         }
     }
-    val ended = last?.takeIf { waiting == 0 && active == 0 }
+    // How an older worker ended is no news while the newest end is not known yet.
+    val ended = last?.takeIf { waiting == 0 && active == 0 && workers.none { it.isAheadOfItsCard } }
     return BotFaceTasks(
         waiting = waiting,
         active = active,

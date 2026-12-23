@@ -213,6 +213,21 @@ class BotFaceMotionTest {
         assertEquals(1, engines.live.size)
     }
 
+    @Test fun aLostConnectionIsNoNewFailure() = runTest {
+        val failed = wish(BotFaceState.FAILED, 34f, BotFacePlace.LIST)
+        val row = motion()
+        row.update(failed)
+        start(row)
+        engines.live.single().restMs = 3_600_000.0
+        repeat(4) { tick(16_666_667) }
+        assertTrue(row.showsLastPicture)
+        row.update(wish(BotFaceState.CONNECTING, 34f, BotFacePlace.LIST))
+        assertFalse("the head comes up to connect", row.showsLastPicture)
+        row.update(failed)
+        assertTrue(engines.live.isEmpty())
+        assertFalse("the last picture is the connecting one", row.showsLastPicture)
+    }
+
     @Test fun aLookOutlivesTheEngineThatWasAskedForIt() = runTest {
         val motion = motion()
         motion.update(wish())

@@ -188,8 +188,9 @@ fun PairingRouteScreen(
                 listOf(
                     PairingHeaderAction(
                         contentDescription = if (state.isSubmitting) "Connecting" else state.copy.title,
-                        enabled = !state.penLinkSubmitDisabled,
-                        loading = state.isSubmitting,
+                        enabled = !state.penLinkSubmitDisabled && !state.isSubmitting,
+                        // The face says it when it is there.
+                        loading = state.isSubmitting && !showsFace,
                         onClick = vm::onPenLinkSubmit,
                     ),
                 )

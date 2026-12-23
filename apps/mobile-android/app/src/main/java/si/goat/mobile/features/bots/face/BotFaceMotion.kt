@@ -51,7 +51,8 @@ internal class BotFaceMotion(
         private set
 
     /** A failed face stays as its shake left it, with its head down. The still picture of the state holds the head up. */
-    val showsLastPicture: Boolean get() = hasShaken && turns > 0
+    var showsLastPicture by mutableStateOf(false)
+        private set
 
     fun answersTouch(sizeDp: Float): Boolean = sizeRule(sizeDp).touch
 
@@ -81,8 +82,9 @@ internal class BotFaceMotion(
             input { setSize(next.sizeDp) }
         }
         if (next.state != last?.state) {
-            // The first wish of a face that came back is no new failure.
-            if (last != null || next.state != BotFaceState.FAILED) hasShaken = false
+            // The same failure after a lost connection, or on a face that came back, is no new one.
+            if (next.state != BotFaceState.FAILED && next.state != BotFaceState.CONNECTING) hasShaken = false
+            showsLastPicture = false
             input { setState(next.state) }
         }
         ask()
@@ -203,6 +205,7 @@ internal class BotFaceMotion(
         isResting = step.nextWakeMs > 0
         if (step.nextWakeMs >= SETTLED_MS && wish?.state == BotFaceState.FAILED && !hasShaken) {
             hasShaken = true
+            showsLastPicture = true
             if (lastTouch == NEVER) ask()
         }
         return ceil(step.nextWakeMs).toLong()
