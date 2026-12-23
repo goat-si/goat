@@ -32,7 +32,7 @@ Baseline `goat2` at `3c7479401e`.
 
 ## Review
 - Plan audit (independent, Opus 5.6 high): GO-WITH-FIXES, two P1, all ten findings accepted.
-- Final review round 1 (independent, Opus 5.6 high) at `b07ad00418`: GO-WITH-FIXES, no P0, two P1, three P2, all fixed with a test that failed first:
+- Final review round 1 (independent, Opus 5.6 high) at `b07ad00418`: GO-WITH-FIXES, no P0, two P1, three P2, all fixed. The four behaviour fixes each have a test that failed first:
   - A denied app that a probe names only among all apps is now remembered when the developer image is missing, so a later Home press stays refused.
   - An app whose name differs in punctuation no longer beats the exact name or an alias.
   - A closing observation is given up shortly before the cell ends, so the steps that ran are still reported.
@@ -44,7 +44,7 @@ Fresh runs on the branch:
 - `cargo test` for `goat2-phone`, `goat2-host-screen`, `goat2-screen-cell`, `goat2-host-skills`, `goat2-contracts` and `goat2-host-mcp-catalog` with a `TMPDIR` that contains no link -> 2691 passed, 0 failed, 1 ignored. With the default macOS `TMPDIR` one upload root test fails, on the baseline too.
 - `cargo test -p goat2-host --test remote_phone` -> 8 passed. `cargo check -p goat2-host --all-targets` -> exit 0.
 - Clippy for the six crates with warnings denied and `cargo fmt --check` -> exit 0.
-- Both taint tests failed before their fix with the reported symptom, and so did a test for each review finding.
+- Both taint tests failed before their fix with the reported symptom, and so did the tests for the four behaviour findings of the final review.
 - `pnpm check:ratchets` -> one regression, `host-core-src-lines` 88367 of 88000. This branch does not change that crate.
 
 NOT RUN: any check of the new code on a live phone, simulator or emulator. The shared simulator booted without a working display.

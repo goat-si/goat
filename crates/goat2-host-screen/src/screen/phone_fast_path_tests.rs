@@ -971,6 +971,7 @@ async fn a_slow_closing_observation_is_given_up_before_the_cell_ends() {
         .call_with(PhoneMethod::PhoneBatch, nap, |ctx| ctx.deadline = deadline)
         .await
         .unwrap();
+    // discipline-allow: test-wall-clock answering before the cell deadline is the contract under test
     assert!(tokio::time::Instant::now() < deadline, "too late to report");
     drop(release);
     assert_eq!(run.value["halted"], json!(false));
