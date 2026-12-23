@@ -7,7 +7,7 @@ import { useNewThreadTarget } from "../../surfaces.threadColumn.ts";
 import type { RuntimeModeKnown } from "@goat2/contracts-rs";
 import type { ThreadCard } from "../../host/wire.ts";
 import { startableSelection, useThreadModelChange, type Selection } from "../../providers/ModelChip.tsx";
-import { onDefaultAccount, paidUnchosen } from "../../providers/accounts.ts";
+import { onDefaultAccount, takenForThread } from "../../providers/newChatAccount.ts";
 import { useProviderLock } from "../../providers/lock.ts";
 import { useDefaultAccounts } from "../../providers/accountView.ts";
 import { interactionModeAvailable } from "../planMode.ts";
@@ -37,22 +37,20 @@ export function useThreadModelSelection({ card, newTarget, providerEntries }: {
   // The last-used model may have run on an account picked for one thread only; a new chat starts on the default account.
   // The default chosen at setup names its account on purpose, so it stays as it is.
   const accountView = useDefaultAccounts();
-  const onDefault = (selection: Selection | null) => selection && onDefaultAccount(selection, providerEntries, accountView);
   const localNewChatFallback: Selection | null = newTarget.machine
     ? null
     : lastUsedModel && (providerEntries === null || startableSelection(lastUsedModel, providerEntries, null).ok)
-      ? onDefault(lastUsedModel)
+      ? onDefaultAccount(lastUsedModel, providerEntries, accountView)
       : savedDefault && (providerEntries === null || startableSelection(savedDefault, providerEntries, null).ok)
         ? savedDefault
-        : onDefault(firstHealthyProviderSelection(providerEntries, accountView));
+        : firstHealthyProviderSelection(providerEntries, accountView, lastUsedModel?.instanceId ?? null);
   const newSelection =
     selectionForMachine(pickedNewSelection, selectionMachine, providerEntries, !card && newTarget.machine !== null, localNewChatFallback ?? savedDefault) ??
     (newTarget.machine ? null : localNewChatFallback);
   const displayedSelection = card ? modelChange.selection ?? card.engine.modelSelection : newSelection;
-  // New chats start from the model an open thread uses, but not on an account billed per use that was taken for that thread.
+  // New chats start from the model an open thread uses, but not on a costly account that was taken for that thread.
   const rememberFromThread = (used: Selection) => {
-    const entry = providerEntries?.find((e) => e.instanceId === used.instanceId);
-    if (card && !card.machine && !(entry && providerEntries && paidUnchosen(providerEntries, entry, accountView))) writePersistedLastUsedModel(used);
+    if (card && !card.machine && !takenForThread(providerEntries, used.instanceId, accountView)) writePersistedLastUsedModel(used);
   };
   const handleThreadModelChange = modelChange.change
     ? (next: Selection) => {

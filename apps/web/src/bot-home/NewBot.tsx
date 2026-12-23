@@ -13,7 +13,7 @@ import { readyPoolOwner, type HostStatus, type HostStatusEvent } from "../host/h
 import { useHostCapability } from "../host/hostCapabilityHook.ts";
 import { recordLastExecutionMachine } from "../lastExecutionMachine.ts";
 import { firstHealthyProviderSelection } from "../newThreadDraft.ts";
-import type { AccountView } from "../providers/accounts.ts";
+import { modelLimited, type AccountView } from "../providers/accounts.ts";
 import { useDefaultAccounts } from "../providers/accountView.ts";
 import { RemoteProvidersScope } from "../providers/RemoteProvidersScope.tsx";
 import { V1BotFaceAt } from "../surfaces.ts";
@@ -227,7 +227,7 @@ function remoteBotDefault(entries: readonly ServerProviderEntry[] | null, view: 
   const first = firstHealthyProviderSelection(entries, view);
   if (!first) return null;
   const provider = entries?.find(entry => entry.instanceId === first.instanceId);
-  const preferred = provider?.probe.models.find(model => model.isDefault);
+  const preferred = provider?.probe.models.find(model => model.isDefault && !modelLimited(provider, model.slug, 0));
   return preferred ? { ...first, model: preferred.slug } : first;
 }
 

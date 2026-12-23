@@ -35,11 +35,13 @@ PR 2 was merged into this branch, because pushed branches are not rebased here (
   every one that is not the chosen default while keys are left out, and the built-in one too once a subscription is signed in. Moving an account into the first place makes it the
   default. A paused account and an API key account cannot get there.
 - **An account nobody picked:** a new chat names its account, so the host's rules for unnamed work do not protect it.
-  `startsUnasked` in `accounts.ts` decides for new chats, the first-provider fallback and new bots on another machine. The account
-  needs room for the model, also in the limit of its model family, and must not spend credits. Next to other accounts it must
-  be signed in with a plan or be the chosen default. An API key counts only as the chosen default, or as the first account when
-  every account is a key. When no account is left, the chat asks for a model. A paid account taken in one thread is not
-  remembered for new chats. Until this machine's settings and status have arrived, the remembered account stays.
+  `newChatAccount.ts` applies them for new chats and for new bots on another machine. The first provider that can take work
+  decides, the remembered one before the others. In it the first account with room is used, in the host's order. At a limit
+  the limited account stays selected and shows the limit bar. Only with automatic switching on is it passed over for another
+  account of the same provider. An account that would spend credits is never selected. An API key is used only as its
+  provider's chosen default, or by a person without a plan at any provider. Otherwise the chat asks for a model. A paid or
+  credit-spending account taken in one thread is not remembered for new chats. Until this machine's settings and status have
+  arrived, the remembered account stays and shows no number.
 - **Rules:** the notes say what the host does today. Automatic switching covers only work that names no account. The host
   leaves it out of its settings while it is on, so an absent value reads as on. With extra
   credits off, a thread already on the account can still spend them, because the host refuses an account by name only when it
@@ -99,4 +101,6 @@ PR 2 was merged into this branch, because pushed branches are not rebased here (
 - Third review, asked for by origin, of `60bdf2e386` (everything after `290390c455`): one P1, four P2 and one P3, all fixed. With
   the default account closed or paused, a new chat could start on an API key account. `newChatAccount.test.tsx` covers each
   finding, and ten mutations of the new rules are each caught.
+- Second round, of `b41b127f20`: within one provider the P1 was fixed, but a chat could still move from a plan to another
+  provider's API key. One P1, one P2 and five P3, all fixed with tests. NOT RUN: a third round (AGENTS.md allows two).
 - NOT RUN: packaged desktop app, a live provider sign-in, a second real machine.
