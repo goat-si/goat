@@ -29,6 +29,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowChoreographer
+import org.robolectric.shadows.ShadowToast
 import org.xmlpull.v1.XmlPullParser
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.features.bots.chat.GoatBotBotTone
@@ -47,6 +48,7 @@ import si.goat.mobile.features.settings.SettingsSuiteViewModel
 import si.goat.mobile.features.settings.SettingsTarget
 import si.goat.mobile.features.settings.about.LegalDocumentUrl
 import si.goat.mobile.features.settings.account.SettingsAccountScreen
+import si.goat.mobile.features.settings.rememberSettingsActions
 import si.goat.mobile.features.settings.pages.SettingsActionEffect
 import si.goat.mobile.features.settings.pages.SettingsControl
 import si.goat.mobile.features.settings.pages.SettingsPageUi
@@ -72,6 +74,7 @@ import si.goat.mobile.preview.SettingsSuiteFixtures
 @Config(sdk = [34], qualifiers = "ko-rKR-w411dp-h891dp-xhdpi")
 class Beta28StoreComplianceTest {
     private val opened = mutableListOf<String>()
+    private var hasBrowser = true
     private lateinit var originalLocale: Locale
 
     @Before
@@ -91,6 +94,8 @@ class Beta28StoreComplianceTest {
     private fun screen(content: @Composable () -> Unit, verify: Beta22TestScreen.() -> Unit) {
         val browser = object : UriHandler {
             override fun openUri(uri: String) {
+                // What Compose does when no app takes the address.
+                require(hasBrowser) { "Can't open $uri." }
                 opened += uri
             }
         }
@@ -210,6 +215,16 @@ class Beta28StoreComplianceTest {
             click("계정 삭제")
         }
         assertEquals(listOf<SettingsTarget>(SettingsTarget.Url("https://trygoat.ai/account/delete/")), targets)
+    }
+
+    @Test
+    fun aPhoneWithoutABrowserSaysSo() {
+        hasBrowser = false
+        lateinit var actions: SettingsActions
+        screen({ actions = rememberSettingsActions() }) {
+            actions.open(SettingsTarget.Url(LegalDocumentUrl.ACCOUNT_DELETION_URL))
+            assertEquals("이 링크를 열 수 있는 앱이 없어요.", ShadowToast.getTextOfLatestToast())
+        }
     }
 
     @Test
