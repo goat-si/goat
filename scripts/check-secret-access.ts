@@ -102,6 +102,17 @@ function isProductionRust(file: string): boolean {
 
 // This is the Rust production filtering used by scripts/lib/ratchet-source.ts, kept local so this check has no package
 // dependencies. It preserves offsets and line numbers while blanking comments, literals and test-only items.
+const RAW_STRING = /(?:b|c)?r(#{0,255})"/uy;
+const CHARACTER = /b?'(?:\\.|[^'\\\n])'/uy;
+
+const LITERAL_STARTS = "bcr'";
+
+/** The match that starts exactly at index, without copying the rest of the file. */
+function matchAt(sticky: RegExp, text: string, index: number): RegExpExecArray | null {
+  sticky.lastIndex = index;
+  return sticky.exec(text);
+}
+
 function maskRust(text: string): string {
   const out = text.split("");
   const blank = (start: number, end: number): void => {
@@ -126,7 +137,7 @@ function maskRust(text: string): string {
       blank(start, index);
       continue;
     }
-    const raw = /^(?:b|c)?r(#{0,255})"/u.exec(text.slice(index));
+    const raw = LITERAL_STARTS.includes(text[index]) ? matchAt(RAW_STRING, text, index) : null;
     if (raw) {
       const close = `"${raw[1]}`;
       const end = text.indexOf(close, index + raw[0].length);
@@ -144,7 +155,7 @@ function maskRust(text: string): string {
       blank(start, index);
       continue;
     }
-    const character = /^(?:b)?'(?:\\.|[^'\\\n])'/u.exec(text.slice(index));
+    const character = LITERAL_STARTS.includes(text[index]) ? matchAt(CHARACTER, text, index) : null;
     if (character) {
       index += character[0].length;
       blank(start, index);
@@ -211,6 +222,7 @@ function rustProductionCode(text: string): string {
 interface RustModuleDeclaration { readonly candidates: readonly string[]; readonly test: boolean; readonly inline: boolean; }
 
 function rustModuleDeclarations(filePath: string, text: string): RustModuleDeclaration[] {
+  if (!/\bmod\s+\w+\s*;/u.test(text)) return [];
   const file = normalizeRepoPath(filePath);
   const code = maskRust(text);
   const testSpans = rustTestItemSpans(text);
@@ -330,6 +342,7 @@ export function scanSecretAccess(repoRoot: string): SecretAccessFinding[] {
   for (const file of files) {
     if (!RUST_SOURCE.test(file) || !isProductionRust(file) || testOnly.has(file)) continue;
     const text = texts.get(file)!;
+    if (!SECRET_ACCESS_SYMBOLS.some((symbol) => text.includes(symbol.replace(/^.*::/u, "")))) continue;
     const code = rustProductionCode(text);
     for (const symbol of DIRECT_METHODS) {
       const pattern = new RegExp(`\\b${escapeRegExp(symbol)}\\s*\\(`, "gu");

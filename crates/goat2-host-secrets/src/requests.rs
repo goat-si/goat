@@ -34,6 +34,8 @@ use super::store::{SecretStore, StoreError};
 use files::{TurnFiles, write_value_file};
 
 mod answer;
+#[cfg(test)]
+mod answer_slot_tests;
 mod files;
 #[cfg(test)]
 mod files_tests;
@@ -520,6 +522,16 @@ impl AnswerSlot {
             .clone();
         Self { name, lock }
     }
+
+    /// Whether an answer to this request is being taken in right now. Counts live handles: two
+    /// answers ending together can leave the map's own entry behind.
+    fn is_taken(name: &str) -> bool {
+        answer_slots()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(name)
+            .is_some_and(|lock| Arc::strong_count(lock) > 1)
+    }
 }
 
 impl Drop for AnswerSlot {
@@ -750,6 +762,9 @@ impl SecretRequests {
             thread_id = %input.thread_id,
             answer = answer_type(&input.answer)
         );
+        // A handle, not the lock itself (answer_inner locks it later): from the start,
+        // [Self::discard_answer] sees an answer that has not stored yet.
+        let _in_progress = AnswerSlot::take(self.name_of(&input.thread_id, &input.request_id));
         self.answer_inner(input).instrument(span).await
     }
 }

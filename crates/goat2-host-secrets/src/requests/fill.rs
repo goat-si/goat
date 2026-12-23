@@ -620,28 +620,40 @@ impl SecretRequests {
         self.write_ref(name, stored)
     }
 
-    /// Removes a stored answer the agent has not used, and its delivered file, for a person who
-    /// takes back what a device sent. True when something was removed. A fill that already holds
-    /// the value may still finish, and does not put it back. A value that cannot be deleted is
-    /// logged and left to the sweep.
-    pub fn discard_answer(&self, thread_id: &ThreadId, request_id: &RequestId) -> bool {
+    /// Removes a stored answer and its delivered file, for a person who takes back what a device
+    /// sent. `Ok(true)`: something was deleted. `Ok(false)`: neither exists. `Err`: the value may
+    /// still exist or be in use, so the caller tries again: a deletion failed, a fill holds the
+    /// value, or an answer to this request is still being stored. A fill or answer in progress
+    /// cannot bring the value back once this has removed it.
+    pub fn discard_answer(
+        &self,
+        thread_id: &ThreadId,
+        request_id: &RequestId,
+    ) -> Result<bool, SecretRequestError> {
         let secret_ref = self.ref_for(thread_id, request_id);
-        let (Some(name), Some(hex)) = (secret_ref.store_name(), secret_ref.hex()) else {
-            return false;
-        };
+        let name = secret_ref.store_name().ok_or(Reason::InvalidRef)?;
+        let hex = secret_ref.hex().ok_or(Reason::InvalidRef)?;
         let _guard = self.lock();
-        let stored = match self.store.remove_present(&name) {
-            Ok(removed) => removed,
-            Err(error) => {
+        let answering = AnswerSlot::is_taken(&name);
+        let filling = live_reservations()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .contains(&name);
+        let stored = self.store.remove_present(&name);
+        let file = self.discard_file(thread_id, hex);
+        if answering || filling {
+            return Err(Reason::ConsumeFailed.into());
+        }
+        match (stored, file) {
+            (Ok(stored), Ok(file)) => Ok(stored || file),
+            _ => {
                 tracing::warn!(
                     target: "goat2_host_secrets::requests",
-                    error_tag = error.kind(),
                     "Could not discard a secret answer"
                 );
-                false
+                Err(Reason::ConsumeFailed.into())
             }
-        };
-        self.discard_file(thread_id, hex) || stored
+        }
     }
 
     /// v1 `saveToFile` (:543-596): moves a saved `file` request's value to an owner-only file and

@@ -212,10 +212,27 @@ impl SecretRequests {
         Some(dir.join(hex))
     }
 
-    /// Deletes one delivered file. Call under the lock.
-    pub(super) fn discard_file(&self, thread_id: &ThreadId, hex: &str) -> bool {
-        self.turn_file(thread_id, hex)
-            .is_some_and(|file| std::fs::remove_file(file).is_ok())
+    /// Deletes one delivered file, in this layout or the earlier one, with a partial copy. False
+    /// when there is none. Call under the lock.
+    pub(super) fn discard_file(&self, thread_id: &ThreadId, hex: &str) -> std::io::Result<bool> {
+        let Some(files) = &self.turn_files else {
+            return Ok(false);
+        };
+        let dir = files.thread_dir(thread_id);
+        for folder in [&files.root, &dir, &files.earlier] {
+            refuse_link_or_file(folder)?;
+        }
+        let mut removed = false;
+        for folder in [&dir, &files.earlier] {
+            for name in [hex.to_owned(), format!("{hex}{PARTIAL_SUFFIX}")] {
+                match std::fs::remove_file(folder.join(name)) {
+                    Ok(()) => removed = true,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+        Ok(removed)
     }
 
     /// Timers for files an earlier process left, for the rest of their hour.
