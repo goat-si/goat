@@ -122,7 +122,7 @@ impl Drop for BatchSiteNotesGuard<'_> {
 
 /// Deterministically compacts a batch result payload to fit within `max_bytes`, releasing any
 /// stripped advisory `siteNote` reservations and preserving the latest `observe` value intact.
-fn compact_batch_payload(
+pub(super) fn compact_batch_payload(
     payload: &mut Value,
     reserved_origins: &mut BatchSiteNotesGuard<'_>,
     max_bytes: usize,
@@ -181,7 +181,10 @@ fn compact_batch_payload(
     // Pass 3: compact verbose non-observe step payloads, then shrink latest observe if still over.
     if let Some(steps) = payload.get_mut("steps").and_then(Value::as_array_mut) {
         for step in steps.iter_mut() {
-            if step.get("method").and_then(Value::as_str) != Some("observe")
+            let method = step.get("method").and_then(Value::as_str);
+            // A settle step answers in a few numbers, and "ok" would hide that the page never settled.
+            if method != Some("observe")
+                && method != Some("dom_settle")
                 && step.get("value").is_some()
             {
                 step["value"] = json!({ "ok": true, "compacted": true });
