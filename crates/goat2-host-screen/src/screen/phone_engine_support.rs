@@ -190,6 +190,11 @@ pub(super) fn unknown_phone_error(raw: &str) -> PhoneError {
     .with_detail(token)
 }
 
+/// An observation that kept the caller's snapshot instead of returning a new one.
+pub(super) fn is_unchanged(value: &Value) -> bool {
+    value.get("unchanged") == Some(&Value::Bool(true))
+}
+
 pub(super) fn policy_code(code: &str) -> &str {
     match code {
         "hard_denied_app"
@@ -227,6 +232,7 @@ pub(super) fn policy_code(code: &str) -> &str {
         | "ax_timeout"
         | "developer_mode_disabled"
         | "developer_mode_required"
+        | "ddi_not_mounted"
         | "hid_unavailable"
         | "tunnel_unavailable"
         | "accessibility_unavailable"

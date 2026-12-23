@@ -22,6 +22,27 @@ pub(super) fn static_refusal_info(raw_code: &str) -> (&'static str, &'static str
             "The phone is locked or its lock state is unknown; host secrets are typed only on an unlocked phone. Nothing was sent.",
             "Ask the person to unlock the phone, then call phone.observe() and retry.",
         ),
+        "ddi_not_mounted" => (
+            "ddi_not_mounted",
+            "The iPhone's Developer Disk Image is not mounted, so its screen cannot be read or driven; nothing was sent.",
+            goat2_phone::recovery_next_step("ddi_not_mounted")
+                .unwrap_or("Ask the person to prepare the phone in Xcode, then call phone.observe()."),
+        ),
+        "ambiguous_app" => (
+            "ambiguous_app",
+            "Several installed apps match that name; nothing was sent.",
+            "Pass the bundleId of one of the returned candidates, or list them with phone.listApps({ query }).",
+        ),
+        "app_not_found" => (
+            "app_not_found",
+            "No installed app has that name or bundle ID; nothing was sent.",
+            "Pass the bundleId of a returned candidate, or find the app with phone.listApps({ query }).",
+        ),
+        "app_list_unavailable" => (
+            "app_list_unavailable",
+            "This phone's driver could not list the installed apps; nothing was sent.",
+            "Pass the exact bundle or package ID to phone.openApp().",
+        ),
         "secret_destination_refused" => (
             "secret_destination_refused",
             "The foreground app is a web browser or unknown; host secrets are typed only into a known app. Nothing was sent.",

@@ -263,3 +263,90 @@ fn remote_batch_validates_nested_steps_and_blocks_inv4_smuggling() {
         Err(RemotePhoneInvalid::Limits)
     );
 }
+
+fn batch(args: Value) -> Result<(), RemotePhoneInvalid> {
+    request(RemotePhoneMethod::Batch, Some("sim"), args).validate()
+}
+
+#[test]
+fn listing_and_asserting_only_need_view_access() {
+    for method in [RemotePhoneMethod::ListApps, RemotePhoneMethod::Assert] {
+        assert_eq!(method.need(), Some(LiveAccessMode::View));
+        assert!(!method.is_input());
+    }
+    let list = json!({"query": "settings", "filter": "user"});
+    assert!(
+        request(RemotePhoneMethod::ListApps, Some("sim"), list)
+            .validate()
+            .is_ok()
+    );
+    assert_eq!(
+        request(
+            RemotePhoneMethod::Assert,
+            Some("sim"),
+            json!({"ref": "@e1"})
+        )
+        .validate(),
+        Err(RemotePhoneInvalid::UnknownArg)
+    );
+}
+
+#[test]
+fn sleep_is_a_batch_step_and_never_a_call() {
+    assert!(serde_json::from_value::<RemotePhoneMethod>(json!("sleep")).is_err());
+    let sleep = |args: Value| batch(json!({"steps": [{"method": "sleep", "args": args}]}));
+    assert!(sleep(json!({"ms": 5000})).is_ok());
+    for args in [
+        json!({}),
+        json!({"ms": 0}),
+        json!({"ms": 5001}),
+        json!({"ms": "1"}),
+        json!({"ms": 1.5}),
+    ] {
+        assert_eq!(
+            sleep(args.clone()),
+            Err(RemotePhoneInvalid::Limits),
+            "{args}"
+        );
+    }
+    assert_eq!(
+        sleep(json!({"ms": 1, "text": "x"})),
+        Err(RemotePhoneInvalid::UnknownArg)
+    );
+    // Sleeps and waits share the longest time a remote call may run.
+    let steps = |wait: u32| {
+        let mut steps = vec![json!({"method": "sleep", "args": {"ms": 5000}}); 2];
+        steps.push(json!({"method": "wait_for", "args": {"text": "x", "timeoutMs": wait}}));
+        batch(json!({ "steps": steps }))
+    };
+    assert!(steps(50_000).is_ok());
+    assert_eq!(steps(50_001), Err(RemotePhoneInvalid::Limits));
+}
+
+#[test]
+fn final_observe_takes_only_observe_options() {
+    let with = |last: Value| {
+        batch(
+            json!({"steps": [{"method": "assert", "args": {"text": "Done"}}], "finalObserve": last}),
+        )
+    };
+    for last in [
+        json!(true),
+        json!({}),
+        json!({"screenshot": true, "annotate": true}),
+    ] {
+        assert!(with(last.clone()).is_ok(), "{last}");
+    }
+    for last in [
+        json!("yes"),
+        json!(null),
+        json!({"handle": "secret:a"}),
+        json!({"steps": []}),
+    ] {
+        assert_eq!(
+            with(last.clone()),
+            Err(RemotePhoneInvalid::UnknownArg),
+            "{last}"
+        );
+    }
+}

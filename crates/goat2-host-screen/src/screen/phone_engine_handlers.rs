@@ -16,6 +16,57 @@ pub(super) fn tap_hold(args: &Value) -> Result<Option<Duration>, PhoneError> {
     .map(|hold| hold.map(Duration::from_millis))
 }
 
+const MAX_SNAPSHOT_ID_BYTES: usize = 128;
+
+/// Reads the `phone.observe` options that reach the driver.
+pub(super) fn observe_options(args: &Value) -> Result<goat2_phone::ObserveOptions, PhoneError> {
+    let flag = |key: &str| match args.get(key) {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(flag)) => Ok(*flag),
+        Some(_) => Err(invalid_arg(
+            "phone.observe screenshot, includeMedia and annotate must be booleans.",
+        )),
+    };
+    let annotate = flag("annotate")?;
+    let if_changed_since = match args.get("ifChangedSince") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(id))
+            if !id.trim().is_empty() && id.trim().len() <= MAX_SNAPSHOT_ID_BYTES =>
+        {
+            Some(id.trim().to_owned())
+        }
+        Some(_) => {
+            return Err(invalid_arg(
+                "phone.observe ifChangedSince must be the snapshotId of an earlier observation.",
+            ));
+        }
+    };
+    Ok(goat2_phone::ObserveOptions {
+        // Marks are drawn on a screenshot, so asking for them asks for one.
+        include_image: flag("screenshot")? || flag("includeMedia")? || annotate,
+        annotate,
+        if_changed_since,
+    })
+}
+
+/// Keeps the driver's perceptual hash of the screen only as 16 hex digits, and only when the
+/// screenshot it describes may be shown.
+fn settle_screen_hash(value: &mut Value, may_show: bool) {
+    let Some(obj) = value.as_object_mut() else {
+        return;
+    };
+    let hash = obj.remove("dhash64").and_then(|raw| match raw {
+        Value::String(s) if s.len() <= 18 && s.bytes().all(|b| b.is_ascii_alphanumeric()) => {
+            Some(s)
+        }
+        Value::Number(n) => n.as_u64().map(|n| format!("{n:016x}")),
+        _ => None,
+    });
+    if may_show && let Some(hash) = hash {
+        obj.insert("dhash64".into(), json!(hash));
+    }
+}
+
 impl Goat2PhoneEngine {
     pub(super) async fn handle_bind(
         &self,
@@ -172,14 +223,13 @@ impl Goat2PhoneEngine {
         args: &Value,
     ) -> Result<PhoneReply, PhoneError> {
         self.check_explicit_privacy_curtain(&binding.device_id)?;
-        let include_image = args
-            .get("screenshot")
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
-            || args
-                .get("includeMedia")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
+        let mut options = observe_options(args)?;
+        let include_image = options.include_image;
+        let compares = options.if_changed_since.is_some();
+        // After a person used the phone only a real observation lets the agent act again.
+        if self.require_collab(&binding.device_id).is_err() {
+            options.if_changed_since = None;
+        }
         let cache_gen_before = self.screenshot_cache.device_generation(&binding.device_id);
         let curtain_before = self.adapter.privacy_curtain().snapshot(&binding.device_id);
         let pre_context = if include_image {
@@ -193,7 +243,7 @@ impl Goat2PhoneEngine {
         };
         let receipt = self
             .adapter
-            .observe_with_image(Self::command_target(binding), include_image)
+            .observe_with_options(Self::command_target(binding), &options)
             .await;
         let curtain_after = self.adapter.privacy_curtain().snapshot(&binding.device_id);
         if receipt.verdict != CommandVerdict::Confirmed
@@ -277,6 +327,14 @@ impl Goat2PhoneEngine {
             if let Some(src) = pause_source {
                 obj.insert("pauseSource".into(), json!(src.as_str()));
             }
+        }
+        if is_unchanged(&reply.value) {
+            // The caller's own observation still stands: no cache, taint or ref changes.
+            settle_screen_hash(&mut reply.value, true);
+            return Ok(reply);
+        }
+        if compares && let Some(obj) = reply.value.as_object_mut() {
+            obj.insert("unchanged".into(), json!(false));
         }
         if let Some(ref snapshot_id) = confirmed_snapshot
             && let Some(obj) = reply.value.as_object_mut()
@@ -391,6 +449,23 @@ impl Goat2PhoneEngine {
                     image_dims: dims,
                 },
             );
+        }
+        let has_masks = match reply.value.get("maskedRegions") {
+            None | Some(Value::Null) => false,
+            Some(regions) => regions.as_array().is_none_or(|r| !r.is_empty()),
+        };
+        settle_screen_hash(
+            &mut reply.value,
+            !locked_or_curtained_or_protected
+                && !post_has_pw_or_redacted
+                && !has_masks
+                && (!include_image || reply.image.is_some()),
+        );
+        if options.annotate
+            && (reply.image.is_none() || reply.value.get("annotated") != Some(&json!(true)))
+            && let Some(obj) = reply.value.as_object_mut()
+        {
+            obj.insert("annotated".into(), json!(false));
         }
         self.diagnostics.record_observe(
             &binding.device_id,
@@ -743,11 +818,23 @@ impl Goat2PhoneEngine {
 
     pub(super) async fn handle_open_app(
         &self,
+        ctx: &PhoneCallCtx,
         binding: &PhoneBinding,
         args: &Value,
     ) -> Result<PhoneReply, PhoneError> {
         self.check_privacy_curtain(&binding.device_id)?;
-        let bundle_id = parse_nonempty_str(args, "bundleId", "bundle_id")?;
+        let query = parse_nonempty_str(args, "bundleId", "bundle_id")?;
+        let target = self.resolve_open_target(ctx, binding, &query).await?;
+        self.open_app(binding, target).await
+    }
+
+    pub(super) async fn open_app(
+        &self,
+        binding: &PhoneBinding,
+        target: super::apps::OpenTarget,
+    ) -> Result<PhoneReply, PhoneError> {
+        self.check_privacy_curtain(&binding.device_id)?;
+        let bundle_id = target.bundle_id.clone();
         let receipt = self
             .adapter
             .act(
@@ -755,6 +842,13 @@ impl Goat2PhoneEngine {
                 PhoneCommand::OpenApp { bundle_id },
             )
             .await;
-        map_receipt(receipt, true)
+        let mut reply = map_receipt(receipt, true)?;
+        if let Some(from) = target.resolved_from
+            && let Some(obj) = reply.value.as_object_mut()
+        {
+            obj.insert("bundleId".into(), json!(target.bundle_id));
+            obj.insert("resolvedFrom".into(), from);
+        }
+        Ok(reply)
     }
 }

@@ -21,6 +21,10 @@ use super::{
 /// begin and end arrive back to back as a no-op; this matches a short human tap.
 pub(super) const PHONE_TAP_DWELL: std::time::Duration = std::time::Duration::from_millis(80);
 
+#[path = "phone_engine_apps.rs"]
+mod apps;
+#[path = "phone_engine_assert.rs"]
+mod assert;
 #[path = "phone_engine_batch.rs"]
 mod batch;
 #[path = "phone_engine_budget.rs"]
@@ -335,7 +339,9 @@ impl Goat2PhoneEngine {
                 self.require_readiness(&ctx.thread).await?;
                 let binding = self.require_binding(&ctx)?;
                 let reply = self.handle_observe(&ctx, binding, &args).await?;
-                self.collab_observed(&binding.device_id);
+                if !is_unchanged(&reply.value) {
+                    self.collab_observed(&binding.device_id);
+                }
                 Ok(reply)
             }
             PhoneMethod::PhoneTap => {
@@ -413,7 +419,7 @@ impl Goat2PhoneEngine {
                 self.with_input_budget(
                     &ctx,
                     &binding.device_id,
-                    self.handle_open_app(binding, &args),
+                    self.handle_open_app(&ctx, binding, &args),
                 )
                 .await
             }
@@ -502,6 +508,17 @@ impl Goat2PhoneEngine {
                 self.require_readiness(&ctx.thread).await?;
                 let binding = self.require_binding(&ctx)?;
                 self.handle_wait_stable(&ctx, binding, &args).await
+            }
+            PhoneMethod::PhoneListApps => {
+                self.require_readiness(&ctx.thread).await?;
+                let binding = self.require_binding(&ctx)?;
+                self.handle_list_apps(&ctx, binding, &args).await
+            }
+            PhoneMethod::PhoneAssert => {
+                self.require_readiness(&ctx.thread).await?;
+                let binding = self.require_binding(&ctx)?;
+                let assertion = assert::parse_assertion(&args)?;
+                Box::pin(self.handle_assert(&ctx, binding, &assertion)).await
             }
             PhoneMethod::PhoneReleaseHid => {
                 let binding = self.require_binding(&ctx)?;
