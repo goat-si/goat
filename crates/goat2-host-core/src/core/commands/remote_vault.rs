@@ -1,22 +1,16 @@
-//! remote_vault: what a person does with a secret request whose Vault item is on another machine.
-//!
-//! It comes in like the sealed frames ([super::secret_intake]), because who may approve a sending depends on the
-//! connection. Nothing here enters the dedupe cache or a log, and no item name reaches the thread.
-#![allow(clippy::result_large_err)] // reason: CommandError is the command router's wire error type
+//! remote_vault: what [goat2_host_mesh::remote_vault::host] needs from this host. It comes in like the sealed frames
+//! ([super::secret_intake]), because who may approve a sending depends on the connection.
 
-use goat2_contracts::{
-    AgentSurfaceErrorCode, ManagedSecretEntry, RemoteVaultAction, RemoteVaultReply, RequestOpened,
-    RequestOutcome, SecretRequestKind,
-};
+use goat2_contracts::{MachineRef, ManagedSecretEntry, RequestOpened, RequestOutcome};
 use goat2_host_mesh::phones::may_operate;
-use goat2_host_mesh::remote_vault::send::Order;
-use goat2_host_mesh::secret_intake::command::{receipt_reply, refusal};
+use goat2_host_mesh::remote_vault::host::{self, PenIdentity, VaultHost};
+use goat2_host_peer::{access::PeerAccess, client::PeerRpcClient};
 
 use super::secret_intake::{pending_request, require_request_key};
 use super::*;
-use crate::api::SealedSender;
-use crate::core::secret_ledger;
-use crate::mcp::remote_dispatch::{self, resolve_target_machine};
+use crate::api::{SealedSender, SurfaceResult};
+use crate::core::secret_ledger::close_secret_request_with;
+use crate::mcp::remote_dispatch;
 
 pub(super) async fn from_connection(
     host: &Host,
@@ -24,194 +18,64 @@ pub(super) async fn from_connection(
     frame: Command,
 ) -> CommandReply {
     require_request_key(&frame)?;
-    let Command::RemoteVault {
-        thread_id,
-        machine,
-        request_id,
-        action,
-        ..
-    } = &frame
-    else {
-        return Err(invalid());
-    };
-    let asker = machine
-        .as_ref()
-        .filter(|machine| resolve_target_machine(host, machine).is_some());
-    if let RemoteVaultAction::TransferOnce {
-        vault_host,
-        item_id,
-        canonical_origin,
-    } = action
-        && resolve_target_machine(host, vault_host).is_none()
-    {
-        // The item is here. This is the one place where a tap counts as a person's approval.
-        let asker = asker.ok_or_else(invalid)?.node_id.clone();
-        require_person_here(host, &sender)?;
-        let order = Order {
-            thread_id: thread_id.clone(),
-            request_id: request_id.clone(),
-            item_id: item_id.clone(),
-            canonical_origin: canonical_origin.clone(),
-        };
-        let (host, request_id) = (host.clone(), request_id.clone());
-        // On its own task: a connection that closes must not stop it between the two calls.
-        return tokio::spawn(async move {
-            Box::pin(remote_dispatch::send_vault_item(
-                &host, &asker, order, "person",
-            ))
-            .await
-        })
-        .await
-        .unwrap_or_else(|_| {
-            Err(command_error(
-                Reason::UnknownOutcome,
-                "The item may have been sent; check the request before trying again",
-            ))
-        })
-        .map(|()| receipt_reply(request_id));
-    }
-    match asker.cloned() {
-        Some(machine) => {
-            Box::pin(remote_dispatch::ui_thread_control(
-                host, &machine, frame, false, None,
-            ))
-            .await
-        }
-        None => Box::pin(on_asking_machine(host, frame)).await,
-    }
-}
-
-/// Runs on the machine whose thread asked, for its own window or for another machine's.
-pub(crate) async fn on_asking_machine(host: &Host, frame: Command) -> CommandReply {
-    let Command::RemoteVault {
-        thread_id,
-        request_id,
-        action,
-        ..
-    } = frame
-    else {
-        return Err(invalid());
-    };
-    let opened = pending_request(host, &thread_id, &request_id)?;
-    let Some(site) = site_with_vault_items(&opened) else {
-        return match action {
-            RemoteVaultAction::Locate {} => Ok(located(RemoteVaultReply {
-                items: Vec::new(),
-                not_reached: Vec::new(),
-            })),
-            _ => Err(invalid()),
-        };
-    };
-    match action {
-        RemoteVaultAction::Locate {} => Ok(located(
-            remote_dispatch::locate_remote_vault_items(host, &site).await,
-        )),
-        RemoteVaultAction::RunThere {
-            vault_host,
-            item_id,
-        } => {
-            let items =
-                remote_dispatch::locate_on(host, &vault_host.node_id, &vault_host.name, &site)
-                    .await?;
-            if !items.iter().any(|item| item.item_id == item_id) {
-                return Err(refusal(
-                    AgentSurfaceErrorCode::NotFound,
-                    "vault_item_changed",
-                    "That machine no longer has this Vault item",
-                ));
-            }
-            let closed = secret_ledger::close_secret_request_with(
-                host,
-                &thread_id,
-                &request_id,
-                RequestOutcome::Decided,
-                Some(secret_ledger::run_there_option(&vault_host.node_id)),
-            );
-            if !closed {
-                return Err(refusal(
-                    AgentSurfaceErrorCode::Conflict,
-                    "already_answered",
-                    "This secret request is already closed",
-                ));
-            }
-            host.notify_secret_request(&thread_id);
-            Ok(CommandValue::default())
-        }
-        RemoteVaultAction::TransferOnce {
-            vault_host,
-            item_id,
-            canonical_origin,
-        } => {
-            // An item of this machine needs no sending, and a site that is not the request's own is refused.
-            if resolve_target_machine(host, &vault_host).is_none() || canonical_origin != site {
-                return Err(invalid());
-            }
-            let order = Order {
-                thread_id,
-                request_id: request_id.clone(),
-                item_id,
-                canonical_origin,
-            };
-            remote_dispatch::ask_to_send(host, &vault_host.node_id, order).await?;
-            Ok(receipt_reply(request_id))
-        }
-    }
-}
-
-/// The site of a request that a Vault item can help with. A code or a card is never one, and neither is a value that
-/// goes to a file.
-fn site_with_vault_items(opened: &RequestOpened) -> Option<String> {
-    let secret = opened.secret.as_ref()?;
-    let fits = matches!(
-        secret.kind,
-        SecretRequestKind::Secret | SecretRequestKind::Login
-    );
-    (fits && secret.delivery.is_none())
-        .then(|| secret.site_origin.clone())
-        .flatten()
-}
-
-/// The window of this computer, or a phone paired with this machine that may operate it. A temporary web session is
-/// read-only, and this machine cannot place other browsers.
-fn require_person_here(host: &Host, sender: &SealedSender) -> Result<(), CommandError> {
-    let allowed = match sender {
+    // A temporary web session is read-only, and this machine cannot place other browsers.
+    let by_person = match &sender {
         SealedSender::LocalWindow => true,
-        SealedSender::Phone { id, noise_pub } => host
-            .inner
-            .mesh
-            .phones()
-            .get()
+        SealedSender::Phone { id, noise_pub } => (host.inner.mesh.phones().get())
             .and_then(|phones| phones.session_grant(id, noise_pub))
             .is_some_and(|(trust, scopes)| may_operate(&trust, &scopes)),
         SealedSender::WebSession | SealedSender::Browser => false,
     };
-    if allowed {
-        return Ok(());
+    Box::pin(host::from_connection(host, by_person, frame)).await
+}
+
+#[async_trait::async_trait]
+impl VaultHost for Host {
+    fn data_dir(&self) -> &std::path::Path {
+        &self.inner.opts.data_dir
     }
-    Err(refusal(
-        AgentSurfaceErrorCode::PermissionDenied,
-        "approve_on_vault_host",
-        "Approve this in the GOAT window of the machine that has the item, or on a phone paired with it",
-    ))
-}
-
-pub(crate) async fn vault_items_for_origin(
-    host: &Host,
-    canonical_origin: String,
-) -> Result<Vec<ManagedSecretEntry>, CommandError> {
-    secrets::run_vault_op(host, move |vault| vault.items_for_origin(&canonical_origin)).await
-}
-
-fn located(reply: RemoteVaultReply) -> CommandValue {
-    CommandValue {
-        remote_vault: Some(Box::new(reply)),
-        ..CommandValue::default()
+    fn now_ms(&self) -> i64 {
+        self.secret_now_ms()
     }
-}
-
-fn invalid() -> CommandError {
-    command_error(
-        Reason::InvalidRequest,
-        "this does not fit the secret request",
-    )
+    fn this_machine(&self) -> Option<MachineRef> {
+        crate::api::WsHost::this_machine(self)
+    }
+    fn linked_machines(&self) -> Vec<(String, String, String)> {
+        let links = self.inner.mesh.pen_links();
+        links.map(|links| links.bound_members()).unwrap_or_default()
+    }
+    fn identity(&self) -> Option<PenIdentity> {
+        self.secret_intake()?.identity()
+    }
+    fn access(&self) -> Option<Arc<PeerAccess>> {
+        self.inner.secrets.memory().peer_access()
+    }
+    async fn connect(&self, machine: &str) -> Result<PeerRpcClient, SurfaceResult> {
+        let dispatch = self.inner.mesh.remote_dispatch();
+        remote_dispatch::open_and_handshake_peer_rpc(dispatch, machine).await
+    }
+    async fn own_entries(&self, origin: String) -> Result<Vec<ManagedSecretEntry>, CommandError> {
+        secrets::run_vault_op(self, move |vault| vault.items_for_origin(&origin)).await
+    }
+    fn pending_request(
+        &self,
+        thread_id: &ThreadId,
+        request_id: &RequestId,
+    ) -> Result<RequestOpened, CommandError> {
+        pending_request(self, thread_id, request_id)
+    }
+    fn close_request(&self, thread_id: &ThreadId, request_id: &RequestId, option: String) -> bool {
+        let decided = RequestOutcome::Decided;
+        let closed = close_secret_request_with(self, thread_id, request_id, decided, Some(option));
+        if closed {
+            self.notify_secret_request(thread_id);
+        }
+        closed
+    }
+    async fn forward(&self, machine: &MachineRef, frame: Command) -> CommandReply {
+        Box::pin(remote_dispatch::ui_thread_control(
+            self, machine, frame, false, None,
+        ))
+        .await
+    }
 }

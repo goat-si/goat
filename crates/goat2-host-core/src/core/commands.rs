@@ -53,7 +53,6 @@ mod refresh;
 mod remote_vault;
 pub(super) mod reset_bot_memory;
 mod routing;
-pub(crate) use remote_vault::{on_asking_machine, vault_items_for_origin};
 pub(crate) mod secret_intake;
 mod secrets;
 mod send;

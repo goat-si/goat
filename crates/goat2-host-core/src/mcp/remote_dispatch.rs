@@ -237,10 +237,6 @@ pub mod remote_queue;
 use remote_queue::{handle_remote_projects, handle_remote_queue};
 pub use remote_queue::{project_remote, queue_remote};
 
-mod remote_vault;
-pub use remote_vault::locate_remote_vault_items;
-pub(crate) use remote_vault::{ask_to_send, locate_on, send_vault_item};
-
 mod remote_surface;
 pub use remote_surface::handle_remote_surface;
 pub use remote_surface::surface_with_host;

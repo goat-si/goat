@@ -1,0 +1,15 @@
+{
+  "remoteVault.approveThere": "请在 {host} 的 GOAT 窗口或与 {host} 配对的手机上打开此请求并发送。",
+  "remoteVault.failed": "操作未成功，未发送任何内容。请重试。",
+  "remoteVault.itemChanged": "{host} 上已没有此项目，或无法在此使用。未发送任何内容。",
+  "remoteVault.outdated": "更新 {host} 和 {machine} 上的 GOAT 后即可使用。",
+  "remoteVault.requestClosed": "此请求已更改或已结束。",
+  "remoteVault.runThere": "在 {host} 上运行",
+  "remoteVault.runningThere": "已告诉智能体在 {host} 上运行这一步。",
+  "remoteVault.saved": "此项目保存在 {host} 上。当前任务正在 {machine} 上运行。",
+  "remoteVault.sendOnce": "从 {host} 发送一次",
+  "remoteVault.sentOnce": "已从 {host} 发送一次。{machine} 不会保存它。",
+  "remoteVault.title": "保存在另一台电脑上的项目",
+  "remoteVault.typeHere": "在此输入",
+  "remoteVault.unknown": "可能已经发送。重试前请先查看任务。"
+}

@@ -310,7 +310,8 @@ impl Host {
         };
         let machine = lines.iter().rev().find_map(|l| match &l.event {
             LogEvent::RequestResolved(r) if r.request_id == *request_id => {
-                crate::core::secret_ledger::run_there_machine(r).map(str::to_owned)
+                goat2_host_mesh::remote_vault::host::run_there_machine(r.option_id.as_deref())
+                    .map(str::to_owned)
             }
             _ => None,
         });

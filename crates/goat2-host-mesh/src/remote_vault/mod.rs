@@ -3,6 +3,7 @@
 //! A Vault never leaves its machine. The owner of an item describes it by metadata only, and sends a value only as a
 //! sealed answer to one pending request ([send]).
 
+pub mod host;
 pub mod peer;
 pub mod send;
 

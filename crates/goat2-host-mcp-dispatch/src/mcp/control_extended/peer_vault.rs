@@ -21,7 +21,7 @@ pub(super) async fn handle_locate(host: &Host, args: Value) -> SurfaceResult {
     let Some(origin) = crate::secrets::normalize_secret_origin(&args.origin) else {
         return invalid_params("origin must be an https URL or origin");
     };
-    let reply = crate::mcp::remote_dispatch::locate_remote_vault_items(host, &origin).await;
+    let reply = goat2_host_mesh::remote_vault::host::locate_everywhere(host, &origin).await;
     let mut out = located(&origin, &reply);
     crate::control::redact_host_value(host, &mut out);
     SurfaceResult::ok(out)

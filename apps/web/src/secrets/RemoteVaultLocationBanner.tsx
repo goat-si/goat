@@ -13,15 +13,16 @@ import {
 } from "@goat2/client/remote-vault";
 import { Button } from "../components/ui/button";
 import type { HostClient } from "../host/client.ts";
+import "../i18n/groups/remoteVault.ts";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
 
 const FAILURE_KEYS: Readonly<Record<RemoteVaultFailure, WebTranslationKey>> = {
-  approve_there: "secret.remoteVault.approveThere",
-  item_changed: "secret.remoteVault.itemChanged",
-  request_closed: "secret.remoteVault.requestClosed",
-  outdated: "secret.remoteVault.outdated",
-  unknown: "secret.remoteVault.unknown",
-  failed: "secret.remoteVault.failed",
+  approve_there: "remoteVault.approveThere",
+  item_changed: "remoteVault.itemChanged",
+  request_closed: "remoteVault.requestClosed",
+  outdated: "remoteVault.outdated",
+  unknown: "remoteVault.unknown",
+  failed: "remoteVault.failed",
 };
 
 interface Target {
@@ -136,11 +137,11 @@ function Banner({
   if (hidden || (items.length === 0 && notice === null)) return null;
   const maySend = maySendRemoteVaultItem({ kind, delivery, siteOrigin });
   return (
-    <section aria-label={t("secret.remoteVault.title")} data-remote-vault="" className="flex min-w-0 flex-col gap-2">
+    <section aria-label={t("remoteVault.title")} data-remote-vault="" className="flex min-w-0 flex-col gap-2">
       {items.map((item) => (
         <div key={item.host.nodeId + item.itemId} data-remote-vault-item={item.itemId} className="flex min-w-0 flex-col gap-1.5">
           <p className="text-xs text-foreground">
-            {t("secret.remoteVault.saved", { host: item.host.name, machine: machineName })}
+            {t("remoteVault.saved", { host: item.host.name, machine: machineName })}
           </p>
           <p className="min-w-0 truncate text-xs text-muted-foreground">
             <bdi>{item.label}</bdi>
@@ -156,11 +157,11 @@ function Banner({
                 void act(
                   item,
                   { type: "run_there", vaultHost: item.host, itemId: item.itemId },
-                  "secret.remoteVault.runningThere",
+                  "remoteVault.runningThere",
                 )
               }
             >
-              {t("secret.remoteVault.runThere", { host: item.host.name })}
+              {t("remoteVault.runThere", { host: item.host.name })}
             </Button>
             {maySend ? (
               <Button
@@ -178,11 +179,11 @@ function Banner({
                       itemId: item.itemId,
                       canonicalOrigin: item.canonicalOrigin,
                     },
-                    "secret.remoteVault.sentOnce",
+                    "remoteVault.sentOnce",
                   )
                 }
               >
-                {t("secret.remoteVault.sendOnce", { host: item.host.name })}
+                {t("remoteVault.sendOnce", { host: item.host.name })}
               </Button>
             ) : null}
             <Button
@@ -196,7 +197,7 @@ function Banner({
                 form?.querySelector<HTMLInputElement>("input:not([disabled])")?.focus();
               }}
             >
-              {t("secret.remoteVault.typeHere")}
+              {t("remoteVault.typeHere")}
             </Button>
           </div>
         </div>

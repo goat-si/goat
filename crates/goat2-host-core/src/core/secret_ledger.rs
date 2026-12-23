@@ -95,18 +95,6 @@ pub(crate) fn other_vault_scope(host: &Host, thread_id: &ThreadId) -> Result<Str
     Ok(scope)
 }
 
-const RUN_THERE: &str = "run_there:";
-
-/// How the log records that a person chose to run the step on the machine that has the Vault item.
-pub(crate) fn run_there_option(device_id: &str) -> String {
-    format!("{RUN_THERE}{device_id}")
-}
-
-/// The machine of [run_there_option].
-pub(crate) fn run_there_machine(resolved: &RequestResolved) -> Option<&str> {
-    resolved.option_id.as_deref()?.strip_prefix(RUN_THERE)
-}
-
 /// Active run of `thread_id` according to live host runtime state exclusively.
 ///
 /// Never falls back to `fold.active_run_id`: `actor::finish_run` clears `runtime.active_run`

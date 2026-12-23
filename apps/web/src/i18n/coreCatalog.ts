@@ -67,6 +67,8 @@ const domains = import.meta.glob<Readonly<Record<string, string>>>(
     "!./translations/en/office.json",
     // groups/proofTimeline.ts
     "!./translations/en/proofTimeline.json",
+    // groups/remoteVault.ts
+    "!./translations/en/remoteVault.json",
     // groups/liveVoiceOrb.ts
     "!./translations/en/liveVoiceOrb.json",
     // groups/voiceModels.ts
