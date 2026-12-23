@@ -7,8 +7,13 @@ import { replaySharedGolden } from "./testing/sharedGolden.ts";
 
 type Step =
   | { readonly op: "add"; readonly id: string; readonly threadId: string }
-  | { readonly op: "flush" | "disconnect" | "restart" }
-  | { readonly op: "accepted" | "delivered" | "resend" | "discard"; readonly id: string }
+  | { readonly op: "flush" }
+  | { readonly op: "disconnect" }
+  | { readonly op: "restart" }
+  | { readonly op: "accepted"; readonly id: string }
+  | { readonly op: "delivered"; readonly id: string }
+  | { readonly op: "resend"; readonly id: string }
+  | { readonly op: "discard"; readonly id: string }
   | { readonly op: "refused"; readonly id: string; readonly message: string };
 
 function replaySteps(input: { readonly steps: readonly Step[] }): unknown {
