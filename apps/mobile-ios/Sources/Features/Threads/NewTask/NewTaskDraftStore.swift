@@ -126,6 +126,9 @@ public final class NewTaskDraftStore: @unchecked Sendable {
         self.fileURL = fileURL; self.scheduler = scheduler; self.now = now
         do { if let shape = try Self.readShape(fileURL) { apply(shape) } }
         catch { failedHydration = true; self.error = "New task drafts could not be read: \(error.localizedDescription)" }
+        // An earlier build may have written a key. Saving once takes it out of the file.
+        let texts = drafts.values.flatMap { [$0.text, $0.pendingSubmission?.submittedText ?? ""] }
+        if texts.contains(where: { ComposerSecretScanner.redactedForStorage($0) != $0 }) { schedule() }
     }
 
     private static func readShape(_ url: URL) throws -> FileShape? {
@@ -230,7 +233,14 @@ public final class NewTaskDraftStore: @unchecked Sendable {
         scheduled = false
         do {
             guard !failedHydration else { throw CocoaError(.fileReadCorruptFile) }
-            let raw = try drafts.mapValues { try JSONDecoder().decode(DraftJSON.self, from: Self.encoder().encode($0)) }
+            // The file never holds a key. The draft in memory keeps what the person typed.
+            let raw = try drafts.mapValues { draft in
+                var stored = draft
+                stored.text = ComposerSecretScanner.redactedForStorage(draft.text)
+                // Cleaned the same way, so a sent draft still equals its submission after a restart.
+                stored.pendingSubmission?.submittedText = draft.pendingSubmission?.submittedText.map(ComposerSecretScanner.redactedForStorage)
+                return try JSONDecoder().decode(DraftJSON.self, from: Self.encoder().encode(stored))
+            }
             let shape = FileShape(version: 1, drafts: raw, sticky: sticky, lastThreadProject: project, quarantine: quarantine.isEmpty ? nil : quarantine)
             try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
             try Self.encoder().encode(shape).write(to: fileURL, options: .atomic); error = nil

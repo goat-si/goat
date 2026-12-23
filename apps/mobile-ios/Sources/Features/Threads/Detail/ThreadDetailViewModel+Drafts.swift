@@ -9,7 +9,11 @@ extension ThreadDetailViewModel {
         draftPersistenceError = draftStore?.lastWriteError
         guard let record = draftStore?.draft(for: draftKey) else { return }
         isRestoringDraft = true
-        defer { isRestoringDraft = false }
+        defer {
+            isRestoringDraft = false
+            // A draft from an earlier build may hold a key. Saving it again takes the key out of the file.
+            if ComposerSecretScanner.redactedForStorage(record.text) != record.text { persistDraft() }
+        }
         draftText = record.text
         stagedAttachments = record.attachmentItems.filter { item in
             guard let url = URL(string: item.localURI), url.isFileURL else { return false }
@@ -89,8 +93,9 @@ extension ThreadDetailViewModel {
     /// key pressed would save over it.
     private func mergeReviewComments(from written: String) {
         guard written.contains("<review_comment"), written != draftText else { return }
-        // Nothing was typed or sent since: the stored draft is the open one plus the comment.
-        if editingQueuedEntry == nil, turnControl.heldDraft == nil, draftStore?.draft(for: draftKey)?.text == written {
+        // Nothing was typed or sent since: the stored draft is the open one plus the comment. The stored one never holds a key,
+        // so a draft with a key keeps its own text.
+        if ComposerSecretScanner.redactedForStorage(draftText) == draftText, editingQueuedEntry == nil, turnControl.heldDraft == nil, draftStore?.draft(for: draftKey)?.text == written {
             draftText = written
             return
         }
