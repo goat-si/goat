@@ -90,7 +90,7 @@ async fn lane_ops_features_and_tasks() {
     );
     assert_eq!(
         call(&s.sock(), b"{\"op\":\"fake.echo\"}\n").await,
-        UNVERIFIED
+        b"{\"echo\":true}\n"
     );
     let mut c = Client::connect(&s.sock()).await;
     c.send(CHECK).await;

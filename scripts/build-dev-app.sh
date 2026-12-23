@@ -884,8 +884,8 @@ if [[ "$CHANNEL" != "dev" ]]; then
   fi
   [[ -f "$PEN_BIN" && ! -L "$PEN_BIN" ]] || { echo "goat2-pen is missing at $PEN_BIN: not building $APP_NAME" >&2; exit 1; }
 fi
-# Pen 2, Rust (Phase 4a-2): Nightly and Stable also ship goat2-pen-rust beside goat2-pen. goat2-host runs it only when
-# GOAT_PEN_IMPL=rust or the Labs switch selects Rust; Go stays the default. The release workflow builds it with
+# Pen 2, Rust (Phase 4a-2): Nightly and Stable also ship goat2-pen-rust beside goat2-pen. goat2-host runs it by
+# default (Phase 4b); Go is the opt-out and the automatic fallback. The release workflow builds it with
 # scripts/release/build-pen-rust.sh and passes its path in GOAT2_PEN_RUST_BIN; otherwise this build makes it the same way,
 # stamped with the app version (an unstamped build says `pen dev` and is refused below). Dev bundles neither.
 PEN_RUST_BIN=""

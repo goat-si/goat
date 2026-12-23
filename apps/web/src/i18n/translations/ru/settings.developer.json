@@ -42,6 +42,8 @@
   "settings.developer.notReported": "Нет данных",
   "settings.developer.offForNewThreads": "Выключен для новых тредов",
   "settings.developer.outboxQueue": "Очередь исходящих",
+  "settings.developer.penRuns": "Подключения этого компьютера работают через {program}.",
+  "settings.developer.penTitle": "Pen",
   "settings.developer.projects": "Проекты",
   "settings.developer.providerTotals": "Включено: {enabled} из {total}",
   "settings.developer.providersEmpty": "Экземпляры провайдеров пока не сообщены.",
