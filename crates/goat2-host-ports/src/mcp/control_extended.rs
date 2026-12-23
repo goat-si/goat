@@ -504,7 +504,7 @@ pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 70] = [
     SettingSchemaSpec {
         key: "automaticAccountSwitching",
         value_type: "boolean",
-        description: "Let GOAT move work off an account that cannot take it (off by default).",
+        description: "Let GOAT move work off an account that cannot take it (on by default).",
         writable_by: "person_only",
         readable_by_agent: false,
         allowed_values: None,

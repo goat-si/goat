@@ -13,7 +13,7 @@ export const AccountSettingsFields = {
   driverDefaultAccounts: AccountByDriver.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
   providerAccountOrder: AccountsByDriver.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
   pausedAccounts: AccountsByDriver.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
-  automaticAccountSwitching: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  automaticAccountSwitching: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   excludeApiKeysFromAutoSwitch: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(true)),
   ),

@@ -28,7 +28,8 @@ export const HOST_SETTINGS_ABSENT_BY_DEFAULT = [
   "keepAwakeDisplay",
   "hubStandbyReplication",
   "hubStandbyMachines",
-  // Account settings: left out while at their defaults (excludeApiKeysFromAutoSwitch: absent reads as true).
+  // Account settings: left out while at their defaults (automaticAccountSwitching and
+  // excludeApiKeysFromAutoSwitch: absent reads as true).
   "driverDefaultAccounts",
   "providerAccountOrder",
   "pausedAccounts",
@@ -145,6 +146,13 @@ export function effectiveComputerUseEnabled(
   settings: Pick<HostSettings, "computerUseEnabled">,
 ): boolean {
   return settings.computerUseEnabled ?? true;
+}
+
+/** The host leaves automaticAccountSwitching out while it is on, its default: absent reads as true. */
+export function effectiveAutomaticAccountSwitching(
+  settings: Pick<HostSettings, "automaticAccountSwitching">,
+): boolean {
+  return settings.automaticAccountSwitching ?? true;
 }
 
 /** Whether the host has this built-in skill switched off. Names are open strings on the wire. */

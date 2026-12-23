@@ -819,7 +819,7 @@ fn account_settings_stay_on_the_local_ui() {
             "pausedAccounts",
             serde_json::json!({ "codex": ["codex_work"] }),
         ),
-        ("automaticAccountSwitching", serde_json::json!(true)),
+        ("automaticAccountSwitching", serde_json::json!(false)),
         ("excludeApiKeysFromAutoSwitch", serde_json::json!(false)),
         ("codexAllowExtraCredits", serde_json::json!(true)),
         ("runningSessionSwitchPolicy", serde_json::json!("restart")),

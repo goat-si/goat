@@ -575,7 +575,7 @@ async fn policy_prints_the_present_values_and_changes_only_the_named_ones() {
     let here = here().await;
     let before = here.json(&["provider", "policy"]).await;
     let shown = json!({
-        "autoSwitch": false, "excludeApiKeys": true, "codexCredits": false, "passiveOnly": true, "sessionSwitch": null,
+        "autoSwitch": true, "excludeApiKeys": true, "codexCredits": false, "passiveOnly": true, "sessionSwitch": null,
     });
     assert_eq!(before["policy"], shown);
     let changed = here
@@ -583,19 +583,19 @@ async fn policy_prints_the_present_values_and_changes_only_the_named_ones() {
             "provider",
             "policy",
             "--auto-switch",
-            "on",
+            "off",
             "--passive-only=off",
             "--session-switch",
             "keep",
         ])
         .await;
     let shown = json!({
-        "autoSwitch": true, "excludeApiKeys": true, "codexCredits": false, "passiveOnly": false,
+        "autoSwitch": false, "excludeApiKeys": true, "codexCredits": false, "passiveOnly": false,
         "sessionSwitch": "keep",
     });
     assert_eq!(changed["policy"], shown);
     let stored = here.settings();
-    assert!(stored.automatic_account_switching && stored.claude_oauth_usage_checks);
+    assert!(!stored.automatic_account_switching && stored.claude_oauth_usage_checks);
     assert!(stored.exclude_api_keys_from_auto_switch && !stored.codex_allow_extra_credits);
     here.json(&[
         "provider",
@@ -610,7 +610,7 @@ async fn policy_prints_the_present_values_and_changes_only_the_named_ones() {
     .await;
     let stored = here.settings();
     assert!(stored.codex_allow_extra_credits && !stored.exclude_api_keys_from_auto_switch);
-    assert!(stored.automatic_account_switching && !stored.claude_oauth_usage_checks);
+    assert!(!stored.automatic_account_switching && !stored.claude_oauth_usage_checks);
     let people = here.run(&["provider", "policy"]).await.ok();
     assert!(
         people.lines().count() >= 5 && people.contains("keep"),
@@ -1064,7 +1064,7 @@ async fn every_command_with_a_host_runs_on_that_machine_only() {
         "provider",
         "policy",
         "--auto-switch",
-        "on",
+        "off",
         "--host",
         "Mac B",
     ])
@@ -1074,9 +1074,9 @@ async fn every_command_with_a_host_runs_on_that_machine_only() {
     assert_eq!(far.provider_account_order["codex"], ["codex-2", "codex"]);
     assert_eq!(far.paused_accounts["codex"], ["codex"]);
     assert_eq!(alias_of(b, "codex-2").as_deref(), Some("Away"));
-    assert!(far.automatic_account_switching);
+    assert!(!far.automatic_account_switching);
     let policy = here.json(&["provider", "policy", "--host", "Mac B"]).await;
-    assert_eq!(policy["policy"]["autoSwitch"], true);
+    assert_eq!(policy["policy"]["autoSwitch"], false);
 
     // The sign-in runs with Mac B's own driver.
     let fake = &two.b.fake;
