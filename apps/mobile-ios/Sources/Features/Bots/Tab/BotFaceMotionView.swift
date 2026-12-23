@@ -6,6 +6,7 @@ import UIKit
 /// The one face that moves. SwiftUI makes it when a face gets the screen's motion and changes it when the state or the
 /// colours do. Between those only its layers change.
 struct BotFaceMotionView: UIViewRepresentable {
+    let id: UUID
     let face: BotFaceMotionUIView.Face
     let cues: BotFaceCues
     /// A failed face that shook its head before starts with its head down.
@@ -13,7 +14,7 @@ struct BotFaceMotionView: UIViewRepresentable {
     let onShaken: () -> Void
 
     func makeUIView(context: Context) -> BotFaceMotionUIView {
-        let view = BotFaceMotionUIView(face, hasShaken: hasShaken)
+        let view = BotFaceMotionUIView(face, id: id, hasShaken: hasShaken)
         view.onShaken = onShaken
         cues.attach(view)
         return view
@@ -35,6 +36,7 @@ final class BotFaceMotionUIView: UIView {
 
     private var face: Face
     private var engine: BotFaceEngine
+    private let id: UUID
     private let pen = BotFacePen()
     private let picture: BotFaceLayers
     private lazy var clock = BotFaceClock { [weak self] in self?.step($0) ?? 0 }
@@ -51,10 +53,11 @@ final class BotFaceMotionUIView: UIView {
     var isTicking: Bool { clock.isTicking }
     var isWaiting: Bool { clock.isWaiting }
 
-    init(_ face: Face, hasShaken: Bool = false) {
+    init(_ face: Face, id: UUID = UUID(), hasShaken: Bool = false) {
         self.face = face
+        self.id = id
         self.hasShaken = hasShaken
-        engine = Self.engine(for: face, hasShaken: hasShaken)
+        engine = Self.engine(of: id, for: face, hasShaken: hasShaken)
         picture = BotFaceLayers(paint: face.paint, size: face.size)
         super.init(frame: CGRect(x: 0, y: 0, width: face.size, height: face.size))
         isUserInteractionEnabled = false
@@ -65,8 +68,10 @@ final class BotFaceMotionUIView: UIView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    private static func engine(for face: Face, hasShaken: Bool) -> BotFaceEngine {
-        let engine = BotFaceEngine(rig: face.rig.name, seed: face.seed, sizePx: face.size, state: face.state.shared)
+    /// Starts from the still picture, which the screen shows until now.
+    private static func engine(of id: UUID, for face: Face, hasShaken: Bool) -> BotFaceEngine {
+        let engine = BotFaceLastEngine.take(of: id, for: face)
+            ?? BotFaceEngine(rig: face.rig.name, seed: face.seed, sizePx: face.size, state: face.state.shared)
         if hasShaken, face.state == .failed { engine.finishShake() }
         return engine
     }
@@ -104,15 +109,14 @@ final class BotFaceMotionUIView: UIView {
         guard clock.isRunning else { return }
         clock.stop()
         hasStopped = true
+        BotFaceLastEngine.keep(engine, of: id, showing: face)
     }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
         guard window != nil else { return stop() }
         picture.contentsScale = traitCollection.displayScale
-        // The screen showed a still picture until now. A new engine starts from it. The old one may be in the middle of a
-        // spin, or wait for a finger that is long gone.
-        if hasStopped { engine = Self.engine(for: face, hasShaken: hasShaken) }
+        if hasStopped { engine = Self.engine(of: id, for: face, hasShaken: hasShaken) }
         draw(engine.frame())
         clock.start(framesPerSecond: Int(botFaceSizeRule(sizePx: face.size).fps))
         cues?.start()
@@ -128,10 +132,41 @@ final class BotFaceMotionUIView: UIView {
         return step.nextWakeMs
     }
 
+    #if DEBUG
+    /// Moves the face without the display.
+    func advanceForTests(_ milliseconds: Double) { _ = step(milliseconds) }
+    /// Where the head, horns and ears are.
+    var outlineForTests: CGRect { picture.outline }
+    #endif
+
     func draw(_ frame: FfiBotFaceFrame) {
         pictures += 1
         pen.read(frame)
         picture.draw(pen, frame)
+    }
+}
+
+/// The engine of the face that stopped last. When that face moves again it goes on with it, because it knows when it last
+/// turned in full and how long it has been calm. Only one is kept.
+@MainActor
+private enum BotFaceLastEngine {
+    private static var kept: (id: UUID, engine: BotFaceEngine, face: BotFaceMotionUIView.Face, since: CFTimeInterval)?
+
+    static func keep(_ engine: BotFaceEngine, of id: UUID, showing face: BotFaceMotionUIView.Face) {
+        // A finger that is still down lifts where nobody tells the engine.
+        engine.dragEnd()
+        kept = (id, engine, face, CACurrentMediaTime())
+    }
+
+    static func take(of id: UUID, for face: BotFaceMotionUIView.Face) -> BotFaceEngine? {
+        guard let last = kept, last.id == id, last.face.rig == face.rig, last.face.seed == face.seed else { return nil }
+        kept = nil
+        // At size 0 a face is always still. That ends the move it was in, and the time away passes at rest.
+        last.engine.setSize(sizePx: 0)
+        last.engine.advance(dtMs: (CACurrentMediaTime() - last.since) * 1000)
+        last.engine.setState(state: face.state.shared)
+        last.engine.setSize(sizePx: face.size)
+        return last.engine
     }
 }
 
@@ -172,6 +207,8 @@ private final class BotFaceLayers {
         for glow in [ground, head.dome, head.sheen, front.dome, front.sheen] { glow.type = .radial }
         dress(paint, size: size)
     }
+
+    fileprivate var outline: CGRect { head.outline.path?.boundingBox ?? .zero }
 
     var contentsScale: CGFloat = 1 {
         didSet { for layer in [head.outline, head.near, eyes, front.outline, front.near] { layer.contentsScale = contentsScale } }

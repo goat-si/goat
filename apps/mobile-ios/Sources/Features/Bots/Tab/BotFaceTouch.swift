@@ -49,6 +49,15 @@ final class BotFaceCues {
         isStarting = true
     }
 
+    /// The face lost the screen or never got it. What the finger did is over.
+    func stopExpecting() {
+        early = []
+        isStarting = false
+    }
+
+    /// For tests.
+    var waiting: Int { early.count }
+
     #if canImport(UIKit) && canImport(GoatClientCore)
     func attach(_ view: BotFaceMotionUIView) {
         self.view = view

@@ -267,6 +267,39 @@ final class BotFaceOnScreenTests: XCTestCase {
         XCTAssertEqual(picture(), bowed, "Also while the app goes away")
     }
 
+    /// A working face that just turned in full would turn again on every return with a new engine.
+    func testAFaceThatComesBackDoesNotTurnInFullAgain() throws {
+        func turns(_ view: BotFaceMotionUIView, seconds: Double) -> Bool {
+            var widest: CGFloat = 0, narrowest = CGFloat.infinity
+            for _ in 0..<Int(seconds * 60) {
+                view.advanceForTests(1000 / 60)
+                let width = view.outlineForTests.width
+                widest = max(widest, width)
+                narrowest = min(narrowest, width)
+            }
+            return narrowest < widest * 0.75
+        }
+        window.rootViewController = UIViewController()
+        window.makeKeyAndVisible()
+        var early = 0, again = 0
+        for index in 0..<60 {
+            let id = UUID(), face = BotFaceMotionUIView.Face(
+                rig: .goat, seed: "bot-\(index)", size: 140, state: .working, paint: .paint(.goat(), size: 140, isDark: false)
+            )
+            let first = BotFaceMotionUIView(face, id: id)
+            window.addSubview(first)
+            guard turns(first, seconds: 2) else { first.removeFromSuperview(); continue }
+            early += 1
+            first.removeFromSuperview()
+            let second = BotFaceMotionUIView(face, id: id)
+            window.addSubview(second)
+            if turns(second, seconds: 2) { again += 1 }
+            second.removeFromSuperview()
+        }
+        XCTAssertGreaterThan(early, 5)
+        XCTAssertEqual(again, 0)
+    }
+
     func testTheLastOfThreeRequestsInOneHoldCounts() async throws {
         let screen = Screen()
         screen.request = .init(state: .idle, place: .hero)
@@ -284,14 +317,14 @@ final class BotFaceOnScreenTests: XCTestCase {
 
     // MARK: - The first connection screen
 
-    /// With a camera, as on every phone. The face never pushes "Paste pairing link", the last way to pair, off the screen.
+    /// With a camera, as on every phone. The face never pushes the scan card off the screen.
     func testTheGreetingFaceIsAsLargeAsThePhoneAllows() async {
         typealias Phone = (name: String, size: CGSize, top: CGFloat, bottom: CGFloat, text: DynamicTypeSize, face: CGFloat?)
         let phones: [Phone] = [
-            ("SE", CGSize(width: 375, height: 667), 20, 0, .large, nil), ("13 mini", CGSize(width: 375, height: 812), 50, 34, .large, nil),
-            ("17e", CGSize(width: 390, height: 844), 47, 34, .large, nil), ("17 Pro", CGSize(width: 402, height: 874), 62, 34, .large, nil),
-            ("Air", CGSize(width: 420, height: 912), 68, 34, .large, 72), ("16 Plus", CGSize(width: 430, height: 932), 59, 34, .large, 96),
-            ("17 Pro Max", CGSize(width: 440, height: 956), 62, 34, .large, 96),
+            ("SE", CGSize(width: 375, height: 667), 20, 0, .large, nil), ("13 mini", CGSize(width: 375, height: 812), 50, 34, .large, 72),
+            ("17e", CGSize(width: 390, height: 844), 47, 34, .large, 96), ("16", CGSize(width: 393, height: 852), 59, 34, .large, 96),
+            ("17 Pro", CGSize(width: 402, height: 874), 62, 34, .large, 96), ("Air", CGSize(width: 420, height: 912), 68, 34, .large, 96),
+            ("16 Plus", CGSize(width: 430, height: 932), 59, 34, .large, 96), ("17 Pro Max", CGSize(width: 440, height: 956), 62, 34, .large, 96),
             ("17 Pro Max with large text", CGSize(width: 440, height: 956), 62, 34, .accessibility1, nil),
         ]
         for phone in phones {
@@ -322,6 +355,15 @@ final class BotFaceOnScreenTests: XCTestCase {
     // MARK: - Touch
 
     func testAQuickLiftReachesTheFaceAfterTheTouchThatStartedIt() async {
+        // Nothing of an older touch comes along.
+        let old = BotFaceCues()
+        old.expectView()
+        old.send(.tap)
+        XCTAssertEqual(old.waiting, 1)
+        old.stopExpecting()
+        old.send(.tap)
+        XCTAssertEqual(old.waiting, 0)
+
         let cues = BotFaceCues()
         let view = BotFaceMotionUIView(.init(rig: .goat, seed: "goat", size: 140, state: .idle, paint: .paint(.goat(), size: 140, isDark: false)))
         cues.expectView()

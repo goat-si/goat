@@ -65,11 +65,13 @@ struct BotDrawnFace: View {
             size > BotFacePaint.flatSize ? request.claim(showing: shown, hasShaken: hasShaken) : nil,
             tabActive: tabActive, sceneActive: scenePhase == .active, reduceMotion: reduceMotion, isScrolledAway: isScrolledAway
         )
-        let moves = claim != nil && arbiter.owner == id
+        let owns = arbiter.owner == id
+        let moves = claim != nil && owns
         return Group {
             #if canImport(UIKit) && canImport(GoatClientCore)
             if moves {
                 BotFaceMotionView(
+                    id: id,
                     face: .init(
                         rig: drawing.rig, seed: seed, size: size, state: shown,
                         paint: .paint(drawing, size: size, isDark: RNWorkspaceSurfaces.isDark(palette))
@@ -107,8 +109,15 @@ struct BotDrawnFace: View {
         }
         .onChange(of: request) { _, next in follow(next) }
         .onChange(of: shown) { _, next in if next != .failed { hasShaken = false } }
-        .onChange(of: claim) { _, next in arbiter.claim(next, for: id) }
-        .onDisappear { arbiter.claim(nil, for: id) }
+        .onChange(of: claim) { _, next in
+            arbiter.claim(next, for: id)
+            if next == nil { (cues ?? ownCues).stopExpecting() }
+        }
+        .onChange(of: owns) { _, owns in if !owns { (cues ?? ownCues).stopExpecting() } }
+        .onDisappear {
+            arbiter.claim(nil, for: id)
+            (cues ?? ownCues).stopExpecting()
+        }
         // The hold, the end of `finished` and falling asleep need no news. Nobody waits for them where nobody looks.
         // The request is part of the alarm, because the task keeps the one it started with.
         .task(id: Alarm(request: request, at: track?.wakeAt, isSeen: tabActive && scenePhase == .active && !isScrolledAway)) {

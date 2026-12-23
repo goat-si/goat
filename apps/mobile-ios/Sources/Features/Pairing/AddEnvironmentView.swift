@@ -34,12 +34,14 @@ public struct AddEnvironmentView: View {
     public var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                let face = viewModel.isFirstConnection && !textSize.isAccessibilitySize ? room.face : nil
+                let face = viewModel.isFirstConnection ? room.face : nil
                 VStack(spacing: 0) {
                     if let face { PairingGuideFace(viewModel: viewModel, size: face) }
-                    AddEnvironmentContent(viewModel: viewModel, onOpenSettings: openSettings, hasFace: face != nil) { end in
-                        // What opens later, such as the code to compare, does not send the face away.
-                        if viewModel.showsOnlyTheStart { room.controls = end + Self.contentTop }
+                    AddEnvironmentContent(viewModel: viewModel, onOpenSettings: openSettings, hasFace: face != nil) { card in
+                        guard viewModel.showsOnlyTheStart else { return }
+                        room.measure(
+                            cardEnd: card.maxY + Self.contentTop, width: card.width, text: textSize, isDecided: viewModel.isFirstConnection
+                        )
                     }
                     .padding(.horizontal, 16)
                     .padding(.top, Self.contentTop)
@@ -160,13 +162,13 @@ public struct AddEnvironmentView: View {
 /// The screen's sections in RN order. Split from the container so headless renders can draw it without a scroll view.
 struct AddEnvironmentContent: View {
     static let manualAnchor = "pairing-advanced"
-    private static let page = "pairing-page"
+    static let page = "pairing-page"
     @Environment(\.goatPalette) private var palette
     @Bindable var viewModel: PairingViewModel
     let onOpenSettings: () -> Void
     var hasFace = false
-    /// How far down the page the ways to pair end: the scanner and the paste button.
-    var onControlsEnd: (CGFloat) -> Void = { _ in }
+    /// Where the scan card is on the page.
+    var onScanCard: (CGRect) -> Void = { _ in }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 26) {
@@ -176,8 +178,7 @@ struct AddEnvironmentContent: View {
                 CloudAccountCardView(viewModel: accountCard, isDisabled: viewModel.accountCardDisabled)
             }
             VStack(alignment: .leading, spacing: 8) {
-                PairingScanCard(viewModel: viewModel, onOpenSettings: onOpenSettings)
-                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(Self.page)).maxY } action: { onControlsEnd($0) }
+                PairingScanCard(viewModel: viewModel, onOpenSettings: onOpenSettings, onPlace: onScanCard)
                 hint(viewModel.scanHint)
                 if viewModel.cameraAvailable {
                     hint(PairingCopy.cameraOnlyOnTap)

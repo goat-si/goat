@@ -7,18 +7,31 @@ struct PairingGuideFace: View {
     /// The usual size, and the one for smaller screens.
     static let sizes: [CGFloat] = [96, 72]
 
-    /// The room a jump needs above the face.
-    static func top(of size: CGFloat) -> CGFloat { size / 6 }
+    /// The space above the face. A jump goes a little higher and ends below the title.
+    static func top(of size: CGFloat) -> CGFloat { size / 12 }
 
-    /// How large the face can be with the ways to pair still on the screen below it.
+    /// How large the face can be with the ways to sign in and the whole scan card still on the screen below it. "Paste pairing
+    /// link" may be cut at the edge, which also shows that the page goes on.
     struct Room {
         var screen: CGFloat = 0
-        /// Where the ways to pair end on the page without the face.
-        var controls: CGFloat = 0
+        /// Where the scan card ends on the page without the face.
+        private(set) var card: CGFloat = 0
+        private var width: CGFloat = 0
+        private var text: DynamicTypeSize?
+
+        /// Once the face is decided, only another page width or text size is news. A sign-in that makes its card taller is not,
+        /// so nothing jumps while the person pairs.
+        mutating func measure(cardEnd: CGFloat, width: CGFloat, text: DynamicTypeSize, isDecided: Bool) {
+            guard !isDecided || width != self.width || text != self.text else { return }
+            card = cardEnd
+            self.width = width
+            self.text = text
+        }
+
         /// Nil when no size fits.
         var face: CGFloat? {
-            guard controls > 0 else { return nil }
-            return PairingGuideFace.sizes.first { controls + $0 + PairingGuideFace.top(of: $0) <= screen }
+            guard card > 0, text?.isAccessibilitySize != true else { return nil }
+            return PairingGuideFace.sizes.first { card + $0 + PairingGuideFace.top(of: $0) <= screen }
         }
     }
 
