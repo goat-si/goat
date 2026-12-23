@@ -1,5 +1,7 @@
 import { isWindowsDrivePath } from "@goat2/client/path";
 
+import { entryAt } from "./entryAt.ts";
+
 export type CloneProtocol = "ssh" | "https";
 
 const SCP_LIKE_URL = /^(?:[^@/\s]+@)?(\[[^\]@/\s]+\]|[^:/\s[\]]+):(?!\/)(.+)$/;
@@ -17,18 +19,31 @@ function parseCloneUrl(url: string): {
   const trimmed = url.trim();
   const ssh = SSH_URL.exec(trimmed);
   if (ssh)
-    return { protocol: "ssh", host: ssh[1]!, path: ssh[3]!, customPort: !!ssh[2], scp: false };
+    return {
+      protocol: "ssh",
+      host: entryAt(ssh, 1),
+      path: entryAt(ssh, 3),
+      customPort: !!ssh[2],
+      scp: false,
+    };
   const https = HTTPS_URL.exec(trimmed);
   if (https)
     return {
       protocol: "https",
-      host: https[1]!,
-      path: https[3]!,
+      host: entryAt(https, 1),
+      path: entryAt(https, 3),
       customPort: !!https[2],
       scp: false,
     };
   const scp = SCP_LIKE_URL.exec(trimmed);
-  if (scp) return { protocol: "ssh", host: scp[1]!, path: scp[2]!, customPort: false, scp: true };
+  if (scp)
+    return {
+      protocol: "ssh",
+      host: entryAt(scp, 1),
+      path: entryAt(scp, 2),
+      customPort: false,
+      scp: true,
+    };
   return null;
 }
 

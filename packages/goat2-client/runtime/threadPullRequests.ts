@@ -174,7 +174,9 @@ export function makeThreadPullRequests(
               }))
               .sort((left, right) => right.newestLinkedAt - left.newestLinkedAt)
               .flatMap((chain) => chain.layers);
-      return { kind: "stack", open: ordered, top: entryAt(ordered, 0) };
+      // Links that share one identity keep only the first, so a closed one can hide every open one.
+      const top = ordered[0];
+      if (top !== undefined) return { kind: "stack", open: ordered, top };
     }
     if (chains.length === 1) {
       return { kind: "single", link: entryAt(layersFromTop(entryAt(chains, 0)), 0) };

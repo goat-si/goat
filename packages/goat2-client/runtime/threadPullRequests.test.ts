@@ -104,6 +104,14 @@ describe("threadPullRequestKeysEqual", () => {
 });
 
 describe("resolveThreadCurrentPullRequest", () => {
+  it("answers with the kept link when a closed duplicate hides every open one", () => {
+    const closed = link(1, { snapshot: snapshot({ state: "closed" }) });
+    expect(resolveThreadCurrentPullRequest([closed, link(1), link(1)])).toEqual({
+      kind: "single",
+      link: closed,
+    });
+  });
+
   it("selects the same terminal link as stable sorting across input orders", () => {
     const dates = ["invalid", "1969-01-01T00:00:00.000Z", "2026-01-01T00:00:00.000Z"];
     for (let offset = 0; offset < dates.length; offset++) {
