@@ -112,9 +112,12 @@ cap, so lines that repeated each other were shortened.
 
 ## Verification
 
-- `cargo test -p goat2-host-cua`, `-p goat2-screen-cell`, `-p goat2-host-skills` and `-p goat2-host-mcp-catalog` pass, and clippy with `-D warnings` is clean.
-- `goat2-host-screen`: all pass except `direct_cdp::ops_wait::function::tests::a_function_wait_is_read_only_bounded_and_masked`, which fails the
-  same way with that crate at `3c7479401e` on this machine.
-- Discipline reports 0 findings. The only ratchet over its limit is `host-core-src-lines`, which this change does not touch.
-- `goat2-host-mcp`: three upload-guard tests fail on this machine for a reason outside this change. The other tests pass.
-- NOT RUN: a live app on macOS, Windows or a real Linux desktop, workspace-wide tests and clippy, and CI.
+Run on Linux at `ae0f57eb00`. Only this section changed after it.
+
+- `goat2-screen-cell`, `goat2-host-skills` and `goat2-host-mcp-catalog`: all tests pass.
+- `goat2-host-cua`: 1127 pass, 1 fails. `an_explicit_settle_runs_in_the_helper_and_keeps_the_agents_references` came with `goat2` and fails the same
+  way there on Linux: it expects an argument that is only sent on macOS.
+- `goat2-host-mcp`: 378 pass, 3 fail. The same three upload-guard tests failed with this crate at `3c7479401e`, for a reason outside this change.
+- `goat2-host-screen`: 1050 pass, 1 fails. `a_function_wait_is_read_only_bounded_and_masked` failed the same way with this crate at `3c7479401e`.
+- Clippy with `-D warnings` on these six crates, fmt, discipline, all ratchets, secret access, crate layers and the contracts typecheck are clean.
+- NOT RUN: this code against a live app on macOS, Windows or a Linux desktop, workspace-wide tests and clippy, the `packages/contracts` tests, and CI.
