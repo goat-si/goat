@@ -79,7 +79,9 @@ import si.goat.mobile.features.bots.chat.canReturnToComposer
 import si.goat.mobile.features.bots.chat.goatBotQueueCalls
 import si.goat.mobile.features.bots.chat.goatBotRichContentScope
 import si.goat.mobile.features.bots.chat.resolveGoatBotAttachmentFromUri
+import si.goat.mobile.features.bots.editor.MemberBotEditorSheet
 import si.goat.mobile.features.bots.forgeLinkRoute
+import si.goat.mobile.features.bots.pool.BotHostStatusStore
 import si.goat.mobile.features.bots.proactive.BotBriefingHiddenItems
 import si.goat.mobile.features.bots.tab.BotsScreen
 import si.goat.mobile.features.bots.tab.BotsTabState
@@ -88,24 +90,30 @@ import si.goat.mobile.features.inbox.InboxQueueKind
 import si.goat.mobile.features.inbox.InboxScreen
 import si.goat.mobile.features.inbox.inboxFocusApprovalOptions
 import si.goat.mobile.features.library.projects.ApprovalCodec
+import si.goat.mobile.features.richcontent.LocalRichContentScope
 import si.goat.mobile.features.settings.LiveSettingsSuiteRuntimeBindings
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.RustPreferencesStoreAdapter
 import si.goat.mobile.features.settings.RustWave2SettingsAdapter
 import si.goat.mobile.features.settings.SettingsActions
 import si.goat.mobile.features.settings.SettingsConnectorAccess
+import si.goat.mobile.features.settings.LiveSettingsSuiteService
+import si.goat.mobile.features.settings.SettingsGoatBotPrefs
 import si.goat.mobile.features.settings.SettingsRoute
 import si.goat.mobile.features.settings.SettingsScope
 import si.goat.mobile.features.settings.SettingsSuiteSnapshot
 import si.goat.mobile.features.settings.SettingsSuiteViewModel
 import si.goat.mobile.features.settings.SettingsSuiteViewModelHolder
+import si.goat.mobile.features.settings.bot.BotProfileEditorSheet
 import si.goat.mobile.features.settings.bot.ConnectorOAuthOutcome
 import si.goat.mobile.features.settings.bot.ConnectorOAuthReturns
 import si.goat.mobile.features.settings.bot.parseConnectorOAuthReturn
 import si.goat.mobile.features.settings.machines.SettingsEnvironmentDetailScreen
+import si.goat.mobile.features.settings.mainBotDraftImpl
 import si.goat.mobile.features.settings.pages.SettingsControlIds
 import si.goat.mobile.features.settings.pages.SettingsMutation
 import si.goat.mobile.features.settings.pages.SettingsSubScreen
+import si.goat.mobile.features.settings.saveMainBotImpl
 import si.goat.mobile.features.threads.ServerQueueAndHoldStore
 import si.goat.mobile.features.threads.attach.COMPOSER_MAX_IMAGE_BYTES
 import si.goat.mobile.features.threads.list.ThreadListSettingsStore
@@ -138,6 +146,7 @@ class Beta25BotsConnectorsInboxTest {
         BotBriefingHiddenItems.resetForTests()
         ServerQueueAndHoldStore.clearAllForTests()
         DirectFleetBoardUsageUniFfi.threadBaselineStoreFactoryOverride = null
+        BotHostStatusStore.clear(ENV)
         LiveSettingsSuiteRuntimeBindings.liveViewHttp = null
         LiveSettingsSuiteRuntimeBindings.updateScope(SettingsScope())
         RustPreferencesStoreAdapter.resetForTests()
@@ -591,6 +600,51 @@ class Beta25BotsConnectorsInboxTest {
         assertEquals("Resume", chat("cua_3", "Paused, you used the screen").first().second)
     }
 
+    // ---- BO-03: the tools a bot may use ----
+
+    @Test
+    fun bo03_aMembersToolListsAreEditedWithoutLosingTheOtherKind() = runTest {
+        val live = attachLive()
+        val tools = JSONObject().put("mcpServers", JSONArray(listOf("github"))).put("skills", JSONObject().put("except", JSONArray(listOf("deploy"))))
+        live.emitMember(tools)
+        live.emitToolSupport(true)
+        val ui = renderMemberEditor(live)
+        assertTrue("${ui.texts()}", ui.has("Allowed MCP servers") && ui.has("Skills to leave out"))
+        ui.type("Allowed MCP servers", "github\n linear \ngithub")
+        assertFalse("Allowing more stops nothing", ui.has("Saving stops"))
+        ui.click("Save")
+        val sent = live.sent("update_bot").single()
+        assertEquals("scout", sent.getString("botId"))
+        assertEquals("""["github","linear"]""", sent.getJSONObject("tools").getJSONArray("mcpServers").toString())
+        assertEquals("""{"except":["deploy"]}""", sent.getJSONObject("tools").getJSONObject("skills").toString())
+    }
+
+    @Test
+    fun bo03_limitingTheMainBotWarnsThatItsWorkStops() = runTest {
+        val live = attachLive()
+        live.emitBot()
+        live.emitToolSupport(true)
+        live.answers["update_bot"] = { JSONObject().put("bot", JSONObject(it.toString()).put("role", "main")).toString() }
+        val ui = renderMainEditor(live)
+        ui.click("Allow all skills")
+        ui.type("Allowed skills", "review")
+        assertTrue("${ui.texts()}", ui.has("Saving stops GOAT's running work."))
+        ui.click("Save")
+        val sent = live.sent("update_bot").single().getJSONObject("tools")
+        assertEquals("all", sent.getString("mcpServers"))
+        assertEquals("""["review"]""", sent.getJSONArray("skills").toString())
+    }
+
+    @Test
+    fun bo03_aComputerThatCannotLimitToolsSaysSo() = runTest {
+        val live = attachLive()
+        live.emitBot()
+        live.emitToolSupport(false)
+        val ui = renderMainEditor(live)
+        assertTrue("${ui.texts()}", ui.has("This host can't limit a bot's tools."))
+        assertFalse(ui.has("Allow all skills"))
+    }
+
     // ---- D1-NEW-19, D1-NEW-20: the bot chat on a slow connection ----
 
     @Test
@@ -775,6 +829,20 @@ class Beta25BotsConnectorsInboxTest {
         return request("q1", "question", "Two questions") { getJSONObject("pending").put("questions", JSONArray().put(region).put(days)) }
     }
 
+    private suspend fun renderMemberEditor(live: Live): Ui {
+        val snapshot = (live.client.goatBotFull("scout", ENV).loadSnapshot() as M4CResult.Success).value
+        val scope = goatBotRichContentScope(live.client, snapshot, navigatorWith(), GoatBotFullViewModel(service = live.chat()))
+        return render {
+            CompositionLocalProvider(LocalRichContentScope provides scope) { MemberBotEditorSheet(snapshot, onClose = {}, onSaved = {}) }
+        }
+    }
+
+    private fun renderMainEditor(live: Live): Ui {
+        val service = live.service as LiveSettingsSuiteService
+        val saved = service.mainBotDraftImpl(ENV, SettingsGoatBotPrefs(mainBotName = "GOAT"))
+        return render { BotProfileEditorSheet(saved, ENV, null, onDismiss = {}, onSave = { service.saveMainBotImpl(ENV, it) }) }
+    }
+
     private fun page(text: String): String {
         val item = JSONObject().put("id", "u1").put("messageId", "in1").put("type", "user_message").put("text", text)
         val line = JSONObject().put("seq", 1).put("type", "item.completed").put("at", "2026-12-23T08:00:00Z").put("item", item)
@@ -942,6 +1010,17 @@ class Beta25BotsConnectorsInboxTest {
             emit(JSONObject().put("type", "bot_changed").put("subId", "sub-cards").put("bot", bot).toString())
             emit("""{"type":"cards_caught_up","subId":"sub-cards"}""")
         }
+
+        fun emitMember(tools: JSONObject) {
+            val bot = JSONObject().put("botId", "scout").put("role", "member").put("name", "Scout").put("purpose", "").put("sessionThreadId", "thr-scout")
+                .put("defaultModelSelection", JSONObject().put("instanceId", "claude").put("model", "claude-opus")).put("tools", tools)
+            emit("""{"type":"cards_reset","subId":"sub-cards"}""")
+            emit(JSONObject().put("type", "bot_changed").put("subId", "sub-cards").put("bot", bot).toString())
+            emit("""{"type":"cards_caught_up","subId":"sub-cards"}""")
+        }
+
+        fun emitToolSupport(supported: Boolean) =
+            emit(JSONObject().put("type", "host_status").put("botTools", supported).put("botSkillsDenylist", supported).toString())
 
         fun emitCards(vararg cards: JSONObject) =
             emit(JSONObject().put("type", "cards_changed").put("subId", "sub-cards").put("cards", JSONArray(cards.toList())).toString())

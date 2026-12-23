@@ -10,4 +10,20 @@
     <string name="b25_bot_mode_direct_only">Чтобы изменить режим разрешений, подключитесь к этому компьютеру напрямую.</string>
     <string name="b25_bot_editing_queued">Изменение сообщения в очереди</string>
     <string name="b25_bot_editing_cancel">Отмена</string>
+    <string name="b25_tools_allow_all_mcp_servers">Разрешить все MCP-серверы</string>
+    <string name="b25_tools_allow_all_skills">Разрешить все навыки</string>
+    <string name="b25_tools_allowed_mcp_servers">Разрешённые MCP-серверы</string>
+    <string name="b25_tools_allowed_skills">Разрешённые навыки</string>
+    <string name="b25_tools_connect">Подключитесь к хосту, чтобы выбрать инструменты %1$s.</string>
+    <string name="b25_tools_description">Ограничение инструментов останавливает текущую работу. Бот с ограничениями инструментов работает только у провайдеров, которые могут их соблюдать (для навыков, например, Codex); остальные провайдеры отклоняют его работу.</string>
+    <string name="b25_tools_except_skills">Исключённые навыки</string>
+    <string name="b25_tools_limited_note">%1$s работает только у провайдеров, которые могут соблюдать его ограничения инструментов.</string>
+    <string name="b25_tools_placeholder">Вводите по одному имени в строке</string>
+    <string name="b25_tools_skills_all_but">Все, кроме этих</string>
+    <string name="b25_tools_skills_only">Только эти</string>
+    <string name="b25_tools_stop_warning">Сохранение остановит текущую работу %1$s. Провайдеры, которые не могут соблюдать новые ограничения, отклонят новую работу %1$s.</string>
+    <string name="b25_tools_title">Инструменты</string>
+    <string name="b25_tools_too_long">Каждое имя — не более %1$d символов.</string>
+    <string name="b25_tools_too_many">Не более %1$d имён в каждом списке.</string>
+    <string name="b25_tools_unsupported">Этот хост не может ограничивать инструменты бота. Обновите на нём GOAT, чтобы выбрать инструменты %1$s.</string>
 </resources>

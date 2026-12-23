@@ -45,6 +45,7 @@ internal object LiveGoatBotParityCalls {
                     runtimeMode = profile?.runtimeMode,
                     finalConfirm = profile?.finalConfirm == true,
                     defaultWorkMachineId = profile?.defaultWorkMachineId,
+                    toolsJson = profile?.tools?.toJson()?.toString(),
                 ),
                 unreadyProviderIds = if (route.isRemoteHub) emptySet() else unreadyProviders(transport, runtime),
                 proactiveStatus = runtime.frames.proactiveStatusByEnv.value[transport]?.toString(),

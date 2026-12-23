@@ -10,4 +10,20 @@
     <string name="b25_bot_mode_direct_only">Conéctate directamente a este ordenador para cambiar el modo de permisos.</string>
     <string name="b25_bot_editing_queued">Editando un mensaje en cola</string>
     <string name="b25_bot_editing_cancel">Cancelar</string>
+    <string name="b25_tools_allow_all_mcp_servers">Permitir todos los servidores MCP</string>
+    <string name="b25_tools_allow_all_skills">Permitir todas las habilidades</string>
+    <string name="b25_tools_allowed_mcp_servers">Servidores MCP permitidos</string>
+    <string name="b25_tools_allowed_skills">Habilidades permitidas</string>
+    <string name="b25_tools_connect">Conéctate al host para elegir las herramientas de %1$s.</string>
+    <string name="b25_tools_description">Restringir las herramientas detiene el trabajo en curso. Un bot con límites de herramientas solo se ejecuta en proveedores que pueden respetarlos, como Codex con las habilidades; los demás proveedores rechazan su trabajo.</string>
+    <string name="b25_tools_except_skills">Habilidades excluidas</string>
+    <string name="b25_tools_limited_note">%1$s solo se ejecuta en proveedores que pueden respetar sus límites de herramientas.</string>
+    <string name="b25_tools_placeholder">Escribe un nombre por línea</string>
+    <string name="b25_tools_skills_all_but">Todas menos estas</string>
+    <string name="b25_tools_skills_only">Solo estas</string>
+    <string name="b25_tools_stop_warning">Al guardar se detiene el trabajo en curso de %1$s. Los proveedores que no pueden respetar los nuevos límites rechazan el trabajo nuevo de %1$s.</string>
+    <string name="b25_tools_title">Herramientas</string>
+    <string name="b25_tools_too_long">Cada nombre puede tener como máximo %1$d caracteres.</string>
+    <string name="b25_tools_too_many">Hasta %1$d nombres en cada lista.</string>
+    <string name="b25_tools_unsupported">Este host no puede limitar las herramientas de un bot. Actualiza GOAT en él para elegir las herramientas de %1$s.</string>
 </resources>

@@ -31,6 +31,10 @@ data class BotHostStatus(
     val stallAlerts: Boolean = false,
     /** The host can stop exactly the stalled run (work_stall_stop). */
     val stallStop: Boolean = false,
+    /** The host keeps limits on a bot's tools. One that does not would drop them and answer as if they were saved. */
+    val botTools: Boolean = false,
+    /** The host also takes a list of skills to leave out. */
+    val botSkillsDenylist: Boolean = false,
 )
 
 internal fun parseBotHostStatus(frame: JSONObject): BotHostStatus = BotHostStatus(
@@ -39,6 +43,8 @@ internal fun parseBotHostStatus(frame: JSONObject): BotHostStatus = BotHostStatu
     automaticHub = frame.optJSONObject("poolOwner") != null,
     stallAlerts = frame.optBoolean("botStallAlerts", false),
     stallStop = frame.optBoolean("botStallStop", false),
+    botTools = frame.optBoolean("botTools", false),
+    botSkillsDenylist = frame.optBoolean("botSkillsDenylist", false),
 )
 
 private fun parsePoolBrain(obj: JSONObject): BotPoolBrain? {

@@ -10,4 +10,20 @@
     <string name="b25_bot_mode_direct_only">권한 모드를 바꾸려면 이 컴퓨터에 직접 연결하세요.</string>
     <string name="b25_bot_editing_queued">대기 중인 메시지 편집 중</string>
     <string name="b25_bot_editing_cancel">취소</string>
+    <string name="b25_tools_allow_all_mcp_servers">모든 MCP 서버 허용</string>
+    <string name="b25_tools_allow_all_skills">모든 스킬 허용</string>
+    <string name="b25_tools_allowed_mcp_servers">허용할 MCP 서버</string>
+    <string name="b25_tools_allowed_skills">허용할 스킬</string>
+    <string name="b25_tools_connect">%1$s의 도구를 고르려면 호스트에 연결하세요.</string>
+    <string name="b25_tools_description">도구를 제한하면 진행 중인 작업이 중지됩니다. 도구가 제한된 봇은 그 제한을 지킬 수 있는 제공자(스킬은 Codex 등)에서만 실행되고, 다른 제공자는 작업을 거부합니다.</string>
+    <string name="b25_tools_except_skills">제외할 스킬</string>
+    <string name="b25_tools_limited_note">%1$s은(는) 도구 제한을 지킬 수 있는 제공자에서만 실행됩니다.</string>
+    <string name="b25_tools_placeholder">한 줄에 이름 하나씩 입력</string>
+    <string name="b25_tools_skills_all_but">이것 빼고 모두</string>
+    <string name="b25_tools_skills_only">이것만</string>
+    <string name="b25_tools_stop_warning">저장하면 %1$s의 진행 중인 작업이 중지됩니다. 새 제한을 지킬 수 없는 제공자는 %1$s의 새 작업을 거부합니다.</string>
+    <string name="b25_tools_title">도구</string>
+    <string name="b25_tools_too_long">이름은 최대 %1$d자입니다.</string>
+    <string name="b25_tools_too_many">목록마다 이름은 최대 %1$d개입니다.</string>
+    <string name="b25_tools_unsupported">이 호스트는 봇의 도구를 제한할 수 없습니다. %1$s의 도구를 고르려면 이 호스트의 GOAT를 업데이트하세요.</string>
 </resources>

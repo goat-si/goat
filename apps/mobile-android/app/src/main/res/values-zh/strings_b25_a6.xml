@@ -10,4 +10,20 @@
     <string name="b25_bot_mode_direct_only">要更改权限模式，请直接连接到这台电脑。</string>
     <string name="b25_bot_editing_queued">正在编辑排队的消息</string>
     <string name="b25_bot_editing_cancel">取消</string>
+    <string name="b25_tools_allow_all_mcp_servers">允许所有 MCP 服务器</string>
+    <string name="b25_tools_allow_all_skills">允许所有技能</string>
+    <string name="b25_tools_allowed_mcp_servers">允许的 MCP 服务器</string>
+    <string name="b25_tools_allowed_skills">允许的技能</string>
+    <string name="b25_tools_connect">连接到主机以选择 %1$s 的工具。</string>
+    <string name="b25_tools_description">限制工具会停止进行中的工作。有工具限制的机器人只在能遵守这些限制的提供方上运行（技能方面如 Codex），其他提供方会拒绝它的工作。</string>
+    <string name="b25_tools_except_skills">排除的技能</string>
+    <string name="b25_tools_limited_note">%1$s 只在能遵守其工具限制的提供方上运行。</string>
+    <string name="b25_tools_placeholder">每行输入一个名称</string>
+    <string name="b25_tools_skills_all_but">除这些外全部</string>
+    <string name="b25_tools_skills_only">仅这些</string>
+    <string name="b25_tools_stop_warning">保存后将停止 %1$s 进行中的工作。无法遵守新限制的提供方会拒绝 %1$s 的新工作。</string>
+    <string name="b25_tools_title">工具</string>
+    <string name="b25_tools_too_long">每个名称最多 %1$d 个字符。</string>
+    <string name="b25_tools_too_many">每个列表最多 %1$d 个名称。</string>
+    <string name="b25_tools_unsupported">此主机无法限制机器人的工具。请在该主机上更新 GOAT 以选择 %1$s 的工具。</string>
 </resources>

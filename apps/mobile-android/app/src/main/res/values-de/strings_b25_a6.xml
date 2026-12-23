@@ -10,4 +10,20 @@
     <string name="b25_bot_mode_direct_only">Verbinde dich direkt mit diesem Computer, um den Berechtigungsmodus zu ändern.</string>
     <string name="b25_bot_editing_queued">Wartende Nachricht wird bearbeitet</string>
     <string name="b25_bot_editing_cancel">Abbrechen</string>
+    <string name="b25_tools_allow_all_mcp_servers">Alle MCP-Server erlauben</string>
+    <string name="b25_tools_allow_all_skills">Alle Skills erlauben</string>
+    <string name="b25_tools_allowed_mcp_servers">Erlaubte MCP-Server</string>
+    <string name="b25_tools_allowed_skills">Erlaubte Skills</string>
+    <string name="b25_tools_connect">Verbinde dich mit dem Host, um die Werkzeuge von %1$s festzulegen.</string>
+    <string name="b25_tools_description">Das Einschränken von Werkzeugen stoppt laufende Arbeit. Ein Bot mit Werkzeug-Beschränkungen läuft nur auf Anbietern, die sie einhalten können, etwa Codex bei Skills; andere Anbieter lehnen seine Arbeit ab.</string>
+    <string name="b25_tools_except_skills">Ausgelassene Skills</string>
+    <string name="b25_tools_limited_note">%1$s läuft nur auf Anbietern, die seine Werkzeug-Beschränkungen einhalten können.</string>
+    <string name="b25_tools_placeholder">Einen Namen pro Zeile eingeben</string>
+    <string name="b25_tools_skills_all_but">Alle außer diesen</string>
+    <string name="b25_tools_skills_only">Nur diese</string>
+    <string name="b25_tools_stop_warning">Speichern stoppt die laufende Arbeit von %1$s. Anbieter, die die neuen Beschränkungen nicht einhalten können, lehnen neue Arbeit von %1$s ab.</string>
+    <string name="b25_tools_title">Werkzeuge</string>
+    <string name="b25_tools_too_long">Jeder Name darf höchstens %1$d Zeichen lang sein.</string>
+    <string name="b25_tools_too_many">Bis zu %1$d Namen pro Liste.</string>
+    <string name="b25_tools_unsupported">Dieser Host kann die Werkzeuge eines Bots nicht einschränken. Aktualisiere GOAT dort, um die Werkzeuge von %1$s festzulegen.</string>
 </resources>

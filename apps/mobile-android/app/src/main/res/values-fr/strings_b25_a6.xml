@@ -10,4 +10,20 @@
     <string name="b25_bot_mode_direct_only">Connectez-vous directement à cet ordinateur pour changer le mode d’autorisation.</string>
     <string name="b25_bot_editing_queued">Modification d’un message en attente</string>
     <string name="b25_bot_editing_cancel">Annuler</string>
+    <string name="b25_tools_allow_all_mcp_servers">Autoriser tous les serveurs MCP</string>
+    <string name="b25_tools_allow_all_skills">Autoriser toutes les compétences</string>
+    <string name="b25_tools_allowed_mcp_servers">Serveurs MCP autorisés</string>
+    <string name="b25_tools_allowed_skills">Compétences autorisées</string>
+    <string name="b25_tools_connect">Connectez-vous à l’hôte pour choisir les outils de %1$s.</string>
+    <string name="b25_tools_description">Restreindre les outils arrête le travail en cours. Un bot avec des limites d’outils ne fonctionne que sur les fournisseurs capables de les respecter, comme Codex pour les compétences ; les autres fournisseurs refusent son travail.</string>
+    <string name="b25_tools_except_skills">Compétences exclues</string>
+    <string name="b25_tools_limited_note">%1$s ne fonctionne que sur les fournisseurs capables de respecter ses limites d’outils.</string>
+    <string name="b25_tools_placeholder">Saisissez un nom par ligne</string>
+    <string name="b25_tools_skills_all_but">Toutes sauf celles-ci</string>
+    <string name="b25_tools_skills_only">Seulement celles-ci</string>
+    <string name="b25_tools_stop_warning">L’enregistrement arrête le travail en cours de %1$s. Les fournisseurs incapables de respecter les nouvelles limites refusent le nouveau travail de %1$s.</string>
+    <string name="b25_tools_title">Outils</string>
+    <string name="b25_tools_too_long">Chaque nom peut contenir au plus %1$d caractères.</string>
+    <string name="b25_tools_too_many">Jusqu’à %1$d noms par liste.</string>
+    <string name="b25_tools_unsupported">Cet hôte ne peut pas limiter les outils d’un bot. Mettez GOAT à jour sur cet hôte pour choisir les outils de %1$s.</string>
 </resources>

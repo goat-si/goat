@@ -10,4 +10,20 @@
     <string name="b25_bot_mode_direct_only">Conecte-se diretamente a este computador para mudar o modo de permissão.</string>
     <string name="b25_bot_editing_queued">Editando uma mensagem na fila</string>
     <string name="b25_bot_editing_cancel">Cancelar</string>
+    <string name="b25_tools_allow_all_mcp_servers">Permitir todos os servidores MCP</string>
+    <string name="b25_tools_allow_all_skills">Permitir todas as habilidades</string>
+    <string name="b25_tools_allowed_mcp_servers">Servidores MCP permitidos</string>
+    <string name="b25_tools_allowed_skills">Habilidades permitidas</string>
+    <string name="b25_tools_connect">Conecte-se ao host para escolher as ferramentas de %1$s.</string>
+    <string name="b25_tools_description">Restringir ferramentas interrompe o trabalho em andamento. Um bot com limites de ferramentas só roda em provedores que conseguem respeitá-los, como o Codex para habilidades; os outros provedores recusam o trabalho dele.</string>
+    <string name="b25_tools_except_skills">Habilidades excluídas</string>
+    <string name="b25_tools_limited_note">%1$s só roda em provedores que conseguem respeitar seus limites de ferramentas.</string>
+    <string name="b25_tools_placeholder">Digite um nome por linha</string>
+    <string name="b25_tools_skills_all_but">Todas menos estas</string>
+    <string name="b25_tools_skills_only">Só estas</string>
+    <string name="b25_tools_stop_warning">Salvar interrompe o trabalho em andamento de %1$s. Provedores que não conseguem respeitar os novos limites recusam o trabalho novo de %1$s.</string>
+    <string name="b25_tools_title">Ferramentas</string>
+    <string name="b25_tools_too_long">Cada nome pode ter no máximo %1$d caracteres.</string>
+    <string name="b25_tools_too_many">Até %1$d nomes em cada lista.</string>
+    <string name="b25_tools_unsupported">Este host não consegue limitar as ferramentas de um bot. Atualize o GOAT nele para escolher as ferramentas de %1$s.</string>
 </resources>

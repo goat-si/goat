@@ -246,7 +246,7 @@ internal fun LiveSettingsSuiteService.mainBotDraftImpl(envId: String, prefs: Set
         name = prefs.mainBotName, purpose = prefs.mainBotPurpose, instructions = full?.instructions, faceKnown = entry != null,
         avatar = entry?.avatar?.ifBlank { null } ?: "goat", color = entry?.avatarColor,
         imageUrl = entry?.avatarImageUrl, imageCrop = entry?.avatarCrop,
-        runtimeMode = full?.runtimeMode, finalConfirm = full?.finalConfirm,
+        runtimeMode = full?.runtimeMode, finalConfirm = full?.finalConfirm, tools = full?.tools,
     )
 }
 

@@ -18,6 +18,7 @@ internal data class MemberBotForm(
     val runtimeMode: String,
     val finalConfirm: Boolean,
     val workMachineId: String?,
+    val tools: BotTools = BotTools(),
 ) {
     val instructionsTooLong: Boolean get() = instructions.toByteArray(Charsets.UTF_8).size > MAX_INSTRUCTIONS_BYTES
 
@@ -29,6 +30,7 @@ internal data class MemberBotForm(
         if (runtimeMode != initial.runtimeMode) put("runtimeMode", runtimeMode)
         if (finalConfirm != initial.finalConfirm) put("finalConfirm", finalConfirm)
         if (workMachineId != initial.workMachineId) put("defaultWorkMachineId", workMachineId ?: JSONObject.NULL)
+        if (!tools.isSameAs(initial.tools)) put("tools", tools.toJson())
         if (face() != initial.face()) put("face", JSONObject(face()))
     }
 
@@ -66,6 +68,7 @@ internal data class MemberBotForm(
                 runtimeMode = settings?.runtimeMode ?: ComposerRuntimeMode.FULL_ACCESS.wireValue,
                 finalConfirm = settings?.finalConfirm == true,
                 workMachineId = settings?.defaultWorkMachineId,
+                tools = BotTools.of(settings?.toolsJson?.let(::JSONObject)),
             )
         }
 

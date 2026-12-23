@@ -10,4 +10,20 @@
     <string name="b25_bot_mode_direct_only">Connect to this computer directly to change the permission mode.</string>
     <string name="b25_bot_editing_queued">Editing a queued message</string>
     <string name="b25_bot_editing_cancel">Cancel</string>
+    <string name="b25_tools_allow_all_mcp_servers">Allow all MCP servers</string>
+    <string name="b25_tools_allow_all_skills">Allow all skills</string>
+    <string name="b25_tools_allowed_mcp_servers">Allowed MCP servers</string>
+    <string name="b25_tools_allowed_skills">Allowed skills</string>
+    <string name="b25_tools_connect">Connect to the host to choose %1$s\'s tools.</string>
+    <string name="b25_tools_description">Restricting tools stops active work. A bot with tool limits runs only on providers that can keep to them, such as Codex for skills; other providers refuse its work.</string>
+    <string name="b25_tools_except_skills">Skills to leave out</string>
+    <string name="b25_tools_limited_note">%1$s runs only on providers that can keep to its tool limits.</string>
+    <string name="b25_tools_placeholder">Enter one name per line</string>
+    <string name="b25_tools_skills_all_but">All but these</string>
+    <string name="b25_tools_skills_only">Only these</string>
+    <string name="b25_tools_stop_warning">Saving stops %1$s\'s running work. Providers that can\'t keep to the new limits refuse %1$s\'s new work.</string>
+    <string name="b25_tools_title">Tools</string>
+    <string name="b25_tools_too_long">Each name can be at most %1$d characters.</string>
+    <string name="b25_tools_too_many">Up to %1$d names in each list.</string>
+    <string name="b25_tools_unsupported">This host can\'t limit a bot\'s tools. Update GOAT on it to choose %1$s\'s tools.</string>
 </resources>

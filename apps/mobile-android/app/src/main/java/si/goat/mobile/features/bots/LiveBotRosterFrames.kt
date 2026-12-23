@@ -13,6 +13,7 @@ import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.rpc.HostStatusRecord
 import si.goat.mobile.core.rpc.PoolOwnerRecord
 import si.goat.mobile.features.bots.pool.BotHostStatusStore
+import si.goat.mobile.features.bots.editor.BotTools
 
 internal data class LiveBotChatTabRecord(
     val tabId: String,
@@ -45,6 +46,7 @@ internal data class LiveBotProfile(
     /** The backup models exactly as sent, options and consent included. The computer leaves an empty list and a false flag out. */
     val approvedFallbacks: JSONArray = JSONArray(),
     val excludeSharedMemory: Boolean = false,
+    val tools: BotTools = BotTools(),
 )
 
 /** The threads of a bot's own chats, closed ones too, and [open], which counts before the profile arrives. */
@@ -109,6 +111,7 @@ internal fun parseLiveBotProfile(row: JSONObject): LiveBotProfile? {
         fastRouting = row.optJSONObject("fastRouting"),
         approvedFallbacks = row.optJSONArray("approvedFallbacks") ?: JSONArray(),
         excludeSharedMemory = row.optBoolean("excludeSharedMemory", false),
+        tools = BotTools.of(row.optJSONObject("tools")),
     )
 }
 

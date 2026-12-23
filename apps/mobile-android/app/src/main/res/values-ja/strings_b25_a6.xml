@@ -10,4 +10,20 @@
     <string name="b25_bot_mode_direct_only">権限モードを変更するには、このコンピュータに直接接続してください。</string>
     <string name="b25_bot_editing_queued">待機中のメッセージを編集中</string>
     <string name="b25_bot_editing_cancel">キャンセル</string>
+    <string name="b25_tools_allow_all_mcp_servers">すべての MCP サーバーを許可</string>
+    <string name="b25_tools_allow_all_skills">すべてのスキルを許可</string>
+    <string name="b25_tools_allowed_mcp_servers">許可する MCP サーバー</string>
+    <string name="b25_tools_allowed_skills">許可するスキル</string>
+    <string name="b25_tools_connect">%1$s のツールを選ぶにはホストに接続してください。</string>
+    <string name="b25_tools_description">ツールを制限すると、実行中の作業は停止します。ツール制限のあるボットは、制限を守れるプロバイダー (スキルなら Codex など) でのみ動作し、ほかのプロバイダーは作業を拒否します。</string>
+    <string name="b25_tools_except_skills">除外するスキル</string>
+    <string name="b25_tools_limited_note">%1$s は、ツール制限を守れるプロバイダーでのみ動作します。</string>
+    <string name="b25_tools_placeholder">1 行に 1 つの名前を入力</string>
+    <string name="b25_tools_skills_all_but">これ以外すべて</string>
+    <string name="b25_tools_skills_only">これだけ</string>
+    <string name="b25_tools_stop_warning">保存すると %1$s の実行中の作業が停止します。新しい制限を守れないプロバイダーは、%1$s の新しい作業を拒否します。</string>
+    <string name="b25_tools_title">ツール</string>
+    <string name="b25_tools_too_long">各名前は %1$d 文字までです。</string>
+    <string name="b25_tools_too_many">各リストの名前は %1$d 個までです。</string>
+    <string name="b25_tools_unsupported">このホストはボットのツールを制限できません。%1$s のツールを選ぶには、このホストの GOAT を更新してください。</string>
 </resources>
