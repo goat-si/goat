@@ -41,6 +41,11 @@ internal object GoatBotFollowUpBridge {
         if (snapshot.activeRunId.isNullOrBlank()) staged.remove(key) else staged[key] = choice ?: snapshot.followUpDefault
     }
 
+    /** This chat's running turn says nothing about another bot's, so a message to that one waits its turn there. */
+    fun clear(snapshot: GoatBotFullSnapshot?) {
+        take(snapshot?.environmentId, snapshot?.activeThreadId)
+    }
+
     fun take(environmentId: String?, rawThreadId: String?): ComposerDispatchMode =
         rawThreadId?.let { staged.remove(HostScopedThreadId.format(environmentId, it)) } ?: ComposerDispatchMode.QUEUE
 }

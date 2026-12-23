@@ -108,6 +108,8 @@ internal fun ThreadRemoteReportsCard(
     currentEnvironmentId: String? = null,
     resolveSource: ((threadId: String?, machine: String?) -> ThreadDeliverySourceResolution?)? = null,
     attachments: List<ComposerAttachment> = emptyList(),
+    /** Titles the same feed gives the reporting threads, for the ones this phone holds no card of. */
+    feedTitles: Map<String, String> = emptyMap(),
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
@@ -125,6 +127,7 @@ internal fun ThreadRemoteReportsCard(
                 workspaceFlow = workspaceFlow,
                 currentEnvironmentId = currentEnvironmentId,
                 resolveSource = resolveSource,
+                feedTitle = feedTitles[report.threadId],
             )
         }
         if (parsed.outside.isNotBlank()) {
@@ -149,6 +152,7 @@ private fun ThreadSingleRemoteReportCard(
     workspaceFlow: StateFlow<WorkspaceSnapshot>?,
     currentEnvironmentId: String?,
     resolveSource: ((threadId: String?, machine: String?) -> ThreadDeliverySourceResolution?)?,
+    feedTitle: String?,
 ) {
     val colors = GoatTheme.colors
     var expanded by rememberSaveable(report.id) { mutableStateOf(false) }
@@ -185,6 +189,7 @@ private fun ThreadSingleRemoteReportCard(
 
     val title = when {
         !resolved?.title.isNullOrBlank() -> resolved!!.title!!
+        !feedTitle.isNullOrBlank() -> feedTitle
         !report.threadId.isNullOrBlank() -> ThreadRemoteReportsParser.shortThreadIdLabel(report.threadId)
         !report.machine.isNullOrBlank() -> report.machine
         else -> stringResource(R.string.thread_delivery_report)
@@ -385,6 +390,8 @@ internal fun ThreadInternalDeliveryCard(
     workspaceFlow: StateFlow<WorkspaceSnapshot>? = null,
     currentEnvironmentId: String? = null,
     resolveSource: ((threadId: String?, machine: String?) -> ThreadDeliverySourceResolution?)? = null,
+    /** The title the same feed gives the sender, when this phone holds no card of it. */
+    feedTitle: String? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
@@ -438,6 +445,7 @@ internal fun ThreadInternalDeliveryCard(
         -> Icons.Outlined.Info
     }
     val resolvedSenderDisplay = resolved?.title?.takeIf { it.isNotBlank() }
+        ?: feedTitle?.takeIf { it.isNotBlank() }
         ?: presentation.senderLabel?.takeIf { it.isNotBlank() }
         ?: presentation.senderThreadId?.let(ThreadRemoteReportsParser::shortThreadIdLabel)
     val title = when (presentation.kind) {

@@ -626,7 +626,7 @@ object NewTaskTriggerSupport {
                 }
                 if (rows.isNotEmpty()) sections += ComposerPopoverSection("Threads", rows)
             }
-            MentionKind.MODEL, null -> {
+            MentionKind.BOT, MentionKind.MODEL, null -> {
                 val capRows = capabilities.filter { needle.isEmpty() || it.title.lowercase(Locale.ROOT).contains(needle) }
                 if (capRows.isNotEmpty()) sections += ComposerPopoverSection("Capabilities", capRows)
                 val fileRows = files.filter { it.lowercase(Locale.ROOT).contains(needle) }.take(5).map { path ->

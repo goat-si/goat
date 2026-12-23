@@ -10,6 +10,7 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import si.goat.mobile.core.auth.NewTaskContextWireCodec
 import si.goat.mobile.core.auth.NewTaskContextWireRecord
+import si.goat.mobile.core.models.BotSummary
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.features.devtools.CoreValueResult
@@ -19,6 +20,8 @@ import si.goat.mobile.features.threads.agents.ComposerTriggerDetector
 import si.goat.mobile.features.threads.agents.ComposerTriggerKind
 import si.goat.mobile.features.threads.agents.ComposerTriggerMenuLogic
 import si.goat.mobile.features.threads.agents.ProviderSlashCommand
+import si.goat.mobile.features.threads.detail.CrossThreadBot
+import si.goat.mobile.features.threads.detail.CrossThreadBots
 
 /**
  * Pending draft handoff between `MemoryDetails.kt` ("Ask to change" / "Ask to forget")
@@ -105,6 +108,13 @@ internal object GoatBotSendContextBridge {
     fun take(environmentId: String?, threadId: String?): StagedBotSendContext? =
         staged.remove(key(environmentId, threadId))
 
+    /** Whether the message about to go is written to another bot than the one of its chat. */
+    fun isRouted(environmentId: String?, threadId: String?): Boolean =
+        staged[key(environmentId, threadId)]?.contextRecords?.let(::namesRecipient) == true
+
+    fun namesRecipient(contextRecords: JSONArray): Boolean =
+        (0 until contextRecords.length()).any { contextRecords.optJSONObject(it)?.optString("kind") == "bot" }
+
     fun clear(environmentId: String?, threadId: String?) {
         staged.remove(key(environmentId, threadId))
     }
@@ -123,6 +133,9 @@ data class GoatBotTriggerBot(
     val botId: String,
     val name: String,
     val purpose: String? = null,
+    /** The bot's own chat, which a reference to the bot points at. */
+    val sessionThreadId: String? = null,
+    val face: CrossThreadBot? = null,
 )
 
 data class GoatBotTriggerMachine(
@@ -171,6 +184,7 @@ data class GoatBotSuggestionRow(
     val action: GoatBotSuggestionAction? = null,
     val botTarget: GoatBotComposerTarget? = null,
     val threadRecord: NewTaskContextWireRecord.Thread? = null,
+    val face: CrossThreadBot? = null,
 )
 
 data class GoatBotSuggestionSection(
@@ -185,6 +199,7 @@ object GoatBotTriggerEngine {
     const val MAX_SUGGESTIONS = 8
     private val CODING_ONLY_COMMANDS = setOf("plan", "default", "fork", "side", "status", "compact", "usage-limits")
     private val LEADING_AT_HANDLE = Regex("^@([\\p{L}\\p{N}_-]+)(?=[\\s,:]|$)")
+    private val SESSION_COMMAND = Regex("^/(?:clear|compact)$", RegexOption.IGNORE_CASE)
     private val NON_HANDLE_CHARS = Regex("[^\\p{L}\\p{N}_-]+")
 
     fun detect(text: String, cursor: Int): ComposerTrigger? {
@@ -223,11 +238,7 @@ object GoatBotTriggerEngine {
         val match = LEADING_AT_HANDLE.find(trimmed) ?: return GoatBotTypedAddress.None
         val handle = match.groupValues[1]
         val key = mentionKey(handle)
-        val matchedBot = bots.firstOrNull { bot ->
-            mentionKey(formatAtHandle(bot.name, bot.botId)) == key ||
-                mentionKey(bot.name) == key ||
-                mentionKey(bot.botId) == key
-        }
+        val matchedBot = KoreanAddressParticles.match(key) { named -> bots.firstOrNull { isNamed(it, named) } }
         if (matchedBot != null) {
             if (matchedBot.botId == currentBotId) return GoatBotTypedAddress.None
             val rest = trimmed.substring(match.range.last + 1).trimStart(' ', '\t', ',', ':')
@@ -239,8 +250,17 @@ object GoatBotTriggerEngine {
         if (machines.any { mentionKey(it.label.trim().replace(Regex("\\s+"), "-")) == key }) {
             return GoatBotTypedAddress.None
         }
+        // "@GOAT에게서 받은 …" talks about the bot and stays with the bot of this chat.
+        val source = KoreanAddressParticles.source(key)
+        if (source != null && bots.any { isNamed(it, source) }) return GoatBotTypedAddress.None
         return GoatBotTypedAddress.Unknown("@$handle")
     }
+
+    private fun isNamed(bot: GoatBotTriggerBot, key: String): Boolean =
+        mentionKey(formatAtHandle(bot.name, bot.botId)) == key || mentionKey(bot.name) == key || mentionKey(bot.botId) == key
+
+    /** A message of "/clear" or "/compact" acts on one bot's session. Written to another bot it would only reach it as words. */
+    fun isSessionCommand(text: String): Boolean = SESSION_COMMAND.matches(text.trim())
 
     fun buildSections(
         trigger: ComposerTrigger?,
@@ -251,7 +271,7 @@ object GoatBotTriggerEngine {
         if (trigger == null) return emptyList()
         return when (trigger.kind) {
             ComposerTriggerKind.SKILL -> buildSkillSections(trigger.query, sources.skills)
-            ComposerTriggerKind.PATH -> buildMentionSections(trigger.query, sources)
+            ComposerTriggerKind.PATH -> buildMentionSections(trigger, sources)
             ComposerTriggerKind.SLASH_COMMAND -> buildSlashSections(trigger, sources, canOpenModel, canClear)
             ComposerTriggerKind.PULL_REQUEST -> emptyList()
         }
@@ -306,9 +326,10 @@ object GoatBotTriggerEngine {
     }
 
     private fun buildMentionSections(
-        rawQuery: String,
+        trigger: ComposerTrigger,
         sources: GoatBotTriggerSources,
     ): List<GoatBotSuggestionSection> {
+        val rawQuery = trigger.query
         val orderedBots = if (sources.currentBotId != null) {
             val others = sources.bots.filter { it.botId != sources.currentBotId }
             val current = sources.bots.filter { it.botId == sources.currentBotId }
@@ -319,31 +340,21 @@ object GoatBotTriggerEngine {
         val firstSpace = rawQuery.indexOf(' ')
         if (firstSpace > 0 && orderedBots.isNotEmpty()) {
             val leading = mentionKey(rawQuery.substring(0, firstSpace))
-            if (orderedBots.any { mentionKey(formatAtHandle(it.name, it.botId)) == leading || mentionKey(it.name) == leading }) {
+            if (KoreanAddressParticles.match(leading) { named -> orderedBots.firstOrNull { isNamed(it, named) } } != null) {
                 return emptyList()
             }
         }
         val query = rawQuery.trim().lowercase(Locale.ROOT)
         val sortedThreads = sources.threads.sortedByDescending { it.updatedAtMs }
-        val botRows = orderedBots
-            .filter { bot ->
-                query.isEmpty() ||
-                    bot.name.lowercase(Locale.ROOT).contains(query) ||
-                    formatAtHandle(bot.name, bot.botId).lowercase(Locale.ROOT).contains(query) ||
-                    bot.purpose.orEmpty().lowercase(Locale.ROOT).contains(query)
-            }
+        fun matching(words: String) = orderedBots.filter { bot ->
+            words.isEmpty() ||
+                bot.name.lowercase(Locale.ROOT).contains(words) ||
+                formatAtHandle(bot.name, bot.botId).lowercase(Locale.ROOT).contains(words) ||
+                bot.purpose.orEmpty().lowercase(Locale.ROOT).contains(words)
+        }
+        val botRows = matching(query).ifEmpty { KoreanAddressParticles.strip(query)?.let(::matching).orEmpty() }
             .take(if (query.isEmpty()) 3 else 4)
-            .map { bot ->
-                val handle = formatAtHandle(bot.name, bot.botId)
-                GoatBotSuggestionRow(
-                    id = "bot:${bot.botId}",
-                    kind = GoatBotSuggestionKind.BOT,
-                    title = "@$handle",
-                    description = bot.purpose?.takeIf { it.isNotBlank() } ?: bot.name.ifBlank { "Bot" },
-                    insertText = null,
-                    botTarget = GoatBotComposerTarget(bot.botId, bot.name.ifBlank { bot.botId }),
-                )
-            }
+            .map { botRow(it, isRecipient = trigger.rangeStart == 0) }
         val machineRows = sources.machines
             .filter { query.isEmpty() || it.label.lowercase(Locale.ROOT).contains(query) }
             .take(if (query.isEmpty()) 2 else 3)
@@ -389,6 +400,34 @@ object GoatBotTriggerEngine {
             if (botRows.isNotEmpty()) add(GoatBotSuggestionSection("Bots", botRows))
             if (machineRows.isNotEmpty()) add(GoatBotSuggestionSection("Machines", machineRows))
             if (threadRows.isNotEmpty()) add(GoatBotSuggestionSection("Threads", threadRows))
+        }
+    }
+
+    /** At the start of the message a bot is who it goes to. Anywhere else it is only named, as a thread is. */
+    private fun botRow(bot: GoatBotTriggerBot, isRecipient: Boolean): GoatBotSuggestionRow {
+        val handle = formatAtHandle(bot.name, bot.botId)
+        val name = bot.name.trim().ifEmpty { bot.botId }
+        val session = bot.sessionThreadId?.let { HostScopedThreadId.parse(it).threadId.trim() }?.takeIf { it.isNotEmpty() }
+        val row = GoatBotSuggestionRow(
+            id = "bot:${bot.botId}",
+            kind = GoatBotSuggestionKind.BOT,
+            title = "@$handle",
+            description = bot.purpose?.takeIf { it.isNotBlank() } ?: bot.name.ifBlank { "Bot" },
+            face = bot.face,
+        )
+        return when {
+            isRecipient -> row.copy(botTarget = GoatBotComposerTarget(bot.botId, name))
+            session == null -> row.copy(insertText = "@$handle")
+            else -> row.copy(
+                insertText = "[${name.replace("[", "&#91;").replace("]", "&#93;")}](goat-thread://v1/$session)",
+                threadRecord = NewTaskContextWireRecord.Thread(
+                    mentionId = NewTaskContextWireCodec.sanitizeMentionId("thr_$session"),
+                    threadId = session,
+                    title = name,
+                    botId = bot.botId,
+                    botName = name,
+                ),
+            )
         }
     }
 
@@ -490,18 +529,26 @@ fun buildBotSendContextRecords(
     return NewTaskContextWireCodec.encodeContextRecordsJson(records)
 }
 
-internal fun resolveSyncBotAddressRoster(
-    coreClient: GoatCoreClient?,
-    fallback: GoatBotTriggerSources,
-): Pair<List<GoatBotTriggerBot>, List<GoatBotTriggerMachine>> {
-    val ws = coreClient?.workspace?.value ?: return fallback.bots to fallback.machines
-    val bots = ws.bots.map { bot ->
+/** A computer passes a message only between its own bots, so a chat offers the ones it lives with. */
+private fun addressableBots(bots: List<BotSummary>, environmentId: String?): List<GoatBotTriggerBot> = bots
+    .filter { bot -> environmentId.isNullOrBlank() || bot.rosterEnvironmentId.isNullOrBlank() || bot.rosterEnvironmentId == environmentId }
+    .map { bot ->
         GoatBotTriggerBot(
             botId = bot.id,
             name = bot.name.ifBlank { bot.id },
             purpose = bot.roleSummary.takeIf { it.isNotBlank() },
+            sessionThreadId = bot.sessionThreadId,
+            face = CrossThreadBots.of(bot),
         )
-    }.ifEmpty { fallback.bots }
+    }
+
+internal fun resolveSyncBotAddressRoster(
+    coreClient: GoatCoreClient?,
+    fallback: GoatBotTriggerSources,
+    environmentId: String? = null,
+): Pair<List<GoatBotTriggerBot>, List<GoatBotTriggerMachine>> {
+    val ws = coreClient?.workspace?.value ?: return fallback.bots to fallback.machines
+    val bots = addressableBots(ws.bots, environmentId).ifEmpty { fallback.bots }
     val machines = ws.hosts.map { host ->
         GoatBotTriggerMachine(environmentId = host.id, label = host.name.ifBlank { host.id })
     }.ifEmpty { fallback.machines }
@@ -515,13 +562,7 @@ internal suspend fun loadBotTriggerSourcesFromClient(
 ): GoatBotTriggerSources {
     val ws = coreClient.workspace.value
     val hostsById = ws.hosts.associateBy { it.id }
-    val bots = ws.bots.map { bot ->
-        GoatBotTriggerBot(
-            botId = bot.id,
-            name = bot.name.ifBlank { bot.id },
-            purpose = bot.roleSummary.takeIf { it.isNotBlank() },
-        )
-    }
+    val bots = addressableBots(ws.bots, environmentId)
     val machines = ws.hosts.map { host ->
         GoatBotTriggerMachine(environmentId = host.id, label = host.name.ifBlank { host.id })
     }

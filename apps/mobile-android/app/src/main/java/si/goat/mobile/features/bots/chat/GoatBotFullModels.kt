@@ -7,6 +7,7 @@ import java.time.format.FormatStyle
 import java.time.temporal.ChronoUnit
 import java.util.Locale
 import si.goat.mobile.features.bots.GoatBotHostLink
+import si.goat.mobile.features.threads.detail.CrossThreadBot
 import si.goat.mobile.features.threads.ComposerModelOption
 import si.goat.mobile.features.threads.ComposerSelection
 import si.goat.mobile.features.threads.detail.ComposerDispatchMode
@@ -101,8 +102,21 @@ sealed interface GoatBotEntry {
         val failureReason: GoatBotFailureReason? = null,
         val readTimeLabel: String? = null,
         val attachments: List<GoatBotUserAttachment> = emptyList(),
+        /** The other bot a waiting message is written to. */
+        val routedTo: GoatBotComposerTarget? = null,
     ) : GoatBotEntry {
         override val side: GoatBotSide = GoatBotSide.USER
+    }
+
+    /** What another bot wrote into this chat; several in a row are one entry (GoatBotPeerMessages). */
+    data class PeerMessage(
+        override val id: String,
+        override val createdAtMillis: Long,
+        val bot: CrossThreadBot,
+        val senderThreadId: String,
+        val updates: List<GoatBotPeerUpdate>,
+    ) : GoatBotEntry {
+        override val side: GoatBotSide = GoatBotSide.BOT
     }
 
     data class Bot(
@@ -576,6 +590,7 @@ object GoatBotFindMatches {
         is GoatBotEntry.Artifact -> entry.displayTitle
         is GoatBotEntry.HtmlRender -> entry.reference?.title.orEmpty().ifBlank { entry.fallbackTitle }
         is GoatBotEntry.Event -> entry.text
+        is GoatBotEntry.PeerMessage -> entry.updates.joinToString("\n\n") { it.text }
         is GoatBotEntry.Proposal -> "${entry.proposal.name} ${entry.proposal.purpose.orEmpty()}".trim()
         is GoatBotEntry.Approval -> "${entry.request.presentation.title} ${entry.request.detail}".trim()
         is GoatBotEntry.WorkLog -> "${entry.title} ${entry.detail}".trim()

@@ -13,6 +13,7 @@ import si.goat.mobile.features.bots.chat.GoatBotMemoryNote
 import si.goat.mobile.features.bots.chat.GoatBotPeekActivityItem
 import si.goat.mobile.features.bots.chat.GoatBotPeekStep
 import si.goat.mobile.features.bots.chat.GoatBotPeekStepKind
+import si.goat.mobile.features.bots.chat.GoatBotPeerMessages
 import si.goat.mobile.features.bots.chat.GoatBotProactiveBriefing
 import si.goat.mobile.features.bots.chat.GoatBotProactiveBriefingItem
 import si.goat.mobile.features.bots.chat.GoatBotProactiveDraft
@@ -235,6 +236,7 @@ internal object LiveGoatBotFullSupport {
         val workResults = LiveGoatBotWorkResults(rawTid?.let(ThreadLogNotes::childReports).orEmpty()) { childId ->
             runtime.workspaceFlow.value.threads.firstOrNull { HostScopedThreadId.parse(it.id).threadId == childId }?.title
         }
+        val chatEnvironmentId = scopedKey?.let { HostScopedThreadId.parse(it).environmentId }
         var lastTs = 0L
         for (item in hostItems) {
             val ts = item.createdAtEpochMs ?: (lastTs + 1L)
@@ -321,6 +323,7 @@ internal object LiveGoatBotFullSupport {
                     if (item.source == "fixed" && item.stallNotice == null && item.body.isNotBlank()) {
                         // A webhook post or another line the computer wrote for the person. It exists nowhere else.
                         projected.add(GoatBotEntry.Event(item.id, item.body, ts, isNotice = true))
+                        continue
                     } else if (GoatBotSessionCleared.isSessionClearedEntryId(item.id)) {
                         projected.add(
                             GoatBotEntry.Event(
@@ -329,6 +332,13 @@ internal object LiveGoatBotFullSupport {
                                 createdAtMillis = ts,
                             ),
                         )
+                        continue
+                    }
+                    val peer = GoatBotPeerMessages.entryOf(
+                        item, ts, scopedKey, runtime.workspaceFlow.value, runtime.frames.threadsListMetadata.value, chatEnvironmentId,
+                    )
+                    if (peer != null) {
+                        projected.add(peer)
                     } else if (item.body.isNotBlank()) {
                         val classified = ThreadInternalDeliveryClassifier.classify(item)
                         val hidden = ThreadRemoteReportsParser.parse(item.body) != null ||

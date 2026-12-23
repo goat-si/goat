@@ -129,6 +129,7 @@ data class ComposerTrigger(
 )
 
 enum class MentionKind(val prior: Int, val sectionLabel: String) {
+    BOT(7, "Bots"),
     CAPABILITY(7, "Capabilities"),
     SKILL(6, "Skills"),
     APP(4, "Apps"),
