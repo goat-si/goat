@@ -1,10 +1,12 @@
 // @vitest-environment node
 import {
+  GOAT_BOT_HEAD_PATH,
   GOAT_BOT_HEAD_STROKE_WIDTH,
   GOAT_BOT_UNIFIED_CONTOUR,
   goatBotSplitEyeArt,
 } from "@goat2/client/bot-face-head";
 import { describe, expect, it } from "vitest";
+import { GOAT_ART, GOAT_HEAD, GOAT_STROKE } from "../scripts/goat-art.ts";
 import { flatten, type Point, strokeOutline } from "../scripts/svg-path.ts";
 import { Face } from "../src/engine/engine.ts";
 import type { BotShape, FaceState } from "../src/engine/types.ts";
@@ -39,6 +41,15 @@ function restDifference(rig: "goat" | BotShape, state: FaceState, head: Uint8Arr
   const drawn = face(fill(contours(frame, ["back", "body", "front", "near"])), fill(contours(frame, ["eyes"])));
   return difference(face(head, fill(eyes)), drawn);
 }
+
+it("the rig is made from the art the apps draw", () => {
+  expect(GOAT_HEAD).toBe(GOAT_BOT_HEAD_PATH);
+  expect(GOAT_STROKE).toBe(GOAT_BOT_HEAD_STROKE_WIDTH);
+  for (const state of STATES) {
+    const { left, right, accent, eyesOpacity } = goatBotSplitEyeArt(state);
+    expect(GOAT_ART[state], state).toEqual({ left, right, mouth: accent ?? null, opacity: eyesOpacity ?? 1 });
+  }
+});
 
 describe("the still picture matches today's web art within 0.5 percent", () => {
   it("GOAT in every state", () => {

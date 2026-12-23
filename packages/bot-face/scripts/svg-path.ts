@@ -1,5 +1,6 @@
 // SVG path to points, for the rig generator only. No engine reads SVG.
 export type Point = readonly [number, number];
+import { item } from "../src/engine/math.ts";
 
 interface Subpath {
   readonly points: Point[];
@@ -48,12 +49,12 @@ export function flatten(path: string, steps = 64): Subpath[] {
     return value;
   };
   const add = (...points: Point[]) => {
-    out.at(-1)!.points.push(...points);
-    here = points.at(-1)!;
+    item(out, out.length - 1).points.push(...points);
+    here = item(points, points.length - 1);
   };
   const curve = (at: (t: number) => Point) => add(...Array.from({ length: steps }, (_, i) => at((i + 1) / steps)));
   while (at < tokens.length) {
-    if (/[a-zA-Z]/.test(tokens[at]!)) command = tokens[at++]!;
+    if (/[a-zA-Z]/.test(item(tokens, at))) command = item(tokens, at++);
     const relative = command === command.toLowerCase();
     const base: Point = relative ? here : [0, 0];
     const point = (): Point => [number() + base[0], number() + base[1]];
@@ -104,9 +105,9 @@ export function flatten(path: string, steps = 64): Subpath[] {
         break;
       }
       case "Z": {
-        const sub = out.at(-1)!;
+        const sub = item(out, out.length - 1);
         sub.closed = true;
-        here = sub.points[0]!;
+        here = item(sub.points, 0);
         break;
       }
       default:
@@ -120,18 +121,18 @@ const distance = (a: Point, b: Point) => Math.hypot(b[0] - a[0], b[1] - a[1]);
 
 /** count points at equal distances. A closed line does not repeat its first point, an open one keeps both ends. */
 export function resample(line: readonly Point[], count: number, closed: boolean): Point[] {
-  const points = closed ? [...line, line[0]!] : line;
-  const lengths = points.slice(1).map((point, i) => distance(points[i]!, point));
+  const points = closed ? [...line, item(line, 0)] : line;
+  const lengths = points.slice(1).map((point, i) => distance(item(points, i), point));
   const total = lengths.reduce((sum, length) => sum + length, 0);
   const gap = total / (closed ? count : count - 1);
   let segment = 0;
   let before = 0;
   return Array.from({ length: count }, (_, i): Point => {
     const want = gap * i;
-    while (segment < lengths.length - 1 && before + lengths[segment]! < want) before += lengths[segment++]!;
-    const a = points[segment]!;
-    const b = points[segment + 1]!;
-    const share = lengths[segment]! === 0 ? 0 : Math.min(1, (want - before) / lengths[segment]!);
+    while (segment < lengths.length - 1 && before + item(lengths, segment) < want) before += item(lengths, segment++);
+    const a = item(points, segment);
+    const b = item(points, segment + 1);
+    const share = item(lengths, segment) === 0 ? 0 : Math.min(1, (want - before) / item(lengths, segment));
     return [a[0] + (b[0] - a[0]) * share, a[1] + (b[1] - a[1]) * share];
   });
 }
@@ -140,8 +141,8 @@ export function resample(line: readonly Point[], count: number, closed: boolean)
 export function strokeOutline(line: readonly Point[], halfWidth: number, middle = 14, cap = 6): Point[] {
   const spine = resample(line, middle + 1, false);
   const normal = (i: number): Point => {
-    const a = spine[Math.max(0, i - 1)]!;
-    const b = spine[Math.min(middle, i + 1)]!;
+    const a = item(spine, Math.max(0, i - 1));
+    const b = item(spine, Math.min(middle, i + 1));
     const length = distance(a, b) || 1;
     return [(-(b[1] - a[1]) / length) * halfWidth, ((b[0] - a[0]) / length) * halfWidth];
   };
@@ -154,7 +155,7 @@ export function strokeOutline(line: readonly Point[], halfWidth: number, middle 
     Array.from({ length: cap }, (_, j): Point => {
       const n = normal(i);
       const t = (Math.PI * (j + 1)) / (cap + 1);
-      const p = spine[i]!;
+      const p = item(spine, i);
       return [
         p[0] + sign * (n[0] * Math.cos(t) + n[1] * Math.sin(t)),
         p[1] + sign * (n[1] * Math.cos(t) - n[0] * Math.sin(t)),

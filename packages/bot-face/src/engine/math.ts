@@ -3,6 +3,13 @@ import type { RigSpring, RigTrack } from "./rig.ts";
 
 export const RAD = Math.PI / 180;
 
+/** The item at an index that must be there. */
+export function item<T>(list: ArrayLike<T>, index: number): T {
+  const found = list[index];
+  if (found === undefined) throw new RangeError("no item " + index + " in a list of " + list.length);
+  return found;
+}
+
 export const clamp = (value: number, low: number, high: number): number =>
   value < low ? low : value > high ? high : value;
 
@@ -17,13 +24,13 @@ export const wrapDegrees = (value: number): number => value - 360 * Math.floor((
 
 /** The value of a track at a time in seconds. */
 export function trackAt(track: RigTrack, time: number): number {
-  if (time <= track[0]!) return track[1]!;
+  if (time <= item(track, 0)) return item(track, 1);
   for (let i = 2; i < track.length; i += 2) {
-    if (time > track[i]!) continue;
-    const share = (time - track[i - 2]!) / (track[i]! - track[i - 2]!);
-    return track[i - 1]! + (track[i + 1]! - track[i - 1]!) * share * share * (3 - 2 * share);
+    if (time > item(track, i)) continue;
+    const share = (time - item(track, i - 2)) / (item(track, i) - item(track, i - 2));
+    return item(track, i - 1) + (item(track, i + 1) - item(track, i - 1)) * share * share * (3 - 2 * share);
   }
-  return track[track.length - 1]!;
+  return item(track, track.length - 1);
 }
 
 /** FNV-1a (32 bit) over the UTF-16 units of a bot id, and 1 when that gives 0. */

@@ -1,6 +1,6 @@
 // What a face does over time: which move comes next, the springs that carry it, and when it rests. The clock counts
 // whole steps, so the same calls give the same pose at any frame rate.
-import { clamp, finite, hashSeed, nearest, Random, Spring, trackAt, wrapDegrees } from "./math.ts";
+import { clamp, finite, hashSeed, item, nearest, Random, Spring, trackAt, wrapDegrees } from "./math.ts";
 import type { FaceRig, RigCue, RigMove, RigMoveData, RigRange, RigSize, RigState } from "./rig.ts";
 import type { FaceMove, FaceState } from "./types.ts";
 
@@ -46,7 +46,7 @@ const UNITS = 0.0005;
 
 export function sizeRule(rig: FaceRig, sizePx: number): RigSize {
   const px = finite(sizePx);
-  let rule = rig.sizes[0]!;
+  let rule = item(rig.sizes, 0);
   for (const size of rig.sizes) if (Math.floor(px) >= size.minPx) rule = size;
   return rule;
 }
@@ -286,7 +286,7 @@ export class FaceMotion {
       }
       this.waitAtLeast(end + this.steps(pauseAfter));
     } else if (this.running.length === 0) {
-      this.play(taps[this.nextTap++ % taps.length]!);
+      this.play(item(taps, this.nextTap++ % taps.length));
     }
   }
 
@@ -378,13 +378,18 @@ export class FaceMotion {
     return this.size.fps === 0;
   }
 
+  /** The state has lasted long enough to slow down. */
+  private get isCalm(): boolean {
+    return this.tick - this.since >= this.steps(this.rig.calmAfter);
+  }
+
   private steps(seconds: number): number {
     return nearest(seconds * this.rig.stepsPerSecond);
   }
 
   private step(): void {
     this.tick++;
-    while (this.plan.length > 0 && this.plan[0]!.at <= this.tick) this.run(this.plan.shift()!);
+    this.runDue();
     if (this.tick >= this.nextMove && this.running.length === 0 && !this.held) this.chooseMove();
     if (this.tick >= this.nextBlink) {
       this.blink();
@@ -428,7 +433,7 @@ export class FaceMotion {
 
   private add(planned: Planned): void {
     let i = this.plan.length;
-    while (i > 0 && this.plan[i - 1]!.at > planned.at) i--;
+    while (i > 0 && item(this.plan, i - 1).at > planned.at) i--;
     this.plan.splice(i, 0, planned);
   }
 
@@ -443,6 +448,14 @@ export class FaceMotion {
       side,
       asked,
     });
+  }
+
+  private runDue(): void {
+    while (this.plan.length > 0 && item(this.plan, 0).at <= this.tick) {
+      const next = item(this.plan, 0);
+      this.plan.shift();
+      this.run(next);
+    }
   }
 
   private run(planned: Planned): void {
@@ -466,7 +479,7 @@ export class FaceMotion {
 
   private chooseMove(): void {
     const { bag, order, pause, calmPause } = this.rule;
-    const name = order === "loop" ? bag[this.turnInOrder++ % bag.length]! : this.draw();
+    const name = order === "loop" ? item(bag, this.turnInOrder++ % bag.length) : this.draw();
     let steps = 0;
     const gesture = name === null ? undefined : this.rig.gestures[name];
     if (gesture !== undefined) {
@@ -475,12 +488,11 @@ export class FaceMotion {
       for (const cue of gesture.cues) this.planCue(this.tick, cue, side, false);
       if (gesture.home) this.planCue(this.tick, { at: steps / this.rig.stepsPerSecond, home: true }, 1, false);
       // Cues due now take effect in this step.
-      while (this.plan.length > 0 && this.plan[0]!.at <= this.tick) this.run(this.plan.shift()!);
+      this.runDue();
     } else if (name !== null) {
       steps = this.start(name as FaceMove, false);
     }
-    const calm = this.tick - this.since >= this.steps(this.rig.calmAfter) ? calmPause : 1;
-    this.nextMove = this.tick + steps + this.steps(this.pick(pause) * calm);
+    this.nextMove = this.tick + steps + this.steps(this.pick(pause) * (this.isCalm ? calmPause : 1));
   }
 
   /** Next entry of the shuffled bag: never what was drawn last, and no full turn too soon after another. */
@@ -491,13 +503,13 @@ export class FaceMotion {
         this.bag.push(...source);
         for (let i = this.bag.length - 1; i > 0; i--) {
           const j = Math.floor(this.random.between(0, i + 0.999));
-          const other = this.bag[i]!;
-          this.bag[i] = this.bag[j]!;
+          const other = item(this.bag, i);
+          this.bag[i] = item(this.bag, j);
           this.bag[j] = other;
         }
       }
       for (let i = this.bag.length - 1; i >= 0; i--) {
-        const name = this.bag[i]!;
+        const name = item(this.bag, i);
         const played = this.rig.gestures[name] === undefined ? this.variant(name as FaceMove) : name;
         const tooSoon = this.rig.moves[played as RigMove]?.fullTurn === true && !this.mayTurn();
         if (!tooSoon && played === this.last && source.length > 1) continue;
@@ -560,7 +572,7 @@ export class FaceMotion {
     this.ty.at += this.moveTy;
     this.sq.at *= this.moveSq;
     this.zoom.at *= this.moveZoom;
-    if (lids < 0.9 && this.blinkStart < 0) this.blinkStart = this.tick - this.steps(this.rig.blink.lid[4]!);
+    if (lids < 0.9 && this.blinkStart < 0) this.blinkStart = this.tick - this.steps(item(this.rig.blink.lid, 4));
     this.running.length = 0;
     this.moveYaw = this.movePitch = this.moveRoll = this.moveTy = 0;
     this.moveSq = this.moveZoom = 1;
@@ -581,7 +593,7 @@ export class FaceMotion {
 
   private closeLidTimers(): void {
     const { lid, swapAt } = this.rig.blink;
-    const length = this.steps(lid[lid.length - 2]!);
+    const length = this.steps(item(lid, lid.length - 2));
     if (this.blinkStart >= 0 && this.tick - this.blinkStart >= length) this.blinkStart = -1;
     if (this.swapStart >= 0) {
       if (this.tick - this.swapStart >= this.steps(swapAt)) this.shown = this.state;
@@ -665,7 +677,8 @@ export class FaceMotion {
     this.roll.target = pose.roll + (yaw * follow.roll + this.tilt) * turn;
     this.tx.target = yaw * follow.tx;
 
-    const wave = bob === null ? 0 : Math.sin(2 * Math.PI * bob.hz * (this.tick - this.since) * this.stepSeconds);
+    // Agents work for hours, so the bob ends with the lively first minute and the face can rest after it.
+    const wave = bob === null || this.isCalm ? 0 : Math.sin(2 * Math.PI * bob.hz * (this.tick - this.since) * this.stepSeconds);
     this.ty.target = pose.ty + (bob === null ? 0 : bob.ty * wave) + (breath === null ? 0 : breath.ty * lungs);
     this.sq.target = pose.sq + (bob === null ? 0 : bob.sq * wave) + (breath === null ? 0 : breath.sq * lungs);
 
@@ -694,12 +707,12 @@ export class FaceMotion {
   /** Finds out how long the pose stays as it is. */
   private settle(): void {
     if (this.held || this.running.length > 0 || this.blinkStart >= 0 || this.swapStart >= 0) return;
-    if (this.rule.bob !== null) return;
+    if (this.rule.bob !== null && !this.isCalm) return;
     const { breath } = this.rule;
     if (breath !== null && (this.tick - this.breathStart) * this.stepSeconds < breath.count * breath.period) return;
     for (const spring of this.springs) if (!spring.settled) return;
     let next = Math.min(this.nextMove, this.nextBlink, this.tick + this.steps(this.rig.maxRestMs / 1000));
-    if (this.plan.length > 0) next = Math.min(next, this.plan[0]!.at);
+    if (this.plan.length > 0) next = Math.min(next, item(this.plan, 0).at);
     if (this.rule.aware && this.tick < this.aimUntil) next = Math.min(next, this.aimUntil);
     if (next - 1 <= this.tick) return;
     for (const spring of this.springs) spring.place(spring.target);

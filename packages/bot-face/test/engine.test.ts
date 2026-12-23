@@ -132,22 +132,26 @@ describe("two minutes in every state", () => {
     expect(turns).toBeGreaterThan(RIGS.length * 3);
   }, 60_000);
 
-  it("rest at least 40 percent of the time in idle, and 95 percent asleep after 15 seconds", () => {
+  it("rest at least 40 percent of idle, of working and waiting after a minute, and 95 percent asleep", () => {
+    const share = (state: FaceState, bot: number, from: number, to: number) => {
+      const face = make(state, bot % 2 === 0 ? "goat" : "ghost", 96, "bot-" + bot);
+      let resting = 0;
+      let frames = 0;
+      run(face, to, (time) => {
+        if (time <= from) return;
+        frames++;
+        if (face.nextWakeMs() > 0) resting++;
+      });
+      return resting / frames;
+    };
     for (let bot = 0; bot < 60; bot++) {
-      const share = (state: FaceState, from: number) => {
-        const face = make(state, bot % 2 === 0 ? "goat" : "ghost", 96, "bot-" + bot);
-        let resting = 0;
-        let frames = 0;
-        run(face, 120, (time) => {
-          if (time <= from) return;
-          frames++;
-          if (face.nextWakeMs() > 0) resting++;
-        });
-        return resting / frames;
-      };
-      expect(share("idle", 0), "idle " + bot).toBeGreaterThan(0.4);
-      expect(share("sleeping", 15), "sleeping " + bot).toBeGreaterThan(0.95);
+      expect(share("idle", bot, 0, 120), "idle " + bot).toBeGreaterThan(0.4);
+      expect(share("working", bot, 60, 180), "working " + bot).toBeGreaterThan(0.4);
+      expect(share("waiting", bot, 60, 180), "waiting " + bot).toBeGreaterThan(0.4);
+      expect(share("sleeping", bot, 15, 120), "sleeping " + bot).toBeGreaterThan(0.95);
     }
+    // The first minute of work stays lively.
+    expect(share("working", 0, 0, 60)).toBe(0);
   }, 60_000);
 });
 
@@ -160,7 +164,7 @@ describe("time", () => {
         // Both show a frame at every multiple of 1/60 s, but one leaves out the frames of a rest.
         let shown = 0;
         let skips = 0;
-        for (let i = 1; i <= 90 * 60; i++) {
+        for (let i = 1; i <= 120 * 60; i++) {
           stepped.advance(FRAME);
           if (skipped.nextWakeMs() > (i - shown) * FRAME + 0.001) {
             skips++;
@@ -174,7 +178,7 @@ describe("time", () => {
             if (Math.abs(value - b[k]!) > 1e-6) throw new Error(state + " " + sizePx + "px differs at frame " + i);
           });
         }
-        if (state !== "working" && state !== "reading") expect(skips, state).toBeGreaterThan(1000);
+        if (state !== "reading") expect(skips, state).toBeGreaterThan(1000);
       }
     }
   });

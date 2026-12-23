@@ -1,5 +1,5 @@
 // Eyes and mouth: flat art laid on an ellipsoid that turns with the gaze.
-import { clamp, RAD } from "./math.ts";
+import { clamp, item, RAD } from "./math.ts";
 import type { FacePose } from "./motion.ts";
 import type { Layer } from "./picture.ts";
 import type { FaceRig, RigArt, RigEye, RigFace, RigMouth, RigPoints } from "./rig.ts";
@@ -66,11 +66,11 @@ export class Eyes {
     const scale = round === null ? 1 : grow;
     this.seen = false;
     for (let i = 0; i < points.length; i += 2) {
-      let x = points[i]! - px;
-      let y = points[i + 1]! - py;
+      let x = item(points, i) - px;
+      let y = item(points, i + 1) - py;
       if (round !== null && pose.round > 0) {
-        x += ((round[i]! - px) * this.face.roundScale - x) * pose.round;
-        y += ((round[i + 1]! - py) * this.face.roundScale - y) * pose.round;
+        x += ((item(round, i) - px) * this.face.roundScale - x) * pose.round;
+        y += ((item(round, i + 1) - py) * this.face.roundScale - y) * pose.round;
       }
       this.lay(layer, centre[0] + px + x * scale, centre[1] + py + y * scale * pose.open);
     }
@@ -85,7 +85,7 @@ export class Eyes {
     const high = mouth.breath ? pose.mouth : 1 - this.rig.blink.mouth * (1 - pose.open);
     this.seen = false;
     for (let i = 0; i < points.length; i += 2) {
-      this.lay(layer, this.middleX + px + (points[i]! - px) * wide, this.middleY + py + (points[i + 1]! - py) * high);
+      this.lay(layer, this.middleX + px + (item(points, i) - px) * wide, this.middleY + py + (item(points, i + 1) - py) * high);
     }
     this.end(layer);
   }

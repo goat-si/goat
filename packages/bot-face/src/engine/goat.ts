@@ -1,6 +1,6 @@
 // GOAT's head: a ball with solid horns and ears that pass in front of it and behind it.
 import { Eyes } from "./eyes.ts";
-import { clamp, RAD } from "./math.ts";
+import { clamp, item, RAD } from "./math.ts";
 import type { FacePose } from "./motion.ts";
 import { Picture } from "./picture.ts";
 import type { FaceRig, RigArt, RigGoat, RigPart } from "./rig.ts";
@@ -51,8 +51,8 @@ export class GoatHead {
     this.bodyAround = directions(goat.bodyPoints);
     this.parts = goat.parts.map((part) => ({
       rig: part,
-      flat: this.shares(part.points.length / 2, (i) => [part.points[i * 2]!, part.points[i * 2 + 1]!, part.z]),
-      balls: this.shares(part.balls.length, (i) => part.balls[i]!),
+      flat: this.shares(part.points.length / 2, (i) => [item(part.points, i * 2), item(part.points, i * 2 + 1), part.z]),
+      balls: this.shares(part.balls.length, (i) => item(part.balls, i)),
       pivotX: (part.pivot[0] - goat.centre[0]) / goat.radii[0],
       pivotY: (goat.centre[1] - part.pivot[1]) / goat.radii[1],
     }));
@@ -84,7 +84,7 @@ export class GoatHead {
 
     const { bodyAround } = this;
     for (let i = 0; i < bodyAround.length; i += 2) {
-      out.body.add(cx + rx * bodyAround[i]!, cy + this.radiusY * bodyAround[i + 1]!);
+      out.body.add(cx + rx * item(bodyAround, i), cy + this.radiusY * item(bodyAround, i + 1));
     }
     out.body.close();
     this.eyes.draw(out.eyes, art, pose, cx, cy, this.radiusY, null);
@@ -97,32 +97,32 @@ export class GoatHead {
     const bend = rig.ear ? (rig.side < 0 ? pose.flapLeft : pose.flapRight) * RAD * rig.side : 0;
     let depth = 0;
     for (let i = 0; i < rig.balls.length; i++) {
-      this.turn(part, balls[i * 3]!, balls[i * 3 + 1]!, balls[i * 3 + 2]!, bend);
+      this.turn(part, item(balls, i * 3), item(balls, i * 3 + 1), item(balls, i * 3 + 2), bend);
       drawn[i * 3] = this.x;
       drawn[i * 3 + 1] = this.y;
-      drawn[i * 3 + 2] = rig.balls[i]![3];
+      drawn[i * 3 + 2] = item(rig.balls, i)[3];
       depth += this.z / rig.balls.length;
     }
     const layer = depth < goat.backDepth ? out.back : out.front;
     // The outer edge in each direction is the ball that reaches furthest that way.
     for (let d = 0; d < around.length; d += 2) {
-      const dx = around[d]!;
-      const dy = around[d + 1]!;
+      const dx = item(around, d);
+      const dy = item(around, d + 1);
       let best = 0;
       let reach = -Infinity;
       for (let i = 0; i < rig.balls.length; i++) {
-        const far = drawn[i * 3]! * dx + drawn[i * 3 + 1]! * dy + drawn[i * 3 + 2]!;
+        const far = item(drawn, i * 3) * dx + item(drawn, i * 3 + 1) * dy + item(drawn, i * 3 + 2);
         if (far > reach) {
           reach = far;
           best = i;
         }
       }
-      const radius = drawn[best * 3 + 2]!;
-      layer.add(drawn[best * 3]! + radius * dx, drawn[best * 3 + 1]! + radius * dy);
+      const radius = item(drawn, best * 3 + 2);
+      layer.add(item(drawn, best * 3) + radius * dx, item(drawn, best * 3 + 1) + radius * dy);
     }
     layer.close();
     for (let i = 0; i < flat.length; i += 3) {
-      this.turn(part, flat[i]!, flat[i + 1]!, flat[i + 2]!, bend);
+      this.turn(part, item(flat, i), item(flat, i + 1), item(flat, i + 2), bend);
       layer.add(this.x, this.y);
     }
     layer.close();

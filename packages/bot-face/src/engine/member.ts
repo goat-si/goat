@@ -2,7 +2,7 @@
 // once it shows its back.
 import { type EyeLimit, Eyes } from "./eyes.ts";
 import { directions } from "./goat.ts";
-import { RAD } from "./math.ts";
+import { item, RAD } from "./math.ts";
 import type { FacePose } from "./motion.ts";
 import { Picture } from "./picture.ts";
 import type { FaceRig, RigArt, RigMember } from "./rig.ts";
@@ -52,11 +52,11 @@ export class MemberHead implements EyeLimit {
       const sideways = (count + count / 2 - i) % count;
       const upsideDown = (count - i) % count;
       const both = (i + count / 2) % count;
-      const upright = outline[i]! + (outline[sideways]! - outline[i]!) * swapSides;
-      const turned = outline[upsideDown]! + (outline[both]! - outline[upsideDown]!) * swapSides;
+      const upright = item(outline, i) + (item(outline, sideways) - item(outline, i)) * swapSides;
+      const turned = item(outline, upsideDown) + (item(outline, both) - item(outline, upsideDown)) * swapSides;
       const far = upright + (turned - upright) * swapEnds;
       reach[i] = far;
-      out.body.add(centre[0] + far * around[i * 2]! * this.wide, centre[1] + far * around[i * 2 + 1]! * this.high);
+      out.body.add(centre[0] + far * item(around, i * 2) * this.wide, centre[1] + far * item(around, i * 2 + 1) * this.high);
     }
     out.body.close();
     out.near.opacity = 0;
@@ -80,8 +80,8 @@ export class MemberHead implements EyeLimit {
     if (angle < 0) angle += 2 * Math.PI;
     const from = Math.min(count - 1, Math.floor(angle / this.sector));
     const into = angle - from * this.sector;
-    const a = this.reach[from]!;
-    const b = this.reach[(from + 1) % count]!;
+    const a = item(this.reach, from);
+    const b = item(this.reach, (from + 1) % count);
     // Where the ray meets the straight line between the two outline points.
     const edge = (a * b * this.sectorSine) / (a * Math.sin(into) + b * Math.sin(this.sector - into));
     if (length <= edge) return true;

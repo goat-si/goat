@@ -4,7 +4,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { frameFixtureText } from "./frame-fixture.ts";
-import { stateFixtureText } from "./state-fixture.ts";
+import { stateFixtureText } from "../test/state-fixture.ts";
 
 /** File name and what it must contain. */
 export const FIXTURES: readonly (readonly [string, () => string])[] = [

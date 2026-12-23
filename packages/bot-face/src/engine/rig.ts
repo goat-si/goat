@@ -151,7 +151,7 @@ export interface RigState {
   };
   /** True when rest() uses the pose. Otherwise the still picture faces front, as today. */
   readonly restPose: boolean;
-  /** A bob that never stops, added to the pose as amplitude * sin. */
+  /** A bob until the state is calmAfter old, added to the pose as amplitude * sin. */
   readonly bob: { readonly hz: number; readonly ty: number; readonly sq: number } | null;
   /** Breaths after the state starts. Each adds these at its fullest, with (1 - cos) / 2. */
   readonly breath: {
@@ -217,7 +217,7 @@ export interface FaceRig {
   readonly memberMoves: Partial<Record<RigMove, RigMove>>;
   readonly gestures: Record<string, RigGesture>;
   readonly states: Record<FaceState, RigState>;
-  /** Seconds in one state before its pauses grow. */
+  /** Seconds in one state before its pauses grow and its bob stops. */
   readonly calmAfter: number;
   /** Seconds between two full turns the face starts by itself. */
   readonly fullTurnGap: number;

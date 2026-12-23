@@ -3,11 +3,6 @@
 //   node packages/bot-face/scripts/build-rig.ts --check   exit 1 when the file is not up to date
 import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import {
-  GOAT_BOT_HEAD_PATH,
-  GOAT_BOT_HEAD_STROKE_WIDTH,
-  goatBotSplitEyeArt,
-} from "@goat2/client/bot-face-head";
 import type {
   FaceRig,
   RigArt,
@@ -23,7 +18,9 @@ import type {
 } from "../src/engine/rig.ts";
 import type { BotShape, FaceState } from "../src/engine/types.ts";
 import { SHAPES } from "../src/shapes.ts";
+import { GOAT_ART, GOAT_HEAD, GOAT_STROKE } from "./goat-art.ts";
 import { flatten, type Point, resample, strokeOutline } from "./svg-path.ts";
+import { item } from "../src/engine/math.ts";
 
 export const RIG_PATH = fileURLToPath(new URL("../rig/face-rig.json", import.meta.url));
 
@@ -47,7 +44,7 @@ const middle = (points: readonly Point[]): Point => [
 ];
 const only = <T>(items: readonly T[]): T => {
   if (items.length !== 1) throw new Error("expected one, got " + items.length);
-  return items[0]!;
+  return item(items, 0);
 };
 const pair = (point: Point): [number, number] => [round(point[0]), round(point[1])];
 
@@ -56,14 +53,14 @@ const pair = (point: Point): [number, number] => [round(point[0]), round(point[1
 /** A filled eye becomes round when the bot inspects something. Lines (wink, sad, happy, asleep) never do. */
 function eye(art: { readonly fill: string; readonly stroke: string }, centre: Point, roundRadius: number | null): RigEye {
   if (art.fill === "") {
-    const points = strokeOutline(only(flatten(art.stroke)).points, GOAT_BOT_HEAD_STROKE_WIDTH / 2);
+    const points = strokeOutline(only(flatten(art.stroke)).points, GOAT_STROKE / 2);
     return { points: flat(points, centre), round: null, pivot: pair([middle(points)[0] - centre[0], middle(points)[1] - centre[1]]) };
   }
   const points = resample(only(flatten(art.fill)).points, EYE_POINTS, true);
   const at = middle(points);
   const pivot = pair([at[0] - centre[0], at[1] - centre[1]]);
   if (roundRadius === null) return { points: flat(points, centre), round: null, pivot };
-  const start = Math.atan2(points[0]![1] - at[1], points[0]![0] - at[0]);
+  const start = Math.atan2(item(points, 0)[1] - at[1], item(points, 0)[0] - at[0]);
   const circle = points.map((_, i): Point => {
     const t = start + (2 * Math.PI * i) / EYE_POINTS;
     return [at[0] + roundRadius * 0.9 * Math.cos(t), at[1] + roundRadius * Math.sin(t)];
@@ -79,13 +76,13 @@ function mouth(path: string): RigMouth {
 const ROUND_RADIUS: Partial<Record<FaceState, number>> = { idle: 1.42, waiting: 1.42, reading: 1.24, working: 1.24 };
 
 function stateArt(state: Exclude<FaceState, "sleeping">): RigArt {
-  const art = goatBotSplitEyeArt(state);
+  const art = GOAT_ART[state];
   const radius = ROUND_RADIUS[state] ?? null;
   return {
     left: eye(art.left, GOAT_EYES[0], radius),
     right: eye(art.right, GOAT_EYES[1], radius),
-    mouth: art.accent === undefined ? null : mouth(art.accent),
-    opacity: art.eyesOpacity ?? 1,
+    mouth: art.mouth === null ? null : mouth(art.mouth),
+    opacity: art.opacity,
   };
 }
 
@@ -108,8 +105,8 @@ function sleepingArt(scale: number, mouthScale: number, mouthDrop: number): RigA
 
 // GOAT -------------------------------------------------------------------------------------------------------------
 
-const [, EAR_LEFT, EAR_RIGHT, HORN_LEFT, HORN_RIGHT] = flatten(GOAT_BOT_HEAD_PATH).map((sub) => sub.points);
-if (HORN_RIGHT === undefined) throw new Error("GOAT_BOT_HEAD_PATH must be the face, two ears and two horns");
+const HEAD_PARTS = flatten(GOAT_HEAD).map((sub) => sub.points);
+if (HEAD_PARTS.length !== 5) throw new Error("GOAT_HEAD must be the face, two ears and two horns");
 
 type Ball = readonly [number, number, number];
 const EAR_BALLS: readonly Ball[] = [[7, 8.9, 1.2], [5.4, 9.8, 1.25], [4, 11.2, 0.95]];
@@ -138,10 +135,10 @@ const goat: RigGoat = {
   bodyPoints: 96,
   ballPoints: 32,
   parts: [
-    part(-1, true, EAR_LEFT!, EAR_BALLS, -0.1),
-    part(1, true, EAR_RIGHT!, EAR_BALLS, -0.1),
-    part(-1, false, HORN_LEFT!, HORN_BALLS, 0.04),
-    part(1, false, HORN_RIGHT, HORN_BALLS, 0.04),
+    part(-1, true, item(HEAD_PARTS, 1), EAR_BALLS, -0.1),
+    part(1, true, item(HEAD_PARTS, 2), EAR_BALLS, -0.1),
+    part(-1, false, item(HEAD_PARTS, 3), HORN_BALLS, 0.04),
+    part(1, false, item(HEAD_PARTS, 4), HORN_BALLS, 0.04),
   ],
   earReach: 1.6,
   backDepth: -0.02,
@@ -158,7 +155,7 @@ function reach(outline: readonly Point[], centre: Point, angle: number): number 
   const dy = Math.sin(angle);
   let best = 0;
   outline.forEach((a, i) => {
-    const b = outline[(i + 1) % outline.length]!;
+    const b = item(outline, (i + 1) % outline.length);
     const ax = a[0] - centre[0];
     const ay = a[1] - centre[1];
     const bx = b[0] - centre[0];
@@ -381,7 +378,7 @@ const states: Record<FaceState, RigState> = {
     bag: ["dart", "dart", "inspect", "tilt", "flip", "spin"],
     first: [0.25, 0.25],
     pause: [0.25, 0.7],
-    calmPause: 3,
+    calmPause: 8,
   },
   connecting: STILL,
   waiting: {

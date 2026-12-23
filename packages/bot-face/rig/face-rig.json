@@ -831,7 +831,7 @@
    "order": "shuffle",
    "first": [0.25,0.25],
    "pause": [0.25,0.7],
-   "calmPause": 3
+   "calmPause": 8
   },
   "connecting": {
    "blink": false,

@@ -1,6 +1,7 @@
 // The reusable buffers behind a FaceFrame. Contours are written point by point; nothing is allocated once every
 // combination of parts has been seen.
 import type { FaceFrame, FaceLayer, FaceLayerRole } from "./types.ts";
+import { item } from "./math.ts";
 
 export class Layer implements FaceLayer {
   readonly role: FaceLayerRole;
@@ -39,14 +40,14 @@ export class Layer implements FaceLayer {
     const { allPoints: p, start, used } = this;
     let area = 0;
     for (let i = start, last = used - 1; i < used; last = i++) {
-      area += p[last * 2]! * p[i * 2 + 1]! - p[i * 2]! * p[last * 2 + 1]!;
+      area += item(p, last * 2) * item(p, i * 2 + 1) - item(p, i * 2) * item(p, last * 2 + 1);
     }
     if (area < 0) {
       for (let a = start, b = used - 1; a < b; a++, b--) {
-        const x = p[a * 2]!;
-        const y = p[a * 2 + 1]!;
-        p[a * 2] = p[b * 2]!;
-        p[a * 2 + 1] = p[b * 2 + 1]!;
+        const x = item(p, a * 2);
+        const y = item(p, a * 2 + 1);
+        p[a * 2] = item(p, b * 2);
+        p[a * 2 + 1] = item(p, b * 2 + 1);
         p[b * 2] = x;
         p[b * 2 + 1] = y;
       }
@@ -64,8 +65,8 @@ export class Layer implements FaceLayer {
   copyLast(from: Layer, contours: number): void {
     const first = from.contours - contours;
     for (let c = first; c < from.contours; c++) {
-      const start = c === 0 ? 0 : from.allEnds[c - 1]!;
-      const end = from.allEnds[c]!;
+      const start = c === 0 ? 0 : item(from.allEnds, c - 1);
+      const end = item(from.allEnds, c);
       this.allPoints.set(from.allPoints.subarray(start * 2, end * 2), this.used * 2);
       this.used += end - start;
       this.allEnds[this.contours++] = this.used;

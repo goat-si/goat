@@ -2,6 +2,7 @@
 import { Face } from "../src/engine/engine.ts";
 import type { FaceFrame, FaceMove, FaceRigId, FaceState } from "../src/engine/types.ts";
 import { SHAPES } from "../src/shapes.ts";
+import { item } from "../src/engine/math.ts";
 
 /** The calls of a case, in order. Three of them write an answer. */
 type Call =
@@ -118,13 +119,13 @@ function shapeCases(): Case[] {
     rig: shape,
     seed: "member-" + shape,
     sizePx: i % 4 === 3 ? 40 : 96,
-    state: STATES[i % STATES.length]!,
+    state: item(STATES, i % STATES.length),
     calls: [
-      run(3), ["setState", STATES[(i + 3) % STATES.length]!], run(3),
+      run(3), ["setState", item(STATES, (i + 3) % STATES.length)], run(3),
       ["play", "inspect"], run(0.9), ["frame"], ["play", "flip"], run(0.45), ["frame"], run(1),
-      ["play", MOVES[(i + 3) % MOVES.length]!], run(1),
+      ["play", item(MOVES, (i + 3) % MOVES.length)], run(1),
       ["lookAt", 0.6, -0.7, 600], ["tap"], run(1.4), ["dragStart"], ...drag(10, 7, 2), ["dragEnd"], run(1.2),
-      ["setState", "sleeping"], run(1.6), ["rest"], ["setState", STATES[(i + 5) % (STATES.length - 1)]!], run(2.4),
+      ["setState", "sleeping"], run(1.6), ["rest"], ["setState", item(STATES, (i + 5) % (STATES.length - 1))], run(2.4),
     ],
   }));
 }

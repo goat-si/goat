@@ -4,6 +4,7 @@ import { writeFileSync } from "node:fs";
 import { Face } from "../src/engine/engine.ts";
 import type { FaceFrame, FaceMove, FaceRigId, FaceState } from "../src/engine/types.ts";
 import { COLORS, SHAPES } from "../src/shapes.ts";
+import { item } from "../src/engine/math.ts";
 
 const CELL = 118;
 const LEFT = 96;
@@ -13,7 +14,7 @@ function layerPath(points: Float32Array, ends: Uint16Array): string {
   let path = "";
   let start = 0;
   for (const end of ends) {
-    for (let i = start; i < end; i++) path += (i === start ? "M" : "L") + points[i * 2]!.toFixed(3) + " " + points[i * 2 + 1]!.toFixed(3);
+    for (let i = start; i < end; i++) path += (i === start ? "M" : "L") + item(points, i * 2).toFixed(3) + " " + item(points, i * 2 + 1).toFixed(3);
     path += "Z";
     start = end;
   }
@@ -96,7 +97,7 @@ function rows(kind: string): Row[] {
   if (kind === "shapes") {
     const colours = Object.values(COLORS).map((colour) => colour.hex);
     return (Object.keys(SHAPES) as (keyof typeof SHAPES)[]).map((shape, i) => {
-      const colour = colours[(i * 3 + 3) % colours.length]!;
+      const colour = item(colours, (i * 3 + 3) % colours.length);
       return {
         name: shape,
         cells: [
