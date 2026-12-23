@@ -178,6 +178,7 @@ impl CuaAppEngine {
             escape_tap_available: Arc::new(std::sync::atomic::AtomicBool::new(initial_escape_tap)),
             helper_escape_tap: Arc::new(helper_escape_tap),
             pasteboard: Arc::new(crate::cua::desktop::clipboard_owner::SystemPasteboard),
+            closed_menu: Arc::new(super::closed_menu::HelperClosedMenu),
             activity_tx: tokio::sync::watch::channel(CuaActivityState {
                 active: false,
                 emergency_stopped: false,

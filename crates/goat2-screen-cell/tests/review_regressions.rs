@@ -2778,6 +2778,59 @@ fn find_text_reads_once_first_and_returns_a_target_click_takes() {
     assert!(value["none"].get("unique").is_none(), "{result}");
 }
 
+#[test]
+fn a_cell_reads_state_marks_and_adapts_to_a_disabled_menu_item() {
+    let mut p = ChildProcess::new();
+    p.cell(
+        "menu-off",
+        r#"
+          const app = await screen.app({ bundleId: 'com.apple.TextEdit', windowId: 7 });
+          const seen = (await app.observe()).indexedText;
+          const refused = await app.menu(['File', 'Revert To']);
+          let thrown = null;
+          try { await app.menu(['File', 'Revert To'], { throwOnRefusal: true }); }
+          catch (e) { thrown = { rawCode: e.rawCode, nothingSent: e.nothingSent, nextStep: e.nextStep }; }
+          return { seen, refused, thrown };
+        "#,
+    );
+    let reference = json!({"id":"app-1","kind":"app","environmentId":"env","runId":"run","turnId":"turn","generation":1});
+    let bind = p.next_work();
+    assert_eq!(bind["method"], "bind_app", "{bind}");
+    p.send(json!({"t":"reply","cellId":"menu-off","callId":bind["callId"],"result":{"v":{"targetRef":reference,"windowId":7}}}));
+    let obs = p.next_work();
+    let text = "- [1] AXCheckBox \"Wi-Fi\" [on]\n- [2] AXButton (Bluetooth) [off]\n- [3] AXRadioButton \"General\" [selected]";
+    p.send(
+        json!({"t":"reply","cellId":"menu-off","callId":obs["callId"],"result":{"v":{
+            "targetRef": reference, "observationId": "obs-1", "indexedText": text, "elements": []
+        }}}),
+    );
+    let next_step = "Do not take the foreground or click the menu open for this.";
+    for _ in 0..2 {
+        // One call per app.menu: the cell itself never brings the app forward or tries again.
+        let menu = p.next_work();
+        assert_eq!(menu["method"], "invoke_menu", "{menu}");
+        p.send(json!({"t":"reply","cellId":"menu-off","callId":menu["callId"],"result":{"v":null,"c":"refused","r":{
+            "recoverable": true, "effectStarted": false, "nothingSent": true,
+            "code": "driver_refused", "refusalCode": "menu_item_disabled",
+            "recoveryAction": "use_different_tool",
+            "reason": "The menu item is disabled right now; the command did not run.",
+            "nextStep": next_step, "nextCall": "await app.observe()"
+        }}}));
+    }
+    let res = p.next_work();
+    assert_eq!(res["status"], "completed", "{res}");
+    assert_eq!(res["value"]["seen"], text);
+    let refused = &res["value"]["refused"];
+    assert_eq!(refused["ok"], false);
+    assert_eq!(refused["refusalCode"], "menu_item_disabled");
+    assert_eq!(refused["nextStep"], next_step);
+    assert_eq!(refused["nextCall"], "await app.observe()");
+    assert_eq!(
+        res["value"]["thrown"],
+        json!({"rawCode": "menu_item_disabled", "nothingSent": true, "nextStep": next_step})
+    );
+}
+
 /// Runs code against a bound app (or tab) with element [1] observed, answering each input with
 /// reply. Returns the inputs' first argument and the cell's result.
 fn settle_cell(kind: &str, code: &str, reply: &Value) -> (Vec<Value>, Value) {

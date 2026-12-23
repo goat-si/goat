@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { act, createElement, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { demoProviderEntries } from "../host/fakeProviders.ts";
 import { ProvidersProvider } from "./context.tsx";
 import { __resetFavoritesCacheForTests, favoriteKey } from "./favorites.ts";
@@ -69,7 +69,7 @@ afterEach(() => {
   HTMLElement.prototype.scrollIntoView = origScrollIntoView;
   vi.restoreAllMocks();
 });
-
+beforeAll(() => import("./deferredModelPicker.ts").then((m) => m.ModelPicker.preload())); // Its own chunk: loaded first, as the idle preload does.
 describe("ModelChip IME guards (W7-3c)", () => {
   const entries = demoProviderEntries("2026-11-30T11:55:00.000Z");
   const initialSelection: Selection = { instanceId: "codex", model: "gpt-6.1-sol" };

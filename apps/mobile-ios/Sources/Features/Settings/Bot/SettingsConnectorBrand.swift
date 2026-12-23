@@ -61,12 +61,14 @@ struct SettingsConnectorBrandChip: View {
     let id: String
     var preset: String? = nil
     var small = false
+    /// A larger tile for the Connect Apps list and its sheets.
+    var edge: CGFloat?
     private var brand: SettingsConnectorBrand { .resolve(id: id, preset: preset) }
 
     var body: some View {
-        let boxSize: CGFloat = small ? 24 : 32
-        let glyphSize: CGFloat = small ? 13 : 16
-        let radius: CGFloat = small ? 6 : 8
+        let boxSize: CGFloat = edge ?? (small ? 24 : 32)
+        let glyphSize: CGFloat = edge.map { $0 * 0.52 } ?? (small ? 13 : 16)
+        let radius: CGFloat = edge.map { $0 * 0.25 } ?? (small ? 6 : 8)
         Group {
             if let channel = brand.channel {
                 GoatChannelGlyph(channel: channel, size: glyphSize, renderingMode: .monochrome)

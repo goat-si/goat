@@ -273,6 +273,23 @@ pub fn chat_app_name(app_id: &str, bundle_id: Option<&str>) -> Option<&'static s
         })
 }
 
+/// A menu title or label in one canonical spelling: composed characters, and no spaces, control or invisible
+/// format characters around it. Accessibility treats a decomposed title as the composed one, so the rules
+/// below must see them as one too.
+pub fn menu_title(label: &str) -> String {
+    use unicode_general_category::{GeneralCategory, get_general_category};
+    use unicode_normalization::UnicodeNormalization;
+    let composed: String = label.nfc().collect();
+    composed
+        .trim_matches(|c: char| {
+            crate::cua::js::is_js_space(c)
+                || c.is_whitespace()
+                || c.is_control()
+                || get_general_category(c) == GeneralCategory::Format
+        })
+        .to_owned()
+}
+
 pub fn is_paste_label(label: &str) -> bool {
     [
         "paste",
@@ -283,7 +300,7 @@ pub fn is_paste_label(label: &str) -> bool {
         "붙여넣기",
         "스타일 붙여넣기",
     ]
-    .contains(&js_trim(label).to_lowercase().as_str())
+    .contains(&menu_title(label).to_lowercase().as_str())
 }
 
 pub fn is_paste_menu_item(element: Option<&GuardElement>) -> bool {
@@ -294,7 +311,7 @@ pub fn is_paste_menu_item(element: Option<&GuardElement>) -> bool {
 }
 
 pub fn is_copy_label(label: &str) -> bool {
-    let lower = js_trim(label).to_lowercase();
+    let lower = menu_title(label).to_lowercase();
     ["copy", "cut", "복사", "복사하기", "오려두기", "잘라내기"].contains(&lower.as_str())
         || is_item_copy_label(&lower)
 }
@@ -533,7 +550,7 @@ pub fn send_policy(
             .and_then(|p| p.last())
             .and_then(Value::as_str)
             .is_some_and(|s| {
-                let s = js_trim(s).to_lowercase();
+                let s = menu_title(s).to_lowercase();
                 ["send", "보내기", "전송", "submit"]
                     .iter()
                     .any(|hint| s.contains(hint))

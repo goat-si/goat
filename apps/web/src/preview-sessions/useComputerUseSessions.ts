@@ -1,14 +1,17 @@
-import { useEffect, useReducer, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useReducer, useSyncExternalStore } from "react";
 import { useRenderPhase } from "../lib/renderPhase.ts";
 import { isKnownTurnItem, type ScreenCellImageRef, type ScreenTargetLabel } from "@goat2/contracts-rs";
 import { extractBrowserTabIdFromCursorTargetId, extractRuntimeTabId, isBrowserTabCursorTargetId, isPhoneCursorTargetId } from "../host/agentCursor.ts";
 import { deriveThreadCached, useOptionalHostClient } from "../host/HostProvider.tsx";
 import { emptyState, type HostState } from "../host/store.ts";
-import { changedCardKeys, isPublishedReplacement } from "../host/cardRevisions.ts";
 import { threadKey, threadKeyParts } from "../host/threadIdentity.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { screenCellImagesByToolItem } from "../timeline/screenCellThumbnails.tsx";
 import { type BrowserEngineInfo, browserEnginesByToolItem } from "../browser/browserEngineChoice.ts";
+import {
+  activeProjectionControllerOf, browserThreadIds, type Card, type Cursor, type HostSnapshotLike, NO_ACTIVE, NO_CURSORS, SCREEN_TOOL,
+  type SessionState,
+} from "./activeProjectionController.ts";
 import type { PreviewCard } from "./PreviewSessionStack.tsx";
 import {
   type AgentBrowserSession,
@@ -16,7 +19,6 @@ import {
   useAgentBrowserSessions,
 } from "./agentBrowserSessions.ts";
 
-const SCREEN_TOOL = /(?:^|__)goat_screen_run$/i;
 const RECENT_MS = 60_000;
 /**
  * After a screen cell ends, its card keeps watching the live picture this long while the run goes on,
@@ -71,127 +73,8 @@ export function normalizeBrowserDomain(labelOrUrl: string | null | undefined): s
 }
 const noopSubscribe = () => () => {};
 const readEmptySnapshot = () => EMPTY_SNAPSHOT;
-
-type HostSnapshotLike = { readonly state: HostState; readonly computerUseState?: { readonly emergencyStopped?: boolean } | undefined };
-
-type Card = HostState["cards"][string];
-type SessionState = Pick<HostState, "cards" | "threads">;
-
-/**
- * Active cards of every machine. A thread on another machine counts too: its machine captures the live picture and this
- * host relays it (subscribe_preview_frames with machine, host status remotePreview), so a remote screen.app() gets a
- * card like a local one. Its views and preview cards use the store key (threadKey), which names the machine.
- */
-function eligible(card: Card | undefined): card is Card {
-  return !!card?.activeRunId && card.archivedAt === null && !card.fenced;
-}
-
-interface ActiveProjection {
-  readonly cards: readonly Card[];
-  readonly state: SessionState;
-  readonly ids: string;
-  readonly runs: string;
-}
-
-const NO_ACTIVE: ActiveProjection = { cards: [], state: { cards: {}, threads: {} }, ids: "", runs: "" };
 const readNoActive = () => NO_ACTIVE;
-
-/**
- * A mounted session consumer indexes card keys in store order. Its results hold active cards (local and remote) and
- * their views; `ids` lists only local ones, the threads this hook subscribes itself (a remote card shows once its view
- * is loaded by the thread that shows it).
- * PERF-P0-05: a result changes only with what its readers use from a card (id, title, run, archive, fence, machine)
- * or with the parts of a view they use (its lines, running items and checkpoint fold), so a running thread's routine
- * frame (updatedAt, seqs, latest answer, context usage) or its streamed text keeps the result, its cards and its views as
- * they were when it was made: a reader of state.threads here must not read a view's streaming text.
- */
-export function createActiveProjection() {
-  let lastSnapshot: WeakRef<HostSnapshotLike> | undefined;
-  let lastCards: HostState["cards"] | undefined;
-  let inputs: unknown[] = [];
-  let result = NO_ACTIVE;
-  const localOrder = new Map<string, number>();
-  const activeOrder = new Map<string, number>();
-  let keys: string[] = [];
-
-  function rebuild(cards: HostState["cards"]) {
-    localOrder.clear();
-    activeOrder.clear();
-    for (const key of Object.keys(cards)) {
-      const card = cards[key];
-      if (!card) continue;
-      const order = localOrder.size;
-      localOrder.set(key, order);
-      if (eligible(card)) activeOrder.set(key, order);
-    }
-    keys = [...activeOrder.keys()];
-  }
-
-  function replace(cards: HostState["cards"], changes: readonly string[]) {
-    let membershipChanged = false;
-    for (const key of changes) {
-      const card = cards[key];
-      const order = localOrder.get(key);
-      if (!card || order === undefined) {
-        rebuild(cards);
-        return;
-      }
-      if (eligible(card)) {
-        if (!activeOrder.has(key) && order !== undefined) {
-          activeOrder.set(key, order);
-          membershipChanged = true;
-        }
-      } else if (activeOrder.delete(key)) {
-        membershipChanged = true;
-      }
-    }
-    if (membershipChanged) keys = [...activeOrder].sort((a, b) => a[1] - b[1]).map(([key]) => key);
-  }
-
-  return (snapshot: HostSnapshotLike): ActiveProjection => {
-    if (lastSnapshot?.deref() === snapshot) return result;
-    const cards = snapshot.state.cards;
-    if (cards !== lastCards) {
-      const changes = lastCards && changedCardKeys(lastCards, cards);
-      if (changes) replace(cards, changes);
-      else rebuild(cards);
-    } else if (!isPublishedReplacement(cards)) {
-      // Standalone stores may mutate an unversioned map when publishing a new snapshot.
-      rebuild(cards);
-    }
-    lastCards = cards;
-    lastSnapshot = new WeakRef(snapshot);
-
-    const nextInputs: unknown[] = [];
-    for (const key of keys) {
-      const card = cards[key];
-      if (!card) continue;
-      const view = snapshot.state.threads[key];
-      nextInputs.push(key, card.id, card.activeRunId, card.title, card.archivedAt, card.fenced ?? null, card.machine ?? null, view !== undefined, view?.running, view?.lines, view?.checkpointFold);
-    }
-    if (inputs.length === nextInputs.length && nextInputs.every((value, i) => value === inputs[i])) return result;
-    inputs = nextInputs;
-    const active: Card[] = [];
-    const state: SessionState = { cards: {}, threads: {} };
-    for (const key of keys) {
-      const card = cards[key];
-      if (!card) continue;
-      active.push(card);
-      state.cards[key] = card;
-      const view = snapshot.state.threads[key];
-      if (view) state.threads[key] = view;
-    }
-    const local = active.filter((card) => !card.machine);
-    result = {
-      cards: active, state,
-      ids: local.map((card) => card.id).sort().join("\0"),
-      runs: active.map((card) => JSON.stringify([card.id, card.activeRunId])).sort().join("\0"),
-    };
-    return result;
-  };
-}
-
-type Cursor = { readonly threadId: string; readonly targetId: string; readonly label?: string; readonly phase: string; readonly runId: string; readonly needsYou?: boolean };
+const readNoCursors = () => NO_CURSORS;
 
 /** Replaces `replacedKey` with `nextKey` at its existing Map slot so card upgrades never flip PiP order (UI-BR-2). */
 function setCardPreservingOrder(
@@ -607,10 +490,10 @@ export function useComputerUseSessions({ trackPreviewExpiry = true }: { readonly
   // PERF-P0-05: the app-root emergency stop coordinator (trackPreviewExpiry false) reads only the active run ids, the
   // stop state and whether desktop control is live, so it re-renders when one of those changes, not on every host
   // change (card changes, streamed text). The preview stack observes active local cards and their views.
-  const [project] = useState(createActiveProjection);
-  const readActive = () => project(read());
+  const controller = client ? activeProjectionControllerOf(client) : null;
+  const readActive = () => (controller ? controller.project(read()) : NO_ACTIVE);
   const active = useSyncExternalStore(subscribe, trackPreviewExpiry ? readActive : readNoActive);
-  const [cursors, setCursors] = useState<readonly Cursor[]>([]);
+  const cursors = useSyncExternalStore(controller?.subscribeCursors ?? noopSubscribe, controller?.getCursors ?? readNoCursors);
   const sessions = useAgentBrowserSessions((state) => (trackPreviewExpiry ? state.sessions : EMPTY_SESSIONS));
   const closedTabs = useAgentBrowserSessions((state) => (trackPreviewExpiry ? state.closedTabs : EMPTY_CLOSED_TABS));
   const [, tick] = useReducer((n: number) => n + 1, 0);
@@ -619,6 +502,11 @@ export function useComputerUseSessions({ trackPreviewExpiry = true }: { readonly
   const stopped = useSyncExternalStore(subscribe, () => read().computerUseState?.emergencyStopped === true);
   const desktopControl = useSyncExternalStore(subscribe, () => hasActiveDesktopControl(readActive().state, cursors));
   const browserControl = useSyncExternalStore(subscribe, () => hasActiveBrowserControl(readActive().state, cursors));
+  // Only a watched thread reports its cursor and its running calls. While one runs unwatched, the emergency stop stays armed.
+  const unwatchedRun = useSyncExternalStore(subscribe, () => !trackPreviewExpiry && controller !== null && controller.hasUnwatchedRun(read()));
+  const controllingIds = useSyncExternalStore(subscribe, () => readActive().controlling);
+  const browsingIds = useAgentBrowserSessions((state) => browserThreadIds(state.sessions));
+  const cursorIds = cursors.map((cursor) => cursor.threadId).join("\0");
   // Preview expiry reads the clock on every render, as before this hook compiled.
   const now = useRenderPhase(() => Date.now());
   let expiry = Infinity;
@@ -639,47 +527,17 @@ export function useComputerUseSessions({ trackPreviewExpiry = true }: { readonly
       }
     }
   }
-  // Per-thread watches: only a thread whose run started or ended is watched or released. Releasing them all on every change
+  useEffect(() => controller?.retain(), [controller]);
+  // Per-thread watches: only a thread that gains or loses its place is watched or released. Releasing them all on every change
   // evicted most of their transcripts (closed threads are kept for a few only), and the host sent them again in full.
-  const watches = useRef(new Map<string, () => void>());
   useEffect(() => {
-    if (!client) return;
-    const held = watches.current;
-    const wanted = new Set(activeIds ? activeIds.split("\0") : []);
-    for (const [id, stop] of held) {
-      if (wanted.has(id)) continue;
-      held.delete(id);
-      stop();
-    }
-    for (const id of wanted) if (!held.has(id)) held.set(id, client.watchThread(id));
-  }, [client, activeIds]);
+    controller?.sync();
+  }, [controller, activeIds, activeRuns, controllingIds, browsingIds, cursorIds]);
+  // oxlint-disable-next-line goat/react-effect-budget -- schedules one exact-expiry timer for completed CUA preview cards
   useEffect(() => {
-    if (!client) return;
-    const off = client.subscribeAgentCursor(({ threadId, snapshot: cursor }) => {
-      setCursors((previous) => {
-        const kept = previous.filter((entry) => read().state.cards[entry.threadId]?.activeRunId === entry.runId && (entry.threadId !== threadId || entry.targetId !== cursor.identity.targetId));
-        if (cursor.phase === "hidden" || cursor.phase === "resting" || read().state.cards[threadId]?.activeRunId !== cursor.identity.runId) return kept;
-        return [...kept, { threadId, targetId: cursor.identity.targetId, phase: cursor.phase, runId: cursor.identity.runId, ...(cursor.label ? { label: cursor.label } : {}), ...(cursor.needsYou ? { needsYou: true } : {}) }];
-      });
-    });
-    const reset = client.subscribeAgentCursorReset((threadId) => setCursors((previous) => threadId === null ? [] : previous.filter((entry) => entry.threadId !== threadId)));
-    const held = watches.current;
-    return () => {
-      off();
-      reset();
-      // Unmounted, or another client: its watches are taken again above.
-      for (const stop of held.values()) stop();
-      held.clear();
-    };
-  }, [client]);
-  // oxlint-disable-next-line goat/react-effect-budget -- prunes ended-run cursors and schedules one exact-expiry timer for completed CUA preview cards
-  useEffect(() => {
-    setCursors((previous) => {
-      const kept = previous.filter((entry) => read().state.cards[entry.threadId]?.activeRunId === entry.runId);
-      return kept.length === previous.length ? previous : kept;
-    });
-    const timer = Number.isFinite(expiry) ? window.setTimeout(tick, Math.max(1, expiry - Date.now())) : null;
-    return () => { if (timer !== null) window.clearTimeout(timer); };
+    if (!Number.isFinite(expiry)) return;
+    const timer = window.setTimeout(tick, Math.max(1, expiry - Date.now()));
+    return () => window.clearTimeout(timer);
   }, [client, activeRuns, expiry]);
   const isClosedBrowserTabCard = (threadId: string | undefined, tabId: string | undefined): boolean => {
     if (!tabId) return false;
@@ -860,7 +718,7 @@ export function useComputerUseSessions({ trackPreviewExpiry = true }: { readonly
       if (entry) cards[i] = entry.card;
     }
   }
-  const desktopActive = !stopped && desktopControl;
+  const desktopActive = !stopped && (desktopControl || unwatchedRun);
   const browserActive = !stopped && browserControl;
   return { cards, desktopActive, browserActive, stopped, client };
 }

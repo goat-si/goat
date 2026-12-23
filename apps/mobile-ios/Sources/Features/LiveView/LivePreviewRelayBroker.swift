@@ -150,9 +150,10 @@ final class LivePreviewRelayBroker: @unchecked Sendable {
             guard let rawThreadID = (root["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !rawThreadID.isEmpty else { return }
             let key = Self.envThreadKey(environmentID, rawThreadID, remoteNodeID: remoteNodeID)
             let subID = Self.tabListSubID(environmentID, root["subId"])
+            let isComplete = root["tabsComplete"] as? Bool == true
             updateTabs(key) { list in
                 self.tabListKeyBySubID[subID] = key
-                list.finishRefresh(subID: subID)
+                list.finishRefresh(subID: subID, isComplete: isComplete)
                 return true
             }
 
@@ -221,12 +222,14 @@ final class LivePreviewRelayBroker: @unchecked Sendable {
         "\(environmentID)::\((subID as? String) ?? "")"
     }
 
-    /// Tells the thread's listeners when `change` returns true.
+    /// Tells the thread's listeners when `change` returns true. An old record of a tab changes nothing on screen, but it still
+    /// names the tab in its list.
     private func updateTabs(_ key: String, _ change: (inout LiveBrowserTabList) -> Bool) {
         let (tabs, subs): ([RemoteBrowserTab], [AsyncStream<[RemoteBrowserTab]>.Continuation]) = lock.withLock {
             var list = browserTabsByEnvThread[key] ?? LiveBrowserTabList()
-            guard change(&list) else { return ([], []) }
+            let isShown = change(&list)
             browserTabsByEnvThread[key] = list
+            guard isShown else { return ([], []) }
             return (list.tabs, Array((tabSubscribersByEnvThread[key] ?? [:]).values))
         }
         for sub in subs { sub.yield(tabs) }

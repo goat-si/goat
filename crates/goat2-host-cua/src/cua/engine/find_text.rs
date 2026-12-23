@@ -15,7 +15,7 @@ use serde::Deserialize;
 use super::*;
 use crate::cua::desktop::frames::{Rect, same_rect};
 use crate::cua::desktop::observe::SETTLE_MS;
-use crate::cua::helper::HelperServiceManager;
+use crate::cua::helper::{HelperServiceManager, ServiceCallError};
 
 const METHOD: &str = "findWindowText";
 /// Helper feature that offers the call.
@@ -285,18 +285,12 @@ fn unsupported() -> AppReply {
     }
 }
 
-/// The code of a helper error, "findWindowText failed: code: message". Compared whole, since a
-/// message may hold any word.
-fn helper_code(error: &str) -> Option<&str> {
-    error
-        .strip_prefix(METHOD)?
-        .strip_prefix(" failed: ")?
-        .split_once(": ")
-        .map(|(code, _)| code)
-}
-
-fn helper_refusal(error: &str) -> AppError {
-    match helper_code(error) {
+fn helper_refusal(error: ServiceCallError) -> AppError {
+    let code = match &error {
+        ServiceCallError::Refused { code, .. } => Some(code.as_str()),
+        ServiceCallError::NotSent(_) | ServiceCallError::NoAnswer(_) => None,
+    };
+    match code {
         Some("private") => secure_refusal(),
         Some("paused") => CuaAppEngine::screen_locked_error(),
         Some("appNotApproved" | "app_excluded" | "app_not_approved") => not_sent(
@@ -431,7 +425,7 @@ impl CuaAppEngine {
         if let Some((_, error)) = self.capture_stop_refusal(&stop_mark) {
             return Err(error);
         }
-        let answer = answer?.map_err(|error| helper_refusal(&error))?;
+        let answer = answer?.map_err(helper_refusal)?;
         let (reply, place) = find_reply(answer, pid, window_id)?;
         // The points count from where the window was in the picture; a click carries that place and
         // the driver refuses it once the window has moved.
@@ -498,7 +492,7 @@ impl CuaAppEngine {
         mut params: Value,
         timeout: Duration,
         deadline: tokio::time::Instant,
-    ) -> Result<Result<Value, String>, AppError> {
+    ) -> Result<Result<Value, ServiceCallError>, AppError> {
         let budget = move |left: Duration| {
             let budget = timeout.min(left.checked_sub(ANSWER_TIME)?);
             (budget >= Duration::from_millis(MIN_TIMEOUT_MS)).then_some(budget)
@@ -710,18 +704,21 @@ mod tests {
 
     #[test]
     fn helper_errors_are_told_apart_by_their_code_alone() {
-        let code = |error: &str| helper_refusal(&format!("{METHOD} failed: {error}")).code();
+        let code = |code: &str| {
+            helper_refusal(ServiceCallError::Refused {
+                code: code.into(),
+                message: "private".into(),
+            })
+            .code()
+        };
+        assert_eq!(code("private"), "secure_input_active");
+        assert_eq!(code("app_excluded"), "app_excluded");
+        assert_eq!(code("windowGone"), "window_gone");
+        assert_eq!(code("windowMoved"), "stale_reference");
+        assert_eq!(code("language_unsupported"), "language_unsupported");
+        assert_eq!(code("recognitionFailed"), "downstream_failure");
         assert_eq!(
-            code("private: A secure field is focused."),
-            "secure_input_active"
-        );
-        assert_eq!(code("app_excluded: x"), "app_excluded");
-        assert_eq!(code("windowGone: x"), "window_gone");
-        assert_eq!(code("windowMoved: x"), "stale_reference");
-        assert_eq!(code("language_unsupported: x"), "language_unsupported");
-        assert_eq!(code("recognitionFailed: private: x"), "downstream_failure");
-        assert_eq!(
-            helper_refusal("timed out private").code(),
+            helper_refusal(ServiceCallError::NoAnswer("private".into())).code(),
             "downstream_failure"
         );
     }

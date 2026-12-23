@@ -142,10 +142,11 @@ public enum NewTaskComposerTriggerLogic {
         apps: [NewTaskMentionApp],
         files: [FileSearchMatchItem],
         threads: [ThreadSummary],
-        computerUnavailableReason: String?
+        computerUnavailableReason: String?,
+        bots: [ComposerTriggerCandidate] = []
     ) -> [ComposerTriggerRow] {
         guard trigger.kind == .path else { return [] }
-        var candidates: [ComposerTriggerCandidate] = []
+        var candidates = bots
         candidates.append(contentsOf: capabilityCandidates(computerUnavailableReason: computerUnavailableReason))
         candidates.append(contentsOf: skillCandidates(skills))
         candidates.append(contentsOf: appCandidates(apps))
@@ -355,6 +356,7 @@ struct NewTaskComposerFloatingMenus: View {
     let onNavigate: (GoatRoute) -> Void
     let onApplyText: (_ text: String, _ cursorUTF16: Int) -> Void
 
+    @Environment(WorkspaceViewModel.self) private var workspace: WorkspaceViewModel?
     @State private var dismissedKey: String?
     @State private var retryNonce: UInt64 = 0
     @State private var handledRetryNonce: UInt64 = 0
@@ -388,7 +390,10 @@ struct NewTaskComposerFloatingMenus: View {
                 apps: apps,
                 files: files,
                 threads: threads,
-                computerUnavailableReason: computerUnavailableReason
+                computerUnavailableReason: computerUnavailableReason,
+                bots: ComposerMentionSource.botCandidates(
+                    workspace?.bots ?? [], environmentID: viewModel.project?.environmentId ?? viewModel.environment?.id ?? ""
+                )
             )
         case .slashCommand:
             let provider = NewTaskComposerTriggerLogic.providerCommands(
@@ -434,6 +439,7 @@ struct NewTaskComposerFloatingMenus: View {
                     onDismiss: { dismissedKey = triggerKey },
                     onRetry: errorMessage != nil ? { retryNonce &+= 1 } : nil
                 )
+                .environment(\.crossThreadBotAvatar, workspace?.botAvatarLoader)
                 .task(id: loadKey) {
                     let isRetry = retryNonce != handledRetryNonce
                     handledRetryNonce = retryNonce

@@ -461,8 +461,8 @@ public final class PullRequestsViewModel {
         pendingConfirmation = nil
     }
 
-    public func confirmPendingAction() async {
-        guard let pending = pendingConfirmation else { return }
+    /// Takes the action the dialog showed: the dialog clears `pendingConfirmation` before its button's task runs.
+    public func confirmPendingAction(_ pending: PendingPullRequestListConfirmation) async {
         pendingConfirmation = nil
         await performMutation(entry: pending.entry, action: pending.mutation)
     }

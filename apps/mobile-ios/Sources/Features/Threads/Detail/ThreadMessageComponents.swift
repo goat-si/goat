@@ -89,6 +89,7 @@ public struct StreamingMessageTailView: View {
                 : ThreadRichFenceRoute.endsInsideOpenFence(sanitized)
             if !sanitized.isEmpty {
                 ThreadMarkdownRendererView(blocks: blocks, trailingFenceOpen: isStreaming && open)
+                    .environment(\.threadMarkdownIsTransient, isStreaming)
             }
         }
     }
@@ -196,6 +197,8 @@ public struct ThreadMessageCardView: View, Equatable {
     public let onToggleFoldedRow: (() -> Void)?
     /// Optional scheduled task title override; nil falls back to `RustSettingsSuiteStore` cache and 1st prompt line.
     public let scheduledTaskTitle: String?
+    /// The bot that wrote an agent's message, when the host recorded it.
+    let senderBot: CrossThreadBot?
     private let hasRetryQueued: Bool
     private let hasToggleFoldedRow: Bool
 
@@ -212,6 +215,7 @@ public struct ThreadMessageCardView: View, Equatable {
             && lhs.isFoldedRowExpanded == rhs.isFoldedRowExpanded
             && lhs.hasToggleFoldedRow == rhs.hasToggleFoldedRow
             && lhs.scheduledTaskTitle == rhs.scheduledTaskTitle
+            && lhs.senderBot == rhs.senderBot
     }
 
     public init(
@@ -226,7 +230,8 @@ public struct ThreadMessageCardView: View, Equatable {
         onRetryQueued: ((String) -> Void)? = nil,
         isFoldedRowExpanded: Bool = false,
         onToggleFoldedRow: (() -> Void)? = nil,
-        scheduledTaskTitle: String? = nil
+        scheduledTaskTitle: String? = nil,
+        senderBot: CrossThreadBot? = nil
     ) {
         self.message = message
         self.streamingTail = streamingTail
@@ -240,6 +245,7 @@ public struct ThreadMessageCardView: View, Equatable {
         self.isFoldedRowExpanded = isFoldedRowExpanded
         self.onToggleFoldedRow = onToggleFoldedRow
         self.scheduledTaskTitle = scheduledTaskTitle
+        self.senderBot = senderBot
         self.hasRetryQueued = (onRetryQueued != nil)
         self.hasToggleFoldedRow = (onToggleFoldedRow != nil)
     }
@@ -270,7 +276,8 @@ public struct ThreadMessageCardView: View, Equatable {
         switch ThreadMessageClassificationCache.shared.classify(
             message: message,
             locale: effectiveLocale,
-            taskTitle: resolvedScheduledTaskTitle
+            taskTitle: resolvedScheduledTaskTitle,
+            senderBot: senderBot
         ) {
         case .remoteReports(let remoteReports):
             ThreadRemoteReportsCardView(parsed: remoteReports)

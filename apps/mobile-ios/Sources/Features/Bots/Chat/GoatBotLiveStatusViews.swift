@@ -87,10 +87,8 @@ struct GoatBotActiveWorkPill: View {
         if on {
             withAnimation(.easeInOut(duration: 1.0).repeatForever(autoreverses: true)) { pulseDimmed = true }
         } else {
-            // Without this the running animation would carry on toward the new value.
-            var stop = Transaction()
-            stop.disablesAnimations = true
-            withTransaction(stop) { pulseDimmed = false }
+            // Only another animation takes the place of one that repeats. A change without any leaves it running for good.
+            withAnimation(.linear(duration: 0)) { pulseDimmed = false }
         }
     }
 

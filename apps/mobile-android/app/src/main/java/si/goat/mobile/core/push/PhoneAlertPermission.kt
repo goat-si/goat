@@ -14,6 +14,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import si.goat.mobile.R
 import si.goat.mobile.core.models.CoreConnectionState
@@ -36,6 +37,16 @@ internal fun prepareAlertPermission(context: Context, automatic: Boolean): Boole
     return true
 }
 
+/** Keeps the first notification question back while a screen shows something it would cut off. UI thread only. */
+internal object PhoneAlertQuestion {
+    private val holders = MutableStateFlow(0)
+
+    /** Every hold ends with one [release]. */
+    fun hold() { holders.value += 1 }
+    fun release() { holders.value -= 1 }
+    suspend fun awaitRelease() { holders.first { it == 0 } }
+}
+
 @Composable
 internal fun RequestPairedPhonePermission(client: GoatCoreClient) {
     if (Build.VERSION.SDK_INT < 33 || client is PreviewGoatCoreClient) return
@@ -47,6 +58,7 @@ internal fun RequestPairedPhonePermission(client: GoatCoreClient) {
     LaunchedEffect(client, lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             client.workspace.first { it.connectionState is CoreConnectionState.Connected }
+            PhoneAlertQuestion.awaitRelease()
             if (prepareAlertPermission(context, automatic = true)) launcher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }

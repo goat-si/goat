@@ -40,13 +40,7 @@ extension GoatBotFullViewModel {
             )
         }
         guard !seededBots.isEmpty else { return }
-        let target: GoatBotFullBot? = requestedBotID.map { id in
-            seededBots.first { isRequested($0, id: id) }
-        } ?? requestedMachineID.flatMap { machineID in
-            seededBots.first { $0.machineID == machineID && $0.isMain }
-                ?? seededBots.first { $0.machineID == machineID }
-        } ?? seededBots.first(where: \.isMain) ?? seededBots.first
-        guard let target else { return }
+        guard let target = selectTargetBot(from: seededBots) else { return }
         bots = seededBots
         bot = target
         chats = target.chats

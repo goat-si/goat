@@ -31,7 +31,14 @@ Common patterns for `goat_screen_run` cells against `screen.tab()`, `screen.app(
 
 ## Menus
 
-- Invoke native app menus with `await app.menu(["File", "Open"])`, then observe the result before making the next decision. On Windows, modern non-HMENU apps (WinUI 3, UWP, WPF, Ribbon, Chromium) can refuse `app.menu(...)` with `background_unavailable`; switch to UIA controls from `app.observe()`, keyboard shortcuts, or `await app.bringToFront()` -> act -> `await app.endForeground()`.
+- Invoke native app menus with `await app.menu(["File", "Open"])`, then observe the result before making the next decision. Prefer it to clicking through a menu. On macOS it normally runs the item in the background while the menus stay closed, and the person's window keeps the focus.
+- `menu_item_disabled` (macOS) means the item is off right now and the command did not run. Do not call `app.bringToFront()` or click the menu for it. Observe, then use the window's own control for the same command, or give the command what it needs (a selection, focus, a mode) and call `app.menu(...)` again.
+- On Windows, modern non-HMENU apps (WinUI 3, UWP, WPF, Ribbon, Chromium) can refuse `app.menu(...)` with `background_unavailable`; switch to UIA controls from `app.observe()`, keyboard shortcuts, or `await app.bringToFront()` -> act -> `await app.endForeground()`.
+
+## Switches, checkboxes and selected rows
+
+- An app read ends the line of a switch, checkbox or toggle button with `[on]` or `[off]`, and the line of a selected row, tab or radio button with `[selected]`. Read the mark first and click only when the state is not the one you want: a click on a toggle that is already right turns it the wrong way.
+- After the click, the next `await app.observe()` shows the new mark. A toggle without a mark is mixed or did not report its state, so check its value or a screenshot.
 
 ## Chat apps
 

@@ -28,7 +28,7 @@ impl FindRig {
     }
 
     async fn answering(
-        answer: impl Fn(&Value) -> Result<Value, String> + Send + Sync + 'static,
+        answer: impl Fn(&Value) -> Result<Value, crate::cua::helper::ServiceCallError> + Send + Sync + 'static,
     ) -> Self {
         let rig = FreezeRig::start(10, false).await;
         let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -353,7 +353,10 @@ async fn an_answer_that_comes_after_a_stop_is_dropped() {
 #[tokio::test]
 async fn a_helper_refusal_reaches_the_cell_by_its_code() {
     let rig = FindRig::answering(|_| {
-        Err("findWindowText failed: private: A secure field is focused.".into())
+        Err(crate::cua::helper::ServiceCallError::Refused {
+            code: "private".into(),
+            message: "A secure field is focused.".into(),
+        })
     })
     .await;
     assert_eq!(rig.refused_twice().await, "secure_input_active");
@@ -466,7 +469,10 @@ for line in sys.stdin:
     let next = ask("other", Duration::from_secs(30)).await.expect("asked");
     assert_eq!(
         next.expect_err("the service refuses"),
-        "findWindowText failed: private: x",
+        crate::cua::helper::ServiceCallError::Refused {
+            code: "private".into(),
+            message: "x".into(),
+        },
         "the dropped call left the client working"
     );
     lease.close().await;

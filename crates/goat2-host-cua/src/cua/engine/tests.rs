@@ -42,6 +42,7 @@ include!("tests/silent_freeze_tests.rs");
 include!("tests/settle_tests.rs");
 include!("tests/dropdown_select_tests.rs");
 include!("tests/find_text_tests.rs");
+include!("tests/closed_menu_tests.rs");
 include!("tests/driver_features_tests.rs");
 include!("tests/closed_window_tests.rs");
 include!("tests/shot_points_tests.rs");
