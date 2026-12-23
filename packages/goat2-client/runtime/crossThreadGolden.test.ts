@@ -7,8 +7,9 @@ import { describe, expect, it } from "vitest";
 import {
   collectCrossThreadTargets,
   type CrossThreadFeedEntry,
-  FeedThreadTitleIndex,
+  feedThreadTitles,
   keptTurnThreadResultPlace,
+  namedPlace,
   readGoatThreadCall,
   type TurnThreadItemInput,
 } from "./shared/turnThreadTargets.ts";
@@ -26,12 +27,12 @@ const answers = await replaySharedGolden("tests/fixtures/cross-thread.json", {
   botMentionAliases: (input: { readonly query: string; readonly name: string; readonly botId: string }) =>
     botMentionAliases(input.query, input.name, input.botId),
   feedThreadTitles: (input: Feed & { readonly asks: readonly Ask[] }) => {
-    const index = new FeedThreadTitleIndex(input.entries);
-    return input.asks.map((ask) => index.titleOf(ask.threadId, ask.host, ask.nodeId));
+    const titleOf = feedThreadTitles(input.entries);
+    return input.asks.map((ask) => titleOf(ask.threadId, namedPlace(ask.host, ask.nodeId)));
   },
   koreanAddress: (input: { readonly text: string }) => koreanAddress(input.text),
   redactedText: (input: { readonly text: string }) => redactSecretText(input.text),
-  // Only TypeScript gives the call's own text; the native apps show the preview.
+  // Only TypeScript gives the call's own text.
   turnThreadTargets: (input: Feed) => collectCrossThreadTargets(input.entries).map(({ sentText: _sentText, ...target }) => target),
 });
 
@@ -56,6 +57,6 @@ describe("a call's kept output", () => {
 
   it("keeps the message id and the text of a send", () => {
     const call = readGoatThreadCall({ ...launch({ threadId: "t", messageId: "m" }, false), toolName: "goat_thread_send", input: { text: "Deploy\nnow" } });
-    expect(call?.threads[0]).toMatchObject({ messageId: "m", sentText: "Deploy\nnow", messagePreview: "Deploy now" });
+    expect(call?.threads[0]).toMatchObject({ messageId: "m", sent: { sentText: "Deploy\nnow", messagePreview: null } });
   });
 });

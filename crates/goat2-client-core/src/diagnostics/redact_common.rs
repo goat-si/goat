@@ -17,6 +17,7 @@ const SENSITIVE_KEY_EXACT: &[&str] = &[
     "jwt",
     "key",
     "pass",
+    "passphrase",
     "passwd",
     "password",
     "pen",
@@ -25,6 +26,7 @@ const SENSITIVE_KEY_EXACT: &[&str] = &[
     "handoff_code",
     "secret",
     "session",
+    "pwd",
     "sig",
     "signature",
     "token",
@@ -43,6 +45,7 @@ const SENSITIVE_KEY_SUBSTRINGS: &[&str] = &[
     "authorization",
     "cookie",
     "dpop",
+    "passphrase",
     "private_key",
     "private-key",
     "privatekey",
@@ -69,6 +72,32 @@ pub fn is_sensitive_key(key: &str) -> bool {
     SENSITIVE_KEY_SUBSTRINGS
         .iter()
         .any(|needle| lower.contains(needle))
+}
+
+/// A name that means a secret wherever it stands, so "password:x" is one without a space after the colon. The other
+/// names also occur in "code:12" and "session:done".
+pub(super) fn is_strong_secret_key(key: &str) -> bool {
+    let lower = key.to_ascii_lowercase();
+    [
+        "passw",
+        "passphrase",
+        "pwd",
+        "secret",
+        "token",
+        "api_key",
+        "api-key",
+        "apikey",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+/// STRIPE_KEY and DB_PASS: a variable name in capitals. "primary_key" is a word of a schema.
+pub(super) fn is_secret_variable(key: &str) -> bool {
+    ["_KEY", "_PASS", "_PWD"]
+        .iter()
+        .any(|end| key.ends_with(end))
+        && !key.bytes().any(|b| b.is_ascii_lowercase())
 }
 
 pub(super) fn is_key_char(b: u8) -> bool {

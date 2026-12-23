@@ -4,7 +4,7 @@ import { turnItemDetailRevision } from "@goat2/client/runtime/work-log/itemDetai
 import type { EnvironmentId, ThreadId } from "@goat2/contracts";
 import { backgroundWorkHoldsCompletion } from "@goat2/shared/orchestrationV2PendingBackgroundWork";
 import { ArrowUpRightIcon, SendIcon } from "~/components/solar";
-import { use, useId, useState } from "react";
+import { lazy, Suspense, use, useId, useState } from "react";
 
 import { crossThreadPreview } from "@goat2/client/bot-input-notice";
 import { useNavigate } from "~/npm-shims/tanstack-react-router.tsx";
@@ -21,6 +21,8 @@ import { MESSAGE_HEADING_LEVEL } from "./TimelineRowParts";
 import type { MessagesTimelineRow } from "./MessagesTimeline.logic";
 import { TimelineRowCtx } from "./timelineRowContext";
 import { type TurnThreadTarget, turnThreadItemInput } from "./turnThreadTargets";
+
+const SentTextPreview = lazy(() => import("./SentTextPreview.tsx"));
 
 const VISIBLE_CARDS = 3;
 
@@ -140,6 +142,7 @@ function TurnThreadCard(props: {
   if (bot !== null) {
     const reachable = heldBot !== null || openable;
     const sent = crossThreadPreview(target.messagePreview ?? "");
+    const messaged = t("chat.crossThread.messagedInTurn");
     const body = target.sentText ?? target.messagePreview;
     return (
       <CrossThreadRow
@@ -147,7 +150,7 @@ function TurnThreadCard(props: {
         name={bot.name}
         title={t("chat.crossThread.sentTo", { name: bot.name })}
         machine={bot.machine?.name.trim() || machineName}
-        preview={sent || t("chat.crossThread.messagedInTurn")}
+        preview={sent || (target.sentText && !target.messagePreview ? <Suspense fallback={null}><SentTextPreview text={target.sentText} fallback={messaged} /></Suspense> : messaged)}
         status={status !== null && BOT_STATUS_SHOWN.has(status) ? t(STATUS[status]) : null}
         expanded={expanded}
         onToggle={() => setExpanded((value) => !value)}
@@ -164,7 +167,7 @@ function TurnThreadCard(props: {
         {body ? (
           <ChatMarkdown text={body} cwd={undefined} parseRawHtml={false} lineBreaks headingLevelOffset={MESSAGE_HEADING_LEVEL} />
         ) : (
-          t("chat.crossThread.messagedInTurn")
+          messaged
         )}
       </CrossThreadRow>
     );

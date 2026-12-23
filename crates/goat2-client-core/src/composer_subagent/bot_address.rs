@@ -46,7 +46,7 @@ pub struct AddressableBot {
 )]
 pub enum TypedBotAddress {
     /// Nobody else: the message stays in its chat.
-    None,
+    StayInChat,
     /// Another bot. text is the message without the address.
     Bot {
         bot_id: String,
@@ -55,6 +55,8 @@ pub enum TypedBotAddress {
     },
     /// A name that no bot has. The app refuses it, because the wrong bot would read the message.
     Unknown { handle: String },
+    /// A name that several bots have. The app refuses it too: the person picks one from the menu.
+    Ambiguous { handle: String },
 }
 
 /// Splits text at one of particles (which can carry a topic particle) or contractions.
@@ -139,6 +141,7 @@ fn mention_key(value: &str) -> String {
 
 struct BotKeys<'a> {
     bot: &'a AddressableBot,
+    /// What the bot is called, the clearest first: its name, its handle, its id and its id without the machine.
     keys: [String; 4],
 }
 
@@ -156,27 +159,56 @@ fn keys_of(bots: &[AddressableBot]) -> Vec<BotKeys<'_>> {
         .collect()
 }
 
-fn bot_with_key<'a>(bots: &[BotKeys<'a>], key: &str) -> Option<&'a AddressableBot> {
+enum Named<'a> {
+    Nobody,
+    One(&'a AddressableBot),
+    Several,
+}
+
+/// A name goes before a handle and a handle before an id, over all bots: the main bot keeps the id "goat" when it is
+/// renamed, and "@GOAT" then means the bot that is called GOAT.
+fn bot_with_key<'a>(bots: &[BotKeys<'a>], key: &str) -> Named<'a> {
     let key = key.trim_end();
     if key.is_empty() {
-        return None;
+        return Named::Nobody;
     }
-    bots.iter()
-        .find(|bot| bot.keys.iter().any(|held| held == key))
-        .map(|bot| bot.bot)
+    for tier in 0..4 {
+        let mut named = bots.iter().filter(|bot| bot.keys[tier] == key);
+        if let Some(first) = named.next() {
+            return if named.next().is_some() {
+                Named::Several
+            } else {
+                Named::One(first.bot)
+            };
+        }
+    }
+    Named::Nobody
 }
 
 /// A bot's own name comes first, so a bot whose name ends like a particle stays reachable.
-fn bot_addressed<'a>(bots: &[BotKeys<'a>], key: &str) -> Option<&'a AddressableBot> {
-    bot_with_key(bots, key).or_else(|| {
-        let (name, _) = split_particle(key, &TO_PARTICLES, &TO_CONTRACTIONS)?;
-        bot_with_key(bots, name)
-    })
+fn bot_addressed<'a>(bots: &[BotKeys<'a>], key: &str) -> Named<'a> {
+    match bot_with_key(bots, key) {
+        Named::Nobody => split_particle(key, &TO_PARTICLES, &TO_CONTRACTIONS)
+            .map_or(Named::Nobody, |(name, _)| bot_with_key(bots, name)),
+        named => named,
+    }
 }
 
-/// The bot a typed handle names, with or without "@" and a "to" particle.
+/// Two ids that both name a machine have to agree on it.
+fn same_bot(a: &str, b: &str) -> bool {
+    if a.contains("::") && b.contains("::") {
+        a.trim() == b.trim()
+    } else {
+        raw_bot_id(a) == raw_bot_id(b)
+    }
+}
+
+/// The one bot a typed handle names, with or without "@" and a "to" particle. None when several bots have the name.
 pub fn find_addressed_bot(handle: &str, bots: &[AddressableBot]) -> Option<AddressableBot> {
-    bot_addressed(&keys_of(bots), &mention_key(handle)).cloned()
+    match bot_addressed(&keys_of(bots), &mention_key(handle)) {
+        Named::One(bot) => Some(bot.clone()),
+        _ => None,
+    }
 }
 
 fn is_address_punctuation(ch: char) -> bool {
@@ -197,7 +229,9 @@ fn ends_name(rest: &str) -> bool {
 }
 
 fn without_address(rest: &str) -> String {
-    rest.trim_start_matches(|c| c == '.' || is_address_punctuation(c))
+    rest.strip_prefix('.')
+        .unwrap_or(rest)
+        .trim_start_matches(is_address_punctuation)
         .trim_start_matches(|c: char| c.is_whitespace() || matches!(c, ',' | ':'))
         .to_owned()
 }
@@ -211,10 +245,10 @@ pub fn read_typed_bot_address(
     other_names: &[String],
 ) -> TypedBotAddress {
     let Some(rest) = text.trim_start().strip_prefix('@') else {
-        return TypedBotAddress::None;
+        return TypedBotAddress::StayInChat;
     };
     if !rest.starts_with(is_handle_char) {
-        return TypedBotAddress::None;
+        return TypedBotAddress::StayInChat;
     }
     let keys = keys_of(bots);
     let mut ends: Vec<usize> = rest
@@ -230,35 +264,43 @@ pub fn read_typed_bot_address(
     }
     for end in ends.into_iter().rev() {
         let key = mention_key(&rest[..end]);
-        if let Some(bot) = bot_addressed(&keys, &key) {
-            if current_bot_id.is_some_and(|id| raw_bot_id(id) == raw_bot_id(&bot.bot_id)) {
-                return TypedBotAddress::None;
+        match bot_addressed(&keys, &key) {
+            Named::One(bot) if current_bot_id.is_some_and(|id| same_bot(id, &bot.bot_id)) => {
+                return TypedBotAddress::StayInChat;
             }
-            let name = bot.name.trim();
-            return TypedBotAddress::Bot {
-                bot_id: bot.bot_id.clone(),
-                name: if name.is_empty() { &bot.bot_id } else { name }.to_owned(),
-                text: without_address(&rest[end..]),
-            };
+            Named::One(bot) => {
+                let name = bot.name.trim();
+                return TypedBotAddress::Bot {
+                    bot_id: bot.bot_id.clone(),
+                    name: if name.is_empty() { &bot.bot_id } else { name }.to_owned(),
+                    text: without_address(&rest[end..]),
+                };
+            }
+            Named::Several => {
+                return TypedBotAddress::Ambiguous {
+                    handle: format!("@{}", rest[..end].trim_end()),
+                };
+            }
+            Named::Nobody => {}
         }
         // "@GOAT에게서 받은 파일" talks about the bot.
         if split_particle(&key, &FROM_PARTICLES, &FROM_CONTRACTIONS)
-            .is_some_and(|(name, _)| bot_with_key(&keys, name).is_some())
+            .is_some_and(|(name, _)| !matches!(bot_with_key(&keys, name), Named::Nobody))
         {
-            return TypedBotAddress::None;
+            return TypedBotAddress::StayInChat;
         }
     }
 
     let handle_end = rest.find(|c| !is_handle_char(c)).unwrap_or(rest.len());
     let followed = rest[handle_end..].chars().next();
     if followed.is_some_and(|c| !c.is_whitespace() && !matches!(c, ',' | ':')) {
-        return TypedBotAddress::None;
+        return TypedBotAddress::StayInChat;
     }
     let handle = &rest[..handle_end];
     let key = mention_key(handle);
     let is_other = |name: &String| mention_key(name).replace(' ', "-") == key;
     if other_names.iter().any(is_other) {
-        return TypedBotAddress::None;
+        return TypedBotAddress::StayInChat;
     }
     TypedBotAddress::Unknown {
         handle: format!("@{handle}"),

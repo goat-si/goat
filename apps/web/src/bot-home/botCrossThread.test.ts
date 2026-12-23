@@ -100,10 +100,10 @@ describe("a thread.send call", () => {
   const call = (output: unknown, sent: Record<string, unknown> = { threadId: "t-ops", text: "Deploy\nnow" }) =>
     goatThreadCallOf({ id: "e", runId: "r", structuredPayload: { type: "dynamic_tool", status: "completed", toolName: "goat_thread_send", input: sent, output } } as never)?.threads[0];
   it("keeps what was sent on today's host", () => {
-    expect(call({ threadId: "t-ops", messageId: "m" })).toMatchObject({ sentText: "Deploy\nnow", messagePreview: "Deploy now", targetIsBot: false });
+    expect(call({ threadId: "t-ops", messageId: "m" })).toMatchObject({ sent: { sentText: "Deploy\nnow", messagePreview: null, targetIsBot: false } });
   });
   it("reads the newer host's fields from the live result and from the log's compact copy", () => {
-    const expected = { messageId: "m", messagePreview: "Deploy [redacted]", targetIsBot: true, targetBotId: "ops", targetBotName: "Ops" };
+    const expected = { messageId: "m", sent: { messagePreview: "Deploy [redacted]", targetIsBot: true, targetBotId: "ops", targetBotName: "Ops" } };
     expect(call({ threadId: "t-ops", messageId: "m", targetBotId: "ops", targetBotName: "Ops", messagePreview: "Deploy [redacted]" })).toMatchObject(expected);
     expect(call({ threads: [{ threadId: "t-ops", messageId: "m", botId: "ops", botName: "Ops", messagePreview: "Deploy [redacted]" }] })).toMatchObject(expected);
   });
@@ -126,7 +126,6 @@ describe("a turn's thread cards", () => {
   it("title a thread of an earlier turn, a subagent and a reported child from the loaded timeline", () => {
     const targets = cards(work("l", "r1", "goat_thread_launch", { title: "Fix login" }, { threadId: "t-a" }), subagent, report("agent", "t-r"), send("t-a"), send("t-child"), send("t-r"));
     expect(targets.map((target) => target.title)).toEqual(["Fix login", "Audit", "From a report"]);
-    expect(targets[0]?.messagePreview).toBe("password=[REDACTED] is set");
   });
   it("take no title from a header a person pasted", () => {
     expect(cards(report("user", "t-r"), send("t-r"))[0]?.title).toBeNull();

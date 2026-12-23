@@ -43,8 +43,16 @@ Work class C3.
   a particle, so a bot called "친구에게" stays reachable.
 - A known name can also end at `!`, `?`, `;`, a full stop at the end of a sentence, and their full-width forms. A name no
   bot has is refused only where both apps refused it, in front of a space, a comma, a colon or the end.
-- Redaction runs before shortening and is the core's diagnostics redactor, with more token prefixes. It is strict: in
-  "a basic check" the word after "basic" goes too. Only a send whose host sent no preview is affected.
+- Names go in tiers over all bots, the name before the handle before the id, because the main bot keeps the id "goat"
+  when it is renamed. When several bots have the name, the answer is `Ambiguous` and the app refuses to send. Both native
+  apps took the first bot in the list.
+- Redaction runs before shortening and is the core's diagnostics redactor, with more prefixes, names and link schemes. It
+  is strict: in "a basic check" the word after "basic" goes too. Only a send whose host sent no preview is affected. It
+  does not know a secret named in Korean ("비밀번호: …") or one with no recognisable shape.
+- The TypeScript twin leaves out what only the native apps show (call kind, subagent, model, provider), and the web makes
+  the missing preview when it draws the card, in its own chunk. The first screen had 764 B left under its budget.
+- To stay under that budget the link pull request dialog, which opens from one palette item, became its own chunk with the
+  existing `deferredDialog` and idle preload.
 - The web uses the particle in its `@` menu. It does not start to route a typed address on send: that would be new
   behaviour, not shared logic.
 
@@ -53,6 +61,16 @@ Work class C3.
 | Branch | Scope | Tip |
 |---|---|---|
 | `feat/core-cross-thread-infeed-ko-parser` | This entry | See the pull request |
+
+## Diff review
+
+Round 1, independent reviewer (Opus 5.6, high), 2026-12-23, on `5118578277`. FAIL with one P1, seven P2 and four P3.
+
+- P1, fixed. A name several bots share went to the first of them, and an id could win over another bot's name.
+- P2, fixed. Secrets that survived both redactors, inputs only one of them caught, titles from another machine, tool names
+  only one side knew, `goat_call` arguments as JSON text, a lost first line and repeated redaction on the web.
+- P3, fixed. A lost dot, one bot id on two machines, a case named `None` (now `StayInChat`) and a comment that promised more
+  than the code.
 
 ## Verification Proofs
 

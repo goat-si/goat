@@ -407,7 +407,8 @@
         "turnThreadTargets"
       ],
       "intentionalDiffs": [
-        "TypeScript also gives a send's message id and its text as the call has it, which the web shows when a card is opened.",
+        "TypeScript also gives a send's message id and its text as the call has it. The web shows that text when a card is opened, and makes the preview an older host did not send from it when it draws the card.",
+        "Rust also gives the call kind, whether the thread is a subagent, its model and its provider, which only the native apps show.",
         "Rust also resolves which known machine a card means; the web does it in apps/web/src/state/turnThreadCardPlace.ts."
       ]
     },

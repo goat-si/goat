@@ -1,5 +1,5 @@
 //! UniFFI facade for messages between threads: the cards of the threads a turn reached with titles from the loaded feed,
-//! and the bot a typed "@name" means. Synchronous, without a request, and panic-contained at every boundary.
+//! and the bot a typed "@name" means. Synchronous, without a request, and panic-contained wherever a rule runs.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
@@ -130,7 +130,7 @@ impl From<FfiAddressableBot> for core::AddressableBot {
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum FfiTypedBotAddress {
     /// Nobody else: the message stays in its chat.
-    None,
+    StayInChat,
     /// Another bot, with the id it was passed in with. text is the message without the address.
     Bot {
         bot_id: String,
@@ -139,14 +139,17 @@ pub enum FfiTypedBotAddress {
     },
     /// A name that no bot has, with its "@". Refuse to send, because the wrong bot would read the message.
     Unknown { handle: String },
+    /// A name that several bots have, with its "@". Refuse to send too: the person picks one from the menu.
+    Ambiguous { handle: String },
 }
 
 impl From<core::TypedBotAddress> for FfiTypedBotAddress {
     fn from(v: core::TypedBotAddress) -> Self {
         match v {
-            core::TypedBotAddress::None => Self::None,
+            core::TypedBotAddress::StayInChat => Self::StayInChat,
             core::TypedBotAddress::Bot { bot_id, name, text } => Self::Bot { bot_id, name, text },
             core::TypedBotAddress::Unknown { handle } => Self::Unknown { handle },
+            core::TypedBotAddress::Ambiguous { handle } => Self::Ambiguous { handle },
         }
     }
 }
@@ -180,10 +183,10 @@ pub fn read_typed_bot_address(
         )
         .into()
     }))
-    .unwrap_or(FfiTypedBotAddress::None)
+    .unwrap_or(FfiTypedBotAddress::StayInChat)
 }
 
-/// The bot a typed handle names, with or without "@" and a "to" particle.
+/// The one bot a typed handle names, with or without "@" and a "to" particle. None when several bots have the name.
 #[uniffi::export]
 pub fn find_addressed_bot(
     handle: String,

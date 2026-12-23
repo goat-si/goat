@@ -67,7 +67,15 @@ fn rust_gives_the_shared_answers_for_messages_between_threads() {
                 json!(redact_text(text(input, "text")))
             }),
             ("turnThreadTargets", |input| {
-                json!(collect_cross_thread_targets(&feed(input)))
+                let mut cards = json!(collect_cross_thread_targets(&feed(input)));
+                // Only the native apps show these (turn_thread_cards in src/composer_subagent/gap_tests.rs).
+                for card in cards.as_array_mut().expect("cards") {
+                    let card = card.as_object_mut().expect("card");
+                    for key in ["callKind", "isSubagent", "modelLabel", "providerLabel"] {
+                        card.remove(key).expect("a native field");
+                    }
+                }
+                cards
             }),
         ],
     );

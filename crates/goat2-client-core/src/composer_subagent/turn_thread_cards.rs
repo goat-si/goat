@@ -186,132 +186,131 @@ fn unwrap_tool_result(val: &Value, depth: u8) -> Option<Value> {
     }
 }
 
-fn normalize_tool_name(raw: &str) -> String {
-    let trimmed = raw.trim().to_ascii_lowercase();
-    for prefix in [
-        "mcp__goat__",
-        "mcp_goat_",
-        "mcp__goat-direct__",
-        "mcp__goat_direct__",
-        "mcp__goatdirect__",
-        "mcp__t3-code__",
-        "mcp__t3_code__",
-        "mcp__t3code__",
-        "goat__",
-        "goat:",
-        "goat.",
-        "goat/",
-        "goat-direct:",
-        "goat_direct:",
-        "goatdirect:",
-        "t3-code:",
-        "t3_code:",
-        "t3code:",
-    ] {
-        if let Some(rest) = trimmed.strip_prefix(prefix) {
-            return rest.to_owned();
-        }
-    }
-    // OpenCode 2 per-thread dynamic MCP server names: `goat-<threadId>_<tool>` /
-    // `t3-code-<threadId>_<tool>`. Thread IDs can contain `_`, so match the longest known suffix
-    // preceded by `_` with a non-empty thread id (`goatMcpToolPresentationBase.ts:926-933`).
-    const KNOWN_SUFFIXES: &[&str] = &[
-        "goat_create_threads",
-        "goat_delegate_task",
-        "goat_thread_start",
-        "thread_create_many",
-        "ssh_thread_launch",
-        "thread_start",
-        "thread.start",
-        "goat_thread_create_many",
-        "goat_ssh_thread_launch",
-        "t3_ssh_thread_launch",
-        "goat_thread_launch",
-        "t3_thread_launch",
-        "goat_thread_send",
-        "t3_thread_send",
-        "goat_task_create",
-        "ssh.thread_launch",
-        "thread.create_many",
-        "create_threads",
-        "thread_launch",
-        "thread.launch",
-        "delegate_task",
-        "thread_send",
-        "thread.send",
-        "task_create",
-        "task.create",
-        "goat_call",
-        "call",
-    ];
-    for dyn_prefix in ["goat-", "t3-code-"] {
-        if let Some(rest) = trimmed.strip_prefix(dyn_prefix) {
-            let mut best: Option<&str> = None;
-            for &suffix in KNOWN_SUFFIXES {
-                if let Some(prefix_before) = rest.strip_suffix(suffix)
-                    && let Some(tid) = prefix_before.strip_suffix('_')
-                    && !tid.is_empty()
-                    && best.is_none_or(|prev| suffix.len() > prev.len())
-                {
-                    best = Some(suffix);
-                }
-            }
-            if let Some(matched) = best {
-                return matched.to_owned();
-            }
-        }
-    }
-    trimmed
+/// A tool that opens or messages a thread, or goat_call, which names one in its arguments.
+#[derive(Clone, Copy)]
+enum ThreadTool {
+    Opens(GoatThreadCallKind),
+    GoatCall,
 }
 
-fn resolve_call_kind(
-    raw_tool_name: &str,
-    input_val: Option<&Value>,
-) -> Option<(GoatThreadCallKind, Option<Value>)> {
-    let norm = normalize_tool_name(raw_tool_name);
-    if norm == "goat_call" || norm == "call" {
-        let obj = input_val?.as_object()?;
-        let target_name = obj
-            .get("path")
-            .or_else(|| obj.get("name"))
-            .or_else(|| obj.get("tool"))
-            .and_then(Value::as_str)
-            .map(|s| s.trim().to_owned())
-            .or_else(|| {
-                let resource = obj.get("resource").and_then(Value::as_str)?.trim();
-                let verb = obj.get("verb").and_then(Value::as_str)?.trim();
-                (!resource.is_empty() && !verb.is_empty()).then(|| format!("{resource}.{verb}"))
-            })?;
-        let args = obj
-            .get("args")
-            .or_else(|| obj.get("arguments"))
-            .or_else(|| obj.get("input"))
-            .cloned();
-        return resolve_call_kind(&target_name, args.as_ref()).map(|(k, _)| (k, args));
+const THREAD_TOOLS: &[(&str, ThreadTool)] = &[
+    (
+        "thread_launch",
+        ThreadTool::Opens(GoatThreadCallKind::Launch),
+    ),
+    (
+        "create_threads",
+        ThreadTool::Opens(GoatThreadCallKind::CreateMany),
+    ),
+    (
+        "thread_create_many",
+        ThreadTool::Opens(GoatThreadCallKind::CreateMany),
+    ),
+    (
+        "ssh_thread_launch",
+        ThreadTool::Opens(GoatThreadCallKind::SshLaunch),
+    ),
+    ("delegate_task", ThreadTool::Opens(GoatThreadCallKind::Task)),
+    ("task_create", ThreadTool::Opens(GoatThreadCallKind::Task)),
+    ("thread_start", ThreadTool::Opens(GoatThreadCallKind::Task)),
+    ("thread_send", ThreadTool::Opens(GoatThreadCallKind::Send)),
+    ("call", ThreadTool::GoatCall),
+];
+const GOAT_SERVERS: [&str; 8] = [
+    "goat_direct",
+    "goat-direct",
+    "goatdirect",
+    "goat",
+    "t3_code",
+    "t3-code",
+    "t3code",
+    "t3",
+];
+
+/// name without one leading GOAT server, as engines join it: goat.x, mcp__goat__x, goat_x.
+fn without_server(name: &str) -> Option<&str> {
+    let bare = ["mcp__", "mcp_", "mcp-"]
+        .iter()
+        .find_map(|prefix| name.strip_prefix(prefix))
+        .unwrap_or(name);
+    GOAT_SERVERS.iter().find_map(|server| {
+        let rest = bare.strip_prefix(server)?;
+        ["__", " · ", "_", "-", ":", "/", " "]
+            .iter()
+            .find_map(|joint| rest.strip_prefix(joint))
+    })
+}
+
+fn thread_tool(raw: &str) -> Option<ThreadTool> {
+    let written = raw.trim().to_ascii_lowercase().replace('.', "_");
+    let written = written.strip_prefix("run ").unwrap_or(&written);
+    let known = |name: &str| THREAD_TOOLS.iter().find(|(tool, _)| *tool == name);
+    let mut name = written;
+    loop {
+        if let Some((_, tool)) = known(name) {
+            return Some(*tool);
+        }
+        match without_server(name) {
+            Some(rest) => name = rest,
+            None => break,
+        }
     }
-    let kind = match norm.as_str() {
-        "goat_thread_launch" | "t3_thread_launch" | "thread.launch" | "thread_launch" => {
-            GoatThreadCallKind::Launch
+    // OpenCode 2 names a server goat-<thread id> and joins it to the tool with "_". Ids can hold "_" too.
+    let server = written.strip_prefix("mcp__").unwrap_or(written);
+    if !server.starts_with("goat-") && !server.starts_with("t3-code-") {
+        return None;
+    }
+    THREAD_TOOLS
+        .iter()
+        .filter(|(tool, _)| {
+            server
+                .strip_suffix(tool)
+                .is_some_and(|id| id.ends_with('_'))
+        })
+        .max_by_key(|(tool, _)| tool.len())
+        .map(|(_, tool)| *tool)
+}
+
+/// The kind and arguments of a call to a tool that opens or messages threads.
+fn resolve_call(
+    raw_tool_name: &str,
+    input: Option<&Value>,
+) -> Option<(GoatThreadCallKind, JsonObject)> {
+    let input = as_object(input).unwrap_or_default();
+    match thread_tool(raw_tool_name)? {
+        ThreadTool::Opens(kind) => Some((kind, input)),
+        ThreadTool::GoatCall => {
+            let named = ["path", "name", "tool"]
+                .iter()
+                .find_map(|key| text_at(Some(&input), key))
+                .or_else(|| {
+                    let resource = text_at(Some(&input), "resource")?;
+                    Some(format!("{resource}.{}", text_at(Some(&input), "verb")?))
+                })?;
+            let args = ["args", "arguments", "input"]
+                .iter()
+                .find_map(|key| input.get(*key));
+            match thread_tool(&named)? {
+                ThreadTool::Opens(kind) => Some((kind, as_object(args).unwrap_or_default())),
+                ThreadTool::GoatCall => None,
+            }
         }
-        "create_threads"
-        | "goat_create_threads"
-        | "goat_thread_create_many"
-        | "thread_create_many"
-        | "thread.create_many" => GoatThreadCallKind::CreateMany,
-        "goat_ssh_thread_launch"
-        | "t3_ssh_thread_launch"
-        | "ssh_thread_launch"
-        | "ssh.thread_launch" => GoatThreadCallKind::SshLaunch,
-        "delegate_task" | "goat_delegate_task" | "goat_task_create" | "task.create"
-        | "task_create" | "goat_thread_start" | "thread.start" | "thread_start" => {
-            GoatThreadCallKind::Task
-        }
-        "goat_thread_send" | "t3_thread_send" | "thread.send" | "thread_send" => {
-            GoatThreadCallKind::Send
-        }
-        _ => return None,
+    }
+}
+
+/// How much of a call's own text a preview reads. Only its first 160 characters show.
+const OWN_TEXT_SCAN_BYTES: usize = 8 * 1024;
+
+/// A preview of text that nothing has checked for secrets yet. A cut token can escape the rules, so redaction goes
+/// before shortening, and a word cut by the scan limit is left out.
+fn own_text_preview(text: &str) -> Option<String> {
+    let text = if text.len() > OWN_TEXT_SCAN_BYTES {
+        let head = &text[..text.floor_char_boundary(OWN_TEXT_SCAN_BYTES)];
+        head.rfind(char::is_whitespace).map_or("", |at| &head[..at])
+    } else {
+        text
     };
-    Some((kind, input_val.cloned()))
+    goat2_contracts::message_preview(&redact_text(text))
 }
 
 pub(super) struct CalledThread {
@@ -375,7 +374,7 @@ pub(super) fn read_goat_thread_call(item: &TurnThreadItemInput) -> Option<Parsed
         .input_json
         .as_deref()
         .and_then(|s| serde_json::from_str(s).ok());
-    let (kind, args_val) = resolve_call_kind(raw_tool, input_val.as_ref())?;
+    let (kind, args) = resolve_call(raw_tool, input_val.as_ref())?;
     let output_raw: Value = item
         .output_json
         .as_deref()
@@ -386,7 +385,6 @@ pub(super) fn read_goat_thread_call(item: &TurnThreadItemInput) -> Option<Parsed
         Some(Value::Array(rows)) => rows.iter().filter_map(Value::as_object).collect(),
         _ => vec![result],
     };
-    let args = as_object(args_val.as_ref()).unwrap_or_default();
     // create_threads names each thread in its arguments. Rows pair up only when none was dropped.
     let requested: Vec<&JsonObject> = match args.get("threads") {
         Some(Value::Array(rows)) if rows.len() == records.len() => {
@@ -434,16 +432,15 @@ pub(super) fn read_goat_thread_call(item: &TurnThreadItemInput) -> Option<Parsed
         };
         let (bot, preview) = if kind == GoatThreadCallKind::Send {
             // The host's preview has every registered secret removed, so it wins. A result from an
-            // older host has none, and then the call's own text stands in when the engine kept it. Nothing has
-            // checked that text for secrets yet, and a cut token can escape the rules, so redaction comes first.
+            // older host has none, and then the call's own text stands in when the engine kept it.
             let preview = text_at(Some(record), "messagePreview")
                 .or_else(|| text_at(Some(result), "messagePreview"))
+                .and_then(|text| goat2_contracts::message_preview(&text))
                 .or_else(|| {
-                    text_at(Some(&args), "text")
-                        .or_else(|| text_at(Some(&args), "message"))
-                        .map(|text| redact_text(&text))
-                })
-                .and_then(|text| goat2_contracts::message_preview(&text));
+                    let own =
+                        text_at(Some(&args), "text").or_else(|| text_at(Some(&args), "message"));
+                    own_text_preview(&own?)
+                });
             (SentBot::read(record, result), preview)
         } else {
             (SentBot::default(), None)

@@ -21,7 +21,7 @@ export interface TurnThreadTarget {
   readonly nodeId: string | null;
   /** What the turn last sent the thread, when the log holds it. */
   readonly sentText?: string;
-  /** One line of that same message without secrets: the host's preview, or on an older host one made from sentText. */
+  /** The host's preview of that same message. */
   readonly messagePreview?: string;
   /** The bot the host's result says the thread belongs to. */
   readonly bot?: { readonly botId: string; readonly name: string };

@@ -92,7 +92,7 @@ fn a_typed_address_finds_the_bot_and_keeps_the_rest() {
             text: "배포".to_owned(),
         }
     );
-    assert_eq!(read("@GOAT에게서 받음"), FfiTypedBotAddress::None);
+    assert_eq!(read("@GOAT에게서 받음"), FfiTypedBotAddress::StayInChat);
     assert_eq!(
         read("@유령에게 안녕"),
         FfiTypedBotAddress::Unknown {
