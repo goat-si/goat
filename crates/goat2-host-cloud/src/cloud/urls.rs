@@ -125,20 +125,23 @@ fn on_host(raw: &str, hosts: &[&str]) -> Result<Url, UrlRefusal> {
         return Err(UrlRefusal::Invalid);
     }
     let url = Url::parse(raw).map_err(|_| UrlRefusal::Invalid)?;
-    if url.scheme() != "https" {
+    // The parser also reads "https:host" and "https:///host". Only the plain form is taken, so what is checked here is
+    // what the parser saw.
+    let Some(rest) = raw.strip_prefix("https://") else {
         return Err(UrlRefusal::NotHttps);
-    }
-    let authority = raw.split_once("://").map_or("", |(_, rest)| {
-        rest.split(['/', '?', '#']).next().unwrap_or_default()
-    });
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
     if authority.contains('@') || !url.username().is_empty() || url.password().is_some() {
         return Err(UrlRefusal::Credentials);
     }
     if !matches!(url.host(), Some(Host::Domain(host)) if hosts.contains(&host)) {
         return Err(UrlRefusal::Host);
     }
-    if authority.contains(':') {
+    if authority.contains(':') || url.port().is_some() {
         return Err(UrlRefusal::Port);
+    }
+    if url.host_str() != Some(authority) {
+        return Err(UrlRefusal::Host);
     }
     Ok(url)
 }
@@ -217,6 +220,9 @@ mod tests {
             ("https://api.devin.ai.evil.test/v1", UrlRefusal::Host),
             ("https://evil.test/api.devin.ai", UrlRefusal::Host),
             ("https://api.devin.ai./v1", UrlRefusal::Host),
+            ("https:api.devin.ai:8443/v1", UrlRefusal::NotHttps),
+            ("https:/api.devin.ai/v1", UrlRefusal::NotHttps),
+            ("https:///api.devin.ai/v1", UrlRefusal::Host),
             ("https://127.0.0.1/v1", UrlRefusal::Host),
             ("https://[::ffff:127.0.0.1]/v1", UrlRefusal::Host),
             ("https://api.anthropic.com/v1", UrlRefusal::Host),

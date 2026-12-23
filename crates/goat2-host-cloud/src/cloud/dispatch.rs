@@ -3,7 +3,7 @@
 #![allow(clippy::result_large_err)] // reason: CommandError is the shared error every command answers with
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -20,13 +20,14 @@ use goat2_contracts::{
 use goat2_host_engines::providers::account_start::AccountRefusal;
 use goat2_host_ports::api::{Reason, command_error};
 use goat2_host_ports::cloud::{CloudCall, CloudRuntimePort};
+use tokio::sync::OnceCell;
 use tokio::time::Instant;
 
 use super::lifecycle::settle_run;
 use super::preflight::{Checked, PreflightCache, SlotKey};
 use super::redact::Redactor;
 use super::repos::{self, Repository, Target};
-use super::sessions::{SessionBook, SessionRow, Unanswered};
+use super::sessions::{SessionBook, SessionRow};
 use super::urls;
 use crate::drivers::{
     self, CloudAgentDriver, CloudWakePolicy, DriverCall, DriverError, ProbedRepo, SessionUpdate,
@@ -48,7 +49,7 @@ pub struct CloudRuntimeDispatch {
     data_dir: PathBuf,
     drivers: Vec<Driver>,
     preflight: PreflightCache,
-    book: Mutex<Option<Arc<SessionBook>>>,
+    book: OnceCell<Arc<SessionBook>>,
 }
 
 fn precondition(reason: &str, message: impl Into<String>) -> CommandError {
@@ -111,6 +112,15 @@ fn driver_error(error: DriverError, id: Option<&str>) -> CommandError {
     }
 }
 
+/// A read that brought nothing. It changed nothing either, so it can be repeated.
+fn unread(message: String) -> CommandError {
+    CommandError {
+        reason: "provider_unreachable".to_owned(),
+        retryable: true,
+        ..command_error(Reason::NotAvailable, message)
+    }
+}
+
 fn not_available() -> CommandError {
     command_error(
         Reason::NotAvailable,
@@ -150,6 +160,11 @@ async fn driven<T>(
     (result, redactor)
 }
 
+/// Whether a provider's session id can be kept. Its format is checked where an address is built from it.
+fn plain_id(id: &str) -> bool {
+    (1..=256).contains(&id.len()) && !id.chars().any(|c| c.is_control() || c.is_whitespace())
+}
+
 /// Writes what the provider said into a row. Addresses are checked and the page is built from the session's id.
 fn apply(row: &mut SessionRow, provider: CloudAgentProviderIdKnown, update: SessionUpdate) {
     fn set<T>(field: &mut Option<T>, value: Option<T>) {
@@ -162,8 +177,8 @@ fn apply(row: &mut SessionRow, provider: CloudAgentProviderIdKnown, update: Sess
     if let Some(lifecycle) = update.lifecycle {
         state.lifecycle = lifecycle;
     }
-    let plain = |id: &String| id.len() <= 256 && !id.chars().any(char::is_control);
-    set(&mut state.session_id, update.session_id.filter(plain));
+    let id = update.session_id.filter(|id| plain_id(id));
+    set(&mut state.session_id, id);
     let page = (state.session_id.as_deref()).and_then(|id| urls::session_page(provider, id));
     state.url = page.or_else(|| urls::home_page(provider).map(str::to_owned));
     set(&mut state.title, update.title.map(short));
@@ -229,7 +244,7 @@ impl CloudRuntimeDispatch {
             data_dir,
             drivers,
             preflight: PreflightCache::default(),
-            book: Mutex::default(),
+            book: OnceCell::new(),
         }
     }
 
@@ -242,23 +257,27 @@ impl CloudRuntimeDispatch {
     }
 
     /// The session list, read once. A file that cannot be read fails every step that needs it, and stays as it is.
-    fn book(&self) -> Answer<Arc<SessionBook>> {
-        let mut book = self.book.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(book) = book.as_ref() {
-            return Ok(Arc::clone(book));
-        }
-        let opened = SessionBook::open(&self.data_dir).map_err(|error| {
-            tracing::error!(%error, "the list of cloud sessions could not be read");
-            command_error(
-                Reason::Internal,
-                "The list of cloud sessions could not be read.",
-            )
-        })?;
-        Ok(Arc::clone(book.insert(Arc::new(opened))))
+    async fn book(&self) -> Answer<Arc<SessionBook>> {
+        let open = || async {
+            let dir = self.data_dir.clone();
+            let opened = tokio::task::spawn_blocking(move || SessionBook::open(&dir)).await;
+            opened.map_err(std::io::Error::other)?.map(Arc::new)
+        };
+        self.book
+            .get_or_try_init(open)
+            .await
+            .cloned()
+            .map_err(|error| {
+                tracing::error!(%error, "the list of cloud sessions could not be read");
+                command_error(
+                    Reason::Internal,
+                    "The list of cloud sessions could not be read.",
+                )
+            })
     }
 
-    fn known(&self, id: &str) -> Answer<(Arc<SessionBook>, SessionRow)> {
-        let book = self.book()?;
+    async fn known(&self, id: &str) -> Answer<(Arc<SessionBook>, SessionRow)> {
+        let book = self.book().await?;
         let row = book.get(id).ok_or_else(|| CommandError {
             code: AgentSurfaceErrorCode::NotFound,
             ..precondition("session_not_found", "There is no such cloud session here.")
@@ -546,12 +565,12 @@ impl CloudRuntimeDispatch {
         let wake = CloudWakePolicy::AllowWake;
         let driver_call = Self::driver_call(call, driver, &account, wake, deadline)
             .map_err(|error| driver_error(error, None))?;
-        let book = self.book()?;
+        let book = self.book().await?;
         let id = uuid::Uuid::new_v4().to_string();
         let now = time(Utc::now());
         let stored = Redactor::new(call.accounts.stored_secrets(), Vec::new());
         let first = wanted.first();
-        book.add(SessionRow {
+        let row = SessionRow {
             state: CloudAgentSessionState {
                 id: id.clone(),
                 provider_id: input.provider_id.into(),
@@ -573,20 +592,22 @@ impl CloudRuntimeDispatch {
                 updated_at: now,
             },
             stream_position: None,
-        })
-        .map_err(|error| {
+            answered_step: 0,
+        };
+        let unanswered = book.add(row).await.map_err(|error| {
             tracing::error!(%error, "the list of cloud sessions could not be saved");
             command_error(
                 Reason::Internal,
                 "The list of cloud sessions could not be saved, so nothing was started.",
             )
         })?;
-        let unanswered = Unanswered::new(&book, &id);
         let step = driver.spawn(&driver_call, input, &wanted);
         let (result, redactor) = driven(&driver_call, call, step).await;
         let result = result.and_then(|update| {
-            (redactor.value(&update)).ok_or_else(|| {
-                DriverError::Unconfirmed("The provider's answer could not be read.".into())
+            let named = update.session_id.as_deref().is_some_and(plain_id);
+            // Without its id the session can never be read or stopped from here.
+            (redactor.value(&update).filter(|_| named)).ok_or_else(|| {
+                DriverError::Unconfirmed("The provider's answer names no session.".into())
             })
         });
         match result {
@@ -595,6 +616,7 @@ impl CloudRuntimeDispatch {
                     row.state.lifecycle = CloudAgentLifecycle::Booting;
                     apply(row, input.provider_id, update);
                 });
+                let row = row.await;
                 unanswered.answered();
                 row.ok_or_else(|| command_error(Reason::Internal, "The session's row is gone."))
             }
@@ -602,7 +624,7 @@ impl CloudRuntimeDispatch {
             Err(error @ DriverError::Unconfirmed(_)) => Err(driver_error(error, Some(&id))),
             Err(error) => {
                 unanswered.answered();
-                book.remove(&id);
+                book.remove(&id).await;
                 self.note(driver, &account, &error);
                 Err(driver_error(error, None))
             }
@@ -617,7 +639,7 @@ impl CloudRuntimeDispatch {
         control: Option<&CloudAgentControl>,
     ) -> Answer<SessionRow> {
         let deadline = Instant::now() + REQUEST_TIME;
-        let (book, known) = self.known(id)?;
+        let (book, known) = self.known(id).await?;
         let provider = Option::<CloudAgentProviderIdKnown>::from(known.state.provider_id.clone())
             .ok_or_else(not_available)?;
         let (driver, can) = self.driver(provider)?;
@@ -633,7 +655,13 @@ impl CloudRuntimeDispatch {
         if let Some(refusal) = control.and_then(|c| control_refusal(&can, &known.state, c)) {
             return Err(refusal);
         }
-        let account = self.account(call, driver, Some(&known.state.provider_instance_id))?;
+        // A pause ends new work only. This session costs money until a person can stop it.
+        let account = known.state.provider_instance_id.as_str().to_owned();
+        (call
+            .accounts
+            .check_session(&driver.credential_rule(), &account))
+        .map_err(account_refused)?;
+        let number = book.next_step();
         let wake = control.map_or(CloudWakePolicy::ReadOnlyCached, wake_policy);
         let driver_call = Self::driver_call(call, driver, &account, wake, deadline)
             .map_err(|error| driver_error(error, None))?;
@@ -647,23 +675,38 @@ impl CloudRuntimeDispatch {
         let update = match result {
             // A read of a sleeping machine answers what is known.
             Err(DriverError::WouldWake) if control.is_none() => return Ok(known),
+            Err(DriverError::Unconfirmed(message)) if control.is_none() => {
+                return Err(unread(message));
+            }
             Err(error) => {
                 self.note(driver, &account, &error);
                 return Err(driver_error(error, control.map(|_| id)));
             }
             Ok(update) => redactor.value(&update).ok_or_else(|| {
-                let lost =
-                    DriverError::Unconfirmed("The provider's answer could not be read.".into());
-                driver_error(lost, control.map(|_| id))
+                let lost = "The provider's answer could not be read.".to_owned();
+                match control {
+                    Some(_) => driver_error(DriverError::Unconfirmed(lost), Some(id)),
+                    None => unread(lost),
+                }
             })?,
         };
         let row = book.update(id, |row| {
-            // A read that started before another step must not undo what that step brought.
-            if control.is_some() || *row == known {
+            // An answer that comes after a later step's does not undo it.
+            let latest = match control {
+                Some(_) => row.answered_step < number,
+                None => *row == known,
+            };
+            if latest {
                 apply(row, provider, update);
+                row.answered_step = if control.is_some() {
+                    number
+                } else {
+                    row.answered_step
+                };
             }
         });
-        row.ok_or_else(|| command_error(Reason::Internal, "The session's row is gone."))
+        row.await
+            .ok_or_else(|| command_error(Reason::Internal, "The session's row is gone."))
     }
 
     async fn step(
@@ -693,7 +736,7 @@ impl CloudRuntimeDispatch {
             }
             CloudAgentRequest::Sessions { limit, cursor } => {
                 let limit = limit.unwrap_or(PAGE) as usize;
-                let page = self.book()?.page(cursor.as_deref(), limit);
+                let page = self.book().await?.page(cursor.as_deref(), limit);
                 let (sessions, next_cursor) = page.ok_or_else(|| {
                     command_error(
                         Reason::InvalidParams,
@@ -705,7 +748,7 @@ impl CloudRuntimeDispatch {
                     next_cursor,
                 });
             }
-            CloudAgentRequest::Session { id, refresh: false } => self.known(id)?.1,
+            CloudAgentRequest::Session { id, refresh: false } => self.known(id).await?.1,
             CloudAgentRequest::Session { id, refresh: true } => {
                 self.session_step(&call, id, None).await?
             }

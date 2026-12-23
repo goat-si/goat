@@ -19,9 +19,15 @@ pub trait CloudAccounts: Send + Sync {
     fn accounts(&self, rule: &CloudAccountRule) -> Vec<CloudAccountRow>;
     /// Whether work may start on the account a person named.
     fn check(&self, rule: &CloudAccountRule, instance_id: &str) -> Result<(), AccountRefusal>;
+    /// Whether a person may still act on a session of this account. A pause does not refuse it.
+    fn check_session(
+        &self,
+        rule: &CloudAccountRule,
+        instance_id: &str,
+    ) -> Result<(), AccountRefusal>;
     /// The account of work that names none.
     fn select(&self, rule: &CloudAccountRule) -> Result<String, AccountRefusal>;
-    /// The account's program, environment and private home. The error names no path.
+    /// The program, environment and private home of an account that was checked. The error names no path.
     fn target(&self, instance_id: &str) -> Result<ProviderTarget, String>;
     fn secret_setting(&self, instance_id: &str, key: &str) -> Option<String>;
     /// Every stored provider secret, for redaction only.
@@ -35,11 +41,18 @@ impl CloudAccounts for Providers {
     fn check(&self, rule: &CloudAccountRule, instance_id: &str) -> Result<(), AccountRefusal> {
         self.check_cloud_account(rule, instance_id)
     }
+    fn check_session(
+        &self,
+        rule: &CloudAccountRule,
+        instance_id: &str,
+    ) -> Result<(), AccountRefusal> {
+        self.check_cloud_session_account(rule, instance_id)
+    }
     fn select(&self, rule: &CloudAccountRule) -> Result<String, AccountRefusal> {
         self.select_cloud_account(rule)
     }
     fn target(&self, instance_id: &str) -> Result<ProviderTarget, String> {
-        (self.factory_for_start(instance_id)).map(|(_, target, _)| target)
+        self.cloud_target(instance_id)
     }
     fn secret_setting(&self, instance_id: &str, key: &str) -> Option<String> {
         Providers::secret_setting(self, instance_id, key)

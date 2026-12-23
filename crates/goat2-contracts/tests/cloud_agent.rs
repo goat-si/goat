@@ -18,6 +18,30 @@ fn spawn(extra: Value) -> Value {
     json!({"kind": "spawn", "input": input})
 }
 
+/// A remote's address can hold a credential. It is gone as soon as the request is read.
+#[test]
+fn a_remote_address_is_read_without_its_credential() {
+    for (sent, read) in [
+        ("https://github.com/a/b.git", "https://github.com/a/b.git"),
+        ("https://me:secret@github.com/a/b", "https://github.com/a/b"),
+        (
+            "https://secret@github.com/a/b?token=secret#secret",
+            "https://github.com/a/b",
+        ),
+        (
+            "ssh://git:secret@github.com:22/a/b",
+            "ssh://github.com:22/a/b",
+        ),
+        ("git@github.com:a/b.git", "git@github.com:a/b.git"),
+        ("me:secret@github.com:a/b", "github.com:a/b"),
+        ("/srv/git/b", "/srv/git/b"),
+    ] {
+        let target = serde_json::json!({ "remoteUrl": sent });
+        let target: goat2_contracts::CloudAgentRepoTarget = serde_json::from_value(target).unwrap();
+        assert_eq!(target.remote_url.as_deref(), Some(read), "{sent}");
+    }
+}
+
 #[test]
 fn requests_are_closed_and_bounded() {
     let repo = json!({"remoteUrl": "https://github.com/a/b"});

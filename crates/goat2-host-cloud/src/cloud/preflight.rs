@@ -82,7 +82,10 @@ impl Slot {
     fn store(&mut self, repo: Repository, probed: ProbedRepo) {
         let keep = match probed.access {
             CloudAgentRepoAccess::Accessible => REACHABLE_FOR,
-            CloudAgentRepoAccess::UnknownUnverified | CloudAgentRepoAccess::Unknown(_) => return,
+            // For the callers that waited for this check, and for nobody after them.
+            CloudAgentRepoAccess::UnknownUnverified | CloudAgentRepoAccess::Unknown(_) => {
+                Duration::ZERO
+            }
             _ => REFUSED_FOR,
         };
         let now = Instant::now();
@@ -164,14 +167,16 @@ impl PreflightCache {
         f(slot)
     }
 
-    /// The answer when everything is known or the provider may not be asked, else the repositories to ask about.
-    /// newer_than: only answers stored after that round count, unless the provider has to be left alone.
+    /// The answer when everything is known or the provider may not be asked, else the repositories to ask about. An answer
+    /// of a check that ended after this caller came (asked) always counts, also one that is too uncertain to keep. A
+    /// refresh takes no older one, unless the provider has to be left alone.
     fn known(
         &self,
         key: &SlotKey,
         generation: Option<u64>,
         repos: &[Repository],
-        newer_than: Option<u64>,
+        asked: u64,
+        refresh: bool,
     ) -> Result<Checked, Vec<Repository>> {
         self.with(key, generation, |slot| {
             let now = Instant::now();
@@ -180,9 +185,7 @@ impl PreflightCache {
                 .iter()
                 .map(|repo| {
                     slot.answers.get(repo).filter(|answer| {
-                        answer.until > now
-                            && (wait.is_some()
-                                || newer_than.is_none_or(|round| answer.round > round))
+                        answer.round > asked || (answer.until > now && (wait.is_some() || !refresh))
                     })
                 })
                 .collect();
@@ -227,34 +230,35 @@ impl PreflightCache {
             at: Utc::now(),
             wait: None,
         };
-        let (gate, round) = self.with(key, generation(), |slot| {
+        let (gate, asked) = self.with(key, generation(), |slot| {
             (Arc::clone(&slot.gate), slot.rounds)
         });
-        let newer_than = refresh.then_some(round);
-        if let Ok(known) = self.known(key, generation(), repos, newer_than) {
+        if let Ok(known) = self.known(key, generation(), repos, asked, refresh) {
             return known;
         }
         let Ok(_turn) = tokio::time::timeout_at(deadline, gate.lock()).await else {
             return nothing();
         };
         // Another caller may have asked the same meanwhile.
-        let missing = match self.known(key, generation(), repos, newer_than) {
+        let missing = match self.known(key, generation(), repos, asked, refresh) {
             Ok(known) => return known,
             Err(missing) => missing,
         };
         let before = generation();
         let epoch = self.with(key, before, |slot| slot.epoch);
+        let mut account_refused = false;
         let result = match probe(missing.clone()).await {
             Ok(answers) if answers.len() == missing.len() => Ok(answers),
             Ok(_) => Err(DriverError::Unconfirmed("An answer is missing.".into())),
             // The account as a whole was refused, so no repository is reachable.
-            Err(DriverError::AccessRefused(_)) => Ok(vec![
-                ProbedRepo {
+            Err(DriverError::AccessRefused(_)) => {
+                account_refused = true;
+                let refused = ProbedRepo {
                     access: CloudAgentRepoAccess::ReauthOrInstallNeeded,
                     ..unverified()
                 };
-                missing.len()
-            ]),
+                Ok(vec![refused; missing.len()])
+            }
             Err(error) => Err(error),
         };
         self.with(key, generation(), |slot| {
@@ -276,6 +280,9 @@ impl PreflightCache {
                     HashMap::new()
                 }
             };
+            if account_refused {
+                slot.answers.clear();
+            }
             if current {
                 for (repo, probed) in &fresh {
                     slot.store(repo.clone(), probed.clone());

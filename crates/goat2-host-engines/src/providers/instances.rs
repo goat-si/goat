@@ -452,7 +452,12 @@ impl Providers {
             return Ok(None);
         }
         let imported_count = u32::try_from(imported.len()).unwrap_or(u32::MAX);
-        let mut next_instances = imported;
+        let mut next_instances: Vec<ProviderInstance> = Vec::with_capacity(imported.len());
+        for mut instance in imported {
+            instance.own_data_home =
+                cloud_accounts::needs_own_data_home(&instance, &next_instances);
+            next_instances.push(instance);
+        }
         // Keep a default instance for every built-in factory not explicitly listed in Dev.
         for driver in self.factories.keys() {
             if !next_instances.iter().any(|i| &i.instance_id == driver) {

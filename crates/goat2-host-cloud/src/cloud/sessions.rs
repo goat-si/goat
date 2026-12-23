@@ -5,6 +5,7 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use goat2_contracts::{CloudAgentLifecycle, CloudAgentSessionState};
@@ -24,6 +25,9 @@ pub struct SessionRow {
     pub state: CloudAgentSessionState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stream_position: Option<String>,
+    /// The latest step a person sent whose answer is in this row ([SessionBook::next_step]).
+    #[serde(skip)]
+    pub(super) answered_step: u64,
 }
 
 /// Oldest first.
@@ -32,10 +36,13 @@ struct File {
     rows: Vec<SessionRow>,
 }
 
-/// The rows of one data folder.
+/// The rows of one data folder. Reading never waits for the disk, and the file is written on a blocking thread.
 pub struct SessionBook {
     path: PathBuf,
     rows: Mutex<Vec<SessionRow>>,
+    /// Held while the file is written. Taken before rows.
+    file: Mutex<()>,
+    steps: AtomicU64,
 }
 
 impl SessionBook {
@@ -56,7 +63,14 @@ impl SessionBook {
         Ok(Self {
             path,
             rows: Mutex::new(file.rows),
+            file: Mutex::default(),
+            steps: AtomicU64::new(1),
         })
+    }
+
+    /// Numbers a step before it is sent, so a slow answer does not undo what a later one brought.
+    pub(super) fn next_step(&self) -> u64 {
+        self.steps.fetch_add(1, Ordering::Relaxed)
     }
 
     fn rows(&self) -> MutexGuard<'_, Vec<SessionRow>> {
@@ -96,44 +110,82 @@ impl SessionBook {
         Some((page, next))
     }
 
-    /// Adds a row. Nothing is added when it cannot be saved.
-    pub fn add(&self, row: SessionRow) -> io::Result<()> {
-        let mut rows = self.rows();
-        let mut next = rows.clone();
-        while next.len() >= MAX_ROWS {
-            let Some(done) = next.iter().position(|row| !is_open(&row.state.lifecycle)) else {
-                break;
-            };
-            next.remove(done);
-        }
-        next.push(row);
+    fn write_lock(&self) -> MutexGuard<'_, ()> {
+        self.file.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn add_now(&self, row: SessionRow) -> io::Result<()> {
+        let _file = self.write_lock();
+        let mut next = self.rows().clone();
+        push(&mut next, row.clone());
         self.save(&next)?;
-        *rows = next;
+        push(&mut self.rows(), row);
         Ok(())
     }
 
-    /// Changes a row and returns it. It already happened at the provider, so the change stands when the file cannot be
-    /// written.
-    pub fn update(&self, id: &str, change: impl FnOnce(&mut SessionRow)) -> Option<SessionRow> {
+    /// Adds the row of a start before its provider is called. Nothing is added when it cannot be saved. The start counts as
+    /// unknown until [Unanswered::answered], also when the caller goes away while the row is written.
+    pub(super) async fn add(self: &Arc<Self>, row: SessionRow) -> io::Result<Unanswered> {
+        let book = Arc::clone(self);
+        let added = tokio::task::spawn_blocking(move || {
+            let id = row.state.id.clone();
+            book.add_now(row)?;
+            Ok(Unanswered { book, id: Some(id) })
+        });
+        added.await.map_err(io::Error::other)?
+    }
+
+    fn change(&self, id: &str, change: impl FnOnce(&mut SessionRow)) -> Option<SessionRow> {
         let mut rows = self.rows();
         let row = rows.iter_mut().find(|row| row.state.id == id)?;
         change(row);
         settle_run(&mut row.state);
-        let row = row.clone();
+        Some(row.clone())
+    }
+
+    /// Writes the rows as they are now. They already happened at the provider, so they stand when the file cannot be
+    /// written.
+    fn write(&self) {
+        let _file = self.write_lock();
+        let rows = self.rows().clone();
         if let Err(error) = self.save(&rows) {
             tracing::error!(%error, "the list of cloud sessions could not be saved");
         }
+    }
+
+    async fn written(self: &Arc<Self>) {
+        let book = Arc::clone(self);
+        // Runs to its end when the caller goes away.
+        let _ = tokio::task::spawn_blocking(move || book.write()).await;
+    }
+
+    /// Changes a row and returns it.
+    pub(super) async fn update(
+        self: &Arc<Self>,
+        id: &str,
+        change: impl FnOnce(&mut SessionRow),
+    ) -> Option<SessionRow> {
+        let row = self.change(id, change)?;
+        self.written().await;
         Some(row)
     }
 
     /// Drops the row of a start the provider refused.
-    pub fn remove(&self, id: &str) {
-        let mut rows = self.rows();
-        rows.retain(|row| row.state.id != id);
-        if let Err(error) = self.save(&rows) {
-            tracing::error!(%error, "the list of cloud sessions could not be saved");
-        }
+    pub(super) async fn remove(self: &Arc<Self>, id: &str) {
+        self.rows().retain(|row| row.state.id != id);
+        self.written().await;
     }
+}
+
+/// Adds a row and makes room for it among the sessions that are over.
+fn push(rows: &mut Vec<SessionRow>, row: SessionRow) {
+    while rows.len() >= MAX_ROWS {
+        let Some(done) = rows.iter().position(|row| !is_open(&row.state.lifecycle)) else {
+            break;
+        };
+        rows.remove(done);
+    }
+    rows.push(row);
 }
 
 /// Marks a start as unknown when its request ends without an answer, for example because its caller went away.
@@ -143,13 +195,6 @@ pub(super) struct Unanswered {
 }
 
 impl Unanswered {
-    pub(super) fn new(book: &Arc<SessionBook>, id: &str) -> Self {
-        Self {
-            book: Arc::clone(book),
-            id: Some(id.to_owned()),
-        }
-    }
-
     pub(super) fn answered(mut self) {
         self.id = None;
     }
@@ -157,10 +202,15 @@ impl Unanswered {
 
 impl Drop for Unanswered {
     fn drop(&mut self) {
-        if let Some(id) = self.id.take() {
-            self.book.update(&id, |row| {
-                row.state.lifecycle = CloudAgentLifecycle::Unconfirmed;
-            });
+        let Some(id) = self.id.take() else { return };
+        self.book.change(&id, |row| {
+            row.state.lifecycle = CloudAgentLifecycle::Unconfirmed;
+        });
+        let book = Arc::clone(&self.book);
+        // A host that ends before this is written reads the row as unknown when it starts again.
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => drop(runtime.spawn_blocking(move || book.write())),
+            Err(_) => book.write(),
         }
     }
 }
@@ -178,6 +228,7 @@ mod tests {
             }))
             .unwrap(),
             stream_position: Some(format!("at-{id}")),
+            answered_step: 0,
         }
     }
 
@@ -189,8 +240,10 @@ mod tests {
     fn a_restart_turns_a_waiting_start_into_unknown_and_keeps_the_rest() {
         let dir = tempfile::tempdir().unwrap();
         let book = SessionBook::open(dir.path()).unwrap();
-        book.add(row("a", CloudAgentLifecycle::Submitting)).unwrap();
-        book.add(row("b", CloudAgentLifecycle::Sleeping)).unwrap();
+        book.add_now(row("a", CloudAgentLifecycle::Submitting))
+            .unwrap();
+        book.add_now(row("b", CloudAgentLifecycle::Sleeping))
+            .unwrap();
         drop(book);
         let book = SessionBook::open(dir.path()).unwrap();
         let lost = book.get("a").unwrap();
@@ -225,7 +278,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let book = SessionBook::open(dir.path()).unwrap();
         for id in ["a", "b", "c"] {
-            book.add(row(id, CloudAgentLifecycle::Sleeping)).unwrap();
+            book.add_now(row(id, CloudAgentLifecycle::Sleeping))
+                .unwrap();
         }
         let (first, next) = book.page(None, 2).unwrap();
         assert_eq!(ids(&first), ["c", "b"]);
@@ -242,12 +296,12 @@ mod tests {
         rows.push(row("oldest done", CloudAgentLifecycle::Failed));
         rows.extend((2..MAX_ROWS).map(|n| row(&n.to_string(), CloudAgentLifecycle::Running)));
         *book.rows() = rows;
-        book.add(row("new", CloudAgentLifecycle::Submitting))
+        book.add_now(row("new", CloudAgentLifecycle::Submitting))
             .unwrap();
         assert!(book.get("oldest done").is_none());
         assert!(book.get("unknown").is_some());
         // Every session is open now, so the list grows.
-        book.add(row("newer", CloudAgentLifecycle::Submitting))
+        book.add_now(row("newer", CloudAgentLifecycle::Submitting))
             .unwrap();
         assert_eq!(book.rows().len(), MAX_ROWS + 1);
     }
@@ -257,7 +311,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let book = SessionBook::open(dir.path()).unwrap();
         std::fs::write(dir.path().join("cloud"), "a file in the way").unwrap();
-        assert!(book.add(row("a", CloudAgentLifecycle::Submitting)).is_err());
+        assert!(
+            book.add_now(row("a", CloudAgentLifecycle::Submitting))
+                .is_err()
+        );
         assert!(book.get("a").is_none());
     }
 }

@@ -127,9 +127,16 @@ async fn callers_at_the_same_time_share_one_check() {
     assert_eq!(lab.calls(), 1);
     assert_eq!(access(&a), access(&b));
     assert_eq!(access(&a), access(&c));
+    // One that is not certain is shared too, and asked again afterwards.
+    let web = [repo("web")];
+    let unsure = || lab.ask_slowly(&key, &web, false, second, Ok(Access::UnknownUnverified));
+    tokio::join!(unsure(), unsure(), unsure());
+    assert_eq!(lab.calls(), 2);
+    unsure().await;
+    assert_eq!(lab.calls(), 3);
     // A refresh after that asks again.
     ask(true).await;
-    assert_eq!(lab.calls(), 2);
+    assert_eq!(lab.calls(), 4);
 }
 
 #[tokio::test(start_paused = true)]
@@ -264,10 +271,14 @@ async fn accounts_machines_and_branches_never_share_an_answer() {
 async fn an_account_that_is_refused_reaches_nothing() {
     let (lab, key) = (Lab::default(), key("m", "a"));
     let repos = [repo("app"), repo("web")];
+    lab.ask(&key, &[repo("old")], false, Ok(Access::Accessible))
+        .await;
     let refused = DriverError::AccessRefused("no".into());
     let told = lab.ask(&key, &repos, false, Err(refused)).await;
     assert_eq!(access(&told), vec![Access::ReauthOrInstallNeeded; 2]);
     assert_eq!(told.wait, None);
+    // What it reached before no longer holds.
+    assert_eq!(lab.cache.sizes(), [2]);
 }
 
 #[tokio::test(start_paused = true)]

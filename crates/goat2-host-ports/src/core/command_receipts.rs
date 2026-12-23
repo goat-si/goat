@@ -103,6 +103,9 @@ pub fn is_reserved_write(command: &Command) -> bool {
 /// What a reserved write answers while its outcome is unknown.
 pub fn unknown_write_message(args: &Value) -> &'static str {
     match args.get("type").and_then(Value::as_str) {
+        Some("clean_worktree_build_artifacts") => {
+            "Build output may have been removed. Refresh the worktree list before trying again."
+        }
         Some("issue_write") => {
             "The change may have been applied. Check the issue before trying again."
         }

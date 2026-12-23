@@ -141,6 +141,33 @@ impl Providers {
         Ok(())
     }
 
+    /// Whether a person may still read, stop or steer a session on its account. Pausing an account or turning it off ends
+    /// new work only: its sessions run on at the provider and cost money until they are stopped.
+    pub fn check_cloud_session_account(
+        &self,
+        rule: &CloudAccountRule,
+        instance_id: &str,
+    ) -> Result<(), AccountRefusal> {
+        match self.instance(instance_id).filter(|i| rule.owns(i)) {
+            Some(instance) if rule.has_credential(&instance) => Ok(()),
+            Some(_) => Err(refusal(
+                "credential_missing",
+                format!("Account {instance_id} has no API key saved."),
+            )),
+            None => Err(refusal(
+                "account_not_found",
+                format!("The session's account {instance_id} is no longer on this machine."),
+            )),
+        }
+    }
+
+    /// The program, environment and private home of an account, for a step its caller already allowed.
+    pub fn cloud_target(&self, instance_id: &str) -> Result<ProviderTarget, String> {
+        let instance = (self.instance(instance_id))
+            .ok_or_else(|| format!("provider {instance_id} is not set up in this host"))?;
+        self.target_of(&instance)
+    }
+
     /// The account of cloud work that names none, chosen as for other new work, among the accounts that hold the
     /// credential the provider takes. A provider that takes only keys uses them without asking for a default.
     pub fn select_cloud_account(&self, rule: &CloudAccountRule) -> Result<String, AccountRefusal> {

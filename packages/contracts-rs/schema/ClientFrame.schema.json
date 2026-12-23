@@ -2854,7 +2854,7 @@
           ]
         },
         "remoteUrl": {
-          "description": "The Git remote's address. Absent: the folder has no remote. The host reads the repository from it and never\nanswers or keeps the address, which can hold a credential.",
+          "description": "The Git remote's address. Absent: the folder has no remote. The host reads the repository from it and never\nanswers it. User info, query and fragment are dropped as it is read, because they can hold a credential.",
           "maxLength": 2048,
           "minLength": 1,
           "type": [

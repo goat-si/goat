@@ -160,6 +160,7 @@ async fn a_start_cut_off_by_a_restart_answers_unknown_and_never_runs_again() {
     assert!(start.await.unwrap_err().is_cancelled());
     let repeat = b.host.command(frame("start", spawn())).await.unwrap_err();
     assert_eq!(repeat.reason, "unknown_outcome");
+    assert!(repeat.message.contains("provider"), "{}", repeat.message);
     let after = Arc::new(Runtime::default());
     let installed = after.clone();
     let b = b
@@ -272,6 +273,43 @@ async fn an_older_machine_is_refused_before_anything_is_sent() {
     }
     a.host.shutdown().await;
     server.abort();
+}
+
+/// Two Devin accounts would share one sign-in, so the host gives an added one its own data folder and never changes that.
+#[tokio::test]
+async fn an_added_devin_account_is_marked_when_it_is_saved() {
+    let b = open_test_host("device-b", "Mac B").await;
+    let registry = goat2_host::engine::acp::RegistrySource::new(b.data_dir()).unwrap();
+    b.host.set_acp_registry(registry);
+    let save = |key: &str, id: &str, name: &str| -> ClientFrame {
+        let config = json!({ "source": "local", "commandPath": "/usr/local/bin/devin" });
+        serde_json::from_value(json!({ "type": "set_provider_instance", "reqId": key, "clientRequestId": key,
+            "instanceId": id, "driver": "acpRegistry", "enabled": false, "displayName": name, "config": config }))
+        .unwrap()
+    };
+    let marked = |host: &TestHost| -> Vec<(String, bool)> {
+        let text =
+            std::fs::read_to_string(host.data_dir().join("provider-instances.json")).unwrap();
+        let saved: Value = serde_json::from_str(&text).unwrap();
+        let rows = saved.as_array().or_else(|| saved["instances"].as_array());
+        (rows.expect("the saved accounts").iter())
+            .filter(|row| row["driver"] == "acpRegistry")
+            .map(|row| {
+                let id = row["instanceId"].as_str().unwrap().to_owned();
+                (id, row["ownDataHome"] == true)
+            })
+            .filter(|(id, _)| id.starts_with("devin"))
+            .collect()
+    };
+    let expected = [("devin-a".to_owned(), false), ("devin-b".to_owned(), true)];
+    b.host.command(save("1", "devin-a", "A")).await.unwrap();
+    b.host.command(save("2", "devin-b", "B")).await.unwrap();
+    assert_eq!(marked(&b), expected);
+    // Saving either again keeps its place.
+    b.host.command(save("3", "devin-a", "A2")).await.unwrap();
+    b.host.command(save("4", "devin-b", "B2")).await.unwrap();
+    assert_eq!(marked(&b), expected);
+    b.host.shutdown().await;
 }
 
 #[test]

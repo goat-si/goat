@@ -160,6 +160,17 @@ fn a_named_account_must_be_a_usable_one_of_the_provider() {
         Some(AccountClosedReason::Paused)
     );
     assert!(!paused.takes_work());
+
+    // Its sessions run on until they are stopped, so acting on them asks for less.
+    let session =
+        |id: &str| (f.providers.check_cloud_session_account(&CODEX, id)).map_err(|e| e.reason);
+    for id in ["codex", "paused", "off", "out"] {
+        assert_eq!(session(id), Ok(()), "{id}");
+        assert!(f.providers.cloud_target(id).is_ok(), "{id}");
+    }
+    for id in ["missing", "grok"] {
+        assert_eq!(session(id), Err("account_not_found"), "{id}");
+    }
 }
 
 #[test]

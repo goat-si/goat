@@ -64,7 +64,7 @@ Sites that compile without the new frame and fail at run time, so each has a tes
 | `goat2-host-ws/src/ws_remote/remote_settings.rs` key scope and execution | two machines never share a request key |
 | `goat2-client-core` gate and contract tables, `packages/goat2-client/src/remoteCommandGates.ts` | client parity |
 
-Host-core budget (net lines): option 3, status 3, shared call 12, reads 5, writes 1, lock 1, drop 0, remote surface 7. Total 32 of 40.
+Host-core budget: 36 lines added, 30 removed, net 6 of 40. The text of an unknown outcome now has one home in `command_receipts.rs`.
 
 ## Decisions
 
@@ -133,7 +133,12 @@ Host-core budget (net lines): option 3, status 3, shared call 12, reads 5, write
     home page and no page per session.
 20. **Mobile bindings are untouched.** The Rust client gate knows `cloudAgents`, and the binding always passes false, because a phone never sends a step for
     another machine.
-21. **Address checks cover GOAT's own requests.** A provider's program (`devin`, `grok`, `codex`, `agy`) opens its own connections.
+21. **Pausing an account ends new work only.** Its sessions run on at the provider and cost money, so reading and controlling them needs the account and its
+    credential, and neither a pause nor turning the account off refuses it.
+22. **Answers are ordered.** A control that answers after a later control changes nothing, and a read changes nothing when anything else changed the row
+    meanwhile. A start whose answer names no session counts as unknown, because it could never be read or stopped.
+23. **A remote's address loses its user info, query and fragment while the request is read**, so no credential in it reaches the request cache or another machine.
+24. **Address checks cover GOAT's own requests.** A provider's program (`devin`, `grok`, `codex`, `agy`) opens its own connections.
 
 ## GOAT 1 behaviour
 
@@ -146,6 +151,9 @@ Host-core budget (net lines): option 3, status 3, shared call 12, reads 5, write
 | Register and forget runs started elsewhere, `launchedBy`, tracking states | deferred to Cloud-PR-5 (tools) |
 | Dry run, launch approval, completion webhook | deferred to Cloud-PR-5 |
 | Whether local changes were included | deferred to Cloud-PR-4 with the handoff preview |
+| Separate `succeeded` and `cancelled` states, `progress` and `summary` (`cloudTask.ts:11-14`) | not yet: the spec's states have none. Cloud-PR-2 adds states when a provider reports them, which older clients read |
+| Filtering the run list by provider (`cloudAgents.ts:251`) | deferred to Cloud-PR-4 with the list |
+| The command that repairs a sign-in (`cloudAgents.ts:108`) | the provider settings page already shows it |
 | Least-loaded holder and hub default | dropped, the caller names the machine |
 | One automatic retry | dropped, a start costs money |
 
@@ -184,11 +192,24 @@ Host-core budget (net lines): option 3, status 3, shared call 12, reads 5, write
 |---|---|---|
 | `feat/cloud-agents-pr1-foundation-contracts-acp` | this entry | in progress, base `f3d262c8ada` (2026-12-24) |
 
+## Code Review
+
+Round 1 (independent, `claude-opus-5-6`, commit `ca6da075451`): NEAR-PASS, no P0, one P1, ten P2. The P1 (a paused account blocked stopping its running sessions) is fixed with
+decision 21. P2 fixed: order of controls, a start without an id, a credential cut in half before redaction, an account-wide 403 during a preflight, the port
+check, credentials in a remote's address, file writes on async threads, the text of an unknown start, the Devin mark on import. P2 open: Antigravity's
+automatic choice, below.
+
 ## Verification Proofs
 
 Pending.
 
 ## Open Gaps
+
+- An Antigravity account with a Gemini key is left out of the automatic choice while its Google sign-in is signed out or at its limit, although the key may
+  work. Naming the account skips a limit but not a sign-in the provider closed. Cloud-PR-3 decides this with the driver.
+- No test covers `no_proxy`, because it needs a changed process environment.
+- Rows of unknown sessions are never dropped, so the session file has no hard limit. A row whose session id is known settles when it is read again. One without an id stays until a later PR lets a person forget it.
+- The API hosts of Devin and Codex and the `task_` id format are unproven until their drivers use them.
 
 - The five drivers refuse until Cloud-PR-2 and Cloud-PR-3.
 - No client sends `cloud_agent` until Cloud-PR-4 and Cloud-PR-5 (#7190).

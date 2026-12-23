@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -28,6 +29,8 @@ const READ_BY_DRIVER: &str = "token-from-the-clis-own-file";
 #[derive(Default)]
 struct Accounts {
     none: bool,
+    /// Every account takes no new work.
+    paused: AtomicBool,
 }
 
 fn refusal(reason: &'static str) -> AccountRefusal {
@@ -60,12 +63,22 @@ impl CloudAccounts for Accounts {
     }
     fn check(&self, _: &CloudAccountRule, id: &str) -> Result<(), AccountRefusal> {
         match id {
+            _ if self.paused.load(Ordering::SeqCst) => Err(refusal("account_paused")),
             "one" | "two" => Ok(()),
             "shut" => Err(refusal("account_closed")),
             _ => Err(refusal("account_not_found")),
         }
     }
+    fn check_session(&self, _: &CloudAccountRule, id: &str) -> Result<(), AccountRefusal> {
+        match id {
+            "one" | "two" | "shut" => Ok(()),
+            _ => Err(refusal("account_not_found")),
+        }
+    }
     fn select(&self, _: &CloudAccountRule) -> Result<String, AccountRefusal> {
+        if self.paused.load(Ordering::SeqCst) {
+            return Err(refusal("no_open_account"));
+        }
         Ok("one".into())
     }
     fn target(&self, id: &str) -> Result<ProviderTarget, String> {
@@ -252,6 +265,13 @@ impl Lab {
     }
 }
 
+fn named() -> SessionUpdate {
+    SessionUpdate {
+        session_id: Some("devin-abc123def456".into()),
+        ..SessionUpdate::default()
+    }
+}
+
 fn spawn() -> serde_json::Value {
     json!({ "kind": "spawn", "input": {
         "providerId": "devinCloud", "prompt": "Fix it",
@@ -290,7 +310,9 @@ async fn a_start_is_listed_with_its_account_repository_and_page() {
 #[tokio::test(start_paused = true)]
 async fn a_start_without_an_answer_is_listed_as_unknown() {
     let lost = Err(DriverError::Unconfirmed("The connection was cut.".into()));
-    for (says, takes) in [(lost, 0), (Ok(SessionUpdate::default()), 60)] {
+    // An answer that names no session leaves nothing to read or stop.
+    let unnamed = Ok(SessionUpdate::default());
+    for (says, takes) in [(lost, 0), (unnamed, 0), (Ok(named()), 60)] {
         let lab = lab();
         lab.driver.will(says);
         *lab.driver.takes.lock().unwrap() = Duration::from_secs(takes);
@@ -311,13 +333,17 @@ async fn a_start_without_an_answer_is_listed_as_unknown() {
 #[tokio::test(start_paused = true)]
 async fn a_start_whose_caller_goes_away_is_listed_as_unknown() {
     let lab = lab();
-    lab.driver.will(Ok(SessionUpdate::default()));
+    lab.driver.will(Ok(named()));
     *lab.driver.takes.lock().unwrap() = Duration::from_secs(10);
     let cut = tokio::time::timeout(Duration::from_secs(1), lab.session(spawn())).await;
     assert!(cut.is_err());
     assert_eq!(lab.sessions().await[0].lifecycle, Lifecycle::Unconfirmed);
-    // A restart reads the same.
-    assert!(lab.file().contains(r#""lifecycle":"unknown""#));
+    // The file says the same soon after.
+    let limit = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !lab.file().contains(r#""lifecycle":"unknown""#) {
+        assert!(tokio::time::Instant::now() < limit, "{}", lab.file());
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -445,6 +471,84 @@ async fn a_slow_read_does_not_undo_a_later_step() {
     assert_eq!(read.unwrap().lifecycle, Lifecycle::Expired);
 }
 
+/// A message is sent, then a stop. The stop answers first.
+#[tokio::test(start_paused = true)]
+async fn a_slow_message_does_not_undo_a_later_stop() {
+    let lab = lab();
+    let id = lab.started(Lifecycle::Running).await;
+    let second = Duration::from_secs(1);
+    *lab.driver.takes.lock().unwrap() = second * 5;
+    let send = lab.session(control(&id, json!({ "kind": "send", "text": "hi" })));
+    let stop = async {
+        tokio::time::sleep(second).await;
+        *lab.driver.takes.lock().unwrap() = Duration::ZERO;
+        let says = |lifecycle| {
+            lab.driver.will(Ok(SessionUpdate {
+                lifecycle: Some(lifecycle),
+                ..SessionUpdate::default()
+            }));
+        };
+        says(Lifecycle::Expired);
+        let stopped = lab.session(control(&id, json!({ "kind": "stop" }))).await;
+        says(Lifecycle::Running);
+        stopped
+    };
+    let (sent, stopped) = tokio::join!(send, stop);
+    assert_eq!(stopped.unwrap().lifecycle, Lifecycle::Expired);
+    let sent = sent.unwrap();
+    assert_eq!(
+        (sent.lifecycle, sent.active_run_id),
+        (Lifecycle::Expired, None)
+    );
+    // The next step counts again.
+    let sent = lab
+        .session(control(&id, json!({ "kind": "send", "text": "hi" })))
+        .await;
+    assert_eq!(sent.unwrap().lifecycle, Lifecycle::Running);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_paused_account_starts_nothing_and_its_sessions_can_still_be_stopped() {
+    let lab = lab();
+    let id = lab.started(Lifecycle::Running).await;
+    lab.accounts.paused.store(true, Ordering::SeqCst);
+    assert_eq!(
+        lab.run(spawn()).await.unwrap_err().reason,
+        "no_open_account"
+    );
+    let mut request = spawn();
+    request["input"]["providerInstanceId"] = json!("one");
+    assert_eq!(lab.run(request).await.unwrap_err().reason, "account_paused");
+    assert_eq!(lab.driver.calls(), []);
+    lab.session(json!({ "kind": "session", "id": id, "refresh": true }))
+        .await
+        .unwrap();
+    for step in ["sleep", "stop"] {
+        lab.session(control(&id, json!({ "kind": step })))
+            .await
+            .unwrap();
+    }
+    let called: Vec<_> = lab.driver.calls().into_iter().map(|call| call.0).collect();
+    assert_eq!(called, ["read", "control", "control"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_read_without_an_answer_can_be_repeated() {
+    let lab = lab();
+    let id = lab.started(Lifecycle::Running).await;
+    lab.driver.will(Err(DriverError::Unconfirmed("cut".into())));
+    let read = lab
+        .run(json!({ "kind": "session", "id": id, "refresh": true }))
+        .await;
+    let read = read.unwrap_err();
+    assert!(read.retryable && read.reason == "provider_unreachable");
+    let stop = lab
+        .run(control(&id, json!({ "kind": "stop" })))
+        .await
+        .unwrap_err();
+    assert!(!stop.retryable && stop.reason == "unknown_outcome");
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_session_whose_id_is_not_known_takes_no_control() {
     let lab = lab();
@@ -480,7 +584,7 @@ async fn no_credential_leaves_in_an_answer_an_error_or_the_file() {
         message: Some(READ_BY_DRIVER.into()),
         branch: Some(echo.clone()),
         stream_position: Some(echo),
-        ..SessionUpdate::default()
+        ..named()
     }));
     let mut request = spawn();
     request["input"]["title"] = json!(format!("use {STORED}"));

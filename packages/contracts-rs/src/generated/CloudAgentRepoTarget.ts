@@ -6,6 +6,6 @@
 export type CloudAgentRepoTarget = {
 /**
  * The Git remote's address. Absent: the folder has no remote. The host reads the repository from it and never
- * answers or keeps the address, which can hold a credential.
+ * answers it. User info, query and fragment are dropped as it is read, because they can hold a credential.
  */
 remoteUrl?: string, branch?: string, };

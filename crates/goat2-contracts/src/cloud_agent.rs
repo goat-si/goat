@@ -30,6 +30,23 @@ fn opt_text<'de, const MAX: usize, D: Deserializer<'de>>(d: D) -> Result<Option<
     text::<MAX, D>(d).map(Some)
 }
 
+/// A Git remote's address without what can hold a credential: user info, query and fragment. Dropped while it is read, so
+/// it reaches no cache, log or other machine.
+fn remote_address<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let address = text::<2048, D>(d)?;
+    let Some((scheme, rest)) = address.split_once("://") else {
+        // git@host:owner/name stays. A user part with a password is no such address.
+        let tail = (address.split_once('@')).filter(|(user, _)| user.contains(':'));
+        return Ok(Some(
+            tail.map_or(address.clone(), |(_, tail)| tail.to_owned()),
+        ));
+    };
+    let rest = rest.split(['?', '#']).next().unwrap_or_default();
+    let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    let host = authority.rsplit('@').next().unwrap_or_default();
+    Ok(Some(format!("{scheme}://{host}{path}")))
+}
+
 fn repos<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<CloudAgentRepoTarget>, D::Error> {
     let value = Vec::deserialize(d)?;
     if value.len() > CLOUD_AGENT_MAX_REPOS {
@@ -185,11 +202,11 @@ pub struct CloudAgentProviderOverview {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CloudAgentRepoTarget {
     /// The Git remote's address. Absent: the folder has no remote. The host reads the repository from it and never
-    /// answers or keeps the address, which can hold a credential.
+    /// answers it. User info, query and fragment are dropped as it is read, because they can hold a credential.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "opt_text::<2048, _>"
+        deserialize_with = "remote_address"
     )]
     #[ts(optional)]
     #[schemars(length(min = 1, max = 2048))]

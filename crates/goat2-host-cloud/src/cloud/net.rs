@@ -16,8 +16,8 @@ use crate::drivers::DriverError;
 
 /// The largest JSON answer a driver reads.
 const MAX_JSON: usize = 4 * 1024 * 1024;
-/// How much of a refusal's text is kept.
-const MAX_ERROR_TEXT: usize = 2 * 1024;
+/// How much of a refusal is read. The dispatcher shortens it after redaction, so a credential is never cut in half first.
+const MAX_ERROR_TEXT: usize = 64 * 1024;
 
 /// An address on the provider's list, and the public addresses its host has now. Connect only to these.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,6 +48,14 @@ pub async fn pin(
     pinned(url, addrs)
 }
 
+/// Connects to the checked addresses only, directly, and follows no redirect.
+fn client(target: &PinnedTarget) -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .resolve_to_addrs(&target.host, &target.addrs)
+}
+
 /// HTTP for one driver call. Every request ends at the call's deadline.
 #[derive(Debug, Clone)]
 pub struct CloudHttp {
@@ -65,12 +73,7 @@ impl CloudHttp {
             tracing::warn!(?why, "a cloud provider address was refused");
             DriverError::Refused("The provider's address could not be used.".into())
         })?;
-        let client = reqwest::Client::builder()
-            .https_only(true)
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .resolve_to_addrs(&target.host, &target.addrs)
-            .build()
+        let client = (client(&target).https_only(true).build())
             .map_err(|_| DriverError::Refused("The connection could not be set up.".into()))?;
         let left = self.deadline.saturating_duration_since(Instant::now());
         Ok(client.request(method, target.url).timeout(left))
@@ -154,7 +157,7 @@ fn failure(status: StatusCode, retry_after: Option<Duration>, body: &str) -> Dri
             retry_after,
             message,
         },
-        500.. => DriverError::Unconfirmed(message),
+        408 | 500.. => DriverError::Unconfirmed(message),
         _ => DriverError::Refused(message),
     }
 }
@@ -217,6 +220,41 @@ mod tests {
         );
         assert!(matches!(of(503, minute), DriverError::RateLimited { .. }));
         assert!(matches!(of(502, None), DriverError::Unconfirmed(_)));
+        assert!(matches!(of(408, None), DriverError::Unconfirmed(_)));
+    }
+
+    /// The name resolves nowhere near this listener, so an answer proves the pinned address was used. The second address
+    /// is the same listener: a followed redirect would come back as a 200.
+    #[tokio::test]
+    async fn a_request_goes_to_the_pinned_address_and_follows_no_redirect() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            for answer in [
+                "HTTP/1.1 302 Found\r\nlocation: /next\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+                "HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+            ] {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = [0; 1024];
+                let _ = stream.read(&mut request).await.unwrap();
+                stream.write_all(answer.as_bytes()).await.unwrap();
+            }
+        });
+        let target = PinnedTarget {
+            url: Url::parse(&format!("http://api.devin.invalid:{}/v1", addr.port())).unwrap(),
+            host: "api.devin.invalid".into(),
+            addrs: vec![addr],
+        };
+        let http = CloudHttp::new(
+            CloudAgentProviderIdKnown::Devin,
+            Instant::now() + Duration::from_secs(10),
+        );
+        let request = client(&target).build().unwrap().get(target.url);
+        let refused = http.send(request).await.err();
+        let expected = DriverError::Refused("The provider answered 302.".into());
+        assert_eq!(refused, Some(expected));
+        server.abort();
     }
 
     #[test]

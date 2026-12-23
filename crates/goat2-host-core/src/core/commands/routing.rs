@@ -369,7 +369,6 @@ pub(super) fn spawn_memory_command_task(
             host: &owned_host,
             key: &key,
             answered: Some(answered),
-            issue_write: false,
             persist_unknown_on_drop: false,
             unknown_on_drop: true,
         };
@@ -435,7 +434,6 @@ pub(super) fn spawn_change_or_send_task(
             host: &owned_host,
             key: &task_key,
             answered: Some(answered),
-            issue_write: false,
             persist_unknown_on_drop: false,
             unknown_on_drop: true,
         };
