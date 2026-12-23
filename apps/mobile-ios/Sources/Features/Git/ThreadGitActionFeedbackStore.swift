@@ -46,7 +46,7 @@ public final class ThreadGitActionFeedbackStore {
     private var statusRevisionByThread: [GoatThreadRef: UInt64] = [:]
 
     /// What somebody typed for a pull request that is not created yet, so a failure does not lose it.
-    @ObservationIgnored var pullRequestDrafts: [GoatThreadRef: ThreadGitPullRequestDraft] = [:]
+    @ObservationIgnored var pullRequestDrafts: [GoatThreadRef: (branch: String?, draft: ThreadGitPullRequestDraft)] = [:]
 
     @ObservationIgnored private var nextTokenCounter: UInt64 = 0
     @ObservationIgnored private var generationByThread: [GoatThreadRef: UInt64] = [:]

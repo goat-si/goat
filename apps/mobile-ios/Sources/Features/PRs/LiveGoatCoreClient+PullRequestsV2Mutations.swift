@@ -56,9 +56,10 @@ extension LiveGoatCoreClient {
     /// Whether the host compares the commit itself. It refuses a merge that names a commit where its forge cannot
     /// (pr_writes_authorization.rs). Without an answer the commit is sent, so nothing unseen gets merged.
     private func hostChecksHead(of target: GoatPullRequestTarget, method: PrMergeMethod) async -> Bool {
-        guard let (panel, cwd, _) = try? prTargetContext(target),
+        guard let (panel, cwd, rawThreadID) = try? prTargetContext(target),
               let raw = try? await performPullRequestRPC(
-                  panel: panel, method: "pull_request_capabilities", payload: ["cwd": cwd, "pullRequest": pullRequestWireTarget(target)]
+                  panel: panel, method: "pull_request_capabilities",
+                  payload: ["cwd": cwd, "pullRequest": pullRequestWireTarget(target)], threadID: rawThreadID
               ),
               let root = LiveGoatCoreClientProjections.parseJSONObject(raw),
               let capabilities = (root["pullRequestCapabilities"] as? [String: Any] ?? root)["capabilities"] as? [String: Any]

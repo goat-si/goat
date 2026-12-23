@@ -263,6 +263,51 @@ final class Build26GitPrsIssuesTests: XCTestCase {
         XCTAssertEqual(model.detail?.entry.headSha, "bbbbbbb2", "the new commit shows")
     }
 
+    /// A pull request on another computer goes through a thread there. The host refuses every call that names none.
+    func testMergeOnAPeerAsksThroughItsThread() async throws {
+        let harness = try await makeHarness()
+        let machine = ["nodeId": "peernode26b26ident", "name": "Peer Mac"]
+        let socket = harness.bridge.base.openedSockets.first { $0.nodeID == "node-b26-hub" }?.socketID ?? "sock-\(Self.hubEnvID)"
+        let frames: [[String: Any]] = [
+            ["type": "fleet", "machines": [[
+                "penNodeId": "peernode26b26ident",
+                "status": ["machine": machine, "state": "online", "enabled": true, "hidden": false, "link": ["direct": false]] as [String: Any],
+            ] as [String: Any]]],
+            ["type": "projects", "machine": machine, "projects": [
+                ["id": "proj-far", "title": "far", "workspaceRoot": "/Users/far/app", "isGitRepository": true] as [String: Any],
+            ]],
+            ["type": "card_changed", "card": [
+                "id": "thr-far", "title": "Far", "projectId": "proj-far", "appliedSeq": 1, "updatedAt": "2026-12-23T00:00:00Z",
+                "machine": machine, "workspace": ["root": "/Users/far/app", "branch": "f"],
+            ] as [String: Any]],
+        ]
+        for frame in frames {
+            harness.bridge.base.emitInboundFrame(environmentID: Self.hubEnvID, socketID: socket, rawJSON: Self.json(frame))
+        }
+        await harness.client.waitForDrainIdle()
+        let detail = Self.detailJSON(head: "aaaaaaa1")
+        let permissions = Self.json(["pullRequestCapabilities": ["capabilities": ["actions": ["merge"], "mergeMethods": ["squash"]]]])
+        harness.bridge.base.rpcResponder = { method, params in
+            let call = LiveGoatCoreClientProjections.parseJSONObject(params) ?? [:]
+            if call["machine"] != nil, call["threadId"] == nil { return (false, nil, "remote panel request requires threadId") }
+            return (true, method == "pull_request_get" ? detail : method == "pull_request_capabilities" ? permissions : "{}", nil)
+        }
+        let target = GoatPullRequestTarget(
+            environmentId: "peernode26b26ident", projectId: "proj-far", repository: "team/app", number: 77, host: "bitbucket.org",
+            threadId: HostScopedThreadID.format(environmentID: "peernode26b26ident", threadID: "thr-far")
+        )
+        _ = try await harness.client.runPullRequestAction(target: target, action: .merge(method: .squash, headSha: "aaaaaaa1"))
+        let calls = harness.bridge.recorded.filter { $0.method.hasPrefix("pull_request_") }.map { ($0.method, Self.object($0.paramsJSON)) }
+        XCTAssertTrue(calls.contains { $0.0 == "pull_request_capabilities" })
+        for (method, call) in calls {
+            XCTAssertEqual(call["threadId"] as? String, "thr-far", method)
+            XCTAssertEqual((call["machine"] as? [String: Any])?["nodeId"] as? String, "peernode26b26ident", method)
+        }
+        let input = try XCTUnwrap(actionInputs(harness.bridge).first)
+        XCTAssertEqual(input["action"] as? String, "merge")
+        XCTAssertNil(input["headSha"], "Bitbucket cannot check it")
+    }
+
     // MARK: - D4-NEW-10: one cursor per project
 
     /// Project goat has three pages, pen has two and docs has one.
@@ -569,13 +614,13 @@ final class Build26GitPrsIssuesTests: XCTestCase {
     func testAFailedCreateKeepsWhatWasTyped() async throws {
         let harness = try await makeHarness()
         let store = ThreadGitActionFeedbackStore()
-        let status = ThreadGitStatusSnapshot(
-            isRepo: true, refName: "feature/b26", isDefaultRef: false, hasPrimaryRemote: true, hasUpstream: true,
+        func status(_ branch: String) -> ThreadGitStatusSnapshot { ThreadGitStatusSnapshot(
+            isRepo: true, refName: branch, isDefaultRef: false, hasPrimaryRemote: true, hasUpstream: true,
             hasWorkingTreeChanges: false, workingTreeFiles: [], aheadCount: 1, behindCount: 0,
             capabilities: ThreadGitCapabilities(canWriteSourceControl: true, canChangeThreadBranch: true, canManageBranchRefs: true)
-        )
-        func model() -> GitOverviewViewModel {
-            GitOverviewViewModel(thread: thread, client: harness.client, feedbackStore: store, initialStatus: status)
+        ) }
+        func model(on branch: String = "feature/b26") -> GitOverviewViewModel {
+            GitOverviewViewModel(thread: thread, client: harness.client, feedbackStore: store, initialStatus: status(branch))
         }
         let draft = ThreadGitPullRequestDraft(title: "Fix login", body: "Long text")
         harness.bridge.base.rpcResponder = { method, _ in
@@ -584,6 +629,7 @@ final class Build26GitPrsIssuesTests: XCTestCase {
         }
         await model().createPullRequest(draft)
         XCTAssertEqual(model().pullRequestDraft, draft, "the form opens with the text again")
+        XCTAssertEqual(model(on: "feature/other").pullRequestDraft, ThreadGitPullRequestDraft(), "the text belongs to its branch")
     }
 
     // MARK: - DV-05: labels and assignees of an existing issue

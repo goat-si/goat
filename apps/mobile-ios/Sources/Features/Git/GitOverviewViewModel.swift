@@ -376,10 +376,13 @@ public final class GitOverviewViewModel {
         return outcome
     }
 
-    var pullRequestDraft: ThreadGitPullRequestDraft { feedbackStore.pullRequestDrafts[thread] ?? ThreadGitPullRequestDraft() }
+    var pullRequestDraft: ThreadGitPullRequestDraft {
+        guard let kept = feedbackStore.pullRequestDrafts[thread], kept.branch == status?.refName else { return ThreadGitPullRequestDraft() }
+        return kept.draft
+    }
 
     func createPullRequest(_ draft: ThreadGitPullRequestDraft) async {
-        feedbackStore.pullRequestDrafts[thread] = draft
+        feedbackStore.pullRequestDrafts[thread] = (status?.refName, draft)
         if await runAction(ThreadGitActionRequest(action: .createPR, pullRequest: draft)) != nil {
             feedbackStore.pullRequestDrafts[thread] = nil
         }
