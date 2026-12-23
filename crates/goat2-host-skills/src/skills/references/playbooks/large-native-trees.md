@@ -16,3 +16,5 @@ Use this playbook when `app.observe()` hits `tree_limit`, returns `truncated: tr
 ## 3. Stable addressing
 - Prefer `{ id }` (language-independent accessibility identifier) or `obs.ref(n)` handles across awaits rather than raw numbers when list rows shift dynamically.
 - Request `await app.observe({ diff: false })` only when you need fresh complete numbering after heavy DOM/tree churn.
+- Verify each step with `await app.observe({ mode: "diff", deltaOnly: true })`: it returns only the `added`, `changed` and `removed` nodes of a large window. Every read after input walks the window again, so it saves tokens there, not time. Repeated with no input in between, `basis: "notifications"` with `unchanged: true` skips the walk, for at most 1,000 ms after a tree read, and says only that the app reported no change.
+- If it returns `resetReason`, the read could not be compared or most rows changed, and `text` holds the ordinary read.

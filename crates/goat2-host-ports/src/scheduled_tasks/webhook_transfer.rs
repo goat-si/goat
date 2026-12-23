@@ -39,7 +39,7 @@ const SELECT_TASK_COLUMNS: &str = "
     notification_policy, next_run_at_ms, last_run_status, last_run_json, recent_runs_json,
     last_run_error, run_count, last_run_at_ms, webhook_token, webhook_secret_digest,
     webhook_signature_secret_ref, creator_model_selection_json, creator_runtime_mode, creator_cwd,
-    created_at_ms, updated_at_ms, timing_json, gate_script, gate_timeout_ms
+    created_at_ms, updated_at_ms, timing_json, gate_script, gate_timeout_ms, expires_at_ms
 ";
 /// Every column of a `webhook_deliveries` row, the stored request (inspection, capture, replay) included.
 const SELECT_DELIVERY_COLUMNS: &str = "id, task_id, received_at_ms, method, content_type, body_bytes, outcome, \
@@ -546,9 +546,9 @@ fn insert_task(tx: &Transaction<'_>, task: &TaskRecord) -> Result<(), ScheduleEr
             notification_policy, next_run_at_ms, last_run_status, last_run_json, recent_runs_json, \
             last_run_error, run_count, last_run_at_ms, webhook_token, webhook_secret_digest, \
             webhook_signature_secret_ref, creator_model_selection_json, creator_runtime_mode, creator_cwd, \
-            created_at_ms, updated_at_ms, timing_json, gate_script, gate_timeout_ms \
+            created_at_ms, updated_at_ms, timing_json, gate_script, gate_timeout_ms, expires_at_ms \
          ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, \
-                   ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)",
+                   ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28)",
         params![
             task.id,
             task.project_id,
@@ -577,6 +577,7 @@ fn insert_task(tx: &Transaction<'_>, task: &TaskRecord) -> Result<(), ScheduleEr
             timing_json,
             task.gate_script,
             task.gate_timeout_ms.and_then(|value| i64::try_from(value).ok()),
+            task.expires_at_ms,
         ],
     )
     .map_err(db_err)?;
@@ -673,6 +674,7 @@ fn row_to_task(row: &Row<'_>) -> Result<TaskRecord, ScheduleError> {
             .unwrap_or_default(),
         gate_script: row.get(25).map_err(db_err)?,
         gate_timeout_ms: gate_timeout.and_then(|value| u64::try_from(value).ok()),
+        expires_at_ms: row.get(27).map_err(db_err)?,
     })
 }
 
@@ -753,6 +755,9 @@ struct TaskRecordWire {
     gate_script: Option<String>,
     gate_timeout_ms: Option<u64>,
     timing: StoredTiming,
+    /// Absent without an end, so an older machine refuses only a routine that has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    expires_at_ms: Option<i64>,
     created_at_ms: i64,
     updated_at_ms: i64,
 }
@@ -785,6 +790,7 @@ impl From<&TaskRecord> for TaskRecordWire {
             gate_script: task.gate_script.clone(),
             gate_timeout_ms: task.gate_timeout_ms,
             timing: task.timing.clone(),
+            expires_at_ms: task.expires_at_ms,
             created_at_ms: task.created_at_ms,
             updated_at_ms: task.updated_at_ms,
         }
@@ -819,6 +825,7 @@ impl From<TaskRecordWire> for TaskRecord {
             gate_script: task.gate_script,
             gate_timeout_ms: task.gate_timeout_ms,
             timing: task.timing,
+            expires_at_ms: task.expires_at_ms,
             created_at_ms: task.created_at_ms,
             updated_at_ms: task.updated_at_ms,
         }

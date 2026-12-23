@@ -13,6 +13,49 @@ use crate::unix_paths::is_symlink_loop_error;
 /// Most links followed for one path, as in the kernel.
 const MAX_LINKS: usize = 40;
 
+/// Where macOS mounts the volume of all data. Its folders also appear under `/`, so `/Users` and
+/// `/System/Volumes/Data/Users` are one folder, and `canonicalize` keeps whichever name it was given.
+const MACOS_DATA_VOLUME: &str = "/System/Volumes/Data";
+
+/// `path` without links and, on macOS, without [MACOS_DATA_VOLUME]. Every path of a plan goes through this, because
+/// they are compared as text.
+pub(super) fn real_path(path: &Path) -> io::Result<PathBuf> {
+    let real = std::fs::canonicalize(path)?;
+    if cfg!(target_os = "macos")
+        && let Ok(rest) = real.strip_prefix(MACOS_DATA_VOLUME)
+        && let Ok(short) = std::fs::canonicalize(Path::new("/").join(rest))
+        && folder_id(&short).is_some_and(|id| folder_id(&real) == Some(id))
+    {
+        return Ok(short);
+    }
+    Ok(real)
+}
+
+fn folder_id(path: &Path) -> Option<(u64, u64)> {
+    let meta = path.symlink_metadata().ok()?;
+    Some((meta.dev(), meta.ino()))
+}
+
+/// Whether `path` is `folder` or lies in it. Both must be resolved.
+pub(super) fn holds(folder: &Path, path: &Path) -> bool {
+    let on_data_volume = || {
+        let rest = path.strip_prefix("/").unwrap_or(path);
+        Path::new(MACOS_DATA_VOLUME).join(rest).starts_with(folder)
+    };
+    path.starts_with(folder) || (cfg!(target_os = "macos") && on_data_volume())
+}
+
+/// Whether `path` lies in `folder`, also when one folder on the way has a second name (a bind mount).
+pub(super) fn is_inside(path: &Path, folder: &Path) -> bool {
+    let id = folder_id(folder);
+    path != folder
+        && (holds(folder, path)
+            || path
+                .ancestors()
+                .skip(1)
+                .any(|above| id.is_some() && folder_id(above) == id))
+}
+
 /// What is at a path now.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Found {
@@ -32,14 +75,14 @@ pub(super) fn is_missing(err: &io::Error) -> bool {
 }
 
 pub(super) fn find(path: &Path) -> io::Result<Found> {
-    let err = match std::fs::canonicalize(path) {
+    let err = match real_path(path) {
         Ok(real) => return Ok(Found::At(real)),
         Err(err) => err,
     };
     if path.symlink_metadata().is_ok_and(|meta| meta.is_symlink())
         && let (Some(parent), Some(name)) = (path.parent(), path.file_name())
     {
-        return Ok(Found::BrokenLink(std::fs::canonicalize(parent)?.join(name)));
+        return Ok(Found::BrokenLink(real_path(parent)?.join(name)));
     }
     // A loop among the folders above leads nowhere for anyone.
     if is_missing(&err) || is_symlink_loop_error(&err) {

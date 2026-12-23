@@ -64,6 +64,7 @@ async fn headless_tabs_are_listed_and_closed() {
     assert_eq!(listed[0].owner.as_str(), "agent");
     let close = ScreenTabRequest::Close {
         tab_ref: tab.clone(),
+        by_person: None,
     };
     let _ = port.send(&thread(), close, soon()).await;
     assert_eq!(closed_ids(&mut changes), [tab.tab_id.as_str()]);

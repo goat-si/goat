@@ -4,6 +4,7 @@
   "browser.annotationOther": "{count} annotations",
   "browser.annotationsToSend": "Annotations d’aperçu à envoyer",
   "browser.ask": "Demander",
+  "browser.bridge.uninstallConfirm": "Désinstaller le pont ? GOAT a besoin de son enregistrement pour utiliser les onglets de votre navigateur. Il sera supprimé pour {browsers}. Les enregistrements des autres installations GOAT sont conservés.",
   "browser.captureFailed": "Impossible de prendre une capture",
   "browser.clipboardUnavailable": "API du presse-papiers indisponible.",
   "browser.copied": "Copié !",

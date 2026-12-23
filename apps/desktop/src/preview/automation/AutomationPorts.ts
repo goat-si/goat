@@ -24,8 +24,11 @@ import { admitLeaseCall, AUTOMATION_PORT_VERSION, CDP_ALLOWED_EVENTS, createBoun
 import { MAX_AGENT_TABS, MAX_AGENT_TABS_PER_THREAD, runtimeTabIdFor, type AgentTabRenderer, type AutomationCdpSession, type AutomationTabSource } from "./AutomationPortsContract.ts";
 import { createLogCollectors, LOG_TIMESTAMP_THRESHOLD_MS } from "./AutomationPortLogs.ts";
 import type { AgentTab } from "./AutomationAgentTab.ts";
+import { createAgentTabLookups, refOf, stateEvent } from "./AutomationAgentTabLookups.ts";
 import { createAgentTabSleep } from "./AutomationAgentTabSleep.ts";
+import { createPersonTabs } from "./AutomationPersonTabs.ts";
 import { EffectRefusedError } from "./AutomationRoutes.ts";
+import { pageFavicon } from "./AutomationTabFavicon.ts";
 import { createAgentActivityTracker, finalizeAgentTabOpen } from "./AutomationTabReadiness.ts";
 import { importLocalStorageInIsolatedWorld, type LocalStorageImportInput } from "./localStorageImport.ts";
 import { dispatchVirtualClipboardPaste, type VirtualClipboardPasteInput } from "./virtualClipboardPaste.ts";
@@ -71,7 +74,7 @@ export function createAutomationPorts(deps: {
   });
   /** runtime tab id -> agent tab. */
   const agentTabs = new Map<string, AgentTab>();
-  const emulation = createAgentScopeKeeper({ tabs: deps.tabs, tabOf: (id) => agentTabs.get(id), tabIds: () => agentTabs.keys(), egress: deps.egress });
+  const emulation = createAgentScopeKeeper({ tabs: deps.tabs, tabOf: (id) => agentTabs.get(id) ?? personTabs.releasingTab(id), tabIds: () => agentTabs.keys(), egress: deps.egress });
   const listeners = new Set<(event: AutomationEvent, threadKey: string) => void>();
   /** Opens waiting for their guest: runtime tab id -> settle. */
   const pendingOpens = new Map<string, (tab: AgentTab) => void>();
@@ -89,52 +92,51 @@ export function createAutomationPorts(deps: {
   const heldInput = createHeldInputTracker();
   /** Idle agent tabs may hibernate; the agent's next step wakes them (AutomationAgentTabSleep.ts). */
   const sleep = createAgentTabSleep({ agentTabs, now, state: (id) => deps.tabs.state(id), ...(deps.tabs.guestPartition ? { guestPartition: (id: string) => deps.tabs.guestPartition?.(id) ?? null } : {}), busy: (id) => pendingOpens.has(id) || pendingInitialCommits.has(id) || heldInput.hasLiveLease(id) || heldInput.busy(id), fenced: (id) => fence.hasTabFence(id), ...(deps.renderer.wake ? { wake: deps.renderer.wake } : {}),
-    dropGuest: (id, tab) => { tab.logs?.stop(); tab.logs = undefined; tab.network = undefined; pendingLogs.delete(id); emulation.drop(tab); clearLiveControlTab(id); collabGuards.clearTab(id); },
-    closeTab: (id, tab) => { deps.renderer.close({ threadKey: tab.threadKey, tabId: tab.tabId }); finalizeClosedTab(id, tab, deps.tabs.state(id)); } });
+    dropGuest: (id, tab) => { tab.logs?.stop(); tab.logs = undefined; tab.network = undefined; tab.networkIdle = undefined; pendingLogs.delete(id); emulation.drop(tab); clearLiveControlTab(id); collabGuards.clearTab(id); },
+    closeTab: (id, tab) => { if (tab.claim) return personTabs.release(id); deps.renderer.close({ threadKey: tab.threadKey, tabId: tab.tabId }); finalizeClosedTab(id, tab, deps.tabs.state(id)); } });
   /** Per-popup navigation listener cleanups keyed by popup runtime tabId. */
   const popupCleanups = new Map<string, () => void>();
-  const refOf = (runtimeTabId: string, tab: Pick<AgentTab, "threadKey" | "generation">): AgentTabRef => ({ threadId: tab.threadKey, tabId: runtimeTabId, generation: tab.generation });
-  const stateEvent = (runtimeTabId: string, tab: AgentTab, state: DesktopPreviewTabState | null, reset?: SurfaceResetReason, ownerReport = true) => {
-    const nav = state ? toAutomationNavState(state.navStatus, state) : { phase: "idle" as const, canGoBack: false, canGoForward: false };
-    return {
-      kind: "state",
-      ref: refOf(runtimeTabId, tab),
-      surfaceGeneration: tab.surfaceGeneration,
-      controller: tab.controller,
-      ...(ownerReport ? {} : { ownerReport: false }),
-      nav,
-      ...(reset ? { reset } : {}),
-    } satisfies AutomationEvent;
-  };
   const emit = (...args: Parameters<typeof stateEvent>) => {
     const [runtimeTabId, tab] = args, event = stateEvent(...args);
     for (const listener of [...listeners]) listener(event, tab.threadKey);
     emulation.afterState(runtimeTabId, tab);
   };
-  const finalizeClosedTab = (runtimeTabId: string, tab: AgentTab, state: DesktopPreviewTabState | null) => {
+  /** The agent's hold on a tab ends: the page is gone, or (stillOpen) the person keeps it and only its secret fence stays. */
+  const finalizeClosedTab = (runtimeTabId: string, tab: AgentTab, state: DesktopPreviewTabState | null, stillOpen = false) => {
     if (tab.closed) return;
-    tab.closed = true; tab.asleep = undefined; sleep.forget(runtimeTabId);
+    if (!stillOpen) tab.closed = true;
+    tab.asleep = undefined; sleep.forget(runtimeTabId);
     const cleanupPopup = popupCleanups.get(runtimeTabId);
     if (cleanupPopup) { popupCleanups.delete(runtimeTabId); cleanupPopup(); }
     tab.remoteHumanTakeover = false;
-    emulation.drop(tab);
+    if (!stillOpen) { emulation.drop(tab); fence.onTabClosed(runtimeTabId); }
     clearLiveControlTab(runtimeTabId);
-    fence.onTabClosed(runtimeTabId);
     collabGuards.clearTab(runtimeTabId);
     tab.logs?.stop();
     tab.logs = undefined;
     pendingLogs.delete(runtimeTabId);
     ledger.forThread(tab.threadKey).forgetTab(runtimeTabId);
-    emit(runtimeTabId, tab, state, "closed");
+    // The page lives on, so its leases end as a lost hold: that lets go of pressed buttons and keys, which "closed" does not.
+    if (stillOpen) { tab.controller = "none"; emit(runtimeTabId, tab, state, undefined, false); }
+    // Out of the registry first: whoever hears of it finds the person's rules back.
     agentTabs.delete(runtimeTabId);
+    emit(runtimeTabId, tab, state, "closed");
     activity.clearTab(runtimeTabId);
     const settle = pendingOpens.get(runtimeTabId);
     if (settle) { pendingOpens.delete(runtimeTabId); settle(tab); }
     const settleCommit = pendingInitialCommits.get(runtimeTabId);
     if (settleCommit) { pendingInitialCommits.delete(runtimeTabId); settleCommit(); }
   };
+  const personTabs = createPersonTabs({
+    tabs: deps.tabs, renderer: deps.renderer, agentTabs, sessions, now, isDestroyed: () => destroyed, refOf, egress: deps.egress,
+    opened: (id, tab, state) => { emit(id, tab, state, "opened"); tab.logsStarting = true; void startLogs(id, tab).finally(() => (tab.logsStarting = false)); },
+    detach: (id, tab) => finalizeClosedTab(id, tab, deps.tabs.state(id), true),
+    clearPage: async (id) => (await emulation.routes.clear(id)) && (await emulation.requestClear(id)),
+    dropPage: emulation.drop,
+  });
   const offTabs = deps.tabs.subscribe((runtimeTabId, state) => {
     const tab = agentTabs.get(runtimeTabId);
+    if (tab === undefined && deps.tabs.state(runtimeTabId) === null) fence.onTabClosed(runtimeTabId); // a released tab keeps its fence until it closes
     if (tab === undefined || tab.closed) return;
     tab.seen = true;
     // A closed tab is gone from the store; its last event is the closed one.
@@ -184,7 +186,7 @@ export function createAutomationPorts(deps: {
         if (state.webContentsId !== tab.webContentsId) fence.onGuestReplaced(runtimeTabId); // a crashed guest keeps its history, and a failed-closed fence
         collabGuards.clearTab(runtimeTabId);
         // A new guest: a new collector (the old one's entries belong to the old page).
-        tab.logs?.stop(); tab.logs = undefined; tab.network = undefined;
+        tab.logs?.stop(); tab.logs = undefined; tab.network = undefined; tab.networkIdle = undefined;
         emulation.drop(tab);
         pendingLogs.delete(runtimeTabId);
       } else reset = "opened";
@@ -269,6 +271,8 @@ export function createAutomationPorts(deps: {
     };
     const live = (ref: AgentTabRef): { tab: AgentTab; state: DesktopPreviewTabState } | AutomationRefusal =>
       liveWithOwner(ref, false);
+    /** Asked right before a page call that waited: the tab may have closed, been given back or got a new guest meanwhile. */
+    const held = (ref: AgentTabRef) => (): boolean => agentTabs.get(ref.tabId)?.generation === ref.generation;
     /** Reserve, run, settle: a throw after dispatch began answers unknown (it may have reached the page). */
     const effect = async (
       requestId: string,
@@ -432,7 +436,7 @@ export function createAutomationPorts(deps: {
         }
         const loopbackOrigin = canonicalLoopbackOrigin(checkedUrl.normalized);
         const openAt = now();
-        const tab: AgentTab = { threadKey, tabId, seen: false, generation: 1, surfaceGeneration: 0, controller: "agent", humanInputActive: false, webContentsId: null, url: null, authorizedLoopbackOrigin: loopbackOrigin, inFlightAgentNavOrigin: loopbackOrigin, closed: false, kept: false, lastTouchAt: openAt, lastEffectStartedAt: openAt };
+        const tab: AgentTab = { threadKey, tabId, origin: "agent", seen: false, generation: 1, surfaceGeneration: 0, controller: "agent", humanInputActive: false, webContentsId: null, url: null, authorizedLoopbackOrigin: loopbackOrigin, inFlightAgentNavOrigin: loopbackOrigin, closed: false, kept: false, lastTouchAt: openAt, lastEffectStartedAt: openAt };
         agentTabs.set(runtimeTabId, tab);
         const startedAt = deadlineClock();
         const attached = new Promise<AgentTab>((resolve) => pendingOpens.set(runtimeTabId, resolve));
@@ -486,6 +490,7 @@ export function createAutomationPorts(deps: {
       async closeAgentTab(requestId, ref, options) {
         const checked = liveWithOwner(ref, false, true); // a sleeping tab closes without waking
         if ("kind" in checked) return checked;
+        if (checked.tab.origin === "person" && options?.byPerson !== true) return refusal("user_owned_tab", "The person opened this tab; only they close it.");
         const deadlineAt = options?.deadlineAt;
         return effect(
           requestId,
@@ -524,12 +529,12 @@ export function createAutomationPorts(deps: {
           async () => {
             if (fence.hasTabFence(ref.tabId)) await fence.learnCurrentDoc(ref.tabId, readDoc);
             // A cancel or the deadline can land while the document is read: check again before the tab moves.
-            if (relayDeadlinePassed(requestId, deadlineAt)) throw new DispatchExpiredError();
+            if (relayDeadlinePassed(requestId, deadlineAt) || !held(ref)()) throw new DispatchExpiredError();
             const loopbackOrigin = canonicalLoopbackOrigin(checkedUrl.normalized);
             checked.tab.authorizedLoopbackOrigin = loopbackOrigin;
             checked.tab.inFlightAgentNavOrigin = loopbackOrigin;
             try {
-              await deps.tabs.navigate(ref.tabId, url, deadlineAt);
+              await deps.tabs.navigate(ref.tabId, url, deadlineAt, held(ref));
             } finally {
               if (checked.tab.inFlightAgentNavOrigin === loopbackOrigin) checked.tab.inFlightAgentNavOrigin = null;
               if (fence.hasTabFence(ref.tabId)) await fence.learnCurrentDoc(ref.tabId, readDoc);
@@ -551,9 +556,9 @@ export function createAutomationPorts(deps: {
           async () => {
             if (fence.hasTabFence(ref.tabId)) await fence.learnCurrentDoc(ref.tabId, readDoc);
             // A cancel or the deadline can land while the document is read: check again before the tab moves.
-            if (relayDeadlinePassed(requestId, deadlineAt)) throw new DispatchExpiredError();
+            if (relayDeadlinePassed(requestId, deadlineAt) || !held(ref)()) throw new DispatchExpiredError();
             try {
-              await (direction === "back" ? deps.tabs.goBack(ref.tabId, deadlineAt) : deps.tabs.goForward(ref.tabId, deadlineAt));
+              await (direction === "back" ? deps.tabs.goBack(ref.tabId, deadlineAt, held(ref)) : deps.tabs.goForward(ref.tabId, deadlineAt, held(ref)));
             } finally {
               if (fence.hasTabFence(ref.tabId)) await fence.learnCurrentDoc(ref.tabId, readDoc);
             }
@@ -860,7 +865,7 @@ export function createAutomationPorts(deps: {
       },
       ...actions,
       ...createInspectActions({
-        threadKey, tabs: deps.tabs, sessions, fence, effect, live, requestEmulationClear: emulation.requestClear,
+        threadKey, tabs: deps.tabs, sessions, fence, effect, live, now, requestEmulationClear: emulation.requestClear,
         startRecording: (id) => { const t = agentTabs.get(id); return t ? startLogs(id, t) : Promise.resolve("unavailable" as const); },
         consoleErrorsOf: async (id) => {
           await agentTabs.get(id)?.logs?.enableConsole();
@@ -868,19 +873,20 @@ export function createAutomationPorts(deps: {
         },
       }),
       ...createLeapfrogActions({ threadKey, tabs: deps.tabs, sessions, fence, effect, live, agentTabs, routes: emulation.routes, now, startRecording: (id) => { const t = agentTabs.get(id); return t ? startLogs(id, t) : Promise.resolve("unavailable" as const); } }),
-      ...createAutomationPopupActions({
+      ...personTabs.actions(threadKey, () => disposed || destroyed, createAutomationPopupActions({
         threadKey, isDisposed: () => disposed || destroyed, agentTabs, sessions, refOf,
         ...(deps.tabs.listPopups ? { listPopups: deps.tabs.listPopups } : {}),
         ...(deps.tabs.getPopup ? { getPopup: deps.tabs.getPopup } : {}),
         ...(deps.tabs.adoptPopup ? { adoptPopup: deps.tabs.adoptPopup } : {}),
+        isPrivatePopup: (id) => personTabs.isPrivatePopup(id) || personTabs.releasingTab(id) !== undefined, nextGeneration: personTabs.nextGeneration,
         onPopupAdopted: (popup, record) => attachAdoptedPopupLifecycle({
           popup, tab: record as AgentTab, isDestroyed: () => destroyed, popupCleanups,
           emit: (id, tab, state, reset) => emit(id, tab as AgentTab, state, reset),
           startLogs: (id, tab) => startLogs(id, tab as AgentTab),
           onNavigated: (id) => { if (fence.hasTabFence(id)) void fence.learnCurrentDoc(id, readDoc); },
         }),
-        onPopupClosed: (popup, record) => finalizeClosedTab(popup.tabId, record as AgentTab, syntheticPopupTabState(popup)),
-      }, actions),
+        onPopupClosed: (popup, record) => { if (agentTabs.get(popup.tabId) === record) finalizeClosedTab(popup.tabId, record as AgentTab, syntheticPopupTabState(popup)); else fence.onTabClosed(popup.tabId); },
+      }, actions)),
       humanTakeControl: liveControl.humanTakeControl, humanReleaseControl: liveControl.humanReleaseControl, humanInput: liveControl.humanInput, humanNavigate: liveControl.humanNavigate,
       verifyHumanEdits: (ref, node, frameId, requestId) => collabGuards.verifyHumanEdit(ref.tabId, node, requestId, async (expected) => node !== null && actions.matchElementValue ? actions.matchElementValue(ref, node, expected, frameId) : refusal("unavailable", "Element value matching is not wired on this desktop build.")),
       noteAgentFieldWrite: (ref, node, value) => collabGuards.noteAgentFieldWrite(ref.tabId, node, value),
@@ -935,19 +941,9 @@ export function createAutomationPorts(deps: {
         return end;
       },
       readTabFavicon(ref: AgentTabRef) {
-        if (disposed || ref.threadId !== threadKey) return null;
+        if (disposed || ref.threadId !== threadKey || agentTabs.get(ref.tabId)?.threadKey !== threadKey || !held(ref)()) return null;
         const state = deps.tabs.state(ref.tabId);
-        const fav = state?.favicon;
-        if (!state || !fav || !fav.dataUrl.startsWith("data:image/png;base64,") || fav.dataUrl.length > 12_288) return null;
-        const currentUrl = state.navStatus.kind === "Success" || state.navStatus.kind === "Loading" ? state.navStatus.url : "";
-        let currentOrigin: string | null = null;
-        try {
-          const parsed = new URL(currentUrl);
-          currentOrigin = parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.origin : null;
-        } catch {
-          currentOrigin = null;
-        }
-        return currentOrigin !== null && fav.pageUrl === currentOrigin ? { origin: currentOrigin, dataUrl: fav.dataUrl } : null;
+        return state ? pageFavicon(state) : null;
       },
       dispose() {
         if (disposed) return;
@@ -957,6 +953,7 @@ export function createAutomationPorts(deps: {
         liveControls.delete(liveControl);
         void liveControl.disposeAll();
         emulation.disposeThread(threadKey);
+        personTabs.releaseThread(threadKey);
         for (const end of [...ends]) end();
       },
     };
@@ -966,10 +963,9 @@ export function createAutomationPorts(deps: {
   return {
     epoch,
     portFor,
+    ...createAgentTabLookups(agentTabs), isPrivatePopup: personTabs.isPrivatePopup,
     /** Every open agent tab as a state event, for the relay to list once it is attached again (ScreenRelay.ts). */
     openAgentTabs: () => [...agentTabs].filter(([, t]) => t.seen && !t.closed).map(([id, t]) => ({ threadKey: t.threadKey, event: stateEvent(id, t, deps.tabs.state(id) ?? t.asleep?.state ?? null) })),
-    isAgentTab: (runtimeTabId: string): boolean => { const t = agentTabs.get(runtimeTabId); return t !== undefined && !t.closed; },
-    agentThreadKey: (runtimeTabId: string): string | null => { const t = agentTabs.get(runtimeTabId); return t !== undefined && !t.closed ? t.threadKey : null; },
     /** An agent tab that must not hibernate now; the guest of a tab that may is about to close (AutomationAgentTabSleep.ts). */
     keepAgentTabAwake: (runtimeTabId: string): boolean => sleep.keepAwake(runtimeTabId),
     noteAgentTabSleeping: (runtimeTabId: string): void => sleep.noteSleeping(runtimeTabId),
@@ -979,8 +975,6 @@ export function createAutomationPorts(deps: {
     posterSecretGuard: (runtimeTabId: string): { readonly fenced: boolean; readonly filledSecrets: ReadonlyArray<string> } =>
       ({ fenced: fence.hasTabFence(runtimeTabId), filledSecrets: fence.allFilledSecrets() }),
     onFilledSecretsChanged: (listener: () => void): (() => void) => fence.onSecretsChanged(listener),
-    authorizedLoopbackOrigin: (runtimeTabId: string): string | null => { const t = agentTabs.get(runtimeTabId); return t !== undefined && !t.closed ? t.authorizedLoopbackOrigin : null; },
-    isExplicitAgentLoopbackNav: (runtimeTabId: string, targetUrl: string): boolean => { const t = agentTabs.get(runtimeTabId); return Boolean(t && !t.closed && t.inFlightAgentNavOrigin !== null && canonicalLoopbackOrigin(targetUrl) === t.inFlightAgentNavOrigin); },
     /** App quit: stop following tab state; every port answers disconnected and waiting opens settle. */
     destroy(): void {
       destroyed = true;

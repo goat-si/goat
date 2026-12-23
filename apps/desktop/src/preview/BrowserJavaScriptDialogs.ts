@@ -59,6 +59,8 @@ interface OpenDialog {
   readonly callback: RunDialogCallback;
   readonly present?: () => void;
   settled: boolean;
+  /** The agent let go of the tab while the page waited: the person gets it, wherever their focus is. */
+  forPerson?: boolean;
 }
 
 interface InstalledDialogHandler {
@@ -321,6 +323,7 @@ export function createBrowserJavaScriptDialogs(deps?: {
         }
         return;
       }
+      let presented = false;
       const entry: OpenDialog = {
         guest,
         dialog: record,
@@ -328,7 +331,8 @@ export function createBrowserJavaScriptDialogs(deps?: {
         settled: false,
         present: () => {
           const livePresenter = presentPersonDialog();
-          if (isAgentOrBackground() || !livePresenter) return;
+          if ((entry.forPerson !== true && isAgentOrBackground()) || !livePresenter || presented) return;
+          presented = true;
           livePresenter({
             webContentsId: guestId,
             ...(activeOptions?.tabId !== undefined ? { tabId: activeOptions.tabId } : {}),
@@ -533,6 +537,16 @@ export function createBrowserJavaScriptDialogs(deps?: {
     install,
     answer(webContentsId: number, answer: JavaScriptDialogAnswer): boolean {
       return settleOpen(webContentsId, answer.accept, answer.promptText ?? "");
+    },
+    /** Shows the person the dialogs this page still waits on; the agent they were held for is gone. */
+    giveToPerson(webContentsId: number): void {
+      const open = openDialogs.get(webContentsId);
+      for (const entry of [...(open ? [open] : []), ...(queuedDialogs.get(webContentsId) ?? [])]) entry.forPerson = true;
+      try {
+        open?.present?.();
+      } catch {
+        // The dialog stays open and can still be answered by the page's own close.
+      }
     },
     hasOpen(webContentsId: number): boolean {
       return openDialogs.has(webContentsId);

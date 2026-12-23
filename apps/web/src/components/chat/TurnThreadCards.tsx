@@ -1,9 +1,10 @@
 import type { EnvironmentThreadShell } from "@goat2/client/runtime/state/models";
+import { keptTurnThreadResultPlace } from "@goat2/client/runtime/shared/turnThreadTargets";
 import { turnItemDetailRevision } from "@goat2/client/runtime/work-log/itemDetail";
-import type { EnvironmentId, OrchestrationV2TurnItem, ThreadId } from "@goat2/contracts";
+import type { EnvironmentId, ThreadId } from "@goat2/contracts";
 import { backgroundWorkHoldsCompletion } from "@goat2/shared/orchestrationV2PendingBackgroundWork";
 import { ArrowUpRightIcon, SendIcon } from "~/components/solar";
-import { use, useId, useState } from "react";
+import { lazy, Suspense, use, useId, useState } from "react";
 
 import { crossThreadPreview } from "@goat2/client/bot-input-notice";
 import { useNavigate } from "~/npm-shims/tanstack-react-router.tsx";
@@ -14,13 +15,15 @@ import { cn } from "../../lib/utils";
 import { useQuietThreadShell, useTurnThreadCardPlace } from "../../state/entities";
 import { useTurnItemDetail, type TurnItemDetailSource } from "../../state/queries";
 import ChatMarkdown from "../ChatMarkdown.tsx";
+import { RenderErrorBoundary } from "../RenderErrorBoundary.tsx";
 import { Button } from "../ui/button";
 import { CrossThreadRow } from "../../timeline/CrossThreadRow.tsx";
 import { MESSAGE_HEADING_LEVEL } from "./TimelineRowParts";
-import { goatThreadCallOfItem } from "./goatThreadCalls";
 import type { MessagesTimelineRow } from "./MessagesTimeline.logic";
 import { TimelineRowCtx } from "./timelineRowContext";
-import type { TurnThreadTarget } from "./turnThreadTargets";
+import { type TurnThreadTarget, turnThreadItemInput } from "./turnThreadTargets";
+
+const SentTextPreview = lazy(() => import("./SentTextPreview.tsx"));
 
 const VISIBLE_CARDS = 3;
 
@@ -92,20 +95,6 @@ export function TurnThreadCardsRow({
   );
 }
 
-/**
- * Where the kept output of the call that started or messaged the thread says it runs: null until that output is read,
- * or when it names no such thread. The log keeps only the call's thread ids (goatThreadCalls.ts placed).
- */
-export function keptResultPlace(
-  target: TurnThreadTarget,
-  kept: OrchestrationV2TurnItem | null | undefined,
-): { readonly threadId: string; readonly host: string | null; readonly nodeId: string | null } | null {
-  if (kept == null || target.result === undefined) return null;
-  const call = goatThreadCallOfItem(kept, target.result.sourceItemId, null);
-  if (call === null || !call.placed || !call.threadIds.includes(target.threadId)) return null;
-  return { threadId: target.threadId, host: call.host, nodeId: call.nodeId };
-}
-
 function TurnThreadCard(props: {
   readonly target: TurnThreadTarget;
   readonly environmentId: EnvironmentId;
@@ -133,7 +122,8 @@ function TurnThreadCard(props: {
         },
     props.detailSource,
   );
-  const keptPlace = result === null ? null : keptResultPlace(target, kept.data?.item);
+  const keptItem = result === null ? undefined : kept.data?.item;
+  const keptPlace = keptItem == null ? null : keptTurnThreadResultPlace(target.threadId, turnThreadItemInput(keptItem, null, ""));
   const placedByKept = useTurnThreadCardPlace(keptPlace, props.environmentId);
   const place = keptPlace === null ? named : placedByKept;
   const shell = useQuietThreadShell(place.ref);
@@ -152,8 +142,8 @@ function TurnThreadCard(props: {
     (target.bot ? { ...target.bot, role: target.bot.botId === "main" ? "main" : "member", face: null, machine: place.machine } : null);
   if (bot !== null) {
     const reachable = heldBot !== null || openable;
-    const said = target.messagePreview ?? target.sentText;
-    const sent = said ? crossThreadPreview(said) : "";
+    const sent = crossThreadPreview(target.messagePreview ?? "");
+    const messaged = t("chat.crossThread.messagedInTurn");
     const body = target.sentText ?? target.messagePreview;
     return (
       <CrossThreadRow
@@ -161,7 +151,7 @@ function TurnThreadCard(props: {
         name={bot.name}
         title={t("chat.crossThread.sentTo", { name: bot.name })}
         machine={bot.machine?.name.trim() || machineName}
-        preview={sent || t("chat.crossThread.messagedInTurn")}
+        preview={sent || (target.sentText && !target.messagePreview ? <RenderErrorBoundary fallback={messaged}><Suspense fallback={null}><SentTextPreview text={target.sentText} fallback={messaged} /></Suspense></RenderErrorBoundary> : messaged)}
         status={status !== null && BOT_STATUS_SHOWN.has(status) ? t(STATUS[status]) : null}
         expanded={expanded}
         onToggle={() => setExpanded((value) => !value)}
@@ -178,7 +168,7 @@ function TurnThreadCard(props: {
         {body ? (
           <ChatMarkdown text={body} cwd={undefined} parseRawHtml={false} lineBreaks headingLevelOffset={MESSAGE_HEADING_LEVEL} />
         ) : (
-          t("chat.crossThread.messagedInTurn")
+          messaged
         )}
       </CrossThreadRow>
     );

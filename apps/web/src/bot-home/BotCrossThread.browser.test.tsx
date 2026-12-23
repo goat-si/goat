@@ -112,7 +112,8 @@ it.each([["light", "en"], ["dark", "ko"]] as const)("shows whose message each ro
   await expect.poll(() => rows().length).toBe(3);
   const [sent, fromBot, fromThread] = rows();
   expect(sent!.textContent).toContain(locale === "ko" ? "Ops에게 보냄" : "Sent to Ops");
-  expect(sent!.textContent).toContain("Deploy 2.4.1 to staging");
+  // This host sent no preview, so the line comes from the call's text, in its own chunk.
+  await vi.waitFor(() => expect(sent!.textContent).toContain("Deploy 2.4.1 to staging"));
   expect(fromBot!.dataset.crossThreadRow).toBe("bot");
   expect(fromBot!.textContent).toContain("Staging is up on 2.4.1");
   expect(fromThread!.dataset.crossThreadRow).toBe("thread");

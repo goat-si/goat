@@ -272,7 +272,7 @@ final class Build20FfiWire5ThreadPagePushPairingTests: XCTestCase {
             {"seq": 13, "type": "item.completed", "runId": "child-run-1", "item": {"id": "a-1", "type": "assistant_message", "text": "Done!"}},
             {"seq": 14, "type": "user.notified", "runId": "child-run-1", "kind": "ack", "text": "Done!"},
             {"seq": 15, "type": "user.notified", "kind": "notice", "text": "Watchdog heartbeat"},
-            {"seq": 16, "type": "request.opened", "requestId": "req-hook", "kind": "approval", "requestKind": "codex-hooks", "summary": "Trust notice"},
+            {"seq": 16, "type": "request.opened", "requestId": "req-hook", "kind": "approval", "summary": "Trust notice", "item": {"type": "approval_request", "requestId": "req-hook", "requestKind": "codex-hooks", "prompt": "Trust notice"}},
             {"seq": 17, "type": "request.opened", "requestId": "req-appr-1", "kind": "approval", "requestKind": "command", "summary": "Run tests"},
             {"seq": 18, "type": "request.resolved", "requestId": "req-appr-1", "outcome": "accept"},
             {"seq": 19, "type": "run.finished", "runId": "child-run-1", "outcome": "completed"}

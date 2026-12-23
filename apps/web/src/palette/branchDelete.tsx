@@ -50,7 +50,7 @@ export interface ShowBranchDeletedUndoToastInput {
 }
 
 /** Shows a toast with an Undo action that recreates the deleted branch at `deletedSha`. */
-export function showBranchDeletedUndoToast({
+function showBranchDeletedUndoToast({
   cwd,
   branch,
   deletedSha,

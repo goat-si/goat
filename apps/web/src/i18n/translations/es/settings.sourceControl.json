@@ -9,6 +9,7 @@
   "settings.sourceControl.githubApp.codeExpires": "El código caduca a las {time}.",
   "settings.sourceControl.githubApp.copied": "Copiado",
   "settings.sourceControl.githubApp.copyCode": "Copiar código",
+  "settings.sourceControl.githubApp.copyFailed": "No se pudo copiar. Selecciona el código y cópialo tú.",
   "settings.sourceControl.githubApp.enterCode": "Introduce este código en {host}:",
   "settings.sourceControl.githubApp.install": "Instalar la app",
   "settings.sourceControl.githubApp.installHint": "La app solo puede leer los repositorios en los que está instalada.",

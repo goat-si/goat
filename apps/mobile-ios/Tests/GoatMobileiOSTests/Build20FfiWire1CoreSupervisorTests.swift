@@ -555,6 +555,64 @@ final class Build20FfiWire1CoreSupervisorTests: XCTestCase {
         XCTAssertFalse(autoHome.contains(where: { $0.environmentID == "env-standby-2" }), "4401-revoked hub must be excluded from auto-connect")
     }
 
+    // MARK: - Build 28 (audit P0-1): a computer that was just paired stays the active one
+
+    private func pair(_ id: String, _ client: LiveGoatCoreClient, _ bridge: Wire1SpyBridge) async throws {
+        bridge.inner.pairHttpResponder = { _, _, _ in
+            PenPairingHttpResponse(status: 200, bodyText: LiveGoatCoreClientProjections.encodeJSON(["environmentId": id, "label": "New Mac"]))
+        }
+        let relay = Array("https://158-180-76-7.sslip.io".utf8)
+        var link: [UInt8] = [2] + Array(repeating: 0x11, count: 16) + Array(repeating: 0x22, count: 32) + Array(repeating: 0x33, count: 32)
+        withUnsafeBytes(of: UInt32(1_900_000_000).bigEndian) { link.append(contentsOf: $0) }
+        link += [1, UInt8(relay.count)] + relay + [1, 4, 100, 64, 1, 9, 0xB7, 0xAD]
+        let text = Data(link).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+        let machine = try await client.pairMachine(input: .qrPayload("goat2://pair?pen=\(text)"))
+        XCTAssertEqual(machine.id, id)
+        await report("connected", id, client, bridge)
+    }
+
+    private func report(_ state: String, _ id: String, _ client: LiveGoatCoreClient, _ bridge: Wire1SpyBridge) async {
+        guard let index = bridge.openedEnvIDs.lastIndex(of: id) else { return XCTFail("\(id) was never dialed") }
+        let change = NativeClientChange.socketStateChanged(
+            environmentID: id, socketID: bridge.openedSocketIDs[index], state: state, detail: state == "connected" ? nil : "closeCode=1006"
+        )
+        bridge.inner.triggerWake(with: NativeChangeBatch(changes: [change], hasMore: false))
+        await client.waitForDrainIdle()
+    }
+
+    private func assertActive(_ id: String, _ client: LiveGoatCoreClient, _ what: String, line: UInt = #line) async throws {
+        let snapshot = try await client.loadWorkspaceSnapshot()
+        XCTAssertEqual(snapshot.activeMachine?.id, id, what, line: line)
+        XCTAssertEqual(client.socketGovernor.currentHomeEnvironmentID, id, what, line: line)
+        XCTAssertEqual(client.socketGovernor.hubFailoverState().activeHubID, id, what, line: line)
+    }
+
+    func testPairingANewComputerWhileTheOldOneIsDeadKeepsTheNewOneActive() async throws {
+        let bridge = Wire1SpyBridge()
+        bridge.inner.openSocketHandler = { _, _, _ in NativeChangeBatch(changes: [], hasMore: false) }
+        let client = makeClient(bridge: bridge, machineIDs: ["env-old"], reconnectBase: 5, reconnectMax: 10)
+        _ = try await client.loadWorkspaceSnapshot()
+        try await pair("env-new", client, bridge)
+        try await assertActive("env-new", client, "the old computer never answered")
+    }
+
+    func testPairingANewComputerDuringAFailoverKeepsTheNewOneActive() async throws {
+        let bridge = Wire1SpyBridge()
+        bridge.inner.openSocketHandler = { _, _, _ in NativeChangeBatch(changes: [], hasMore: false) }
+        bridge.configureAutoFailover(from: "env-old", to: "env-standby")
+        bridge.setNextDeadlineOffsetMs(nil)
+        let client = makeClient(bridge: bridge, machineIDs: ["env-old", "env-standby"], reconnectBase: 5, reconnectMax: 10)
+        _ = try await client.loadWorkspaceSnapshot()
+        await report("connected", "env-old", client, bridge)
+        await report("disconnected", "env-old", client, bridge)
+        try await assertActive("env-standby", client, "control: the standby took over")
+        try await pair("env-new", client, bridge)
+        try await assertActive("env-new", client, "neither the old computer nor its standby comes back")
+        client.syncHubFailoverCatalog()
+        XCTAssertEqual(client.socketGovernor.hubFailoverState().preferredHubID, "env-new")
+    }
+
     func testR18A_BridgeSourceContractsAndSQLiteV3AndAutoGSB1() throws {
         // Unattached UniFFINativeClientBridge must throw honestly (never swallow errors).
         XCTAssertThrowsError(try UniFFINativeClientBridge(conversationsDBPath: "/tmp/unused.sqlite"))

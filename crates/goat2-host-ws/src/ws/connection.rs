@@ -47,6 +47,7 @@ pub(super) async fn connection(
 ) {
     let conn_id = NEXT_UI_CONN_ID.fetch_add(1, Ordering::Relaxed);
     let conn_alive = Arc::new(AtomicBool::new(true));
+    let own_device = sealed_sender.may_pick_saved_item();
     let _ui_conn_guard = UiConnGuard {
         host: app.host.clone(),
         conn_id,
@@ -699,11 +700,13 @@ pub(super) async fn connection(
                             let from_phone = phone.is_some();
                             let sealed_sender = matches!(frame, ClientFrame::OpenSecretIntake { .. } | ClientFrame::AnswerSecretEnvelope { .. })
                                 .then(|| sealed_sender.clone());
+                            let refused_pick = !own_device && matches!(&frame, ClientFrame::AnswerSecretRequest { answer, .. } if answer.picks_saved_item());
                             tokio::spawn(async move {
                                 let run_cmd = async {
                                     let execute = async {
                                         // B-08: Settings > Bots > API is answered here (keys never reach the command path).
                                         if matches!(frame, ClientFrame::BotApi { .. }) { Box::pin(crate::bot_api_ws::command(&*host, frame)).await }
+                                        else if refused_pick { Err(crate::api::command_error(crate::api::Reason::NotAllowed, "a saved item can only be chosen in GOAT on this computer or on your own phone")) }
                                         else if let Some(sender) = sealed_sender { Box::pin(host.sealed_secret_command(sender, frame)).await }
                                         else if from_phone { Box::pin(host.command_from_phone_connection(conn_id, conn_alive, frame)).await }
                                         else { Box::pin(host.command_from_connection(conn_id, conn_alive, frame)).await }

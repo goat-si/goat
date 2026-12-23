@@ -313,10 +313,14 @@ impl Supervisor {
         }
     }
 
-    /// Cleans up any residual native desktop overlay belonging to a finished run.
+    /// Cleans up any residual native desktop overlay belonging to a finished run, and the
+    /// fingerprints of the window and phone screenshots it took.
     pub fn finish_cursor_run(&self, run_id: &str) {
         if let Some(engine) = &self.app_engine {
             engine.finish_cursor_run(run_id);
+        }
+        if let Some(engine) = &self.phone_engine {
+            engine.finish_run(run_id);
         }
     }
 

@@ -433,14 +433,7 @@ impl Actor {
                 card.engine_ref.clone()
             },
             mcp: McpEndpoint {
-                url: self
-                    .host
-                    .inner
-                    .mcp
-                    .mcp_url()
-                    .get()
-                    .cloned()
-                    .unwrap_or_default(),
+                url: self.host.inner.mcp.agent_mcp_url().to_owned(),
                 bearer_token: String::new(),
             },
             host_generation: self.host.inner.opts.host_generation,

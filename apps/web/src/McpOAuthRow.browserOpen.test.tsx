@@ -89,6 +89,38 @@ describe("MCP OAuth row when the browser does not open the sign-in page", () => 
     expect(alert?.textContent).toContain("Copied");
   });
 
+  it("says when the address was not copied, and shows Copied only for a moment", async () => {
+    Reflect.deleteProperty(navigator, "clipboard");
+    const container = await mountAndSignIn(storeWhoseBrowser(false));
+    const copy = () => [...container.querySelectorAll("button")].find((b) => b.textContent === "Copy link");
+    const failed = () => container.querySelector("[data-mcp-oauth-copy-failed]");
+    act(() => copy()?.click());
+    await settle();
+    expect(failed()?.getAttribute("role")).toBe("alert");
+    expect(failed()?.closest("[data-mcp-oauth-browser-failed]"), "alerts are not nested").toBeNull();
+
+    // A slow refusal of the first click must not undo the second click's success.
+    let refuse: (reason: Error) => void = () => {};
+    const writeText = vi.fn(async () => {}).mockImplementationOnce(() => new Promise<void>((_, reject) => { refuse = reject; }));
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      act(() => copy()?.click());
+      expect(failed(), "a new try takes the last failure down").toBeNull();
+      act(() => copy()?.click());
+      await settle();
+      refuse(new Error("denied"));
+      await settle();
+      expect(failed()).toBeNull();
+      expect(container.textContent).toContain("Copied");
+      act(() => { vi.advanceTimersByTime(2_000); });
+      expect(container.textContent).not.toContain("Copied");
+      expect(copy()).toBeDefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("the desktop app hands the link to the OS browser", async () => {
     const openExternal = vi.fn(async () => true);
     (window as { goat2Desktop?: unknown }).goat2Desktop = { openExternal };

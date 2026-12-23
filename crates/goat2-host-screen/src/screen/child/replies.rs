@@ -120,10 +120,13 @@ pub(super) fn format_app_reply_response(
             .and_then(|v| v.as_str().map(str::to_owned))
             .unwrap_or_else(|| "unverifiable".to_owned());
         let mut inner_value = map.remove("result").unwrap_or(Value::Null);
-        if let Some(settle) = map.remove("settle")
-            && let Some(obj) = inner_value.as_object_mut()
-        {
-            obj.insert("settle".into(), settle);
+        if let Some(settle) = map.remove("settle") {
+            if inner_value.is_null() {
+                inner_value = json!({});
+            }
+            if let Some(obj) = inner_value.as_object_mut() {
+                obj.insert("settle".into(), settle);
+            }
         }
         let warnings: Vec<Value> = map
             .remove("warnings")

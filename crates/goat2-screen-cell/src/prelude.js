@@ -231,8 +231,17 @@ const __enqueue = (method, arg) => new Promise((resolve, reject) => {
   __queued.push({ method, arg, resolve, reject, bindingKey: __referenceKeys.get(arg.targetRef) });
 });
 const __LIST_TAB_SUMMARY_KEYS = ['title', 'owner', 'loading', 'canGoBack', 'canGoForward', 'controller', 'navPhase', 'surfaceGeneration', 'kept', 'keptReason', 'isPopup', 'openerTabId', 'adopted', 'hidden'];
+// What an entry of screen.listTabs() also says about its tab: which browser holds it, and who opened it. A query cannot
+// choose by these, so they are taken only beside the entry's tabId.
+const __LIST_TAB_PLACE_KEYS = ['engine', 'backend', 'profile', 'origin', 'openedBy', 'externalTabId', 'isActive', 'pinned', 'windowMinimized', 'agentOwned'];
 const __tabQuery = (query) => {
   if (typeof query === 'string') return /^[a-z][a-z0-9+.-]*:/i.test(query) ? { url: query } : { tabId: query };
+  const listed = query !== null && typeof query === 'object' && typeof query.tabId === 'string' && query.tabId.length > 0 &&
+    __LIST_TAB_PLACE_KEYS.some((key) => query[key] !== undefined);
+  if (listed) {
+    __only('tab query', query, ['tabId', 'url', ...__LIST_TAB_SUMMARY_KEYS, ...__LIST_TAB_PLACE_KEYS]);
+    return { tabId: query.tabId };
+  }
   const checked = __only('tab query', query, ['tabId', 'url', 'mentionId', 'identity', ...__LIST_TAB_SUMMARY_KEYS]);
   const hasSummaryKey = __LIST_TAB_SUMMARY_KEYS.some((key) => checked[key] !== undefined);
   if (hasSummaryKey) {
@@ -342,6 +351,16 @@ const __only = (what, given, allowed) => {
       ' It takes ' + allowed.join(', ') + '; nothing was sent.', true);
   }
   return given;
+};
+// An app input's waitForSettle as the host takes it: true, or the times to use. The host keeps them
+// in bounds; a time that is not a whole number of milliseconds is refused unsent.
+const __settleWait = (given) => {
+  if (given === undefined || given === false) return {};
+  if (given === true) return { waitForSettle: true };
+  const times = __only('waitForSettle', given, ['quietMs', 'noisyCeilingMs', 'timeoutMs']);
+  if (given === null || Object.values(times).some((ms) => !Number.isSafeInteger(ms) || ms < 1))
+    throw new ScreenError('invalid_argument', 'waitForSettle is true or { quietMs, noisyCeilingMs, timeoutMs } in whole milliseconds; nothing was sent.', true);
+  return { waitForSettle: { ...times } };
 };
 const __winPt = (arg) =>
   arg !== null && typeof arg === 'object' && !Array.isArray(arg) &&
@@ -1239,17 +1258,18 @@ const __dragPath = (path) => {
 
 // What a screenshot may ask for, checked before anything is sent. region is the older name of crop.
 const __shotKeys = ['crop', 'region', 'scale', 'detail', 'format', 'quality', 'dedupe'];
-const __shotOptions = (given, name = 'screenshot options') => {
-  const opts = __only(name, given, __shotKeys);
+const __shotOptions = (given, name = 'screenshot options', keys = __shotKeys) => {
+  const opts = __only(name, given, keys);
   for (const key of ['crop', 'region'])
     if (opts[key] !== undefined) __only('screenshot ' + key, opts[key], ['x', 'y', 'width', 'height']);
   return opts;
 };
 // observe({ screenshot: true }) or observe({ screenshot: { scale, crop, ... } }).
-const __observeShot = (given) => {
+// skipUnchanged is for apps (and phones); a tab has dedupe.
+const __observeShot = (given, app) => {
   if (given === undefined || given === false) return undefined;
   if (given === true) return {};
-  return __shotOptions(given, 'observe screenshot options');
+  return __shotOptions(given, 'observe screenshot options', app ? [...__shotKeys, 'skipUnchanged'] : __shotKeys);
 };
 
 const __target = (binding, note, owner, extraProps = {}) => {
@@ -1427,7 +1447,23 @@ const __target = (binding, note, owner, extraProps = {}) => {
           ...(typeof value.helpText === 'string' && value.helpText.length > 0 ? { helpText: value.helpText } : {}),
         }
       : {};
-    return { ok: true, verdict, ...hover, ...(note ? { note } : {}), ...(reply.w?.length ? { warnings: reply.w } : {}), ...(debug ? { result: { debug: { value, evidence: reply.e ?? [] } } } : {}) };
+    // Only an input that asked to wait says how the wait ended.
+    const wait = !tab && isObj && arg.waitForSettle !== undefined && value.settle !== null && typeof value.settle === 'object' ? value.settle : undefined;
+    const settle = wait === undefined
+      ? {}
+      : {
+          settle: {
+            settled: wait.settled === true,
+            outcome: wait.outcome,
+            reason: wait.reason,
+            quietMs: wait.observed_quiet_ms,
+            // Without event listeners only the window list was compared, which misses its content.
+            watched: wait.settleMode === 'bounded_poll' ? 'window_list' : 'events',
+            ...(wait.pageLoading === true ? { pageLoading: true } : {}),
+            ...(typeof wait.nativeReason === 'string' ? { nativeReason: wait.nativeReason } : {}),
+          },
+        };
+    return { ok: true, verdict, ...hover, ...settle, ...(note ? { note } : {}), ...(reply.w?.length ? { warnings: reply.w } : {}), ...(debug ? { result: { debug: { value, evidence: reply.e ?? [] } } } : {}) };
 
   };
   const checkEmptyTarget = (target) => {
@@ -1750,7 +1786,62 @@ const __target = (binding, note, owner, extraProps = {}) => {
     if (resolved && resolved.image) holdShot(resolved.image);
     return resolved;
   };
+  const defineRef = (shown, observation) => Object.defineProperty(shown, 'ref', { value: (index) => {
+    const found = observation.elements.find((item) => item.index === index);
+    if (!found) throw new ScreenError('stale_reference', 'No [' + index + '] in this observation.', true);
+    const handle = Object.freeze({ elementHandle: observation.observationId + ':' + index });
+    __handles.set(handle, Object.freeze({ ...found.ref }));
+    return handle;
+  }});
+  // app.observe({ mode: 'diff', deltaOnly: true }): only what changed since the latest observation.
+  const observeDelta = async (arg, allowWindowReplace) => {
+    __only('observe({ deltaOnly }) options', arg, ['mode', 'deltaOnly']);
+    if (arg.deltaOnly !== true || (arg.mode !== undefined && arg.mode !== 'diff'))
+      throw new ScreenError('invalid_argument', "Pass observe({ mode: 'diff', deltaOnly: true }); nothing was sent.", true);
+    const base = seen.observation;
+    let value;
+    let callId;
+    let observation;
+    try {
+      const reply = await __reply('get_accessibility_tree', [{ mode: 'diff', deltaOnly: true, ...(base ? { baseObservationId: base.observationId } : {}), ...(allowWindowReplace ? {} : { noWindowReplace: true }), ...(__debug ? { debug: true } : {}), targetRef: ref }]);
+      callId = __replyCallIds.get(reply);
+      value = reply.v;
+      // Nothing was read: the latest observation, its numbers and its handles still stand.
+      observation = value.basis === 'notifications' && base && value.observationId === base.observationId ? base : remember(value);
+    }
+    catch (raw) { seen.observation = undefined; __sharedObservations.delete(observationKey); throw __error(raw); }
+    // A host without delta reads answers with an ordinary observation.
+    const known = typeof value.unchanged === 'boolean';
+    const lists = known ? value.nodeDelta : undefined;
+    const { added = [], changed = [], removed = [] } = lists ?? {};
+    const text = value.basis === 'notifications' ? 'No accessibility change reported since the tree read ' + value.treeAgeMs + ' ms ago.'
+      : value.unchanged === true ? 'No change since the last read.'
+      : lists ? added.length + ' added, ' + changed.length + ' changed, ' + removed.length + ' removed' + (value.otherChanges ? '\n' + value.otherChanges : '')
+      : value.indexedText;
+    const resetReason = value.resetReason ?? (known ? undefined : 'this host has no delta reads');
+    const shown = {
+      mode: lists ? 'diff' : value.mode, observationId: value.observationId,
+      ...(value.axRevision !== undefined ? { axRevision: value.axRevision } : {}),
+      unchanged: value.unchanged === true,
+      ...(value.basis !== undefined ? { basis: value.basis } : {}),
+      ...(value.treeAgeMs !== undefined ? { treeAgeMs: value.treeAgeMs } : {}),
+      added, changed, removed,
+      ...(value.renumbered ? { renumbered: true } : {}),
+      ...(!lists && resetReason !== undefined ? { resetReason } : {}),
+      ...(value.scope !== undefined ? { scope: value.scope } : {}),
+      ...(value.truncated ? { truncated: true, ...(value.omitted !== undefined ? { omitted: value.omitted } : {}) } : {}),
+      text,
+    };
+    for (const key of ['warnings', 'otherWindows', 'windowReplaced'])
+      if (value[key] !== undefined) shown[key] = value[key];
+    __doneCallIds.set(shown, callId);
+    defineRef(shown, observation);
+    __remember({ call: 'observe', mode: shown.mode, text: String(text).slice(0, 4000) });
+    return shown;
+  };
   const runObserve = async (arg = {}, allowWindowReplace = true) => {
+    if (!tab && arg !== null && typeof arg === 'object' && !Array.isArray(arg) && 'deltaOnly' in arg)
+      return observeDelta(arg, allowWindowReplace);
     const isTabModernObserve = tab && arg !== null && typeof arg === 'object' && !Array.isArray(arg) &&
       ('baseObservationId' in arg || 'selector' in arg) && !('mode' in arg) && !('ref' in arg) && !('elementRef' in arg) &&
       !('point' in arg) && !('x' in arg) && !('targetRef' in arg) &&
@@ -1798,7 +1889,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
     const base = diff
       ? { mode: 'diff', baseObservationId: baseId, ...(canMergeDelta ? { deltaCapable: true } : {}), ...(tab && arg.diff === true ? { diff: true } : {}) }
       : (tab && arg.diff === true ? { diff: true } : {});
-    const wantedShot = __observeShot(arg.screenshot);
+    const wantedShot = __observeShot(arg.screenshot, !tab);
     const options = tab
       ? { ...base, ...(wantedShot ? { screenshot: true, ...(Object.keys(wantedShot).length > 0 ? { shot: wantedShot } : {}) } : {}), ...(arg.annotate ? { annotate: true } : {}), ...(arg.interactiveOnly ? { interactiveOnly: true } : {}), ...(arg.fullPage ? { fullPage: true } : {}), ...(tabScope !== undefined ? { scope: tabScope } : {}), ...(tabQuery !== undefined ? { query: tabQuery } : {}) }
       : arg.within !== undefined ? { within: arg.within, withinBase: seen.observation.observationId }
@@ -1846,13 +1937,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
       if (key in shown) Object.defineProperty(shown, key, { value: shown[key], enumerable: false });
     // Cells written before text read indexedText; it is not enumerable, so results do not carry it twice.
     Object.defineProperty(shown, 'indexedText', { value: indexedText, enumerable: false });
-    Object.defineProperty(shown, 'ref', { value: (index) => {
-      const found = observation.elements.find((item) => item.index === index);
-      if (!found) throw new ScreenError('stale_reference', 'No [' + index + '] in this observation.', true);
-      const handle = Object.freeze({ elementHandle: observation.observationId + ':' + index });
-      __handles.set(handle, Object.freeze({ ...found.ref }));
-      return handle;
-    }});
+    defineRef(shown, observation);
     __remember({ call: 'observe', mode: shown.mode, text: String(indexedText).slice(0, 4000) });
     return shown;
   };
@@ -1923,10 +2008,10 @@ const __target = (binding, note, owner, extraProps = {}) => {
       if (!tab && options !== null && typeof options === 'object' && !Array.isArray(options) && 'foreground' in options)
         throw new ScreenError(
           'invalid_argument',
-          'click options does not take foreground; call await app.bringToFront() first (after computer_use.request({ foreground: true })). It takes button, count, send, verify, modifiers, throwOnRefusal, action; nothing was sent.',
+          'click options does not take foreground; call await app.bringToFront() first (after computer_use.request({ foreground: true })). It takes button, count, send, verify, modifiers, throwOnRefusal, action, waitForSettle; nothing was sent.',
           true,
         );
-      options = __only('click options', options, ['button', 'count', 'send', 'verify', 'modifiers', 'throwOnRefusal', ...(tab ? ['timeoutMs', 'checked'] : ['action'])]);
+      options = __only('click options', options, ['button', 'count', 'send', 'verify', 'modifiers', 'throwOnRefusal', ...(tab ? ['timeoutMs', 'checked'] : ['action', 'waitForSettle'])]);
       if (['send', 'verify', 'checked', 'throwOnRefusal'].some((field) => options[field] !== undefined && typeof options[field] !== 'boolean'))
         throw new ScreenError('invalid_argument', 'send, verify and checked must be booleans; nothing was sent.', true);
       if (options.button !== undefined && options.button !== 'left' && options.button !== 'right')
@@ -1935,6 +2020,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
         throw new ScreenError('invalid_argument', 'A tab click count is 1, 2 or 3.', true);
       if (options.modifiers !== undefined && (!Array.isArray(options.modifiers) || !options.modifiers.every((m) => ['cmd', 'shift', 'alt', 'ctrl'].includes(m))))
         throw new ScreenError('invalid_argument', 'modifiers must contain only cmd, shift, alt or ctrl; nothing was sent.', true);
+      const settle = __settleWait(options.waitForSettle);
       const run = () =>
         act('click', options.button === 'right' ? 'right_click' : 'click', {
           ...aim(target),
@@ -1945,6 +2031,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
           ...(!tab && options.action !== undefined ? { action: options.action } : {}),
           ...(options.modifiers !== undefined ? { modifiers: options.modifiers } : {}),
           ...(!tab && options.verify === true ? { verify: true } : {}),
+          ...settle,
         }, options.verify === true, options.throwOnRefusal === true);
       if (needsImplicitObserve(target)) {
         preflight(options);
@@ -1972,11 +2059,12 @@ const __target = (binding, note, owner, extraProps = {}) => {
       return run();
     },
     type: (text, target, options = {}) => {
-      options = __only('type options', options, tab ? ['send', 'verify', 'throwOnRefusal'] : ['send', 'replace', 'verify', 'throwOnRefusal']);
+      options = __only('type options', options, tab ? ['send', 'verify', 'throwOnRefusal'] : ['send', 'replace', 'verify', 'throwOnRefusal', 'waitForSettle']);
       if (typeof text !== 'string' || ['send', 'replace', 'verify', 'throwOnRefusal'].some((field) => options[field] !== undefined && typeof options[field] !== 'boolean'))
         throw new ScreenError('invalid_argument', 'type needs text and boolean options; nothing was sent.', true);
       if (Array.isArray(target) || __winPt(target) || cssPt(target))
         throw new ScreenError('invalid_argument', 'Click the point first, then type without a target.', true);
+      const settle = __settleWait(options.waitForSettle);
       const run = () =>
         act('type', 'type_text', {
           text,
@@ -1984,6 +2072,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
           ...(!tab && options && options.replace === true ? { replace: true } : {}),
           ...(!tab && options && options.send === true ? { send: true } : {}),
           ...(!tab && options && options.verify === true ? { verify: true } : {}),
+          ...settle,
         }, options.verify === true, options.throwOnRefusal === true);
       if (target !== undefined && needsImplicitObserve(target)) {
         preflight({ text, ...options });
@@ -1992,12 +2081,14 @@ const __target = (binding, note, owner, extraProps = {}) => {
       return run();
     },
     press: async (key, target, options = {}) => {
+      const allowed = ['send', 'destructive', 'verify', 'holdMs', 'delivery_mode', 'deliveryMode', 'throwOnRefusal', ...(tab ? [] : ['waitForSettle'])];
       // An object naming no element is the options, so a misspelt key is refused rather than aimed at.
       const targetIsSendOpts =
         target !== null && typeof target === 'object' && !Array.isArray(target) && !__winPt(target) &&
-        Object.keys(target).length > 0 && Object.keys(target).every((key) => ['send', 'destructive', 'verify', 'holdMs', 'delivery_mode', 'deliveryMode', 'throwOnRefusal'].includes(key));
+        Object.keys(target).length > 0 && Object.keys(target).every((key) => allowed.includes(key));
       const actualTarget = targetIsSendOpts ? undefined : target;
-      const actualOpts = __only('press options', targetIsSendOpts ? target : options, ['send', 'destructive', 'verify', 'holdMs', 'delivery_mode', 'deliveryMode', 'throwOnRefusal']);
+      const actualOpts = __only('press options', targetIsSendOpts ? target : options, allowed);
+      const settle = __settleWait(actualOpts.waitForSettle);
       const deliveryMode = actualOpts.delivery_mode ?? actualOpts.deliveryMode;
       if (actualOpts.delivery_mode !== undefined && actualOpts.deliveryMode !== undefined && actualOpts.delivery_mode !== actualOpts.deliveryMode)
         throw new ScreenError('invalid_argument', 'Pass either delivery_mode or deliveryMode, not conflicting values; nothing was sent.', true);
@@ -2026,6 +2117,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
         ...(!tab && actualOpts && actualOpts.verify === true ? { verify: true } : {}),
         ...(!tab && actualOpts.holdMs !== undefined ? { holdMs: actualOpts.holdMs } : {}),
         ...(!tab && deliveryMode === 'foreground' ? { delivery_mode: 'foreground' } : {}),
+        ...settle,
       }, actualOpts.verify === true, actualOpts.throwOnRefusal === true);
       const run = () => tab && actualTarget !== undefined
         ? __afterInput(() => common.click(actualTarget), sendPress)
@@ -2098,11 +2190,12 @@ const __target = (binding, note, owner, extraProps = {}) => {
       if (typeof value !== 'string') throw new ScreenError('invalid_argument', 'value must be text; nothing was sent.', true);
       if (Array.isArray(target) || __winPt(target))
         throw new ScreenError('invalid_argument', 'Name the field by number, selector or role and name; a point cannot hold a value.', true);
-      const opts = __only('setValue options', options, ['throwOnRefusal']);
+      const opts = __only('setValue options', options, ['throwOnRefusal', ...(tab ? [] : ['waitForSettle'])]);
+      const settle = __settleWait(opts.waitForSettle);
       if (opts.throwOnRefusal !== undefined && typeof opts.throwOnRefusal !== 'boolean')
         throw new ScreenError('invalid_argument', 'throwOnRefusal must be a boolean; nothing was sent.', true);
       const run = () =>
-        act('setValue', 'set_value', tab ? { ...aim(target), text: value } : { ...aim(target), value }, false, opts.throwOnRefusal === true);
+        act('setValue', 'set_value', tab ? { ...aim(target), text: value } : { ...aim(target), value, ...settle }, false, opts.throwOnRefusal === true);
       if (needsImplicitObserve(target)) {
         preflight({ value });
         return ensureObserved().then(run);
@@ -2143,7 +2236,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
         }
         return legacyInput('drag', from);
       }
-      options = __only('drag options', options, tab ? ['send', 'verify', 'throwOnRefusal', 'steps'] : ['send', 'verify', 'throwOnRefusal']);
+      options = __only('drag options', options, tab ? ['send', 'verify', 'throwOnRefusal', 'steps'] : ['send', 'verify', 'throwOnRefusal', 'waitForSettle']);
       if (['send', 'verify', 'throwOnRefusal'].some((field) => options[field] !== undefined && typeof options[field] !== 'boolean'))
         throw new ScreenError('invalid_argument', 'send and verify must be booleans; nothing was sent.', true);
       const steps = tab ? __dragSteps(options.steps) : undefined;
@@ -2164,12 +2257,14 @@ const __target = (binding, note, owner, extraProps = {}) => {
       }
       checkTarget(from);
       checkTarget(to);
+      const settle = __settleWait(options.waitForSettle);
       const run = () =>
         act('drag', 'drag', {
           fromEnd: aim(from),
           toEnd: aim(to),
           ...(options && options.send === true ? { send: true } : {}),
           ...(options && options.verify === true ? { verify: true } : {}),
+          ...settle,
         }, options.verify === true, options.throwOnRefusal === true);
       return needsImplicitObserve(from) || needsImplicitObserve(to)
         ? ensureObserved().then(run)
@@ -2587,6 +2682,8 @@ const __target = (binding, note, owner, extraProps = {}) => {
         reload_tab: 'reload_tab',
         waitFor: 'wait_for',
         wait_for: 'wait_for',
+        domSettle: 'dom_settle',
+        dom_settle: 'dom_settle',
         verify: 'verify_state',
         verifyState: 'verify_state',
         verify_state: 'verify_state',
@@ -2667,14 +2764,17 @@ const __target = (binding, note, owner, extraProps = {}) => {
     ...common,
     ...__tabExtras(tab, call, aim, act, seen, preflight),
     ...extraProps,
+    // On macOS the item normally runs while the menus stay closed. A disabled item comes back as a RefusedResult with
+    // refusalCode 'menu_item_disabled': its nextStep keeps the app in the background, so nothing here retries.
     menu: (path, options = {}) => {
-      const opts = __only('menu options', options, ['send', 'verify', 'throwOnRefusal']);
+      const opts = __only('menu options', options, ['send', 'verify', 'throwOnRefusal', 'waitForSettle']);
       if (['send', 'verify', 'throwOnRefusal'].some((field) => opts[field] !== undefined && typeof opts[field] !== 'boolean'))
         throw new ScreenError('invalid_argument', 'send, verify and throwOnRefusal must be booleans; nothing was sent.', true);
       return act('menu', 'invoke_menu', {
         path,
         ...(opts.send === true ? { send: true } : {}),
         ...(opts.verify === true ? { verify: true } : {}),
+        ...__settleWait(opts.waitForSettle),
       }, opts.verify === true, opts.throwOnRefusal === true);
     },
     // Chooses an option of a macOS drop-down without clicking its menu open.
@@ -3072,11 +3172,15 @@ const __phone = (bound) => {
       return phoneCall('phone_describe', {});
     },
     observe: async (opts = {}) => {
-      const checked = __only('phone observe options', opts, ['includeMedia', 'screenshot', 'maxElements']);
+      const checked = __only('phone observe options', opts, ['includeMedia', 'screenshot', 'maxElements', 'skipUnchanged']);
       if (checked.includeMedia !== undefined && typeof checked.includeMedia !== 'boolean')
         throw new ScreenError('invalid_argument', 'includeMedia must be a boolean; nothing was sent.', true);
       if (checked.screenshot !== undefined && typeof checked.screenshot !== 'boolean')
         throw new ScreenError('invalid_argument', 'screenshot must be a boolean; nothing was sent.', true);
+      if (checked.skipUnchanged !== undefined && typeof checked.skipUnchanged !== 'boolean')
+        throw new ScreenError('invalid_argument', 'skipUnchanged must be a boolean; nothing was sent.', true);
+      if (checked.skipUnchanged === true && checked.screenshot !== true && checked.includeMedia !== true)
+        throw new ScreenError('invalid_argument', 'skipUnchanged needs screenshot: true; nothing was sent.', true);
       if (checked.maxElements !== undefined && (!Number.isInteger(checked.maxElements) || checked.maxElements < 1 || checked.maxElements > 512))
         throw new ScreenError('invalid_argument', 'maxElements must be an integer from 1 to 512; nothing was sent.', true);
       const value = await phoneCall('phone_observe', checked);
@@ -3582,6 +3686,8 @@ const __extractImageRef = (shot) => {
     if (obj === null || typeof obj !== 'object') return undefined;
     if (typeof obj.imageRef === 'string') return obj.imageRef;
     if (typeof obj.image_ref === 'string') return obj.image_ref;
+    // skipUnchanged: the picture this one is the same as.
+    if (obj.unchanged === true && typeof obj.unchangedFromImageRef === 'string') return obj.unchangedFromImageRef;
     return undefined;
   };
   return pick(shot)
@@ -3664,12 +3770,15 @@ const __contactSheet = (captures, opts = {}) => {
     return { imageRef, ...(label === undefined ? {} : { label: String(label) }) };
   }) });
 };
-// A screenshot left out by dedupe reads as its one-line note; what its points need stays usable.
+// A screenshot left out by dedupe or skipUnchanged reads as a short note; what its points need stays
+// usable. skipUnchanged also names the picture it is the same as, which attaches it when it is this cell's.
 const __shownShot = (image) => {
-  if (image === null || typeof image !== 'object' || typeof image.unchanged !== 'string') return image;
+  if (image === null || typeof image !== 'object' || (typeof image.unchanged !== 'string' && image.unchanged !== true)) return image;
   const note = { unchanged: image.unchanged };
+  for (const key of ['unchangedFromImageRef', 'hint'])
+    if (image.unchanged === true && key in image) note[key] = image[key];
   for (const key of Object.keys(image))
-    if (key !== 'unchanged') Object.defineProperty(note, key, { value: image[key], enumerable: false });
+    if (!(key in note)) Object.defineProperty(note, key, { value: image[key], enumerable: false });
   return note;
 };
 const __screen = { values: __values, state: __guestState, cursor: __cursor,

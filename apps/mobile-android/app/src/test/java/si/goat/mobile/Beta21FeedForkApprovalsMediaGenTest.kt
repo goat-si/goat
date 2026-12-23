@@ -427,7 +427,7 @@ class Beta21FeedForkApprovalsMediaGenTest {
             clockMs = { 200_000L },
         )
         val frames = runtime.frames.threadFrames
-        fun output() = flows["$env::thr"]!!.value!!.items.single { it.id == "cmd-1" }.toolCall!!.outputPreview
+        fun output() = frames.live.flush("$env::thr").let { flows["$env::thr"]!!.value!!.items.single { it.id == "cmd-1" }.toolCall!!.outputPreview }
         fun append(text: String, offset: Int, replace: Boolean = false) = frames.handleTextAppend(
             env,
             JSONObject().put("threadId", "thr").put("itemId", "cmd-1").put("streamKind", "command_output")

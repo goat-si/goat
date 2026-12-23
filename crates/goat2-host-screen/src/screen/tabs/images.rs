@@ -13,7 +13,7 @@ pub(super) fn png_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     Some((width, height))
 }
 
-pub(super) fn jpeg_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+pub(crate) fn jpeg_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     if bytes.get(..2)? != [0xFF, 0xD8] {
         return None;
     }

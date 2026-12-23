@@ -722,6 +722,46 @@ describe("PreviewManager", () => {
     unsubscribe();
   });
 
+  it("a person's tab takes agent rules only while the agent holds it, and a popup the person had open never does", async () => {
+    const kit = makeTestPort("darwin");
+    const manager = createPreviewManager(kit.port, {
+      browserPartitions: { partitionOf: () => "persist:goat2-browser", has: () => true },
+      egress: { lookup: async () => [{ address: "93.184.216.34", family: 4 }] },
+    });
+    const guest = makeListenedWebContents(601);
+    const wc = guest.webContents as unknown as { getURL: () => string; getTitle: () => string };
+    Object.assign(wc, { getURL: () => "https://shop.example/cart", getTitle: () => "Your cart" });
+    const popupGuest = makeListenedWebContents(602);
+    kit.setFromId((id) => ((id === 601 ? guest.webContents : id === 602 ? popupGuest.webContents : null) as never));
+    const threadKey = "goat2-local:thr_claim";
+    const runtime = runtimeTabIdFor(threadKey, "mine");
+    assert.ok(runtime);
+    await manager.createTab(runtime);
+    await manager.registerWebview(runtime, 601);
+    guest.listeners.get("did-navigate")?.();
+    guest.listeners.get("did-stop-loading")?.();
+    const port = manager.automation.portFor(threadKey);
+    const id = (seq: number) => `${manager.automation.epoch}.host0123456789abcdef-1:${seq}`;
+    const personRules = (label: string) => {
+      assert.equal(manager.isAgentOrBackgroundWebContents(601), false, `${label}: downloads ask the person where to save`);
+      assert.equal(manager.isAgentControlledWebContents(601), false, `${label}: permissions ask the person`);
+      assert.equal(manager.agentDownloadThreadId(601), null, label);
+    };
+    const listed = await port.listTabs();
+    assert.ok("tabs" in listed);
+    assert.deepEqual([listed.tabs, listed.unclaimed], [[], [{ tabId: runtime, owner: "unclaimed", origin: "https://shop.example", title: "Your cart" }]]);
+    personRules("listed");
+    const claimed = await port.claimPersonTab?.(id(1), { tabId: runtime, mentioned: true });
+    assert.ok(claimed && "tabRef" in claimed, JSON.stringify(claimed));
+    assert.equal(manager.isAgentOrBackgroundWebContents(601), true);
+    assert.equal(manager.isAgentControlledWebContents(601), true);
+    assert.equal(manager.agentDownloadThreadId(601), "thr_claim");
+    assert.equal(port.releaseClaimedTabs?.(id(1)), true);
+    personRules("given back");
+    assert.equal((await port.listTabs() as { unclaimed?: unknown[] }).unclaimed?.length, 1, "the tab is still open");
+    await manager.destroy();
+  });
+
   it("routes agent tab & agent popup downloads with thread attribution while preserving person tab dialog mode", async () => {
     const downloads: Array<DesktopPreviewDownloadRecord> = [];
     const kit = makeTestPort("darwin");

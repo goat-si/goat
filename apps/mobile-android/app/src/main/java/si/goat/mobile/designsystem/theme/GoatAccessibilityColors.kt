@@ -81,8 +81,9 @@ private fun GoatColorTokens.withHighContrast(): GoatColorTokens {
 }
 
 /** This color, moved toward [extreme] only as far as [ratio] on every one of [surfaces] needs. */
-private fun Color.reaching(ratio: Float, surfaces: List<Color>, extreme: Color): Color {
+internal fun Color.reaching(ratio: Float, surfaces: List<Color>, extreme: Color): Color {
     val solid = compositeOver(surfaces.first())
+    if (surfaces.all { goatContrast(solid, it) >= ratio }) return solid
     for (step in 0..MIX_STEPS) {
         val mixed = lerp(solid, extreme, step / MIX_STEPS.toFloat())
         if (surfaces.all { goatContrast(mixed, it) >= ratio }) return mixed

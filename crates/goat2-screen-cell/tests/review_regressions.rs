@@ -2703,3 +2703,277 @@ fn select_option_sends_the_title_and_refuses_bad_options_unsent() {
         "{result}"
     );
 }
+
+/// Binds an app, answers one observe(), then answers each later call from `replies`, and returns
+/// the cell's value with the arguments of every call.
+fn delta_cell(id: &str, code: &str, replies: Vec<Value>) -> (Value, Vec<Value>) {
+    let mut p = ChildProcess::new();
+    p.cell(id, &format!("const app = await screen.app(); {code}"));
+    let bind = p.next_work();
+    let reference = json!({"id":"one","kind":"app","environmentId":"env","runId":"run","turnId":"turn","generation":1});
+    p.send(json!({"t":"reply","cellId":id,"callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
+    let mut replies = replies.into_iter();
+    let mut calls = Vec::new();
+    loop {
+        let frame = p.next_work();
+        if frame["t"] != "call" {
+            assert_eq!(frame["t"], "result", "{frame}");
+            assert!(replies.next().is_none(), "every reply is used: {calls:?}");
+            return (frame["value"].clone(), calls);
+        }
+        let mut value = replies
+            .next()
+            .unwrap_or_else(|| panic!("unexpected call {frame}"));
+        if value.get("observationId").is_some() && value["basis"] != "notifications" {
+            value["targetRef"] = reference.clone();
+        }
+        calls.push(json!([frame["method"], frame["args"][0]]));
+        p.send(json!({"t":"reply","cellId":id,"callId":frame["callId"],"result":{"v":value}}));
+    }
+}
+
+fn seen(id: &str, name: &str) -> Value {
+    json!({"observationId":id,"mode":"full","indexedText":"- [1] AXButton","elements":[
+        {"index":1,"name":name,"role":"AXButton","ref":{"targetId":"one","observationId":id,"index":1}}]})
+}
+
+#[test]
+fn delta_reads_keep_the_latest_observation_when_nothing_was_read() {
+    let quiet = json!({"mode":"diff","observationId":"0b9ad3f6-5a0c-4d55-9f5b-0b8d3a1f7c11","axRevision":"a1b2c3d4.128",
+        "unchanged":true,"basis":"notifications","treeAgeMs":412,"nodeDelta":{"added":[],"changed":[],"removed":[]},"ms":2,"phases":{"driver":1}});
+    let first = seen("0b9ad3f6-5a0c-4d55-9f5b-0b8d3a1f7c11", "Apply");
+    let (value, calls) = delta_cell(
+        "delta-quiet",
+        "await app.observe(); const d = await app.observe({ mode: 'diff', deltaOnly: true }); await app.click(d.ref(1)); await app.click(1); return d;",
+        vec![first.clone(), quiet, json!({}), json!({})],
+    );
+    assert_eq!(value["unchanged"], true);
+    assert_eq!(value["axRevision"], "a1b2c3d4.128");
+    assert_eq!(
+        (&value["basis"], &value["treeAgeMs"]),
+        (&json!("notifications"), &json!(412))
+    );
+    assert_eq!(
+        (&value["added"], &value["changed"], &value["removed"]),
+        (&json!([]), &json!([]), &json!([]))
+    );
+    assert_eq!(
+        value["text"],
+        "No accessibility change reported since the tree read 412 ms ago."
+    );
+    // Four bytes to a token: under 150 tokens.
+    assert!(
+        value.to_string().len() < 600,
+        "{} bytes",
+        value.to_string().len()
+    );
+    assert_eq!(calls[1][0], "get_accessibility_tree");
+    let asked = &calls[1][1];
+    assert_eq!(
+        (
+            &asked["mode"],
+            &asked["deltaOnly"],
+            &asked["baseObservationId"]
+        ),
+        (&json!("diff"), &json!(true), &first["observationId"])
+    );
+    for click in &calls[2..] {
+        assert_eq!(
+            click[1]["elementRef"], first["elements"][0]["ref"],
+            "refs and numbers still name the same element"
+        );
+    }
+}
+
+#[test]
+fn delta_reads_after_a_change_return_only_the_nodes() {
+    let mut changed = seen("new", "Applied");
+    changed["mode"] = json!("full");
+    changed["indexedText"] = json!("the whole tree");
+    changed.as_object_mut().unwrap().extend(
+        json!({"unchanged":false,"basis":"tree","axRevision":"a.2","nodeDelta":{"added":[],"changed":[{"index":1,"role":"AXButton","name":"Applied"}],"removed":[4]},
+            "otherChanges":"+ Saved","renumbered":true,"resetReason":"full read: snapshot expired"}).as_object().unwrap().clone(),
+    );
+    let (value, calls) = delta_cell(
+        "delta-changed",
+        "await app.observe(); const d = await app.observe({ deltaOnly: true }); await app.click(1); return d;",
+        vec![seen("old", "Apply"), changed, json!({})],
+    );
+    assert_eq!(
+        value,
+        json!({"mode":"diff","observationId":"new","axRevision":"a.2","unchanged":false,"basis":"tree","added":[],
+            "changed":[{"index":1,"role":"AXButton","name":"Applied"}],"removed":[4],"renumbered":true,"text":"0 added, 1 changed, 1 removed\n+ Saved"})
+    );
+    assert_eq!(
+        calls[2][1]["elementRef"]["observationId"], "new",
+        "numbers come from the new read"
+    );
+}
+
+#[test]
+fn delta_reads_fall_back_on_hosts_without_them_and_refuse_other_options() {
+    let mut old_host = seen("new", "Apply");
+    old_host["mode"] = json!("diff");
+    old_host["indexedText"] = json!("~ [1] AXButton \"Apply\"");
+    let (value, _) = delta_cell(
+        "delta-old-host",
+        "await app.observe(); return await app.observe({ mode: 'diff', deltaOnly: true });",
+        vec![seen("old", "Apply"), old_host],
+    );
+    assert_eq!(
+        value,
+        json!({"mode":"diff","observationId":"new","unchanged":false,"added":[],"changed":[],"removed":[],
+            "resetReason":"this host has no delta reads","text":"~ [1] AXButton \"Apply\""})
+    );
+    let (value, calls) = delta_cell(
+        "delta-options",
+        r#"const codes = [];
+        for (const bad of [{deltaOnly:false},{deltaOnly:'true'},{mode:'full',deltaOnly:true},{mode:'query',deltaOnly:true},
+          {deltaOnly:true,diff:false},{deltaOnly:true,depth:2},{deltaOnly:true,query:{text:'a'}},{deltaOnly:true,baseObservationId:'x'}]) {
+          try { await app.observe(bad); codes.push('sent'); } catch (e) { codes.push(e.code + ':' + e.nothingSent); }
+        }
+        return [...new Set(codes)];"#,
+        vec![],
+    );
+    assert_eq!(value, json!(["invalid_argument:true"]));
+    assert!(calls.is_empty());
+}
+
+#[test]
+fn a_cell_reads_state_marks_and_adapts_to_a_disabled_menu_item() {
+    let mut p = ChildProcess::new();
+    p.cell(
+        "menu-off",
+        r#"
+          const app = await screen.app({ bundleId: 'com.apple.TextEdit', windowId: 7 });
+          const seen = (await app.observe()).indexedText;
+          const refused = await app.menu(['File', 'Revert To']);
+          let thrown = null;
+          try { await app.menu(['File', 'Revert To'], { throwOnRefusal: true }); }
+          catch (e) { thrown = { rawCode: e.rawCode, nothingSent: e.nothingSent, nextStep: e.nextStep }; }
+          return { seen, refused, thrown };
+        "#,
+    );
+    let reference = json!({"id":"app-1","kind":"app","environmentId":"env","runId":"run","turnId":"turn","generation":1});
+    let bind = p.next_work();
+    assert_eq!(bind["method"], "bind_app", "{bind}");
+    p.send(json!({"t":"reply","cellId":"menu-off","callId":bind["callId"],"result":{"v":{"targetRef":reference,"windowId":7}}}));
+    let obs = p.next_work();
+    let text = "- [1] AXCheckBox \"Wi-Fi\" [on]\n- [2] AXButton (Bluetooth) [off]\n- [3] AXRadioButton \"General\" [selected]";
+    p.send(
+        json!({"t":"reply","cellId":"menu-off","callId":obs["callId"],"result":{"v":{
+            "targetRef": reference, "observationId": "obs-1", "indexedText": text, "elements": []
+        }}}),
+    );
+    let next_step = "Do not take the foreground or click the menu open for this.";
+    for _ in 0..2 {
+        // One call per app.menu: the cell itself never brings the app forward or tries again.
+        let menu = p.next_work();
+        assert_eq!(menu["method"], "invoke_menu", "{menu}");
+        p.send(json!({"t":"reply","cellId":"menu-off","callId":menu["callId"],"result":{"v":null,"c":"refused","r":{
+            "recoverable": true, "effectStarted": false, "nothingSent": true,
+            "code": "driver_refused", "refusalCode": "menu_item_disabled",
+            "recoveryAction": "use_different_tool",
+            "reason": "The menu item is disabled right now; the command did not run.",
+            "nextStep": next_step, "nextCall": "await app.observe()"
+        }}}));
+    }
+    let res = p.next_work();
+    assert_eq!(res["status"], "completed", "{res}");
+    assert_eq!(res["value"]["seen"], text);
+    let refused = &res["value"]["refused"];
+    assert_eq!(refused["ok"], false);
+    assert_eq!(refused["refusalCode"], "menu_item_disabled");
+    assert_eq!(refused["nextStep"], next_step);
+    assert_eq!(refused["nextCall"], "await app.observe()");
+    assert_eq!(
+        res["value"]["thrown"],
+        json!({"rawCode": "menu_item_disabled", "nothingSent": true, "nextStep": next_step})
+    );
+}
+
+/// Runs code against a bound app (or tab) with element [1] observed, answering each input with
+/// reply. Returns the inputs' first argument and the cell's result.
+fn settle_cell(kind: &str, code: &str, reply: &Value) -> (Vec<Value>, Value) {
+    let mut p = ChildProcess::new();
+    let bind = if kind == "tab" {
+        "tab({ tabId: 't1' })"
+    } else {
+        "app({ bundle_id: 'com.example.editor', window_id: 7 })"
+    };
+    p.cell("settle", &format!("return await (async () => {{ const t = await screen.{bind}; await t.observe(); {code} }})()"));
+    let reference = json!({"id":"one","kind":kind,"environmentId":"env","runId":"run","turnId":"turn","generation":1});
+    let bound = p.next_work();
+    p.send(json!({"t":"reply","cellId":"settle","callId":bound["callId"],"result":{"v":{"targetRef":reference,"windowId":7}}}));
+    let read = p.next_work();
+    p.send(json!({"t":"reply","cellId":"settle","callId":read["callId"],"result":{"v":{"targetRef":reference,"observationId":"obs","indexedText":"- [1] AXButton \"Go\"","elements":[
+        {"index":1,"role":"AXButton","name":"Go","ref":{"id":"e1","targetId":"one","observationId":"obs","surfaceGeneration":1}}
+    ]}}}));
+    let mut inputs = Vec::new();
+    loop {
+        let work = p.next_work();
+        if work["t"] == "result" {
+            return (inputs, work);
+        }
+        inputs.push(work["args"][0].clone());
+        p.send(json!({"t":"reply","cellId":"settle","callId":work["callId"],"result":reply}));
+    }
+}
+
+#[test]
+fn app_inputs_pass_wait_for_settle_on_and_report_how_it_ended() {
+    let settle = json!({"settled":true,"outcome":"settled","reason":"noisy_ceiling","observed_quiet_ms":12,"samples":0,"settleMode":"native","pageLoading":true});
+    let (inputs, result) = settle_cell(
+        "app",
+        r#"const w = { waitForSettle: { quietMs: 80, noisyCeilingMs: 600 } };
+           const all = [await t.click(1, w), await t.type('x', 1, w), await t.press('Enter', w), await t.press('Enter', 1, w),
+             await t.setValue(1, 'x', w), await t.drag(1, 1, w), await t.menu(['File', 'New'], w)];
+           const plain = [await t.click(1, { waitForSettle: false }), await t.click(1)];
+           return { all: all.map((d) => d.settle), plain: plain.map((d) => 'settle' in d) };"#,
+        &json!({"c":"confirmed","v":{"settle":settle}}),
+    );
+    assert_eq!(result["status"], "completed", "{result}");
+    assert_eq!(inputs.len(), 9, "{inputs:?}");
+    for input in &inputs[..7] {
+        assert_eq!(
+            input["waitForSettle"],
+            json!({"quietMs":80,"noisyCeilingMs":600}),
+            "{input}"
+        );
+    }
+    assert!(
+        inputs[7..]
+            .iter()
+            .all(|input| input.get("waitForSettle").is_none())
+    );
+    let told = json!({"settled":true,"outcome":"settled","reason":"noisy_ceiling","quietMs":12,"watched":"events","pageLoading":true});
+    assert_eq!(result["value"]["all"], json!(vec![told; 7]), "{result}");
+    assert_eq!(result["value"]["plain"], json!([false, false]), "{result}");
+}
+
+#[test]
+fn a_bad_wait_for_settle_is_refused_unsent() {
+    let refused = |kind: &str, calls: &str| {
+        let code = format!(
+            "const out = []; for (const call of [{calls}]) {{ try {{ await call(); out.push('sent'); }} catch (e) {{ out.push(e.code + ':' + e.nothingSent); }} }} return out;"
+        );
+        let (inputs, result) = settle_cell(kind, &code, &json!({"c":"confirmed","v":{}}));
+        assert!(inputs.is_empty(), "{kind}: {inputs:?}");
+        let out = result["value"].as_array().unwrap().clone();
+        assert!(
+            !out.is_empty() && out.iter().all(|o| o == "invalid_argument:true"),
+            "{kind}: {result}"
+        );
+    };
+    refused(
+        "app",
+        "() => t.click(1, { waitForSettle: { quiet: 80 } }), () => t.click(1, { waitForSettle: 80 }), () => t.click(1, { waitForSettle: null }), \
+         () => t.type('x', 1, { waitForSettle: { quietMs: '80' } }), () => t.press('Enter', { waitForSettle: { timeoutMs: 1.5 } }), \
+         () => t.menu(['File'], { waitForSettle: { noisyCeilingMs: 0 } })",
+    );
+    refused(
+        "tab",
+        "() => t.click(1, { waitForSettle: true }), () => t.type('x', 1, { waitForSettle: true }), \
+         () => t.press('Enter', 1, { waitForSettle: true }), () => t.setValue(1, 'x', { waitForSettle: true }), () => t.drag(1, 1, { waitForSettle: true })",
+    );
+}

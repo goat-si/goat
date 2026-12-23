@@ -261,7 +261,7 @@ impl CommandEngine {
                 handle,
                 mode,
                 snapshot_id,
-                ..
+                ref_id,
             } = command
             else {
                 unreachable!()
@@ -279,6 +279,7 @@ impl CommandEngine {
                     handle,
                     mode,
                     snapshot_id,
+                    ref_id,
                     secret_override,
                 )
                 .await;

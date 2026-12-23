@@ -98,14 +98,14 @@ public struct SettingsMemoryRouteView: View {
             isPresented: Binding(
                 get: { model.v2.resetBotTarget != nil },
                 set: { if !$0 { model.v2.resetBotTarget = nil } }
-            )
-        ) {
+            ),
+            presenting: model.v2.resetBotTarget
+        ) { botID in
             Button("Cancel", role: .cancel) { model.v2.resetBotTarget = nil }
             Button("Reset bot memory", role: .destructive) {
-                Task { await model.v2.confirmResetBotMemory() }
+                Task { await model.v2.confirmResetBotMemory(botID) }
             }
-        } message: {
-            let name = model.v2.resetBotTarget ?? ""
+        } message: { name in
             Text("Wipes \(name)'s MEMORY.md, bot-scoped episodic and semantic memory records, search index entries, and live injected memory.\n\nKeeps bot configuration, instructions, routines, shared global memory, other bots' memory, and your chat transcript.")
         }
     }

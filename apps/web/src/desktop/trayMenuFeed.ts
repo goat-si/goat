@@ -10,6 +10,7 @@ import { inboxCountReaderFor } from '../requests/inboxCountFeed.ts';
 import { botRows, cardsSettled, type ThreadView } from '../host/store.ts';
 import { botThreadKey } from "../host/cardSelectors.ts";
 import { threadKey } from '../host/threadIdentity.ts';
+import { isLiveThreadView } from '../preview-sessions/activeProjectionController.ts';
 import { threadProjectLabel } from '../threads/threadProject.ts';
 import type { Project } from '@goat2/contracts-rs';
 import { poolMainReaderFor, poolMainRows, type PoolSnapshot } from '../bot-home/poolMainBot.ts';
@@ -39,6 +40,8 @@ export interface DeriveTrayMenuOptions {
   readonly threads?: Readonly<Record<string, ThreadView>>;
   readonly activeDesktopCursorThreadIds?: ReadonlySet<string>;
   readonly computerUseEmergencyStopped?: boolean;
+  /** A local thread runs that nobody watches: whether it drives the desktop is unknown, so the Stop row shows. */
+  readonly unwatchedLocalRun?: boolean;
   /** The Pool's main bot on another desktop (host_status.poolMain): the tray's main row, as in the workspace. */
   readonly poolMain?: PoolSnapshot;
   /** The Pool's failover line, worded (trayPoolNotice). */
@@ -279,7 +282,9 @@ export function deriveTrayMenu(
           threadCount: activeComputerUse.threadIds.length,
           ...(activeComputerUse.appCount > 0 ? { appCount: activeComputerUse.appCount } : {}),
         }
-      : undefined;
+      : options?.unwatchedLocalRun === true && options.computerUseEmergencyStopped !== true
+        ? { threadCount: 1 }
+        : undefined;
   const bots = deriveTrayBots(cards, options);
   const poolNotice = options?.poolNotice ?? null;
   return {
@@ -338,6 +343,8 @@ export function startTrayMenuFeed(client: HostClient, ui: UiStore, bridge: Goat2
   let disposed = false;
   let syncingWatches = false;
   const watchedThreads = new Map<string, () => void>();
+  /** Running local threads past this feed's watches as of the last flush, and those whose first watch since has to catch up. */
+  let unwatchedIds: readonly string[] = [];
   const desktopCursorsByThread = new Map<string, Set<string>>();
   const poolMainReader = poolMainReaderFor(client);
   const poolBrainReader = poolBrainReaderFor(client);
@@ -368,6 +375,9 @@ export function startTrayMenuFeed(client: HostClient, ui: UiStore, bridge: Goat2
     return found;
   };
 
+  /** Another view may watch a thread past the limit; one that nobody watches reports neither its cursor nor its calls. */
+  const hasUnwatchedLocalRun = ({ threads }: HostSnapshotState): boolean => unwatchedIds.some((id) => !isLiveThreadView(threads[id]));
+
   const computeCuaReadinessSignature = (
     snapshot: ReturnType<HostClient['getSnapshot']>,
     precomputedCursorIds?: ReadonlySet<string>,
@@ -380,7 +390,7 @@ export function startTrayMenuFeed(client: HostClient, ui: UiStore, bridge: Goat2
     const cursorIds = precomputedCursorIds ?? collectDesktopCursorThreadIds(snapshot.state);
     const active = collectActiveComputerUse(computerUseCandidates(snapshot.state, cursorIds), snapshot.state.threads, cursorIds);
     const sortedIds = active.threadIds.length > 1 ? [...active.threadIds].sort() : active.threadIds;
-    return `1:0:${active.appCount}:${sortedIds.join(',')}`;
+    return `1:0:${active.appCount}:${hasUnwatchedLocalRun(snapshot.state) ? 1 : 0}:${sortedIds.join(',')}`;
   };
 
   let lastCuaSignature = computeCuaReadinessSignature(client.getSnapshot());
@@ -390,18 +400,23 @@ export function startTrayMenuFeed(client: HostClient, ui: UiStore, bridge: Goat2
     syncingWatches = true;
     try {
       const desired = new Set<string>();
+      const unwatched: string[] = [];
       if (ready && !disposed) {
         // A watched thread keeps its place while it runs; the newest others take the free places. Following the newest eight
         // instead swapped subscriptions with every update once more than eight threads ran, each a new transcript replay.
-        // Threads past the limit still show here: the emergency stop (useComputerUseSessions) watches every running one.
+        // The emergency stop (useComputerUseSessions) has the same limit. A thread past both reports no computer use, so the
+        // Stop row shows while there is one (hasUnwatchedLocalRun).
         const candidates = cards
           .filter(isWatchableRunningLocalCard)
           .sort((a, b) => Number(watchedThreads.has(b.id)) - Number(watchedThreads.has(a.id)) || b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id));
+        const { threads } = client.getSnapshot().state;
         for (const card of candidates) {
-          if (desired.size >= MAX_BACKGROUND_CUA_WATCHES) break;
-          desired.add(card.id);
+          const watch = desired.size < MAX_BACKGROUND_CUA_WATCHES;
+          if (watch) desired.add(card.id);
+          if (!watch || (unwatchedIds.includes(card.id) && !isLiveThreadView(threads[card.id]))) unwatched.push(card.id);
         }
       }
+      unwatchedIds = unwatched;
       for (const [threadId, unwatch] of [...watchedThreads]) {
         if (!desired.has(threadId)) {
           watchedThreads.delete(threadId);
@@ -443,6 +458,7 @@ export function startTrayMenuFeed(client: HostClient, ui: UiStore, bridge: Goat2
         ? { activeDesktopCursorThreadIds }
         : {}),
       computerUseEmergencyStopped,
+      unwatchedLocalRun: ready && hasUnwatchedLocalRun(snapshot.state),
       ...(ready && poolMain ? { poolMain } : {}),
       ...(ready ? { poolNotice: trayPoolNotice(visibleFailoverHere(poolBrainReader.get()), cards) } : {}),
     });

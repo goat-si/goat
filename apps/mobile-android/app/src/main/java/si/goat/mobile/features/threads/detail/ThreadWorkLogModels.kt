@@ -192,7 +192,7 @@ internal fun resolveWorkLogRowLabel(item: ThreadFeedItem, expanded: Boolean): St
             return if (tool.status == ToolCallStatus.RUNNING) "Thinking" else "Thought"
         }
         return tool.summary.ifBlank {
-            LiveGoatCoreClientFeedParser.plainLine(tool.outputPreview).take(120).ifEmpty { "Thinking" }
+            LiveGoatCoreClientFeedParser.thoughtLine(tool.outputPreview).ifEmpty { "Thinking" }
         }
     }
     return tool.summary.ifBlank {

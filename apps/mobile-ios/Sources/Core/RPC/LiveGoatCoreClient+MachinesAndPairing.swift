@@ -381,11 +381,7 @@ extension LiveGoatCoreClient {
             persistMachinesSnapshot()
             machineStore.saveActiveMachineID(record.environmentID)
             lock.withLock { workspaceStateGeneration &+= 1 }
-            if socketGovernor.currentHomeEnvironmentID == nil {
-                let newlyPairedHomeEvictions = socketGovernor.setHomeEnvironmentID(record.environmentID)
-                applyGovernorEvictions(newlyPairedHomeEvictions)
-                bridge.syncSupervisorHomeHost(record.environmentID)
-            }
+            makeHomeAfterPairing(record.environmentID)
             try connectMachineSocket(record, demand: .explicitDirect)
             notifyWorkspaceChangedCoalesced(urgent: true)
             let liveStatus = lock.withLock { connectionStatusByEnv[record.environmentID] ?? .connecting }
@@ -396,6 +392,24 @@ extension LiveGoatCoreClient {
                 reason: "Scan or paste a GOAT Pen QR pairing link (`goat2://pair?pen=...`) to pair with a real host."
             )
         }
+    }
+
+    /// Pairing makes the new machine the active one. An older home that does not answer gives its place to it, because the failover
+    /// would otherwise go on with that home or its standby and make one of them the active machine again. A home that is connected
+    /// keeps its place and its socket, and so does a hub picked in Settings.
+    private func makeHomeAfterPairing(_ id: String) {
+        let overrides = machineStore.currentOverrides()
+        if let home = socketGovernor.currentHomeEnvironmentID {
+            let keepsHome = lock.withLock {
+                func isUsable(_ hub: String) -> Bool { pairedMachines[hub] != nil && !revokedEnvIDs.contains(hub) && !overrides.isDisabled(hub) }
+                return socketIDByEnv[home] != nil || overrides.selectedHubID.map { $0 != id && isUsable($0) } == true || !isUsable(id)
+            }
+            if keepsHome { return }
+        }
+        // The core promotes only a machine from its own list.
+        syncHubFailoverCatalog(overrides: overrides)
+        applyGovernorEvictions(socketGovernor.promoteStandbyHub(environmentID: id).evicted)
+        bridge.syncSupervisorHomeHost(id)
     }
 }
 

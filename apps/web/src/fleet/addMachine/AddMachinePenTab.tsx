@@ -1,9 +1,12 @@
 // Pen 2 desktop-to-desktop pairing tab: invite another computer (single-use invite code + OS commands +
 // honest listening status) and join another computer (invite token or anonymous solo 6-digit SAS code join).
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { LanConnectionsStatus, MachineInvite, MachineRef } from "@goat2/contracts-rs";
+import { writeClipboardText } from "../../bot-home/useCopyFeedback.ts";
+import { useDeadlinePassed } from "../../hooks/useDeadline.ts";
 import { HostErrorText } from "../../i18n/HostErrorText.tsx";
 import { useWebT } from "../../i18n/index.ts";
+import { deadlineAfter } from "../../lib/clock.ts";
 import { derivePenMachineSlug, isValidPenMachineName } from "../../onboarding/machineSlug.ts";
 import { formatSasCode } from "../../onboarding/onboardingStyles.ts";
 import { Button, INK, MUTED, FAINT, text } from "../../providers/ui.tsx";
@@ -45,18 +48,65 @@ export interface AddMachinePenTabProps {
   readonly onDispatchMachine?: ((machine: MachineRef) => void) | undefined;
 }
 
+/** False where the page has no clipboard (plain HTTP on a local network) or the browser refuses the write. */
 async function copyText(value: string): Promise<boolean> {
   try {
-    await globalThis.navigator?.clipboard?.writeText(value);
+    await writeClipboardText(value);
     return true;
   } catch {
     return false;
   }
 }
 
+const COPIED_MS = 2000;
+type InviteCopyField = "token" | "command";
+interface InviteCopyResult {
+  readonly field: InviteCopyField;
+  readonly value: string;
+  readonly ok: boolean;
+  readonly until: number;
+}
+
+/**
+ * Copy feedback for the invite code and its command, in both tabs. "Copied" lasts two seconds. A failure stays until
+ * the next try, because the person then has to copy by hand. A result belongs to the value it was for, so a new invite
+ * or another system's command starts clean.
+ */
+export function useInviteCopy() {
+  const [result, setResult] = useState<InviteCopyResult | null>(null);
+  const copiedPassed = useDeadlinePassed(result?.ok ? result.until : null);
+  const latest = useRef(0);
+  const reset = () => {
+    latest.current += 1;
+    setResult(null);
+  };
+  const copy = (field: InviteCopyField, value: string) => {
+    reset();
+    const request = latest.current;
+    void copyText(value).then((ok) => {
+      if (latest.current === request) setResult({ field, value, ok, until: deadlineAfter(COPIED_MS) });
+    });
+  };
+  const stateOf = (field: InviteCopyField, value: string): "idle" | "copied" | "failed" => {
+    if (result === null || result.field !== field || result.value !== value) return "idle";
+    if (!result.ok) return "failed";
+    return copiedPassed ? "idle" : "copied";
+  };
+  return { copy, reset, stateOf };
+}
+
+export function InviteCopyFailed({ field }: { readonly field: InviteCopyField }) {
+  const webT = useWebT();
+  return (
+    <div role="alert" className="add-machine-alert" data-add-machine-copy-failed={field}>
+      {webT("fleet.recovery.failed")}
+    </div>
+  );
+}
+
 export function AddMachinePenTab(props: AddMachinePenTabProps) {
   const webT = useWebT();
-  const [copiedField, setCopiedField] = useState<"token" | "command" | null>(null);
+  const inviteCopy = useInviteCopy();
   const [commandOs, setCommandOs] = useState<"unix" | "windows">("unix");
   const identityLoaded = props.identity !== undefined;
   const isMultiMember = identityLoaded && props.identity.machines > 1;
@@ -66,13 +116,6 @@ export function AddMachinePenTab(props: AddMachinePenTabProps) {
   const joinNameTrimmed = props.joinName.trim();
   const joinNameInvalid = joinNameTrimmed !== "" && !isValidPenMachineName(joinNameTrimmed);
   const joinNameSlug = joinNameInvalid ? derivePenMachineSlug(joinNameTrimmed) : null;
-
-  const handleCopy = async (field: "token" | "command", value: string) => {
-    const ok = await copyText(value);
-    if (ok) {
-      setCopiedField(field);
-    }
-  };
 
   // Dedicated 6-digit SAS verification view while an anonymous code join is active.
   if (props.codeJoin.kind === "verify" || props.codeJoin.kind === "waiting") {
@@ -181,18 +224,19 @@ export function AddMachinePenTab(props: AddMachinePenTabProps) {
                 <Button
                   onClick={() => {
                     const token = props.invite?.token;
-                    if (token) void handleCopy("token", token);
+                    if (token) inviteCopy.copy("token", token);
                   }}
                 >
                   <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
                     <CopyIcon />
-                    {copiedField === "token" ? webT("fleet.add.copied") : webT("fleet.add.copy")}
+                    {inviteCopy.stateOf("token", props.invite.token) === "copied" ? webT("fleet.add.copied") : webT("fleet.add.copy")}
                   </span>
                 </Button>
               </div>
               <code className="add-machine-code-plate" data-add-machine-invite-token="">
                 {props.invite.token}
               </code>
+              {inviteCopy.stateOf("token", props.invite.token) === "failed" ? <InviteCopyFailed field="token" /> : null}
               <div style={text(12, FAINT)}>{webT("fleet.add.pen.inviteExpiryHint")}</div>
 
               {commandText ? (
@@ -209,7 +253,7 @@ export function AddMachinePenTab(props: AddMachinePenTabProps) {
                           aria-pressed={commandOs === "unix"}
                           onClick={() => {
                             setCommandOs("unix");
-                            setCopiedField(null);
+                            inviteCopy.reset();
                           }}
                         >
                           {webT("fleet.add.pen.osUnix")}
@@ -220,22 +264,23 @@ export function AddMachinePenTab(props: AddMachinePenTabProps) {
                           aria-pressed={commandOs === "windows"}
                           onClick={() => {
                             setCommandOs("windows");
-                            setCopiedField(null);
+                            inviteCopy.reset();
                           }}
                         >
                           {webT("fleet.add.pen.osWindows")}
                         </button>
                       </div>
-                      <Button onClick={() => void handleCopy("command", commandText)}>
+                      <Button onClick={() => inviteCopy.copy("command", commandText)}>
                         <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
                           <CopyIcon />
-                          {copiedField === "command" ? webT("fleet.add.copied") : webT("fleet.add.copyCommand")}
+                          {inviteCopy.stateOf("command", commandText) === "copied" ? webT("fleet.add.copied") : webT("fleet.add.copyCommand")}
                         </span>
                       </Button>
                     </div>
                     <code className="add-machine-code-plate" data-add-machine-invite-command="">
                       {commandText}
                     </code>
+                    {inviteCopy.stateOf("command", commandText) === "failed" ? <InviteCopyFailed field="command" /> : null}
                   </div>
                 </details>
               ) : null}

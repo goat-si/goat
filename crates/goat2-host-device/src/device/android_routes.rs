@@ -393,7 +393,8 @@ pub(crate) async fn post_android_control_mode(
     let host_id = req.host_id.as_deref();
     // Read before the identity lookup: a revoke that lands while adb answers makes this grant stale.
     let generation = state.service.android_control_generation();
-    let hardware_serial = if req.allow_control {
+    // A companion phone is in no adb, so adb is not asked about it.
+    let hardware_serial = if req.allow_control && !super::is_companion_phone(&req.serial) {
         state.android_identity.hardware_serial(&req.serial).await
     } else {
         None
@@ -954,5 +955,39 @@ mod tests {
         assert_eq!(row.allow_control, Some(false));
         server.abort();
         svc.shutdown_all().await;
+    }
+
+    #[cfg(feature = "native-rust-ios")]
+    #[tokio::test]
+    async fn turning_a_companion_phone_on_asks_adb_nothing() {
+        use crate::device::test_support::{FakeDeviceHost, enable_device_support};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = DeviceService::with_host(
+            tmp.path().to_path_buf(),
+            "test-token".into(),
+            FakeDeviceHost::with_android(Vec::new()),
+        );
+        enable_device_support(&svc, true).await;
+        let invite = svc.pair_android_bridge(Some("ws://127.0.0.1:1")).unwrap();
+        let mut state = proxy_state(
+            &svc,
+            &MediaTicketStore::default(),
+            &WebRtcPeerRegistry::new(),
+        );
+        // An identity lookup would wait here until it is released, which never happens.
+        state.android_identity = AndroidIdentityLookup::gated(Arc::default(), Arc::default());
+        let (addr, server) = spawn_router(router_with_state(state)).await;
+        let grant = reqwest::Client::new()
+            .post(format!("http://{addr}/api/device/android/control-mode"))
+            .bearer_auth("test-token")
+            .body(json!({ "serial": invite.device_id, "allowControl": true }).to_string())
+            .send();
+        let granted = tokio::time::timeout(Duration::from_secs(10), grant)
+            .await
+            .expect("adb was asked about a companion phone")
+            .unwrap();
+        assert_eq!(granted.status(), StatusCode::OK);
+        server.abort();
     }
 }

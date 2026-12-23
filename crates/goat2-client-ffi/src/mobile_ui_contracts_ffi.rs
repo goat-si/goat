@@ -3,6 +3,7 @@
 //! Strictly synchronous, panic-contained exports for Swift (iOS) and Kotlin (Android):
 //! - Host-relative bot avatar path validation (`validate_bot_avatar_path`, `is_valid_bot_avatar_path`)
 //! - Deterministic bot face derivation (`derive_bot_face`)
+//! - The bot palette and stored bot colors (`bot_color_palette`, `resolve_bot_color`)
 //! - Canonical 6-palette Light/Dark WCAG 2.2 AA theme registry (`normalize_mobile_theme_id`,
 //!   `resolve_mobile_theme_palette`, `all_mobile_theme_palettes`, `wcag_contrast_ratio_hex`)
 //! - Canonical feed projection helpers (`is_no_reply_suppressed`,
@@ -12,8 +13,9 @@
 use std::panic::AssertUnwindSafe;
 
 use goat2_client_core::mobile_ui_contracts::{
-    self as core, BotAvatarPathError, DerivedBotFace, FeedReadReceiptRow, FeedRowDeliveryState,
-    MobileThemePaletteId, MobileThemePaletteTokens,
+    self as core, BotAvatarPathError, BotColorSource, BotPaletteColor, DerivedBotFace,
+    FeedReadReceiptRow, FeedRowDeliveryState, MobileThemePaletteId, MobileThemePaletteTokens,
+    ResolvedBotColor,
 };
 use thiserror::Error;
 
@@ -74,6 +76,63 @@ impl From<DerivedBotFace> for FfiDerivedBotFace {
             accent_hex: value.accent_hex,
             accent_foreground_hex: value.accent_foreground_hex,
             is_goat: value.is_goat,
+        }
+    }
+}
+
+/// One named bot color for a picker, in picker order.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiBotPaletteColor {
+    pub id: String,
+    pub label: String,
+    pub hex: String,
+    pub foreground_hex: String,
+}
+
+impl From<BotPaletteColor> for FfiBotPaletteColor {
+    fn from(value: BotPaletteColor) -> Self {
+        Self {
+            id: value.id.to_owned(),
+            label: value.label.to_owned(),
+            hex: value.hex.to_owned(),
+            foreground_hex: core::bot_color_foreground(value.hex).to_owned(),
+        }
+    }
+}
+
+/// Where a resolved bot color came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiBotColorSource {
+    Palette,
+    Custom,
+    Fallback,
+}
+
+/// A stored bot color (a palette name or a hex) as every client draws it.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiResolvedBotColor {
+    /// The palette color this is. None for a custom or unreadable color.
+    pub palette_id: Option<String>,
+    /// Always #RRGGBB in upper case.
+    pub hex: String,
+    pub foreground_hex: String,
+    /// No color was chosen: draw the GOAT head in the theme's own ink. Other shapes use hex.
+    pub neutral: bool,
+    pub source: FfiBotColorSource,
+}
+
+impl From<ResolvedBotColor> for FfiResolvedBotColor {
+    fn from(value: ResolvedBotColor) -> Self {
+        Self {
+            palette_id: value.palette_id,
+            hex: value.hex,
+            foreground_hex: value.foreground_hex,
+            neutral: value.neutral,
+            source: match value.source {
+                BotColorSource::Palette => FfiBotColorSource::Palette,
+                BotColorSource::Custom => FfiBotColorSource::Custom,
+                BotColorSource::Fallback => FfiBotColorSource::Fallback,
+            },
         }
     }
 }
@@ -285,6 +344,18 @@ pub fn derive_bot_face(bot_id: String) -> FfiDerivedBotFace {
         })
 }
 
+/// Every named bot color, in picker order.
+#[uniffi::export]
+pub fn bot_color_palette() -> Vec<FfiBotPaletteColor> {
+    core::BOT_PALETTE.into_iter().map(Into::into).collect()
+}
+
+/// Resolves a stored bot color: a palette name or a hex, in any case. A missing or unreadable color is zinc.
+#[uniffi::export]
+pub fn resolve_bot_color(raw: Option<String>) -> FfiResolvedBotColor {
+    core::resolve_bot_color(raw.as_deref().unwrap_or_default()).into()
+}
+
 /// Normalizes a raw or legacy mobile theme identifier to one of the 6 canonical palette IDs.
 #[uniffi::export]
 pub fn normalize_mobile_theme_id(raw_id: String) -> FfiMobileThemePaletteId {
@@ -391,6 +462,26 @@ mod tests {
         assert_eq!(face.palette_id, "dusk");
         assert_eq!(face.accent_hex, "#7259D6");
         assert!(!face.is_goat);
+    }
+
+    #[test]
+    fn ffi_bot_colors_read_names_and_hex() {
+        let palette = bot_color_palette();
+        assert_eq!(palette.len(), 11);
+        for entry in &palette {
+            let named = resolve_bot_color(Some(entry.id.clone()));
+            assert_eq!(named.palette_id.as_ref(), Some(&entry.id));
+            assert_eq!(
+                (&named.hex, &named.foreground_hex),
+                (&entry.hex, &entry.foreground_hex)
+            );
+            assert_eq!(named, resolve_bot_color(Some(entry.hex.to_lowercase())));
+        }
+        assert_eq!(
+            resolve_bot_color(Some("#12ab34".to_owned())).source,
+            FfiBotColorSource::Custom
+        );
+        assert_eq!(resolve_bot_color(None).hex, "#18181B");
     }
 
     #[test]

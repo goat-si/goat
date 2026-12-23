@@ -34,8 +34,10 @@ pub(super) struct Routine {
 
 /// A gate script runs local code, a webhook holds local credentials, and event triggers
 /// (app events, MCP events, thread events) listen to connections and servers that exist only here.
+/// A routine with an end stays too: an older computer refuses an archive with a field it does not
+/// know, and a copy without the end would never stop.
 fn local_only(task: &TaskRecord) -> bool {
-    task.gate_script.is_some() || task.schedule.is_event_triggered()
+    task.gate_script.is_some() || task.schedule.is_event_triggered() || task.expires_at_ms.is_some()
 }
 
 pub(super) fn capture(host: &Host, threads: &BTreeSet<ThreadId>) -> ResultOf<Vec<Routine>> {
@@ -186,6 +188,7 @@ pub(super) fn install(host: &Host, tasks: &[Routine], map: &Mapping, op: &str) -
             gate_script: None,
             gate_timeout_ms: None,
             timing: t.timing.clone(),
+            expires_at_ms: None,
             created_at_ms: t.created,
             updated_at_ms: t.updated,
         };

@@ -84,7 +84,7 @@ function Row({ item, selected, onOpen, onRename, onClose }: {
         </button>
       )}
       <HintTooltip label={t("terminals.row.close")} side="bottom">
-        <button type="button" className="goat-mux-icon-button goat-terminals-row-close" aria-label={t("terminals.row.close")} data-terminals-row-close="" onClick={onClose}><CloseGlyph /></button>
+        <button type="button" className="goat2-pane-btn goat-terminals-row-close" data-size="micro" aria-label={t("terminals.row.close")} data-terminals-row-close="" onClick={onClose}><CloseGlyph /></button>
       </HintTooltip>
     </div>
   );

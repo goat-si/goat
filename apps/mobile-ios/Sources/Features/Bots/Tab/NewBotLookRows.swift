@@ -38,8 +38,10 @@ struct NewBotColorRow: View {
 
     var body: some View {
         NewBotChoiceRow(title: BotL10n.color(locale)) {
-            Picker(BotL10n.color(locale), selection: Binding(get: { model.colorHex }, set: { model.selectColor($0) })) {
-                if !SettingsBotColorOption.all.contains(where: { $0.value == model.colorHex }) {
+            Picker(BotL10n.color(locale), selection: Binding(
+                get: { SettingsBotColorOption.selection(model.colorHex) }, set: { model.selectColor($0) }
+            )) {
+                if SettingsBotColorOption.preset(for: model.colorHex) == nil {
                     Text(GoatBotParityCopy(locale).customColor).tag(model.colorHex)
                 }
                 ForEach(SettingsBotColorOption.all, id: \.value) { Text(BotL10n.faceColor($0.name, locale)).tag($0.value) }

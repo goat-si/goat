@@ -871,6 +871,7 @@ mod handle_permits;
 mod permit;
 mod persistence;
 mod preparation;
+mod private_output;
 mod resolve;
 mod session;
 mod started;

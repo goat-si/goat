@@ -129,7 +129,7 @@ internal object LiveGoatCoreClientItemParser {
                     id = id, kind = ThreadMessageKind.TOOL, authorLabel = "Reasoning", body = "", timestampLabel = timestampLabel,
                     toolCall = ToolCallPayload(
                         toolName = "reasoning", commandOrPath = "",
-                        summary = LiveGoatCoreClientFeedParser.plainLine(text).take(120).ifEmpty { "Reasoning" },
+                        summary = LiveGoatCoreClientFeedParser.thoughtLine(text).ifEmpty { "Reasoning" },
                         outputPreview = text,
                         status = if (item.optBoolean("streaming", false)) ToolCallStatus.RUNNING else ToolCallStatus.SUCCEEDED,
                         durationLabel = durationLabel, itemType = "reasoning",

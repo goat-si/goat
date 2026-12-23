@@ -44,6 +44,17 @@ describe("@phone & @computer unified capability mentions", () => {
     }
   });
 
+  it("finds a bot by a name with a Korean particle, and nobody by a particle alone", () => {
+    const bot = (botId: string, name: string) => ({ botId, name, purpose: "", role: "member", sessionThreadId: "t-" + botId, face: null });
+    const bots = [bot("main", "GOAT"), bot("ops", "Ops Night")] as never;
+    const found = (rawQuery: string) =>
+      buildUnifiedAtMentionItems({ ...EMPTY_INPUT, bots, rawQuery }).flatMap((item) => (item.kind === "bot" ? [item.botId] : []));
+    for (const query of ["GOAT", "goat에게", "GOAT한테만", "GOAT께"]) expect(found(query)).toEqual(["main"]);
+    expect(found("Ops-Night에게")).toEqual(["ops"]);
+    expect(found("에게")).toEqual([]);
+    expect(found("GOAT에게서")).toEqual([]);
+  });
+
   it("parses [@Phone](capability:phone) into a composer-capability TipTap atom chip", () => {
     const attrs = createCapabilityChipAttrs("phone");
     expect(attrs).toEqual({

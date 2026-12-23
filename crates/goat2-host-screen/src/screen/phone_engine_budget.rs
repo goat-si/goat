@@ -108,6 +108,10 @@ fn scoped<'a, F: std::future::Future + Send + 'a>(
 
 #[async_trait]
 impl PhoneEngine for Goat2PhoneEngine {
+    fn finish_run(&self, run_id: &str) {
+        self.screenshot_cache.forget_run(run_id);
+    }
+
     async fn readiness(&self, thread: &ThreadId) -> PhoneReadiness {
         self.access_policy().check_readiness(thread).await
     }
@@ -200,6 +204,20 @@ impl PhoneEngine for Goat2PhoneEngine {
 
     fn phone_guard_sink(&self) -> Option<crate::screen::phone_port::PhoneGuardSink> {
         Some(self.guard_toggles_sink())
+    }
+
+    fn companion_registrar(&self) -> Option<Arc<dyn goat2_phone::CompanionDriverRegistrar>> {
+        Some(self.adapter.clone())
+    }
+
+    async fn admit_companion_control(
+        &self,
+        device_id: &str,
+        thread_id: &str,
+    ) -> Result<u64, &'static str> {
+        self.adapter
+            .admit_companion_control(device_id, &format!("screen-cell:{thread_id}"))
+            .await
     }
 
     fn note_human_input(

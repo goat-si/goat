@@ -868,3 +868,63 @@ describe("a steady card feed", () => {
     expect(cache.flush).toHaveBeenCalled();
   });
 });
+
+describe("closed transcripts given back", () => {
+  const close = (client: HostClientCore, id: string) => client.watchThread(id)();
+  const kept = (client: HostClientCore) => Object.keys(client.getSnapshot().state.threads).sort();
+
+  it("drops the oldest closed threads past keep, never one a view shows", () => {
+    const { client } = setup();
+    for (const id of ["a", "b", "c", "d"]) close(client, id);
+    const stop = client.watchThread("a");
+    client.evictClosedThreads(2);
+    expect(kept(client)).toEqual(["a", "c", "d"]);
+    client.evictClosedThreads(2);
+    expect(kept(client)).toEqual(["a", "c", "d"]);
+    client.evictClosedThreads(0);
+    expect(kept(client)).toEqual(["a"]);
+    // A dropped thread opens again from nothing, and an evicted one no longer counts against the closed ones.
+    const again = client.watchThread("c");
+    expect(client.getSnapshot().state.threads.c).toMatchObject({ caughtUp: false, lines: [] });
+    again();
+    stop();
+    expect(kept(client)).toEqual(["a", "c"]);
+  });
+
+  it("keeps them while the host is away, since it could not send them again", () => {
+    const { client, transition } = setup();
+    close(client, "a");
+    transition("closed");
+    client.evictClosedThreads(0);
+    expect(kept(client)).toEqual(["a"]);
+  });
+
+  it("leaves a thread with loaded history until that history is released, which is when its reader's place is settled", () => {
+    const { client } = setup();
+    for (const id of ["scrolled", "b"]) close(client, id);
+    const threads = client.getSnapshot().state.threads as Record<string, unknown>;
+    threads.scrolled = { ...client.getSnapshot().state.threads.scrolled, loadedOlder: true };
+    client.evictClosedThreads(0);
+    expect(kept(client)).toEqual(["scrolled"]);
+    expect(client.releaseOlderLines("scrolled")).toBe("released");
+    client.evictClosedThreads(0);
+    expect(kept(client)).toEqual([]);
+  });
+
+  it("says whether older lines went, wait for a page, or were never loaded", () => {
+    const { client } = setup();
+    client.watchThread("t");
+    expect(client.releaseOlderLines("t")).toBe("none");
+    expect(client.releaseOlderLines("missing")).toBe("none");
+    // Views are plain state here: a reader who loaded a page, then one whose next page is still on its way.
+    const threads = client.getSnapshot().state.threads as Record<string, unknown>;
+    threads.t = { ...client.getSnapshot().state.threads.t, pageReqId: "p" };
+    expect(client.releaseOlderLines("t")).toBe("loading");
+    threads.t = { ...client.getSnapshot().state.threads.t, loadedOlder: true };
+    expect(client.releaseOlderLines("t")).toBe("loading");
+    threads.t = { ...client.getSnapshot().state.threads.t, pageReqId: null };
+    expect(client.releaseOlderLines("t")).toBe("released");
+    expect(client.getSnapshot().state.threads.t?.loadedOlder).toBe(false);
+    expect(client.releaseOlderLines("t")).toBe("none");
+  });
+});

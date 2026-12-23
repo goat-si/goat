@@ -557,7 +557,8 @@ mod tests {
         assert_eq!(
             code(
                 &ScreenTabRequest::Close {
-                    tab_ref: tab.clone()
+                    tab_ref: tab.clone(),
+                    by_person: None,
                 },
                 vault
             ),

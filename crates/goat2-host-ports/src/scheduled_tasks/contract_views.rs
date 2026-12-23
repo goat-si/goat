@@ -36,6 +36,7 @@ impl From<TaskView> for goat2_contracts::ScheduledTaskView {
             capture_mode: value.capture_mode,
             gate_script: value.gate_script,
             gate_timeout_ms: value.gate_timeout_ms.and_then(|ms| u32::try_from(ms).ok()),
+            expires_at: value.expires_at,
         }
     }
 }

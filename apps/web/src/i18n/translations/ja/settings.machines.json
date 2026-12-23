@@ -17,6 +17,7 @@
   "settings.machines.details": "詳細",
   "settings.machines.detailsCopied": "コピーしました",
   "settings.machines.detailsCopy": "コピー",
+  "settings.machines.detailsCopyFailed": "コピーできませんでした。テキストを選択して手動でコピーしてください。",
   "settings.machines.detailsEndpoint": "ホストのエンドポイント",
   "settings.machines.detailsLastSeen": "最終確認",
   "settings.machines.detailsMcpUrl": "MCP URL",

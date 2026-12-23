@@ -2,13 +2,16 @@
   "split.back": "Atrás",
   "split.close": "Cerrar hilo dividido",
   "split.default": "Predeterminado",
+  "split.dismiss": "Cerrar",
   "split.empty": "No hay hilos que coincidan",
+  "split.equal": "Iguales",
   "split.full": "Abrir hilo completo",
   "split.narrow": "Estrecho",
   "split.open": "Dividir hilo",
   "split.paneWidth": "Ancho del panel",
   "split.resize": "Cambiar el tamaño del panel del hilo",
   "split.search": "Buscar hilos",
+  "split.switch": "Cambiar de hilo",
   "split.unavailable": "Este hilo no está disponible.",
   "split.wide": "Ancho"
 }

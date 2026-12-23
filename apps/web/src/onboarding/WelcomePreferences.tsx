@@ -47,11 +47,6 @@ export function WelcomePreferences({ onContinue, onBack }: { readonly onContinue
       {!ready && (feed.state !== "loading" || !client) ? <p role="status">{t("welcome.preferences.memoryUnavailable")}</p> : null}
       {error ? <p role="alert">{t("welcome.preferences.retry", { error })}</p> : null}
     </div>
-    <div style={insetPanelStyle}>
-      <strong>{t("welcome.preferences.history")}</strong>
-      <p style={subtitleStyle}>{t("welcome.preferences.historyUnavailable")}</p>
-    </div>
-    <p style={subtitleStyle}>{t("welcome.preferences.usageUnavailable")}</p>
     <p style={subtitleStyle}>{t("welcome.preferences.fullAccess")}</p>
     <div className="welcome-actions" style={{ marginTop: 4 }}>
       {onBack ? <button type="button" disabled={busy} onClick={onBack} style={secondaryButtonStyle}>{t("onboarding.action.back")}</button> : null}

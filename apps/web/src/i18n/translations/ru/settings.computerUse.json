@@ -165,6 +165,7 @@
   "settings.computerUse.platformAria": "Разрешения платформы",
   "settings.computerUse.readiness.copiedCommand": "Copied",
   "settings.computerUse.readiness.copyCommand": "Copy command",
+  "settings.computerUse.readiness.copyFailed": "Не удалось скопировать. Выделите команду и скопируйте её вручную.",
   "settings.computerUse.readiness.status.actionNeeded": "Action needed",
   "settings.computerUse.readiness.status.limited": "Limited",
   "settings.computerUse.readiness.status.ready": "Ready",

@@ -11,7 +11,8 @@ use serde_json::{Map, Value, json};
 use super::bound::BoundWindow;
 use super::observations::ScreenObservations;
 use super::observe::{
-    CHROMIUM_BACKGROUND_PAINT_FREEZE_HINT, ObserveCall, ObserveDeps, ObserveDriver, run_observe,
+    CHROMIUM_BACKGROUND_PAINT_FREEZE_HINT, ObserveCall, ObserveDeps, ObserveDriver,
+    note_event_quiet, run_observe,
 };
 use crate::cua::driver::{EnvelopeReply, SizedImage};
 use crate::cua::screen_error::ScreenRunError;
@@ -25,6 +26,8 @@ struct Fake {
     read_error: bool,
     image: Option<SizedImage>,
     now: AtomicI64,
+    /// The helper answers revisions.
+    watches: bool,
 }
 
 impl Default for Fake {
@@ -38,6 +41,7 @@ impl Default for Fake {
             read_error: false,
             image: None,
             now: AtomicI64::new(1_000),
+            watches: false,
         }
     }
 }
@@ -114,6 +118,9 @@ impl ObserveDriver for Fake {
     async fn sleep_ms(&self, ms: i64) {
         self.now.fetch_add(ms.max(0), Ordering::SeqCst);
     }
+    async fn reports_ax_revision(&self) -> bool {
+        self.watches
+    }
 }
 
 const TREE: &str = "- [0] AXWindow \"Untitled\"\n  - [1] AXScrollArea\n    - [2] AXTextArea = \"hello\"\n  - [3] AXButton \"Bold\"";
@@ -145,6 +152,8 @@ fn call(capture: bool) -> ObserveCall {
         return_bytes: 64 * 1024,
         jpeg: true,
         model_fit: true,
+        notifications_ok: true,
+        person_inputs: 0,
     }
 }
 
@@ -903,7 +912,7 @@ async fn chromium_ax_web_area_surfaces_background_paint_freeze_hint_when_occlude
             "screenshot_height": 300,
             "snapshot_id": "snap-e1"
         }),
-        // 3. Second identical screenshot right after input on AXWebArea window -> emits freeze hint!
+        // 3. Second identical screenshot right after input on AXWebArea window.
         json!({
             "pid": 42,
             "window_id": 7,
@@ -912,10 +921,11 @@ async fn chromium_ax_web_area_surfaces_background_paint_freeze_hint_when_occlude
             "screenshot_height": 300,
             "snapshot_id": "snap-e1"
         }),
-        // 4. Third identical screenshot with no new input (only historical `last_input_at`) -> no hint.
+        // 4. Third screenshot, of the window behind another one.
         json!({
             "pid": 42,
             "window_id": 7,
+            "is_occluded": true,
             "window_bounds": {"x": 0, "y": 0, "width": 400, "height": 300},
             "screenshot_width": 400,
             "screenshot_height": 300,
@@ -975,6 +985,8 @@ async fn chromium_ax_web_area_surfaces_background_paint_freeze_hint_when_occlude
     bound.input_driven_at = Some(input_at);
     bound.last_input_at = Some(input_at);
     bound.pending_paint_freeze_check = true;
+    // The input's own settle leaves nothing behind that the third shot could take for a new input.
+    note_event_quiet(&mut bound, 90);
     let shot2 = observe(
         &fake,
         &mut observations,
@@ -985,13 +997,16 @@ async fn chromium_ax_web_area_surfaces_background_paint_freeze_hint_when_occlude
     )
     .await
     .expect("second shot");
-    assert_eq!(
-        shot2.value.get("hint").and_then(Value::as_str),
-        Some(CHROMIUM_BACKGROUND_PAINT_FREEZE_HINT),
-        "identical screenshot after input on AXWebArea window must surface paint-freeze hint"
+    // The read itself compares no pictures: nothing is redacted yet. The same-picture hint is given
+    // where the redacted picture is handed out (engine/shot_ingest_tests.rs).
+    assert!(shot2.value.get("hint").is_none());
+    assert!(bound.last_screenshot_hash.is_none());
+    assert!(
+        bound.pending_paint_freeze_check,
+        "the input is still waiting for the picture that is handed out"
     );
 
-    // A subsequent unchanged screenshot without a new input must NOT falsely repeat the hint.
+    // An occluded web window is still flagged by the read.
     let shot3 = observe(
         &fake,
         &mut observations,
@@ -1002,9 +1017,9 @@ async fn chromium_ax_web_area_surfaces_background_paint_freeze_hint_when_occlude
     )
     .await
     .expect("third shot");
-    assert!(
-        shot3.value.get("hint").is_none(),
-        "unchanged screenshot without a fresh input must not repeat paint-freeze hint"
+    assert_eq!(
+        shot3.value.get("hint").and_then(Value::as_str),
+        Some(CHROMIUM_BACKGROUND_PAINT_FREEZE_HINT)
     );
 }
 
@@ -1476,4 +1491,532 @@ async fn a_whole_tree_for_a_diff_request_is_compared_with_the_tree_the_agent_saw
     returned(&mut bound, &fourth);
     // diff: false always reads whole.
     assert_eq!(read(&mut bound, false).await["mode"], "full");
+}
+
+/// A helper that watches accessibility notifications, in front of the scripted driver.
+fn watched(replies: Vec<Value>) -> Fake {
+    Fake {
+        watches: true,
+        ..Fake::new(replies)
+    }
+}
+
+fn unreported(revision: &str) -> Value {
+    json!({"pid": 42, "window_id": 7, "snapshot_id": "snap-1", "since_status": "no_change", "ax_revision": revision,
+        "ax_unchanged": {"basis": "notifications", "tree_age_ms": 40}})
+}
+
+struct Delta {
+    observations: ScreenObservations,
+    bound: BoundWindow,
+    epoch: u64,
+    base: String,
+}
+
+impl Delta {
+    fn new() -> Self {
+        Self {
+            observations: ScreenObservations::default(),
+            bound: BoundWindow::new(target(), 42, 7, "TextEdit".into()),
+            epoch: 1,
+            base: String::new(),
+        }
+    }
+    async fn read(&mut self, fake: &Fake, args: Value) -> Value {
+        let value = observe(
+            fake,
+            &mut self.observations,
+            &mut self.bound,
+            &mut self.epoch,
+            false,
+            args,
+        )
+        .await
+        .unwrap()
+        .value;
+        self.base = value["observationId"].as_str().unwrap().to_owned();
+        value
+    }
+    async fn delta(&mut self, fake: &Fake) -> Value {
+        let base = self.base.clone();
+        self.read(
+            fake,
+            json!({"mode": "diff", "deltaOnly": true, "baseObservationId": base}),
+        )
+        .await
+    }
+}
+
+#[tokio::test]
+async fn a_read_the_helper_answers_changes_nothing_the_host_kept() {
+    let fake = watched(vec![
+        state(7, json!({"ax_revision": "obs.4"})),
+        unreported("obs.4"),
+        unreported("obs.4"),
+    ]);
+    let mut d = Delta::new();
+    let first = d.read(&fake, json!({})).await;
+    assert_eq!(first["axRevision"], "obs.4");
+    assert_eq!(fake.sent()[0]["if_ax_revision"], "none");
+    let lists = fake.list_deadlines.lock().unwrap().len();
+    let kept = (
+        d.bound.snapshot_id.clone(),
+        d.bound.rows.clone(),
+        d.bound.full_rows.clone(),
+        d.bound.elements_by_token.is_some(),
+    );
+    for _ in 0..2 {
+        let fast = d.delta(&fake).await;
+        assert_eq!(fast["observationId"], first["observationId"]);
+        assert_eq!(
+            (&fast["unchanged"], &fast["basis"], &fast["treeAgeMs"]),
+            (&json!(true), &json!("notifications"), &json!(40))
+        );
+        assert_eq!(
+            fast["nodeDelta"],
+            json!({"added": [], "changed": [], "removed": []})
+        );
+        assert!(fast.get("elements").is_none() && fast.get("indexedText").is_none());
+    }
+    let sent = fake.sent();
+    assert_eq!(
+        (&sent[2]["since"], &sent[2]["if_ax_revision"]),
+        (&json!("snap-1"), &json!("obs.4"))
+    );
+    assert_eq!(
+        fake.list_deadlines.lock().unwrap().len(),
+        lists,
+        "no window listing"
+    );
+    assert_eq!(
+        kept,
+        (
+            d.bound.snapshot_id.clone(),
+            d.bound.rows.clone(),
+            d.bound.full_rows.clone(),
+            d.bound.elements_by_token.is_some()
+        )
+    );
+    // The kept tree still serves a subtree of the same read, with nothing sent.
+    let base = d.base.clone();
+    d.read(&fake, json!({"within": 1, "withinBase": base}))
+        .await;
+    assert_eq!(fake.sent().len(), 3);
+}
+
+#[tokio::test]
+async fn a_revision_is_offered_only_for_an_untouched_window() {
+    type Change = fn(&mut Delta);
+    let cases: [(&str, Change); 6] = [
+        ("input", |d| d.bound.frames_outdated = true),
+        ("web content", |d| d.bound.has_ax_web_area = true),
+        ("a sheet", |d| d.bound.sheet_origin_window_id = Some(9)),
+        ("another base", |d| d.base = "someone-else".into()),
+        ("a retired revision", |d| d.bound.ax_revision = None),
+        // Counted against another window, so this window's own guard does not know of it.
+        ("a person's input", |d| d.bound.read_person_inputs = Some(7)),
+    ];
+    for (why, change) in cases {
+        let fake = watched(vec![
+            state(7, json!({"ax_revision": "obs.4"})),
+            state(7, json!({"snapshot_id": "snap-2"})),
+            state(7, json!({"snapshot_id": "snap-3"})),
+        ])
+        .with_windows(json!({"windows": [{"window_id": 7, "pid": 42, "title": "Untitled"}]}));
+        let mut d = Delta::new();
+        d.read(&fake, json!({})).await;
+        change(&mut d);
+        let value = d.delta(&fake).await;
+        assert_ne!(value["basis"], "notifications", "{why}");
+        assert!(
+            fake.sent()
+                .iter()
+                .all(|sent| sent.get("if_ax_revision").is_none_or(|r| r == "none")),
+            "{why}"
+        );
+    }
+    // A person used the window, and an ordinary diff: neither offers a revision.
+    for (notifications_ok, args) in [
+        (false, json!({"mode": "diff", "deltaOnly": true})),
+        (true, json!({"mode": "diff"})),
+    ] {
+        let fake = watched(vec![
+            state(7, json!({"ax_revision": "obs.4"})),
+            state(7, json!({"snapshot_id": "snap-2", "ax_revision": "obs.5"})),
+        ]);
+        let mut d = Delta::new();
+        d.read(&fake, json!({})).await;
+        let mut args = args;
+        args["baseObservationId"] = json!(d.base);
+        let out = run_observe(
+            &fake,
+            &mut ObserveDeps {
+                observations: &mut d.observations,
+                known_windows: None,
+                epoch: &mut d.epoch,
+            },
+            &mut d.bound,
+            &ObserveCall {
+                notifications_ok,
+                ..call(false)
+            },
+            args.as_object().unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(fake.sent()[1]["if_ax_revision"], "none");
+        assert_eq!(out.value["axRevision"], "obs.5");
+    }
+}
+
+/// The driver's text leaves out toggles and tabs, so it cannot tell that one changed unreported.
+#[tokio::test]
+async fn a_window_with_toggles_or_tabs_is_always_read_and_compared_here() {
+    let settings = |snapshot: &str, wifi: &str, general: bool| {
+        state(
+            7,
+            json!({
+                "snapshot_id": snapshot,
+                "ax_revision": "obs.4",
+                "tree_markdown": "- [0] AXWindow \"Untitled\"\n  - [1] AXCheckBox \"Wi-Fi\"\n  - [2] AXRadioButton \"General\"",
+                "elements": [
+                    {"element_index": 0, "element_token": "t0", "role": "AXWindow", "label": "Untitled"},
+                    {"element_index": 1, "element_token": "t1", "role": "AXCheckBox", "label": "Wi-Fi", "value": wifi},
+                    {"element_index": 2, "element_token": "t2", "role": "AXRadioButton", "label": "General", "selected": general},
+                ],
+            }),
+        )
+    };
+    let fake = watched(vec![
+        settings("snap-1", "1", true),
+        settings("snap-2", "0", true),
+        settings("snap-3", "0", false),
+        settings("snap-4", "0", false),
+    ]);
+    let mut d = Delta::new();
+    d.read(&fake, json!({})).await;
+    let toggled = d.delta(&fake).await;
+    assert_eq!(toggled["unchanged"], json!(false), "{toggled}");
+    assert_eq!(toggled["nodeDelta"]["changed"][0]["index"], 1);
+    assert_eq!(toggled["nodeDelta"]["changed"][0]["toggleState"], "off");
+    let tab = d.delta(&fake).await;
+    assert_eq!(tab["nodeDelta"]["changed"][0]["index"], 2, "{tab}");
+    assert_eq!(tab["nodeDelta"]["changed"][0]["selected"], json!(false));
+    let still = d.delta(&fake).await;
+    assert_eq!(
+        (&still["unchanged"], &still["basis"]),
+        (&json!(true), &json!("tree"))
+    );
+    assert!(
+        fake.sent()
+            .iter()
+            .all(|sent| sent["if_ax_revision"] == "none" && sent.get("since").is_none())
+    );
+}
+
+#[tokio::test]
+async fn an_old_tree_is_read_once_in_the_ordinary_way() {
+    // The rows are named by nearby text, so a driver diff would need a second, whole read.
+    let fake = watched(vec![
+        state(7, json!({"ax_revision": "obs.4"})),
+        state(7, json!({"snapshot_id": "snap-2"})),
+    ]);
+    let mut d = Delta::new();
+    d.read(&fake, json!({})).await;
+    d.bound.diff_baseline = false;
+    fake.now.fetch_add(1_000, Ordering::SeqCst);
+    let value = d.delta(&fake).await;
+    assert_eq!(value["basis"], "tree");
+    let sent = fake.sent();
+    assert_eq!(sent.len(), 2, "one read");
+    assert!(
+        sent[1]["if_ax_revision"] == "none" && sent[1].get("since").is_none(),
+        "{}",
+        sent[1]
+    );
+}
+
+/// Whatever the window's size and the share that changed, a delta fits where a plain read fits.
+#[tokio::test]
+async fn delta_answers_stay_inside_the_reply_limit() {
+    for (rows, changed) in [
+        (40, 20),
+        (120, 50),
+        (251, 60),
+        (400, 90),
+        (600, 150),
+        (900, 190),
+    ] {
+        let window = |tag: &str, snapshot: &str| {
+            let name = |i: usize| {
+                if i.is_multiple_of(rows / changed) {
+                    format!("{tag} row {i} with a longer label")
+                } else {
+                    format!("row {i} with a longer label")
+                }
+            };
+            let elements: Vec<Value> = (0..rows).map(|i| json!({"element_index": i, "element_token": format!("{snapshot}:{i}"), "role": "AXButton", "label": name(i), "frame": {"x": 100, "y": 50, "w": 40, "h": 30}})).collect();
+            let tree: Vec<String> = (0..rows)
+                .map(|i| format!("- [{i}] AXButton \"{}\"", name(i)))
+                .collect();
+            state(
+                7,
+                json!({"snapshot_id": snapshot, "elements": elements, "tree_markdown": tree.join("\n")}),
+            )
+        };
+        let fake = watched(vec![window("old", "snap-1"), window("new", "snap-2")]);
+        let mut d = Delta::new();
+        d.read(&fake, json!({})).await;
+        let value = d.delta(&fake).await;
+        let bytes = serde_json::to_vec(&value).unwrap().len();
+        assert!(
+            bytes <= call(false).return_bytes,
+            "{rows}/{changed}: {bytes} bytes"
+        );
+        assert_eq!(value["unchanged"], false);
+        assert!(
+            value.get("nodeDelta").is_some() || value["resetReason"].is_string(),
+            "{rows}/{changed}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_forged_or_mismatched_quiet_answer_is_not_believed() {
+    for (key, wrong) in [
+        ("window_id", json!(8)),
+        ("snapshot_id", json!("snap-0")),
+        ("ax_revision", json!("obs.5")),
+        ("ax_unchanged", json!({"basis": "tree", "tree_age_ms": 1})),
+    ] {
+        let mut reply = unreported("obs.4");
+        reply[key] = wrong;
+        let fake = watched(vec![
+            state(7, json!({"ax_revision": "obs.4"})),
+            reply,
+            state(7, json!({"snapshot_id": "snap-2"})),
+        ]);
+        let mut d = Delta::new();
+        d.read(&fake, json!({})).await;
+        let base = d.base.clone();
+        let out = observe(
+            &fake,
+            &mut d.observations,
+            &mut d.bound,
+            &mut d.epoch,
+            false,
+            json!({"mode": "diff", "deltaOnly": true, "baseObservationId": base}),
+        )
+        .await;
+        assert!(
+            out.is_err() || out.unwrap().value["basis"] == "tree",
+            "{key}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_delta_after_an_action_lists_nodes_on_either_diff() {
+    let edited = |extra: Value| {
+        let mut next = state(7, json!({"snapshot_id": "snap-2", "ax_revision": "obs.6"}));
+        next["elements"][2]["value"] = json!("goodbye");
+        next["tree_markdown"] = json!(TREE.replace("hello", "goodbye"));
+        next.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        next
+    };
+    // The driver's own diff, and a whole tree the host compares. The first tree was never shown.
+    for reply in [
+        edited(
+            json!({"since_status": "diff", "tree_markdown": "", "tree_diff": "since snap-1: 0 added, 1 changed\n~ [2] AXTextArea = \"goodbye\""}),
+        ),
+        edited(json!({})),
+    ] {
+        let fake = watched(vec![state(7, json!({"ax_revision": "obs.4"})), reply]);
+        let mut d = Delta::new();
+        d.read(&fake, json!({})).await;
+        d.bound.frames_outdated = true;
+        let value = d.delta(&fake).await;
+        assert_eq!(value["unchanged"], false, "{value}");
+        assert_eq!(value["basis"], "tree");
+        assert_eq!(value["axRevision"], "obs.6");
+        assert_eq!(value["nodeDelta"]["changed"][0]["index"], 2, "{value}");
+        assert_eq!(value["nodeDelta"]["changed"][0]["text"], "goodbye");
+        assert_eq!(value["nodeDelta"]["added"], json!([]));
+        assert_eq!(value["elements"].as_array().unwrap().len(), 4);
+    }
+}
+
+#[tokio::test]
+async fn without_a_watching_helper_the_host_compares_and_sends_no_parameter() {
+    let fake = Fake::new(vec![
+        state(7, json!({})),
+        state(7, json!({"snapshot_id": "snap-2"})),
+    ]);
+    let mut d = Delta::new();
+    d.read(&fake, json!({})).await;
+    let value = d.delta(&fake).await;
+    assert_eq!(
+        (&value["unchanged"], &value["basis"]),
+        (&json!(true), &json!("tree"))
+    );
+    assert!(value.get("axRevision").is_none());
+    assert!(
+        fake.sent()
+            .iter()
+            .all(|sent| sent.get("if_ax_revision").is_none())
+    );
+    let none = Fake::new(vec![state(7, json!({}))]);
+    let first = Delta::new()
+        .read(&none, json!({"mode": "diff", "deltaOnly": true}))
+        .await;
+    assert_eq!(
+        (&first["mode"], &first["unchanged"]),
+        (&json!("full"), &json!(false))
+    );
+    assert!(first["resetReason"].is_string() && first.get("nodeDelta").is_none());
+}
+
+#[tokio::test]
+async fn a_switch_someone_turned_off_is_shown_off_in_the_next_diff() {
+    let settings = |snapshot: &str, wifi: (&str, bool), general: bool| {
+        let states = if wifi.1 {
+            json!(["checked", "selected"])
+        } else {
+            json!([])
+        };
+        state(
+            7,
+            json!({
+                "snapshot_id": snapshot,
+                // The driver's text names no toggle state and no selected tab.
+                "tree_markdown": "- [0] AXWindow \"Untitled\"\n  - [1] AXCheckBox \"Wi-Fi\"\n  - [2] AXRadioButton \"General\"\n  - [3] AXRadioButton \"Advanced\"",
+                "elements": [
+                    {"element_index": 0, "element_token": "t0", "role": "AXWindow", "label": "Untitled", "title": "Untitled"},
+                    {"element_index": 1, "element_token": "t1", "role": "AXCheckBox", "label": "Wi-Fi", "title": "Wi-Fi", "value": wifi.0, "states": states, "selected": wifi.1, "parent_index": 0},
+                    {"element_index": 2, "element_token": "t2", "role": "AXRadioButton", "subrole": "AXTabButton", "label": "General", "title": "General", "selected": general, "parent_index": 0},
+                    {"element_index": 3, "element_token": "t3", "role": "AXRadioButton", "subrole": "AXTabButton", "label": "Advanced", "title": "Advanced", "selected": !general, "parent_index": 0},
+                ],
+            }),
+        )
+    };
+    let fake = Fake::new(vec![
+        settings("snap-1", ("1", true), true),
+        settings("snap-2", ("0", false), true),
+        settings("snap-3", ("0", false), true),
+        settings("snap-4", ("0", false), false),
+    ]);
+    let mut observations = ScreenObservations::default();
+    let mut bound = BoundWindow::new(target(), 42, 7, "TextEdit".into());
+    let mut epoch = 1;
+    let first = observe(
+        &fake,
+        &mut observations,
+        &mut bound,
+        &mut epoch,
+        false,
+        json!({}),
+    )
+    .await
+    .unwrap()
+    .value;
+    assert_eq!(
+        first["indexedText"],
+        "- [0] AXWindow \"Untitled\"\n  - [1] AXCheckBox \"Wi-Fi\" [on]\n  - [2] AXRadioButton \"General\" [selected]\n  - [3] AXRadioButton \"Advanced\""
+    );
+    let shown = |bound: &mut BoundWindow, value: &Value| {
+        let cell = json!({"text": value["indexedText"]});
+        if let Some(tree) = bound.shown_tree.as_mut() {
+            tree.note_shown(&cell);
+        }
+    };
+    shown(&mut bound, &first);
+    let base = first["observationId"].clone();
+    let second = observe(
+        &fake,
+        &mut observations,
+        &mut bound,
+        &mut epoch,
+        false,
+        json!({"mode": "diff", "baseObservationId": base}),
+    )
+    .await
+    .unwrap()
+    .value;
+    // Asked for its diff, the driver would answer "no change" here.
+    assert!(
+        fake.sent
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|sent| !sent.to_string().contains("\"since\""))
+    );
+    assert_eq!(second["mode"], "diff", "{second}");
+    let text = second["indexedText"].as_str().unwrap();
+    assert!(
+        text.starts_with("~ [1] AXCheckBox \"Wi-Fi\" [off]\n"),
+        "{text}"
+    );
+    assert!(!text.contains("[on]"), "{text}");
+
+    let third = observe(
+        &fake,
+        &mut observations,
+        &mut bound,
+        &mut epoch,
+        false,
+        json!({}),
+    )
+    .await
+    .unwrap()
+    .value;
+    shown(&mut bound, &third);
+    let base = third["observationId"].clone();
+    let fourth = observe(
+        &fake,
+        &mut observations,
+        &mut bound,
+        &mut epoch,
+        false,
+        json!({"mode": "diff", "baseObservationId": base}),
+    )
+    .await
+    .unwrap()
+    .value;
+    // Most of this small window changed, so it comes back whole, with the mark on the other tab.
+    let text = fourth["indexedText"].as_str().unwrap();
+    assert!(text.contains("AXRadioButton \"General\"\n"), "{text}");
+    assert!(
+        text.contains("AXRadioButton \"Advanced\" [selected]"),
+        "{text}"
+    );
+}
+
+/// A read right after an input waits out the rest of the fixed 60 ms, unless the window's own events
+/// already showed it quiet for 80 ms.
+#[tokio::test]
+async fn event_quiet_stands_in_for_the_wait_after_an_input() {
+    for (quiet, waited) in [(None, 60), (Some(79), 60), (Some(80), 0)] {
+        let fake = Fake::new(vec![state(7, json!({}))]);
+        let (mut observations, mut bound) = (ScreenObservations::default(), cua_n1_bound(false));
+        let before = fake.now_ms();
+        bound.needs_settle_before_capture = true;
+        bound.input_driven_at = Some(before);
+        if let Some(quiet) = quiet {
+            note_event_quiet(&mut bound, quiet);
+        }
+        observe(
+            &fake,
+            &mut observations,
+            &mut bound,
+            &mut 1,
+            false,
+            json!({}),
+        )
+        .await
+        .expect("read");
+        assert_eq!(fake.now_ms() - before, waited, "observed quiet {quiet:?}");
+        assert!(!bound.needs_settle_before_capture);
+    }
 }
