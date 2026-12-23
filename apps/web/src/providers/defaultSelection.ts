@@ -4,10 +4,14 @@ import { englishWebText, webT } from "../i18n/index.ts";
 import { providerState, title } from "./view.ts";
 import type { ServerProviderEntry, ServerProviderModel } from "./wire.ts";
 
+/** Why the host refuses new work that names an account (account_start.rs check_named_account). A limit is no such reason. */
+export const REFUSED_BY_NAME: ReadonlySet<string> = new Set(["paused", "needs_reauth", "account_deactivated", "org_disabled"]);
+
 /** Whether a provider instance is currently usable for starting a new thread or bot turn. */
 export function isStartableProviderEntry(entry: ServerProviderEntry): boolean {
   if (!entry.enabled || !entry.probe.installed) return false;
   if (entry.probe.status === "disabled" || entry.probe.status === "error") return false;
+  if (REFUSED_BY_NAME.has(entry.accountHealth?.closedReason ?? "")) return false;
   const st = providerState(entry);
   return st.busy === null && st.need !== "sign-in" && st.need !== "install" && st.need !== "repair";
 }

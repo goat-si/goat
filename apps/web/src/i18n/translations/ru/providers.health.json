@@ -1,0 +1,16 @@
+{
+  "providers.health.accountDeactivated": "Провайдер закрыл этот аккаунт или его подписку.",
+  "providers.health.appeal": "Обжаловать",
+  "providers.health.atLimit": "Лимит достигнут",
+  "providers.health.billingRefused": "Провайдер отклонил запрос по причинам, связанным с оплатой.",
+  "providers.health.creditsActive": "Лимит тарифа исчерпан. Аккаунт тратит дополнительные кредиты.",
+  "providers.health.creditsProtected": "Лимит тарифа исчерпан. GOAT не выбирает этот аккаунт ради дополнительных кредитов без вашего разрешения.",
+  "providers.health.duplicate": "Вход выполнен в тот же аккаунт, что и {account}.",
+  "providers.health.modelLimit": "Модели {model} достигли лимита. Остальные работают.",
+  "providers.health.needsReauth": "Провайдер больше не принимает этот вход. Войдите снова.",
+  "providers.health.onCredits": "Доп. кредиты",
+  "providers.health.orgDisabled": "Провайдер отключил организацию этого аккаунта.",
+  "providers.health.quotaExhausted": "Лимит этого аккаунта исчерпан.",
+  "providers.health.rateLimited": "Провайдер ограничивает запросы этого аккаунта.",
+  "providers.health.someModelsLimit": "Некоторые модели достигли лимита. Остальные работают."
+}

@@ -1,0 +1,14 @@
+{
+  "providers.policy.autoSwitch": "Passer au compte suivant à la limite atteinte",
+  "providers.policy.autoSwitchTerms": "Pour le travail sans compte précisé, comme les tâches lancées par des agents. Vos fils restent sur le compte choisi. Activé par défaut. Les conditions d’un fournisseur peuvent interdire d’utiliser plusieurs comptes pour dépasser ses limites. Vérifiez-les et désactivez cette option si elles l’interdisent.",
+  "providers.policy.excludeApiKeys": "Exclure les comptes avec clé API",
+  "providers.policy.excludeApiKeysNote": "GOAT ne passe jamais à un compte facturé à l’usage.",
+  "providers.policy.extraCredits": "Autoriser les crédits supplémentaires Codex",
+  "providers.policy.extraCreditsNote": "Si désactivé, GOAT ne choisit pas un compte qui a dépassé la limite de son forfait. Un fil déjà sur ce compte peut encore dépenser des crédits.",
+  "providers.policy.running": "Fils déjà en cours",
+  "providers.policy.runningAsk": "Me demander",
+  "providers.policy.runningKeep": "Garder leur compte",
+  "providers.policy.runningNote": "Ce qui se passe quand le compte par défaut change. GOAT enregistre votre choix, mais dans cette version les fils gardent leur compte.",
+  "providers.policy.runningRestart": "Passer au nouveau compte",
+  "providers.policy.title": "Règles des comptes"
+}

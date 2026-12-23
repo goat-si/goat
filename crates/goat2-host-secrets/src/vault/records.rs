@@ -406,6 +406,8 @@ impl VaultCore {
     pub(crate) fn rotate_master_key(&self) -> Result<(), VaultError> {
         blocking(|| {
             let _held = self.hold()?;
+            // Before unlocking, which finishes an earlier rotation and so already changes records.
+            migration::refuse_unlisted_values(&self.dir, &self.files.records()?)?;
             let Some(mut unlocked) = self.unlock(false)? else {
                 return Ok(());
             };

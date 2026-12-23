@@ -2,9 +2,9 @@
 // Settings > Skills & MCP on another machine of the fleet (R2 remote parity S2): with host_status.remoteSkillsMcp the
 // page lists, rescans and removes that machine's global skills and edits its MCP servers there; secret values are
 // never typed for it; an older home host keeps the page read-only for that machine.
-import { act, createElement } from "react";
+import { act, createElement, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ClientFrame, FleetSnapshot, HostFrame, MachineRef } from "@goat2/contracts-rs";
 import { HostClient } from "./host/client.ts";
 import { HostProvider } from "./host/HostProvider.tsx";
@@ -40,17 +40,21 @@ const B_SETTINGS = {
 
 // The fake host answers in microtasks; a few turns let React and the client settle (no timers).
 const flush = async () => { for (let i = 0; i < 20; i += 1) await Promise.resolve(); };
+// The client tells its listeners about a connection change in the next animation frame; this one is queued behind it.
+const nextFrame = async () => { await new Promise<void>((resolve) => requestAnimationFrame(() => resolve())); await flush(); };
 
 type Answer = (frame: ClientFrame & { reqId: string }) => HostFrame | null;
 
 /** A home host that forwards Skills & MCP (or not) to Mac B and answers each command with `answer`. */
-function makeHost(remoteSkillsMcp: boolean, answer: Answer, remoteMcpEdit = false) {
+function makeHost(remoteSkillsMcp: boolean, answer: Answer, remoteMcpEdit = false, localServers: Record<string, unknown> = {}) {
   const frameCbs = new Set<(frame: HostFrame) => void>();
   const stateCbs = new Set<(state: ConnectionState) => void>();
   const sent: ClientFrame[] = [];
   const emit = (frame: HostFrame) => { for (const cb of [...frameCbs]) cb(frame); };
+  let localSubId = "";
+  let state: ConnectionState = "open";
   const transport: Transport = {
-    state: "open",
+    get state() { return state; },
     onFrame(cb) { frameCbs.add(cb); return () => frameCbs.delete(cb); },
     onState(cb) { stateCbs.add(cb); return () => stateCbs.delete(cb); },
     close() { for (const cb of stateCbs) cb("closed"); },
@@ -76,9 +80,10 @@ function makeHost(remoteSkillsMcp: boolean, answer: Answer, remoteMcpEdit = fals
       }
       if (frame.type === "subscribe_settings") {
         const remote = "machine" in frame && frame.machine;
+        if (!remote) localSubId = frame.subId;
         queueMicrotask(() => emit({
           type: "settings", subId: frame.subId,
-          settings: remote ? B_SETTINGS : { ...DEFAULT_HOST_SETTINGS, mcpServers: {} },
+          settings: remote ? B_SETTINGS : { ...DEFAULT_HOST_SETTINGS, mcpServers: localServers },
           externalMcpInjectionEnabled: true,
           ...(remote ? { machine: MAC_B } : {}),
         } as unknown as HostFrame));
@@ -91,7 +96,12 @@ function makeHost(remoteSkillsMcp: boolean, answer: Answer, remoteMcpEdit = fals
     },
   };
   const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: "test" });
-  return { client, transport, sent };
+  /** This machine's servers changed outside this window (another client, or a hand edit of settings.json). */
+  const pushLocalServers = (servers: Record<string, unknown>) => emit({
+    type: "settings", subId: localSubId, settings: { ...DEFAULT_HOST_SETTINGS, mcpServers: servers }, externalMcpInjectionEnabled: true,
+  } as unknown as HostFrame);
+  const setConnection = (next: ConnectionState) => { state = next; for (const cb of [...stateCbs]) cb(next); };
+  return { client, transport, sent, pushLocalServers, setConnection };
 }
 
 const ok = (reqId: string, value: Record<string, unknown> = {}) =>
@@ -102,16 +112,21 @@ const unknown = (reqId: string) =>
 const mounted: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const end of mounted.splice(0)) await end(); });
 
-async function mount(client: HostClient, transport: Transport, child: ReturnType<typeof createElement>) {
+const scope: { select: (nodeId: string) => void } = { select: () => {} };
+function Scoped({ initial, child }: { readonly initial: string | null; readonly child: ReturnType<typeof createElement> }) {
+  const [selected, setSelected] = useState<string | null>(initial);
+  scope.select = setSelected;
+  return createElement(SettingsScopeProvider, { pathname: SETTINGS_INTEGRATIONS_PATH, selectedMachineId: selected, onSelectMachine: setSelected, children: child });
+}
+
+async function mount(client: HostClient, transport: Transport, child: ReturnType<typeof createElement>, initial: string | null = MAC_B.nodeId) {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
   await act(async () => {
     root.render(createElement(HostProvider, {
       value: { client, now: () => new Date("2026-12-08T00:00:00.000Z"), send: (f: ClientFrame) => transport.send(f), transport, rawTransport: transport } as unknown as React.ComponentProps<typeof HostProvider>["value"],
-      children: createElement(V1I18n, null, createElement(SettingsScopeProvider, {
-        pathname: SETTINGS_INTEGRATIONS_PATH, selectedMachineId: MAC_B.nodeId, onSelectMachine: () => {}, children: child,
-      })),
+      children: createElement(V1I18n, null, createElement(Scoped, { initial, child })),
     }));
     await flush();
   });
@@ -295,5 +310,187 @@ describe("Settings > Skills & MCP on another machine", () => {
       machine: MAC_B,
       server: { transport: "http", url: "https://mcp.linear.app/v2/sse", headers: { Authorization: { kind: "keep" } } },
     });
+  });
+});
+
+const FILES = { transport: "stdio", enabled: true, command: "files-mcp", args: [], env: { FILES_TOKEN: { hasValue: true, source: "stored" } } };
+const LOCAL_SKILLS = { globalSkillsDir: "/Users/a/.goat2/skills", skills: [{ ...B_SKILLS.skills[0], name: "goat:local-only" }] };
+const answerSkills: Answer = (frame) => (frame.type === "rescan_global_skills"
+  ? ok(frame.reqId, { globalSkills: "machine" in frame && frame.machine ? B_SKILLS : LOCAL_SKILLS })
+  : null);
+
+function find<T extends HTMLElement>(selector: string): T {
+  const el = document.body.querySelector<T>(selector);
+  if (!el) throw new Error("nothing matches " + selector);
+  return el;
+}
+const buttons = (label: string) => [...document.body.querySelectorAll("button")].filter((b) => b.textContent?.trim() === label);
+const press = async (el: HTMLElement | undefined) => {
+  if (!el) throw new Error("no such button");
+  await act(async () => { el.click(); await flush(); });
+};
+const typeInto = async (selector: string, value: string) => {
+  const el = find<HTMLInputElement>(selector);
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(el, value);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    await flush();
+  });
+};
+const radio = (index: number) => [...document.body.querySelectorAll<HTMLInputElement>('input[name="mcp-transport"]')][index];
+const upserts = (sent: ClientFrame[]) => sent.filter((f) => f.type === "upsert_mcp_server") as unknown as Array<Record<string, unknown>>;
+
+describe("MCP server dialog while it is open", () => {
+  const openFiles = async (selected: string | null = MAC_A.nodeId) => {
+    const host = makeHost(true, answerSkills, true, { files: FILES });
+    await mount(host.client, host.transport, createElement(SkillsMcpSettingsScreen), selected);
+    await press(buttons("Edit")[0]);
+    expect(document.body.textContent).toContain("Edit files");
+    return host;
+  };
+
+  it("keeps each transport's keys apart: switching back restores them and a stored variable never becomes a header", async () => {
+    const { sent } = await openFiles();
+    await press(radio(1));
+    expect(document.body.querySelector('input[aria-label="Key 1"]')).toBeNull();
+    await typeInto("#mcp-url", "https://mcp.example.com/sse");
+    await press(buttons("Add key")[0]);
+    await typeInto('input[aria-label="Key 1"]', "Authorization");
+    await typeInto('input[type="password"]', "Bearer typed");
+
+    await press(radio(0));
+    expect(find<HTMLInputElement>("#mcp-command").value).toBe("files-mcp");
+    expect(find<HTMLInputElement>('input[aria-label="Key 1"]').value).toBe("FILES_TOKEN");
+    expect(document.body.querySelectorAll('input[type="password"]')).toHaveLength(1);
+
+    await press(radio(1));
+    expect(find<HTMLInputElement>('input[aria-label="Key 1"]').value).toBe("Authorization");
+    expect(find<HTMLInputElement>('input[type="password"]').value).toBe("Bearer typed");
+    await press(buttons("Save")[0]);
+    expect(upserts(sent)).toHaveLength(1);
+    expect(upserts(sent)[0]?.server).toEqual({
+      transport: "http", enabled: true, url: "https://mcp.example.com/sse", headers: { Authorization: { kind: "value", value: "Bearer typed" } },
+    });
+  });
+
+  it("says a server was removed meanwhile, sends no save that would create it again, and offers Close", async () => {
+    const { sent, pushLocalServers } = await openFiles();
+    await typeInto("#mcp-command", "files-mcp-2");
+    await act(async () => { pushLocalServers({}); await flush(); });
+    expect(find('[data-mcp-dialog-blocked="removed"]').getAttribute("role")).toBe("alert");
+    expect(find('[data-mcp-dialog-blocked="removed"]').textContent).toContain("This server was removed while you were editing it");
+    expect((buttons("Save")[0] as HTMLButtonElement).disabled).toBe(true);
+    expect(find<HTMLInputElement>("#mcp-command").value).toBe("files-mcp-2");
+    // Enter in a field submits the form without the button.
+    await act(async () => { find("#mcp-server-form").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); await flush(); });
+    expect(upserts(sent)).toHaveLength(0);
+    await press(buttons("Close").find((b) => !b.hasAttribute("aria-label")));
+    expect(document.body.querySelector("#mcp-server-form")).toBeNull();
+  });
+
+  it.each([
+    ["this machine", MAC_A.nodeId],
+    ["All environments", null],
+  ])("keeps what was typed through a dropped connection and saves it after the host is back (%s)", async (_scope, selected) => {
+    const { sent, setConnection } = await openFiles(selected);
+    await typeInto("#mcp-command", "files-mcp-2");
+    await act(async () => { setConnection("closed"); await nextFrame(); });
+    expect(find('[data-mcp-dialog-blocked="not-ready"]').textContent).not.toContain("removed");
+    expect((buttons("Save")[0] as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => { setConnection("open"); await nextFrame(); });
+    expect(document.body.querySelector("[data-mcp-dialog-blocked]")).toBeNull();
+    expect(find<HTMLInputElement>("#mcp-command").value).toBe("files-mcp-2");
+    await press(buttons("Save")[0]);
+    expect(upserts(sent)[0]).toMatchObject({ name: "files", server: { command: "files-mcp-2", env: { FILES_TOKEN: { kind: "keep" } } } });
+  });
+
+  it("keeps saying where Mac B's values are stored, and its fields closed, while the connection is down", async () => {
+    for (const [remoteMcpEdit, note, urlDisabled] of [[false, "[data-mcp-secrets-stay-on]", true], [true, "[data-mcp-saves-on]", false]] as const) {
+      const host = makeHost(true, answerSkills, remoteMcpEdit);
+      await mount(host.client, host.transport, createElement(SkillsMcpSettingsScreen));
+      await press(buttons("Edit")[0]);
+      await act(async () => { host.setConnection("closed"); await nextFrame(); });
+      expect(document.body.querySelector("[data-mcp-dialog-blocked]"), note).not.toBeNull();
+      expect(find(note).textContent).toContain("Mac B");
+      expect(find<HTMLInputElement>("#mcp-url").disabled).toBe(urlDisabled);
+      for (const end of mounted.splice(0)) await end();
+    }
+  });
+
+  it("closes the edit and removal dialogs when another machine is chosen, even one with the same server and skill", async () => {
+    const both: Answer = (frame) => (frame.type === "rescan_global_skills" ? ok(frame.reqId, { globalSkills: B_SKILLS }) : null);
+    const { client, transport, sent } = makeHost(true, both, true, { linear: FILES, "only-on-a": FILES });
+    await mount(client, transport, createElement(SkillsMcpSettingsScreen), MAC_A.nodeId);
+    const toMacBAndBack = async (dialogText: string) => {
+      expect(document.body.textContent).toContain(dialogText);
+      await act(async () => { scope.select(MAC_B.nodeId); await flush(); });
+      expect(document.body.textContent).toContain("linear_goat");
+      expect(document.body.textContent).toContain("goat:target-only");
+      expect(document.body.textContent).not.toContain("only-on-a");
+      expect(document.body.textContent).not.toContain(dialogText);
+      await act(async () => { scope.select(MAC_A.nodeId); await flush(); });
+      expect(document.body.textContent).toContain("only-on-a");
+      expect(document.body.textContent).not.toContain(dialogText);
+    };
+    await press(buttons("Edit")[0]);
+    await toMacBAndBack("Edit linear");
+    await press(buttons("Remove")[0]);
+    await toMacBAndBack("Remove linear?");
+    await press(buttons("Remove").at(-1));
+    await toMacBAndBack("Remove goat:target-only?");
+    expect(sent.filter((f) => ["remove_mcp_server", "remove_global_skill"].includes(f.type))).toHaveLength(0);
+  });
+
+  it("drops a removal question whose server or skill went away meanwhile, also when it comes back", async () => {
+    let skills = LOCAL_SKILLS.skills;
+    const answer: Answer = (frame) => (frame.type === "rescan_global_skills" ? ok(frame.reqId, { globalSkills: { ...LOCAL_SKILLS, skills } }) : null);
+    const { client, transport, pushLocalServers } = makeHost(true, answer, true, { files: FILES });
+    await mount(client, transport, createElement(SkillsMcpSettingsScreen), MAC_A.nodeId);
+    await press(buttons("Remove")[0]);
+    expect(document.body.textContent).toContain("Remove files?");
+    for (const servers of [{}, { files: FILES }]) {
+      await act(async () => { pushLocalServers(servers); await flush(); });
+      expect(document.body.textContent).not.toContain("Remove files?");
+    }
+    await press(buttons("Remove").at(-1));
+    expect(document.body.textContent).toContain("Remove goat:local-only?");
+    for (const next of [[], LOCAL_SKILLS.skills]) {
+      skills = next;
+      await press(buttons("Rescan")[0]);
+      expect(document.body.textContent).not.toContain("Remove goat:local-only?");
+    }
+    expect(document.body.textContent).toContain("goat:local-only");
+  });
+});
+
+describe("Copying the skills folder path", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    Reflect.deleteProperty(navigator, "clipboard");
+  });
+
+  it("says when the path was not copied, with no clipboard or a refused one, and shows Copied for two seconds", async () => {
+    const { client, transport } = makeHost(true, answerSkills);
+    await mount(client, transport, createElement(SkillsMcpSettingsScreen), MAC_A.nodeId);
+    const failed = () => document.body.querySelector("[data-skills-folder-copy-failed]");
+    await press(buttons("Copy path")[0]);
+    expect(failed()?.getAttribute("role")).toBe("alert");
+    expect(failed()?.textContent).toBe("Couldn't copy to the clipboard.");
+
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    writeText.mockRejectedValueOnce(new Error("denied"));
+    await press(buttons("Copy path")[0]);
+    expect(failed()).not.toBeNull();
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    await press(buttons("Copy path")[0]);
+    expect(writeText).toHaveBeenLastCalledWith("/Users/a/.goat2/skills");
+    expect(failed()).toBeNull();
+    expect(buttons("Copied")).toHaveLength(1);
+    await act(async () => { vi.advanceTimersByTime(1_900); });
+    expect(buttons("Copied")).toHaveLength(1);
+    await act(async () => { vi.advanceTimersByTime(200); });
+    expect(buttons("Copied")).toHaveLength(0);
   });
 });

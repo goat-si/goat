@@ -343,6 +343,16 @@ const __only = (what, given, allowed) => {
   }
   return given;
 };
+// An app input's waitForSettle as the host takes it: true, or the times to use. The host keeps them
+// in bounds; a time that is not a whole number of milliseconds is refused unsent.
+const __settleWait = (given) => {
+  if (given === undefined || given === false) return {};
+  if (given === true) return { waitForSettle: true };
+  const times = __only('waitForSettle', given, ['quietMs', 'noisyCeilingMs', 'timeoutMs']);
+  if (given === null || Object.values(times).some((ms) => !Number.isSafeInteger(ms) || ms < 1))
+    throw new ScreenError('invalid_argument', 'waitForSettle is true or { quietMs, noisyCeilingMs, timeoutMs } in whole milliseconds; nothing was sent.', true);
+  return { waitForSettle: { ...times } };
+};
 const __winPt = (arg) =>
   arg !== null && typeof arg === 'object' && !Array.isArray(arg) &&
   Array.isArray(arg.window) && arg.window.length === 2;
@@ -1427,7 +1437,23 @@ const __target = (binding, note, owner, extraProps = {}) => {
           ...(typeof value.helpText === 'string' && value.helpText.length > 0 ? { helpText: value.helpText } : {}),
         }
       : {};
-    return { ok: true, verdict, ...hover, ...(note ? { note } : {}), ...(reply.w?.length ? { warnings: reply.w } : {}), ...(debug ? { result: { debug: { value, evidence: reply.e ?? [] } } } : {}) };
+    // Only an input that asked to wait says how the wait ended.
+    const wait = !tab && isObj && arg.waitForSettle !== undefined && value.settle !== null && typeof value.settle === 'object' ? value.settle : undefined;
+    const settle = wait === undefined
+      ? {}
+      : {
+          settle: {
+            settled: wait.settled === true,
+            outcome: wait.outcome,
+            reason: wait.reason,
+            quietMs: wait.observed_quiet_ms,
+            // Without event listeners only the window list was compared, which misses its content.
+            watched: wait.settleMode === 'bounded_poll' ? 'window_list' : 'events',
+            ...(wait.pageLoading === true ? { pageLoading: true } : {}),
+            ...(typeof wait.nativeReason === 'string' ? { nativeReason: wait.nativeReason } : {}),
+          },
+        };
+    return { ok: true, verdict, ...hover, ...settle, ...(note ? { note } : {}), ...(reply.w?.length ? { warnings: reply.w } : {}), ...(debug ? { result: { debug: { value, evidence: reply.e ?? [] } } } : {}) };
 
   };
   const checkEmptyTarget = (target) => {
@@ -1923,10 +1949,10 @@ const __target = (binding, note, owner, extraProps = {}) => {
       if (!tab && options !== null && typeof options === 'object' && !Array.isArray(options) && 'foreground' in options)
         throw new ScreenError(
           'invalid_argument',
-          'click options does not take foreground; call await app.bringToFront() first (after computer_use.request({ foreground: true })). It takes button, count, send, verify, modifiers, throwOnRefusal, action; nothing was sent.',
+          'click options does not take foreground; call await app.bringToFront() first (after computer_use.request({ foreground: true })). It takes button, count, send, verify, modifiers, throwOnRefusal, action, waitForSettle; nothing was sent.',
           true,
         );
-      options = __only('click options', options, ['button', 'count', 'send', 'verify', 'modifiers', 'throwOnRefusal', ...(tab ? ['timeoutMs', 'checked'] : ['action'])]);
+      options = __only('click options', options, ['button', 'count', 'send', 'verify', 'modifiers', 'throwOnRefusal', ...(tab ? ['timeoutMs', 'checked'] : ['action', 'waitForSettle'])]);
       if (['send', 'verify', 'checked', 'throwOnRefusal'].some((field) => options[field] !== undefined && typeof options[field] !== 'boolean'))
         throw new ScreenError('invalid_argument', 'send, verify and checked must be booleans; nothing was sent.', true);
       if (options.button !== undefined && options.button !== 'left' && options.button !== 'right')
@@ -1935,6 +1961,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
         throw new ScreenError('invalid_argument', 'A tab click count is 1, 2 or 3.', true);
       if (options.modifiers !== undefined && (!Array.isArray(options.modifiers) || !options.modifiers.every((m) => ['cmd', 'shift', 'alt', 'ctrl'].includes(m))))
         throw new ScreenError('invalid_argument', 'modifiers must contain only cmd, shift, alt or ctrl; nothing was sent.', true);
+      const settle = __settleWait(options.waitForSettle);
       const run = () =>
         act('click', options.button === 'right' ? 'right_click' : 'click', {
           ...aim(target),
@@ -1945,6 +1972,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
           ...(!tab && options.action !== undefined ? { action: options.action } : {}),
           ...(options.modifiers !== undefined ? { modifiers: options.modifiers } : {}),
           ...(!tab && options.verify === true ? { verify: true } : {}),
+          ...settle,
         }, options.verify === true, options.throwOnRefusal === true);
       if (needsImplicitObserve(target)) {
         preflight(options);
@@ -1972,11 +2000,12 @@ const __target = (binding, note, owner, extraProps = {}) => {
       return run();
     },
     type: (text, target, options = {}) => {
-      options = __only('type options', options, tab ? ['send', 'verify', 'throwOnRefusal'] : ['send', 'replace', 'verify', 'throwOnRefusal']);
+      options = __only('type options', options, tab ? ['send', 'verify', 'throwOnRefusal'] : ['send', 'replace', 'verify', 'throwOnRefusal', 'waitForSettle']);
       if (typeof text !== 'string' || ['send', 'replace', 'verify', 'throwOnRefusal'].some((field) => options[field] !== undefined && typeof options[field] !== 'boolean'))
         throw new ScreenError('invalid_argument', 'type needs text and boolean options; nothing was sent.', true);
       if (Array.isArray(target) || __winPt(target) || cssPt(target))
         throw new ScreenError('invalid_argument', 'Click the point first, then type without a target.', true);
+      const settle = __settleWait(options.waitForSettle);
       const run = () =>
         act('type', 'type_text', {
           text,
@@ -1984,6 +2013,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
           ...(!tab && options && options.replace === true ? { replace: true } : {}),
           ...(!tab && options && options.send === true ? { send: true } : {}),
           ...(!tab && options && options.verify === true ? { verify: true } : {}),
+          ...settle,
         }, options.verify === true, options.throwOnRefusal === true);
       if (target !== undefined && needsImplicitObserve(target)) {
         preflight({ text, ...options });
@@ -1992,12 +2022,14 @@ const __target = (binding, note, owner, extraProps = {}) => {
       return run();
     },
     press: async (key, target, options = {}) => {
+      const allowed = ['send', 'destructive', 'verify', 'holdMs', 'delivery_mode', 'deliveryMode', 'throwOnRefusal', ...(tab ? [] : ['waitForSettle'])];
       // An object naming no element is the options, so a misspelt key is refused rather than aimed at.
       const targetIsSendOpts =
         target !== null && typeof target === 'object' && !Array.isArray(target) && !__winPt(target) &&
-        Object.keys(target).length > 0 && Object.keys(target).every((key) => ['send', 'destructive', 'verify', 'holdMs', 'delivery_mode', 'deliveryMode', 'throwOnRefusal'].includes(key));
+        Object.keys(target).length > 0 && Object.keys(target).every((key) => allowed.includes(key));
       const actualTarget = targetIsSendOpts ? undefined : target;
-      const actualOpts = __only('press options', targetIsSendOpts ? target : options, ['send', 'destructive', 'verify', 'holdMs', 'delivery_mode', 'deliveryMode', 'throwOnRefusal']);
+      const actualOpts = __only('press options', targetIsSendOpts ? target : options, allowed);
+      const settle = __settleWait(actualOpts.waitForSettle);
       const deliveryMode = actualOpts.delivery_mode ?? actualOpts.deliveryMode;
       if (actualOpts.delivery_mode !== undefined && actualOpts.deliveryMode !== undefined && actualOpts.delivery_mode !== actualOpts.deliveryMode)
         throw new ScreenError('invalid_argument', 'Pass either delivery_mode or deliveryMode, not conflicting values; nothing was sent.', true);
@@ -2026,6 +2058,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
         ...(!tab && actualOpts && actualOpts.verify === true ? { verify: true } : {}),
         ...(!tab && actualOpts.holdMs !== undefined ? { holdMs: actualOpts.holdMs } : {}),
         ...(!tab && deliveryMode === 'foreground' ? { delivery_mode: 'foreground' } : {}),
+        ...settle,
       }, actualOpts.verify === true, actualOpts.throwOnRefusal === true);
       const run = () => tab && actualTarget !== undefined
         ? __afterInput(() => common.click(actualTarget), sendPress)
@@ -2098,11 +2131,12 @@ const __target = (binding, note, owner, extraProps = {}) => {
       if (typeof value !== 'string') throw new ScreenError('invalid_argument', 'value must be text; nothing was sent.', true);
       if (Array.isArray(target) || __winPt(target))
         throw new ScreenError('invalid_argument', 'Name the field by number, selector or role and name; a point cannot hold a value.', true);
-      const opts = __only('setValue options', options, ['throwOnRefusal']);
+      const opts = __only('setValue options', options, ['throwOnRefusal', ...(tab ? [] : ['waitForSettle'])]);
+      const settle = __settleWait(opts.waitForSettle);
       if (opts.throwOnRefusal !== undefined && typeof opts.throwOnRefusal !== 'boolean')
         throw new ScreenError('invalid_argument', 'throwOnRefusal must be a boolean; nothing was sent.', true);
       const run = () =>
-        act('setValue', 'set_value', tab ? { ...aim(target), text: value } : { ...aim(target), value }, false, opts.throwOnRefusal === true);
+        act('setValue', 'set_value', tab ? { ...aim(target), text: value } : { ...aim(target), value, ...settle }, false, opts.throwOnRefusal === true);
       if (needsImplicitObserve(target)) {
         preflight({ value });
         return ensureObserved().then(run);
@@ -2143,7 +2177,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
         }
         return legacyInput('drag', from);
       }
-      options = __only('drag options', options, tab ? ['send', 'verify', 'throwOnRefusal', 'steps'] : ['send', 'verify', 'throwOnRefusal']);
+      options = __only('drag options', options, tab ? ['send', 'verify', 'throwOnRefusal', 'steps'] : ['send', 'verify', 'throwOnRefusal', 'waitForSettle']);
       if (['send', 'verify', 'throwOnRefusal'].some((field) => options[field] !== undefined && typeof options[field] !== 'boolean'))
         throw new ScreenError('invalid_argument', 'send and verify must be booleans; nothing was sent.', true);
       const steps = tab ? __dragSteps(options.steps) : undefined;
@@ -2164,12 +2198,14 @@ const __target = (binding, note, owner, extraProps = {}) => {
       }
       checkTarget(from);
       checkTarget(to);
+      const settle = __settleWait(options.waitForSettle);
       const run = () =>
         act('drag', 'drag', {
           fromEnd: aim(from),
           toEnd: aim(to),
           ...(options && options.send === true ? { send: true } : {}),
           ...(options && options.verify === true ? { verify: true } : {}),
+          ...settle,
         }, options.verify === true, options.throwOnRefusal === true);
       return needsImplicitObserve(from) || needsImplicitObserve(to)
         ? ensureObserved().then(run)
@@ -2668,13 +2704,14 @@ const __target = (binding, note, owner, extraProps = {}) => {
     ...__tabExtras(tab, call, aim, act, seen, preflight),
     ...extraProps,
     menu: (path, options = {}) => {
-      const opts = __only('menu options', options, ['send', 'verify', 'throwOnRefusal']);
+      const opts = __only('menu options', options, ['send', 'verify', 'throwOnRefusal', 'waitForSettle']);
       if (['send', 'verify', 'throwOnRefusal'].some((field) => opts[field] !== undefined && typeof opts[field] !== 'boolean'))
         throw new ScreenError('invalid_argument', 'send, verify and throwOnRefusal must be booleans; nothing was sent.', true);
       return act('menu', 'invoke_menu', {
         path,
         ...(opts.send === true ? { send: true } : {}),
         ...(opts.verify === true ? { verify: true } : {}),
+        ...__settleWait(opts.waitForSettle),
       }, opts.verify === true, opts.throwOnRefusal === true);
     },
     // Chooses an option of a macOS drop-down without clicking its menu open.

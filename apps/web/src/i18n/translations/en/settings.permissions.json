@@ -3,6 +3,7 @@
   "settings.permissions.computerUseLink.description": "Check helper sharing status, troubleshooting steps, and per-conversation app grants.",
   "settings.permissions.computerUseLink.open": "Open Computer use",
   "settings.permissions.computerUseLink.title": "Computer use helper & allowed apps",
+  "settings.permissions.copyFailed": "Could not copy. Select the text and copy it yourself.",
   "settings.permissions.disabled": "Computer use is turned off on this host. Re-enable it in Settings › Computer use.",
   "settings.permissions.grant.granted": "Granted",
   "settings.permissions.grant.missing": "Not granted",

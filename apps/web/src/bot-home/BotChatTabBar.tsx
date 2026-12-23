@@ -1,12 +1,14 @@
 // Bot chat tab bar (#4246): the bot's chats above its conversation. The first tab is the bot's session thread and never
 // closes; New chat opens another chat of the same bot (same identity, memory and tools) on the bot's default model, and
 // each tab then keeps its own model through the composer's model chip. Double-click (or F2) renames a tab; closing keeps
-// its thread so Reopen brings the last closed chat back. Flat, borderless tabs; the active one takes the selected-row
-// fill (DESIGN.md FE-COLOR-RESTRAINT-01, FE-PILL-NEST-01); pure CSS hover.
+// its thread so Reopen brings the last closed chat back, and so does a middle click. A 36px bar shared with the Terminals
+// tabs and the pane strip: flat tabs, the active one raised (DESIGN.md KEYCAP-DEPTH-01); pure CSS hover.
 // The botTab.* keybindings (#6310: Cmd/Ctrl+T, Cmd/Ctrl+W, F2, Ctrl+Tab, ...) reach the mounted bar through
 // ui-state/botTabCommands.ts and act on the active tab without clicking it first.
 import { useRef, useState, type KeyboardEvent } from "react";
 import type { BotChatTabRow } from "./botChatTabs.ts";
+import { HintTooltip } from "../HintTooltip.tsx";
+import { withShortcut } from "../split/paneChords.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { registerBotTabCommands, type BotTabCommand } from "../ui-state/botTabCommands.ts";
 import { useStableCallback } from "../lib/useLatest.ts";
@@ -18,6 +20,8 @@ export interface BotChatTabBarProps {
   readonly canReopen: boolean;
   readonly busy: boolean;
   readonly labels: { readonly newChat: string; readonly close: string; readonly reopen: string; readonly rename: string; readonly tabs: string };
+  /** The live chords of New chat and Reopen, null when unbound. */
+  readonly shortcuts?: { readonly newChat: string | null; readonly reopen: string | null } | undefined;
   readonly onSelect: (threadId: string) => void;
   readonly onNew: () => void;
   readonly onClose: (threadId: string) => void;
@@ -25,9 +29,9 @@ export interface BotChatTabBarProps {
   readonly onRename: (threadId: string, title: string) => void;
 }
 
-function Icon({ d }: { d: string }) {
+function Icon({ d, size = 14 }: { d: string; size?: number }) {
   return (
-    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
       <path d={d} stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   );
@@ -36,7 +40,7 @@ const PLUS = "M8 3.5v9M3.5 8h9";
 const CLOSE = "M4.5 4.5l7 7M11.5 4.5l-7 7";
 const REOPEN = "M3.5 8a4.5 4.5 0 1 0 1.4-3.3M3.5 3v2.6h2.6";
 
-export function BotChatTabBar({ tabs, activeThreadId, canReopen, busy, labels, onSelect, onNew, onClose, onReopen, onRename }: BotChatTabBarProps) {
+export function BotChatTabBar({ tabs, activeThreadId, canReopen, busy, labels, shortcuts, onSelect, onNew, onClose, onReopen, onRename }: BotChatTabBarProps) {
   const [renaming, setRenaming] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   // Where a rename started from the keyboard returns focus (the composer) once Enter or Escape ends it.
@@ -146,6 +150,8 @@ export function BotChatTabBar({ tabs, activeThreadId, canReopen, busy, labels, o
             data-bot-chat-tab={tab.threadId}
             onClick={() => onSelect(tab.threadId)}
             onDoubleClick={() => startRename(tab)}
+            onMouseDown={(e) => { if (e.button === 1) e.preventDefault(); }}
+            onAuxClick={(e) => { if (e.button === 1 && !tab.primary) onClose(tab.threadId); }}
             onKeyDown={(e) => onTabKey(e, tab)}
           >
             {renaming === tab.threadId ? (
@@ -178,26 +184,33 @@ export function BotChatTabBar({ tabs, activeThreadId, canReopen, busy, labels, o
             {tab.primary ? null : (
               <button
                 type="button"
-                className="bct-icon bct-close"
+                className="goat2-pane-btn bct-close"
+                data-size="micro"
                 aria-label={labels.close}
                 onClick={(e) => {
                   e.stopPropagation();
-                  onClose(tab.threadId);
+                  // The second click of a double-click would close the tab that slid under the pointer.
+                  if (e.detail <= 1) onClose(tab.threadId);
                 }}
+                onDoubleClick={(e) => e.stopPropagation()}
               >
-                <Icon d={CLOSE} />
+                <Icon d={CLOSE} size={12} />
               </button>
             )}
           </div>
         );
       })}
-      <button type="button" className="bct-icon" aria-label={labels.newChat} disabled={busy} onClick={onNew} data-bot-chat-new="">
-        <Icon d={PLUS} />
-      </button>
-      {canReopen ? (
-        <button type="button" className="bct-icon" aria-label={labels.reopen} disabled={busy} onClick={onReopen} data-bot-chat-reopen="">
-          <Icon d={REOPEN} />
+      <HintTooltip label={withShortcut(labels.newChat, shortcuts?.newChat)} side="bottom">
+        <button type="button" className="goat2-pane-btn" aria-label={labels.newChat} disabled={busy} onClick={onNew} data-bot-chat-new="">
+          <Icon d={PLUS} />
         </button>
+      </HintTooltip>
+      {canReopen ? (
+        <HintTooltip label={withShortcut(labels.reopen, shortcuts?.reopen)} side="bottom">
+          <button type="button" className="goat2-pane-btn" aria-label={labels.reopen} disabled={busy} onClick={onReopen} data-bot-chat-reopen="">
+            <Icon d={REOPEN} />
+          </button>
+        </HintTooltip>
       ) : null}
     </div>
   );

@@ -630,3 +630,38 @@ describe("permissions in Korean", () => {
     }
   });
 });
+
+describe("permissions copy failures", () => {
+  it.each([
+    ["refused", { writeText: () => Promise.reject(new Error("denied")) }],
+    ["missing", undefined],
+  ])("says so in the row when the clipboard is %s", async (_case, clipboard) => {
+    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: clipboard });
+    Object.defineProperty(window, "goat2Desktop", { configurable: true, value: { platform: "linux" } });
+    watch.mockImplementation((cb) => { cb(true); return () => {}; });
+    command.mockResolvedValue({ ok: true, value: { computerUsePermissions: { ...validPermissions, platform: "linux", panes: null } } });
+    const el = document.createElement("div");
+    document.body.append(el);
+    const root = createRoot(el);
+    const copy = async (id: string) => {
+      await act(async () => el.querySelector<HTMLButtonElement>('[data-permissions-copy-command="' + id + '"]')?.click());
+    };
+    try {
+      await act(async () => root.render(<PermissionsSettingsMain />));
+      await copy("atspi");
+      const alert = el.querySelector('[role="alert"]');
+      expect(alert?.textContent).toBe("Could not copy. Select the text and copy it yourself.");
+      expect(alert?.closest("[data-permissions-row]")?.getAttribute("data-permissions-row")).toBe("atspi");
+
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: () => Promise.resolve() } });
+      await copy("atspi");
+      expect(el.querySelector('[role="alert"]')).toBeNull();
+      expect(el.querySelector('[data-permissions-copy-command="atspi"]')?.textContent).toBe("Copied");
+    } finally {
+      await act(async () => root.unmount());
+      el.remove();
+      Reflect.deleteProperty(navigator, "clipboard");
+    }
+  });
+});

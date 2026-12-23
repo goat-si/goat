@@ -131,7 +131,7 @@ class BotsContactSheetTest {
             client.setPreviewWorkspace(workspace)
             client.setPreviewBotRoster(roster)
             ui.settle()
-            ui.click("All machines, 3 of 3 online")
+            ui.click("All machines, 3 of 3 connected")
             ui.assertShows("Machines")
             shot("fleet-sheet")
             ui.click("Close")

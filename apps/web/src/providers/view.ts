@@ -90,10 +90,9 @@ export function rowLine(e: ServerProviderEntry): string {
   return extra ? `${s.word} \u00b7 ${extra}` : s.word;
 }
 
-/** Detail header line: state, version, when it was checked. */
-export function headerLine(e: ServerProviderEntry, now: number, locale: import("../i18n/index.ts").WebLocale): string {
-  const s = providerState(e);
-  const parts = [s.word];
+/** Detail header line: state (or the word given for it), version, when it was checked. */
+export function headerLine(e: ServerProviderEntry, now: number, locale: import("../i18n/index.ts").WebLocale, word = providerState(e).word): string {
+  const parts = [word];
   if (e.probe.version) parts.push(`v${e.probe.version}`);
   parts.push(webT("providers.header.checked", { ago: ago(e.probe.checkedAt, now) }, locale));
   return parts.join(" \u00b7 ");
@@ -347,7 +346,7 @@ export function customAcpInstanceId(
 }
 
 /** The next free instance id for another account of a driver: codex-2, codex-3, ... */
-export function nextInstanceId(entries: ReadonlyArray<ServerProviderEntry>, driver: string): string {
-  for (let n = 2; ; n++) if (!entries.some((e) => e.instanceId === `${driver}-${n}`)) return `${driver}-${n}`;
+export function nextInstanceId(entries: ReadonlyArray<ServerProviderEntry>, driver: string, held: (id: string) => boolean = () => false): string {
+  for (let n = 2; ; n++) if (!entries.some((e) => e.instanceId === `${driver}-${n}`) && !held(`${driver}-${n}`)) return `${driver}-${n}`;
 }
 

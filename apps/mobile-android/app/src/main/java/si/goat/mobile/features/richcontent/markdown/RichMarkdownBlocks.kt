@@ -1,5 +1,6 @@
 package si.goat.mobile.features.richcontent.markdown
 
+import androidx.compose.runtime.Immutable
 import si.goat.mobile.features.richcontent.genui.card.MAX_GENUI_FOLD_DEPTH
 import si.goat.mobile.features.richcontent.genui.card.NO_GENUI_BUDGET
 import si.goat.mobile.features.richcontent.genui.card.budgetAfterLiveSegments
@@ -24,7 +25,11 @@ private const val MAX_TABLE_CELLS = 2_000
  * (`SelectableMarkdownText` / `EnrichedMarkdownText.tsx` / `AssistantMarkdownBlocks.tsx`):
  * headings, paragraphs, bullet and ordered lists, quotes, rules, GFM tables, fenced code,
  * display math (`$$...$$`), collapsible `<details>` folds, and `::artifact-template` cards.
+ *
+ * [Immutable] lets Compose skip a block that equals the one it drew. The parsers fill the lists before they hand a block out, and
+ * nothing may change one after that: the screen would keep the old text.
  */
+@Immutable
 sealed interface RichBlock {
     val sourceOffset: Int
 
@@ -46,12 +51,14 @@ sealed interface RichBlock {
         override val sourceOffset: Int,
         val inline: RustRichMarkdownText? = null,
     ) : RichBlock
+    @Immutable
     data class ListBlock(
         val ordered: Boolean,
         val start: Int,
         val items: List<RichListItem>,
         override val sourceOffset: Int,
     ) : RichBlock
+    @Immutable
     data class Quote(
         val children: List<RichBlock>,
         override val sourceOffset: Int,
@@ -61,6 +68,7 @@ sealed interface RichBlock {
         val text: String get() = richBlocksToMarkdown(children)
     }
     data class Rule(override val sourceOffset: Int) : RichBlock
+    @Immutable
     data class Table(
         val header: List<String>,
         val rows: List<List<String>>,
@@ -76,6 +84,7 @@ sealed interface RichBlock {
         val rawSource: String,
         override val sourceOffset: Int,
     ) : RichBlock
+    @Immutable
     data class Details(
         val summary: String,
         val body: String,

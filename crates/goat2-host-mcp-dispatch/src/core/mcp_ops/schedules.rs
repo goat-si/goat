@@ -260,15 +260,19 @@ impl McpSurface {
         caller: &Caller,
         mut args: crate::mcp::schedule::ScheduleCreateArgs,
     ) -> SurfaceResult {
-        if let Some(refused) = schedule_create_refusal(&args) {
+        if let Some(refused) = schedule_create_refusal(&args)
+            .or_else(|| event_routines::inline_secret_refusal(Some(&args.schedule)))
+        {
             return refused;
         }
+        let event_driven = args.schedule.kind.is_event_driven();
         let _fenced = match crate::scheduled_tasks::gate::fence_and_authorize_schedule_write(
             self,
             caller,
             "schedule.create",
             None,
             true,
+            event_driven,
         )
         .await
         {
@@ -335,12 +339,19 @@ impl McpSurface {
         {
             return refused;
         }
+        if let Some(refused) = event_routines::unknown_connection(self, Some(&args.schedule)) {
+            return refused;
+        }
+        // Again right before the write: a message can join the run while the secret is fetched.
+        if event_driven && let Err(refused) = event_routines::person_asked(self, caller) {
+            return *refused;
+        }
         match self.schedule_create_as(args, target_project_id, bound_thread_id, creator) {
             Ok(view) => {
                 if caller.kind == ThreadKind::Bot {
                     crate::bot::guards::schedule_created(self, &caller.run_id);
                 }
-                SurfaceResult::ok(view)
+                SurfaceResult::ok(event_routines::with_notice(view))
             }
             Err(e) => schedule_error_to_surface(e),
         }
@@ -352,9 +363,12 @@ impl McpSurface {
         caller: &Caller,
         mut args: crate::mcp::schedule::ScheduleUpdateArgs,
     ) -> SurfaceResult {
-        if let Some(refused) = schedule_update_refusal(&args) {
+        if let Some(refused) = schedule_update_refusal(&args)
+            .or_else(|| event_routines::inline_secret_refusal(args.schedule.as_ref()))
+        {
             return refused;
         }
+        let event_driven = (args.schedule.as_ref()).is_some_and(|t| t.kind.is_event_driven());
         let mutates_execution = args.mutates_execution();
         let _fenced = match crate::scheduled_tasks::gate::fence_and_authorize_schedule_write(
             self,
@@ -362,6 +376,7 @@ impl McpSurface {
             "schedule.update",
             Some(&args.scheduled_task_id),
             mutates_execution,
+            event_driven,
         )
         .await
         {
@@ -387,11 +402,21 @@ impl McpSurface {
         {
             return refused;
         }
+        if let Some(refused) = event_routines::unknown_connection(self, args.schedule.as_ref()) {
+            return refused;
+        }
+        // Again right before the write: a message can join the run while the secret is fetched.
+        let person_asked = event_routines::person_asked(self, caller);
+        let asked = person_asked.is_ok();
+        if event_driven && let Err(refused) = person_asked {
+            return *refused;
+        }
         self.schedule_update_as(
             args,
             Some(caller_project_id),
             caller_mode,
             Some(&caller.thread_id),
+            asked,
         )
     }
 
@@ -410,6 +435,7 @@ impl McpSurface {
             "schedule.delete",
             Some(&args.scheduled_task_id),
             true,
+            false,
         )
         .await
         {
@@ -423,8 +449,12 @@ impl McpSurface {
             .map(|p| p.as_str().to_owned())
             .unwrap_or_else(|| "default".to_owned());
 
-        let deleted = (self.bot_state().scheduled_tasks())
-            .delete_task_with_wakes(&args.scheduled_task_id, Some(&caller_project_id));
+        let person_asked = event_routines::person_asked(self, caller).is_ok();
+        let deleted = (self.bot_state().scheduled_tasks()).delete_task_with_wakes(
+            &args.scheduled_task_id,
+            Some(&caller_project_id),
+            |task| allow_event_routine(task, person_asked),
+        );
         // The fence goes first: a purge asks the bound thread's actor, which may be this caller.
         drop(fenced);
         self.schedule_deleted(&args.scheduled_task_id, deleted)
@@ -449,6 +479,7 @@ impl McpSurface {
             "schedule.run",
             Some(&args.task_id),
             true,
+            false,
         )
         .await
         {

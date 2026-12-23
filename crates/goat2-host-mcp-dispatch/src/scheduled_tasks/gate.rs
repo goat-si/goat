@@ -10,6 +10,8 @@
 //! - `schedule.run` requires `RuntimeMode::FullAccess` (`not_allowed` otherwise).
 //! - `schedule.update` enforces project scope and privilege ceiling BEFORE opening an approval
 //!   card so restricted callers cannot escalate onto higher-privilege tasks.
+//! - A routine started by a webhook or an app event is the person's to set up: an agent creates, changes
+//!   or deletes one only in the main bot's chat on the person's own messages ([event_routines]).
 //! - When the calling thread is in `RuntimeMode::ApprovalRequired` (or `Unknown`), `schedule.create`,
 //!   `schedule.update`, and `schedule.delete` require explicit person approval via an inline
 //!   `grant_*` `RequestKind::Approval` card (`RequestOrigin::Engine`), returning `NeedsHuman`
@@ -26,6 +28,7 @@ use tokio::sync::OwnedMutexGuard;
 
 use crate::api::{Caller, ErrorCode, Handoff, NextCall, SurfaceResult};
 use crate::core::Host;
+use crate::core::mcp_ops::event_routines;
 
 const PREFIX: &str = "grant_";
 const SCHEDULE_WRITE_SCOPE: &str = "schedule.write";
@@ -437,6 +440,7 @@ pub async fn fence_and_authorize_schedule_write(
     path: &str,
     target_task_id: Option<&str>,
     mutates_execution: bool,
+    event_driven: bool,
 ) -> Result<OwnedMutexGuard<()>, SurfaceResult> {
     // Capture task-local Code Mode call context BEFORE spawning blocking work so concurrent outer
     // calls on the same thread never inherit it, and scope approvals strictly to this single call.
@@ -474,6 +478,14 @@ pub async fn fence_and_authorize_schedule_write(
             Ok(false) => {}
             Err(()) => return Err(unavailable()),
         }
+    }
+
+    // Before any approval card: a person must not be asked to approve what is refused anyway.
+    if path != "schedule.run"
+        && (event_driven
+            || target_task_id.is_some_and(|id| event_routines::is_event_routine(host, id)))
+    {
+        event_routines::person_asked(host, caller).map_err(|refused| *refused)?;
     }
 
     // `schedule.run` always requires full-access mode.

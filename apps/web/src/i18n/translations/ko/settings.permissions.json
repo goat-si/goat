@@ -3,6 +3,7 @@
   "settings.permissions.computerUseLink.description": "헬퍼 공유 상태, 문제 해결 방법, 대화별 앱 허용을 확인해요.",
   "settings.permissions.computerUseLink.open": "컴퓨터 조작 열기",
   "settings.permissions.computerUseLink.title": "컴퓨터 조작 헬퍼와 허용된 앱",
+  "settings.permissions.copyFailed": "복사하지 못했어요. 텍스트를 선택해 직접 복사하세요.",
   "settings.permissions.disabled": "이 호스트에서 컴퓨터 조작이 꺼져 있어요. 설정 › 컴퓨터 조작에서 다시 켜 주세요.",
   "settings.permissions.grant.granted": "허용됨",
   "settings.permissions.grant.missing": "허용 안 됨",

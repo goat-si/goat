@@ -13,7 +13,7 @@ import type {
   McpServerConfig,
   McpServerInput,
 } from "@goat2/contracts-rs";
-import { Fragment, useRef, useState } from "react";
+import { Fragment, useState } from "react";
 import { HintTooltip } from "./HintTooltip.tsx";
 import { useWebLocale, useWebT } from "./i18n/index.ts";
 import {
@@ -54,8 +54,9 @@ import { Switch } from "./components/ui/switch";
 import { Textarea } from "./components/ui/textarea";
 import { randomUUID } from "./lib/utils";
 import { FallbackToastProviders } from "./V1AppRootOverlay";
-import { McpOAuthRow } from "./McpOAuthRow";
+import { McpOAuthRow, useCopyStatus } from "./McpOAuthRow";
 import { ConnectorsHubSection } from "./settings/connectors/ConnectorsHubSection.tsx";
+import { useSettingsMachineScope, type ResolvedSettingsMachineScope } from "./settings/settingsScope.tsx";
 import { useHostSkillsMcpSettings, type HostSkillsMcpState } from "./skillsMcpHost";
 import {
   AGENT_TOOL_LISTING_LABEL_KEYS,
@@ -110,12 +111,29 @@ function SettingsReadIssueNotice({ issue }: { readonly issue: HostSettingsReadIs
   );
 }
 
+/** The machine these sections change. A reconnect keeps it, so an open dialog and what was typed in it survive one;
+ * another machine is another key, so a dialog opened for one machine never acts on the next. */
+function managedMachineKey(scope: ResolvedSettingsMachineScope | undefined): string {
+  // "All environments" changes servers and skills on this machine while it is online, and a dropped connection reads as
+  // this machine until the fleet is known again.
+  if (scope?.kind === "all") return scope.localMachine?.online ? "local" : "all";
+  if (scope?.kind === "loading") return scope.pendingMachineId || "local";
+  if (scope?.kind === "unavailable") return scope.missingMachineId;
+  return scope && !scope.isLocal ? scope.machine?.nodeId ?? scope.label : "local";
+}
+
+function hostNotReadyText(host: HostSkillsMcpState, t: ReturnType<typeof useWebT>): string {
+  if (host.status === "loading") return t("settings.skillsMcp.hostLoading");
+  return host.unavailableReason ?? t("settings.skillsMcp.hostUnavailable");
+}
+
 export function SkillsMcpSettingsScreen({
   onOpenChannel,
 }: {
   readonly onOpenChannel?: ((platform: string) => void) | undefined;
 } = {}) {
   const host = useHostSkillsMcpSettings();
+  const machineKey = managedMachineKey(useSettingsMachineScope()?.scope);
   return (
     <FallbackToastProviders>
       <SettingsPageContainer>
@@ -126,8 +144,8 @@ export function SkillsMcpSettingsScreen({
           onOpenChannel={onOpenChannel}
         />
         <AgentToolsSection host={host} />
-        <McpServersSection host={host} />
-        <GlobalSkillsSection host={host} />
+        <McpServersSection key={"mcp:" + machineKey} host={host} />
+        <GlobalSkillsSection key={"skills:" + machineKey} host={host} />
       </SettingsPageContainer>
     </FallbackToastProviders>
   );
@@ -155,11 +173,7 @@ function AgentToolsSection({ host }: { readonly host: HostSkillsMcpState }) {
       {!isLive ? (
         <SettingsRow
           title={t("settings.skillsMcp.agentToolsTitle")}
-          description={
-            host.status === "loading"
-              ? t("settings.skillsMcp.hostLoading")
-              : host.unavailableReason ?? t("settings.skillsMcp.hostUnavailable")
-          }
+          description={hostNotReadyText(host, t)}
         />
       ) : (
         <>
@@ -270,6 +284,10 @@ function McpServersSection({ host }: { readonly host: HostSkillsMcpState }) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // Only a list the host read whole can say a server is gone (own names only: "constructor" is a valid server name).
+  const isGone = (name: string) => isLive && !readIssue && !Object.hasOwn(servers, name);
+  if (removing !== null && !pending && isGone(removing)) setRemoving(null);
+
   const toggleServerDetails = (name: string) => {
     setExpandedServers((prev) => {
       const next = new Set(prev);
@@ -333,11 +351,7 @@ function McpServersSection({ host }: { readonly host: HostSkillsMcpState }) {
           {!isLive ? (
             <SettingsRow
               title={t("settings.skillsMcp.mcpTitle")}
-              description={
-                host.status === "loading"
-                  ? t("settings.skillsMcp.hostLoading")
-                  : host.unavailableReason ?? t("settings.skillsMcp.hostUnavailable")
-              }
+              description={hostNotReadyText(host, t)}
             />
           ) : (
         <>
@@ -459,29 +473,6 @@ function McpServersSection({ host }: { readonly host: HostSkillsMcpState }) {
             </p>
           ) : null}
 
-          {editing !== null ? (
-            <McpServerDialog
-              key={editing.name ?? "__new__"}
-              originalName={editing.name}
-              initialConfig={editing.name ? servers[editing.name] : undefined}
-              existingNames={new Set(Object.keys(servers))}
-              secretsStayOn={host.remoteTarget && !host.remoteMcpEdit ? host.targetLabel : undefined}
-              savesOn={host.remoteTarget && host.remoteMcpEdit ? host.targetLabel : undefined}
-              pending={pending}
-              serverError={error}
-              onClose={() => {
-                if (!pending) {
-                  setError(null);
-                  setEditing(null);
-                }
-              }}
-              onSave={async (name, input) => {
-                const ok = await saveServer(name, input);
-                if (ok) setEditing(null);
-              }}
-            />
-          ) : null}
-
           <AlertDialog
             open={removing !== null}
             onOpenChange={(open) => {
@@ -530,6 +521,30 @@ function McpServersSection({ host }: { readonly host: HostSkillsMcpState }) {
       )}
         </>
       )}
+      {editing !== null ? (
+        <McpServerDialog
+          key={editing.name ?? "__new__"}
+          originalName={editing.name}
+          initialConfig={editing.name ? servers[editing.name] : undefined}
+          existingNames={new Set(Object.keys(servers))}
+          secretsStayOn={host.remoteTarget && !host.remoteMcpEdit ? host.targetLabel : undefined}
+          savesOn={host.remoteTarget && host.remoteMcpEdit ? host.targetLabel : undefined}
+          pending={pending}
+          removedElsewhere={editing.name !== undefined && !pending && isGone(editing.name)}
+          notReady={isLive ? null : hostNotReadyText(host, t)}
+          serverError={error}
+          onClose={() => {
+            if (!pending) {
+              setError(null);
+              setEditing(null);
+            }
+          }}
+          onSave={async (name, input) => {
+            const ok = await saveServer(name, input);
+            if (ok) setEditing(null);
+          }}
+        />
+      ) : null}
     </SettingsSection>
   );
 }
@@ -538,9 +553,11 @@ function McpServerDialog({
   originalName,
   initialConfig,
   existingNames,
-  secretsStayOn,
-  savesOn,
+  secretsStayOn: secretsStayOnNow,
+  savesOn: savesOnNow,
   pending,
+  removedElsewhere,
+  notReady,
   serverError,
   onClose,
   onSave,
@@ -554,6 +571,10 @@ function McpServerDialog({
   /** Another machine that stores what is typed here: the values go there once and stay only there. */
   readonly savesOn?: string | undefined;
   readonly pending: boolean;
+  /** The server being edited is no longer on the host: saving would quietly create it again. */
+  readonly removedElsewhere: boolean;
+  /** Why the host cannot take a save now (a dropped connection); what was typed stays. */
+  readonly notReady: string | null;
   readonly serverError: string | null;
   readonly onClose: () => void;
   readonly onSave: (name: string, input: McpServerInput) => Promise<void>;
@@ -562,6 +583,12 @@ function McpServerDialog({
   const t = useWebT();
   const locale = useWebLocale();
   const [draft, setDraft] = useState<McpDraft>(() => draftFor(originalName ?? "", initialConfig));
+  // Each transport keeps its own keys: a stored environment secret is never sent as a header, nor the reverse.
+  const [entriesByTransport, setEntriesByTransport] = useState(() => ({ stdio: [], http: [], [draft.transport]: draft.entries } as Record<McpDraft["transport"], McpDraft["entries"]>));
+  const entries = entriesByTransport[draft.transport];
+  // Read once: a dropped connection forgets the target's abilities until it is back.
+  const [secretsStayOn] = useState(secretsStayOnNow);
+  const [savesOn] = useState(savesOnNow);
   // Another machine: its command, arguments, URL and secret values are entered there (they can hold credentials).
   const ownMachineOnly = secretsStayOn !== undefined;
   const [error, setError] = useState<string | null>(null);
@@ -570,10 +597,15 @@ function McpServerDialog({
     setError(null);
     setDraft((prev) => ({ ...prev, ...patch }));
   };
+  const changeEntries = (next: McpDraft["entries"]) => {
+    setError(null);
+    setEntriesByTransport((prev) => ({ ...prev, [draft.transport]: next }));
+  };
 
   const handleSubmit = (event: React.FormEvent) => {
     event.preventDefault();
-    const parsed = inputFromDraft(draft, existingNames, originalName, locale);
+    if (removedElsewhere || notReady !== null) return;
+    const parsed = inputFromDraft({ ...draft, entries }, existingNames, originalName, locale);
     if ("error" in parsed) {
       setError(parsed.error);
       return;
@@ -627,7 +659,7 @@ function McpServerDialog({
                     className="accent-[var(--fg-primary)]"
                     checked={draft.transport === "stdio"}
                     disabled={ownMachineOnly}
-                    onChange={() => change({ transport: "stdio", entries: [] })}
+                    onChange={() => change({ transport: "stdio" })}
                   />
                   {t("settings.skillsMcp.dialog.transportStdio")}
                 </label>
@@ -638,7 +670,7 @@ function McpServerDialog({
                     className="accent-[var(--fg-primary)]"
                     checked={draft.transport === "http"}
                     disabled={ownMachineOnly}
-                    onChange={() => change({ transport: "http", entries: [] })}
+                    onChange={() => change({ transport: "http" })}
                   />
                   {t("settings.skillsMcp.dialog.transportHttp")}
                 </label>
@@ -690,7 +722,7 @@ function McpServerDialog({
                   ? t("settings.skillsMcp.dialog.envVarsLabel")
                   : t("settings.skillsMcp.dialog.headersLabel")}
               </legend>
-              {draft.entries.map((entry, index) => (
+              {entries.map((entry, index) => (
                 <div key={entry.id} className="flex gap-2">
                   <Input
                     aria-label={t("settings.skillsMcp.dialog.keyAria", { index: index + 1 })}
@@ -698,11 +730,7 @@ function McpServerDialog({
                     disabled={entry.existing && entry.value === SECRET_REDACTED}
                     value={entry.key}
                     onChange={(event) =>
-                      change({
-                        entries: draft.entries.map((row, i) =>
-                          i === index ? { ...row, key: event.target.value } : row,
-                        ),
-                      })
+                      changeEntries(entries.map((row, i) => (i === index ? { ...row, key: event.target.value } : row)))
                     }
                   />
                   <Input
@@ -712,20 +740,14 @@ function McpServerDialog({
                     disabled={ownMachineOnly}
                     value={entry.value}
                     onChange={(event) =>
-                      change({
-                        entries: draft.entries.map((row, i) =>
-                          i === index ? { ...row, value: event.target.value } : row,
-                        ),
-                      })
+                      changeEntries(entries.map((row, i) => (i === index ? { ...row, value: event.target.value } : row)))
                     }
                   />
                   <Button
                     type="button"
                     variant="outline"
                     size="sm"
-                    onClick={() =>
-                      change({ entries: draft.entries.filter((_, i) => i !== index) })
-                    }
+                    onClick={() => changeEntries(entries.filter((_, i) => i !== index))}
                   >
                     {t("settings.skillsMcp.action.remove")}
                   </Button>
@@ -741,14 +763,7 @@ function McpServerDialog({
                     type="button"
                     variant="outline"
                     size="sm"
-                    onClick={() =>
-                      change({
-                        entries: [
-                          ...draft.entries,
-                          { id: randomUUID(), key: "", value: "", existing: false },
-                        ],
-                      })
-                    }
+                    onClick={() => changeEntries([...entries, { id: randomUUID(), key: "", value: "", existing: false }])}
                   >
                     {t("settings.skillsMcp.action.addKey")}
                   </Button>
@@ -756,7 +771,11 @@ function McpServerDialog({
               )}
             </fieldset>
 
-            {error || serverError ? (
+            {removedElsewhere || notReady !== null ? (
+              <p role="alert" data-mcp-dialog-blocked={removedElsewhere ? "removed" : "not-ready"} className="text-sm text-destructive">
+                {removedElsewhere ? t("settings.skillsMcp.dialog.removedElsewhere") : notReady}
+              </p>
+            ) : error || serverError ? (
               <p role="alert" className="text-sm text-destructive">
                 {error ? <HostErrorText message={error} /> : serverError ? <HostErrorText message={serverError} /> : null}
               </p>
@@ -765,9 +784,9 @@ function McpServerDialog({
         </DialogPanel>
         <DialogFooter>
           <Button variant="outline" onClick={onClose} disabled={pending}>
-            {t("settings.skillsMcp.action.cancel")}
+            {removedElsewhere ? t("settings.skillsMcp.action.close") : t("settings.skillsMcp.action.cancel")}
           </Button>
-          <Button type="submit" form="mcp-server-form" disabled={pending}>
+          <Button type="submit" form="mcp-server-form" disabled={pending || removedElsewhere || notReady !== null}>
             {t("settings.skillsMcp.action.save")}
           </Button>
         </DialogFooter>
@@ -780,10 +799,8 @@ function GlobalSkillsSection({ host }: { readonly host: HostSkillsMcpState }) {
   const t = useWebT();
   const isLive = host.status === "live";
   const [removing, setRemoving] = useState<GlobalSkillEntry | null>(null);
-  const [copied, setCopied] = useState(false);
-  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
   const folder = host.skillsInventory?.globalSkillsDir ?? null;
+  const { copied, failed: copyFailed, copy: copyFolder } = useCopyStatus(folder);
   // Settings › Global skills manages `<dataDir>/skills` (`goat:<folder>`) entries that can be
   // toggled and removed here; user-global/workspace skills appear in the composer `$` picker.
   const skills = (host.skillsInventory?.skills ?? []).filter(
@@ -792,19 +809,8 @@ function GlobalSkillsSection({ host }: { readonly host: HostSkillsMcpState }) {
   const disabledSet = new Set(host.settings.disabledGlobalSkills);
   const busy = host.skillsLoading || host.saving.disabledGlobalSkills === true;
 
-  const copyFolder = () => {
-    if (!folder) return;
-    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(folder).then(() => {
-        setCopied(true);
-        if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
-        copyTimerRef.current = setTimeout(() => {
-          copyTimerRef.current = null;
-          setCopied(false);
-        }, 1500);
-      });
-    }
-  };
+  // Removed elsewhere while the question was open: there is nothing left to confirm.
+  if (removing !== null && isLive && !busy && host.skillsInventory && !skills.some((skill) => skill.name === removing.name)) setRemoving(null);
 
   const setSkillEnabled = (name: string, enabled: boolean) => {
     const next = new Set(disabledSet);
@@ -824,11 +830,7 @@ function GlobalSkillsSection({ host }: { readonly host: HostSkillsMcpState }) {
       ) : !isLive ? (
         <SettingsRow
           title={t("settings.skillsMcp.globalSkillsTitle")}
-          description={
-            host.status === "loading"
-              ? t("settings.skillsMcp.hostLoading")
-              : host.unavailableReason ?? t("settings.skillsMcp.hostUnavailable")
-          }
+          description={hostNotReadyText(host, t)}
         />
       ) : (
         <>
@@ -864,6 +866,11 @@ function GlobalSkillsSection({ host }: { readonly host: HostSkillsMcpState }) {
               </div>
             }
           />
+          {copyFailed ? (
+            <p role="alert" data-skills-folder-copy-failed="" className="px-4 py-1 text-sm text-destructive">
+              {t("settings.skillsMcp.copyFailed")}
+            </p>
+          ) : null}
           {skills.length === 0 ? (
             <SettingsRow
               title={t("settings.skillsMcp.emptySkillsTitle")}

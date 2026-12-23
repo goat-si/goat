@@ -432,6 +432,10 @@ pub struct NormalizedHostFrame {
     pub error_code: Option<String>,
     pub error_message: Option<String>,
     pub has_replay_gap: bool,
+    /// Whether a `browser_tab_owners_caught_up` replay named every open tab, as the host sent it. `None` when the host left
+    /// it out, and for every other frame. Only `Some(true)` allows removing a tab the replay did not name.
+    #[serde(default)]
+    pub tabs_complete: Option<bool>,
     pub requires_resync: bool,
     pub raw_json: String,
 }
@@ -459,6 +463,7 @@ impl NormalizedHostFrame {
             error_code: None,
             error_message: None,
             has_replay_gap: false,
+            tabs_complete: None,
             requires_resync: false,
             raw_json: raw_json.to_owned(),
         }

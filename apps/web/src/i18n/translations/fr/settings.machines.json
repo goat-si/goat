@@ -17,6 +17,7 @@
   "settings.machines.details": "Détails",
   "settings.machines.detailsCopied": "Copié",
   "settings.machines.detailsCopy": "Copier",
+  "settings.machines.detailsCopyFailed": "Copie impossible. Sélectionnez le texte et copiez-le vous-même.",
   "settings.machines.detailsEndpoint": "Point de terminaison de l’hôte",
   "settings.machines.detailsLastSeen": "Dernière activité",
   "settings.machines.detailsMcpUrl": "URL MCP",
