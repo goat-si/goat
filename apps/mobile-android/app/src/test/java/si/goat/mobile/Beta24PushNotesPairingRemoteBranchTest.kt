@@ -143,11 +143,14 @@ class Beta24PushNotesPairingRemoteBranchTest {
         phone.connect()
         for (route in listOf(GoatRoute.Notes, GoatRoute.Note(HUB, "plan.md"))) {
             val screen = destination(phone.client, route)
+            screen.settleUntil { screen.has("Notes isn’t available") }
             assertFalse("$route: ${screen.texts()}", screen.has("Create note"))
             assertTrue("$route: ${screen.texts()}", screen.has("Notes isn’t available"))
         }
         assertTrue("Nothing asks the computer for notes", phone.bridge.sentRpcs.none { it.method.startsWith("notes.") })
-        assertTrue(destination(PreviewGoatCoreClient(), GoatRoute.Notes).has("Create note"))
+        val served = destination(PreviewGoatCoreClient(), GoatRoute.Notes)
+        served.settleUntil { served.has("Create note") }
+        assertTrue(served.has("Create note"))
     }
 
     @Test
@@ -156,7 +159,7 @@ class Beta24PushNotesPairingRemoteBranchTest {
         val screen = destination(phone.client, GoatRoute.Notes)
         assertFalse(screen.has("Create note"))
         phone.hello(capabilities = listOf("launch_pages/2", "notes/1"))
-        repeat(3) { screen.settle() }
+        screen.settleUntil { screen.has("Create note") }
         assertTrue("${screen.texts()}", screen.has("Create note"))
     }
 
