@@ -253,6 +253,7 @@ internal fun LiveSettingsSuiteService.mainBotDraftImpl(envId: String, prefs: Set
         avatar = entry?.avatar?.ifBlank { null } ?: "goat", color = entry?.avatarColor,
         imageUrl = entry?.avatarImageUrl, imageCrop = entry?.avatarCrop,
         runtimeMode = full?.runtimeMode, finalConfirm = full?.finalConfirm, tools = full?.tools,
+        workMachineId = full?.defaultWorkMachineId,
     )
 }
 
@@ -627,6 +628,14 @@ internal suspend fun LiveSettingsSuiteService.changeConnectorImpl(envId: String,
         refreshConnectorsImpl(envId)
         loadSnapshot()
     }
+
+/** The instructions the computer has for a connector right now. Null when it cannot be read. */
+internal suspend fun LiveSettingsSuiteService.storedConnectorInstructionsImpl(envId: String, connectorId: String): String? {
+    val (status, body) = performHostHttp(envId, "GET", "/api/connectors/snapshot") ?: return null
+    if (status !in 200..299) return null
+    val root = runCatching { JSONObject(body) }.getOrNull() ?: return null
+    return ConnectorDetails.parse(root).instructions[connectorId]
+}
 
 private suspend fun LiveSettingsSuiteService.postConnectorHttp(
     envId: String,
