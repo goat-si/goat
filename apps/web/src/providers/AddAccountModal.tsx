@@ -29,7 +29,8 @@ export function AddAccountModal({ provider: source, machine, onAdded, onClose }:
 }) {
   const t = useWebT();
   const call = useProviderCall();
-  const entries = useProviderEntries() ?? [];
+  const listed = useProviderEntries();
+  const entries = listed ?? [];
   const act = useAction();
   const port = useProviderPort();
   const node = useProvidersMachine()?.nodeId ?? null;
@@ -66,10 +67,14 @@ export function AddAccountModal({ provider: source, machine, onAdded, onClose }:
   const original = refused ? entries.find((e) => e.instanceId === refused.instanceId) : duplicate?.entry;
   const originalName = refused?.alias ?? (original ? title(original) : refused?.instanceId ?? "");
   const certain = refused !== null || duplicate?.certain === true;
-  // A later check of a finished account must not start its sign-in over.
-  const [finished, setFinished] = useState(false);
-  const step = instanceId === null ? "name" : refused || duplicate ? "duplicate" : signedIn || finished ? "ready" : "sign-in";
-  if (step === "ready" && !finished) setFinished(true);
+  // A later check of a finished account must not start its sign-in over. One that was signed out or deleted elsewhere is no
+  // longer ready: the dialog says so and leaves the next step to the person.
+  const [finished, setFinished] = useState<"no" | "yes" | "lost">("no");
+  if (finished === "yes" && created?.probe.auth.status === "unauthenticated") setFinished("lost");
+  // While the list itself is missing (a reconnect), nothing is known to be gone.
+  if (finished === "yes" && created === undefined && listed !== null) { setFinished("no"); setInstanceId(null); setAsked(null); }
+  const step = instanceId === null ? "name" : refused || duplicate ? "duplicate" : signedIn || finished === "yes" ? "ready" : "sign-in";
+  if (step === "ready" && created !== undefined && finished !== "yes") setFinished("yes");
 
   const create = () => act.run("create", async () => {
     const id = nextInstanceId(entries, source.driver, (x) => isAccountIdHeld(node, x));
@@ -106,7 +111,7 @@ export function AddAccountModal({ provider: source, machine, onAdded, onClose }:
     else setRemoveFailed(true);
   };
   const tryAnother = async () => {
-    setFinished(false);
+    setFinished("no");
     // The host signed the slot out again, so it takes another account as it is.
     if (refused && created?.probe.auth.status !== "authenticated") { setAnswered(flow?.flowId ?? ""); return; }
     if (await discard()) { setAsked(null); setInstanceId(null); setRemoveFailed(false); }
@@ -161,7 +166,7 @@ export function AddAccountModal({ provider: source, machine, onAdded, onClose }:
             </DialogHeader>
             <DialogPanel>
               {step === "sign-in" && created ? (
-                <AccountSection e={created} onAddAccount={null} hideCancel autoSignIn={1} autoSignInMethod={method === "api-key" ? API_KEY_METHOD : undefined} />
+                <AccountSection e={created} onAddAccount={null} hideCancel autoSignIn={finished === "lost" ? 0 : 1} autoSignInMethod={method === "api-key" ? API_KEY_METHOD : undefined} />
               ) : null}
               <ErrorLine error={act.error} />
             </DialogPanel>

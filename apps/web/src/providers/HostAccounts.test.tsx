@@ -106,6 +106,7 @@ describe("account edits", () => {
     await click(buttonNamed(card("codex"), "Resume Personal"));
     expect(edits().at(-1)).toEqual({ kind: "set_paused", instanceId: "codex", paused: false });
     expect(cardIds()).toEqual([]);
+    expect(document.activeElement).toBe($("h1"));
     expect($("[data-provider-state]")?.textContent).toMatch(/^Ready/);
   });
 
@@ -333,6 +334,35 @@ describe("a sign-in the host refuses as a repeat", () => {
   });
 });
 
+describe("a finished account that changes while the dialog is open", () => {
+  const finish = async () => {
+    vi.spyOn(window, "open").mockReturnValue(null);
+    host.render(<Page id="codex" />);
+    await click(buttonNamed(document, "Add another account"));
+    await type(dialog().querySelector("input"), "Side");
+    await act(async () => { dialog().querySelector("form")?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+    await act(async () => { host.fake.completeAuth("codex-3", "side@example.com"); });
+    expect($("[data-add-account]")?.dataset.addAccount).toBe("ready");
+  };
+
+  it("offers the sign-in again after a sign-out, without starting it", async () => {
+    await finish();
+    const starts = host.sent("providerAuth.start").length;
+    await act(async () => { host.fake.run({ type: "provider_auth_logout", instanceId: "codex-3" }); });
+    expect($("[data-add-account]")?.dataset.addAccount).toBe("sign-in");
+    expect(host.sent("providerAuth.start")).toHaveLength(starts);
+    await act(async () => { host.fake.completeAuth("codex-3", "side@example.com"); });
+    expect($("[data-add-account]")?.dataset.addAccount).toBe("ready");
+  });
+
+  it("goes back to the name after the account was deleted", async () => {
+    await finish();
+    await act(async () => { host.fake.entries.splice(host.fake.entries.findIndex((e) => e.instanceId === "codex-3"), 1); host.fake.run({ type: "refresh_providers" }); });
+    expect($("[data-add-account]")?.dataset.addAccount).toBe("name");
+    expect(dialog().querySelector("input")?.value).toBe("Side");
+  });
+});
+
 describe("account settings state", () => {
   const settings = (patch: Partial<HostSettings> = {}): HostSettings => ({ ...DEFAULT_HOST_SETTINGS, ...patch });
   const edit = (id: number, instanceId: string) => ({ type: "sent" as const, key: "a", id, change: { kind: "accounts" as const, driver: "codex", edits: [{ kind: "set_paused" as const, instanceId, paused: true }] } });
@@ -389,6 +419,11 @@ describe("account settings state", () => {
     const off = at({ policy: { automaticAccountSwitching: false, excludeApiKeysFromAutoSwitch: false, codexAllowExtraCredits: false, claudeOAuthUsageChecks: false, runningSessionSwitchPolicy: "ask" } });
     expect(accountsOf(keyed, codex, off)[0]?.instanceId).toBe("codex");
     expect(onDefaultAccount(last, keyed, off).instanceId).toBe("codex-2");
+    // The host also skips the key when the chosen default is off, and never tries it second.
+    const third = { ...codex, instanceId: "codex-3", displayName: "Third" };
+    const three = [...keyed, third];
+    expect(accountsOf(three, codex, at({ defaults: { codex: "codex-3" } })).map((e) => e.instanceId)).toEqual(["codex-3", "codex-2", "codex"]);
+    expect(accountsOf(three.map((e) => (e === third ? { ...e, enabled: false } : e)), codex, at({ defaults: { codex: "codex-3" } })).map((e) => e.instanceId)).toEqual(["codex-2", "codex", "codex-3"]);
     // A paid account the person made the default is used.
     const work = host.fake.entries.map((e) => (e.instanceId === "codex-2" ? { ...e, probe: { ...e.probe, auth: { ...e.probe.auth, type: "apiKey" } } } : e));
     expect(onDefaultAccount({ ...last, instanceId: "codex" }, work, at({ defaults: { codex: "codex-2" } })).instanceId).toBe("codex-2");

@@ -27,12 +27,16 @@ const chosenDefault = (driver: string, view: AccountView): string | undefined =>
   return id === driver ? undefined : id;
 };
 
-/** Whether the host leaves this driver's API key accounts out (account_select.rs resolve_driver_account): the rule is on,
- * nobody chose a default, and a signed-in account that is not billed per use can stand in. */
-const leavesKeysOut = (entries: ReadonlyArray<ServerProviderEntry>, driver: string, view: AccountView): boolean =>
-  view.accounts != null && view.accounts.policy?.excludeApiKeysFromAutoSwitch !== false && chosenDefault(driver, view) === undefined &&
-  entries.some((x) => x.driver === driver && x.enabled && x.probe.installed && x.probe.status !== "error" && x.probe.status !== "disabled" &&
+/** Whether the host passes over this API key account for work that names none (account_select.rs resolve_driver_account,
+ * account_health.rs choose): the rule is on and the person did not choose it as the default. The built-in one is still
+ * used while nobody chose a default and no signed-in account without a key can stand in. */
+function leftOut(entries: ReadonlyArray<ServerProviderEntry>, e: ServerProviderEntry, view: AccountView): boolean {
+  if (view.accounts == null || view.accounts.policy?.excludeApiKeysFromAutoSwitch === false || !usesApiKey(e)) return false;
+  const chosen = chosenDefault(e.driver, view);
+  if (chosen !== undefined || e.instanceId !== e.driver) return e.instanceId !== chosen;
+  return entries.some((x) => x.driver === e.driver && x.enabled && x.probe.installed && x.probe.status !== "error" && x.probe.status !== "disabled" &&
     x.probe.auth.status === "authenticated" && !usesApiKey(x));
+}
 
 /** Drivers whose host sign-in offers an API key under the method id "api-key" (goat2-engine-* auth.rs). */
 export const API_KEY_DRIVERS: ReadonlySet<string> = new Set(["codex", "claudeAgent", "cursor", "grok"]);
@@ -109,11 +113,10 @@ export function accountsOf(
     ? [prefs.defaults[e.driver] ?? e.driver, ...(prefs.order[e.driver] ?? []), ...entries.map((x) => x.instanceId)]
     : fullProviderOrder(entries, view.order);
   const at = new Map([...new Set(ranked)].map((id, i) => [id, i] as const));
-  const keysLast = leavesKeysOut(entries, e.driver, view);
-  const isKey = (x: ServerProviderEntry) => Number(keysLast && usesApiKey(x));
+  const last = (x: ServerProviderEntry) => Number(leftOut(entries, x, view));
   return entries
     .filter((x) => accountGroupKey(x) === key && (isAccount(x) || (withBuiltIn && !isUnserved(x))))
-    .sort((a, b) => Number(b.enabled) - Number(a.enabled) || isKey(a) - isKey(b) || (at.get(a.instanceId) ?? 0) - (at.get(b.instanceId) ?? 0));
+    .sort((a, b) => Number(b.enabled) - Number(a.enabled) || last(a) - last(b) || (at.get(a.instanceId) ?? 0) - (at.get(b.instanceId) ?? 0));
 }
 
 /** 1 for the default account, 2 and up for the others; undefined when the provider has a single account. */
@@ -171,7 +174,7 @@ export function moveEdits(
   const neighbour = accounts[at + step];
   if (!neighbour || neighbour.enabled !== entry.enabled) return null;
   // The rule keeps these below the others, whatever the saved order says.
-  if (usesApiKey(entry) !== usesApiKey(neighbour) && leavesKeysOut(entries, entry.driver, view)) return null;
+  if (leftOut(entries, entry, view) !== leftOut(entries, neighbour, view)) return null;
   const next = accounts.map((a, i) => (i === at ? neighbour : i === at + step ? entry : a));
   const first = next[0];
   if (!first) return null;

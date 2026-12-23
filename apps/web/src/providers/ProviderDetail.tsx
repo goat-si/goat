@@ -1,7 +1,8 @@
 // One provider, as plain sections (boards 1PBB-2 list+detail, 1Q0P-2 sign-in, 2LET-2 cloud opt-in, 2LEU-2 repair /
 // install / another account). Every action is a provider command on the approved wire (docs/part2/provider-wire.md);
 // what the wire cannot do yet is not offered.
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { confirmDialog, projectSettingsToast } from "../surfaces.ts";
 import type { ServerProviderEntry } from "./wire.ts";
 import { useLatestRef } from "../lib/useLatest.ts";
@@ -102,6 +103,7 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted,
     else onKeptOff(e.instanceId, false);
   });
   const refresh = () => act.run("refresh", async () => { await call("server.refreshProviders", { instanceId: e.instanceId }); });
+  const heading = useRef<HTMLHeadingElement>(null);
   const [adding, setAdding] = useState(false);
   const [signingOut, setSigningOut] = useState<string | null>(null);
   // Rename and Pause show at once: an edit stays on screen until the host's list answers it, or goes when it is refused.
@@ -169,9 +171,13 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted,
     onPause: (id, paused) => {
       const x = account(id);
       if (!x) return;
-      // An account turned off by the header switch, or by an earlier version's Pause, comes back with the same click.
-      if (!kept || (!paused && !x.enabled)) turnAccount(id, !paused);
-      if (kept && isPaused({ ...x, enabled: true }, providerOrder) !== paused) patchAccounts([{ kind: "set_paused", instanceId: id, paused }]);
+      flushSync(() => {
+        // An account turned off by the header switch, or by an earlier version's Pause, comes back with the same click.
+        if (!kept || (!paused && !x.enabled)) turnAccount(id, !paused);
+        if (kept && isPaused({ ...x, enabled: true }, providerOrder) !== paused) patchAccounts([{ kind: "set_paused", instanceId: id, paused }]);
+      });
+      // A single account's card goes with its pause, and the button with it.
+      if (!several && !paused) heading.current?.focus();
     },
     onSignOut: (id) => { act.setError(null); setSigningOut(id); },
   };
@@ -194,7 +200,7 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted,
       <div style={{ alignItems: "center", display: "flex", flexWrap: "wrap", gap: 12, paddingBottom: 6 }}>
         <Logo icon={iconOf(e)} tile={36} />
         <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 2, minWidth: 0 }}>
-          <h1 tabIndex={-1} style={{ margin: 0, ...text(18, INK, 600) }}>{t.name}{t.account ? <span style={{ color: FAINT }}> · {t.account}</span> : null}</h1>
+          <h1 ref={heading} tabIndex={-1} style={{ margin: 0, ...text(18, INK, 600) }}>{t.name}{t.account ? <span style={{ color: FAINT }}> · {t.account}</span> : null}</h1>
           <div style={{ alignItems: "center", display: "flex", gap: 6 }}>
             <DotMark dot={(held ?? state).dot} />
             <span data-provider-state="" style={text(12, MUTED)}>{headerLine(e, now, locale, held?.word)}</span>

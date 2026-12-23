@@ -31,8 +31,8 @@ PR 2 was merged into this branch, because pushed branches are not rebased here (
   clicked. They show at once and go back with the reason when refused. A pause leaves the account on and signed in.
 - **Another machine:** the picker, the composer mark and the limit bar read that machine's settings and change them there. A
   machine that answers `remote_outdated` falls back to the older way and hides the rules.
-- **Order:** the default comes first, as in the host's own search. While API keys are left out, nobody chose a default and a
-  signed-in subscription exists, the host skips a built-in API key account, so it is not the default here either. Moving an account into the first place makes it the
+- **Order:** the default comes first, as in the host's own search. API key accounts the host passes over come last. That is
+  every one that is not the chosen default while keys are left out, and the built-in one too once a subscription is signed in. Moving an account into the first place makes it the
   default. A paused account and an API key account cannot get there.
 - **Rules:** the notes say what the host does today. Automatic switching covers only work that names no account. With extra
   credits off, a thread already on the account can still spend them, because the host refuses only a paused account by name.
@@ -50,6 +50,9 @@ PR 2 was merged into this branch, because pushed branches are not rebased here (
 
 - **Review of `4e27e88607`** (independent): no P0, four P1, four P2, three P3. The two that could spend money came from the new
   chat rule above. All are fixed, except that a new chat on another machine still waits for the person to pick a model there.
+- **Second review, of `290390c455`:** ready, the four P1 fixed, no new P0 or P1. Its four P3 (a finished add dialog that went
+  stale, two places for an API key account in the order, focus after resuming a single account) are fixed after it with tests.
+  NOT RUN: a review of those four small fixes.
 - `seamContracts.test.ts` failed since PR 1 split `phone_policy.rs` again. Its reader now follows linked files at any depth.
 
 ## Known limits
@@ -61,7 +64,7 @@ PR 2 was merged into this branch, because pushed branches are not rebased here (
   restriction (checked 2026-12-23). Owner decision 2026-12-23: keep the next-account button and the automatic switch. The
   switch is off by default and carries the terms notice. Choosing an account per thread stays the main way.
 - The client cannot tell whether another machine is too old for the rules until that machine answers an edit, so they can show
-  for an older one. Its refusal is shown and the change goes back.
+  for an older one. Its refusal is shown and the change goes back. Until then its accounts show in the built-in order.
 - New bots still start on the first ready account, not on the default one.
 
 ## Proof
