@@ -27,6 +27,7 @@ import java.time.Duration
 import org.robolectric.Robolectric
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ActivityController
+import org.robolectric.shadows.ShadowChoreographer
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.designsystem.theme.GoatTheme
 
@@ -36,6 +37,12 @@ import si.goat.mobile.designsystem.theme.GoatTheme
  * without the Compose UI test artifacts (the app adds no test dependency).
  */
 internal class ComponentHost : AutoCloseable {
+    init {
+        // One frame per 16 ms. Without it an endless animation asks for the next frame at once, and idle() never returns.
+        ShadowChoreographer.setPaused(true)
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(FRAME_MS))
+    }
+
 
     private val controller: ActivityController<ComponentActivity> =
         Robolectric.buildActivity(ComponentActivity::class.java).setup()

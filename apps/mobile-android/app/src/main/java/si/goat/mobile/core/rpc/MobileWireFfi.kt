@@ -311,7 +311,7 @@ internal object MobileWireFfi {
         testAdapter?.parseRemoteGateFlagsJson(hostStatusJson)?.let { return it }
         val obj = runCatching { JSONObject(hostStatusJson) }.getOrNull()
         fun flag(k: String) = obj?.opt(k) == true
-        // Bindings from before PR #7061 do not know this flag, so it is always read here.
+        // The branching frames are decided in Kotlin, so their flag is read here as well.
         DirectMobileWireUniFfi.parseRemoteGateFlagsJson(hostStatusJson)
             ?.let { return it.copy(remoteConversationBranching = flag("remoteConversationBranching")) }
         if (obj?.opt("type") != "host_status") return null
@@ -362,8 +362,7 @@ internal object MobileWireFfi {
         methodSupportsRemoteMachine(method) || (flags?.remoteConversationBranching == true && method in REMOTE_BRANCHING_METHODS)
 
     /**
-     * The branching frames are always decided in Kotlin. Bindings from before PR #7061 refuse them for every other
-     * computer, and newer ones would let checkpoint_redo through.
+     * The branching frames are always decided in Kotlin, because Rust would let checkpoint_redo through.
      */
     private fun isBranchingFrame(method: String): Boolean = method in REMOTE_BRANCHING_METHODS || method == CHECKPOINT_REDO
 
