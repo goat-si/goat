@@ -5,7 +5,8 @@ import {
   scenarioPairs,
   scenarioTokenize,
 } from "@goat2/client/testing/embeddedScriptTokens";
-import { embeddedScripts, withEmbeddedScripts as v1Merge } from "@goat2/client-runtime/work-log/embedded-scripts";
+import { embeddedScripts } from "./embeddedScripts.ts";
+import { withEmbeddedScripts as v1Merge } from "@goat2/client";
 import { describe, expect, it } from "vitest";
 
 import { withEmbeddedScripts } from "./embeddedScriptTokens";

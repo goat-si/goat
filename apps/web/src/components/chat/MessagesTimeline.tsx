@@ -39,8 +39,8 @@ import {
   type RunId,
   ThreadId,
 } from "@goat2/contracts";
-import { parseScopedThreadKey } from "@goat2/client-runtime/environment/scoped";
-import { resolveWorkGroupScrollAnchor } from "@goat2/client-runtime/work-log/scroll-anchor";
+import { parseScopedThreadKey } from "@goat2/client/runtime/environment/scoped";
+import { resolveWorkGroupScrollAnchor } from "@goat2/client/work-log";
 import type { WorkflowOpening } from "@goat2/client/runtime/state/subagentRuntime";
 import { observeResize } from "~/lib/observeResize";
 import { preserveReadingPosition } from "~/lib/preserveReadingPosition";
@@ -99,7 +99,7 @@ import { type ThreadFindMatch } from "./threadFind";
 import { useThreadFindNavigation } from "./useThreadFindNavigation";
 import { TooltipScrollDismissArea } from "../ui/tooltip";
 import { CloudRunTimelineRow, WorktreeSetupTimelineRow } from "./TimelineEnvironmentRows";
-import type { CloudRunCard as CloudRunCardModel } from "@goat2/client-runtime/state/cloud-task";
+import type { CloudRunCard as CloudRunCardModel } from "@goat2/client/runtime/state/cloudTask";
 import { useOpenPrLink } from "~/forge/openPullRequestLink";
 import { useMediaQuery } from "~/hooks/useMediaQuery";
 import { cn } from "~/lib/utils";

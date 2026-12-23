@@ -174,7 +174,7 @@ class ArtifactsModelTest {
         assertEquals(ArtifactViewerKind.SANDBOXED_HTML, viewerFor("svg"))
         assertEquals(ArtifactViewerKind.CHART, viewerFor("chart_json"))
         assertEquals(ArtifactViewerKind.MARKDOWN, viewerFor("markdown"))
-        assertEquals(ArtifactViewerKind.SOURCE, viewerFor("mermaid"))
+        assertEquals(ArtifactViewerKind.MERMAID, viewerFor("mermaid"))
         assertEquals(ArtifactViewerKind.SOURCE, viewerFor("code"))
         assertEquals(ArtifactViewerKind.SOURCE, viewerFor("react"))
 

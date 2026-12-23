@@ -36,6 +36,7 @@ import si.goat.mobile.features.settings.machines.PhonePermissionStore
 import si.goat.mobile.features.settings.machines.WorktreeCleanupPatch
 import si.goat.mobile.features.settings.memory.SettingsMemoryCache
 import si.goat.mobile.features.settings.memory.SettingsMemoryStatusStore
+import si.goat.mobile.features.settings.memory.SettingsMemoryWriter
 import si.goat.mobile.features.settings.memory.MemoryRemovedBackup
 import si.goat.mobile.features.settings.memory.MemoryUndoResult
 import si.goat.mobile.features.settings.memory.SettingsMemoryV2ConfigPatch
@@ -46,6 +47,7 @@ import si.goat.mobile.features.settings.memory.loadMemoryHistoryRunsV2Impl
 import si.goat.mobile.features.settings.memory.readMemoryFileV2Impl
 import si.goat.mobile.features.settings.memory.removeMemoryWithUndoV2Impl
 import si.goat.mobile.features.settings.memory.revertMemoryHistoryRunV2Impl
+import si.goat.mobile.features.settings.memory.saveMemoryFileV2Impl
 import si.goat.mobile.features.settings.memory.searchMemoryV2Impl
 import si.goat.mobile.features.settings.memory.undoRemoveMemoryV2Impl
 import si.goat.mobile.features.settings.memory.updateMemoryConfigV2Impl
@@ -111,10 +113,11 @@ internal class LiveSettingsSuiteService(
     internal val preferencesStore: RustPreferencesStoreBinding = RustPreferencesStoreAdapter.open(),
     internal val settingsStore: RustSettingsSuiteStoreBinding = RustWave2SettingsAdapter.openSettingsStore(),
     internal val ioDispatcher: CoroutineDispatcher = runtime.ioDispatcher,
-) : SettingsSuiteService, SettingsBeta16Service, SettingsBeta17Service, SettingsPartialSource {
+) : SettingsSuiteService, SettingsBeta16Service, SettingsBeta17Service, SettingsPartialSource, SettingsMemoryWriter {
 
     internal data class CachedServerMeta(val serverVersion: String? = null, val platform: String? = null, val availableVersion: String? = null)
-    internal data class PlannedHostRpc(val method: String, val params: JSONObject, val onSuccess: ((String) -> Unit)? = null)
+    /** [environmentId] is set when the call belongs to one computer, whichever one Settings shows. */
+    internal data class PlannedHostRpc(val method: String, val params: JSONObject, val environmentId: String? = null, val onSuccess: ((String) -> Unit)? = null)
 
     internal val localPrefsStore = SettingsLocalPrefsStore(contextProvider)
     internal val appCaches by lazy { newAppCaches() }
@@ -150,6 +153,8 @@ internal class LiveSettingsSuiteService(
     internal val cachedMemoryByEnv = ConcurrentHashMap<String, List<SettingsMemoryItem>>()
     internal val revokedDeviceIds = ConcurrentHashMap.newKeySet<String>()
     internal val confirmedServerControlsByEnv = ConcurrentHashMap<String, SettingsServerControls>()
+    internal val computerUseByEnv = ConcurrentHashMap<String, ComputerUseSignal>()
+    internal val computerUseAskedAtByEnv = ConcurrentHashMap<String, Long>()
     internal val cachedReadinessByEnv = ConcurrentHashMap<String, si.goat.mobile.features.settings.pages.ServerControlsComputerUseReadiness>()
     internal val cachedSkillsByEnv = ConcurrentHashMap<String, si.goat.mobile.features.settings.pages.SettingsSkillsSnapshot>()
 
@@ -157,6 +162,7 @@ internal class LiveSettingsSuiteService(
     @Volatile internal var accountStatusError: String? = null
     @Volatile internal var cachedWebSessions: List<SettingsWebSession> = emptyList()
     @Volatile internal var pendingWebSessionRevokeNotice: Boolean = false
+    @Volatile internal var webSessionsError: String? = null
     @Volatile internal var lastIncludeClosedDecisions: Boolean = false
     @Volatile internal var chosenHomeEnvId: String? = null
     @Volatile internal var cacheSizes = SettingsCacheSizes()
@@ -318,13 +324,14 @@ internal class LiveSettingsSuiteService(
     }
 
     private suspend fun refreshWebSessions(envId: String) {
-        performHostHttp(envId, "GET", "/api/account/web-sessions")?.takeIf { it.first in 200..299 }?.let { pair ->
-            runCatching { JSONObject(pair.second) }.getOrNull()?.let { root ->
-                cachedWebSessions = LiveSettingsSuiteParsers.parseWebSessions(root)
-                val pendingIds = root.optJSONArray("pendingRevocations")
-                pendingWebSessionRevokeNotice = root.optBoolean("pendingRevokeAll", false) || (pendingIds != null && pendingIds.length() > 0)
-            }
-        }
+        val answer = performHostHttp(envId, "GET", "/api/account/web-sessions")
+        val root = answer?.takeIf { it.first in 200..299 }?.let { runCatching { JSONObject(it.second) }.getOrNull() }
+        // A computer without this route has no web sessions. Any other missing answer says nothing about them.
+        webSessionsError = if (root != null || answer?.first in NO_SUCH_ROUTE) null else WEB_SESSIONS_FAILED
+        if (root == null) return
+        cachedWebSessions = LiveSettingsSuiteParsers.parseWebSessions(root)
+        val pendingIds = root.optJSONArray("pendingRevocations")
+        pendingWebSessionRevokeNotice = root.optBoolean("pendingRevokeAll", false) || (pendingIds != null && pendingIds.length() > 0)
     }
 
     override suspend fun apply(mutation: SettingsMutation): M4CResult<SettingsSuiteSnapshot> {
@@ -427,7 +434,7 @@ internal class LiveSettingsSuiteService(
             is SettingsMutation.RunConfirmed, is SettingsMutation.SetConnectorAccess, is SettingsMutation.CompleteConnectorOAuth, is SettingsMutation.SaveConnectorSecret -> null
         }
         if (planned == null) return if (mutation.isKeptOnThisPhone) M4CResult.Success(buildSnapshotImpl()) else loadSnapshot()
-        return rpcOrFail(envId, planned.method, planned.params) { raw ->
+        return rpcOrFail(planned.environmentId ?: envId, planned.method, planned.params) { raw ->
             if (planned.method == "update_settings" && envId != null) {
                 planned.params.optJSONObject("notifications")?.let { runCatching { settingsStore.mergeNotificationPreferencesJson(envId, it.toString()) } }
             }
@@ -486,8 +493,8 @@ internal class LiveSettingsSuiteService(
         }
         id.startsWith(SettingsControlIds.GOAT_BOT_BACKUP_REMOVE_PREFIX) -> buildRemoveBackupModelCallImpl(envId, id.removePrefix(SettingsControlIds.GOAT_BOT_BACKUP_REMOVE_PREFIX))
         id.startsWith(SettingsControlIds.ARCHIVED_UNARCHIVE_PREFIX) -> {
-            val rawTid = HostScopedThreadId.parse(id.removePrefix(SettingsControlIds.ARCHIVED_UNARCHIVE_PREFIX), envId ?: "").threadId
-            PlannedHostRpc("archive_thread", JSONObject().put("threadId", rawTid).put("archived", false))
+            val thread = HostScopedThreadId.parse(id.removePrefix(SettingsControlIds.ARCHIVED_UNARCHIVE_PREFIX), envId.orEmpty())
+            PlannedHostRpc("archive_thread", JSONObject().put("threadId", thread.threadId).put("archived", false), thread.environmentId.ifBlank { null })
         }
         else -> null
     }
@@ -496,20 +503,22 @@ internal class LiveSettingsSuiteService(
         is SettingsConfirmation.SignOut -> postAccountHttp(
             envId, "/api/account/logout", JSONObject(),
             { if (it == 403) "A remote caller cannot log out, unbind, or switch the account on this machine. Sign out directly on GOAT Desktop." else "Could not sign out on this machine." },
-        ) { cloudCallsProvider()?.signOutCloudAccount(); cachedAccountState = cachedAccountState?.copy(signedIn = false); loadSnapshot() }
+        ) { cachedAccountState = cachedAccountState?.copy(signedIn = false); loadSnapshot() } // Only this computer. The phone has its own sign-out, which takes the account's computers along.
         is SettingsConfirmation.UnbindMesh -> postAccountHttp(
             envId, "/api/account/unbind", JSONObject().put("confirm", true),
             { if (it == 403) "A remote caller cannot log out, unbind, or switch the account on this machine. Unbind directly on GOAT Desktop." else "Could not unbind mesh from account." },
         ) { cachedAccountState = cachedAccountState?.copy(signedIn = false, meshBound = false, deletedMeshStillBound = false); loadSnapshot() }
         is SettingsConfirmation.RevokeDevice -> {
             val isPeer = runtime.frames.fleetState.allMachines().any { it.nodeId == confirmation.deviceId }
-            postAccountHttp(envId, "/api/account/devices/revoke", JSONObject().put(if (isPeer) "nodeId" else "phoneId", confirmation.deviceId), { "Could not revoke device." }) {
+            // As on Web and iOS a computer is revoked as compromised, which also removes the computers it admitted.
+            val body = if (isPeer) JSONObject().put("nodeId", confirmation.deviceId).put("compromised", true) else JSONObject().put("phoneId", confirmation.deviceId)
+            postAccountHttp(envId, "/api/account/devices/revoke", body, { "Could not revoke device." }) {
                 revokedDeviceIds.add(confirmation.deviceId); loadSnapshot()
             }
         }
         is SettingsConfirmation.ClearEnvironmentCache -> clearCachesImpl(confirmation.environmentId)
         SettingsConfirmation.ClearAllCaches -> clearCachesImpl(null)
-        is SettingsConfirmation.ForgetMemory -> forgetMemoryV2Impl(confirmation.environmentId ?: envId, confirmation.memoryId)
+        is SettingsConfirmation.ForgetMemory -> forgetMemoryV2Impl(confirmation.environmentId, envId, confirmation.memoryId)
         is SettingsConfirmation.AllowBackupModel -> {
             val slug = resolveCanonicalModelSlug(envId, confirmation.provider, confirmation.model)
             val planned = buildAddBackupModelCallImpl(envId, "${confirmation.provider}:$slug", slug, confirmation.provider, confirmation.fromProvider)
@@ -677,6 +686,7 @@ internal class LiveSettingsSuiteService(
     override suspend fun loadMemoryFiles(environmentId: String) = loadMemoryFilesV2Impl(environmentId)
     override suspend fun readMemoryFile(environmentId: String, path: String) = readMemoryFileV2Impl(environmentId, path)
     override suspend fun writeMemoryFile(environmentId: String, path: String, content: String, baseRevision: String?) = writeMemoryFileV2Impl(environmentId, path, content, baseRevision)
+    override suspend fun saveMemoryFile(environmentId: String, path: String, content: String, baseRevision: String?, allowShrink: Boolean) = saveMemoryFileV2Impl(environmentId, path, content, baseRevision, allowShrink)
     override suspend fun searchMemory(environmentId: String, query: String) = searchMemoryV2Impl(environmentId, query)
     override suspend fun loadMemoryHistoryRuns(environmentId: String, filter: SettingsMemoryV2HistoryFilter) = loadMemoryHistoryRunsV2Impl(environmentId, filter)
     override suspend fun revertMemoryHistoryRun(environmentId: String, runId: String) = revertMemoryHistoryRunV2Impl(environmentId, runId)
@@ -753,6 +763,8 @@ internal class LiveSettingsSuiteService(
 
     companion object {
         private const val CANONICAL_MAIN_BOT_ID = "goat"
+        private val NO_SUCH_ROUTE = setOf(404, 405, 501)
+        private const val WEB_SESSIONS_FAILED = "Could not load active web sessions."
         internal const val MAX_BOT_INSTRUCTIONS_CHARS = 16_384
         private val HTTP_STATUS_REGEX = Regex("""HTTP (\d{3})""")
         private val MACHINE_ROUTABLE_RPCS = setOf(

@@ -155,7 +155,7 @@ class Lattice:
         self.apps = config.get("apps") or {}
         self.pkg_dirs = workspace_packages(root, files)
         self.dir_pkgs = {d: n for n, d in self.pkg_dirs.items()}
-        # Longest package names first, so @goat2/client-runtime never resolves as @goat2/client.
+        # Longest package names first, so a package never resolves as a shorter-named one.
         self.pkg_names = sorted(self.pkg_dirs, key=len, reverse=True)
         for app, spec in self.apps.items():
             # A prefix that matches nothing could be registered ahead and later take files out of the shell unseen.

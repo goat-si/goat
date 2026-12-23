@@ -6,7 +6,7 @@ import type { CuaLocale, ThreadComputerUseDockState } from "./surfaces.screens.t
 export interface V1ComposerDraftChips { readonly pullRequestChips: ReadonlyArray<{ readonly tabId: string; readonly title: string; readonly url: string; readonly source: string; readonly isPullRequest?: boolean }>; readonly skillChips: ReadonlyArray<{ readonly name: string; readonly label: string; readonly source: string }> }
 export type ComposerUploadItem = { id: string; type: "image" | "file"; name: string; mimeType: string; sizeBytes: number; previewUrl?: string; status: "uploading" | "ready" | "failed"; progress?: number; reason?: string; retryable?: boolean; snapShotContext?: import("./env.d.ts").DesktopSnapShotContext; pasteChipId?: string };
 export type ComposerUploads = { available: boolean; add: (files: File[]) => void; addSnapShot?: (result: Extract<import("./env.d.ts").DesktopSnapShotCaptureResult, { readonly ok: true }>) => void; addPastedText?: (input: { readonly pasteChipId: string; readonly fileName: string; readonly text: string }) => string | null; remove: (id: string) => void; removeByPasteChipId?: (pasteChipId: string) => void; retry: (id: string) => void; clearSent: (sentAttachmentIds?: ReadonlyArray<string>, sentPasteChipIds?: ReadonlyArray<string>) => void; readyPasteChipIdsFor?: (sentAttachments: ReadonlyArray<import("@goat2/contracts-rs").ChatAttachmentInput>) => ReadonlySet<string>; items: ComposerUploadItem[]; attachments: import("@goat2/contracts-rs").ChatAttachmentInput[]; pending: boolean; hasFailed: boolean; sendInFlight?: boolean; beginSend?: () => (() => void) | null };
-export declare function useComposerAttachmentUploads(input: { threadId: string | null; machine?: import("@goat2/contracts-rs").MachineRef | null | undefined; draftKey?: string | null | undefined }): ComposerUploads;
+export declare function useComposerAttachmentUploads(input: { threadId: string | null; machine?: import("@goat2/contracts-rs").MachineRef | null | undefined; draftKey?: string | null | undefined; anyThread?: boolean }): ComposerUploads;
 
 /** One open request as the dock reads it: a request.opened line (with its time). */
 export type V1DockRequest = import("@goat2/contracts-rs").RequestOpened & { readonly at?: string };
@@ -310,6 +310,7 @@ export type V1ComposerChipInsertion =
   | { readonly type: "composer-model"; readonly attrs: { readonly instanceId: string; readonly model: string; readonly label: string; readonly source: string } }
   | { readonly type: "composer-tab"; readonly attrs: { readonly tabId: string; readonly title: string; readonly url: string; readonly source: string; readonly isPullRequest?: boolean; readonly mentionId?: string } }
   | { readonly type: "composer-thread"; readonly attrs: { readonly threadId: string; readonly host?: string | undefined; readonly machineName?: string | undefined; readonly title: string; readonly source: string } }
+  | { readonly type: "composer-bot"; readonly attrs: { readonly botId: string; readonly threadId: string; readonly name: string; readonly source: string } }
   | { readonly type: "composer-app"; readonly attrs: { readonly bundleId: string; readonly name: string; readonly bundlePath?: string | undefined; readonly iconUrl?: string | undefined; readonly windowId: string; readonly windowTitle: string; readonly label: string; readonly source: string } }
   | { readonly type: "composer-capability"; readonly attrs: { readonly capability: "browser" | "computer-use" | "phone"; readonly contextId: "capability_browser" | "capability_computer-use" | "capability_phone"; readonly label: "Browser" | "Computer" | "Phone"; readonly source: string } };
 
@@ -359,6 +360,7 @@ export type V1ComposerTriggerItem =
   | { readonly id: "capability_browser" | "capability_computer-use" | "capability_phone"; readonly kind: "capability"; readonly category: "Capabilities" | "Recent"; readonly capability: "browser" | "computer-use" | "phone"; readonly label: "Browser" | "Computer" | "Phone"; readonly description: string }
   | { readonly id: string; readonly kind: "path"; readonly category: "Files & folders" | "Recent"; readonly path: string; readonly pathKind: "file" | "directory"; readonly label: string; readonly description: string }
   | { readonly id: string; readonly kind: "tab"; readonly category: "Open tabs" | "Recent"; readonly tabId: string; readonly title: string; readonly url: string; readonly label: string; readonly description: string }
+  | { readonly id: string; readonly kind: "bot"; readonly category: "Bots" | "Recent"; readonly botId: string; readonly threadId: string; readonly main: boolean; readonly face: import("@goat2/contracts-rs").BotFace; readonly label: string; readonly description: string }
   | { readonly id: string; readonly kind: "thread"; readonly category: "Threads" | "Recent"; readonly threadId: string; readonly title: string; readonly label: string; readonly description: string }
   | { readonly id: string; readonly kind: "model"; readonly category: "Models" | "Recent"; readonly instanceId: string; readonly model: string; readonly driver: string; readonly label: string; readonly description: string }
   | { readonly id: string; readonly kind: "app"; readonly category: "Apps" | "Recent"; readonly bundleId: string; readonly name: string; readonly bundlePath?: string | undefined; readonly iconUrl?: string | undefined; readonly localizedName?: string | undefined; readonly running: boolean; readonly frontmostBeforeGoat?: boolean | undefined; readonly alwaysAllowed?: boolean | undefined; readonly label: string; readonly description: string }
@@ -425,6 +427,7 @@ export declare const V1ComposerEditor: import("react").ForwardRefExoticComponent
     readonly onPasteFolders?: ((folders: ReadonlyArray<File>) => void) | undefined;
     readonly onTriggerEvent?: (event: V1ComposerTriggerEditorEvent) => void;
     readonly onEditorKeyDown?: (event: KeyboardEvent) => boolean;
+    readonly onBackspaceAtStart?: (() => boolean) | undefined;
   } & import("react").RefAttributes<V1ComposerEditorHandle>
 >;
 
@@ -474,6 +477,7 @@ export declare function useV1ComposerTriggers(input: {
   readonly onForkThread?: () => void;
   readonly onClearSession?: () => void;
   readonly onOpenBoard?: () => void;
+  readonly onAddressBot?: ((bot: { readonly botId: string; readonly name: string }) => void) | undefined;
   readonly onOpenComputerUseSettings?: (settingsAction?: string) => void;
   readonly onOpenStatusSheet?: (snapshot: {
     readonly providerModel: string;
@@ -530,6 +534,7 @@ export declare function useV1ThreadComposerState(input: {
   readonly timelinePrompts?: ReadonlyArray<string>;
   readonly editorRef: { readonly current: V1ComposerEditorHandle | null };
   readonly suspended?: boolean;
+  readonly botTargets?: boolean | undefined;
   readonly onPasteUpload?: ((chip: V1LargePasteChip) => void) | undefined;
   readonly onReleasePasteUpload?: ((chipId: string) => void) | undefined;
   readonly pasteUploadsAvailable?: boolean | undefined;
@@ -544,6 +549,8 @@ export declare function useV1ThreadComposerState(input: {
   readonly draftChips?: V1ComposerDraftChips | undefined;
   readonly setDraftChips: (chips: V1ComposerDraftChips) => void;
   readonly setContextRecords: (next: ReadonlyArray<import("@goat2/contracts-rs").ComposerContextRecord>) => void;
+  readonly botTarget: { readonly botId: string; readonly name: string } | null;
+  readonly setBotTarget: (target: { readonly botId: string; readonly name: string } | null) => void;
   readonly hasContent: boolean;
   readonly handleLargePaste: (pastedText: string) => void;
   readonly removeLargePaste: (chipId: string) => void;
@@ -557,6 +564,7 @@ export declare function useV1ThreadComposerState(input: {
     readonly text: string;
     readonly largePastes: ReadonlyArray<V1LargePasteChip>;
     readonly contextRecords: ReadonlyArray<import("@goat2/contracts-rs").ComposerContextRecord>;
+    readonly botTarget: { readonly botId: string; readonly name: string } | null;
   };
   readonly restoreAfterFailedSend: (snapshot: {
     readonly text: string;
@@ -564,7 +572,7 @@ export declare function useV1ThreadComposerState(input: {
     readonly contextRecords?: ReadonlyArray<import("@goat2/contracts-rs").ComposerContextRecord>;
   }) => void;
   readonly clearAfterSend: (sentText: string, sentPastes?: ReadonlyArray<V1LargePasteChip>) => void;
-  readonly recordSent: (prompt: string, createdThreadKey?: string) => void;
+  readonly recordSent: (prompt: string, createdThreadKey?: string, keepInHistory?: boolean) => void;
   readonly navigateHistory: (direction: "backward" | "forward") => boolean;
   readonly stashEntries: ReadonlyArray<V1PromptStashEntry>;
   readonly stashMenuOpen: boolean;

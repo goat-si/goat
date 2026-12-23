@@ -7,7 +7,7 @@ import { subagentRequest } from "~/lib/threadState.ts";
 import {
   effectiveSnoozed,
   type ThreadSnoozeShell,
-} from "@goat2/client-runtime/state/thread-settled";
+} from "@goat2/client/runtime/state/threadSettled";
 import * as DateTime from "effect/DateTime";
 
 export type ThreadNotificationKind = "input" | "completion";

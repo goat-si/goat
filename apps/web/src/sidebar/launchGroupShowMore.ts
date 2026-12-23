@@ -10,7 +10,7 @@
 // child at once (useLaunchGroups.ts:118-119 @ 916b5ccc1b2).
 import { shownLaunchChildrenWithAttention } from "./launchFoldFamilies.ts";
 import { useSyncExternalStore } from "react";
-import { LAUNCH_GROUP_CHILD_LIMIT, type LaunchFold, type LaunchFoldThread } from "@goat2/client-runtime/state/launch-fold";
+import { LAUNCH_GROUP_CHILD_LIMIT, type LaunchFold, type LaunchFoldThread } from "@goat2/client/runtime/state/launchFold";
 import { useLaunchGroups, type LaunchGroups } from "../components/sidebar/useLaunchGroups.ts";
 
 /** Launched threads one "+N more" adds to an open group (the sidebar sections page by the same step). */

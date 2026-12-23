@@ -1,5 +1,6 @@
 package si.goat.mobile.features.prs.detail
 
+import si.goat.mobile.features.prs.ui.pullRequestTranslator
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -60,6 +61,7 @@ internal fun PullRequestMergeControls(
     onConfirmMerge: (PullRequestAction, PullRequestMergeMethod?) -> Unit,
     onRetryStack: () -> Unit,
 ) {
+    val tr = pullRequestTranslator()
     val colors = GoatTheme.colors
     val terminology = state.terminology
     val methods = PullRequestActionsLogic.allowedMergeMethods(pr)
@@ -133,7 +135,7 @@ internal fun PullRequestMergeControls(
                 add(
                     PullRequestMenuItem(
                         id = m.wire,
-                        title = PullRequestActionsLogic.mergeMethodTitle(m),
+                        title = tr(PullRequestActionsLogic.mergeMethodTitle(m)),
                         checked = m == method,
                         enabled = canMerge || canAutoMerge,
                     ),
@@ -143,7 +145,7 @@ internal fun PullRequestMergeControls(
                 add(
                     PullRequestMenuItem(
                         id = autoAction.wire,
-                        title = if (pr.autoMergeEnabled == true) "Disable auto-merge" else "Enable auto-merge",
+                        title = if (pr.autoMergeEnabled == true) tr("Disable auto-merge") else tr("Enable auto-merge"),
                     ),
                 )
             }
@@ -168,7 +170,7 @@ internal fun PullRequestMergeControls(
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 44.dp)
-                        .semantics { contentDescription = buttonLabel }
+                        .semantics { contentDescription = tr(buttonLabel) }
                         .clickable(enabled = active, role = Role.Button) {
                             if (status?.action != null) {
                                 onPerformImmediateAction(status.action)
@@ -202,7 +204,7 @@ internal fun PullRequestMergeControls(
                     }
                     Box(Modifier.width(8.dp))
                     Text(
-                        text = buttonLabel,
+                        text = tr(buttonLabel),
                         style = MaterialTheme.typography.labelLarge,
                         color = contentColor,
                         maxLines = 1,
@@ -216,7 +218,7 @@ internal fun PullRequestMergeControls(
                         Box(
                             modifier = Modifier
                                 .size(width = 44.dp, height = 44.dp)
-                                .semantics { contentDescription = "Merge options" }
+                                .semantics { contentDescription = tr("Merge options") }
                                 .clickable(enabled = menuEnabled, role = Role.Button) { menuOpen = true },
                             contentAlignment = Alignment.Center,
                         ) {
@@ -246,7 +248,7 @@ internal fun PullRequestMergeControls(
             }
             if (state.connected && status == null && reason != null) {
                 Text(
-                    text = reason,
+                    text = tr(reason),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.foregroundMuted,
                     modifier = Modifier.padding(horizontal = 4.dp),
@@ -255,7 +257,7 @@ internal fun PullRequestMergeControls(
             if (state.stackError != null && state.supportsStackActions) {
                 TextButton(onClick = onRetryStack) {
                     Text(
-                        text = "Retry stack lookup",
+                        text = tr("Retry stack lookup"),
                         style = MaterialTheme.typography.labelLarge,
                         color = colors.foreground,
                     )

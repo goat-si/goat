@@ -27,7 +27,7 @@ import {
   diffFileTreeModel,
   type DiffFileTreeEntry,
 } from "./diffFileTree.logic";
-import { diffFileTreePositions } from "@goat2/client-runtime/diff-file-order";
+import { diffFileTreePositions } from "@goat2/client/diff-file-order";
 
 export type { DiffFileTreeEntry } from "./diffFileTree.logic";
 

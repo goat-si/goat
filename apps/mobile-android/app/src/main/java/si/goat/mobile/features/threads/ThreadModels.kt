@@ -260,6 +260,8 @@ data class ThreadRunBoundary(
     val runId: String,
     val startedAtEpochMs: Long? = null,
     val finishedAtEpochMs: Long? = null,
+    /** The log has not said when it ended. The phone only heard that nothing runs any more, or that another turn began. */
+    val isEndGuessed: Boolean = false,
 )
 
 data class ThreadFeedItem(
@@ -318,6 +320,8 @@ data class ThreadDetailSnapshot(
     val pendingResends: List<si.goat.mobile.features.threads.detail.ThreadPendingResendRequest> = emptyList(),
     val canOperateThread: Boolean = true,
     val hasMoreHistory: Boolean = false,
+    /** The first line of the log that is loaded. A page without a message moves only this. Null when it is not known. */
+    val oldestSeq: Long? = null,
     /**
      * RN ThreadRouteScreen `localWorkspaceAvailable`: a remote thread, or a cloud thread whose state shows the local
      * workspace. Git controls need it (ThreadHeader.tsx:171-177). The live client fills it; demo threads are local.

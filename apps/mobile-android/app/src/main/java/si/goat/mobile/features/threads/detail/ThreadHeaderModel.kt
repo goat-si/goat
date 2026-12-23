@@ -68,6 +68,7 @@ data class MergedAndroidOverflowMenu(
 const val ANDROID_HEADER_MIN_TITLE_WIDTH_DP: Float = 92f
 const val THREAD_ACTIONS_MENU_TITLE: String = "Thread actions"
 const val MORE_ACTIONS_LABEL: String = "More actions"
+internal const val OPEN_BROWSER_ITEM_ID: String = "open-browser"
 
 /** Header title per RN `ThreadRouteScreen.tsx:1229` and `useSideChatHeader.ts:100`. */
 fun threadHeaderTitle(threadTitle: String, chrome: ThreadChromeSnapshot?): String = when {
@@ -219,6 +220,11 @@ fun threadActionsMenuItems(
         }
     }
     if (chrome == null) return@buildList
+    if (!isDraft && chrome.isComputerOnline) {
+        destinations.openBrowser?.let { open ->
+            add(ThreadActionsMenuItem(id = OPEN_BROWSER_ITEM_ID, title = "Open browser", onClick = open))
+        }
+    }
     if (chrome.hasOneTapTerminal && chrome.canOperateTerminal && destinations.runProjectScript != null) {
         for (script in chrome.projectScripts) {
             add(

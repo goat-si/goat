@@ -123,7 +123,7 @@ internal class LiveGoatCoreClientFrames(
     internal val cardsStore = LiveGoatCoreClientCardsStore(
         workspaceFlow, threadFlows, streamingDeltaFlows, latestSeqByThread, threadModels,
         onFleetUpdated, { onCardsCaughtUp }, { onCardsCursorUpdated }, ::localNodeIdToEnvironmentIdSnapshot,
-        clockMs, coalesceScope, cardsPublishDebounceMs, coalesceYieldOnly,
+        clockMs, coalesceScope, cardsPublishDebounceMs, coalesceYieldOnly, newestLine = coverage::newest,
     )
 
     internal val threadFrames = LiveGoatCoreClientThreadFrames(
@@ -480,7 +480,8 @@ internal class LiveGoatCoreClientFrames(
             }
             "thread_caught_up" -> {
                 coverage.caughtUp(HostScopedThreadId.format(targetEnv, (routed?.threadId ?: root.optNullableString("threadId")).orEmpty().trim()))
-                threadFrames.handleThreadCaughtUp(environmentId, rawJson, root, targetEnv)
+                val caughtUpId = (routed?.threadId ?: root.optNullableString("threadId")).orEmpty().trim()
+                threadFrames.handleThreadCaughtUp(environmentId, rawJson, root, targetEnv, coverage.newest(HostScopedThreadId.format(targetEnv, caughtUpId)))
             }
             "thread_event", "thread_event_batch" -> {
                 val rawThreadId = (routed?.threadId ?: root.optNullableString("threadId"))?.trim().orEmpty()
@@ -488,7 +489,8 @@ internal class LiveGoatCoreClientFrames(
                 val lines = if (type == "thread_event") listOfNotNull(root.optJSONObject("line"))
                 else collectJsonObjects(root.optJSONArray("lines") ?: return type)
                 val scopedId = HostScopedThreadId.format(targetEnv, rawThreadId)
-                coverage.accept(scopedId, lines, threadFlows[scopedId], clockMs()) { threadFrames.applyThreadLines(targetEnv, rawThreadId, it, false, environmentId) }
+                val isOver = coverage.accept(scopedId, lines, threadFlows[scopedId], clockMs()) { threadFrames.applyThreadLines(targetEnv, rawThreadId, it, false, environmentId) }
+                if (isOver) threadFrames.clearRawStreamBuffer(scopedId)
             }
             "item_started" -> threadFrames.handleItemStarted(environmentId, root)
             "text_append" -> threadFrames.handleTextAppend(environmentId, root)

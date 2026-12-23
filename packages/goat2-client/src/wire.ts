@@ -1,5 +1,5 @@
-// Platform-neutral GOAT 2 wire frame helpers, size limits, host frame registry, and phone_hello decoder shared by
-// Web (apps/web/src/host/wire.ts) and Mobile runtime (packages/client-runtime/src/goat2/frames.ts + wire.ts).
+// Platform-neutral GOAT 2 wire frame helpers, size limits, host frame registry, and phone_hello decoder of
+// Web (apps/web/src/host/wire.ts).
 import {
   HOST_FRAME_MAX_BYTES,
   type ClientFrame,

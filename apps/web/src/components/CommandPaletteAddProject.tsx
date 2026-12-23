@@ -2,7 +2,7 @@ import {
   type AddProjectRemoteSource,
   type NewProjectPublishTarget,
 } from "@goat2/client/runtime/operations/projects";
-import { sourceControlClients } from "@goat2/client-runtime/source-control-clients";
+import { sourceControlClients } from "@goat2/client/runtime/sourceControlClients";
 import type { SourceControlProviderKind } from "@goat2/contracts";
 import { FolderGitIcon as FolderGit2Icon, LinkIcon } from "~/components/solar";
 import { type ReactNode, useState } from "react";

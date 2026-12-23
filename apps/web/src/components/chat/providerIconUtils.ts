@@ -1,4 +1,4 @@
-import { resolveModelShortName, stripModelQualifier } from "@goat2/client-runtime/model-short-name";
+import { resolveModelShortName, stripModelQualifier } from "@goat2/client/model-short-name";
 import type { ProviderDriverKind } from "@goat2/contracts";
 
 export type ModelEsque = {

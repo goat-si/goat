@@ -6,7 +6,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -65,6 +67,7 @@ private data class FeedLocalState(
     val lazyDetailByItemId: Map<String, TurnItemLazyDetailState> = emptyMap(),
     val deferredTurnItemsByRunId: Map<String, List<ThreadFeedItem>> = emptyMap(),
     val olderHistory: ThreadOlderHistory = ThreadOlderHistory.IDLE,
+    val olderLoads: Int = 0,
 )
 
 /**
@@ -81,9 +84,9 @@ class ThreadFeedController(
     val feedState = ThreadFeedState()
     internal val childApprovals = ThreadChildApprovalsController(threadId, coreClient, scope)
     internal val extras = ThreadFeedExtrasController(threadId, coreClient, scope, dispatch = { method, params -> dispatchLiveRpcAction(method, params) }, onError = ::report)
+    internal val workLocally = ThreadWorkLocally(threadId, coreClient, scope, onProblem = ::report)
     private val requests = ThreadPendingRequestsState()
     private val local = MutableStateFlow(FeedLocalState())
-    private val olderHistoryInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
     private val hasLiveInboxClient: Boolean = coreClient is InboxQueueClient
     private val worktreeLock = Any()
     private var preparingStartedAtMs: Long? = null
@@ -143,10 +146,25 @@ class ThreadFeedController(
         threadOpenSignals(threadId, threadFlow, coreClient.workspace),
         inboxQueueFlow,
         local,
-        combine(ThreadPreferencesStore.of(coreClient).preferences, ThreadLogFactsStore.version, extras.changes) { saved, _, _ -> saved.toolCalls },
+        combine(
+            ThreadPreferencesStore.of(coreClient).preferences, ThreadLogFactsStore.version, extras.changes, ThreadWorktreePreparations.observe(threadId),
+        ) { saved, _, _, _ -> saved.toolCalls },
     ) { snapshot, signals, inboxSnap, state, toolCalls ->
         project(snapshot, signals, inboxSnap, state, toolCalls)
     }.stateIn(scope, SharingStarted.Eagerly, ThreadFeedUiState())
+
+    private val olderHistory = ThreadOlderHistoryLoading(threadId, coreClient, scope, threadFlow, extras, uiState) { state, isOver ->
+        bump { it.copy(olderHistory = state, olderLoads = if (isOver) it.olderLoads + 1 else it.olderLoads) }
+    }
+
+    init {
+        // What failed without a connection starts again with it.
+        scope.launch {
+            uiState.map { it.isOffline }.distinctUntilChanged().collect { isOffline ->
+                if (!isOffline && local.value.olderHistory == ThreadOlderHistory.FAILED) bump { it.copy(olderHistory = ThreadOlderHistory.IDLE) }
+            }
+        }
+    }
 
     private fun project(
         snapshot: ThreadDetailSnapshot?,
@@ -258,7 +276,9 @@ class ThreadFeedController(
                 followUpSent = followUpSent,
             )
             heldWorktreeSetup = visible
-            visible
+            // A setup under way now says more than one that failed before it.
+            ThreadWorktreePreparations.of(threadId)?.takeUnless { turnStarted || visible?.phase == WorktreeSetupPhase.RUNNING }
+                ?.let { ThreadWorktreePreparations.snapshot(rawTid, it) } ?: visible
         }
         val pendingResends = snapshot.pendingResends.filterNot { it.requestId in state.closedRequestIds }
         val heldTurnId = ThreadRequestWireParser.extractHeldTurnId(branchSnapshot.items, scopedThreadId = threadId)
@@ -291,7 +311,7 @@ class ThreadFeedController(
             checkpointTurnByRunId = checkpointTurnByRunId, latestCheckpointTurn = latestCheckpointTurn,
             latestRunStatus = latestRunStatus, isOffline = signals.link != ThreadLink.UP,
             respondingRequestId = state.respondingRequestId, draftRevision = state.revision, errorMessage = state.errorMessage,
-            olderHistory = state.olderHistory,
+            olderHistory = state.olderHistory, olderLoads = state.olderLoads, historyStart = historyStart(snapshot, extras.inheritedHistory),
         )
     }
 
@@ -603,18 +623,7 @@ class ThreadFeedController(
         }
     }
 
-    /** Sequentially cancels worktree setup and only switches to local workspace when cancellation succeeds. */
-    fun cancelWorktreeSetupAndWorkLocally(controlCoordinator: ThreadControlCoordinator) {
-        val scoped = HostScopedThreadId.parse(threadId)
-        scope.launch {
-            val res = cancelWorktreeSetupRpc(coreClient, scoped.environmentId.ifBlank { null }, scoped.threadId)
-            if (res == CoreActionResult.Accepted) {
-                controlCoordinator.changeThreadWorkspace(ThreadWorkspaceStrategy.Root())
-            } else {
-                report(res)
-            }
-        }
-    }
+    internal fun canWorkLocally(): Boolean = workLocally.waiting(threadFlow.value) != null
 
     private suspend fun dispatchLiveRpcAction(
         method: String,
@@ -720,37 +729,8 @@ class ThreadFeedController(
         }
     }
 
-    fun loadOlderHistory() {
-        if (!olderHistoryInFlight.compareAndSet(false, true)) return
-        bump { it.copy(olderHistory = ThreadOlderHistory.LOADING) }
-        scope.launch {
-            var outcome = ThreadOlderHistory.FAILED
-            try {
-                val before = threadFlow.value
-                val ownIsLoaded = before?.hasMoreHistory != true && extras.hasMoreInherited
-                var result = if (ownIsLoaded) extras.loadOlderInherited() else coreClient.loadOlderThreadHistory(threadId)
-                if (!ownIsLoaded && result == CoreActionResult.Accepted && before != null && ownLogHadNothing(before) && extras.hasMoreInherited) result = extras.loadOlderInherited()
-                if (result == CoreActionResult.Accepted) outcome = ThreadOlderHistory.IDLE
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                // The row at the top of the feed offers Retry.
-            } finally {
-                olderHistoryInFlight.set(false)
-                bump { it.copy(olderHistory = outcome) }
-            }
-        }
-    }
-
-    /**
-     * The computer's "there is more" can mean only the part a fork inherited, and then the thread's own log adds nothing.
-     * The app shows a copy of the thread that follows a moment later, so this waits until the copy has the answer.
-     */
-    private suspend fun ownLogHadNothing(before: ThreadDetailSnapshot): Boolean {
-        val oldest = before.items.lastOrNull()?.id
-        val after = withTimeoutOrNull(OWN_LOG_ANSWER_MS) { threadFlow.first { it?.hasMoreHistory != true || it.items.lastOrNull()?.id != oldest } }
-        return after != null && !after.hasMoreHistory && after.items.lastOrNull()?.id == oldest
-    }
+    /** [isWanted] says whether the person still waits at the old end, after several pages without a row to show. */
+    fun loadOlderHistory(isWanted: () -> Boolean = { false }) = olderHistory.load(isWanted)
 
     private fun respond(requestId: String, onAccepted: () -> Unit = {}, call: suspend () -> CoreActionResult) {
         bump { it.copy(respondingRequestId = requestId, errorMessage = null) }
@@ -782,8 +762,6 @@ class ThreadFeedController(
         errorText(result)?.let { message -> bump { it.copy(errorMessage = message) } }
     }
 }
-
-private const val OWN_LOG_ANSWER_MS = 2_000L
 
 private fun errorText(result: CoreActionResult): String? = when (result) {
     is CoreActionResult.Rejected -> result.message

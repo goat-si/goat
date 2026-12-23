@@ -307,13 +307,11 @@ export function enumHelpers(text: string): Record<string, Map<string, Set<string
 
 /**
  * Shipped TypeScript/JavaScript that may send or read a wire tag (tests, generated and lifted v1 packages excluded).
- * The GOAT 2 runtime the mobile app runs lives inside a lifted package (packages/client-runtime/src/goat2/: the
- * GOAT 2 session, fleet feed and wire) and speaks the GOAT 2 protocol, so it counts; its testing/ doubles do not.
  */
-export function isShippedClientCode(file: string): boolean {
+function isShippedClientCode(file: string): boolean {
   if (!/\.[cm]?[jt]sx?$/u.test(file) || /\.d\.[cm]?ts$/u.test(file) || isTestCode(file)) return false;
   if (/(?:^|\/)(?:node_modules|dist|build|e2e|_?generated)\//u.test(file) || /\.(?:gen|generated)\.[cm]?[jt]sx?$/u.test(file)) return false;
-  return /^(?:apps\/(?:web|desktop|mobile)\/|packages\/(?!contracts-rs\/|contracts\/|shared\/|client-runtime\/|pen-protocol\/)[^/]+\/src\/|packages\/client-runtime\/src\/goat2\/)/u.test(file);
+  return /^(?:apps\/(?:web|desktop|mobile)\/|packages\/(?!contracts-rs\/|contracts\/|shared\/|pen-protocol\/)[^/]+\/src\/)/u.test(file);
 }
 
 const TS_LITERAL = /(["'\x60])([A-Za-z_][\w]*)\1/gu;
@@ -327,6 +325,25 @@ export const PEER_ONLY_HOST_FRAMES: Readonly<Record<string, string>> = {
     "Peer-stream handshake between hosts: sent first on /mesh/* streams (goat2-host-ws ws/peer/*, goat2-host-memory " +
     "memory/peer.rs) and checked by goat2-host-peer hello.rs; the UI and phone sockets never carry it.",
 };
+
+/**
+ * Frames only the native iOS and Android apps use, so no TypeScript names them. A native production source must still name
+ * the tag (native:<kind>:<tag> when none does), and an entry whose variant is gone is reported as stale:<kind>:<tag>.
+ */
+export const NATIVE_ONLY_FRAMES: Readonly<Record<"client_frame" | "host_frame", Readonly<Record<string, string>>>> = {
+  client_frame: {
+    subscribe_fleet_summary: "The phones subscribe to the compact fleet feed; the web app and the desktop read subscribe_fleet.",
+  },
+  host_frame: {
+    phone_alert: "The host sends it to paired phones only; the web app and the desktop raise their own notifications.",
+  },
+};
+
+/** Production Swift and Kotlin of the native apps. Their shared Rust core names every frame in its tables, so it proves no use. */
+export function isNativeClientCode(file: string): boolean {
+  if (/(?:^|\/)(?:Tests?|tests?|testing)\/|Tests?\.(?:swift|kt)$/u.test(file)) return false;
+  return /^(?:apps\/mobile-ios\/Sources\/.*\.swift|apps\/mobile-android\/app\/src\/main\/.*\.kt)$/u.test(file);
+}
 
 export function auditDeviceActionAndFrameParity(repo: SeamRepo): string[] {
   const device = rustEnumVariants(must(repo, DEVICE_TYPES), "DeviceActionInput");
@@ -372,12 +389,19 @@ export function auditDeviceActionAndFrameParity(repo: SeamRepo): string[] {
       if (text === undefined || !text.includes(tag)) return false;
       return new RegExp('(?:"|\\\\")' + tag + '(?:"|\\\\")', "u").test(rustProductionMask(text, true));
     });
+  const nativeNames = (tag: string): boolean => {
+    const named = new RegExp('"' + tag + '"', "u");
+    return repo.files.some((file) => isNativeClientCode(file) && named.test(repo.read(file) ?? ""));
+  };
   const check = (kind: string, prefix: string, variants: ParsedVariant[], casing: "snake" | "camel") => {
     for (const variant of variants) {
       const tag = variantTag(variant, casing);
       if (!rustUses[kind]?.has(variant.name) && !stringTagUse(tag)) items.push("rust:" + prefix + ":" + variant.name);
       const peerOnly = kind === "HostFrame" && Object.hasOwn(PEER_ONLY_HOST_FRAMES, tag);
-      if (!peerOnly && !tsLiterals.has(tag)) items.push("ts:" + prefix + ":" + tag);
+      const nativeOnly = kind !== "DeviceActionInput" && Object.hasOwn(NATIVE_ONLY_FRAMES[prefix as keyof typeof NATIVE_ONLY_FRAMES], tag);
+      if (nativeOnly) {
+        if (!nativeNames(tag)) items.push("native:" + prefix + ":" + tag);
+      } else if (!peerOnly && !tsLiterals.has(tag)) items.push("ts:" + prefix + ":" + tag);
     }
   };
   check("DeviceActionInput", "device_action", device, "camel");
@@ -385,6 +409,9 @@ export function auditDeviceActionAndFrameParity(repo: SeamRepo): string[] {
   check("HostFrame", "host_frame", frames.HostFrame, "snake");
   const hostTags = new Set(frames.HostFrame.map((v) => variantTag(v, "snake")));
   for (const tag of Object.keys(PEER_ONLY_HOST_FRAMES)) if (!hostTags.has(tag)) items.push("stale:host_frame:" + tag);
+  for (const tag of Object.keys(NATIVE_ONLY_FRAMES.host_frame)) if (!hostTags.has(tag)) items.push("stale:host_frame:" + tag);
+  const clientTags = new Set(frames.ClientFrame.map((v) => variantTag(v, "snake")));
+  for (const tag of Object.keys(NATIVE_ONLY_FRAMES.client_frame)) if (!clientTags.has(tag)) items.push("stale:client_frame:" + tag);
   return items;
 }
 

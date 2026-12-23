@@ -67,6 +67,7 @@ import si.goat.mobile.designsystem.theme.GoatTokens
 import java.io.IOException
 import java.net.URI
 import kotlin.math.roundToInt
+import si.goat.mobile.features.richcontent.markdown.isWebLinkNeverFromAMessage
 
 private data class RenderedPdfPage(
     val imageBitmap: ImageBitmap,
@@ -574,7 +575,8 @@ private fun PdfAccessibleLinkOverlay(
     }
 }
 
-private fun tryOpenExternalPdfUrl(context: Context, url: String): Boolean {
+internal fun tryOpenExternalPdfUrl(context: Context, url: String): Boolean {
+    if (isWebLinkNeverFromAMessage(url)) return false
     return runCatching {
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
             addCategory(Intent.CATEGORY_BROWSABLE)

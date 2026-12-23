@@ -1,5 +1,10 @@
 package si.goat.mobile.features.issues
 
+import si.goat.mobile.features.prs.activity.PullRequestMarkdownText
+import si.goat.mobile.R
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -452,12 +457,16 @@ internal fun IssueDetailScreen(
                                 border = BorderStroke(0.5.dp, colors.border),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Text(
-                                    text = detail.body.ifBlank { IssuesStrings.noDescription(locale) },
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = if (detail.body.isBlank()) colors.foregroundMuted else colors.foreground,
-                                    modifier = Modifier.padding(14.dp),
-                                )
+                                if (detail.body.isBlank()) {
+                                    Text(
+                                        text = IssuesStrings.noDescription(locale),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.foregroundMuted,
+                                        modifier = Modifier.padding(14.dp),
+                                    )
+                                } else {
+                                    PullRequestMarkdownText(detail.body, Modifier.padding(14.dp), changeRequestUrl = detail.url)
+                                }
                             }
                             IssueMetadata(detail)
                             if (detail.bodyTruncated) {
@@ -466,6 +475,13 @@ internal fun IssueDetailScreen(
                                     style = MaterialTheme.typography.labelSmall,
                                     color = colors.foregroundMuted,
                                 )
+                            }
+                            if (detail.url.startsWith("https://") || detail.url.startsWith("http://")) {
+                                val browser = LocalUriHandler.current
+                                OutlinedButton(onClick = { runCatching { browser.openUri(detail.url) } }) {
+                                    Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Text(stringResource(R.string.b25_open_in_browser), color = colors.foreground, modifier = Modifier.padding(start = 6.dp))
+                                }
                             }
                         }
                     }
@@ -502,11 +518,7 @@ internal fun IssueDetailScreen(
                                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                                         color = colors.foreground,
                                     )
-                                    Text(
-                                        text = comment.body,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = colors.foreground,
-                                    )
+                                    PullRequestMarkdownText(comment.body, changeRequestUrl = detail.url)
                                 }
                             }
                         }
@@ -549,6 +561,7 @@ internal fun IssueCreateScreen(
     val locale = currentIssuesLocale()
     var title by rememberSaveable { mutableStateOf("") }
     var body by rememberSaveable { mutableStateOf("") }
+    LaunchedEffect(viewModel) { viewModel.prepareNewIssue() }
     Column(modifier = Modifier.fillMaxSize().background(GoatTheme.colors.screen).navigationBarsPadding().imePadding()) {
         PullRequestCardHeader(
             title = IssuesStrings.newIssue(locale),
@@ -577,6 +590,16 @@ internal fun IssueCreateScreen(
                 minLines = 6,
                 modifier = Modifier.fillMaxWidth(),
             )
+            state.newIssue?.let { metadata ->
+                IssuePeopleAndLabels(
+                    metadata = metadata,
+                    enabled = !state.isSubmittingWrite,
+                    locale = locale,
+                    onSearch = viewModel::searchNewIssueCandidates,
+                    onToggleLabel = { name -> viewModel.updateNewIssue { copy(labels = labels.toggled(name)) } },
+                    onToggleAssignee = { name -> viewModel.updateNewIssue { copy(assignees = assignees.toggled(name)) } },
+                )
+            }
             Button(
                 onClick = { viewModel.createIssue(title, body, onCreated) },
                 enabled = title.isNotBlank() && !state.isSubmittingWrite,

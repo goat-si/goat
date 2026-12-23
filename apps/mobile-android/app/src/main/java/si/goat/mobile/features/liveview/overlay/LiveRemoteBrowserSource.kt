@@ -24,6 +24,7 @@ import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserController
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserCursor
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserFrame
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserInput
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserKey
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserOpenResult
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserSource
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserSurface
@@ -150,9 +151,21 @@ internal class LiveRemoteBrowserSource(
             tabId: String?,
             generation: Long,
             input: RemoteBrowserInput,
+        ) = sendEvent(threadId, surface, tabId, encodeLiveViewInputEvent(input))
+
+        override suspend fun pressKey(
+            threadId: String,
+            surface: RemoteBrowserSurface,
+            tabId: String?,
+            generation: Long,
+            key: RemoteBrowserKey,
         ) {
+            sendEvent(threadId, surface, tabId, encodeLiveViewKeyEvent(key, isDown = true))
+            sendEvent(threadId, surface, tabId, encodeLiveViewKeyEvent(key, isDown = false))
+        }
+
+        private suspend fun sendEvent(threadId: String, surface: RemoteBrowserSurface, tabId: String?, event: JSONObject) {
             val target = resolveTarget(threadId)
-            val event = encodeLiveViewInputEvent(input)
             val params = JSONObject().apply {
                 put("threadId", target.rawThreadId)
                 put("surface", surface.name.lowercase(Locale.US))
@@ -174,13 +187,19 @@ internal class LiveRemoteBrowserSource(
             threadId: String,
             tabId: String?,
             url: String,
-        ): RemoteBrowserOpenResult {
+        ): RemoteBrowserOpenResult = navigate(threadId, tabId, url, newTab = false)
+
+        override suspend fun openNewTab(threadId: String, url: String): RemoteBrowserOpenResult =
+            navigate(threadId, tabId = null, url, newTab = true)
+
+        private suspend fun navigate(threadId: String, tabId: String?, url: String, newTab: Boolean): RemoteBrowserOpenResult {
             val target = resolveTarget(threadId)
             val params = JSONObject().apply {
                 put("threadId", target.rawThreadId)
                 put("url", url)
                 target.machineRefJson?.let { put("machine", it) }
                 tabId?.takeIf { it.isNotBlank() }?.let { put("tabId", it) }
+                if (newTab) put("openNewTab", true)
             }
             val res = liveRpc?.performLiveViewRpc(
                 target.transportEnvironmentId,
@@ -526,6 +545,14 @@ private fun encodeLiveViewInputEvent(input: RemoteBrowserInput): JSONObject = wh
         .put("type", "reload")
         .put("ignoreCache", false)
 }
+
+private fun encodeLiveViewKeyEvent(key: RemoteBrowserKey, isDown: Boolean): JSONObject = JSONObject()
+    .put("type", "key")
+    .put("action", if (isDown) "down" else "up")
+    .put("key", key.key)
+    .put("code", key.key)
+    .put("keyCode", key.keyCode)
+    .put("modifiers", 0)
 
 internal fun encodePhysicalIosActCommand(input: DeviceInput): JSONObject? = when (input) {
     is DeviceInput.Tap -> JSONObject()

@@ -8,6 +8,7 @@ export interface SentSecretNotice {
 }
 
 let dialogScope: string | null = null;
+let returnFocus: (() => void) | null = null;
 const notices = new Map<string, SentSecretNotice>();
 const listeners = new Set<() => void>();
 
@@ -22,14 +23,19 @@ function subscribe(listener: () => void): () => void {
   };
 }
 
-export function openAddSecretDialog(scopeKey: string): void {
+/** `onClosed` gives focus back to where the person was. */
+export function openAddSecretDialog(scopeKey: string, onClosed: (() => void) | null = null): void {
   dialogScope = scopeKey;
+  returnFocus = onClosed;
   emit();
 }
 
 export function closeAddSecretDialog(): void {
   dialogScope = null;
+  const focusBack = returnFocus;
+  returnFocus = null;
   emit();
+  focusBack?.();
 }
 
 export function useAddSecretDialogOpen(scopeKey: string): boolean {

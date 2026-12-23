@@ -12,7 +12,7 @@ import type {
 import {
   resolveMediaSource,
   type ResolveMediaSourceInput,
-} from "@goat2/client-runtime/media-source";
+} from "@goat2/client/runtime/mediaSource";
 import { squashAtomCommandFailure, type AtomCommandResult } from "~/lib/atomCommands.ts";
 import { videoMimeType } from "../../composer/videoMime";
 import { sanitizeMediaUrl } from "../../timeline/assetUrl.ts";

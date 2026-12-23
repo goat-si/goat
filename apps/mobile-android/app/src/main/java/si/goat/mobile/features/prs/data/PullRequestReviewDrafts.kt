@@ -95,9 +95,12 @@ class PullRequestReviewDraftStore(private val persistence: ReviewDraftPersistenc
     }
 
     companion object {
-        /** pullRequestReviewKey (pullRequestReviewDrafts.ts). */
+        /**
+         * pullRequestReviewKey (pullRequestReviewDrafts.ts). The place of the host stays empty: a link names it and a list may not, and
+         * both have to find the one draft of the pull request, also the drafts saved before.
+         */
         fun key(target: PullRequestTarget): String =
-            listOf(target.environmentId, target.projectId, target.host.orEmpty(), target.repository, target.number.toString())
+            listOf(target.environmentId, target.projectId, "", target.repository, target.number.toString())
                 .joinToString("\u001F")
 
         /** clearSubmittedReview (pullRequestReviewDrafts.ts): keeps whatever changed while the review was sent. */

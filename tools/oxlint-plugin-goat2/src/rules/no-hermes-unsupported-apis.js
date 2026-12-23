@@ -1,8 +1,8 @@
 // @ts-check
 // goat2/no-hermes-unsupported-apis: code that runs on the phone uses only what React Native's Hermes engine has.
 //
-// Under packages/goat2-client and packages/client-runtime (code the React Native app bundled until it was archived;
-// they stay usable on Hermes) the rule reports, unless feature-tested:
+// Under packages/goat2-client (code the React Native app bundled until it was archived; it stays usable on Hermes) the
+// rule reports, unless feature-tested:
 //   - Intl members Hermes does not ship (Intl.Segmenter, Intl.PluralRules, Intl.ListFormat, ...);
 //   - globals React Native does not install (structuredClone, URLPattern);
 //   - WeakRef / FinalizationRegistry: Hermes has no FinalizationRegistry, so cleanup that waits on the garbage
@@ -25,7 +25,7 @@ import { enclosingReactFunction } from "../lib/react.js";
 /** @typedef {import("../lib/ast.js").RuleContext} RuleContext */
 
 const DEFAULTS = {
-  paths: ["packages/goat2-client/", "packages/client-runtime/"],
+  paths: ["packages/goat2-client/"],
   intl: ["Segmenter", "PluralRules", "RelativeTimeFormat", "ListFormat", "DurationFormat", "Locale", "DisplayNames"],
   globals: ["structuredClone", "URLPattern"],
   weakGlobals: ["WeakRef", "FinalizationRegistry"],

@@ -10,7 +10,7 @@ import type {
 } from "../../timeline/messages-timeline/types";
 
 export { worktreeSetupAgentStarted } from "@goat2/client/runtime/worktreeSetup";
-export { toolGroupAction } from "@goat2/client-runtime/work-log/presentation";
+export { toolGroupAction } from "@goat2/client/runtime/work-log/presentation";
 export type { TimelineLatestRun } from "./timelineLatestRun";
 export { timelineEntryStartsResponse } from "./timelineResponseBoundary";
 export * from "./timelineMinimapGeometry";

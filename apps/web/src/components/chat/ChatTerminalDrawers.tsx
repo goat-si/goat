@@ -1,5 +1,5 @@
 import type { ResolvedKeybindingsConfig } from "@goat2/contracts";
-import { parseScopedThreadKey } from "@goat2/client-runtime/environment/scoped";
+import { parseScopedThreadKey } from "@goat2/client/runtime/environment/scoped";
 import { scopedThreadKey, scopeThreadRef } from "@goat2/client/scoped-refs";
 import { useState, useSyncExternalStore } from "react";
 import { useShallow } from "zustand/react/shallow";

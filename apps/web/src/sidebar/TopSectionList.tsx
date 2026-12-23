@@ -1,6 +1,6 @@
 import { cardProjectLabel } from "@goat2/contracts-rs";
 import { useRef, useState, type ComponentProps, type MouseEvent, type ReactNode } from "react";
-import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
+import type { EnvironmentThreadShell } from "@goat2/client/runtime/state/models";
 import type { ContextMenuItem } from "@goat2/contracts";
 import type { SidebarThreadSortOrder } from "@goat2/contracts/settings";
 import { ProviderInstanceIcon } from "../components/chat/ProviderInstanceIcon.tsx";

@@ -98,7 +98,7 @@ export function updateProviderIdentityDraft(
   };
 }
 
-export { deriveAvailableInstanceId } from "@goat2/client-runtime/provider-instance-ids";
+export { deriveAvailableInstanceId } from "@goat2/client/provider-instance-ids";
 
 export function isConfiguredAcpRegistryAgent(
   instances: Readonly<Record<string, { readonly driver: string; readonly config?: unknown }>>,

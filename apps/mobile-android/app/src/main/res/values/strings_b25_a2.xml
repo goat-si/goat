@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b25_cell_blocked">Blocked call</string>
+    <string name="b25_cell_blocked_at">Blocked call, line %1$d</string>
+    <string name="b25_cell_arguments">Arguments</string>
+    <string name="b25_cell_done">Already done</string>
+    <string name="b25_clear_relayed">/clear can\'t run here, because this thread is on a computer reached through another one.</string>
+    <string name="b25_mention_remove">Remove %1$s</string>
+    <string name="b25_model_switch_waits">%1$s takes over when this turn ends.</string>
+    <string name="b25_model_switch_now">Switch now</string>
+    <string name="b25_model_switch_cancel">Keep current model</string>
+    <string name="b25_open_browser">Open browser</string>
+    <string name="b25_exit_code">Exit code %1$d</string>
+    <string name="b25_work_locally_file">Couldn\'t read %1$s, so nothing was moved.</string>
+    <string name="b25_work_locally_failed">Couldn\'t start the thread in the project folder.</string>
+    <string name="b25_restore_created">New</string>
+    <string name="b25_restore_modified">Changed</string>
+    <string name="b25_restore_deleted">Removed</string>
+    <string name="b25_restore_outside">Edited outside GOAT. These edits will be lost.</string>
+    <string name="b25_drop_refused">Couldn\'t add: %1$s</string>
+    <string name="b25_localhost_elsewhere">%1$s runs on %2$s, and this phone can\'t reach it from here. Open it on that computer.</string>
+    <string name="b25_work_locally_started">This thread has already started, so its messages stay here.</string>
+    <string name="b25_work_locally_maybe">This may already have started in a new thread. Check Threads first. Tap Work locally again to start it anyway.</string>
+    <plurals name="b25_restore_more">
+        <item quantity="one">%d more file</item>
+        <item quantity="other">%d more files</item>
+    </plurals>
+</resources>

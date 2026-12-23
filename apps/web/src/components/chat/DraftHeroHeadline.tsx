@@ -2,7 +2,7 @@ import type { DraftId } from "~/composerDraftStore";
 import { composerDraftHasUserContent, useComposerDraftStore } from "~/composerDraftStore";
 import { resolveEnvironmentMachineKind, type ScopedProjectRef } from "@goat2/contracts";
 import { scopedProjectKey, scopeProjectRef } from "@goat2/client/scoped-refs";
-import { isScratchProject } from "@goat2/client-runtime/state/project-paths";
+import { isScratchProject } from "@goat2/client/project-paths";
 import { ChevronDownIcon, FolderPlusIcon, MessageSquareDashedIcon } from "~/components/solar";
 import { useAtomValue } from "@effect/atom-react";
 import { useGT } from "gt-react";
@@ -21,7 +21,7 @@ import {
   deriveLogicalProjectKeyFromSettings,
   selectProjectGroupingSettings,
 } from "~/logicalProject";
-import { pickableProjectGroups } from "@goat2/client-runtime/state/project-grouping";
+import { pickableProjectGroups } from "@goat2/client/runtime/state/projectGrouping";
 import {
   buildSidebarProjectPickerEntries,
   projectGroupsSpanEnvironments,

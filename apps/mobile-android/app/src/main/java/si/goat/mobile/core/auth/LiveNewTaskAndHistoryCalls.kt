@@ -4,8 +4,12 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import si.goat.mobile.core.models.ALL_TIME_USAGE_WINDOW
 import si.goat.mobile.core.models.usageTotalsKey
+import si.goat.mobile.features.threads.newtask.LiveNewTaskBranchCalls
 import si.goat.mobile.features.threads.newtask.LiveNewTaskDefaults
+import si.goat.mobile.features.threads.newtask.NewTaskModelLists
 import si.goat.mobile.features.threads.newtask.NewTaskStartJournal
+import si.goat.mobile.features.threads.newtask.newTaskModelSelection
+import si.goat.mobile.features.threads.newtask.readyDefaultSelection
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -14,6 +18,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
@@ -93,6 +98,7 @@ internal class LiveNewTaskAndHistoryCalls(
     private val fleetModelsByEnv = ConcurrentHashMap<String, List<ComposerModelOption>>()
     private val fleetDefaultSelectionByEnv = ConcurrentHashMap<String, ComposerSelection>()
     private val defaults = LiveNewTaskDefaults(runtime)
+    private val branches = LiveNewTaskBranchCalls(runtime, ::resolveAbsoluteProjectCwd)
 
     private fun freshCid(): String = "crq-${UUID.randomUUID()}"
 
@@ -145,7 +151,8 @@ internal class LiveNewTaskAndHistoryCalls(
     }
 
     val newTaskCatalog: StateFlow<NewTaskCatalog> = combine(
-        runtime.workspaceFlow, runtime.frames.projectsVersion, runtime.newTaskCatalogFlow, lastProjectFlow, combine(fleetProjectsVersion, defaults.version) { a, b -> a + b },
+        runtime.workspaceFlow, runtime.frames.projectsVersion, runtime.newTaskCatalogFlow, lastProjectFlow,
+        combine(fleetProjectsVersion, defaults.version, runtime.frames.usageAndCatalog.providersVersion.onEach { NewTaskModelLists.changed() }) { a, b, _ -> a + b },
     ) { workspace, _, runtimeCatalog, lastProject, _ ->
         buildNewTaskCatalog(workspace, runtimeCatalog, lastProject)
     }.stateInWhileSubscribedOnDemand(runtime.scope, NewTaskCatalog(attached = true)) {
@@ -154,9 +161,7 @@ internal class LiveNewTaskAndHistoryCalls(
 
     suspend fun loadNewTaskModels(environmentId: String, projectId: String): CoreValueResult<NewTaskModelCatalog> {
         val models = runtime.frames.usageAndCatalog.availableModels(environmentId).ifEmpty { fleetModelsByEnv[environmentId].orEmpty() }
-        val defaultSelection = defaults.projectModel(environmentId, projectId, models)
-            ?: fleetDefaultSelectionByEnv[environmentId]?.takeIf { sel -> models.any { it.id == sel.modelId } }
-            ?: models.firstOrNull()?.let { ComposerSelection(modelId = it.id, modelLabel = it.label, providerInstanceId = it.providerInstanceId) }
+        val defaultSelection = readyDefaultSelection(models, defaults.projectModel(environmentId, projectId, models), fleetDefaultSelectionByEnv[environmentId])
         return CoreValueResult.Success(NewTaskModelCatalog(models = models, defaultSelection = defaultSelection))
     }
 
@@ -166,46 +171,10 @@ internal class LiveNewTaskAndHistoryCalls(
 
     suspend fun loadNewTaskBranches(
         environmentId: String, projectId: String, query: String, cursor: String?,
-    ): CoreValueResult<NewTaskBranchPage> {
-        val cwd = resolveAbsoluteProjectCwd(environmentId, projectId) ?: return CoreValueResult.Failure("Project workspace path is not loaded yet.")
-        val (transportEnv, machineRef) = runtime.resolveTransportAndMachine(environmentId)
-        val params = JSONObject().put("cwd", cwd).put("limit", 100).apply {
-            machineRef?.let { put("machine", it) }
-            if (query.isNotBlank()) put("query", query)
-            cursor?.toIntOrNull()?.let { put("cursor", it) }
-        }
-        return when (val res = runtime.performCanonicalRpc(transportEnv, LiveGitHostCalls.METHOD_LIST_REFS, params, freshCid())) {
-            is CoreValueResult.Failure -> res
-            is CoreValueResult.Success -> {
-                val root = runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()
-                val payload = root.optJSONObject("listRefs") ?: root
-                val arr = payload.optJSONArray("refs") ?: payload.optJSONArray("branches") ?: JSONArray()
-                val branches = buildList(arr.length()) {
-                    for (i in 0 until arr.length()) {
-                        val b = arr.optJSONObject(i) ?: continue
-                        val name = b.optString("name").ifBlank { continue }
-                        add(
-                            NewTaskBranch(
-                                name, b.optBoolean("current", false), b.optBoolean("isDefault", false), b.optBoolean("isRemote", false),
-                                if (b.isNull("worktreePath")) null else b.optString("worktreePath").ifBlank { null },
-                            ),
-                        )
-                    }
-                }
-                CoreValueResult.Success(NewTaskBranchPage(branches, if (payload.isNull("nextCursor")) null else payload.optString("nextCursor").ifBlank { null }))
-            }
-        }
-    }
+    ): CoreValueResult<NewTaskBranchPage> = branches.load(environmentId, projectId, query, cursor)
 
-    suspend fun checkoutNewTaskBranch(environmentId: String, projectId: String, branch: String): CoreValueResult<NewTaskBranch> {
-        val cwd = resolveAbsoluteProjectCwd(environmentId, projectId) ?: return CoreValueResult.Failure("Project workspace path is not loaded yet.")
-        val (transportEnv, machineRef) = runtime.resolveTransportAndMachine(environmentId)
-        val params = JSONObject().put("cwd", cwd).put("branch", branch).apply { machineRef?.let { put("machine", it) } }
-        return when (val res = runtime.performCanonicalRpc(transportEnv, LiveGitHostCalls.METHOD_GIT_CHECKOUT_BRANCH, params, freshCid())) {
-            is CoreValueResult.Failure -> res
-            is CoreValueResult.Success -> CoreValueResult.Success(NewTaskBranch(name = branch, current = true))
-        }
-    }
+    suspend fun checkoutNewTaskBranch(environmentId: String, projectId: String, branch: String): CoreValueResult<NewTaskBranch> =
+        branches.checkout(environmentId, projectId, branch)
 
     private fun buildStartThreadParams(
         environmentId: String, fallbackEnvId: String?, machineRef: JSONObject?, projectId: String, worktreePath: String?,
@@ -243,14 +212,7 @@ internal class LiveNewTaskAndHistoryCalls(
                 ?: fallbackEnvId?.let { runtime.frames.usageAndCatalog.providerInstanceId(it, modelId) }
         }
         if (!inst.isNullOrBlank()) {
-            put(
-                "modelSelection",
-                JSONObject().put("instanceId", inst).put("model", modelId).apply {
-                    LiveGoatCoreClientUsageAndCatalog.mapEffortToWire(selection.effort)?.let { effort ->
-                        put("options", JSONArray().put(JSONObject().put("id", "reasoningEffort").put("value", effort)))
-                    }
-                },
-            )
+            put("modelSelection", newTaskModelSelection(selection, inst, runtime.frames.usageAndCatalog.descriptorsFor(environmentId, inst, modelId, fallbackEnvId)))
         }
     }
 

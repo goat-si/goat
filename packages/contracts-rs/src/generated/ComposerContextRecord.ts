@@ -10,7 +10,16 @@ export type ComposerContextRecord = { "kind": "tab", mentionId: string, tabId: s
  * by remote `ThreadCard`s since L1 S2). Absent for local threads; additive so older hosts
  * ignore it cleanly.
  */
-machine?: MachineRef, } | { "kind": "bot", mentionId: string, botId: string,
+machine?: MachineRef,
+/**
+ * The bot whose own chat this thread is, when the person picked it as a bot. Display
+ * identity only: the record stays context, and only [Self::Bot] addresses a message.
+ */
+botId?: string,
+/**
+ * Display snapshot of that bot's name when it was picked.
+ */
+botName?: string, } | { "kind": "bot", mentionId: string, botId: string,
 /**
  * Display snapshot of the bot's name when it was picked.
  */

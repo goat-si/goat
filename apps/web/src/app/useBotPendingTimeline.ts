@@ -10,6 +10,7 @@ import type { DerivedThread } from "../host/deriveThread.ts";
 import type { ThreadView } from "../host/store.ts";
 import type { OutboxEntry } from "../host/outbox.ts";
 import { buildPendingTimelineMessages, hasActiveOutboxEntries } from "../host/pendingTimeline.ts";
+import { outboxBotTarget } from "../composer/botTargetRecord.ts";
 import { NO_QUEUED, NO_STEERING, useSteerHandoff } from "../host/steerHandoff.ts";
 import type { ConnectionState } from "../host/transport.ts";
 
@@ -28,7 +29,7 @@ export function useBotPendingTimeline({ chatKey, hasThread, thread, view, botOut
   /** Sends a failed message again, or asks for a model first; only called on a click. */
   readonly onRetry: (clientRequestId: string) => void;
   /** One identity for the chat's lifetime (useStableCallback). */
-  readonly copyOutboxToComposer: (text: string) => void;
+  readonly copyOutboxToComposer: (entry: OutboxEntry) => void;
 }) {
   const retry = useStableCallback(onRetry);
   // The live run already sent its result: the footer stops saying Thinking under the answer (a scan of every line).
@@ -44,7 +45,9 @@ export function useBotPendingTimeline({ chatKey, hasThread, thread, view, botOut
   });
   // Before outbox: a held steer gives queued a new array on every render, which must not reach pending's cache block.
   const queuedDrafts = queued.filter(isBotChatDraft);
-  const outbox = botOutbox.filter((e) => !thread.acceptedClientRequestIds.has(e.clientRequestId));
+  // A message to another bot is written into that bot's chat only, so its row leaves this one once the host took it.
+  const outbox = botOutbox.filter((e) => !thread.acceptedClientRequestIds.has(e.clientRequestId) &&
+    !(e.status === "confirmed" && outboxBotTarget(e) !== null));
   const pending = buildPendingTimelineMessages({
     starting: thread.starting.filter(isBotChatDraft),
     steering: steering.filter(isBotChatDraft),
@@ -53,9 +56,9 @@ export function useBotPendingTimeline({ chatKey, hasThread, thread, view, botOut
     fenced,
     connection,
     onRetry: retry,
-    onCopyToComposer: (o) => copyOutboxToComposer(o.text),
+    onCopyToComposer: copyOutboxToComposer,
     onDiscard: (id) => client.discard(id),
   });
-  const hasActiveOutbox = hasActiveOutboxEntries(connection, outbox);
+  const hasActiveOutbox = hasActiveOutboxEntries(connection, outbox.filter((e) => outboxBotTarget(e) === null));
   return { queued: queuedDrafts, outbox, hasActiveOutbox, pending, deliveredResultAt };
 }

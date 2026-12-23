@@ -73,6 +73,7 @@ use self::child_start::*;
 #[cfg(test)]
 use self::screen_run::image_size;
 use self::summaries::*;
+pub(crate) use self::thread_send::sent_message_preview;
 use self::workspace::*;
 
 fn mcp_command_key(caller: &Caller, path: &str, id: &str) -> String {

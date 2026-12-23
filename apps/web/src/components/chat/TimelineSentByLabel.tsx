@@ -1,10 +1,16 @@
 import type { EnvironmentId, MessageId, ThreadId } from "@goat2/contracts";
-import { ArrowUpRightIcon, MessagesSquareIcon } from "~/components/solar";
+import type { ReactNode, Ref } from "react";
 
+import { GOAT2_ENVIRONMENT_ID } from "../../environment.ts";
+import type { BotIdentity } from "../../host/botIdentity.ts";
+import { useWebT } from "../../i18n/index.ts";
 import { randomUUID } from "../../lib/utils";
 import type { OpenThreadOptions } from "../../lib/sentFromNavigation";
+import { useNavigate } from "~/npm-shims/tanstack-react-router.tsx";
 import { InlineButton } from "../ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { CrossThreadRow } from "../../timeline/CrossThreadRow.tsx";
+import { MessageAuthorHeading } from "./TimelineRowParts";
 
 export type SentBySender =
   /** A thread this environment holds; the name opens it. */
@@ -23,92 +29,99 @@ export type SentBySender =
   /** Delivered without a sender, such as a send from another machine. */
   | { readonly kind: "unrecorded" };
 
-const UNAVAILABLE_REASON: Record<Exclude<SentBySender["kind"], "open" | "remote">, string> = {
-  deleted: "This thread was deleted",
-  unknown: "That thread isn't available in this app",
-  unrecorded: "The sending thread wasn't recorded",
-};
-
 /**
- * Names the thread that sent a message into this one. The name opens that thread at the call
- * that sent it; a thread that cannot be opened stays plain and says why on hover.
+ * A message another thread's agent sent into this one: that bot's or thread's row, with the message below when opened.
+ * Open goes to the call that sent it; a bot opens its own chat. A thread that cannot be opened says why.
  */
-export function TimelineSentByLabel(props: {
+export function AgentMessageRow(props: {
   readonly sender: SentBySender;
-  readonly destination: { readonly threadId: ThreadId; readonly messageId: MessageId } | null;
+  /** The sender's bot when its thread belongs to one. */
+  readonly bot: BotIdentity | null;
+  /** The thread the log names as the sender, on the bot's machine. */
+  readonly senderThreadId: ThreadId | null;
   readonly machine: string | null;
+  readonly destination: { readonly threadId: ThreadId; readonly messageId: MessageId } | null;
+  readonly preview: string;
+  readonly updateCount: number;
+  /** Files that come with the message, so a closed row says they are there. */
+  readonly attachmentCount: number;
   readonly sentAt: string;
+  readonly time: string;
+  readonly expanded: boolean;
+  readonly onToggle: () => void;
+  readonly keepMounted: boolean;
+  readonly bodyRef: Ref<HTMLDivElement> | undefined;
+  readonly copyButton: ReactNode;
+  readonly status: ReactNode;
   readonly onOpenThread: (threadId: ThreadId, options?: OpenThreadOptions) => void;
+  readonly children: ReactNode;
 }) {
-  const { sender } = props;
-  const name =
-    sender.kind === "open" || sender.kind === "deleted" || sender.kind === "remote"
-      ? sender.title
+  const t = useWebT();
+  const navigate = useNavigate();
+  const { sender, bot, destination } = props;
+  const named = sender.kind === "open" || sender.kind === "deleted" || sender.kind === "remote" ? sender.title : null;
+  const name = bot?.name ?? named ?? t("chat.crossThread.another");
+  const senderThreadId = props.senderThreadId;
+  const openBot =
+    bot !== null && senderThreadId !== null
+      ? () => {
+          const environment = bot.machine?.nodeId ?? GOAT2_ENVIRONMENT_ID;
+          void navigate({ to: `/${encodeURIComponent(environment)}/${encodeURIComponent(senderThreadId)}` });
+        }
       : null;
-  const target =
-    sender.kind === "open" || (sender.kind === "remote" && sender.connected) ? sender : null;
-  const detail =
-    target !== null
+  const openThread =
+    sender.kind === "open" || (sender.kind === "remote" && sender.connected)
+      ? () => props.onOpenThread(sender.threadId, openOptions(sender, destination))
+      : null;
+  const onOpen = openBot ?? openThread;
+  const openDetail =
+    onOpen !== null
       ? [props.machine, props.sentAt].filter((part) => part !== null).join(" · ")
       : sender.kind === "remote"
-        ? `Connect ${props.machine ?? "that machine"} to open this thread`
-        : sender.kind === "open"
-          ? ""
-          : UNAVAILABLE_REASON[sender.kind];
-  const nameNode =
-    target !== null ? (
-      <TooltipTrigger
-        render={
-          <InlineButton
-            tone="muted"
-            aria-label={`Open ${target.title}`}
-            onClick={() =>
-              props.onOpenThread(target.threadId, openOptions(target, props.destination))
-            }
-            className="group/sender inline-flex min-w-0 max-w-full items-center"
-          />
-        }
-      >
-        <span className="truncate">{target.title}</span>
-        <ArrowUpRightIcon
-          aria-hidden
-          className="hidden size-3 shrink-0 group-hover/sender:inline group-focus-visible/sender:inline"
-        />
-      </TooltipTrigger>
-    ) : (
-      <TooltipTrigger
-        render={
-          <span
-            tabIndex={0}
-            className="min-w-0 truncate rounded-sm outline-none focus-visible:outline-2 focus-visible:outline-ring"
-          />
-        }
-      >
-        {name === null ? "Sent from another thread" : name}
-      </TooltipTrigger>
-    );
+        ? t("chat.crossThread.opensWhenConnected")
+        : sender.kind === "deleted"
+          ? t("chat.crossThread.deleted")
+          : sender.kind === "unknown"
+            ? t("chat.crossThread.unavailable")
+            : t("chat.crossThread.unrecorded");
   return (
-    <p
-      className="me-1 flex min-w-0 max-w-[80%] items-center gap-1 whitespace-pre text-2xs text-muted-foreground/70"
-      data-user-message-attribution="agent"
-    >
-      <MessagesSquareIcon aria-hidden className="size-3 shrink-0" />
-      {sender.kind === "unrecorded" || sender.kind === "unknown" ? (
-        <Tooltip>
-          {nameNode}
-          <TooltipPopup>{detail}</TooltipPopup>
-        </Tooltip>
-      ) : (
-        <>
-          <span className="shrink-0">Sent by</span>{" "}
-          <Tooltip>
-            {nameNode}
-            <TooltipPopup>{detail}</TooltipPopup>
-          </Tooltip>{" "}
-          <span className="shrink-0">from another thread</span>
-        </>
-      )}
-    </p>
+    <div className="flex w-full flex-col gap-1" data-user-message-attribution="agent">
+      <MessageAuthorHeading>{name}</MessageAuthorHeading>
+      <CrossThreadRow
+        bot={bot}
+        name={name}
+        machine={props.machine}
+        preview={props.preview}
+        status={props.updateCount > 1 ? t("chat.crossThread.updates", { count: props.updateCount }) : props.attachmentCount > 0 ? t("chat.crossThread.attachments", { count: props.attachmentCount }) : null}
+        expanded={props.expanded}
+        onToggle={props.onToggle}
+        onOpen={onOpen}
+        openDetail={openDetail}
+        keepMounted={props.keepMounted}
+        bodyRef={props.bodyRef}
+        footer={
+          <div className="flex min-w-0 items-center gap-2 border-t border-border/60 px-3 py-1 text-xs text-muted-foreground">
+            <span className="min-w-0 truncate">
+              {t(bot ? "chat.crossThread.fromBot" : "chat.crossThread.fromThread", { name })}
+            </span>
+            <Tooltip>
+              <TooltipTrigger render={<span tabIndex={0} className="shrink-0 tabular-nums" />}>{props.time}</TooltipTrigger>
+              <TooltipPopup>{props.sentAt}</TooltipPopup>
+            </Tooltip>
+            <span className="flex-1" />
+            {props.copyButton}
+            {onOpen !== null ? (
+              <InlineButton tone="muted" onClick={onOpen}>
+                {t("chat.crossThread.open", { name })}
+              </InlineButton>
+            ) : null}
+          </div>
+        }
+      >
+        {props.children}
+      </CrossThreadRow>
+      {props.status}
+    </div>
   );
 }
 

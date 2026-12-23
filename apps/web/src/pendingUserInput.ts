@@ -4,7 +4,7 @@ import {
   normalizeSelectedOptionValues,
   resolvePendingUserInputAnswer,
   type PendingUserInputDraftAnswer,
-} from "@goat2/client-runtime/state/user-input-draft";
+} from "@goat2/client/user-input-draft";
 import type {
   PreviewAnnotationContextRecord,
   PreviewAnnotationPayload,
@@ -23,8 +23,8 @@ export {
   resolvePendingUserInputAnswer,
   setPendingUserInputCustomAnswer,
   togglePendingUserInputOptionSelection,
-} from "@goat2/client-runtime/state/user-input-draft";
-export type { PendingUserInputDraftAnswer } from "@goat2/client-runtime/state/user-input-draft";
+} from "@goat2/client/user-input-draft";
+export type { PendingUserInputDraftAnswer } from "@goat2/client/user-input-draft";
 
 import { collectInlineContextIds } from "./lib/composerContextReferences";
 import {
