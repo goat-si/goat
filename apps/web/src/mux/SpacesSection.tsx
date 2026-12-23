@@ -80,7 +80,7 @@ function SpaceRow({ space, index, active, store, onShowSpace }: {
         <span className="goat-mux-row-label">{name}</span>
         <span className="goat-mux-row-meta">{spacePanes(space).length}</span>
       </button>
-      <button type="button" className="goat-mux-icon-button goat-mux-row-action" aria-label={t("mux.spaces.dissolveNamed", { name })} data-space-dissolve={space.id}
+      <button type="button" className="goat2-pane-btn goat-mux-row-action" data-size="micro" aria-label={t("mux.spaces.dissolveNamed", { name })} data-space-dissolve={space.id}
         onClick={() => {
           const result = store.dissolve(space.id);
           if (result.singleEntity) onShowSpace(result.singleEntity);

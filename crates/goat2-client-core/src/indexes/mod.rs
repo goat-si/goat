@@ -43,6 +43,7 @@ mod shell;
 pub use card::{CardKey, ChildCard, LaunchedBy};
 pub use follows::{FollowedThread, FollowedThreadKey};
 pub use launcher::LOCAL_LAUNCHER_ENVIRONMENT_ID;
+pub(crate) use remote_id::is_js_whitespace;
 pub use remote_id::{
     REMOTE_MACHINE_ID_PREFIX, RemoteThreadId, child_list_key, decode_remote_machine_thread_id,
     decode_uri_component, encode_remote_machine_thread_id, encode_uri_component, js_trim,

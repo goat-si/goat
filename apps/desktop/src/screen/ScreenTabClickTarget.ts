@@ -14,6 +14,8 @@ export async function clickTargetBlocked(
   deadline: number,
   /** Before the scroll only "occluded" matters, which the viewport fallback can never answer: skip that read. */
   probeOnly = false,
+  /** A label passes on only a left click, so any other button counts it as covering its control. */
+  button: "left" | "right" = "left",
 ): Promise<"not_in_viewport" | "occluded" | null> {
   if (target.kind === "point" || point.backendNodeId === undefined) return null;
   // The click point is in the top-level viewport (frame quads are translated there, OopifRouting.ts). The probe tells
@@ -26,6 +28,7 @@ export async function clickTargetBlocked(
     );
     if (!isRefusal(probed)) {
       if (probed.state === "not_in_viewport" || probed.state === "occluded") return probed.state;
+      if (probed.state === "via_label") return button === "left" ? null : "occluded";
       if (probed.state === "visible") return null;
     }
   }
