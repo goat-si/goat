@@ -71,7 +71,35 @@ final class Build27BotRawTests: XCTestCase {
         ]).map { $0?.threadID }, ["two", "one"])
         XCTAssertEqual(results([
             report("one", "Done"), report("two", "Done"), notified("Check finished: Done"), notified("Check finished: Done"),
-        ]).map { $0?.threadID }, ["two", "one"], "one report explains one line")
+        ]).map { $0?.threadID }, [nil, nil], "equal words do not say whose line it is")
+        XCTAssertEqual(results([
+            report("one", "Done"), report("two", "Done"), notified("Build finished: Done"), notified("Deploy finished: Done"),
+            notified("Test finished: Done"),
+        ]).map { $0?.title }, ["Build", "Deploy", nil], "one report explains one line")
+    }
+
+    func testEqualShortWordsNeverShowTheReportOfAnotherWorker() {
+        let start = String(repeating: "a", count: 239), line = "Build finished: " + start + "…"
+        let found = results([report("one", start + " first ending"), report("two", start + " second ending"), notified(line)])
+        XCTAssertEqual(found.first??.report, start + "…")
+        XCTAssertNil(found.first??.threadID)
+        XCTAssertEqual(results([report("one", start + "\nNEEDS INPUT: go?"), report("two", start + " second"), notified(line)]), [nil])
+    }
+
+    func testAnOpenReportStaysOpenWhenTheNextResultJoinsIt() async throws {
+        let model = GoatBotFullViewModel(service: PreviewGoatBotFullService())
+        await model.start()
+        await GoatBotFullTestHarness.settle(model)
+        let rows = project([
+            report("a", "One"), notified("Build finished: One"), report("b", "Two"), notified("Deploy finished: Two"),
+        ]).rows
+        model.toggleActivityLine(GoatBotWorkResultsView.disclosureKey(rows[0].id))
+        XCTAssertTrue(model.isWorkGroupOpen(rows))
+        model.toggleWorkGroup(rows)
+        XCTAssertFalse(model.isWorkGroupOpen(rows))
+        XCTAssertFalse(model.isActivityLineOpen(GoatBotWorkResultsView.disclosureKey(rows[0].id)))
+        model.toggleWorkGroup(rows)
+        XCTAssertTrue(model.isWorkGroupOpen(rows))
     }
 
     /// Work that needs an answer stays open on the page, as the host's footer rule says.

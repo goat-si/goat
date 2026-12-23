@@ -48,8 +48,8 @@ struct GoatBotWorkResultFold {
         self.reports = reports
     }
 
-    /// The reports that explain no line yet. The line can be on a newer page.
-    var openReports: [GoatBotWorkReport] { reports.filter { !$0.isUsed } }
+    /// What was reported, also what a line already repeats: an equal report makes the origin of a line unclear.
+    var knownReports: [GoatBotWorkReport] { reports }
 
     /// The reports among the lines of the saved history that lie before the page: the host writes the line minutes after the
     /// report, so a page can start between the two.
@@ -134,18 +134,24 @@ struct GoatBotWorkResultFold {
     // MARK: The line of a host that does not name it
 
     private mutating func worker(_ text: String) -> GoatBotWorkResult? {
-        for index in reports.indices.reversed() where !reports[index].isUsed {
-            let report = reports[index], plain = GoatBotResultFooter.strippingEmpty(report.summary)
-            guard let title = Self.title(of: text, outcome: report.outcome, said: plain)
-                ?? Self.title(of: text, outcome: report.outcome, said: Self.said(report.summary)) else { continue }
-            reports[index].isUsed = true
-            guard GoatBotResultFooter.of(report.summary) != .asks else { return nil }
-            return GoatBotWorkResult(
-                source: .worker, title: title, outcome: report.outcome, report: Self.said(report.summary),
-                threadID: report.threadID, machineID: botMachineID
-            )
+        let matches = reports.indices.compactMap { index -> (index: Int, title: String)? in
+            let report = reports[index]
+            return (Self.title(of: text, outcome: report.outcome, said: GoatBotResultFooter.strippingEmpty(report.summary))
+                ?? Self.title(of: text, outcome: report.outcome, said: Self.said(report.summary))).map { (index, $0) }
         }
-        return nil
+        guard let match = matches.last(where: { !reports[$0.index].isUsed }) else { return nil }
+        reports[match.index].isUsed = true
+        let candidates = matches.map { reports[$0.index] }, report = reports[match.index]
+        guard !candidates.contains(where: { GoatBotResultFooter.of($0.summary) == .asks }) else { return nil }
+        // A report does not name its work. When workers said the same, nothing tells whose line this is, so it opens no thread and
+        // shows only its own words.
+        let isOneThread = candidates.allSatisfy { $0.threadID == report.threadID }
+        let isOneReport = candidates.allSatisfy { $0.summary == report.summary }
+        return GoatBotWorkResult(
+            source: .worker, title: match.title, outcome: report.outcome,
+            report: isOneReport ? Self.said(report.summary) : Self.afterHead(of: text, title: match.title),
+            threadID: isOneThread ? report.threadID : nil, machineID: botMachineID
+        )
     }
 
     /// The title of a "title state: words" line that repeats these words of the worker.
