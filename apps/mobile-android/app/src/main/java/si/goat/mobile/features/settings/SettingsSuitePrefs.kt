@@ -89,6 +89,8 @@ data class SettingsAppearancePrefs(
     val lightThemeId: String = SettingsThemePalette.GOAT.id,
     val darkThemeId: String = SettingsThemePalette.GOAT.id,
     val hostThemeCustomized: Boolean = false,
+    val highContrast: Boolean = false,
+    val diffColors: si.goat.mobile.designsystem.theme.GoatDiffColors = si.goat.mobile.designsystem.theme.GoatDiffColors.RED_GREEN,
 )
 
 enum class SettingsLocale(val code: String, val nativeName: String) {
@@ -386,7 +388,11 @@ data class SettingsArchivedThread(
     val branch: String? = null,
     val canOperate: Boolean = true,
     val isRemoteMachine: Boolean = false,
-)
+    /** The computer in between passes delete and unarchive on (host_status.remoteDeleteArchive). */
+    val remoteDeleteArchive: Boolean = false,
+) {
+    val isOperable: Boolean get() = canOperate && (!isRemoteMachine || remoteDeleteArchive)
+}
 
 data class SettingsProviderAccount(
     val id: String,
@@ -672,6 +678,7 @@ data class SettingsSuiteSnapshot(
     val webSessionsLoading: Boolean = false,
     val webSessionsError: String? = null,
     val webSessionsPendingRevokeNotice: Boolean = false,
+    val microphoneAvailable: Boolean = true,
     val checklist: SettingsChecklistPrefs = SettingsChecklistPrefs(),
     val hubFailover: SettingsHubFailoverState = SettingsHubFailoverState(),
     val voiceModelsByEnvironment: Map<String, SettingsVoiceEnvironmentState> = emptyMap(),

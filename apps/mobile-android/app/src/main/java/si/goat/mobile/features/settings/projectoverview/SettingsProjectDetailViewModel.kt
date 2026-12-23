@@ -26,7 +26,7 @@ internal sealed interface ProjectEditError {
 }
 
 /** The card an edit belongs to, so its error shows beside the control that caused it. */
-internal enum class ProjectEditArea { IDENTITY, ACTIONS, MEMBERS }
+internal enum class ProjectEditArea { IDENTITY, DEFAULTS, ACTIONS, MEMBERS }
 
 /** An open script editor. [scriptId] is null for a new script. */
 internal data class ProjectScriptEditor(val scriptId: String?, val draft: ProjectScriptDraft)
@@ -200,6 +200,18 @@ internal class ProjectDetailsViewModel(private val rpc: LiveViewHostRpc) : ViewM
             JSONObject().put("projectIcon", icon?.toJson() ?: JSONObject.NULL)
         }
     }
+
+    /** Null clears the choice, so the computer decides again. */
+    fun saveDefaultModel(ref: ProjectRef, model: ProjectModel?) = edit(ref, ProjectEditArea.DEFAULTS) {
+        val selection = model?.let { JSONObject().put("instanceId", it.instanceId).put("model", it.model) }
+        JSONObject().put("defaultModelSelection", selection ?: JSONObject.NULL)
+    }
+
+    fun saveWorkspaceMode(ref: ProjectRef, mode: ProjectWorkspaceMode?) = edit(ref, ProjectEditArea.DEFAULTS) {
+        JSONObject().put("defaultThreadEnvMode", mode?.wire ?: JSONObject.NULL)
+    }
+
+    fun saveAutoPull(ref: ProjectRef, on: Boolean) = edit(ref, ProjectEditArea.DEFAULTS) { JSONObject().put("autoPull", on) }
 
     fun saveFolder(ref: ProjectRef, path: String, onSaved: () -> Unit) {
         val root = path.trim()

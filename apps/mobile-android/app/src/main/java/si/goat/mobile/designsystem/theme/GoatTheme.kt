@@ -66,23 +66,25 @@ fun GoatNativeTheme(
     ProvideGoatTheme(tokens, content)
 }
 
-/** The one place [tokens], the type scale and the reader's text settings enter the tree, for every palette. */
+/** The one place [tokens], the type scale and the reader's text and color settings enter the tree, for every palette. */
 @Composable
 internal fun ProvideGoatTheme(tokens: GoatColorTokens, content: @Composable () -> Unit) {
     val app = LocalContext.current.applicationContext ?: LocalContext.current
     val appearance by remember(app) { GoatTextAppearanceStore.attach(app) }.collectAsState()
+    val accessibility by remember(app) { GoatAccessibilityColorsStore.attach(app) }.collectAsState()
+    val shown = remember(tokens, accessibility) { accessibility.applyTo(tokens) }
     val activeLocale = rememberActiveThemeLocale()
     val typography = remember(activeLocale, appearance) { GoatTokens.typographyForLocale(activeLocale, appearance) }
     val typeScale = remember(activeLocale, appearance) { GoatType.scaleForLocale(activeLocale, appearance) }
     CompositionLocalProvider(
-        LocalGoatColors provides tokens,
+        LocalGoatColors provides shown,
         // Material leaves this black, so an icon without its own tint would vanish in Dark.
-        LocalContentColor provides tokens.foreground,
+        LocalContentColor provides shown.foreground,
         LocalGoatType provides typeScale,
         LocalGoatTextAppearance provides appearance,
     ) {
         MaterialTheme(
-            colorScheme = tokens.toMaterialColorScheme(),
+            colorScheme = shown.toMaterialColorScheme(),
             typography = typography,
             content = content,
         )

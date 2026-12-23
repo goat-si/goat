@@ -85,6 +85,9 @@ internal fun LazyListScope.projectDetailItems(
         item(key = "project-identity:$ref") {
             ProjectIdentitySection(cardTitle(R.string.settings_project_identity_title, machine), ref, project, state, access, viewModel)
         }
+        item(key = "project-defaults:$ref") {
+            ProjectDefaultsSection(cardTitle(R.string.b25_project_defaults, machine), ref, project, state, access, viewModel)
+        }
         item(key = "project-actions:$ref") {
             ProjectActionsSection(cardTitle(R.string.settings_suite_actions, machine), ref, project, state, access, viewModel)
         }

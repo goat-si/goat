@@ -73,8 +73,9 @@ internal fun archivedThreadSwipeAction(
     value: SwipeToDismissBoxValue,
     canOperate: Boolean,
     isRemoteMachine: Boolean,
+    remoteDeleteArchive: Boolean = false,
 ): ArchivedThreadSwipeAction? = when {
-    !canOperate || isRemoteMachine -> null
+    !canOperate || (isRemoteMachine && !remoteDeleteArchive) -> null
     value == SwipeToDismissBoxValue.StartToEnd -> ArchivedThreadSwipeAction.UNARCHIVE
     value == SwipeToDismissBoxValue.EndToStart -> ArchivedThreadSwipeAction.DELETE
     else -> null
@@ -318,7 +319,7 @@ private fun ArchivedThreadRowItem(
     onUnarchive: () -> Unit,
     onDelete: () -> Unit,
 ) {
-    val operable = thread.canOperate && !thread.isRemoteMachine
+    val operable = thread.isOperable
     if (!operable) {
         ArchivedThreadRowContent(thread = thread, busy = busy, operable = false, onUnarchive = onUnarchive, onDelete = onDelete)
         return
@@ -329,7 +330,7 @@ private fun ArchivedThreadRowItem(
     val dismissState = rememberSwipeToDismissBoxState(
         confirmValueChange = { target ->
             if (!currentBusy) {
-                when (archivedThreadSwipeAction(target, thread.canOperate, thread.isRemoteMachine)) {
+                when (archivedThreadSwipeAction(target, thread.canOperate, thread.isRemoteMachine, thread.remoteDeleteArchive)) {
                     ArchivedThreadSwipeAction.UNARCHIVE -> currentOnUnarchive()
                     ArchivedThreadSwipeAction.DELETE -> currentOnDelete()
                     null -> Unit

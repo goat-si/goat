@@ -222,6 +222,18 @@ internal fun appearance(snapshot: SettingsSuiteSnapshot): SettingsPage {
         )
         add(section(*terminalControls.toTypedArray(), title = SettingsAppearanceModel.SECTION_TERMINAL))
         add(section(*codeControls.toTypedArray(), title = SettingsAppearanceModel.SECTION_CODE_DIFFS))
+        add(
+            section(
+                toggle(SettingsControlIds.APPEARANCE_HIGH_CONTRAST, "High contrast", prefs.highContrast, SettingsAppearanceModel.HIGH_CONTRAST_DETAIL),
+                choice(
+                    SettingsControlIds.APPEARANCE_DIFF_COLORS,
+                    "Diff colors",
+                    SettingsAppearanceModel.DIFF_COLOR_LABELS,
+                    prefs.diffColors.ordinal,
+                ),
+                title = SettingsAppearanceModel.SECTION_ACCESSIBILITY,
+            ),
+        )
     }
     return page(SettingsRoute.APPEARANCE, sections)
 }
@@ -301,7 +313,7 @@ internal fun microphone(snapshot: SettingsSuiteSnapshot, ui: SettingsPageUi = Se
     }
 
     val sections = buildList {
-        add(
+        if (!snapshot.microphoneAvailable) add(
             section(
                 info("microphone.available", SettingsMicrophoneModel.UNAVAILABLE_LABEL, ""),
                 title = SettingsMicrophoneModel.SECTION_VOICE_INPUT,

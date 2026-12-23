@@ -72,8 +72,13 @@ data class SettingsMemoryV2FileDraft(
     val history: List<SettingsMemoryHistoryEntry> = emptyList(),
     val saving: Boolean = false,
     val error: String? = null,
+    /** Set while the person has to choose between this text and a version saved elsewhere. */
+    val conflict: MemoryConflict? = null,
+    /** True while the person is asked whether a much shorter file is meant. */
+    val confirmsShrink: Boolean = false,
 ) {
     val dirty: Boolean get() = content != originalContent
+    val canSave: Boolean get() = dirty && !saving && conflict == null
 }
 
 data class SettingsMemoryV2Config(

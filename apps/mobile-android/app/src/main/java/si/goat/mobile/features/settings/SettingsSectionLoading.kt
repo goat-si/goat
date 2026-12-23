@@ -75,6 +75,7 @@ private val PHONE_SETTINGS = setOf(
     SettingsControlIds.APPEARANCE_SYNC_COMPUTER, SettingsControlIds.APPEARANCE_TEXT_SIZE, SettingsControlIds.APPEARANCE_RENDER_MATH,
     SettingsControlIds.APPEARANCE_TERMINAL_CUSTOM, SettingsControlIds.APPEARANCE_TERMINAL_SIZE, SettingsControlIds.APPEARANCE_TERMINAL_SIZE_HALF,
     SettingsControlIds.APPEARANCE_CODE_CUSTOM, SettingsControlIds.APPEARANCE_CODE_SIZE, SettingsControlIds.APPEARANCE_WORD_BREAK,
+    SettingsControlIds.APPEARANCE_HIGH_CONTRAST, SettingsControlIds.APPEARANCE_DIFF_COLORS,
     SettingsControlIds.KEYBOARD_RETURN_KEY, SettingsControlIds.GROUPING_MODE, SettingsControlIds.FOLLOW_UP_BEHAVIOR,
     SettingsControlIds.THREAD_USE_LAST_PROJECT, SettingsControlIds.THREAD_SHOW_GOAT_BOT, SettingsControlIds.THREAD_WORKING_SECTION,
     SettingsControlIds.THREAD_TOOL_CALLS, SettingsControlIds.GOAT_BOT_SHOW_THREADS, SettingsControlIds.GOAT_BOT_ASK,

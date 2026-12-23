@@ -1,5 +1,13 @@
 package si.goat.mobile.features.settings.pages
 
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.runtime.remember
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import si.goat.mobile.designsystem.theme.GoatAccessibilityColors
+import si.goat.mobile.designsystem.theme.GoatDiffColors
+import si.goat.mobile.designsystem.theme.GoatLayout
+import si.goat.mobile.designsystem.theme.GoatThemePaletteId
+import si.goat.mobile.designsystem.theme.GoatThemePalettes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -372,3 +380,46 @@ internal fun AppearanceToggleRow(
         SettingsSwitch(checked = checked, onCheckedChange = null)
     }
 }
+
+/** Red and green, or blue and orange, for removed and added lines; each choice shows its own colors. */
+@Composable
+internal fun DiffColorsRow(selected: GoatDiffColors, onSelect: (GoatDiffColors) -> Unit) {
+    val colors = GoatTheme.colors
+    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(stringResource(R.string.b25_look_diff), style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
+            Text(stringResource(R.string.b25_look_diff_detail), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+        }
+        Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            GoatDiffColors.entries.forEach { option ->
+                val shown = remember(colors, option) { GoatAccessibilityColors(diffColors = option).applyTo(GoatThemePalettes.tokensFor(GoatThemePaletteId.STOCK, colors.isDark)) }
+                val shape = RoundedCornerShape(GoatRadius.Segment)
+                Column(
+                    Modifier
+                        .weight(1f)
+                        .border(GoatLayout.BorderWidth, if (option == selected) colors.foreground else colors.border, shape)
+                        .clip(shape)
+                        .selectable(selected = option == selected, role = Role.RadioButton) { onSelect(option) }
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    DiffSample("+ a", shown.diffAddForeground, shown.diffAddSurface)
+                    DiffSample("- b", shown.diffRemoveForeground, shown.diffRemoveSurface)
+                    Text(
+                        stringResource(if (option == GoatDiffColors.BLUE_ORANGE) R.string.b25_look_diff_blue_orange else R.string.b25_look_diff_red_green),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = colors.foreground,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DiffSample(text: String, ink: Color, surface: Color) = Text(
+    text,
+    modifier = Modifier.fillMaxWidth().background(surface).padding(horizontal = 6.dp, vertical = 2.dp).clearAndSetSemantics {},
+    style = GoatTokens.MonoStyle,
+    color = ink,
+)

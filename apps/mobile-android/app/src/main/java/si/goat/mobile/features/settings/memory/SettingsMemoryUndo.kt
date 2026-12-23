@@ -83,6 +83,7 @@ object SettingsMemoryPresentation {
     const val RESTORE_FAILED_LINE = "Could not restore this file. Please try again."
     const val QUEUE_NO_DEVICE_ID = "Could not queue the restore without a device ID."
     const val ALREADY_QUEUED_ERROR = "A restore is already queued"
+    const val WHICH_COMPUTER = "More than one computer has this file. Open Memory for one computer and remove it there."
     const val CANCEL_LABEL = "Cancel"
     const val DISMISS_LABEL = "Dismiss"
     const val UNDO_ACTION_ID = "memory.undo.primary"
@@ -193,7 +194,8 @@ internal object PreviewMemoryUndoHelpers {
         environmentId: String,
         memoryId: String,
     ): M4CResult<Pair<SettingsSuiteSnapshot, MemoryRemovedBackup>> {
-        val item = snapshot.memory.firstOrNull { it.id == memoryId }
+        val item = snapshot.memory
+            .firstOrNull { it.id == memoryId && (environmentId.isBlank() || it.environmentId == null || it.environmentId == environmentId) }
             ?: return M4CResult.Failure(M4CServiceError.NotFound("Memory"))
         val resolvedEnvId = item.environmentId ?: environmentId
         val env = snapshot.environments.firstOrNull { it.id == resolvedEnvId }
@@ -205,7 +207,7 @@ internal object PreviewMemoryUndoHelpers {
             deviceId = item.deviceId ?: env?.penTarget.orEmpty(),
             machine = env?.label ?: "your computer",
         )
-        val next = snapshot.copy(memory = snapshot.memory.filterNot { it.id == memoryId })
+        val next = snapshot.copy(memory = snapshot.memory.filterNot { it.id == memoryId && it.environmentId == item.environmentId })
         return M4CResult.Success(next to backup)
     }
 
@@ -239,24 +241,32 @@ internal object MemoryUndoRunner {
         service: SettingsSuiteService,
         currentState: SettingsSuiteUiState,
         memoryId: String,
-    ): SettingsSuiteUiState = forgetWithUndoTransform(service, currentState, memoryId)(currentState)
+        environmentId: String? = null,
+    ): SettingsSuiteUiState = forgetWithUndoTransform(service, currentState, memoryId, environmentId)(currentState)
 
     /**
      * Runs `removeMemoryWithUndo` and returns an atomic state transform so concurrent edits to
      * unrelated [SettingsSuiteUiState] fields (`activeMutations`, `query`, `scope`, `memoryV2Editor`)
      * are never clobbered when the RPC resolves (`S1-P1-15`).
+     *
+     * Every computer has a USER.md and a MEMORY.md of its own, so [environmentId] says which file is meant. Without it a
+     * file that several computers hold is not removed at all.
      */
     suspend fun forgetWithUndoTransform(
         service: SettingsSuiteService,
         startState: SettingsSuiteUiState,
         memoryId: String,
+        environmentId: String? = null,
     ): (SettingsSuiteUiState) -> SettingsSuiteUiState {
         if (startState.memoryUndo?.queued == true) {
             return { latest -> latest.copy(actionErrorMessage = SettingsMemoryPresentation.ALREADY_QUEUED_ERROR) }
         }
         val snapshot = startState.visibleSnapshot ?: return { it }
-        val item = snapshot.memory.firstOrNull { it.id == memoryId }
-        val envId = item?.environmentId.orEmpty()
+        val holders = snapshot.memory.filter { it.id == memoryId }.mapTo(LinkedHashSet()) { it.environmentId.orEmpty() }
+        if (environmentId == null && holders.size > 1) {
+            return { latest -> latest.copy(actionErrorMessage = SettingsMemoryPresentation.WHICH_COMPUTER) }
+        }
+        val envId = environmentId ?: holders.singleOrNull().orEmpty()
         return when (val result = service.removeMemoryWithUndo(envId, memoryId)) {
             is M4CResult.Success -> {
                 val (nextSnapshot, backup) = result.value

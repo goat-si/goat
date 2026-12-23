@@ -32,6 +32,8 @@ data class ScheduledTaskRecord(
     val lastRunAt: String? = null,
     val lastRunError: String? = null,
     val nextRunAt: String? = null,
+    /** The thread of the last run, on the routine's own computer. */
+    val lastRunThreadId: String? = null,
 )
 
 data class ScheduledTaskProjectOption(
@@ -59,6 +61,7 @@ data class ScheduledTaskBranchOption(
 data class ScheduledTaskEnvironmentCatalog(
     val environmentId: String,
     val label: String,
+    /** The zone the computer keeps its times in; null when it did not say. */
     val timeZone: String? = "UTC",
     val supportsThreadModes: Boolean = true,
     val canOperate: Boolean = true,

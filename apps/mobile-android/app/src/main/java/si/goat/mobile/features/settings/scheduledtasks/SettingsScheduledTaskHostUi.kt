@@ -60,7 +60,7 @@ import si.goat.mobile.features.settings.localizedSettingsText
 /**
  * RN ScheduledTaskContextSections.tsx fixedRunContext (R14-B10): on a GOAT 2 host the routine runs with its bound
  * thread's model and folder, or the machine's default model in the project folder, so only the project shows, locked
- * once the routine is saved, with that note.
+ * once the routine is saved, with that note, and where the runs go, which the host does keep.
  */
 @Composable
 internal fun ScheduledTaskFixedContext(
@@ -74,31 +74,35 @@ internal fun ScheduledTaskFixedContext(
     val matchedProject = projects.firstOrNull { it.id == draft.projectId }?.title
     val createProjectTitle = matchedProject
         ?: localizedSettingsText(if (projects.isNotEmpty()) "Choose project" else "No projects available")
-    TaskSectionCard(localizedSettingsText("Context")) {
-        if (draft.task != null) {
-            val savedProjectLabel = matchedProject
-                ?: draft.projectId?.takeIf { it.isNotBlank() }
-                ?: localizedSettingsText("Bound thread / default")
-            ScheduledTaskLockedProjectRow(
-                value = savedProjectLabel,
-                lockedBadge = localizedSettingsText("Locked"),
-            )
-        } else {
-            TaskSelectRow(
-                label = "Project",
-                value = createProjectTitle,
-                enabled = !locked,
-                choices = projects.map { TaskMenuChoice(it.id, it.title, it.id == draft.projectId) },
-                onSelect = viewModel::selectProject,
+    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        TaskSectionCard(localizedSettingsText("Context")) {
+            if (draft.task != null) {
+                val savedProjectLabel = matchedProject
+                    ?: draft.projectId?.takeIf { it.isNotBlank() }
+                    ?: localizedSettingsText("Bound thread / default")
+                ScheduledTaskLockedProjectRow(
+                    value = savedProjectLabel,
+                    lockedBadge = localizedSettingsText("Locked"),
+                )
+            } else {
+                TaskSelectRow(
+                    label = "Project",
+                    value = createProjectTitle,
+                    enabled = !locked,
+                    choices = projects.map { TaskMenuChoice(it.id, it.title, it.id == draft.projectId) },
+                    onSelect = viewModel::selectProject,
+                )
+            }
+            HorizontalDivider(color = colors.divider)
+            Text(
+                stringResource(R.string.scheduled_tasks_fixed_context_note),
+                modifier = Modifier.padding(16.dp),
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.foregroundMuted,
             )
         }
-        HorizontalDivider(color = colors.divider)
-        Text(
-            stringResource(R.string.scheduled_tasks_fixed_context_note),
-            modifier = Modifier.padding(16.dp),
-            style = MaterialTheme.typography.bodySmall,
-            color = colors.foregroundMuted,
-        )
+        // A webhook routine is not saved from here, so there is nothing to choose.
+        if (!state.webhookReadOnly) ScheduledTaskDestination(draft, state.fixedThreadModes, enabled = !locked && state.canSave, viewModel)
     }
 }
 

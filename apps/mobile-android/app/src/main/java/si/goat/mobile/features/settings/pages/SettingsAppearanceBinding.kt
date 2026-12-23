@@ -28,6 +28,7 @@ import si.goat.mobile.core.auth.AppPreferences
 import si.goat.mobile.core.auth.AppThemeMode
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.designsystem.theme.GoatAccessibilityColorsStore
 import si.goat.mobile.designsystem.theme.GoatColorTokens
 import si.goat.mobile.designsystem.theme.GoatThemePaletteId
 import si.goat.mobile.designsystem.theme.GoatThemePalettes
@@ -204,10 +205,13 @@ internal fun ComputerThemedApp(client: GoatCoreClient, preferences: AppPreferenc
     val phoneHasOwnTheme = preferences.activeThemeId(darkTheme) != AppPreferences.DEFAULT_THEME_ID ||
         preferences.isMaterialYouActive(darkTheme, Build.VERSION.SDK_INT)
     val tokens = remember(appearance, darkTheme, phoneHasOwnTheme) { computerThemeTokens(appearance, darkTheme, phoneHasOwnTheme) }
-    val colors = tokens ?: LocalGoatColors.current
+    val accessibility by remember(context) { GoatAccessibilityColorsStore.attach(context) }.collectAsStateWithLifecycle()
+    // The phone's own theme below already carries the reader's color choices; a computer's theme gets them here.
+    val shown = remember(tokens, accessibility) { tokens?.let(accessibility::applyTo) }
+    val colors = shown ?: LocalGoatColors.current
     CompositionLocalProvider(LocalGoatColors provides colors, LocalContentColor provides colors.foreground) {
         MaterialTheme(
-            colorScheme = tokens?.toMaterialColorScheme() ?: MaterialTheme.colorScheme,
+            colorScheme = shown?.toMaterialColorScheme() ?: MaterialTheme.colorScheme,
             typography = MaterialTheme.typography,
             content = content,
         )
