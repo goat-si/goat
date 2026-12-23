@@ -35,6 +35,8 @@ import si.goat.mobile.features.settings.bot.syncLiveBotSettings
 import si.goat.mobile.features.settings.pages.ComputerThemeChoice
 import si.goat.mobile.features.settings.pages.SettingsControlIds
 import si.goat.mobile.features.settings.pages.SettingsMutation
+import si.goat.mobile.features.settings.bot.ConnectorDetailsStore
+import si.goat.mobile.features.settings.bot.ConnectorDetails
 
 /**
  * The live service of the client the app shows now. Preview and demo clients resolve to null, so a settings screen
@@ -356,6 +358,7 @@ internal suspend fun LiveSettingsSuiteService.refreshConnectorsImpl(envId: Strin
         cachedConnectorsByEnv.remove(envId)
         cachedApprovalsByEnv.remove(envId)
         cachedConnectorGrantsByEnv.remove(envId)
+        ConnectorDetailsStore.of(this).remove(envId)
         return
     }
     val snapPair = performHostHttp(envId, "GET", "/api/connectors/snapshot")
@@ -366,6 +369,7 @@ internal suspend fun LiveSettingsSuiteService.refreshConnectorsImpl(envId: Strin
             cachedConnectorsByEnv[envId] = parsed.connectors
             cachedApprovalsByEnv[envId] = parsed.approvals
             cachedConnectorGrantsByEnv[envId] = parsed.grants
+            ConnectorDetailsStore.of(this).put(envId, ConnectorDetails.parse(root))
             val hashMap = cachedConnectorSurfaceHashByEnv.computeIfAbsent(envId) { ConcurrentHashMap() }
             hashMap.clear()
             hashMap.putAll(parsed.surfaceHashes)
@@ -612,6 +616,13 @@ internal suspend fun LiveSettingsSuiteService.applyConnectorVaultSecretImpl(
         "Could not save connector secret to host vault.",
     ) { loadSnapshot() }
 }
+
+/** One change to a connector's details, then the connectors as the computer has them now. */
+internal suspend fun LiveSettingsSuiteService.changeConnectorImpl(envId: String, path: String, body: JSONObject): M4CResult<SettingsSuiteSnapshot> =
+    postConnectorHttp(envId, path, body, text(R.string.b25_conn_refused, "The host refused this change.")) {
+        refreshConnectorsImpl(envId)
+        loadSnapshot()
+    }
 
 private suspend fun LiveSettingsSuiteService.postConnectorHttp(
     envId: String,

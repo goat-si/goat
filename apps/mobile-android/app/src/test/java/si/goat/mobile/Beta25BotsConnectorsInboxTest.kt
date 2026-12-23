@@ -690,6 +690,93 @@ class Beta25BotsConnectorsInboxTest {
         assertFalse("The bindings stay as they are", sent.has("botBindings"))
     }
 
+    // ---- GP-06, GP-17, D3-NEW-14, D3-NEW-16: connectors ----
+
+    private fun Live.showConnector() {
+        val linear = connector("linear", "connected").put("customInstructions", "Use the ENG team")
+            .put("accounts", JSONArray(listOf(JSONObject().put("id", "work").put("label", "Work").put("isDefault", true), JSONObject().put("id", "home").put("label", "Home"))))
+        snapshot.put("connectors", JSONArray().put(linear))
+            .put("channels", JSONArray().put(JSONObject().put("platform", "github").put("displayName", "GitHub").put("connected", true)))
+            .put(
+                "connectorTools",
+                JSONObject().put(
+                    "linear",
+                    JSONArray(listOf("list_issues" to "read_only", "create_issue" to "write").map { (name, kind) -> JSONObject().put("toolName", name).put("actionClass", kind) }),
+                ),
+            )
+            .put("toolTiers", JSONArray().put(JSONObject().put("connectorId", "linear").put("toolName", "list_issues").put("tier", "always_allow")))
+    }
+
+    @Test
+    fun gp06_eachToolCanAskOrBeBlocked() = runTest {
+        val live = attachLive()
+        live.showConnector()
+        val ui = renderPage(live, SettingsRoute.CONNECTORS)
+        ui.await("the connector") { ui.has("Tool approvals") }
+        ui.click("Tool approvals")
+        assertTrue("${ui.texts()}", ui.has("create_issue") && ui.has("list_issues"))
+        assertEquals("A write tool cannot run without asking", 1, ui.enabledCount("Always allow"))
+        ui.clickEnabled("Block", index = 1)
+        val blocked = live.posts("/api/connectors/tool-tiers").single()
+        assertEquals(listOf("linear", "create_issue", "blocked"), listOf("connectorId", "toolName", "tier").map(blocked::getString))
+        ui.click("Use current rules")
+        assertTrue("The saved choice of the other tool is removed", live.posts("/api/connectors/tool-tiers").last().isNull("tier"))
+    }
+
+    @Test
+    fun gp06_theDefaultForWriteToolsAccountsAndInstructionsAreChanged() = runTest {
+        val live = attachLive()
+        live.showConnector()
+        val ui = renderPage(live, SettingsRoute.CONNECTORS)
+        ui.await("the connector") { ui.has("Default for write tools") }
+        ui.click("Ask every time")
+        assertEquals("needs_approval", live.posts("/api/connectors/default-write-tier").single().getString("tier"))
+        ui.click("Accounts")
+        ui.click("Set default")
+        val action = live.posts("/api/connectors/update").last().getJSONObject("accountAction")
+        assertEquals("set_default" to "home", action.getString("action") to action.getString("accountId"))
+        ui.click("Custom instructions")
+        assertFalse("Nothing to save yet", ui.isEnabled("Save instructions"))
+        ui.type("Custom instructions", "Use the OPS team")
+        ui.click("Save instructions")
+        assertEquals("Use the OPS team", live.posts("/api/connectors/update").last().getString("customInstructions"))
+    }
+
+    @Test
+    fun gp17_thePageNamesTheComputerItChanges() = runTest {
+        val live = attachLive()
+        live.showConnector()
+        val ui = renderPage(live, SettingsRoute.CONNECTORS)
+        ui.await("the connector") { ui.has("INSTALLED CONNECTORS (1)") }
+        assertTrue("${ui.texts()}", ui.has("Mac Studio"))
+    }
+
+    @Test
+    fun d3new14_gitHubIsConnectedWhenTheComputerSaysSo() = runTest {
+        val live = attachLive()
+        live.showConnector()
+        val ui = renderPage(live, SettingsRoute.CONNECTORS)
+        ui.await("the connector") { ui.has("INSTALLED CONNECTORS (1)") }
+        ui.scrollTo("Open Source Control")
+        assertEquals("GitHub is connected, the other built-ins are not", 3, ui.texts().count { it == "Not connected" })
+    }
+
+    @Test
+    fun d3new16_theWholeAddressFinishesASignIn() = runTest {
+        val live = attachLive()
+        live.showConnector()
+        val ui = renderPage(live, SettingsRoute.CONNECTORS)
+        ui.await("the connector") { ui.has("INSTALLED CONNECTORS (1)") }
+        ui.scrollTo("Sign-in page did not load?")
+        ui.click("Sign-in page did not load?")
+        val address = "http://127.0.0.1:41999/api/mcp/oauth/callback?code=c1&state=st-1&iss=https%3A%2F%2Flinear.app"
+        ui.type("Address from the browser", " $address ")
+        ui.click("Complete sign-in")
+        val sent = live.posts("/api/connectors/oauth/complete").single()
+        assertEquals(address, sent.getString("callbackUrl"))
+        assertEquals(1, sent.length())
+    }
+
     // ---- D1-NEW-19, D1-NEW-20: the bot chat on a slow connection ----
 
     @Test
@@ -1270,6 +1357,16 @@ class Beta25BotsConnectorsInboxTest {
             val action = customActions().lastOrNull { it.label == label } ?: throw AssertionError("No action '$label' in ${actions()}")
             action.action()
             settle()
+        }
+
+        /** Lazy lists compose only what is near the screen, so this moves on until [label] exists. */
+        fun scrollTo(label: String) {
+            repeat(40) { index ->
+                if (texts().any { it == label }) return
+                nodes().firstNotNullOfOrNull { it.config.getOrNull(SemanticsActions.ScrollToIndex)?.action }?.let { runCatching { it(index) } }
+                settle()
+            }
+            throw AssertionError("No '$label' after scrolling; saw ${texts()}")
         }
 
         fun type(fieldLabel: String, text: String) {
