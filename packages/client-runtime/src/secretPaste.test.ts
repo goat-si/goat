@@ -1,0 +1,135 @@
+import { describe, expect, it } from "vite-plus/test";
+
+import {
+  detectPastedSecrets,
+  isKeyShaped,
+  readSingleSecretPaste,
+  scanPastedSecrets,
+  type PastedSecretScanStats,
+} from "./secretPaste.ts";
+
+const body = (length: number) => "aB3dE5gH7jK9mN1pQ2rS4tU6vW8xY0z".repeat(4).slice(0, length);
+const upper = "ABCDEFGH12345678";
+const found = (text: string) =>
+  detectPastedSecrets(text).map((span) => ({
+    kind: span.kind,
+    value: text.slice(span.start, span.end),
+    name: span.suggestedName,
+  }));
+
+describe("detectPastedSecrets", () => {
+  it.each([
+    ["anthropic", "sk-ant-api03-" + body(40)],
+    ["openrouter", "sk-or-v1-" + body(40)],
+    ["openai", "sk-proj-" + body(40)],
+    ["github", "ghp_" + body(36)],
+    ["github", "github_pat_" + body(40)],
+    ["google", "AIza" + body(35)],
+    ["google", "AQ." + body(24) + ".x-" + body(8)],
+    ["slack", "xoxb-1234567890-" + body(24)],
+    ["stripe", "sk_live_" + body(24)],
+    ["aws", "AKIA" + upper],
+    ["groq", "gsk_" + body(48)],
+    ["xai", "xai-" + body(40)],
+    ["npm", "npm_" + body(36)],
+    ["huggingface", "hf_" + body(34)],
+    ["sendgrid", "SG." + body(22) + "." + body(43)],
+    ["linear", "lin_api_" + body(40)],
+  ])("finds a %s key inside a sentence and leaves the full stop", (kind, key) => {
+    expect(found("Use " + key + ". Thanks").map((hit) => [hit.kind, hit.value])).toEqual([[kind, key]]);
+  });
+
+  it("ignores short, embedded and look-alike text", () => {
+    for (const text of [
+      "sk-short",
+      "task-force-one-is-ready-to-go-now",
+      "disk-usage-report-for-the-last-month",
+      "AKIA" + upper + "9",
+      "AKIAlowercaseletters",
+      "MAX_TOKENS=4096000",
+      "KEYBOARD=qwertyuiop",
+      "",
+    ]) {
+      expect(found(text)).toEqual([]);
+    }
+  });
+
+  it("reads quoted, exported, commented and CRLF .env lines", () => {
+    const text = [
+      'export DB_PASSWORD="correct horse battery"',
+      "SESSION_SECRET=s3cr3t-value # rotate monthly",
+      "  API_TOKEN = 'abc123def456'",
+      "PORT=8080",
+    ].join("\r\n");
+    expect(found(text).map((hit) => [hit.name, hit.value])).toEqual([
+      ["DB_PASSWORD", "correct horse battery"],
+      ["SESSION_SECRET", "s3cr3t-value"],
+      ["API_TOKEN", "abc123def456"],
+    ]);
+  });
+
+  it("uses the variable name for a provider key", () => {
+    const key = "sk-ant-" + body(40);
+    expect(found("MY_CLAUDE=" + key)).toEqual([{ kind: "anthropic", value: key, name: "MY_CLAUDE" }]);
+  });
+
+  it("skips references, placeholders and empty values", () => {
+    for (const value of ["", "${OTHER}", "$OTHER_KEY", "<your-key-here>", "[secret:API_KEY]", "vault:API_KEY", "op://a/b/c"]) {
+      expect(found("API_KEY=" + value)).toEqual([]);
+    }
+  });
+
+  it("leaves public variables alone but still catches a private key put in one", () => {
+    const google = "AIza" + body(35);
+    const text = "NEXT_PUBLIC_MAPS_KEY=" + google + "\nVITE_API_KEY=public-value-1\n";
+    const scan = scanPastedSecrets(text);
+    expect(scan.secrets).toEqual([]);
+    expect(scan.publicValues.map((span) => text.slice(span.start, span.end))).toEqual([google, "public-value-1"]);
+    expect(found("VITE_KEY=prefix:sk-ant-" + body(40))).toHaveLength(1);
+  });
+
+  it("never shows a key-shaped variable name as a name", () => {
+    const left = "ghp_" + body(36);
+    const right = "ghp_" + body(36).split("").reverse().join("");
+    const hits = found(left + "=" + right);
+    expect(hits.map((hit) => hit.value)).toEqual([left, right]);
+    for (const hit of hits) expect(hit.name).toBe("GITHUB_TOKEN");
+    expect(isKeyShaped(left)).toBe(true);
+    const plain = detectPastedSecrets(left + "=plain-password-1");
+    expect(plain).toHaveLength(1);
+    expect(plain[0]?.envName).toBeUndefined();
+    expect(JSON.stringify(plain)).not.toContain(left);
+  });
+
+  it.each([
+    ["repeated prefixes", (n: number) => "sk-".repeat(n / 3)],
+    ["repeated assignments", (n: number) => "A_KEY=".repeat(n / 6)],
+    ["one long token", (n: number) => "a".repeat(n)],
+    ["open quotes", (n: number) => 'KEY="\n'.repeat(n / 6)],
+    ["dots", (n: number) => "AQ." + ".".repeat(n)],
+    ["blank lines", (n: number) => "\n".repeat(n)],
+  ])("visits each character a fixed number of times for %s", (_name, build) => {
+    const cost = (size: number) => {
+      const stats: PastedSecretScanStats = { visited: 0 };
+      const text = build(size);
+      scanPastedSecrets(text, stats);
+      return stats.visited / Math.max(1, text.length);
+    };
+    expect(cost(1_200_000)).toBeLessThanOrEqual(6);
+    expect(cost(1_200_000)).toBeLessThanOrEqual(cost(60_000) * 1.05);
+  });
+});
+
+describe("readSingleSecretPaste", () => {
+  it("splits NAME=value and names a bare key", () => {
+    const key = "sk-ant-" + body(40);
+    expect(readSingleSecretPaste("DEPLOY_HOOK=hunter2")).toEqual({ name: "DEPLOY_HOOK", value: "hunter2" });
+    expect(readSingleSecretPaste(" " + key + "\n")).toEqual({ name: "ANTHROPIC_API_KEY", value: key });
+  });
+
+  it("returns null for several secrets, plain text and references", () => {
+    expect(readSingleSecretPaste("A_KEY=abcdef1\nB_KEY=abcdef2")).toBeNull();
+    expect(readSingleSecretPaste("just some words")).toBeNull();
+    expect(readSingleSecretPaste("API_KEY=op://vault/item/field")).toBeNull();
+  });
+});

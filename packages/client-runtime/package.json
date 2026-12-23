@@ -798,6 +798,26 @@
     "./goat2/prompt-suggestions": {
       "types": "./src/goat2/promptSuggestions.ts",
       "default": "./src/goat2/promptSuggestions.ts"
+    },
+    "./secret-paste": {
+      "types": "./src/secretPaste.ts",
+      "default": "./src/secretPaste.ts"
+    },
+    "./secret-pending-keys": {
+      "types": "./src/secretPendingKeys.ts",
+      "default": "./src/secretPendingKeys.ts"
+    },
+    "./secret-request-drafts": {
+      "types": "./src/secretRequestDrafts.ts",
+      "default": "./src/secretRequestDrafts.ts"
+    },
+    "./secret-request-extras": {
+      "types": "./src/secretRequestExtras.ts",
+      "default": "./src/secretRequestExtras.ts"
+    },
+    "./secret-request-presentation": {
+      "types": "./src/secretRequestPresentation.ts",
+      "default": "./src/secretRequestPresentation.ts"
     }
   },
   "scripts": {
