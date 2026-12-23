@@ -95,7 +95,7 @@ Plan audit (independent, claude-opus-5-6 high): GO-WITH-FIXES, 0 P0/P1, 6 P2, 4 
 
 Final review of d3d9d59dae (independent, claude-opus-5-6 high): GO-WITH-FIXES, 0 P0/P1, 2 P2, 2 P3, all fixed (decision 11,
 one test race, one wrong count here). Closure round on 72220635f1: PASS, 2 P3. One is fixed (the index comparison is now
-exact and in order); the other is the first open gap below.
+exact and in order); the other is the first open gap below. Last check on b04a704180: PASS, no findings.
 
 New tests: `semantic/tests.rs` (3: reuse, delete, model change, old index, damaged index, forget), `onnx_backend/tests.rs`
 (2: the thread choice, and the thread count of a child process with a real ONNX session), `service/vector_build/tests.rs`
@@ -110,14 +110,17 @@ Real worker (`goat2-host --memory-embed-worker`, dev build, installed model, M4 
 sampled every 0.5 s): full index 22.3 s and 21.8 s at about 103% CPU (4 threads before: about 320%). Worker footprint
 188 MB loaded, 328 MB after the index, and no process after the unload. One edited page is a few chunks at about 60 chunks/s.
 
-Commands on the merged tree (base 79e44965b7):
-- `cargo test -p goat2-memory --features semantic-onnx`, `cargo test -p goat2-host-memory -p goat2-contracts`
-- `cargo clippy -p goat2-memory -p goat2-host-memory -p goat2-contracts --all-targets -- -D warnings`, and
-  `-p goat2-memory --features semantic-onnx`
+Commands on b04a704180 (base bb37e4840f), all exit 0:
+- `cargo test -p goat2-memory --features semantic-onnx` (196 passed), `cargo test -p goat2-host-memory` (399 passed),
+  `cargo test -p goat2-contracts`
+- `cargo clippy --all-targets -- -D warnings` for `-p goat2-memory -p goat2-host-memory -p goat2-contracts`, and with
+  `--features semantic-onnx` for `goat2-memory` and `goat2-host-memory`; `cargo check -p goat2-host --tests`
 - `cargo fmt --all --check`, `python3 scripts/check-layers.py --manifests`, `node scripts/check-discipline.ts origin/goat2 HEAD`
-- `pnpm check:ratchets`: every GOAT ratchet passes. The `ts-orphan-exports-and-stubs` seam is 221 / 211 on the base; the ten
-  extra exports are in `packages/goat2-client/runtime/state/` (#7104), which this change does not touch.
+  (0 findings), `pnpm check:ratchets`
+- `memoryFeed.test.ts` in `packages/goat2-client` (13 passed)
 
+Web memory tests (`src/host/memory.test.ts`, `src/settings/memory`): 153 passed in 24 files. NOT RUN: the 2 browser-mode files
+there (no Playwright browser on the machine); no web file changed.
 NOT RUN: Linux and Windows worker runs (nice value, `BELOW_NORMAL_PRIORITY_CLASS`). NOT RUN: the reporting Mac's live vault.
 NOT RUN: `cargo test --workspace` (crate-scoped).
 
