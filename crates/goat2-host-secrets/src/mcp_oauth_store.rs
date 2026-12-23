@@ -690,6 +690,14 @@ impl McpOAuthTokenStore {
             .map(Some)
     }
 
+    /// Whether a connector vault slot is filled. The secret stays sealed.
+    pub fn has_sealed_connector_secret(&self, slot_key: &str) -> Result<bool, StoreError> {
+        self.ensure_unlocked()?;
+        Ok(self
+            .sealed_item(&format!("{CONNECTOR_PREFIX}{slot_key}"))?
+            .is_some())
+    }
+
     fn key(&self) -> Result<&LessSafeKey, StoreError> {
         if let Some(key) = self.key.get() {
             return Ok(key);

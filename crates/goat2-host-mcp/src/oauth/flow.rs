@@ -1120,11 +1120,11 @@ impl McpOAuthBroker {
         Ok(())
     }
 
-    /// Whether a connector vault slot holds a readable secret. The value never leaves the store.
+    /// Whether a connector vault slot is filled. The secret is not opened to find out.
     pub fn has_sealed_connector_secret(&self, slot_key: &str) -> bool {
         self.store
-            .load_sealed_connector_secret(slot_key)
-            .is_ok_and(|secret| secret.is_some_and(|value| !value.is_empty()))
+            .has_sealed_connector_secret(slot_key)
+            .unwrap_or(false)
     }
 
     /// Maximum retention for an undeliverable pending RFC 7009 revocation (7 days).
