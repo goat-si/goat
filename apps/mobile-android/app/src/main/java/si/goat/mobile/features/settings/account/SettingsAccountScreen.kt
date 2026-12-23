@@ -70,7 +70,8 @@ import si.goat.mobile.features.settings.TemporaryWebSessionAlerts
 import si.goat.mobile.features.settings.SettingsAccountState
 import si.goat.mobile.features.settings.SettingsActions
 import si.goat.mobile.features.settings.SettingsRoute
-import si.goat.mobile.features.settings.SettingsSuiteLoadState
+import si.goat.mobile.features.settings.localizedSettingsText
+import si.goat.mobile.features.settings.snapshotFor
 import si.goat.mobile.features.settings.SettingsSuiteViewModel
 import si.goat.mobile.features.settings.SettingsTarget
 
@@ -85,7 +86,7 @@ internal fun SettingsAccountScreen(
     actions: SettingsActions,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    val snapshot = (state.loadState as? SettingsSuiteLoadState.Loaded)?.snapshot ?: return
+    val snapshot = state.snapshotFor(SettingsRoute.ACCOUNT) ?: return
     val primaryEnv = SettingsAccountDeletion.primaryEnvironment(snapshot.environments)
     val account = snapshot.account
 
@@ -233,7 +234,7 @@ private fun TemporaryWebLoginAlertCard(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Icons.Outlined.WarningAmber, contentDescription = null, tint = colors.danger, modifier = Modifier.size(16.dp))
                 Text(
-                    if (ko) "새 임시 웹 세션이 시작됐어요" else "New temporary web session started",
+                    if (ko) "새 임시 웹 세션이 시작됐어요" else localizedSettingsText("New temporary web session started"),
                     style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
                     color = colors.danger,
                 )
@@ -246,7 +247,7 @@ private fun TemporaryWebLoginAlertCard(
                 label = when {
                     revoking -> stringResource(R.string.settings_suite_account_revoking)
                     ko -> "지금 해제"
-                    else -> "Revoke now"
+                    else -> localizedSettingsText("Revoke now")
                 },
                 destructive = true,
                 enabled = enabled,
@@ -365,13 +366,13 @@ private fun AccountErrorCard(message: String, loading: Boolean, onRetry: () -> U
                 Icon(Icons.Outlined.WarningAmber, contentDescription = null, tint = colors.danger, modifier = Modifier.size(16.dp))
                 SelectionContainer {
                     Text(
-                        message,
+                        localizedSettingsText(message),
                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                         color = colors.danger,
                     )
                 }
             }
-            AutomationPillButton(label = "Retry", enabled = !loading, onClick = onRetry)
+            AutomationPillButton(label = localizedSettingsText("Retry"), enabled = !loading, onClick = onRetry)
         }
     }
 }
@@ -389,19 +390,23 @@ private fun AccountDeletedBannerCard(account: SettingsAccountState) {
     ) {
         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
-                "Account deleted",
+                localizedSettingsText("Account deleted"),
                 style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
                 color = colors.foreground,
             )
             Text(
-                "Your GOAT Cloud account has been permanently deleted. Local projects and threads on your computer were kept.",
+                localizedSettingsText("Your GOAT Cloud account has been permanently deleted. Local projects and threads on your computer were kept."),
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.foregroundMuted,
             )
             if (account.partialWarnings.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     account.partialWarnings.forEach { warn ->
-                        Text(SettingsAccountFormat.warningLine(warn), style = MaterialTheme.typography.bodySmall, color = colors.danger)
+                        // "Step: detail", translated in its two parts.
+                        val step = SettingsAccountDeletion.stepLabel(warn.step)
+                        val detail = SettingsAccountFormat.warningLine(warn).removePrefix("$step: ")
+                        val line = "${localizedSettingsText(step)}: ${localizedSettingsText(detail)}"
+                        Text(line, style = MaterialTheme.typography.bodySmall, color = colors.danger)
                     }
                 }
             }
@@ -464,7 +469,7 @@ private fun AccountSignedInIdentityCard(
             HorizontalDivider(thickness = GoatLayout.HairlineWidth, color = colors.divider)
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Account ID", style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp), color = colors.foregroundMuted)
+                    Text(localizedSettingsText("Account ID"), style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp), color = colors.foregroundMuted)
                     Spacer(Modifier.width(8.dp))
                     Text(
                         account.maskedAccountId(revealed),
@@ -477,7 +482,7 @@ private fun AccountSignedInIdentityCard(
                     IconButton(onClick = onToggleReveal, modifier = Modifier.size(36.dp)) {
                         Icon(
                             imageVector = if (revealed) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                            contentDescription = if (revealed) "Hide account ID" else "Show account ID",
+                            contentDescription = localizedSettingsText(if (revealed) "Hide account ID" else "Show account ID"),
                             tint = colors.foregroundMuted,
                             modifier = Modifier.size(18.dp),
                         )
@@ -492,18 +497,18 @@ private fun AccountSignedInIdentityCard(
                     ) {
                         Icon(
                             imageVector = if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
-                            contentDescription = "Copy account ID",
+                            contentDescription = localizedSettingsText("Copy account ID"),
                             tint = colors.foregroundMuted,
                             modifier = Modifier.size(18.dp),
                         )
                     }
                 }
-                AccountKeyValueRow("Provider", SettingsAccountFormat.providerLabel(account.providerLabel))
+                AccountKeyValueRow(localizedSettingsText("Provider"), SettingsAccountFormat.providerLabel(account.providerLabel))
                 if (account.hasEarlyAccess) {
-                    AccountKeyValueRow("Early access & relay", account.plan.label)
+                    AccountKeyValueRow(localizedSettingsText("Early access & relay"), localizedSettingsText(account.plan.label))
                 }
-                AccountKeyValueRow("Mesh binding", if (account.meshBound) "Bound to account" else "Not bound")
-                AccountKeyValueRow("Paired machine", machineLabel)
+                AccountKeyValueRow(localizedSettingsText("Mesh binding"), localizedSettingsText(if (account.meshBound) "Bound to account" else "Not bound"))
+                AccountKeyValueRow(localizedSettingsText("Paired machine"), machineLabel)
             }
         }
     }

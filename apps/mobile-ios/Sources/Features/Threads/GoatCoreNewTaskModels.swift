@@ -64,6 +64,9 @@ public struct NewTaskProjectOption: Identifiable, Sendable, Equatable, Hashable,
     public var cloneState: CloneState
     /// The model the project prefers for new threads (RN project default, `new-task-flow-provider.tsx:376-391`).
     public var defaultModelID: String?
+    /// The project's own Local or New worktree default; nil when it has none, which starts in Local (web
+    /// newThreadDraft.ts:204-215).
+    public var defaultWorkspaceMode: NewTaskWorkspaceMode?
 
     public init(
         id: String,
@@ -76,7 +79,8 @@ public struct NewTaskProjectOption: Identifiable, Sendable, Equatable, Hashable,
         isScratch: Bool = false,
         isArchived: Bool = false,
         cloneState: CloneState = .none,
-        defaultModelID: String? = nil
+        defaultModelID: String? = nil,
+        defaultWorkspaceMode: NewTaskWorkspaceMode? = nil
     ) {
         self.id = id
         self.environmentId = environmentId
@@ -89,6 +93,7 @@ public struct NewTaskProjectOption: Identifiable, Sendable, Equatable, Hashable,
         self.isArchived = isArchived
         self.cloneState = cloneState
         self.defaultModelID = defaultModelID
+        self.defaultWorkspaceMode = defaultWorkspaceMode
     }
 }
 
@@ -112,19 +117,23 @@ public struct NewTaskContextSnapshot: Sendable, Equatable {
     public var supportsAttachmentImport: Bool
     /// RN attachment count limit per provider; nil when the host gives none.
     public var maxAttachments: Int?
+    /// The first machine did not answer yet, or a connected one did not send its projects yet. Links wait for that.
+    public var isAwaitingMachines: Bool
 
     public init(
         environments: [NewTaskEnvironmentOption] = [],
         projects: [NewTaskProjectOption] = [],
         modelsByEnvironment: [String: NewTaskEnvironmentModels] = [:],
         supportsAttachmentImport: Bool = false,
-        maxAttachments: Int? = nil
+        maxAttachments: Int? = nil,
+        isAwaitingMachines: Bool = false
     ) {
         self.environments = environments
         self.projects = projects
         self.modelsByEnvironment = modelsByEnvironment
         self.supportsAttachmentImport = supportsAttachmentImport
         self.maxAttachments = maxAttachments
+        self.isAwaitingMachines = isAwaitingMachines
     }
 
     public func environment(_ id: String?) -> NewTaskEnvironmentOption? {

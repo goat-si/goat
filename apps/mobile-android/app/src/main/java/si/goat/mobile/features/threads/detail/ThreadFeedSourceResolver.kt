@@ -23,8 +23,21 @@ import si.goat.mobile.features.threads.artifactsByRun
 /** RN `threadActivity.ts:793-1023`: legacy snapshots are represented as runless turns without known timing. */
 object ThreadFeedSourceResolver {
     fun resolve(snapshot: ThreadDetailSnapshot): ThreadFeedSource =
-        resolve(snapshot.feed, snapshot.items, snapshot.isStreaming, snapshot.runBoundaries)
+        resolve(snapshot.feed, withoutWaitingMessages(snapshot), snapshot.isStreaming, snapshot.runBoundaries)
             .copy(outbox = snapshot.outbox)
+
+    /**
+     * The log line that accepts a message also makes a feed item. While the message waits in the computer's queue, only its
+     * queue row shows it, under the same id. Its turn takes it out of the queue, and then it is a message (web `projectThread.ts:8`).
+     * A steer leaves the queue at once and keeps its place between the replies.
+     */
+    private fun withoutWaitingMessages(snapshot: ThreadDetailSnapshot): List<ThreadFeedItem> {
+        val waiting = snapshot.outbox.mapNotNullTo(HashSet()) { entry ->
+            entry.id.takeIf { !entry.isInternalDelivery && !entry.intent.isSteer && ThreadControlCoordinator.isServerQueuedInputId(it) }
+        }
+        if (waiting.isEmpty()) return snapshot.items
+        return snapshot.items.filterNot { it.kind == ThreadMessageKind.USER && it.id in waiting }
+    }
 
     /** #6558 pages are newest first. Use run boundaries for timing and never render request payloads as prose. */
     fun resolve(

@@ -233,14 +233,14 @@ fn count_hosts(tokens: &Toks, aliases: &SensitiveAliases) -> Vec<u32> {
             Some(name) if is_dot(before) => {
                 (aliases.doc_props.contains(name) || aliases.global_props.contains(name))
                     && !reads_on(i + 1)
-                    && tokens.get(i + 1) != Some(&EvalTok::Cmp)
+                    && tokens.get(i + 1) != Some(&EvalTok::Compare)
             }
             Some(_) if !is_key => {
                 let walk = walk_host_chain(tokens, i, tokens.len(), aliases, None, None);
                 is_host(walk.kind)
                     && !reads_on(walk.cur)
-                    && tokens.get(walk.cur) != Some(&EvalTok::Cmp)
-                    && before != Some(&EvalTok::Cmp)
+                    && tokens.get(walk.cur) != Some(&EvalTok::Compare)
+                    && before != Some(&EvalTok::Compare)
             }
             _ => false,
         };
@@ -294,7 +294,7 @@ fn enumerator_use(
         } else {
             call_paren_at(tokens, next).is_some()
                 || is_type_tested(tokens, i, next)
-                || before == Some(&EvalTok::Cmp)
+                || before == Some(&EvalTok::Compare)
         };
         return if inert {
             EnumeratorUse::Neither

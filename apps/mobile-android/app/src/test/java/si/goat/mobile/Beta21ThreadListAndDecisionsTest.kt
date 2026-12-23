@@ -81,7 +81,6 @@ import si.goat.mobile.features.threads.list.setThreadParentOnHost
 import si.goat.mobile.features.threads.list.threadGroupCards
 import si.goat.mobile.features.threads.list.threadsHiddenUnderBots
 import si.goat.mobile.features.threads.list.ThreadsGroupsMount
-import si.goat.mobile.features.threads.list.threadsAttentionRows
 import si.goat.mobile.features.threads.list.withHostAccess
 import si.goat.mobile.features.threads.list.withManualUnread
 import si.goat.mobile.features.threads.detail.ThreadDraftStore
@@ -202,7 +201,7 @@ class Beta21ThreadListAndDecisionsTest {
             ThreadGroupsSection(
                 state = controller.groupsState.value,
                 cards = listOf(ThreadGroupCardInfo("env_1::thr_1", "env_1", "Fix the build", ThreadListStatus.WORKING)),
-                onOpenThread = {}, onToggleCollapse = {}, onToggleBoard = {}, onCreateGroup = {},
+                onOpenThread = {}, onToggleCollapse = {}, onToggleBoard = {},
                 onRenameGroup = { _, _, _ -> }, onMoveGroup = { _, _ -> }, onDeleteGroup = { _, _ -> },
                 onForceStop = { _, _, _ -> },
             )
@@ -287,41 +286,22 @@ class Beta21ThreadListAndDecisionsTest {
 
     private fun liveMount(controller: ThreadGroupsAndAttentionController, cards: List<ThreadGroupCardInfo>, canEdit: Boolean = true, onOpen: (String, String) -> Unit = { _, _ -> }): @Composable () -> Unit = {
         val groups by controller.groupsState.collectAsState()
-        val attention by controller.attentionState.collectAsState()
-        val threads = cards.map { summary(it.threadId, it.machineId.orEmpty()).copy(title = it.title.orEmpty(), threadStatus = it.status) }
-        val mount = ThreadsGroupsMount(
-            machines = listOf(ThreadsListGroupsMountState(controller, groups, attention, cards, canEdit, environmentId = "env_1")),
-            attention = threadsAttentionRows(mapOf("env_1" to attention), threads, emptyMap()),
-        )
-        LazyColumn { with(mount) { header(onOpen) } }
+        val mount = ThreadsGroupsMount(listOf(ThreadsListGroupsMountState(controller, groups, cards, canEdit, environmentId = "env_1")))
+        LazyColumn { with(mount) { sections(onOpen) } }
     }
 
     @Test
-    fun tappingCreateGroupSendsTheFirstGroupToTheHost() {
-        val client = LiveShapedClient(PreviewGoatCoreClient()) {
-            CoreValueResult.Success(JSONObject().put("threadGroup", groupJson("g1")).toString())
-        }
-        val controller = ThreadGroupsAndAttentionController(client, "env_1", CoroutineScope(Dispatchers.Unconfined))
-        controller.onHostFrame(groupsFrame())
-        Screen(liveMount(controller, emptyList())).use { screen ->
-            screen.tap("Create group")
-            screen.type("Release train")
-            screen.tap("Create")
-            val (op, input) = orchestrationInputs(client).single()
-            assertEquals("create_group", op)
-            assertEquals("Release train", input.getString("title"))
-            screen.awaitText("Group g1")
-            assertFalse("The entry leaves once a group exists", screen.texts().contains("Create group"))
-        }
-    }
-
-    @Test
-    fun createGroupStaysHiddenUntilTheHostSendsItsGroupsAndForAReadOnlyPhone() = runTest {
+    fun aRowOffersTheFirstGroupOnceTheHostSentItsGroupsAndOnlyWhenThePhoneMayChangeThem() = runTest {
         val controller = ThreadGroupsAndAttentionController(LiveShapedClient(PreviewGoatCoreClient()), "env_1", this)
-        assertFalse(composeTexts(liveMount(controller, emptyList())).contains("Create group"))
+        val thread = summary("env_1::thr_1", "env_1")
+        fun offeredOn(canEdit: Boolean = true) = ThreadsGroupsMount(
+            listOf(ThreadsListGroupsMountState(controller, controller.groupsState.value, emptyList(), canEdit, environmentId = "env_1")),
+        ).rowGroups(thread, null, ThreadHostAccessSnapshot()).creationEnvironmentId
+        assertNull("The host has not sent its groups", offeredOn())
         controller.onHostFrame(groupsFrame())
-        assertTrue(composeTexts(liveMount(controller, emptyList())).contains("Create group"))
-        assertFalse(composeTexts(liveMount(controller, emptyList(), canEdit = false)).contains("Create group"))
+        assertEquals("env_1", offeredOn())
+        assertNull("A read-only phone", offeredOn(canEdit = false))
+        assertEquals("No group, nothing drawn", emptyList<String>(), composeTexts(liveMount(controller, emptyList())))
     }
 
     // ---- P2-101: group members ----
@@ -744,18 +724,6 @@ class Beta21ThreadListAndDecisionsTest {
         assertFalse("Coming back from another thread opens it again", "env_1::thr_1" in draw("thr_1", entry))
         ManualUnreadThreads.mark("env_1::thr_1", 3_000L)
         assertFalse("A new entry opens it", "env_1::thr_1" in draw("thr_1", ViewModelStore()))
-    }
-
-    @Test
-    fun theAttentionStripOpensTheThreadByThePhonesId() {
-        val controller = ThreadGroupsAndAttentionController(LiveShapedClient(PreviewGoatCoreClient()), "env_1", CoroutineScope(Dispatchers.Unconfined))
-        val event = JSONObject().put("eventId", "ev_1").put("botId", "bot_1").put("botName", "Scout").put("threadId", "thr_1")
-            .put("kind", "needs_input").put("sequence", 1L).put("occurredAt", "2199-01-01T00:00:00Z")
-        controller.onHostFrame(JSONObject().put("type", "attention").put("subId", "s2").put("events", JSONArray().put(event)))
-        val cards = listOf(ThreadGroupCardInfo("env_2::thr_1", "env_2", "Other", ThreadListStatus.READY), ThreadGroupCardInfo("env_1::thr_1", "env_1", "Mine", ThreadListStatus.READY))
-        val opened = mutableListOf<Pair<String, String>>()
-        Screen(liveMount(controller, cards) { environmentId, threadId -> opened += environmentId to threadId }).use { it.tap("Scout") }
-        assertEquals(listOf("env_1" to "env_1::thr_1"), opened)
     }
 
     @Test

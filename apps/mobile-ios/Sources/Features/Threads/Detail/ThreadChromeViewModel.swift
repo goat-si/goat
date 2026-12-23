@@ -24,6 +24,10 @@ public final class ThreadChromeViewModel {
     public private(set) var findViewModel: ConversationFindViewModel?
     /// Non-nil while the Board sheet is up.
     public var boardViewModel: ThreadBoardViewModel?
+    /// Non-nil while the Computer use history sheet is up.
+    var computerUseHistory: ThreadComputerUseHistoryModel?
+    private var isReadingMenus = false
+    private var needsMenuRead = false
     /// An alert RN shows from the Git quick action.
     public var alert: ThreadChromeAlert?
     /// The terminals waiting for the user's confirmation before they close (RN `confirmTerminalClose`).
@@ -79,14 +83,47 @@ public final class ThreadChromeViewModel {
             snapshot = loaded
             applySyncedDetailSideChat()
             lastLoadError = nil
-            if !snapshot.isDraft, !snapshot.isRemoteMachineThread, let boardService {
+            // A thread on another computer asks that computer, as the Board itself does (RN `useMobileBoard.ts:57-60`).
+            if !snapshot.isDraft, let boardService {
                 if let boardEntry = await probeBoardEntry(boardService: boardService), !Task.isCancelled {
                     snapshot.board = boardEntry
                 }
             }
+            await refreshTerminals()
         } catch {
             lastLoadError = error.localizedDescription
         }
+    }
+
+    /// Asks the host which terminals the thread has. A refusal keeps what the phone already knows.
+    private func refreshTerminals() async {
+        guard !snapshot.isDraft, snapshot.canOpenTerminal, let live = try? await mobileLiveClient(client),
+              (try? await live.loadTerminalSnapshot(threadID: threadID)) != nil else { return }
+        await refreshMenus()
+    }
+
+    /// Takes the project scripts and terminals the host last sent. Runs on every workspace change, so it reads off the main
+    /// actor, asks the host nothing, and folds changes that arrive meanwhile into one more read.
+    func refreshMenus() async {
+        guard !snapshot.isDraft, snapshot.canOpenTerminal, let live = ThreadDetailViewModel.readyLiveClient(client) else { return }
+        if isReadingMenus {
+            needsMenuRead = true
+            return
+        }
+        isReadingMenus = true
+        defer { isReadingMenus = false }
+        repeat {
+            needsMenuRead = false
+            guard let menus = await Self.menus(of: threadID, projectID: snapshot.projectId, client: live) else { return }
+            if snapshot.projectScripts != menus.projectScripts { snapshot.projectScripts = menus.projectScripts }
+            if snapshot.terminalSessions != menus.terminalSessions { snapshot.terminalSessions = menus.terminalSessions }
+        } while needsMenuRead
+    }
+
+    private nonisolated static func menus(
+        of threadID: String, projectID: String?, client: LiveGoatCoreClient
+    ) async -> ThreadChromeMenus? {
+        client.threadChromeMenus(threadID: threadID, knownProjectID: projectID)
     }
 
     /// Side-effect-free board availability probe: on live hosts sends a read-only `board_action`
@@ -96,12 +133,11 @@ public final class ThreadChromeViewModel {
         boardService: any ThreadBoardServiceProtocol
     ) async -> ThreadBoardEntrySummary? {
         if let live = try? await mobileLiveClient(client) {
-            guard let (envID, rawThreadID) = try? live.resolveEnvironmentAndThread(scopedOrRawThreadID: threadID) else {
-                return nil
-            }
-            let params = LiveGoatCoreClientProjections.encodeJSON([
-                "action": ["action": "list_for_thread", "threadId": rawThreadID],
-            ])
+            guard let route = try? live.resolveDevSurfaceThreadRoute(scopedOrRawThreadID: threadID) else { return nil }
+            let envID = route.transportEnvID
+            var payload: [String: Any] = ["action": ["action": "list_for_thread", "threadId": route.rawThreadID]]
+            if let machine = route.remoteMachine { payload["machine"] = machine.wireObject }
+            let params = LiveGoatCoreClientProjections.encodeJSON(payload)
             let raw = (try? await live.performCanonicalRPC(
                 environmentID: envID,
                 method: "board_action",
@@ -113,7 +149,8 @@ public final class ThreadChromeViewModel {
                 live.frames.botSettings.boardEvents.cachedSnapshot(environmentID: envID, boardID: boardID)
             }
         }
-        guard let board = try? await boardService.fetchBoard(threadID: threadID) else {
+        // Only the live client can ask the other computer; any other service would answer for this one.
+        guard !snapshot.isRemoteMachineThread, let board = try? await boardService.fetchBoard(threadID: threadID) else {
             return nil
         }
         let needsYou = board.posts.filter { $0.needsAttention && !$0.isStaleAttention }.count
@@ -172,6 +209,7 @@ public final class ThreadChromeViewModel {
         kinds.insert(.copyThread)
         kinds.insert(.findInThread)
         kinds.insert(.closeTerminals)
+        kinds.insert(.openComputerUseHistory)
         if client is any GoatThreadOpsControlClientProtocol {
             kinds.insert(.revertCheckpoint)
         }
@@ -239,6 +277,8 @@ public final class ThreadChromeViewModel {
         case .openBoard:
             guard let boardService, snapshot.board != nil else { return }
             boardViewModel = ThreadBoardViewModel(threadID: threadID, service: boardService)
+        case .openComputerUseHistory:
+            computerUseHistory = ThreadComputerUseHistoryModel(threadID: threadID, client: client)
         case .gitQuickAction:
             alert = destinations.perform(
                 ThreadGitMenuLogic.quickIntent(for: snapshot),

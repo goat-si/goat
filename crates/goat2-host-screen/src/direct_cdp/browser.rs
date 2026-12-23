@@ -275,10 +275,9 @@ impl Browser {
         deadline: Instant,
     ) -> Result<Arc<Context>, OpenError> {
         let grants = LoopbackGrants::default();
-        let proxy_grants = grants.clone();
         let proxy = EgressProxy::start(ProxyConfig {
             allow_loopback: self.egress.allow_loopback,
-            authorize_loopback: Some(Arc::new(move |_host: &str, _port: u16| proxy_grants.any())),
+            authorize_loopback: Some(grants.proxy_authorizer()),
             policy: self.policy.clone(),
             lookup: None,
         })

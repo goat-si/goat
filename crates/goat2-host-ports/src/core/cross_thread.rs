@@ -188,12 +188,20 @@ pub fn is_full_access_remote_launch_user_card(card: &ThreadCard, in_plan_mode: b
 /// every `LogEvent::InputSteering` and `LogEvent::InputDelivered` for `run_id` also resolves to a
 /// person-authored `LogEvent::InputAccepted`.
 pub fn is_person_driven_run_in_log(lines: &[LogLine], run_id: &RunId) -> bool {
+    is_person_driven_run(lines.iter().map(|line| &line.event), run_id)
+}
+
+/// [is_person_driven_run_in_log] over the log's events, in log order.
+pub fn is_person_driven_run<'a>(
+    events: impl Iterator<Item = &'a LogEvent> + Clone,
+    run_id: &RunId,
+) -> bool {
     let mut accepted: HashMap<&InputId, &InputAccepted> = HashMap::new();
     let mut started_ids: Option<&[InputId]> = None;
     let mut started_count: usize = 0;
 
-    for line in lines {
-        match &line.event {
+    for event in events.clone() {
+        match event {
             LogEvent::InputAccepted(input) => {
                 accepted.insert(&input.input_id, input);
             }
@@ -222,8 +230,8 @@ pub fn is_person_driven_run_in_log(lines: &[LogLine], run_id: &RunId) -> bool {
     if !ids.iter().all(is_person) {
         return false;
     }
-    for line in lines {
-        match &line.event {
+    for event in events {
+        match event {
             LogEvent::InputSteering(steer)
                 if steer.run_id == *run_id && !is_person(&steer.input_id) =>
             {
@@ -238,6 +246,35 @@ pub fn is_person_driven_run_in_log(lines: &[LogLine], run_id: &RunId) -> bool {
         }
     }
     true
+}
+
+/// Whether a person's inputs started `run_id`, as `thread.send` asks it: every input its first
+/// `run.started` names was accepted from the person's side and not created by an agent or a system.
+/// Looser than [is_person_driven_run]: later starts of the run, steered inputs, the sender thread
+/// and the input kind do not count, and one matching acceptance of an input is enough.
+pub fn is_person_started_run<'a>(
+    events: impl Iterator<Item = &'a LogEvent> + Clone,
+    run_id: &RunId,
+) -> bool {
+    let ids = events.clone().find_map(|event| match event {
+        LogEvent::RunStarted(start) if start.run_id == *run_id => Some(&start.input_ids),
+        _ => None,
+    });
+    let from_person = |id: &InputId| {
+        events.clone().any(|event| match event {
+            LogEvent::InputAccepted(input) => {
+                id == &input.input_id
+                    && input.from == InputSource::User
+                    && !matches!(input.created_by, Some(Actor::Agent | Actor::System))
+                    && !matches!(
+                        input.creation_source,
+                        Some(CreationSource::Mcp | CreationSource::Server)
+                    )
+            }
+            _ => false,
+        })
+    };
+    ids.is_some_and(|ids| !ids.is_empty() && ids.iter().all(from_person))
 }
 
 #[cfg(test)]

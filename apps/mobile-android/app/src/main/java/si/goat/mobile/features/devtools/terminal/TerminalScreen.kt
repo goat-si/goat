@@ -323,7 +323,7 @@ private fun ThreadTerminalScreen(
     }
 
     val openNewTerminalLabel = stringResource(R.string.threads_terminals_open_new)
-    val disableLineWrapLabel = stringResource(R.string.rich_code_disable_line_wrap)
+    val lineWrapLabel = stringResource(R.string.b23_terminal_line_wrap)
     val clearScrollbackLabel = stringResource(R.string.terminal_clear_scrollback)
     val config = LocalConfiguration.current
     val activeLocale = remember(config) { if (!config.locales.isEmpty) config.locales[0] ?: java.util.Locale.getDefault() else java.util.Locale.getDefault() }
@@ -339,7 +339,7 @@ private fun ThreadTerminalScreen(
         canOperate,
         rawOutput,
         openNewTerminalLabel,
-        disableLineWrapLabel,
+        lineWrapLabel,
         clearScrollbackLabel,
         activeLocale,
     ) {
@@ -431,7 +431,7 @@ private fun ThreadTerminalScreen(
                         ),
                         GoatMenuAction(
                             id = "terminal-wrap",
-                            title = if (state.softWrapEnabled) disableLineWrapLabel else "Enable line wrap",
+                            title = lineWrapLabel,
                             icon = Icons.AutoMirrored.Rounded.WrapText,
                             enabled = hasActiveSession,
                             selected = state.softWrapEnabled,

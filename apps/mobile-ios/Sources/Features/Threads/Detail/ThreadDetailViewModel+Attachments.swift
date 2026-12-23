@@ -128,6 +128,7 @@ extension ThreadDetailViewModel {
         if Self.isImageAttachment(fileName: attachment.fileName, mimeType: attachment.mimeType) {
             let itemBytes = Self.attachmentByteSize(for: attachment)
             if itemBytes > Self.maxImageAttachmentBytes {
+                if resizeAndStage(attachment) { return }
                 sendErrorMessage = Self.imageSizeLimitErrorMessage(fileName: attachment.fileName, isKorean: isKo)
                 return
             }
@@ -145,6 +146,30 @@ extension ThreadDetailViewModel {
             }
         }
         stagedAttachments.append(attachment)
+    }
+
+    /// Stages a smaller copy of an image over the limit (a pasted one). False when the file is not an image it can resize.
+    private func resizeAndStage(_ attachment: ComposerAttachmentItem) -> Bool {
+        guard let url = URL(string: attachment.localURI), url.isFileURL, ComposerImageFit.canResize(url) else { return false }
+        let owned = ownedStagedFileURLsByID.removeValue(forKey: attachment.id)
+        let isKorean = GoatL10n.isKoreanLocale(GoatL10n.activeLocale)
+        beginStagingOperation()
+        pendingStagingTasks.append(Task { @MainActor [weak self] in
+            let result = await Task.detached(priority: .userInitiated) {
+                let result = Self.copyScopedAttachmentsToStaging(
+                    inputs: [ScopedAttachmentURL(url: url, didStartScope: false)], stagingDirectory: nil, isKorean: isKorean
+                )
+                if let owned { try? FileManager.default.removeItem(at: owned) }
+                return result
+            }.value
+            guard let self else {
+                for copy in result.ownedURLsByID.values { try? FileManager.default.removeItem(at: copy) }
+                return
+            }
+            self.applyStagingResult(result)
+            self.endStagingOperation()
+        })
+        return true
     }
 
     /// Production file-picker entry point called by `ThreadComposerComponents.fileImporter`.
@@ -361,10 +386,15 @@ extension ThreadDetailViewModel {
                 continue
             }
 
-            let sanitizedName = url.lastPathComponent.replacingOccurrences(of: "/", with: "_")
-            let mimeType = values.contentType?.preferredMIMEType ?? "application/octet-stream"
+            var sanitizedName = url.lastPathComponent.replacingOccurrences(of: "/", with: "_")
+            var mimeType = values.contentType?.preferredMIMEType ?? "application/octet-stream"
+            // An image over the limit goes as a smaller copy; one that cannot be resized meets the limit below.
+            let resized = try? ComposerImageFit.resizedIfTooLarge(url, name: sanitizedName, mimeType: mimeType)
+            if let resized { (sanitizedName, mimeType) = (resized.name, resized.mimeType) }
             let byteCount: Int64
-            if let size = values.fileSize {
+            if let resized {
+                byteCount = Int64(resized.data.count)
+            } else if let size = values.fileSize {
                 byteCount = Int64(max(0, size))
             } else if let attrs = try? fileManager.attributesOfItem(atPath: url.path),
                       let num = attrs[.size] as? NSNumber {
@@ -393,7 +423,7 @@ extension ThreadDetailViewModel {
 
             let stagedURL = targetDir.appendingPathComponent("\(UUID().uuidString.prefix(8))-\(sanitizedName)")
             do {
-                try fileManager.copyItem(at: url, to: stagedURL)
+                if let resized { try resized.data.write(to: stagedURL, options: .atomic) } else { try fileManager.copyItem(at: url, to: stagedURL) }
                 let finalByteCount: Int64
                 if byteCount > 0 {
                     finalByteCount = byteCount

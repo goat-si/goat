@@ -31,6 +31,7 @@ import {
   type SensitiveAliases,
 } from "./evaluateGuardAliases.ts";
 import { callsConstructor, callsFunction, definesEvalMethod, reachesGuardedSink, takesOnlyArithmetic } from "./evaluateGuardSinks.ts";
+import { constBracketKey, readsHostWholesale, usesBlockedApi } from "./evaluateGuardHostAccess.ts";
 import { tokenizeJsForCookieGuard, type EvalTok } from "./evaluateGuardTokenizer.ts";
 
 export type EvaluateGuardVerdict =
@@ -41,7 +42,7 @@ const COOKIE_BLOCK_REASON =
   "evaluate cannot read or modify browser cookies, storage, or credential APIs (document.cookie / cookieStore / localStorage / sessionStorage).";
 
 const SINK_BLOCK_REASON =
-  "evaluate cannot list a window's or document's properties (Object.entries / values / getOwnPropertyNames, Reflect.ownKeys, spread), wrap them in an untracked Proxy, create script elements or elements with a computed tag name, or set HTML that runs or decodes script.";
+  "evaluate cannot open connections (fetch / XMLHttpRequest / WebSocket: use tab.fetch(url) to read one), list a window's or document's properties (Object.entries / values / getOwnPropertyNames, Reflect.ownKeys, spread), use Proxy or Object.create with a prototype, create script elements or elements with a computed tag name, or set HTML that runs or decodes script.";
 
 const BLOCKED_GLOBALS: ReadonlySet<string> = new Set([
   "cookieStore",
@@ -74,6 +75,14 @@ const BLOCKED_REFLECT_PROPS: ReadonlySet<string> = new Set([
   "getEntries",
   "getEntriesByType",
   "getEntriesByName",
+  "fetch",
+  "XMLHttpRequest",
+  "sendBeacon",
+  "WebSocket",
+  "EventSource",
+  "Proxy",
+  "createElement",
+  "createElementNS",
 ]);
 const REFLECT_METHODS: ReadonlySet<string> = new Set(["get", "set", "getOwnPropertyDescriptor"]);
 const GET_OWN_PROP_DESC_METHODS: ReadonlySet<string> = new Set(["getOwnPropertyDescriptor"]);
@@ -186,14 +195,7 @@ export function checkBlockedEvaluateExpression(expression: string): EvaluateGuar
   if (typeof expression !== "string") {
     return { blocked: false };
   }
-  return verdictAtDepth(expression, 0, 0);
-}
-
-/** The constant string a "[" at open indexes with (the tokenizer folds `'ev' + 'al'`), else null. */
-function constBracketKey(tokens: ReadonlyArray<EvalTok>, open: number): string | null {
-  const end = findMatchingBracketEnd(tokens, open);
-  const inner = tokens[open + 1];
-  return end === open + 3 && inner?.kind === "str" ? inner.value : null;
+  return verdictAtDepth(expression, 0, 0, true);
 }
 
 /** Stores read through a member or a constant key on any value the analysis cannot prove is a plain local object. */
@@ -464,15 +466,9 @@ function isMethodNamedEval(tokens: ReadonlyArray<EvalTok>, i: number): boolean {
  * `__lookupGetter__` / `__lookupSetter__` with a blocked name, a timer called with text, and every string literal that
  * names a blocked API is read as code itself (MAX_STRING_DEPTH levels).
  */
-function blocksWithoutAliases(tokens: ReadonlyArray<EvalTok>, depth: number, regexDepth: number): boolean {
+function blocksWithoutAliases(tokens: ReadonlyArray<EvalTok>, baseIsPlain: (access: number) => boolean, depth: number, regexDepth: number): boolean {
   const inString = depth > 0;
-  const plain = plainConstObjects(tokens);
   const callbacks = timerCallbacks(tokens);
-  const baseIsPlain = (access: number): boolean => {
-    const base = access - 1;
-    const name = identAt(tokens, base);
-    return name !== null && plain.has(name) && !(base > 0 && isDot(tokens[base - 1]));
-  };
   const memberOf = (access: number, host: string): boolean =>
     access >= 2 && identAt(tokens, access - 1) === host && isDot(tokens[access - 2]);
   let lookup = false;
@@ -528,7 +524,7 @@ function blocksWithoutAliases(tokens: ReadonlyArray<EvalTok>, depth: number, reg
       const isKey = tokens[i - 1]?.kind === "lBracket" && tokens[i + 1]?.kind === "rBracket";
       if (!inString && isKey && tok.value === "constructor" && callsConstructor(tokens, i + 2)) return true;
       if (!inString && isJavascriptUrl(tok.value)) return true;
-      if (depth < MAX_STRING_DEPTH && isBlockedAtDepth(tok.value, depth + 1, regexDepth)) return true;
+      if (depth < MAX_STRING_DEPTH && isBlockedAtDepth(tok.value, depth + 1, regexDepth, false)) return true;
     }
   }
   return lookup && reflectName;
@@ -539,31 +535,47 @@ function blocksWithoutAliases(tokens: ReadonlyArray<EvalTok>, depth: number, reg
  * blocked global counts only when it is used as a value (`localStorage.getItem`), so prose such as
  * "No caches found" stays allowed.
  *
+ * `hostAccess` applies the evaluateGuardHostAccess.ts and evaluateGuardSinks.ts rules: to code, and to the body of a
+ * regular expression V8 might read as a division; never to a string or to a body that is certainly a pattern
+ * (`match(/fetch/i)`).
+ *
  * `regexDepth` counts the regular-expression bodies the text sits in: each body the tokenizer reads is judged as code
  * at the same depth too, because should V8 read a division where the tokenizer read a regular expression (a token it
  * misreads), that body runs (`x++ /(c = document.cookie)/ 1`).
  */
-function verdictAtDepth(expression: string, depth: number, regexDepth: number, rawTags = false): EvaluateGuardVerdict {
+function verdictAtDepth(expression: string, depth: number, regexDepth: number, hostAccess: boolean, rawTags = false): EvaluateGuardVerdict {
   if (expression.length === 0) return { blocked: false };
   const tokenized = tokenizeJsForCookieGuard(expression, rawTags);
   // A `/` V8 may read as a regular expression that would hide text from this tokenizer.
   if (tokenized.ambiguousRegex) return { blocked: true, reason: COOKIE_BLOCK_REASON };
   for (const body of tokenized.regexBodies) {
-    if (regexDepth >= MAX_REGEX_DEPTH || isBlockedAtDepth(body, depth, regexDepth + 1)) return { blocked: true, reason: COOKIE_BLOCK_REASON };
+    const mayRun = hostAccess && !(regexDepth === 0 && body.onlyOperand);
+    if (regexDepth >= MAX_REGEX_DEPTH || isBlockedAtDepth(body.text, depth, regexDepth + 1, mayRun)) return { blocked: true, reason: COOKIE_BLOCK_REASON };
   }
-  const verdict = checkTokens(tokenized.tokens, depth, regexDepth);
-  return !verdict.blocked && tokenized.rawTagsDiffer && !rawTags ? verdictAtDepth(expression, depth, regexDepth, true) : verdict;
+  const verdict = checkTokens(tokenized.tokens, depth, regexDepth, hostAccess);
+  return !verdict.blocked && tokenized.rawTagsDiffer && !rawTags ? verdictAtDepth(expression, depth, regexDepth, hostAccess, true) : verdict;
 }
 
-function isBlockedAtDepth(expression: string, depth: number, regexDepth: number): boolean {
-  return verdictAtDepth(expression, depth, regexDepth).blocked;
+function isBlockedAtDepth(expression: string, depth: number, regexDepth: number, hostAccess: boolean): boolean {
+  return verdictAtDepth(expression, depth, regexDepth, hostAccess).blocked;
 }
 
-function checkTokens(tokens: ReadonlyArray<EvalTok>, depth: number, regexDepth: number): EvaluateGuardVerdict {
-  if (blocksWithoutAliases(tokens, depth, regexDepth)) return { blocked: true, reason: COOKIE_BLOCK_REASON };
+/** Answers whether the member access starting at a token (a dot or a bracket) reads from a plain local object named directly. */
+function plainBases(tokens: ReadonlyArray<EvalTok>): (access: number) => boolean {
+  const plain = plainConstObjects(tokens);
+  return (access) => {
+    const name = identAt(tokens, access - 1);
+    return name !== null && plain.has(name) && !isDot(tokens[access - 2]);
+  };
+}
+
+function checkTokens(tokens: ReadonlyArray<EvalTok>, depth: number, regexDepth: number, hostAccess: boolean): EvaluateGuardVerdict {
+  const baseIsPlain = plainBases(tokens);
+  if (blocksWithoutAliases(tokens, baseIsPlain, depth, regexDepth)) return { blocked: true, reason: COOKIE_BLOCK_REASON };
+  if (hostAccess && usesBlockedApi(tokens, baseIsPlain)) return { blocked: true, reason: SINK_BLOCK_REASON };
   const look = (rules: AliasRules) => {
     const aliases = collectSensitiveAliases(tokens, rules);
-    return { aliases, verdict: checkAliases(tokens, depth, aliases) };
+    return { aliases, verdict: checkAliases(tokens, depth, hostAccess, aliases) };
   };
   const { aliases, verdict } = look({ wide: true, names: true });
   if (verdict.blocked || !(aliases.widened || aliases.named)) return verdict;
@@ -575,7 +587,7 @@ function checkTokens(tokens: ReadonlyArray<EvalTok>, depth: number, regexDepth: 
   return look({ wide: false, names: false }).verdict;
 }
 
-function checkAliases(tokens: ReadonlyArray<EvalTok>, depth: number, aliases: SensitiveAliases): EvaluateGuardVerdict {
+function checkAliases(tokens: ReadonlyArray<EvalTok>, depth: number, hostAccess: boolean, aliases: SensitiveAliases): EvaluateGuardVerdict {
   const inString = depth > 0;
   const sensitive = buildSensitiveTargetPrefix(tokens, aliases);
   const reflectStrs = buildStrPrefix(tokens, BLOCKED_REFLECT_PROPS);
@@ -583,7 +595,8 @@ function checkAliases(tokens: ReadonlyArray<EvalTok>, depth: number, aliases: Se
     isBlockedAt: (pos: number, kind: HostKind) => isSensitiveHostMemberBlocked(tokens, pos, kind),
   };
 
-  if (!inString && reachesGuardedSink(tokens, aliases)) return { blocked: true, reason: SINK_BLOCK_REASON };
+  const namesHost = (sensitive[tokens.length] ?? 0) > 0;
+  if (hostAccess && (reachesGuardedSink(tokens, aliases) || readsHostWholesale(tokens, aliases, namesHost))) return { blocked: true, reason: SINK_BLOCK_REASON };
 
   for (let i = 0; i < tokens.length; i += 1) {
     const tok = tokens[i] as EvalTok;

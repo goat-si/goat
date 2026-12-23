@@ -19,18 +19,18 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.models.ThreadSummary
+import si.goat.mobile.core.rpc.stateInWhileSubscribedOnDemand
 import si.goat.mobile.designsystem.components.GoatPillButton
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.features.inbox.InboxApprovalRequestKind
@@ -47,6 +47,7 @@ import si.goat.mobile.features.threads.ProviderRequestKind
 import si.goat.mobile.features.threads.ThreadListItemMetadata
 import si.goat.mobile.features.threads.ThreadsListClient
 import si.goat.mobile.features.threads.resolveApprovalPresentation
+import si.goat.mobile.features.threads.resolveLiveThreadRuntime
 
 /** One request a worker of the open thread waits on. [approval] is null when it can only be answered in the worker. */
 internal data class ChildThreadRequest(
@@ -84,20 +85,29 @@ internal class ThreadChildApprovalsController(
     private val metadata: StateFlow<Map<String, ThreadListItemMetadata>> =
         (coreClient as? ThreadsListClient)?.threadsListMetadata ?: MutableStateFlow(emptyMap())
 
+    private val queue: StateFlow<InboxQueueSnapshot> = inbox?.inboxQueue ?: MutableStateFlow(InboxQueueSnapshot())
+    private val workspace = coreClient.workspace
+    private val liveRuntime = { resolveLiveThreadRuntime(coreClient) }
+
+    /** Built only while a screen shows it. */
     val requests: StateFlow<List<ChildThreadRequest>> = combine(
-        inbox?.inboxQueue ?: MutableStateFlow(InboxQueueSnapshot()),
-        coreClient.workspace.map { it.threads }.distinctUntilChanged(),
+        queue,
+        workspace.map { it.threads }.distinctUntilChanged(),
         metadata,
         local,
-    ) { queue, threads, meta, state ->
-        collectChildThreadRequests(threadId, queue.items, threads, meta).map { request ->
+    ) { _, _, _, _ -> current() }.stateInWhileSubscribedOnDemand(scope, emptyList(), computeOnDemand = ::current)
+
+    // The metadata flow stays silent when the workspace changes with it, so every part is read as it is now.
+    private fun current(): List<ChildThreadRequest> {
+        val state = local.value
+        return collectChildThreadRequests(threadId, queue.value.items, workspace.value.threads, metadata.value).map { request ->
             request.copy(
                 responding = request.ref in state.responding,
                 closed = request.ref in state.closed,
                 error = state.errors[request.ref],
             )
         }
-    }.distinctUntilChanged().stateIn(scope, SharingStarted.Eagerly, emptyList())
+    }
 
     /** First tap wins; after the host accepts, the card stays busy until the queue drops the request, as in RN. */
     fun respond(ref: InboxRequestRef, decision: ProviderApprovalDecision) {
@@ -112,8 +122,8 @@ internal class ThreadChildApprovalsController(
             } catch (cancelled: CancellationException) {
                 local.update { it.copy(responding = it.responding - ref) }
                 throw cancelled
-            } catch (error: Throwable) {
-                CoreActionResult.Rejected("Could not send the response (" + error::class.simpleName + ").")
+            } catch (_: Throwable) {
+                CoreActionResult.Rejected("Could not send the response.")
             }
             if (result == CoreActionResult.Accepted) return@launch
             val closed = result is CoreActionResult.Rejected && result.reason == REQUEST_NOT_FOUND_REASON
@@ -130,6 +140,12 @@ internal class ThreadChildApprovalsController(
                     closed = if (closed) it.closed + ref else it.closed,
                     errors = if (closed || message == null) it.errors - ref else it.errors + (ref to message),
                 )
+            }
+            if (result is CoreActionResult.QueuedOffline) {
+                // The card is answerable again when the computer refuses the saved answer.
+                val refusals = liveRuntime()?.outboxSync?.notices?.refused ?: return@launch
+                val refusal = refusals.first { all -> all.any { it.entryId == result.outboxId } }.first { it.entryId == result.outboxId }
+                local.update { it.copy(responding = it.responding - ref, errors = it.errors + (ref to refusal.message)) }
             }
         }
     }

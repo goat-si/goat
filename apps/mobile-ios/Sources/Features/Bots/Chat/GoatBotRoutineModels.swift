@@ -11,47 +11,27 @@ public enum GoatBotRoutineSchedule: Sendable, Equatable, Hashable {
     case webhook
 
     /// RN scheduleLabel without the time-zone suffix (scheduleLabel.ts:7-44).
-    public var label: String {
-        switch self {
-        case .webhook:
-            return "On webhook"
-        case .interval(let seconds):
-            if seconds % 60 == 0 { return "Every \(seconds / 60) min" }
-            return "Every \(seconds) sec"
-        case .daily(let weekdays, let time):
-            let names = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
-            let days: String
-            if weekdays.isEmpty {
-                days = "Daily"
-            } else if weekdays.count == 5 && weekdays.allSatisfy({ (1...5).contains($0) }) {
-                days = "Weekdays"
-            } else {
-                days = weekdays.compactMap { names.indices.contains($0) ? names[$0] : nil }.joined(separator: ", ")
-            }
-            return "\(days) at \(time)"
-        }
-    }
+    public var label: String { localizedLabel(locale: GoatL10n.activeLocale) }
 
     public func localizedLabel(locale: Locale) -> String {
-        guard GoatBotHomeL10n.isKorean(locale) else { return label }
         switch self {
         case .webhook:
-            return "웹훅 수신 시"
+            return BotL10n.chatOnWebhook(locale)
         case .interval(let seconds):
-            if seconds % 60 == 0 { return "\(seconds / 60)분마다" }
-            return "\(seconds)초마다"
+            if seconds % 60 == 0 { return BotL10n.chatEveryMinutes(seconds / 60, locale) }
+            return BotL10n.chatEverySeconds(seconds, locale)
         case .daily(let weekdays, let time):
             let days: String
             if weekdays.isEmpty {
-                days = "매일"
+                days = BotL10n.chatDaily(locale)
             } else if weekdays.count == 5 && weekdays.allSatisfy({ (1...5).contains($0) }) {
-                days = "평일"
+                days = BotL10n.chatWeekdays(locale)
             } else {
                 days = weekdays.map { GoatBotHomeL10n.weekdayLabel($0, locale: locale) }
                     .filter { !$0.isEmpty }
                     .joined(separator: ", ")
             }
-            return "\(days) \(time)"
+            return BotL10n.chatScheduleAt(days, time, locale)
         }
     }
 }
@@ -72,17 +52,21 @@ public enum GoatBotRunTone: Sendable, Equatable {
 }
 
 /// RN runStatusPresentation (goat2-client shared/scheduledTaskRun.ts:29-40).
-public func goatBotRunStatusPresentation(_ status: String, dispatchFailed: Bool) -> (label: String, tone: GoatBotRunTone) {
+public func goatBotRunStatusPresentation(
+    _ status: String,
+    dispatchFailed: Bool,
+    locale: Locale = GoatL10n.activeLocale
+) -> (label: String, tone: GoatBotRunTone) {
     switch status {
-    case "dispatching": return ("Dispatching", .info)
-    case "queued": return ("Queued", .info)
-    case "running": return ("Running", .info)
-    case "completed": return ("Completed", .success)
-    case "failed": return (dispatchFailed ? "Dispatch failed" : "Failed", .error)
-    case "interrupted": return ("Interrupted", .warning)
-    case "cancelled": return ("Cancelled", .outline)
-    case "rolled_back": return ("Rolled back", .warning)
-    default: return ("Outcome unavailable", .outline)
+    case "dispatching": return (BotL10n.chatRunDispatching(locale), .info)
+    case "queued": return (BotL10n.chatRunQueued(locale), .info)
+    case "running": return (BotL10n.chatRunRunning(locale), .info)
+    case "completed": return (BotL10n.chatRunCompleted(locale), .success)
+    case "failed": return (dispatchFailed ? BotL10n.chatRunDispatchFailed(locale) : BotL10n.chatRunFailed(locale), .error)
+    case "interrupted": return (BotL10n.chatRunInterrupted(locale), .warning)
+    case "cancelled": return (BotL10n.chatRunCancelled(locale), .outline)
+    case "rolled_back": return (BotL10n.chatRunRolledBack(locale), .warning)
+    default: return (BotL10n.chatRunUnavailable(locale), .outline)
     }
 }
 
@@ -100,11 +84,13 @@ public enum GoatBotRunOrigin: Sendable, Equatable, Hashable {
     case manual
     case event
 
-    public var label: String {
+    public var label: String { localizedLabel(locale: GoatL10n.activeLocale) }
+
+    public func localizedLabel(locale: Locale) -> String {
         switch self {
-        case .schedule: return "Schedule"
-        case .manual: return "Run now"
-        case .event: return "Event"
+        case .schedule: return BotL10n.chatRunOriginSchedule(locale)
+        case .manual: return BotL10n.chatRunOriginManual(locale)
+        case .event: return BotL10n.chatRunOriginEvent(locale)
         }
     }
 }
@@ -155,14 +141,18 @@ public struct GoatBotRoutineRun: Identifiable, Sendable, Equatable, Hashable {
     }
 
     /// RN word ("completed", "dispatch failed", "no update").
-    public var word: String {
-        isQuietCompletion ? "no update" : goatBotRunStatusPresentation(status, dispatchFailed: dispatchFailed).label.lowercased()
+    public var word: String { localizedWord(locale: GoatL10n.activeLocale) }
+
+    public func localizedWord(locale: Locale) -> String {
+        isQuietCompletion
+            ? BotL10n.chatRunNoUpdate(locale)
+            : goatBotRunStatusPresentation(status, dispatchFailed: dispatchFailed, locale: locale).label.lowercased()
     }
 
     /// RN accessibleName "Run on {time}, {word}[, {origin}]" (routineRuns.ts:59).
-    public func accessibleName(clock: GoatBotClock) -> String {
-        let origin = origin.map { ", \($0.label)" } ?? ""
-        return "Run on \(clock.runTime(requestedAt)), \(word)\(origin)"
+    public func accessibleName(clock: GoatBotClock, locale: Locale = GoatL10n.activeLocale) -> String {
+        let origin = origin.map { ", \($0.localizedLabel(locale: locale))" } ?? ""
+        return BotL10n.chatRunAccessibleName(clock.runTime(requestedAt), localizedWord(locale: locale), locale) + origin
     }
 
     /// RN routineRunState (routineRuns.ts:72-81).
@@ -186,20 +176,21 @@ public func goatBotRunPanelText(
     _ run: GoatBotRoutineRun,
     isNewest: Bool,
     lastRun: GoatBotRoutineLastRun?,
-    botName: String
+    botName: String,
+    locale: Locale = GoatL10n.activeLocale
 ) -> String {
-    if run.state == .inFlight { return "Still running." }
-    if run.isQuietCompletion { return "No update" }
+    if run.state == .inFlight { return BotL10n.chatRunStillRunning(locale) }
+    if run.isQuietCompletion { return BotL10n.chatRunPanelNoUpdate(locale) }
     if run.dispatchFailed {
         // The routine's last error belongs to this run only when it is the routine's last run.
         let error = isNewest && lastRun?.firingID == run.firingID
             ? lastRun?.error?.split(separator: "\n").first.map { $0.trimmingCharacters(in: .whitespaces) }
             : nil
         if let error, !error.isEmpty { return error }
-        return "This run didn't reach \(botName)."
+        return BotL10n.chatRunDidNotReach(botName, locale)
     }
-    if run.state == .unsettled { return "Details for this run aren't available." }
-    return run.replyText ?? "Details for this run aren't available."
+    if run.state == .unsettled { return BotL10n.chatRunNoDetails(locale) }
+    return run.replyText ?? BotL10n.chatRunNoDetails(locale)
 }
 
 public struct GoatBotRoutineLastRun: Sendable, Equatable, Hashable {
@@ -280,22 +271,17 @@ public struct GoatBotRoutine: Identifiable, Sendable, Equatable, Hashable {
 
     /// RN nextRunText (botRoutines.ts:70-77).
     public func nextRunText(now: Date) -> String {
-        if !enabled { return "Paused" }
-        if isWebhook { return "Listening" }
-        guard let nextRunAt else { return "Not scheduled" }
-        let diff = nextRunAt.timeIntervalSince(now)
-        return diff > 60 ? "Next run \(goatBotTimeUntil(diff))" : "Due now"
+        localizedNextRunText(now: now, locale: GoatL10n.activeLocale)
     }
 
-    /// Localized next-run text replacing ambiguous "Next run due" with clear EN/KO copy.
+    /// Next-run text replacing the ambiguous "Next run due" with clear copy.
     public func localizedNextRunText(now: Date, locale: Locale) -> String {
-        let ko = GoatBotHomeL10n.isKorean(locale)
-        if !enabled { return ko ? "일시중지됨" : "Paused" }
-        if isWebhook { return ko ? "대기 중" : "Listening" }
-        guard let nextRunAt else { return ko ? "예약 없음" : "Not scheduled" }
+        if !enabled { return BotL10n.chatRoutinePaused(locale) }
+        if isWebhook { return BotL10n.chatRoutineListening(locale) }
+        guard let nextRunAt else { return BotL10n.chatRoutineNotScheduled(locale) }
         let diff = nextRunAt.timeIntervalSince(now)
-        if diff <= 60 { return ko ? "곧 실행 예정" : "Due now" }
-        return ko ? "다음 실행 \(goatBotLocalizedTimeUntil(diff, locale: locale))" : "Next run \(goatBotTimeUntil(diff))"
+        if diff <= 60 { return BotL10n.chatRoutineDueNow(locale) }
+        return BotL10n.chatRoutineNextRun(goatBotLocalizedTimeUntil(diff, locale: locale), locale)
     }
 
     /// Honest severity for a routine's latest run: any non-empty error or unconfirmed/interrupted state
@@ -317,33 +303,20 @@ public struct GoatBotRoutine: Identifiable, Sendable, Equatable, Hashable {
     }
 
     public func localizedLastRunText(now: Date, locale: Locale) -> String {
-        let ko = GoatBotHomeL10n.isKorean(locale)
-        guard let lastRun else { return ko ? "아직 실행 없음" : "Not run yet" }
+        guard let lastRun else { return BotL10n.chatRoutineNotRunYet(locale) }
         let when = lastRun.at.map { " \(goatBotLocalizedTimeAgo($0, now: now, locale: locale))" } ?? ""
         let rawError = lastRun.error?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let formattedError = GoatBotRoutineErrorFormatter.localizedSummary(rawError, locale: locale)
-        let presentation = goatBotRunStatusPresentation(lastRun.status, dispatchFailed: lastRun.dispatchFailed)
+        let presentation = goatBotRunStatusPresentation(lastRun.status, dispatchFailed: lastRun.dispatchFailed, locale: locale)
         let statusWord: String
         if !rawError.isEmpty && presentation.tone == .success {
             statusWord = GoatBotRoutineErrorFormatter.isUnconfirmedError(rawError)
-                ? (ko ? "확인되지 않음" : "unconfirmed")
-                : (ko ? "확인 필요" : "needs attention")
-        } else if ko {
-            switch lastRun.status {
-            case "dispatching": statusWord = "전달 중"
-            case "queued": statusWord = "대기 중"
-            case "running": statusWord = "실행 중"
-            case "completed": statusWord = "완료"
-            case "failed": statusWord = lastRun.dispatchFailed ? "전달 실패" : "실패"
-            case "interrupted": statusWord = "중단됨"
-            case "cancelled": statusWord = "취소됨"
-            case "rolled_back": statusWord = "되돌려짐"
-            default: statusWord = "결과 없음"
-            }
+                ? BotL10n.chatRoutineUnconfirmed(locale)
+                : BotL10n.chatRoutineNeedsAttention(locale)
         } else {
             statusWord = presentation.label.lowercased()
         }
-        let prefix = ko ? "마지막 실행\(when)" : "Last run\(when)"
+        let prefix = BotL10n.chatRoutineLastRun(when, locale)
         return "\(prefix) · \(statusWord)\(formattedError.isEmpty ? "" : ": \(formattedError)")"
     }
 
@@ -359,58 +332,47 @@ public struct GoatBotRoutine: Identifiable, Sendable, Equatable, Hashable {
     /// can manage routines there, and is managed on web or desktop otherwise.
     public func webhookNote(rotateFromEdit: Bool) -> String? {
         guard isWebhook else { return nil }
+        let locale = GoatL10n.activeLocale
         let first = enabled
-            ? (workTrigger
-                ? "Signed deliveries to the webhook URL start work in its project."
-                : "Deliveries to the webhook URL start this routine.")
-            : "Resume this trigger to run it on incoming deliveries."
+            ? (workTrigger ? BotL10n.chatWebhookWork(locale) : BotL10n.chatWebhookRoutine(locale))
+            : BotL10n.chatWebhookResume(locale)
         guard workTrigger else { return first }
-        let second = rotateFromEdit ? GoatBotRoutineCrudCopy.rotateFromEdit : "Manage the URL and signing secret on web or desktop."
+        let second = rotateFromEdit ? GoatBotRoutineCrudCopy.rotateFromEdit : BotL10n.chatWebhookManage(locale)
         return "\(first) \(second)"
     }
 
     /// RN switch accessibility label (MobileBotRoutines.tsx:269-273).
-    public var switchAccessibilityLabel: String { enabled ? "Pause \(title)" : "Resume \(title)" }
+    public var switchAccessibilityLabel: String {
+        enabled ? BotL10n.chatPauseRoutine(title, GoatL10n.activeLocale) : BotL10n.chatResumeRoutine(title, GoatL10n.activeLocale)
+    }
 }
 
 /// RN formatTimeUntil (scheduleLabel.ts:56-63).
 public func goatBotTimeUntil(_ seconds: TimeInterval) -> String {
-    let minutes = Int((seconds / 60).rounded(.up))
-    if minutes < 2 { return "in under a minute" }
-    if minutes < 60 { return "in \(minutes)m" }
-    let hours = Int((Double(minutes) / 60).rounded())
-    if hours < 24 { return "in \(hours)h" }
-    return "in \(Int((Double(hours) / 24).rounded()))d"
+    goatBotLocalizedTimeUntil(seconds, locale: GoatL10n.activeLocale)
 }
 
 /// RN timeAgo (botRoutines.ts:92-99).
 public func goatBotTimeAgo(_ date: Date, now: Date) -> String {
-    let minutes = Int(max(0, now.timeIntervalSince(date)) / 60)
-    if minutes < 1 { return "just now" }
-    if minutes < 60 { return "\(minutes)m ago" }
-    let hours = minutes / 60
-    if hours < 24 { return "\(hours)h ago" }
-    return "\(hours / 24)d ago"
+    goatBotLocalizedTimeAgo(date, now: now, locale: GoatL10n.activeLocale)
 }
 
 public func goatBotLocalizedTimeUntil(_ seconds: TimeInterval, locale: Locale) -> String {
-    guard GoatBotHomeL10n.isKorean(locale) else { return goatBotTimeUntil(seconds) }
     let minutes = Int((seconds / 60).rounded(.up))
-    if minutes < 2 { return "1분 이내" }
-    if minutes < 60 { return "\(minutes)분 후" }
+    if minutes < 2 { return BotL10n.chatUntilUnderMinute(locale) }
+    if minutes < 60 { return BotL10n.chatUntilMinutes(minutes, locale) }
     let hours = Int((Double(minutes) / 60).rounded())
-    if hours < 24 { return "\(hours)시간 후" }
-    return "\(Int((Double(hours) / 24).rounded()))일 후"
+    if hours < 24 { return BotL10n.chatUntilHours(hours, locale) }
+    return BotL10n.chatUntilDays(Int((Double(hours) / 24).rounded()), locale)
 }
 
 public func goatBotLocalizedTimeAgo(_ date: Date, now: Date, locale: Locale) -> String {
-    guard GoatBotHomeL10n.isKorean(locale) else { return goatBotTimeAgo(date, now: now) }
     let minutes = Int(max(0, now.timeIntervalSince(date)) / 60)
-    if minutes < 1 { return "방금 전" }
-    if minutes < 60 { return "\(minutes)분 전" }
+    if minutes < 1 { return BotL10n.chatAgoJustNow(locale) }
+    if minutes < 60 { return BotL10n.chatAgoMinutes(minutes, locale) }
     let hours = minutes / 60
-    if hours < 24 { return "\(hours)시간 전" }
-    return "\(hours / 24)일 전"
+    if hours < 24 { return BotL10n.chatAgoHours(hours, locale) }
+    return BotL10n.chatAgoDays(hours / 24, locale)
 }
 
 /// RN compareRoutines (botRoutines.ts:62-68): enabled first, then the next run, then the title.
@@ -439,18 +401,19 @@ public struct GoatBotRunConfirmation: Identifiable, Sendable, Equatable {
         self.routineID = routineID
         self.routineTitle = routineTitle
         self.machineLabel = machineLabel
-        title = "Run routine on \(machineLabel)?"
-        message = "Start “\(routineTitle)” now on \(machineLabel)?"
-        confirmText = "Run on \(machineLabel)"
-        cancelText = "Cancel"
+        let locale = GoatL10n.activeLocale
+        title = BotL10n.chatRunConfirmTitle(machineLabel, locale)
+        message = BotL10n.chatRunConfirmMessage(routineTitle, machineLabel, locale)
+        confirmText = BotL10n.chatRunConfirmAction(machineLabel, locale)
+        cancelText = GoatL10n.string(.actionCancel, locale: locale)
     }
 }
 
 public enum GoatBotRoutineCopy {
     public static let sectionTitle = "Routines"
-    public static let newRoutine = "New routine"
+    public static var newRoutine: String { GoatBotHomeL10n.newRoutine(locale: GoatL10n.activeLocale) }
     /// The draft New routine puts in the chat composer (mobileBotRoutineEntry.ts:7).
-    public static let newRoutineDraft = "Set up a routine: "
+    public static var newRoutineDraft: String { BotL10n.draftRoutine(GoatL10n.activeLocale) }
     public static let emptyTitle = "No routines yet"
     public static let loading = "Loading routines…"
     public static let loadFailed = "Couldn't load routines. Try again"
@@ -475,10 +438,10 @@ public enum GoatBotRoutineCopy {
     }
 
     public static func offline(botName: String) -> String { "Routines are unavailable while \(botName) is offline." }
-    public static func pauseFailed(_ error: String) -> String { "Couldn't pause this routine: \(error)" }
-    public static func resumeFailed(_ error: String) -> String { "Couldn't resume this routine: \(error)" }
-    public static func runFailed(_ error: String) -> String { "Couldn't run this routine: \(error)" }
-    public static func recentRuns(_ title: String) -> String { "Recent runs of \(title)" }
+    public static func pauseFailed(_ error: String) -> String { BotL10n.chatPauseRoutineFailed(error, GoatL10n.activeLocale) }
+    public static func resumeFailed(_ error: String) -> String { BotL10n.chatResumeRoutineFailed(error, GoatL10n.activeLocale) }
+    public static func runFailed(_ error: String) -> String { BotL10n.chatRunRoutineFailed(error, GoatL10n.activeLocale) }
+    public static func recentRuns(_ title: String) -> String { BotL10n.chatRecentRunsOf(title, GoatL10n.activeLocale) }
 }
 
 /// RN MobileNeedsYouStrip copy (MobileNeedsYouStrip.tsx:94-122).

@@ -18,6 +18,8 @@ pub(crate) mod browser_external;
 pub(crate) mod browser_state;
 #[cfg(test)]
 mod capabilities_ax_download_tests;
+#[cfg(test)]
+mod contract_tests;
 pub(crate) mod download_filename;
 pub(crate) mod dynamic_secrets;
 pub(crate) mod egress;

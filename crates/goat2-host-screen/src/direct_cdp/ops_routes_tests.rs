@@ -234,6 +234,16 @@ async fn a_held_request_is_released_and_judged_again_when_routes_go() {
 }
 
 /// Answers every request with its own head, so a page can read the headers it sent.
+/// What the page itself runs: an agent expression may not name fetch.
+const PAGE_SCRIPT: &str = "<script>
+const load = (path) => fetch(path).then(async (r) => r.status + ' ' + await r.text(), () => 'failed');
+const loadSlow = () => {
+  const t = performance.now();
+  fetch('/slow').then(() => { window.took = performance.now() - t; });
+  return 'started';
+};
+</script>";
+
 async fn echo_server() -> u16 {
     let listener = page_listener().await;
     let port = listener.local_addr().unwrap().port();
@@ -248,7 +258,10 @@ async fn echo_server() -> u16 {
                         _ => return,
                     }
                 }
-                let body = String::from_utf8_lossy(&head[..len]).into_owned();
+                let mut body = String::from_utf8_lossy(&head[..len]).into_owned();
+                if body.starts_with("GET / ") {
+                    body.push_str(PAGE_SCRIPT);
+                }
                 let answer = format!(
                     "HTTP/1.0 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\r\n{body}",
                     body.len()
@@ -273,12 +286,7 @@ async fn routes_mock_change_abort_and_hold_requests_of_a_real_page() {
             .unwrap()
             .to_owned()
     };
-    let fetch = async |path: &str| {
-        evaluate(format!(
-            "fetch('{path}').then(async (r) => r.status + ' ' + await r.text(), () => 'failed')"
-        ))
-        .await
-    };
+    let fetch = async |path: &str| evaluate(format!("load('{path}')")).await;
     let route = |route: Value| send(&port, json!({"op": "route", "tabRef": tab, "route": route}));
     let unroute = |pattern: Option<&str>| {
         let mut request = json!({"op": "unroute", "tabRef": tab});
@@ -310,7 +318,7 @@ async fn routes_mock_change_abort_and_hold_requests_of_a_real_page() {
     // Held for longer than the test may take: only unroute lets it go on.
     let hold = json!({"pattern": "*/slow", "action": {"kind": "delay", "ms": 10_000}});
     ok_parts(route(hold).await);
-    evaluate("(window.t = performance.now(), fetch('/slow').then(() => { window.took = performance.now() - window.t; }), 'started')".to_owned()).await;
+    evaluate("loadSlow()".to_owned()).await;
     let idle = |timeout: u64| {
         let condition = json!({"loadState": "networkIdle"});
         send(
@@ -320,7 +328,7 @@ async fn routes_mock_change_abort_and_hold_requests_of_a_real_page() {
     };
     let (_, waiting) = ok_parts(idle(1_500).await);
     assert_eq!(waiting.unwrap()["met"], false, "a request is open");
-    // An evaluate that throws leaves the tab unusable until it is observed; the routes still go.
+    // Routes still go after an evaluate that threw.
     let thrown = send(
         &port,
         json!({"op": "evaluate", "tabRef": tab, "expression": "nope()"}),

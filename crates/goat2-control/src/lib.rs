@@ -30,7 +30,7 @@ pub use state::{
 };
 pub use transport::{
     ControlClient, ControlProposeReply, ControlTransport, ControlWatchReply, ForwardError,
-    RaftReply, RaftRequest, RaftResponse, RaftRpc, SnapshotChunkReply, SnapshotReceiver,
+    PeerRoles, RaftReply, RaftRequest, RaftResponse, RaftRpc, SnapshotChunkReply, SnapshotReceiver,
     TransportError, WatchError, WatchUpdate,
 };
 pub use types::{NodeId, TypeConfig};

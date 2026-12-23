@@ -1,6 +1,10 @@
 //! Host usage, peer access and memory sync.
 
+use super::memory_backoff::{Now, Turn};
 use super::*;
+
+/// The refusal of a peer whose Memory Sync is off. The app matches this text.
+const REMOTE_SYNC_DISABLED: &str = "Remote machine has Memory Sync disabled";
 
 /// How long a peer's usage ledger read over /mesh/usage is reused for a read without refresh. The
 /// peer serves its own cached ledger anyway; this keeps a busy Usage page (several windows, tab
@@ -406,8 +410,7 @@ impl PenLinks {
             return refused();
         }
         if offline {
-            // Coming back online retries at once.
-            backoff().clear(pen_node_id);
+            backoff().seen_offline(pen_node_id);
             let _ = memory
                 .set_peer_state(
                     device_id.to_owned(),
@@ -425,14 +428,26 @@ impl PenLinks {
             );
             return crate::memory::links::PeerSyncOutcome::Failed("peer is offline".to_owned());
         }
-        if let Some(left) = backoff().remaining(pen_node_id, incarnation, std::time::Instant::now())
-        {
+        let show_row = |(state, reason): super::memory_backoff::Shown| {
+            memory.set_peer_state(
+                device_id.to_owned(),
+                Some(pen_node_id.to_owned()),
+                Some(peer_name.to_owned()),
+                state,
+                Some(reason),
+            )
+        };
+        let turn = backoff().turn(pen_node_id, incarnation, Now::read());
+        if let Turn::Wait(left, row) = turn {
+            if let Some(row) = row {
+                let _ = show_row(row).await;
+            }
             tracing::debug!(
                 target: "goat2_host_mesh::pen_links",
                 node = %pen_node_id,
                 device = %device_id,
                 wait_s = left.as_secs(),
-                "skipping outbound memory sync dial: waiting after failed rounds"
+                "skipping outbound memory sync dial: waiting after failed or refused rounds"
             );
             return crate::memory::links::PeerSyncOutcome::Failed(format!(
                 "memory sync paused after failed rounds; retrying in {} s",
@@ -455,9 +470,13 @@ impl PenLinks {
             )
             .await
             {
-                Ok(s) => s,
+                Ok(s) => {
+                    // Only a machine whose sync is on accepts, so what happens to this round is an ordinary failure.
+                    backoff().end_park(pen_node_id, "it accepted a session");
+                    s
+                }
                 Err(super::card_source::MemorySyncDialError::RemoteDisabled) => {
-                    let msg = "Remote machine has Memory Sync disabled".to_owned();
+                    let msg = REMOTE_SYNC_DISABLED.to_owned();
                     let _ = memory
                         .set_peer_state(
                             device_id.to_owned(),
@@ -467,7 +486,7 @@ impl PenLinks {
                             Some(msg.clone()),
                         )
                         .await;
-                    return crate::memory::links::PeerSyncOutcome::Failed(msg);
+                    return crate::memory::links::PeerSyncOutcome::Refused(msg);
                 }
                 Err(super::card_source::MemorySyncDialError::Forbidden) => {
                     let msg = "Remote machine refused Memory Sync (HTTP 403 — check Memory Sync setting or device authorization)".to_owned();
@@ -480,7 +499,7 @@ impl PenLinks {
                             Some(msg.clone()),
                         )
                         .await;
-                    return crate::memory::links::PeerSyncOutcome::Failed(msg);
+                    return crate::memory::links::PeerSyncOutcome::Refused(msg);
                 }
                 Err(super::card_source::MemorySyncDialError::Transport(err)) => {
                     let msg = format!("memory sync dial failed: {err}");
@@ -548,19 +567,44 @@ impl PenLinks {
                 }
             }
         };
+        let now = Now::read();
+        const UNSUPPORTED: &str = "remote host does not advertise memory_sync/1";
+        let error = match &outcome {
+            crate::memory::links::PeerSyncOutcome::Failed(error) => error,
+            _ => UNSUPPORTED,
+        };
         // The 1st, 2nd, 4th, 8th, ... failure in a row is a warning; the rest are debug lines.
         let failures = match &outcome {
             crate::memory::links::PeerSyncOutcome::Synced => {
-                backoff().clear(pen_node_id);
+                backoff().end(pen_node_id, "it synced");
                 0
             }
-            _ => backoff().failed(pen_node_id, incarnation, std::time::Instant::now()),
+            crate::memory::links::PeerSyncOutcome::Refused(reason) => {
+                let state = if reason == REMOTE_SYNC_DISABLED {
+                    goat2_contracts::MemorySyncPeerState::Disabled
+                } else {
+                    goat2_contracts::MemorySyncPeerState::Error
+                };
+                if backoff().refused(pen_node_id, incarnation, now, state, reason) {
+                    tracing::warn!(target: "goat2_host_mesh::pen_links", node = %pen_node_id, device = %device_id, %reason, "memory sync parked: tried once an hour until this machine syncs with us or a person asks");
+                }
+                0
+            }
+            _ => {
+                let (failures, still_parked) =
+                    backoff().failed(pen_node_id, incarnation, now, error);
+                if let Some(row) = still_parked {
+                    let _ = show_row(row).await;
+                }
+                failures
+            }
         };
         let warn = failures.is_power_of_two();
         match &outcome {
-            crate::memory::links::PeerSyncOutcome::Synced => {}
+            crate::memory::links::PeerSyncOutcome::Synced
+            | crate::memory::links::PeerSyncOutcome::Refused(_) => {}
             crate::memory::links::PeerSyncOutcome::Unsupported => {
-                let msg = "remote host does not advertise memory_sync/1".to_owned();
+                let msg = UNSUPPORTED.to_owned();
                 let _ = memory
                     .set_peer_state(
                         device_id.to_owned(),
@@ -587,28 +631,38 @@ impl PenLinks {
         outcome
     }
 
-    /// Syncs memory with every bound mesh member (or one specific `target_device_id`),
-    /// prioritizing the remote Pen Hub first and running with bounded concurrency so an offline
-    /// peer never stalls syncing with reachable peers.
+    /// Syncs memory with every bound mesh member `round` covers, prioritizing the remote Pen Hub first
+    /// and running with bounded concurrency so an offline peer never stalls syncing with reachable peers.
     pub async fn sync_memory_all(
         self: &Arc<Self>,
         memory: &crate::memory::MemoryService,
-        target_device_id: Option<&str>,
+        round: &crate::memory::sync::SyncRound,
     ) -> Vec<(String, crate::memory::links::PeerSyncOutcome)> {
         const MEMORY_SYNC_CONCURRENCY: usize = 4;
 
         if !memory.is_sync_enabled() {
             return Vec::new();
         }
+        let backoff = || {
+            self.memory_backoff
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+        };
+        for pen_node_id in round.opened_to_us() {
+            backoff().opened_to_us(pen_node_id, Now::read());
+        }
         let mut peers: Vec<(String, String, String)> = self
             .bound_members()
             .into_iter()
-            .filter(|(_, device_id, _)| {
-                target_device_id.is_none_or(|target| target == device_id.as_str())
-            })
+            .filter(|(_, device_id, _)| round.covers(device_id))
             .collect();
         if peers.is_empty() {
             return Vec::new();
+        }
+        for (pen_node_id, device_id, _) in &peers {
+            if round.person_asked_for(device_id) {
+                backoff().end(pen_node_id, "a person asked");
+            }
         }
         if let Some(hub_dev) = self.remote_pen_hub_device_id() {
             peers.sort_by_key(|(_, device_id, _)| device_id != &hub_dev);
@@ -619,14 +673,6 @@ impl PenLinks {
             let sem = Arc::clone(&sem);
             async move {
                 let _permit = sem.acquire_owned().await;
-                if target_device_id.is_some() {
-                    // A person asked to sync this machine now: skip its wait.
-                    links
-                        .memory_backoff
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner())
-                        .clear(&pen_node_id);
-                }
                 let outcome = links
                     .sync_memory_peer(&pen_node_id, &device_id, &name, memory)
                     .await;

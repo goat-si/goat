@@ -10,7 +10,8 @@ impl CheckpointService {
             thread_locks: Mutex::new(HashMap::new()),
             baseline_timeouts: Mutex::new(HashMap::new()),
             pending: Mutex::new(HashMap::new()),
-            seal_seq: std::sync::atomic::AtomicU64::new(0),
+            restore_seq: std::sync::atomic::AtomicU64::new(0),
+            seals_ended: Mutex::new(HashMap::new()),
             index_locks: Mutex::new(HashMap::new()),
             not_repositories: Mutex::new(std::collections::HashSet::new()),
             issued: Mutex::new(HashMap::new()),
@@ -18,6 +19,10 @@ impl CheckpointService {
             baseline_budget: std::sync::Mutex::new(INITIAL_BASELINE_BUDGET),
             live_snapshots: Mutex::new(HashMap::new()),
             live_inflight: Mutex::new(HashMap::new()),
+            run_lists: Coalescer::default(),
+            run_list_places: Arc::new(tokio::sync::Semaphore::new(LOCAL_RUN_LISTS_AT_ONCE)),
+            peer_run_list_places: Arc::new(tokio::sync::Semaphore::new(PEER_RUN_LISTS_AT_ONCE)),
+            viewer_turns: Mutex::new(HashMap::new()),
             last_restored: Mutex::new(HashMap::new()),
             restoring: Mutex::new(HashMap::new()),
             starting: Mutex::new(Vec::new()),
@@ -43,6 +48,8 @@ impl CheckpointService {
             live_capture_count: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
             live_waiter_count: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            safety_count: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
             write_hook: Mutex::new(None),
         })
@@ -388,12 +395,18 @@ impl CheckpointService {
     /// that does not answer is keyed by its path as written (its git work then times out).
     pub(super) async fn lock_for(&self, cwd: &Path) -> Arc<tokio::sync::Mutex<()>> {
         let key = folder_key(cwd).await.unwrap_or_else(|| cwd.to_path_buf());
-        let mut locks = self.locks.lock().unwrap_or_else(|e| e.into_inner());
-        locks.entry(key).or_default().clone()
+        lock_in(&self.locks, key)
     }
 
     pub(super) fn thread_lock(&self, thread: &ThreadId) -> Arc<tokio::sync::Mutex<()>> {
         let mut locks = self.thread_locks.lock().unwrap_or_else(|e| e.into_inner());
         locks.entry(thread.clone()).or_default().clone()
     }
+}
+
+type FolderLocks = Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>;
+
+pub(super) fn lock_in(locks: &FolderLocks, key: PathBuf) -> Arc<tokio::sync::Mutex<()>> {
+    let mut locks = locks.lock().unwrap_or_else(|e| e.into_inner());
+    locks.entry(key).or_default().clone()
 }

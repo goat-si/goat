@@ -221,6 +221,9 @@ export function findMatchingBracketEnd(tokens: ReadonlyArray<EvalTok>, openBrack
   return findMatchingDelimEnd(tokens, openBracket, "lBracket", "rBracket");
 }
 
+/** The opener the closer at pos matches, else -1. */
+export const findOpenerOf = (tokens: ReadonlyArray<EvalTok>, pos: number): number => delimIndex(tokens).open[pos] ?? -1;
+
 /** The opener of the innermost group holding pos, else -1. */
 export function findOpeningDelim(tokens: ReadonlyArray<EvalTok>, pos: number): number {
   return delimIndex(tokens).parent[pos] ?? -1;
@@ -354,7 +357,7 @@ export function findExprEnd(tokens: ReadonlyArray<EvalTok>, start: number): numb
     }
     if (isCloser(tok)) break;
     const k = tok?.kind;
-    if (k === "comma" || k === "other" || k === "cmp" || k === "hash" || k === "colon" || k === "eq" || k === "arrow") break;
+    if (k === "comma" || k === "other" || k === "semi" || k === "cmp" || k === "hash" || k === "colon" || k === "eq" || k === "arrow") break;
     i += 1;
   }
   return i;

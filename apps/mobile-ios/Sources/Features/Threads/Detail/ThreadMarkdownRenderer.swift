@@ -39,6 +39,7 @@ public struct ThreadMarkdownRendererView: View {
     @Environment(\.goatPalette) private var palette
     /// Set on assistant replies, sent messages and markdown artifacts: their GenUI fences render as cards.
     @Environment(\.genUiHost) private var genUiHost
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     public let markdown: String
     private let precomputedBlocks: [MarkdownBlock]?
     private let precomputedDocument: RustRichMarkdownParsedDocument?
@@ -130,18 +131,21 @@ public struct ThreadMarkdownRendererView: View {
             ?? (precomputedBlocks == nil
                 ? RustRichMarkdownBridge.parseDocumentCached(markdown, preserveSoftBreaks: preserveSoftBreaks)
                 : nil)
-        let blocks = precomputedBlocks ?? rustDoc?.blocks ?? []
+        let blocks = rustDoc?.renderBlocks ?? precomputedBlocks ?? []
         let lastFenceOpen = precomputedBlocks == nil ? (rustDoc?.trailingFenceOpen ?? false) : trailingFenceOpen
         let lastBlockID = blocks.last?.id
         // One GenUI budget for the message, in document order (RN assistantMarkdownGenUi.ts). A settled message is final
         // even when its last fence never closed (RN isFinal = closed || !streaming).
-        let foldBlocks = rustDoc?.detailsChildBlocksByBlockID ?? [:]
+        let foldBlocks = rustDoc.map { doc in doc.detailsChildBlocksByBlockID.mapValues(doc.expandingLists(in:)) } ?? [:]
         let isStreamingFence = (isStreamingFold || precomputedBlocks != nil) && lastFenceOpen
         let genUiPlan = genUiHost == nil || !GenUiBlockPlan.mayHoldCards(blocks, foldBlocks: foldBlocks) ? nil
             : GenUiBlockPlan(blocks: blocks, lastBlockOpen: isStreamingFence, budget: genUiBudget, foldBlocks: foldBlocks)
         let tableAlignmentsByBlockID: [Int: [MarkdownTableAlignment]] = rustDoc?.tableAlignmentsByBlockID ?? [:]
         let segments = ThreadMarkdownRendererSegments.splittingStandaloneVideos(
-            ThreadMarkdownProseGroupBuilder.group(blocks: blocks, inlineSpansByBlockID: rustDoc?.inlineSpansByBlockID ?? [:])
+            ThreadMarkdownProseGroupBuilder.group(
+                blocks: blocks, inlineSpansByBlockID: rustDoc?.inlineSpansByBlockID ?? [:],
+                containerIDs: Set((rustDoc?.containerChildBlocksByBlockID ?? [:]).keys)
+            )
         )
 
         VStack(alignment: .leading, spacing: 8) {
@@ -163,91 +167,102 @@ public struct ThreadMarkdownRendererView: View {
                     ThreadArtifactTemplateCard(template: template)
 
                 case .block(let block):
-                    switch block {
-                    case .codeBlock(let id, let language, let code):
-                        if let card = genUiPlan?.cards[id] {
-                            // A settled card that does not validate shows its fence as a code block (RN fencedCodeBlock).
-                            GenUiCardView(code: code, isFinal: card.isFinal, title: card.title) {
-                                ThreadFencedBlockView(language: card.language, code: code, isClosed: true,
-                                                      insideBorderedSurface: insideBorderedSurface)
+                    Group {
+                        switch block {
+                        case .codeBlock(let id, let language, let code):
+                            if let card = genUiPlan?.cards[id] {
+                                // A settled card that does not validate shows its fence as a code block (RN fencedCodeBlock).
+                                GenUiCardView(code: code, isFinal: card.isFinal, title: card.title) {
+                                    ThreadFencedBlockView(language: card.language, code: code, isClosed: true,
+                                                          insideBorderedSurface: insideBorderedSurface)
+                                }
+                            } else {
+                                ThreadFencedBlockView(
+                                    language: language,
+                                    code: code,
+                                    isClosed: !(lastFenceOpen && id == lastBlockID),
+                                    insideBorderedSurface: insideBorderedSurface,
+                                    isMuted: isMutedProse
+                                )
                             }
-                        } else {
-                            ThreadFencedBlockView(
-                                language: language,
-                                code: code,
-                                isClosed: !(lastFenceOpen && id == lastBlockID),
-                                insideBorderedSurface: insideBorderedSurface
+
+                        case .table(let id, let headers, let rows):
+                            let resolvedAlignments = tableAlignmentsByBlockID[id]
+                                ?? MarkdownBlockParser.cachedTableAlignments(headers: headers, rows: rows)
+                                ?? Array(repeating: .leading, count: headers.count)
+                            ThreadMarkdownTableView(
+                                headers: headers,
+                                alignments: resolvedAlignments,
+                                rows: rows,
+                                precomputedCellSpans: rustDoc?.tableCellSpansByBlockID[id],
+                                insideBorderedSurface: insideBorderedSurface,
+                                onOpenThreadReference: onOpenThreadReference
                             )
-                        }
 
-                    case .table(let id, let headers, let rows):
-                        let resolvedAlignments = tableAlignmentsByBlockID[id]
-                            ?? MarkdownBlockParser.cachedTableAlignments(headers: headers, rows: rows)
-                            ?? Array(repeating: .leading, count: headers.count)
-                        ThreadMarkdownTableView(
-                            headers: headers,
-                            alignments: resolvedAlignments,
-                            rows: rows,
-                            precomputedCellSpans: rustDoc?.tableCellSpansByBlockID[id],
-                            insideBorderedSurface: insideBorderedSurface,
-                            onOpenThreadReference: onOpenThreadReference
-                        )
-
-                    case .details(let id, let summary, let body, let initiallyOpen):
-                        let childDocument: RustRichMarkdownParsedDocument? = rustDoc.flatMap { doc in
-                            guard let childBlocks = doc.detailsChildBlocksByBlockID[id], !childBlocks.isEmpty else {
-                                return nil
+                        case .details(let id, let summary, let body, let initiallyOpen):
+                            let childDocument: RustRichMarkdownParsedDocument? = rustDoc.flatMap { doc in
+                                guard let childBlocks = doc.detailsChildBlocksByBlockID[id], !childBlocks.isEmpty else {
+                                    return nil
+                                }
+                                return doc.child(blocks: childBlocks, trailingFenceOpen: isStreamingFence && id == lastBlockID)
                             }
-                            return RustRichMarkdownParsedDocument(
-                                blocks: childBlocks,
-                                tableAlignmentsByBlockID: doc.tableAlignmentsByBlockID,
-                                inlineSpansByBlockID: doc.inlineSpansByBlockID,
-                                listItemSpansByBlockID: doc.listItemSpansByBlockID,
-                                listItemMarkersByBlockID: doc.listItemMarkersByBlockID,
-                                tableCellSpansByBlockID: doc.tableCellSpansByBlockID,
-                                detailsChildBlocksByBlockID: doc.detailsChildBlocksByBlockID,
-                                blockquoteAlertByBlockID: doc.blockquoteAlertByBlockID,
-                                trailingFenceOpen: isStreamingFence && id == lastBlockID
+                            MarkdownDetailsFoldView(
+                                summary: summary,
+                                summarySpans: rustDoc?.inlineSpansByBlockID[id],
+                                bodyMarkdown: body,
+                                childDocument: childDocument,
+                                genUiBudget: genUiPlan?.foldBudgets[id] ?? genUiBudget,
+                                isStreaming: isStreamingFence && id == lastBlockID,
+                                initiallyOpen: initiallyOpen,
+                                insideBorderedSurface: insideBorderedSurface,
+                                onOpenThreadReference: onOpenThreadReference
                             )
+
+                        case .mathBlock(_, let latex):
+                            if GoatReadingPreferences.shared.rendersMath {
+                                NativeMathBlockView(
+                                    latex: latex,
+                                    isMuted: isMutedProse,
+                                    insideBorderedSurface: insideBorderedSurface
+                                )
+                            } else {
+                                Text(verbatim: "$$\n\(latex)\n$$")
+                                    .goatScaledFont(size: ThreadRNFeedStyle.bodyDesignSize)
+                                    .lineSpacing(ThreadRNFeedStyle.bodyLineSpacing)
+                                    .foregroundStyle(isMutedProse ? palette.foregroundMuted.color : palette.foreground.color)
+                                    .textSelection(.enabled)
+                            }
+
+                        case .horizontalRule(_):
+                            Divider()
+                                .overlay(palette.border.color)
+                                .padding(.vertical, 4)
+
+                        case .blockquote(let id, _):
+                            if let rustDoc, let held = rustDoc.containerChildBlocksByBlockID[id] {
+                                MarkdownQuoteContainerView(
+                                    document: rustDoc.child(blocks: held, trailingFenceOpen: lastFenceOpen && id == lastBlockID),
+                                    alert: rustDoc.blockquoteAlertByBlockID[id],
+                                    insideBorderedSurface: insideBorderedSurface,
+                                    onOpenThreadReference: onOpenThreadReference
+                                )
+                            }
+
+                        case .heading, .paragraph, .bulletList, .nestedBulletList, .orderedList, .nestedOrderedList:
+                            EmptyView()
                         }
-                        MarkdownDetailsFoldView(
-                            summary: summary,
-                            summarySpans: rustDoc?.inlineSpansByBlockID[id],
-                            bodyMarkdown: body,
-                            childDocument: childDocument,
-                            genUiBudget: genUiPlan?.foldBudgets[id] ?? genUiBudget,
-                            isStreaming: isStreamingFence && id == lastBlockID,
-                            initiallyOpen: initiallyOpen,
-                            insideBorderedSurface: insideBorderedSurface,
-                            onOpenThreadReference: onOpenThreadReference
-                        )
-
-                    case .mathBlock(_, let latex):
-                        if GoatReadingPreferences.shared.rendersMath {
-                            NativeMathBlockView(
-                                latex: latex,
-                                isMuted: isMutedProse,
-                                insideBorderedSurface: insideBorderedSurface
-                            )
-                        } else {
-                            Text(verbatim: "$$\n\(latex)\n$$")
-                                .goatScaledFont(size: ThreadRNFeedStyle.bodyDesignSize)
-                                .lineSpacing(ThreadRNFeedStyle.bodyLineSpacing)
-                                .foregroundStyle(isMutedProse ? palette.foregroundMuted.color : palette.foreground.color)
-                                .textSelection(.enabled)
-                        }
-
-                    case .horizontalRule(_):
-                        Divider()
-                            .overlay(palette.border.color)
-                            .padding(.vertical, 4)
-
-                    case .heading, .paragraph, .bulletList, .nestedBulletList, .orderedList, .nestedOrderedList, .blockquote:
-                        EmptyView()
                     }
+                    .padding(.leading, contentIndent(of: block, in: rustDoc))
                 }
             }
         }
+    }
+
+    /// A block that belongs to a list item starts under the item's text.
+    private func contentIndent(of block: MarkdownBlock, in document: RustRichMarkdownParsedDocument?) -> CGFloat {
+        guard let indent = document?.contentIndentByBlockID[block.id] else { return 0 }
+        let fontSize = GoatReadingPreferences.shared.metrics(for: dynamicTypeSize).pointSize(ThreadRNFeedStyle.bodyDesignSize)
+        return ThreadMarkdownProseGroupBuilder.contentIndent(indent, fontSize: fontSize)
     }
 }
 
@@ -430,6 +445,45 @@ enum MarkdownTableCellLineBreaks {
     }
 }
 
+/// A quote that holds a list, code or another block: the surface the text view draws behind a plain quote, with its content
+/// as blocks. Interactive cards are not drawn in quotes, so a quoted fence of one stays code.
+private struct MarkdownQuoteContainerView: View {
+    @Environment(\.goatPalette) private var palette
+    let document: RustRichMarkdownParsedDocument
+    let alert: RustGithubAlertKind?
+    let insideBorderedSurface: Bool
+    let onOpenThreadReference: ((String) -> Void)?
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: ThreadRNFeedStyle.blockquoteCornerRadius, style: .continuous)
+        VStack(alignment: .leading, spacing: 4) {
+            if let alert {
+                Text(alert.label)
+                    .goatScaledFont(size: 12, weight: .semibold)
+                    .foregroundStyle(palette.foreground.color)
+            }
+            ThreadMarkdownRendererView(
+                parsedDocument: document,
+                isMutedProse: true,
+                insideBorderedSurface: true,
+                onOpenThreadReference: onOpenThreadReference
+            )
+            .insideFold(budget: .none, isStreaming: false)
+        }
+        .padding(.vertical, ThreadRNFeedStyle.blockquoteVerticalPadding)
+        .padding(.horizontal, ThreadRNFeedStyle.blockquoteHorizontalPadding)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(insideBorderedSurface ? palette.card.color : ThreadRNFeedStyle.blockquoteBg(for: palette).color)
+        .clipShape(shape)
+        .overlay(
+            shape.strokeBorder(
+                insideBorderedSurface ? Color.clear : ThreadRNFeedStyle.subtleBorder(for: palette).color,
+                lineWidth: ThreadRNFeedStyle.blockquoteBorderWidth
+            )
+        )
+    }
+}
+
 /// Collapsible `<details><summary>...</summary>...</details>` fold view (`P0-04`).
 private struct MarkdownDetailsFoldView: View {
     @Environment(\.goatPalette) private var palette
@@ -532,6 +586,7 @@ private struct ThreadMarkdownTableView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.goatOpenThreadReference) private var envOpenThreadReference
     @Environment(\.goatOpenFeedFile) private var openFeedFile
+    @Environment(\.threadFeedStaticRendering) private var staticRendering
     let headers: [String]
     let alignments: [MarkdownTableAlignment]
     let rows: [[String]]
@@ -571,6 +626,16 @@ private struct ThreadMarkdownTableView: View {
         return spans[row][column]
     }
 
+    private func headerStyles(_ column: Int) -> MarkdownSpanStyles? {
+        guard let styles = precomputedCellSpans?.headerStyles, column < styles.count else { return nil }
+        return styles[column]
+    }
+
+    private func rowStyles(_ row: Int, _ column: Int) -> MarkdownSpanStyles? {
+        guard let styles = precomputedCellSpans?.rowStyles, row < styles.count, column < styles[row].count else { return nil }
+        return styles[row][column]
+    }
+
     private var cellSize: CGFloat {
         GoatReadingPreferences.shared.metrics(for: dynamicTypeSize).pointSize(MarkdownTableColumnLayout.designCellSize)
     }
@@ -589,16 +654,12 @@ private struct ThreadMarkdownTableView: View {
         )
     }
 
-    private func cellText(_ source: String, parsed: [MarkdownInlineSpan]?, font: Font) -> AttributedString {
-        if let spans = MarkdownTableCellLineBreaks.spans(source: source, parsed: parsed) ?? parsed {
-            return ThreadInlineMarkdownRenderer.attributedString(
-                from: spans, palette: palette, baseFont: font, baseColor: palette.foreground.color,
-                canOpenFeedFile: openFeedFile != nil
-            )
-        }
-        return ThreadInlineMarkdownRenderer.attributedString(
-            for: source, palette: palette, baseFont: font, baseColor: palette.foreground.color,
-            canOpenFeedFile: openFeedFile != nil
+    private func cellText(
+        _ source: String, parsed: [MarkdownInlineSpan]?, styles: MarkdownSpanStyles?, size: CGFloat, isHeader: Bool = false, width: CGFloat
+    ) -> NativeInlineMathCellText {
+        NativeInlineMathCellText(
+            source: source, spans: MarkdownTableCellLineBreaks.spans(source: source, parsed: parsed) ?? parsed, styles: styles ?? [:],
+            fontSize: size, isHeader: isHeader, width: width, canOpenFeedFile: openFeedFile != nil
         )
     }
 
@@ -610,7 +671,9 @@ private struct ThreadMarkdownTableView: View {
     private func tableRows(widths: [CGFloat], cellSize: CGFloat) -> some View {
         HStack(alignment: .top, spacing: 0) {
             ForEach(Array(headers.enumerated()), id: \.offset) { colIndex, header in
-                Text(cellText(header, parsed: headerSpans(colIndex), font: .system(size: cellSize, weight: .semibold)))
+                cellText(
+                    header, parsed: headerSpans(colIndex), styles: headerStyles(colIndex), size: cellSize, isHeader: true, width: widths[colIndex]
+                )
                 .multilineTextAlignment(textAlignment(for: colIndex))
                 .frame(width: widths[colIndex], alignment: swiftUIAlignment(for: colIndex))
                 .padding(.horizontal, 10)
@@ -624,7 +687,9 @@ private struct ThreadMarkdownTableView: View {
             HStack(alignment: .top, spacing: 0) {
                 ForEach(0..<headers.count, id: \.self) { colIndex in
                     let cell = colIndex < row.count ? row[colIndex] : ""
-                    Text(cellText(cell, parsed: rowSpans(rowIndex, colIndex), font: .system(size: cellSize)))
+                    cellText(
+                        cell, parsed: rowSpans(rowIndex, colIndex), styles: rowStyles(rowIndex, colIndex), size: cellSize, width: widths[colIndex]
+                    )
                     .multilineTextAlignment(textAlignment(for: colIndex))
                     .frame(width: widths[colIndex], alignment: swiftUIAlignment(for: colIndex))
                     .padding(.horizontal, 10)
@@ -636,6 +701,24 @@ private struct ThreadMarkdownTableView: View {
     }
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            table
+            if !staticRendering {
+                MarkdownTableCopyMenu(
+                    markdown: {
+                        MarkdownTableClipboard.markdown(
+                            headers: headers, alignments: alignments, rows: rows, spans: precomputedCellSpans
+                        )
+                    },
+                    csv: { MarkdownTableClipboard.csv(headers: headers, rows: rows, spans: precomputedCellSpans) }
+                )
+                .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var table: some View {
         let totalCells = headers.count * (rows.count + 1)
         if headers.count > MarkdownBlockParser.maxTableColumns
             || rows.count > MarkdownBlockParser.maxTableRows

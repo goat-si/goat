@@ -17,8 +17,10 @@ pub(super) enum EvalTok {
     Comma,
     Colon,
     Arrow,
-    /// `==`, `!=`, `===`, `!==`, `<=` or `>=`.
-    Cmp,
+    /// `;`
+    Semi,
+    /// `==`, `===`, `!=`, `!==`, `<=` or `>=`
+    Compare,
     /// The `#` of a private name.
     Hash,
     Num,
@@ -29,75 +31,107 @@ pub(super) enum EvalTok {
     Other,
 }
 
-/// The number at the start of `text`, of `min` to `max` digits, and the bytes it takes.
-fn leading_number(text: &str, radix: u32, min: usize, max: usize) -> Option<(u32, usize)> {
-    let count = text
-        .chars()
-        .take(max)
-        .take_while(|c| c.is_digit(radix))
-        .count();
+/// Up to max hex digits taken from chars; None (nothing taken) unless there are at least min.
+fn take_hex(
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    min: usize,
+    max: usize,
+) -> Option<u32> {
+    let mut ahead = chars.clone();
+    let mut value = 0;
+    let mut count = 0;
+    while count < max
+        && let Some(digit) = ahead.peek().and_then(|c| c.to_digit(16))
+    {
+        value = value * 16 + digit;
+        count += 1;
+        ahead.next();
+    }
     (count >= min).then(|| {
-        let value = text[..count].chars().fold(0u32, |sum, c| {
-            sum.saturating_mul(radix)
-                .saturating_add(c.to_digit(radix).unwrap_or(0))
-        });
-        (value, count)
+        *chars = ahead;
+        value
     })
 }
 
-/// The value of the numeric escape at the start of `text` (after its backslash) and the bytes it takes.
-fn numeric_escape(text: &str) -> Option<(u32, usize)> {
-    if let Some(braced) = text.strip_prefix("u{") {
-        let (value, count) = leading_number(braced, 16, 1, usize::MAX)?;
-        return (value <= 0x0010_ffff && braced[count..].starts_with('}'))
-            .then_some((value, count + 3));
+/// The code point after a backslash and a u: four hex digits (two escapes for a surrogate pair) or
+/// one to six in braces.
+fn take_unicode(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> Option<char> {
+    if chars.peek() == Some(&'{') {
+        let mut ahead = chars.clone();
+        ahead.next();
+        while ahead.peek() == Some(&'0') {
+            ahead.next();
+        }
+        let value = take_hex(&mut ahead, 0, 6)?;
+        if ahead.next() != Some('}') {
+            return None;
+        }
+        *chars = ahead;
+        return char::from_u32(value);
     }
-    if let Some(four) = text.strip_prefix('u') {
-        return leading_number(four, 16, 4, 4).map(|(value, count)| (value, count + 1));
+    let unit = take_hex(chars, 4, 4)?;
+    if (0xD800..0xDC00).contains(&unit) {
+        let mut ahead = chars.clone();
+        if ahead.next() == Some('\\')
+            && ahead.next() == Some('u')
+            && let Some(low) = take_hex(&mut ahead, 4, 4)
+            && (0xDC00..0xE000).contains(&low)
+        {
+            *chars = ahead;
+            return char::from_u32(0x10000 + ((unit - 0xD800) << 10) + (low - 0xDC00));
+        }
     }
-    if let Some(two) = text.strip_prefix('x') {
-        return leading_number(two, 16, 2, 2).map(|(value, count)| (value, count + 1));
-    }
-    let max = if text.starts_with(|c| matches!(c, '0'..='3')) {
-        3
-    } else {
-        2
-    };
-    leading_number(text, 8, 1, max)
+    Some(char::from_u32(unit).unwrap_or(char::REPLACEMENT_CHARACTER))
 }
 
-/// The value of a string's source text, read once from left to right as V8 does: `\i` is `i` and `\143` is `c`.
+/// The text a JavaScript string, template chunk or identifier stands for: every escape V8 reads, so no
+/// spelling of a name (hex, unicode, octal, a line continuation, a backslash before a plain letter) hides it.
 fn decode_js_escapes(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
-    let mut rest = raw;
-    while let Some(at) = rest.find('\\') {
-        out.push_str(&rest[..at]);
-        rest = &rest[at + 1..];
-        if let Some((value, taken)) = numeric_escape(rest) {
-            // Half of a surrogate pair is no Rust char, and no guarded name holds one.
-            out.push(char::from_u32(value).unwrap_or(char::REPLACEMENT_CHARACTER));
-            rest = &rest[taken..];
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
             continue;
         }
-        let Some(ch) = rest.chars().next() else {
-            out.push('\\');
+        let Some(escaped) = chars.next() else {
+            out.push(c);
             break;
         };
-        rest = &rest[ch.len_utf8()..];
-        match ch {
+        match escaped {
             'b' => out.push('\u{8}'),
             'f' => out.push('\u{c}'),
             'n' => out.push('\n'),
             'r' => out.push('\r'),
             't' => out.push('\t'),
             'v' => out.push('\u{b}'),
-            // An escaped line break continues the string and adds nothing.
-            '\r' => rest = rest.strip_prefix('\n').unwrap_or(rest),
+            // A line continuation stands for nothing.
+            '\r' => {
+                chars.next_if_eq(&'\n');
+            }
             '\n' | '\u{2028}' | '\u{2029}' => {}
+            'x' => out.push(
+                take_hex(&mut chars, 2, 2)
+                    .and_then(char::from_u32)
+                    .unwrap_or('x'),
+            ),
+            'u' => out.push(take_unicode(&mut chars).unwrap_or('u')),
+            '0'..='7' => {
+                let mut value = escaped.to_digit(8).unwrap_or(0);
+                while value < 32
+                    && let Some(digit) = chars.peek().and_then(|c| c.to_digit(8))
+                {
+                    value = value * 8 + digit;
+                    chars.next();
+                    if value >= 64 {
+                        break;
+                    }
+                }
+                out.push(char::from_u32(value).unwrap_or('0'));
+            }
             other => out.push(other),
         }
     }
-    out.push_str(rest);
     out
 }
 
@@ -196,7 +230,10 @@ pub(super) struct Tokenized {
     pub(super) ambiguous_regex: bool,
     /// The bodies of the regular expressions read in operand position. Should V8 read a division
     /// there (a token this tokenizer misreads), the body is code, so the guard judges it as code too.
-    pub(super) regex_bodies: Vec<String>,
+    ///
+    /// The flag says the literal opens where V8 can only read an operand (after an
+    /// operator, an opening bracket, `return` or at the start), so its body is a pattern and never runs.
+    pub(super) regex_bodies: Vec<(String, bool)>,
     /// Whether a tagged template holds an escape: its tag can use the raw text or the decoded one, so both
     /// are judged.
     pub(super) raw_tags_differ: bool,
@@ -388,7 +425,7 @@ pub(super) fn tokenize_js_for_cookie_guard(expression: &str, raw_tags: bool) -> 
     let mut brace_depth: usize = 0;
     let mut i = 0;
     let mut ambiguous_regex = false;
-    let mut regex_bodies: Vec<String> = Vec::new();
+    let mut regex_bodies: Vec<(String, bool)> = Vec::new();
     let mut regex_budget = len.saturating_mul(4).saturating_add(4096);
     // The raw token index of the last regular expression literal (a `/` after one is a division).
     let mut last_regex: Option<usize> = None;
@@ -523,9 +560,15 @@ pub(super) fn tokenize_js_for_cookie_guard(expression: &str, raw_tags: bool) -> 
                 match scan_regex(&chars, i, &mut regex_budget) {
                     RegexScan::Exhausted => ambiguous_regex = true,
                     RegexScan::Literal(end, body) if operand => {
+                        let only_operand = match raw_tokens.last() {
+                            // `1./x/1` divides, and a keyword the list above misjudges might.
+                            Some(EvalTok::Dot | EvalTok::OptDot) => false,
+                            Some(EvalTok::Ident(word)) => word == "return",
+                            _ => true,
+                        };
                         raw_tokens.push(EvalTok::Other);
                         last_regex = Some(raw_tokens.len() - 1);
-                        regex_bodies.push(body);
+                        regex_bodies.push((body, only_operand));
                         i = end;
                         continue;
                     }
@@ -712,7 +755,7 @@ pub(super) fn tokenize_js_for_cookie_guard(expression: &str, raw_tags: bool) -> 
             } else {
                 2
             };
-            raw_tokens.push(EvalTok::Cmp);
+            raw_tokens.push(EvalTok::Compare);
             continue;
         }
         let tok = match ch {
@@ -723,6 +766,7 @@ pub(super) fn tokenize_js_for_cookie_guard(expression: &str, raw_tags: bool) -> 
             '+' => EvalTok::Plus,
             ',' => EvalTok::Comma,
             ':' => EvalTok::Colon,
+            ';' => EvalTok::Semi,
             '#' => EvalTok::Hash,
             _ => EvalTok::Other,
         };

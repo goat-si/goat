@@ -9,10 +9,12 @@ struct SettingsBotModelsHost: View {
 // RN: SettingsGoatBotRouteScreen.tsx:775-824; MobileBackupModelsSection.tsx:76-195.
 struct SettingsBotModelsSection: View {
     @Bindable var model: SettingsBotModelsModel
+    @Environment(\.locale) private var locale
     @State private var pickerOpen = false
     @State private var backupOpen = false
     @State private var candidate: SettingsBotModelChoice?
     @State private var consentFrom: SettingsBotModelChoice?
+    private var copyLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
     var body: some View {
         if let snapshot = model.snapshot {
             let allowed = snapshot.connected && snapshot.writable && !model.busy
@@ -22,10 +24,10 @@ struct SettingsBotModelsSection: View {
             }
             if let routing = snapshot.sessionRouting {
                 Section("Messages") {
-                    Toggle("Answer with the bot session", isOn: Binding(get: { routing == "session" },
-                        set: { value in Task { await model.setSessionRouting(value) } }))
+                    Toggle(BotL10n.fastReplies(copyLocale), isOn: Binding(get: { routing != "session" },
+                        set: { value in Task { await model.setSessionRouting(!value) } }))
                         .disabled(!settingsAllowed)
-                    Text("Use the bot session to understand and answer messages. Turn off to use reception first.").font(.footnote)
+                    Text(BotL10n.fastRepliesDetail(copyLocale)).font(.footnote)
                 }
             }
             if let placement = snapshot.autoPlacement {

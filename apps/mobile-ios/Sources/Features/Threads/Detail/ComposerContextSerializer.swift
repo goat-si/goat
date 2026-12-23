@@ -277,7 +277,7 @@ public enum ComposerContextSerializer {
                 let parsedID = ComposerRemoteThreadIDParser.parse(rawOrRemoteID)
                 let rawThreadID = parsedID.rawThreadID
                 let registered = threadRegistry.lookup(rawThreadID: rawThreadID)
-                let title = sanitizeLabel(occ.label.isEmpty ? (registered?.title ?? rawThreadID) : occ.label) ?? rawThreadID
+                let title = sanitizeLabel(occ.label.isEmpty ? (registered?.title ?? "") : occ.label) ?? GoatThreadTitle.untitled
                 let candidateNodeID = parsedID.remoteNodeID ?? registered?.machineID
                 let remoteMachine: ComposerWireContextRecord.MachineRef? = {
                     guard let nodeID = candidateNodeID?.trimmingCharacters(in: .whitespacesAndNewlines),

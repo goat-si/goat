@@ -287,7 +287,7 @@ final class Build23ThreadDetailSteerSyncImagesTests: XCTestCase {
         XCTAssertEqual(item.page, .svg)
         XCTAssertFalse(item.drawsAsFileRow)
         XCTAssertFalse(item.actions(workspaceRoot: "/repo", canOpenFile: true).contains(.copyImage))
-        XCTAssertEqual(ThreadMediaItem.webPreview(for: URL(string: "https://x.dev/logo.svg")!)?.page, .webView)
+        XCTAssertEqual(ThreadMediaItem.webPreview(for: URL(string: "https://x.dev/logo.svg")!)?.page, .svg)
     }
 
     func testTheSVGDocumentAllowsNoScriptAndNoLoads() {

@@ -154,7 +154,7 @@ pub(crate) struct NetworkRecorder {
     tracked: HashMap<String, Tracked>,
     sockets: VecDeque<(String, String)>,
     last_activity: Option<Instant>,
-    cookie_values: VecDeque<String>,
+    cookies: VecDeque<(String, String)>,
     /// When an attached Chrome tab's record began (epoch milliseconds); a headless tab's is complete.
     recorded_since: Option<i64>,
     /// Turn recording on at the next document (an attached Chrome tab the agent navigates).
@@ -382,9 +382,9 @@ impl NetworkRecorder {
         self.last_activity = Some(now);
     }
 
-    /// Every cookie value the tab sent or received, current or not.
-    pub(crate) fn cookie_values(&self) -> impl Iterator<Item = &String> {
-        self.cookie_values.iter()
+    /// Every cookie the tab sent or received as (name, value), current or not.
+    pub(crate) fn cookies(&self) -> impl Iterator<Item = &(String, String)> {
+        self.cookies.iter()
     }
 
     pub(crate) fn recorded_since(&self) -> Option<i64> {
@@ -520,7 +520,10 @@ impl NetworkRecorder {
             }
             "Network.requestWillBeSentExtraInfo" => {
                 for sent in params["associatedCookies"].as_array().into_iter().flatten() {
-                    self.remember_cookie(text(sent, "/cookie/value").unwrap_or_default());
+                    self.remember_cookie(
+                        text(sent, "/cookie/name").unwrap_or_default(),
+                        text(sent, "/cookie/value").unwrap_or_default(),
+                    );
                 }
             }
             "Network.responseReceivedExtraInfo" => {
@@ -533,8 +536,8 @@ impl NetworkRecorder {
                     // One header line per cookie: name=value; attributes.
                     for line in value.as_str().unwrap_or_default().lines() {
                         let pair = line.split(';').next().unwrap_or_default();
-                        let value = pair.split_once('=').map_or("", |(_, value)| value);
-                        self.remember_cookie(value.trim());
+                        let (name, value) = pair.split_once('=').unwrap_or_default();
+                        self.remember_cookie(name.trim(), value.trim());
                     }
                 }
             }
@@ -542,16 +545,17 @@ impl NetworkRecorder {
         }
     }
 
-    fn remember_cookie(&mut self, value: &str) {
+    fn remember_cookie(&mut self, name: &str, value: &str) {
         if !COOKIE_VALUE_BYTES.contains(&value.len())
-            || self.cookie_values.iter().any(|known| known == value)
+            || self.cookies.iter().any(|(n, v)| n == name && v == value)
         {
             return;
         }
-        self.cookie_values.push_back(value.to_owned());
-        let mut bytes: usize = self.cookie_values.iter().map(String::len).sum();
-        while bytes > MAX_COOKIE_BYTES || self.cookie_values.len() > MAX_COOKIE_VALUES {
-            bytes -= self.cookie_values.pop_front().map_or(bytes, |v| v.len());
+        self.cookies.push_back((name.to_owned(), value.to_owned()));
+        let mut bytes: usize = self.cookies.iter().map(|(n, v)| n.len() + v.len()).sum();
+        while bytes > MAX_COOKIE_BYTES || self.cookies.len() > MAX_COOKIE_VALUES {
+            let oldest = self.cookies.pop_front();
+            bytes -= oldest.map_or(bytes, |(n, v)| n.len() + v.len());
         }
     }
 

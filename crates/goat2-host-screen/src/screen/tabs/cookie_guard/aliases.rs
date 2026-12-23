@@ -222,7 +222,7 @@ impl Toks {
         self.end.get(opener).copied().filter(|&e| e != NONE)
     }
 
-    fn open_of(&self, closer: usize) -> Option<usize> {
+    pub(super) fn open_of(&self, closer: usize) -> Option<usize> {
         self.open.get(closer).copied().filter(|&o| o != NONE)
     }
 }
@@ -364,6 +364,18 @@ impl SensitiveAliases {
         } else {
             None
         }
+    }
+
+    /// Whether a member of this name holds a host object whatever it is read from (`frame.contentWindow`).
+    pub(super) fn is_host_prop(&self, name: &str) -> bool {
+        [
+            &self.doc_props,
+            &self.global_props,
+            &self.nav_props,
+            &self.perf_props,
+        ]
+        .iter()
+        .any(|props| props.contains(name))
     }
 
     pub(super) fn var_kind(&self, name: &str) -> Option<HostKind> {
@@ -605,7 +617,8 @@ pub(super) fn find_expr_end(tokens: &Toks, start: usize) -> usize {
             Some(
                 EvalTok::Comma
                     | EvalTok::Other
-                    | EvalTok::Cmp
+                    | EvalTok::Semi
+                    | EvalTok::Compare
                     | EvalTok::Hash
                     | EvalTok::Colon
                     | EvalTok::Eq

@@ -290,6 +290,7 @@ struct SettingsBotConnectorsPage: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                SettingsConnectorComputerSection(model: model)
                 if let error = model.error {
                     if model.showsLoadedContent {
                         Text(error)

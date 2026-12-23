@@ -456,6 +456,7 @@ internal fun scheduled(snapshot: SettingsSuiteSnapshot, ui: SettingsPageUi = Set
             label = task.title,
             subtitle = status,
             effect = SettingsActionEffect.External(ScheduledTaskControlIds.editTaskKey(task.id)),
+            labelIsName = true,
         )
     }
     if (rows.isEmpty()) {

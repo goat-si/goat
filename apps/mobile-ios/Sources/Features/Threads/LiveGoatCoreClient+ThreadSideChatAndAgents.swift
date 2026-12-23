@@ -139,17 +139,66 @@ extension LiveGoatCoreClient {
             )
             : logicalTargets
         guard !targets.isEmpty else {
-            throw GoatCoreError.rpcFailure(message: "That agent is no longer running.")
+            throw GoatCoreError.rpcFailure(message: ThreadConversationL10n.agentNotRunning)
         }
         var payload: [String: Any] = ["threadId": route.rawThreadID, "targets": targets]
         if let remote = route.remoteMachine { payload["machine"] = remote.wireObject }
         let params = LiveGoatCoreClientProjections.encodeJSON(payload)
-        _ = try await performCanonicalRPC(
+        let answer = try await performCanonicalRPC(
             environmentID: route.transportEnvID,
             method: "stop_agents",
             paramsJSON: params,
             clientRequestID: UUID().uuidString
         )
+        if let failure = Self.stopFailure(inAnswer: answer) { throw GoatCoreError.rpcFailure(message: failure) }
+    }
+
+    /// The host takes the command even when it stopped nothing, and says so for each target (`contracts/src/stop_agents.rs`).
+    static func stopFailure(inAnswer raw: String?) -> String? {
+        let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
+        let value = (root["value"] as? [String: Any]) ?? root
+        for result in (value["stopAgents"] as? [[String: Any]]) ?? [] {
+            switch result["status"] as? String {
+            case "not_running": return ThreadConversationL10n.agentNotRunning
+            case "unsupported": return ThreadConversationL10n.agentStopUnsupported
+            case "failed": return ThreadConversationL10n.agentStopFailed
+            default: continue
+            }
+        }
+        return nil
+    }
+
+    /// Where a provider's own agent recorded its work: among the running items, the lines this device holds, or older lines
+    /// read for this alone. The roster names every agent of the thread, and a first open holds only the newest lines.
+    func subagentItem(environmentID: String, threadID: String, subagentID: String) async throws -> ThreadSubagentItemRef? {
+        let target = try resolveReadPageTarget(threadID: threadID, machineID: environmentID.isEmpty ? nil : environmentID)
+        func matches(_ item: [String: Any]) -> Bool {
+            (item["type"] as? String)?.lowercased() == "subagent" && (item["subagentId"] as? String ?? item["id"] as? String) == subagentID
+        }
+        func found(in lines: [[String: Any]]) -> ThreadSubagentItemRef? {
+            for line in lines.reversed() {
+                guard let item = line["item"] as? [String: Any], matches(item), let id = item["id"] as? String else { continue }
+                return ThreadSubagentItemRef(itemID: id, runID: (line["runId"] as? String) ?? (item["runId"] as? String))
+            }
+            return nil
+        }
+        let running = frames.botSettings.runtimeStore
+            .runningToolItems(environmentID: target.remoteMachineNodeID ?? target.logicalEnvironmentID, rawThreadID: target.wireThreadID)
+        if let tool = running.last(where: { matches($0.item) }) { return ThreadSubagentItemRef(itemID: tool.itemID, runID: tool.runID) }
+        let held = historyPages.cachedParsedPage(scopedThreadID: target.cacheScopedID)
+        if let item = found(in: held?.lines ?? []) { return item }
+        var before = held?.oldestSeq ?? UInt64(LiveGoatCoreClientProjections.maxSafeWireInteger)
+        while before > 1 {
+            try Task.checkCancellation()
+            let page = ThreadHistoryPageMerger.extractPageMeta(from: try await performCanonicalRPC(
+                environmentID: target.transportEnvironmentID, method: "read_page",
+                paramsJSON: buildReadPageParamsJSON(target: target, before: before, limit: 500)
+            ))
+            if let item = found(in: page.lines) { return item }
+            guard page.hasMore, let oldest = page.oldestSeq, oldest < before else { return nil }
+            before = oldest
+        }
+        return nil
     }
 
     public func subscribeThreadAgents(environmentID: String, threadID: String) -> AsyncThrowingStream<ThreadAgentRoster, any Error> {

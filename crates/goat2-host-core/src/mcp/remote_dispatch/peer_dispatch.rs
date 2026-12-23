@@ -63,34 +63,18 @@ pub async fn handle_peer_rpc_body(
                             )
                         })
                         .collect();
-                    let checks = futures_util::stream::iter(roots.into_iter().map(
-                        |(id, root)| async move {
-                            let result = crate::worktree::git::Git::default()
-                                .run(
-                                    "new_thread_options",
-                                    std::path::Path::new(&root),
-                                    &["rev-parse", "--is-inside-work-tree"],
-                                    crate::worktree::git::GitOptions {
-                                        allow_non_zero_exit: true,
-                                        timeout: Some(Duration::from_secs(10)),
-                                        ..Default::default()
-                                    },
-                                )
-                                .await;
-                            result.map(|out| (id, out.success() && out.stdout.trim() == "true"))
-                        },
-                    ))
-                    .buffer_unordered(4)
-                    .collect::<Vec<_>>()
-                    .await;
-                    let mut worktree_project_ids = Vec::new();
-                    for check in checks {
-                        // A folder git cannot check (removed, unmounted) offers no worktree; the
-                        // other projects stay pickable.
-                        if let Ok((id, true)) = check {
-                            worktree_project_ids.push(id);
-                        }
-                    }
+                    // A folder git cannot check (removed, unmounted) offers no worktree; the other
+                    // projects stay pickable.
+                    let worktree_project_ids = futures_util::stream::iter(roots)
+                        .map(|(id, root)| async move {
+                            crate::worktree::work_tree_check::in_work_tree(root.as_ref())
+                                .await
+                                .then_some(id)
+                        })
+                        .buffer_unordered(4)
+                        .filter_map(std::future::ready)
+                        .collect::<Vec<_>>()
+                        .await;
                     SurfaceResult::ok(
                         json!({ "projects": projects, "providers": providers.into_iter().filter(|p| p.enabled).map(|mut p| {
                             // The picker needs models only: no sign-in flow, install, usage or config names travel.

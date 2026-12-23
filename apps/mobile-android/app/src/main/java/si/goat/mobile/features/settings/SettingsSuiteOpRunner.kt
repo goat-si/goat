@@ -243,7 +243,7 @@ internal fun launchUpdateMemoryV2ConfigOp(
     if (patch.isEmpty()) return
     val opId = pendingConfigs.enqueue(environmentId, patch)
     state.update { current ->
-        val base = (current.loadState as? SettingsSuiteLoadState.Loaded)?.snapshot?.memoryConfigByEnvironment?.get(environmentId)
+        val base = current.visibleSnapshot?.memoryConfigByEnvironment?.get(environmentId)
             ?: current.memoryV2Config
         current.copy(
             memoryV2ConfigOverrides = pendingConfigs.computeOverrides(environmentId, current.memoryV2ConfigOverrides, base),
@@ -270,7 +270,7 @@ internal fun launchUpdateMemoryV2ConfigOp(
         },
         onFailure = { current, message ->
             pendingConfigs.finish(environmentId, opId)
-            val base = (current.loadState as? SettingsSuiteLoadState.Loaded)?.snapshot?.memoryConfigByEnvironment?.get(environmentId)
+            val base = current.visibleSnapshot?.memoryConfigByEnvironment?.get(environmentId)
                 ?: current.memoryV2Config
             current.copy(
                 memoryV2ConfigOverrides = pendingConfigs.computeOverrides(environmentId, current.memoryV2ConfigOverrides, base),

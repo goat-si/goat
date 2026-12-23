@@ -40,6 +40,7 @@ import si.goat.mobile.features.settings.SettingsConfirmation
 import si.goat.mobile.features.settings.SettingsRoute
 import si.goat.mobile.features.settings.SettingsSuiteViewModel
 import si.goat.mobile.features.settings.SettingsTarget
+import si.goat.mobile.features.settings.localizedSettingsText
 
 /**
  * Extracted from SettingsAccountScreen.kt to stay under the 600-line file cap:
@@ -148,7 +149,7 @@ internal fun AccountNotSignedInCard(deletionHold: Boolean) {
             )
             if (deletionHold) {
                 Text(
-                    "Cloud relay remains disconnected on this machine until you sign in again.",
+                    localizedSettingsText("Cloud relay remains disconnected on this machine until you sign in again."),
                     style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
                     color = colors.foregroundMuted,
                 )
@@ -186,14 +187,16 @@ internal fun AccountDangerZoneCard(
                     val unbindEnabled = busyAction == null
                     val label = when {
                         busyAction == SettingsAccountBusyAction.UNBIND -> stringResource(R.string.settings_suite_account_unbinding_mesh)
-                        afterDeletionUnbindOnly -> "Finish unbinding mesh"
+                        afterDeletionUnbindOnly -> localizedSettingsText("Finish unbinding mesh")
                         else -> stringResource(R.string.settings_suite_account_unbind_mesh)
                     }
-                    val subtitle = if (afterDeletionUnbindOnly) {
-                        "Your cloud account is deleted. Finish clearing the remaining mesh binding on this computer."
-                    } else {
-                        "Detaches your mesh from this cloud account and signs out this machine."
-                    }
+                    val subtitle = localizedSettingsText(
+                        if (afterDeletionUnbindOnly) {
+                            "Your cloud account is deleted. Finish clearing the remaining mesh binding on this computer."
+                        } else {
+                            "Detaches your mesh from this cloud account and signs out this machine."
+                        },
+                    )
                     Row(
                         Modifier
                             .fillMaxWidth()

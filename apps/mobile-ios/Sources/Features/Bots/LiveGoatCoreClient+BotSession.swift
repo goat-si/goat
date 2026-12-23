@@ -536,29 +536,10 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
     }
 
     private func ensureBotThreadSubscribed(target: ConfirmedBotTarget) {
-        guard let remote = target.remoteMachine else {
-            ensureThreadSubscribed(environmentID: target.transportEnvironmentID, rawThreadID: target.threadID)
-            return
-        }
-        let subKey = "\(remote.nodeID)::\(target.threadID)"
-        let socketID: String? = lock.withLock {
-            guard let sock = socketIDByEnv[target.transportEnvironmentID] else { return nil }
-            guard subscribedThreadsByEnv[target.transportEnvironmentID, default: []].insert(subKey).inserted else { return nil }
-            return sock
-        }
-        if let socketID {
-            let params = LiveGoatCoreClientProjections.encodeJSON([
-                "threadId": target.threadID,
-                "machine": remote.wireObject,
-            ])
-            try? bridge.subscribeTopic(
-                socketID: socketID,
-                environmentID: target.transportEnvironmentID,
-                topic: "subscribe_thread",
-                paramsJSON: params,
-                cursor: nil
-            )
-        }
+        // Registered with the session, so the next socket subscribes again, also for a chat behind a Hub.
+        ensureThreadSubscribed(
+            environmentID: target.transportEnvironmentID, rawThreadID: target.threadID, remoteMachineWire: target.remoteMachine?.wireObject
+        )
     }
 
     public func goatBotSend(

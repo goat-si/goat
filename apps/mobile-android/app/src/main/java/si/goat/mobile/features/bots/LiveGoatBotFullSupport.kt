@@ -26,6 +26,7 @@ import si.goat.mobile.features.bots.chat.GoatBotRoutineSchedule
 import si.goat.mobile.features.bots.chat.GoatBotSessionCleared
 import si.goat.mobile.features.bots.chat.GoatBotUserAttachment
 import si.goat.mobile.features.bots.chat.GoatBotWorkSection
+import si.goat.mobile.features.bots.chat.GoatBotUserText
 import si.goat.mobile.features.bots.chat.GoatBotWorkTask
 import si.goat.mobile.features.bots.chat.GoatBotWorkThreadRef
 import si.goat.mobile.features.bots.chat.formatBotMessageClock
@@ -582,7 +583,7 @@ internal object LiveGoatBotFullSupport {
                 val obj = arr.optJSONObject(i) ?: continue
                 val text = obj.string("text")
                 if (text != null) {
-                    add(GoatBotPeekActivityItem.Message(key = obj.string("key") ?: "msg-$i", text = text))
+                    add(GoatBotPeekActivityItem.Message(key = obj.string("key") ?: "msg-$i", text = GoatBotUserText.shown(text, isExcerpt = true)))
                 } else if (obj.has("completedSteps") || obj.has("liveStep")) {
                     val stepsArr = obj.optJSONArray("completedSteps") ?: JSONArray()
                     val steps = buildList(stepsArr.length()) {

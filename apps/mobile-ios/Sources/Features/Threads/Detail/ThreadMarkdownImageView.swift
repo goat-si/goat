@@ -6,6 +6,14 @@ import SwiftUI
 struct ThreadMarkdownImage: Equatable {
     let alt: String
     let source: String
+    /// The same for the same picture wherever it appears; the feed identifies its rows by it.
+    let contentID: String
+
+    init(alt: String, source: String) {
+        self.alt = alt
+        self.source = source
+        contentID = ThreadDataImage.contentID(source)
+    }
 
     /// The images of a paragraph made only of `![alt](source)`, or nil when it holds anything else.
     static func imagesOnly(in paragraph: String) -> [ThreadMarkdownImage]? {
@@ -99,11 +107,30 @@ struct ThreadMarkdownImage: Equatable {
             }
             guard fence == nil, line.contains("![") else { continue }
             for match in imageMatches(in: line, counter: &counter) {
-                guard seen.insert(match.source).inserted else { continue }
-                images.append(ThreadMarkdownImage(alt: match.alt, source: match.source))
+                let image = ThreadMarkdownImage(alt: match.alt, source: match.source)
+                guard seen.insert(image.contentID).inserted else { continue }
+                images.append(image)
             }
         }
         return images
+    }
+
+    /// One image of a paragraph with its identity, which follows the picture when the ones around it change.
+    struct Row: Identifiable {
+        let id: String
+        /// Its position, by which the paragraph's viewer items are numbered.
+        let offset: Int
+        let image: ThreadMarkdownImage
+    }
+
+    /// A picture shown twice in one paragraph gets two ids.
+    static func rows(_ images: [ThreadMarkdownImage]) -> [Row] {
+        var occurrences: [String: Int] = [:]
+        return images.enumerated().map { offset, image in
+            let occurrence = occurrences[image.contentID, default: 0]
+            occurrences[image.contentID] = occurrence + 1
+            return Row(id: "\(image.contentID)#\(occurrence)", offset: offset, image: image)
+        }
     }
 }
 
@@ -172,8 +199,9 @@ private struct ThreadMarkdownImageGalleryContent: View {
     var body: some View {
         let items = items
         VStack(alignment: .leading, spacing: 8) {
-            ForEach(Array(images.enumerated()), id: \.offset) { offset, image in
-                if let item = items.first(where: { $0.id == offset }) {
+            ForEach(ThreadMarkdownImage.rows(images)) { row in
+                let image = row.image
+                if let item = items.first(where: { $0.id == row.offset }) {
                     if item.kind == .video {
                         ThreadMarkdownVideoView(
                             item: item,
@@ -251,8 +279,11 @@ private struct ThreadMarkdownImageGalleryContent: View {
         .contextMenu {
             ThreadMediaActions(item: item, url: loader.actionURL(for: item), context: ThreadMediaContext(workspaceRoot: workspaceRoot, openFile: openFile))
         }
-        .accessibilityLabel(loader.hasFailed(item) ? "Retry image" : (item.title.isEmpty ? "Markdown image" : item.title))
-        .accessibilityHint("Touch and hold for media actions")
+        .accessibilityLabel(
+            loader.hasFailed(item) ? GoatL10n.sourceText("Retry image", ko: "이미지 다시 시도")
+                : item.title.isEmpty ? GoatL10n.sourceText("Markdown image", ko: "마크다운 이미지") : item.title
+        )
+        .accessibilityHint(GoatL10n.sourceText("Touch and hold for media actions", ko: "길게 누르면 미디어 동작이 나옵니다"))
         .accessibilityAddTraits(loader.hasFailed(item) ? .isButton : .isImage)
         .task { await loader.load(item) }
     }
@@ -389,6 +420,6 @@ extension ThreadMarkdownImageGalleryContent {
             ThreadMediaActions(item: item, url: loader.actionURL(for: item), context: ThreadMediaContext(workspaceRoot: workspaceRoot, openFile: openFile))
         }
         .accessibilityLabel(name)
-        .accessibilityHint("Opens the preview")
+        .accessibilityHint(GoatL10n.sourceText("Opens the preview", ko: "미리보기를 엽니다"))
     }
 }

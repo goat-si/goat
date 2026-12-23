@@ -41,7 +41,7 @@ public enum ThreadListPartition {
         if thread.status == .working || thread.status == .waiting || (lifecycle.isWaiting && thread.status == .ready) {
             return 1
         }
-        if thread.unreadCount > 0 || lifecycle.isWoke { return 2 }
+        if thread.unreadCount > 0 || lifecycle.isWoke || lifecycle.isMarkedUnread { return 2 }
         if let heldSettled, heldSettled == settled { return 2 }
         return nil
     }

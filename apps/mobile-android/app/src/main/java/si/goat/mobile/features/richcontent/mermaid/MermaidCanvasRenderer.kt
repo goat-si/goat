@@ -287,7 +287,7 @@ private fun drawSequence(
             val rf = RectF(rect.left, rect.top, rect.right, rect.bottom)
             canvas.drawRoundRect(rf, 6f, 6f, boxFill)
             canvas.drawRoundRect(rf, 6f, 6f, boxBorder)
-            val label = ellipsize(p.name, actorText, rect.width - 12f)
+            val label = ellipsize(p.label, actorText, rect.width - 12f)
             drawCenteredText(canvas, label, rect.centerX, rect.centerY, actorText)
         }
     }

@@ -23,7 +23,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
@@ -37,6 +36,7 @@ import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.settings.SettingsModelFavoritesController
 import si.goat.mobile.features.settings.SettingsScope
 import java.util.Locale
+import si.goat.mobile.features.settings.localizedSettingsText
 
 internal object SettingsModelFavoritesCopy {
     private fun isKo(locale: Locale = Locale.getDefault()): Boolean =
@@ -82,8 +82,6 @@ internal fun SettingsModelFavoritesSection(
 ) {
     val state by controller.state.collectAsStateWithLifecycle()
     val colors = GoatTheme.colors
-    val config = LocalConfiguration.current
-    val activeLocale = config.locales[0] ?: Locale.getDefault()
     LaunchedEffect(controller, scope.selectedEnvironmentIds) {
         controller.load()
     }
@@ -93,14 +91,14 @@ internal fun SettingsModelFavoritesSection(
 
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
-            text = SettingsModelFavoritesCopy.sectionTitle(activeLocale),
+            text = localizedSettingsText(SettingsModelFavoritesCopy.sectionTitle(Locale.ENGLISH)),
             style = MaterialTheme.typography.labelLarge,
             color = colors.foregroundMuted,
             modifier = Modifier.padding(horizontal = 8.dp),
         )
         state.errorMessage?.let { error ->
             Text(
-                text = error,
+                text = localizedSettingsText(error),
                 modifier = Modifier
                     .padding(horizontal = 8.dp)
                     .semantics { liveRegion = LiveRegionMode.Polite },
@@ -112,7 +110,7 @@ internal fun SettingsModelFavoritesSection(
             Column(Modifier.fillMaxWidth()) {
                 if (!snapshot.canWrite) {
                     Text(
-                        text = SettingsModelFavoritesCopy.readOnlyNotice(activeLocale),
+                        text = localizedSettingsText(SettingsModelFavoritesCopy.readOnlyNotice(Locale.ENGLISH)),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.foregroundMuted,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
@@ -123,7 +121,7 @@ internal fun SettingsModelFavoritesSection(
                 }
                 if (options.isEmpty()) {
                     Text(
-                        text = SettingsModelFavoritesCopy.emptyText(activeLocale),
+                        text = localizedSettingsText(SettingsModelFavoritesCopy.emptyText(Locale.ENGLISH)),
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.foregroundMuted,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
@@ -163,7 +161,7 @@ internal fun SettingsModelFavoritesSection(
                             }
                             Icon(
                                 imageVector = if (starred) Icons.Rounded.Star else Icons.Outlined.StarOutline,
-                                contentDescription = SettingsModelFavoritesCopy.starredLabel(starred, activeLocale),
+                                contentDescription = localizedSettingsText(SettingsModelFavoritesCopy.starredLabel(starred, Locale.ENGLISH)),
                                 tint = if (starred) colors.primary else colors.foregroundTertiary,
                                 modifier = Modifier.size(20.dp),
                             )
@@ -173,7 +171,7 @@ internal fun SettingsModelFavoritesSection(
             }
         }
         Text(
-            text = SettingsModelFavoritesCopy.footer(activeLocale),
+            text = localizedSettingsText(SettingsModelFavoritesCopy.footer(Locale.ENGLISH)),
             style = MaterialTheme.typography.bodySmall,
             color = colors.foregroundMuted,
         )

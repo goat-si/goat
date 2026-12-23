@@ -19,7 +19,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -49,6 +48,7 @@ import si.goat.mobile.features.settings.SettingsRoute
 import si.goat.mobile.features.settings.SettingsServerControls
 import si.goat.mobile.features.settings.SettingsSuiteSnapshot
 import si.goat.mobile.features.settings.SettingsSuiteViewModel
+import si.goat.mobile.features.settings.localizedSettingsText
 
 /**
  * Writable Server Controls, Computer Use, strictly read-only Strict Input Guards, and Built-in /
@@ -74,8 +74,8 @@ internal fun SettingsServerControlsScreen(
 
     if (connectedEnv == null) {
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("No connected computer", style = MaterialTheme.typography.titleMedium, color = colors.foreground)
-            Text("Connect a paired computer to manage its server controls.", style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+            Text(localizedSettingsText("No connected computer"), style = MaterialTheme.typography.titleMedium, color = colors.foreground)
+            Text(localizedSettingsText("Connect a paired computer to manage its server controls."), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
         }
         return
     }
@@ -96,7 +96,7 @@ internal fun SettingsServerControlsScreen(
         betaState.serverControlsError?.let { err ->
             item(key = "server-controls-error") {
                 Text(
-                    text = err,
+                    text = localizedSettingsText(err),
                     color = colors.danger,
                     style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
@@ -270,11 +270,11 @@ private fun ComputerUseSection(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(ServerControlsWireCodec.STRICT_INPUT_GUARDS_LABEL, style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
-                Text(ServerControlsWireCodec.STRICT_INPUT_GUARDS_DESCRIPTION, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+                Text(localizedSettingsText(ServerControlsWireCodec.STRICT_INPUT_GUARDS_LABEL), style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
+                Text(localizedSettingsText(ServerControlsWireCodec.STRICT_INPUT_GUARDS_DESCRIPTION), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
             }
             Text(
-                text = ServerControlsWireCodec.strictInputGuardsDisplayValue(controls.cuaStrictInputGuards),
+                text = localizedSettingsText(ServerControlsWireCodec.strictInputGuardsDisplayValue(controls.cuaStrictInputGuards)),
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.foregroundMuted,
             )
@@ -283,25 +283,25 @@ private fun ComputerUseSection(
         readiness?.let { info ->
             HorizontalDivider(thickness = GoatLayout.HairlineWidth, color = colors.divider)
             Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(info.summary, style = MaterialTheme.typography.bodySmall, color = colors.foreground)
+                Text(localizedSettingsText(info.summary), style = MaterialTheme.typography.bodySmall, color = colors.foreground)
                 info.steps.forEach { step ->
-                    Text("\u2022 $step", style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+                    Text("\u2022 ${localizedSettingsText(step)}", style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (info.emergencyStopped) {
                         Text(
-                            "Emergency stop is active. Resume Computer Use on GOAT desktop.",
+                            localizedSettingsText("Emergency stop is active. Resume Computer Use on GOAT desktop."),
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.danger,
                             modifier = Modifier.weight(1f),
                         )
                     } else {
                         OutlinedButton(onClick = { controller.stopComputerUse(environmentId) }, enabled = !busy) {
-                            Text("Emergency stop")
+                            Text(localizedSettingsText("Emergency stop"))
                         }
                     }
                     TextButton(onClick = { controller.loadServerControls(environmentId, includeSkills = true) }, enabled = !busy) {
-                        Text("Check permissions", color = colors.foreground)
+                        Text(localizedSettingsText("Check permissions"), color = colors.foreground)
                     }
                 }
             }
@@ -310,9 +310,9 @@ private fun ComputerUseSection(
         if (controls.cuaAllowedApps.isNotEmpty()) {
             HorizontalDivider(thickness = GoatLayout.HairlineWidth, color = colors.divider)
             Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("Allowed apps", style = MaterialTheme.typography.labelMedium, color = colors.foregroundMuted)
+                Text(localizedSettingsText("Allowed apps"), style = MaterialTheme.typography.labelMedium, color = colors.foregroundMuted)
                 Text(controls.cuaAllowedApps.joinToString(", "), style = MaterialTheme.typography.bodyMedium, color = colors.foreground)
-                Text("Manage always-allowed apps on GOAT desktop.", style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+                Text(localizedSettingsText("Manage always-allowed apps on GOAT desktop."), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
             }
         }
 
@@ -325,8 +325,8 @@ private fun ComputerUseSection(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("Advanced", style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
-            Text(if (advancedExpanded) "Hide" else "Show", style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+            Text(localizedSettingsText("Advanced"), style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
+            Text(localizedSettingsText(if (advancedExpanded) "Hide" else "Show"), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
         }
 
         if (advancedExpanded) {
@@ -351,9 +351,9 @@ private fun ComputerUseSection(
 private fun BlockedBrowserHostsList(hosts: List<String>) {
     val colors = GoatTheme.colors
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("Blocked browser hosts", style = MaterialTheme.typography.labelMedium, color = colors.foregroundMuted)
+        Text(localizedSettingsText("Blocked browser hosts"), style = MaterialTheme.typography.labelMedium, color = colors.foregroundMuted)
         if (hosts.isEmpty()) {
-            Text("No blocked hosts configured.", style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+            Text(localizedSettingsText("No blocked hosts configured."), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
         } else {
             hosts.forEach { host -> Text(host, style = MaterialTheme.typography.bodyMedium, color = colors.foreground) }
         }
@@ -364,7 +364,7 @@ private fun BlockedBrowserHostsList(hosts: List<String>) {
 private fun ServerCardSection(title: String, content: @Composable () -> Unit) {
     val colors = GoatTheme.colors
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(title, style = MaterialTheme.typography.labelLarge, color = colors.foregroundMuted, modifier = Modifier.padding(horizontal = 8.dp))
+        Text(localizedSettingsText(title), style = MaterialTheme.typography.labelLarge, color = colors.foregroundMuted, modifier = Modifier.padding(horizontal = 8.dp))
         Surface(color = colors.card, shape = RoundedCornerShape(GoatRadius.InsetSection)) {
             Column(Modifier.fillMaxWidth()) { content() }
         }
@@ -384,10 +384,10 @@ private fun ServerReadOnlyRow(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(label, style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+            Text(localizedSettingsText(label), style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
+            Text(localizedSettingsText(subtitle), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
         }
-        Text(value, style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
+        Text(localizedSettingsText(value), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
     }
 }
 
@@ -404,10 +404,10 @@ private fun ServerToggleRow(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(label, style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+            Text(localizedSettingsText(label), style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
+            Text(localizedSettingsText(subtitle), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
         }
-        Switch(checked = checked, onCheckedChange = null, enabled = false)
+        SettingsSwitch(checked = checked, onCheckedChange = null, enabled = false)
     }
 }
 
@@ -432,8 +432,8 @@ private fun ServerChoiceSection(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(label, style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
-                        description?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted) }
+                        Text(localizedSettingsText(label), style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
+                        description?.let { Text(localizedSettingsText(it), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted) }
                     }
                     Icon(
                         imageVector = if (isSelected) Icons.Rounded.RadioButtonChecked else Icons.Rounded.RadioButtonUnchecked,

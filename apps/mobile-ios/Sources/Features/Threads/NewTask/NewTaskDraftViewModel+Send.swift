@@ -5,6 +5,7 @@ extension NewTaskDraftViewModel {
     @discardableResult
     public func send() async -> GoatThreadRef? {
         guard await finishDraftSetup() else { return nil }
+        flow.applyProjectWorkspaceDefault(draftId)
         // Class 1: Silent returns (RN NewTaskDraftScreen.tsx:780-820).
         guard !draftId.isEmpty,
               let record = flow.store.record(draftId),
@@ -207,7 +208,16 @@ extension NewTaskDraftViewModel {
         guard flow.isSettingUp(draftId) else { return true }
         isSubmitting = true
         defer { isSubmitting = false }
+        let before = flow.store.record(draftId)
         await flow.finishAttaching(draftId: draftId)
+        if let after = flow.store.record(draftId), after.environmentId != before?.environmentId {
+            // The default machine opened after the tap, so the person has not seen where this starts.
+            let place = isScratchDraft ? "with no project" : "in \(resolvedProjectLabel)"
+            alert = NewTaskDraftAlert(
+                title: "This task moved", message: "It now starts \(place) on \(resolvedMachineLabel). Send again to start it there."
+            )
+            return false
+        }
         let number = flow.pullRequestLinks[draftId]?.number
         guard await flow.finishPullRequestLookup(draftId: draftId) else {
             alert = NewTaskDraftAlert(

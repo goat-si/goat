@@ -249,8 +249,8 @@ impl CheckpointService {
             p.sealed.send_replace(true);
             pending.remove(thread);
         }
-        self.seal_seq
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let mut ended = self.seals_ended.lock().unwrap_or_else(|e| e.into_inner());
+        *ended.entry(thread.clone()).or_default() += 1;
     }
 
     /// The start of the coming run: (whether a capture ran and git timed out in it, the start's

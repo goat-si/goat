@@ -120,19 +120,36 @@ async fn egress_guard_blocks_metadata_private_and_public_to_loopback() {
             "{url}"
         );
     }
-    // A non-loopback page (data:) must not reach a loopback service by subresource or fetch.
-    let page = format!(
-        "data:text/html,<script>let n=0;const done=()=>{{if(++n===2)document.title='blocked'}};const i=new Image();i.onerror=done;i.onload=done;i.src=\"{0}\";fetch(\"{0}?fetch\").then(done,done)</script><p>data page</p>",
-        target.url("/probe")
+    // A data: address is no top-level page for an agent.
+    assert_eq!(
+        refusal(
+            send(
+                &port,
+                json!({"op": "open", "url": "data:text/html,<p>x</p>"})
+            )
+            .await
+        ),
+        "params_not_allowed"
     );
-    let tab = open(&port, &page).await;
-    // Both requests settled (failed) in the page before the server is checked.
-    let settled = eventually(|| async {
-        matches!(send(&port, json!({"op": "status", "tabRef": tab})).await,
-            ScreenTabOutcome::Ok { value: Some(v), .. } if v.as_value()["title"] == "blocked")
-    })
+    // A page without a loopback origin (here a data: frame) must not reach a loopback service by
+    // subresource, fetch or WebSocket, although the agent opened a loopback page in the same context.
+    let probe = target.url("/probe");
+    let socket = target.url("/socket").replace("http:", "ws:");
+    let frame = format!(
+        "<script>let n=0;const done=()=>{{if(++n===3)parent.postMessage('blocked','*')}};const i=new Image();i.onerror=done;i.onload=done;i.src='{probe}';fetch('{probe}?fetch').then(done,done);new WebSocket('{socket}').onclose=done</script>"
+    );
+    let encoded = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, frame);
+    let host_page = format!(
+        "<html><body><script>addEventListener('message',e=>{{document.body.append(e.data)}})</script><iframe src=\"data:text/html;base64,{encoded}\"></iframe></body></html>"
+    );
+    let host = Server::start(Arc::new(move |_| {
+        ("text/html".to_owned(), Vec::new(), host_page.clone())
+    }))
     .await;
-    assert!(settled, "the data page never finished its requests");
+    let tab = open(&port, &host.url("/")).await;
+    // All three settled (failed) in the page before the server is checked.
+    let settled = read_until(&port, &tab, "blocked").await;
+    assert!(settled, "the data frame never finished its requests");
     assert!(
         target.hits().is_empty(),
         "loopback reached: {:?}",
@@ -356,5 +373,90 @@ async fn a_close_whose_live_grant_ended_never_starts_and_the_tab_stays_open() {
         refusal(send(&port, json!({"op": "status", "tabRef": tab_ref})).await),
         "tab_closed"
     );
+    port.shutdown().await;
+}
+
+/// A local app may call its API on another loopback port: the request the page made opens that port in the
+/// proxy, although the agent only opened the app's own.
+#[tokio::test]
+async fn a_loopback_page_reaches_its_api_on_another_port() {
+    let Some(port) = port_or_skip() else { return };
+    let api = Server::start(Arc::new(|_| {
+        (
+            "text/plain".to_owned(),
+            vec![("Access-Control-Allow-Origin".to_owned(), "*".to_owned())],
+            "from the api".to_owned(),
+        )
+    }))
+    .await;
+    let page = format!(
+        "<html><body><p id=\"o\">-</p><script>fetch('{}').then(r=>r.text()).then(t=>{{document.getElementById('o').textContent=t}})</script></body></html>",
+        api.url("/data")
+    );
+    let app = Server::start(Arc::new(move |_| {
+        ("text/html".to_owned(), Vec::new(), page.clone())
+    }))
+    .await;
+    let tab = open(&port, &app.url("/")).await;
+    assert!(read_until(&port, &tab, "from the api").await);
+    port.shutdown().await;
+}
+
+/// Preference and everyday cookie values leave page text, titles, evaluate results and logs alone and do
+/// not refuse a PDF; a session cookie is still masked and still refuses one.
+#[tokio::test]
+async fn everyday_cookie_values_never_corrupt_or_refuse_a_page() {
+    let Some(port) = port_or_skip() else { return };
+    let cookie = |value: &str| ("Set-Cookie".to_owned(), format!("{value}; Path=/"));
+    let everyday = [
+        cookie("theme=dark"),
+        cookie("lang=english"),
+        cookie("seen=yes"),
+        cookie("beta=1"),
+    ];
+    let server = Server::start(Arc::new(move |path: &str| {
+        let mut headers = everyday.to_vec();
+        let mut text = "yes, 1 dark english page".to_owned();
+        if path == "/session" {
+            headers.push(cookie("sid=zebra42horse"));
+            text.push_str(" zebra42horse");
+        }
+        (
+            "text/html".to_owned(),
+            headers,
+            format!(
+                "<html><head><title>{text}</title></head><body><p>{text}</p><script>console.log('{text}')</script></body></html>"
+            ),
+        )
+    }))
+    .await;
+    let everyday_text = "yes, 1 dark english page";
+    for (path, expected, prints) in [
+        ("/", everyday_text.to_owned(), true),
+        ("/session", format!("{everyday_text} [REDACTED]"), false),
+    ] {
+        let tab = open(&port, &server.url(path)).await;
+        let value = |request: Value| {
+            let port = &port;
+            async move { ok_parts(send(port, request).await).1.unwrap() }
+        };
+        let status = value(json!({"op": "status", "tabRef": tab})).await;
+        assert_eq!(status["title"], expected.as_str(), "{path}");
+        let read = value(json!({"op": "read_page", "tabRef": tab})).await;
+        assert_eq!(read["text"], expected.as_str(), "{path}");
+        let evaluated = value(
+            json!({"op": "evaluate", "tabRef": tab, "expression": "document.body.innerText"}),
+        )
+        .await;
+        assert_eq!(evaluated["result"], expected.as_str(), "{path}");
+        let logs = value(json!({"op": "logs", "tabRef": tab})).await;
+        assert_eq!(logs["entries"][0]["text"], expected.as_str(), "{path}");
+        let printed = send(&port, json!({"op": "pdf", "tabRef": tab, "pdf": {}})).await;
+        if prints {
+            ok_parts(printed);
+        } else {
+            assert_eq!(refusal(printed), "redaction_refused");
+        }
+    }
     port.shutdown().await;
 }

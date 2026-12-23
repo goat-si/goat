@@ -5,16 +5,26 @@ public struct NewBotRequest: Sendable, Equatable {
     public var name: String
     public var purpose: String
     public var shapeID: String
-    /// Sent only when the server stores a member colour (RN MobileBotProfileSheet.tsx:196-197). Native has no
-    /// colour-editable flag yet, so the sheet sends nil like RN does when editing is off.
+    /// Nil while the person has not chosen one (RN MobileBotProfileSheet.tsx:196-197); the name then decides.
     public var colorHex: String?
+    /// Nil starts the bot on the main bot's model.
+    public var model: SettingsBotModelChoice?
+    /// A picture already on that computer (`/api/bots/avatars/…`).
+    public var imagePath: String?
+    public var imageCrop: String
 
-    public init(machineID: String, name: String, purpose: String, shapeID: String, colorHex: String? = nil) {
+    public init(
+        machineID: String, name: String, purpose: String, shapeID: String, colorHex: String? = nil,
+        model: SettingsBotModelChoice? = nil, imagePath: String? = nil, imageCrop: String = "circle"
+    ) {
         self.machineID = machineID
         self.name = name
         self.purpose = purpose
         self.shapeID = shapeID
         self.colorHex = colorHex
+        self.model = model
+        self.imagePath = imagePath
+        self.imageCrop = imageCrop
     }
 }
 

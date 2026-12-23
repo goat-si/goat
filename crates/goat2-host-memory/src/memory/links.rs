@@ -28,6 +28,8 @@ const SYNC_IO_TIMEOUT: Duration = Duration::from_secs(15);
 pub enum PeerSyncOutcome {
     Synced,
     Unsupported,
+    /// The peer answered that its Memory Sync is off, or that this machine may not sync with it.
+    Refused(String),
     Failed(String),
 }
 

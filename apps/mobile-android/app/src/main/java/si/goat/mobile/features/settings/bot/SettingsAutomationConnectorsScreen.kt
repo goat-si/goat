@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.sp
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatRadius
 import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.features.settings.localizedSettingsText
 import si.goat.mobile.features.settings.provideraccounts.ConnectorBrandChip
 import si.goat.mobile.features.settings.SettingsActions
 import si.goat.mobile.features.settings.SettingsChannelPlatform
@@ -92,7 +93,7 @@ internal fun SettingsConnectorsScreen(
         if (snapshot.environments.isEmpty() && snapshot.connectors.isEmpty() && snapshot.connectorApprovals.isEmpty()) {
             item {
                 Text(
-                    text = "Pair a computer to manage personal connectors, OAuth sign-in, and standing grants.",
+                    text = localizedSettingsText("Pair a computer to manage personal connectors, OAuth sign-in, and standing grants."),
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.foregroundMuted,
                 )
@@ -103,7 +104,7 @@ internal fun SettingsConnectorsScreen(
         if (bots.size > 1) {
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ConnectorSectionLabel("BOT CONNECTOR SCOPE")
+                    ConnectorSectionLabel(localizedSettingsText("BOT CONNECTOR SCOPE"))
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -127,7 +128,7 @@ internal fun SettingsConnectorsScreen(
         }
 
         if (snapshot.connectorApprovals.isNotEmpty()) {
-            item { ConnectorSectionLabel("PENDING OWNER APPROVALS") }
+            item { ConnectorSectionLabel(localizedSettingsText("PENDING OWNER APPROVALS")) }
             snapshot.connectorApprovals.forEach { approval ->
                 item(key = "approval-${approval.id}") {
                     ConnectorApprovalCard(
@@ -146,9 +147,9 @@ internal fun SettingsConnectorsScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                ConnectorSectionLabel("INSTALLED CONNECTORS (${snapshot.connectors.size})")
+                ConnectorSectionLabel(localizedSettingsText("INSTALLED CONNECTORS (${snapshot.connectors.size})"))
                 AutomationPillButton(
-                    label = "Refresh",
+                    label = localizedSettingsText("Refresh"),
                     enabled = !state.isMutating,
                     onClick = { viewModel.apply(SettingsMutation.Act(SettingsControlIds.CONNECTOR_REFRESH)) },
                 )
@@ -165,7 +166,7 @@ internal fun SettingsConnectorsScreen(
                         .border(GoatLayout.BorderWidth, colors.border, RoundedCornerShape(GoatRadius.Card)),
                 ) {
                     Text(
-                        text = "No connectors installed on this computer yet. Add official MCP or Google Workspace connectors from GOAT Desktop.",
+                        text = localizedSettingsText("No connectors installed on this computer yet. Add official MCP or Google Workspace connectors from GOAT Desktop."),
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.foregroundMuted,
                         modifier = Modifier.fillMaxWidth().padding(16.dp),
@@ -200,7 +201,7 @@ internal fun SettingsConnectorsScreen(
             }
         }
 
-        item { ConnectorSectionLabel("BUILT-IN INTEGRATIONS") }
+        item { ConnectorSectionLabel(localizedSettingsText("BUILT-IN INTEGRATIONS")) }
 
         val builtInIntegrations = builtInIntegrationsFor(snapshot)
         builtInIntegrations.forEach { integration ->
@@ -232,13 +233,13 @@ internal fun SettingsConnectorsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Text(
-                            text = "Manual OAuth callback fallback",
+                            text = localizedSettingsText("Manual OAuth callback fallback"),
                             style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
                             color = colors.foreground,
                             modifier = Modifier.weight(1f),
                         )
                         AutomationPillButton(
-                            label = if (oauthFallbackOpen) "Hide" else "Open",
+                            label = localizedSettingsText(if (oauthFallbackOpen) "Hide" else "Open"),
                             onClick = { oauthFallbackOpen = !oauthFallbackOpen },
                         )
                     }
@@ -246,22 +247,22 @@ internal fun SettingsConnectorsScreen(
                         OutlinedTextField(
                             value = oauthStateInput,
                             onValueChange = { oauthStateInput = it; oauthFeedback = null },
-                            label = { Text("OAuth state") },
+                            label = { Text(localizedSettingsText("OAuth state")) },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
                         OutlinedTextField(
                             value = oauthCodeInput,
                             onValueChange = { oauthCodeInput = it; oauthFeedback = null },
-                            label = { Text("Authorization code") },
+                            label = { Text(localizedSettingsText("Authorization code")) },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
                         oauthFeedback?.let { msg ->
-                            Text(msg, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+                            Text(localizedSettingsText(msg), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
                         }
                         AutomationPillButton(
-                            label = "Complete sign-in",
+                            label = localizedSettingsText("Complete sign-in"),
                             primary = true,
                             enabled = !state.isMutating && oauthStateInput.trim().isNotEmpty() && oauthCodeInput.trim().isNotEmpty(),
                             onClick = {
@@ -346,7 +347,7 @@ private fun BuiltInIntegrationCard(
                     color = colors.foreground,
                     modifier = Modifier.weight(1f),
                 )
-                AutomationStatusBadge(label = "Built-in")
+                AutomationStatusBadge(label = localizedSettingsText("Built-in"))
             }
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -354,11 +355,11 @@ private fun BuiltInIntegrationCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 AutomationStatusBadge(
-                    label = if (integration.connected) "Connected" else "Not connected",
+                    label = localizedSettingsText(if (integration.connected) "Connected" else "Not connected"),
                     tone = if (integration.connected) "online" else "neutral",
                 )
                 AutomationPillButton(
-                    label = integration.ctaLabel,
+                    label = localizedSettingsText(integration.ctaLabel),
                     enabled = enabled,
                     onClick = onOpen,
                 )
@@ -393,31 +394,33 @@ private fun ConnectorApprovalCard(
             ) {
                 ConnectorBrandChip(brandId = approval.name)
                 Text(
-                    text = SettingsConnectorsLogic.approvalTitle(approval),
+                    text = localizedSettingsText(SettingsConnectorsLogic.approvalTitle(approval)),
                     style = MaterialTheme.typography.titleMedium,
                     color = colors.foreground,
                     modifier = Modifier.weight(1f),
                 )
-                AutomationStatusBadge(label = SettingsConnectorsLogic.approvalBadge(approval))
+                AutomationStatusBadge(label = localizedSettingsText(SettingsConnectorsLogic.approvalBadge(approval)))
             }
-            SettingsConnectorsLogic.originLabel(approval)?.let { origin ->
-                AutomationStatusBadge(label = origin)
+            // A request that names no role reads as "subagent", in the reader's language.
+            val role = approval.originRole ?: localizedSettingsText("subagent")
+            SettingsConnectorsLogic.originLabel(approval.copy(originRole = role))?.let { origin ->
+                AutomationStatusBadge(label = localizedSettingsText(origin))
             }
             if (approval.kind == SettingsConnectorApprovalKind.DRAFT_TO_SEND) {
                 if (approval.fromLabel.isNotBlank()) {
-                    Text("From: ${approval.fromLabel}", style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+                    Text("${localizedSettingsText("From:")} ${approval.fromLabel}", style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
                 }
                 if (approval.to.isNotEmpty()) {
-                    Text("To: ${approval.to.joinToString(", ")}", style = MaterialTheme.typography.bodySmall, color = colors.foreground)
+                    Text("${localizedSettingsText("To:")} ${approval.to.joinToString(", ")}", style = MaterialTheme.typography.bodySmall, color = colors.foreground)
                 }
                 if (approval.cc.isNotEmpty()) {
-                    Text("Cc: ${approval.cc.joinToString(", ")}", style = MaterialTheme.typography.bodySmall, color = colors.foreground)
+                    Text("${localizedSettingsText("Cc:")} ${approval.cc.joinToString(", ")}", style = MaterialTheme.typography.bodySmall, color = colors.foreground)
                 }
                 if (approval.bcc.isNotEmpty()) {
-                    Text("Bcc: ${approval.bcc.joinToString(", ")}", style = MaterialTheme.typography.bodySmall, color = colors.foreground)
+                    Text("${localizedSettingsText("Bcc:")} ${approval.bcc.joinToString(", ")}", style = MaterialTheme.typography.bodySmall, color = colors.foreground)
                 }
                 if (approval.attachmentNames.isNotEmpty()) {
-                    Text("Attachments: ${approval.attachmentNames.joinToString(", ")}", style = MaterialTheme.typography.bodySmall, color = colors.foreground)
+                    Text(localizedSettingsText("Attachments: ${approval.attachmentNames.joinToString(", ")}"), style = MaterialTheme.typography.bodySmall, color = colors.foreground)
                 }
                 if (approval.subject.isNotBlank()) {
                     Text(approval.subject, style = MaterialTheme.typography.bodyMedium, color = colors.foreground)
@@ -443,16 +446,18 @@ private fun ConnectorApprovalCard(
                     Text(url, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
                 }
                 approval.command?.takeIf { it.isNotBlank() }?.let { cmd ->
-                    Text("Command: $cmd", style = MaterialTheme.typography.bodySmall, color = colors.foreground)
+                    Text(localizedSettingsText("Command: $cmd"), style = MaterialTheme.typography.bodySmall, color = colors.foreground)
                 }
                 Text(
-                    text = "Domains: ${approval.allowedDomains.joinToString(", ").ifEmpty { "None" }}",
+                    text = localizedSettingsText(
+                        "Domains: ${approval.allowedDomains.joinToString(", ").ifEmpty { localizedSettingsText("None") }}",
+                    ),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.foregroundMuted,
                 )
                 if (approval.scopes.isNotEmpty()) {
                     Text(
-                        text = "Scopes: ${approval.scopes.joinToString(", ")}",
+                        text = localizedSettingsText("Scopes: ${approval.scopes.joinToString(", ")}"),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.foregroundMuted,
                     )
@@ -483,7 +488,7 @@ private fun ConnectorApprovalCard(
                 val hasToolCounts = approval.readToolCount > 0 || approval.writeToolCount > 0 || approval.externalSendToolCount > 0
                 if (hasToolCounts || approval.bodyPreview.isBlank()) {
                     Text(
-                        text = SettingsConnectorsLogic.toolsSummary(approval),
+                        text = localizedSettingsText(SettingsConnectorsLogic.toolsSummary(approval)),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.foregroundMuted,
                     )
@@ -493,9 +498,9 @@ private fun ConnectorApprovalCard(
                 modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
             ) {
-                AutomationPillButton(label = "Deny", enabled = !busy, onClick = onDeny)
+                AutomationPillButton(label = localizedSettingsText("Deny"), enabled = !busy, onClick = onDeny)
                 AutomationPillButton(
-                    label = SettingsConnectorsLogic.approveButtonLabel(approval),
+                    label = localizedSettingsText(SettingsConnectorsLogic.approveButtonLabel(approval)),
                     primary = true,
                     enabled = !busy,
                     onClick = onApprove,
@@ -562,29 +567,29 @@ private fun ConnectorCard(
                         Text(detail, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
                     }
                 }
-                AutomationStatusBadge(label = connector.status.label)
+                AutomationStatusBadge(label = localizedSettingsText(connector.status.label))
             }
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (connector.status == SettingsConnectorStatus.NEEDS_RECONSENT) {
-                    AutomationPillButton(label = "Approve", primary = true, enabled = !busy, onClick = onReconsent)
+                    AutomationPillButton(label = localizedSettingsText("Approve"), primary = true, enabled = !busy, onClick = onReconsent)
                 }
                 if (connector.oauthSupported) {
                     val oauthLabel = when (connector.status) {
                         SettingsConnectorStatus.NEEDS_SIGN_IN -> "Sign in"
                         else -> "Re-authenticate"
                     }
-                    AutomationPillButton(label = oauthLabel, enabled = !busy && !isPending, onClick = onOAuthLogin)
+                    AutomationPillButton(label = localizedSettingsText(oauthLabel), enabled = !busy && !isPending, onClick = onOAuthLogin)
                 }
                 AutomationPillButton(
-                    label = if (connector.enabled) "Disable" else "Enable",
+                    label = localizedSettingsText(if (connector.enabled) "Disable" else "Enable"),
                     enabled = !busy && !isPending,
                     onClick = onToggleEnabled,
                 )
                 AutomationPillButton(
-                    label = if (secretOpen) "Hide secret" else "Set secret",
+                    label = localizedSettingsText(if (secretOpen) "Hide secret" else "Set secret"),
                     enabled = !busy,
                     onClick = { secretOpen = !secretOpen; secretSaved = false },
                 )
@@ -594,20 +599,20 @@ private fun ConnectorCard(
                     OutlinedTextField(
                         value = secretSlot,
                         onValueChange = { secretSlot = it },
-                        label = { Text("Secret slot") },
+                        label = { Text(localizedSettingsText("Secret slot")) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
                     OutlinedTextField(
                         value = secretValue,
                         onValueChange = { secretValue = it },
-                        label = { Text("Secret value") },
+                        label = { Text(localizedSettingsText("Secret value")) },
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
                         modifier = Modifier.fillMaxWidth(),
                     )
                     AutomationPillButton(
-                        label = "Save secret",
+                        label = localizedSettingsText("Save secret"),
                         primary = true,
                         enabled = !busy && secretSlot.trim().isNotEmpty() && secretValue.trim().isNotEmpty(),
                         onClick = {
@@ -623,14 +628,14 @@ private fun ConnectorCard(
                 }
             }
             if (secretSaved) {
-                Text("Secret saved to host vault.", style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+                Text(localizedSettingsText("Secret saved to host vault."), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
             }
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    text = if (botName != null) "$botName access:" else "Access:",
+                    text = localizedSettingsText(if (botName != null) "$botName access:" else "Access:"),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.foregroundMuted,
                     modifier = Modifier.align(Alignment.CenterVertically),
@@ -638,7 +643,7 @@ private fun ConnectorCard(
                 SettingsConnectorAccess.entries.forEach { level ->
                     val active = connector.access == level
                     AutomationPillButton(
-                        label = level.label,
+                        label = localizedSettingsText(level.label),
                         primary = active,
                         enabled = !busy,
                         role = Role.RadioButton,

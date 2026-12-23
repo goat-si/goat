@@ -30,23 +30,29 @@ struct GoatBotDayStampView: View {
 /// Clock time under the last message of a bot group; spoken as "Sent at {time}" (GoatBotMessageParts.tsx:208-224).
 struct GoatBotTimeCaption: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let date: Date
     let clock: GoatBotClock
+
+    private var copyLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
 
     var body: some View {
         let formatted = clock.time(date)
         Text(formatted)
             .font(.caption)
             .foregroundStyle(palette.foregroundMuted.color)
-            .accessibilityLabel("Sent at \(formatted)")
+            .accessibilityLabel(BotL10n.sentAt(formatted, copyLocale))
     }
 }
 
 /// RN TurnArtifactChip: the artifact's title in a hairline card; tap opens the viewer at that version.
 struct GoatBotArtifactRowView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let artifact: GoatBotArtifactRef
     let onOpen: () -> Void
+
+    private var copyLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
 
     var body: some View {
         Button(action: onOpen) {
@@ -64,6 +70,6 @@ struct GoatBotArtifactRowView: View {
                 )
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(artifact.accessibilityLabel)
+        .accessibilityLabel(BotL10n.openItem(artifact.title, copyLocale))
     }
 }

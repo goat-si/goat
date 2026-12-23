@@ -72,8 +72,8 @@ fun newTaskPendingDraftSubtitle(state: NewTaskDraftState, catalog: NewTaskCatalo
 
 /** RN openPendingTask for a draft (usePendingTaskListActions.ts:21-39): the saved draft reopens with its text. */
 fun GoatNavigator.openPendingDraft(state: NewTaskDraftState): Boolean {
-    val ref = state.project ?: return false
-    return selectDetail(GoatRoute.Thread(GoatThreadTarget.Draft(GoatThreadDraft(state.requestId, ref.environmentId, ref.projectId, defaultMachine = false))))
+    // A share waits without a project until the person picks one; the draft then asks for it.
+    return selectDetail(GoatRoute.Thread(GoatThreadTarget.Draft(GoatThreadDraft(state.requestId, state.project?.environmentId, state.project?.projectId, defaultMachine = false))))
 }
 
 /** The saved drafts the Threads list shows, newest first; empty when there are none. */

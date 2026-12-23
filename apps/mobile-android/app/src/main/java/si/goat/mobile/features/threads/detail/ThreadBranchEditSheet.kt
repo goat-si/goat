@@ -1,0 +1,173 @@
+package si.goat.mobile.features.threads.detail
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.SheetValue
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import si.goat.mobile.R
+import si.goat.mobile.designsystem.components.GoatModalSheet
+import si.goat.mobile.designsystem.components.GoatPillButton
+import si.goat.mobile.designsystem.components.GoatPrimaryButton
+import si.goat.mobile.designsystem.components.GoatSwitchRow
+import si.goat.mobile.designsystem.theme.GoatLayout
+import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.GoatType
+import si.goat.mobile.features.threads.composer.rememberMentionLabels
+
+private val FieldRadius = 12.dp
+private val FieldMinHeight = 120.dp
+private val FieldMaxHeight = 260.dp
+
+/** Edits an earlier message and sends it as a new branch. A refusal stays here, beside the typed text. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun ThreadBranchEditSheet(controls: ThreadBranchController) {
+    val edit = controls.edit ?: return
+    val state by controls.state.collectAsStateWithLifecycle()
+    val isSending by rememberUpdatedState(state.isMutating)
+    GoatModalSheet(
+        onDismissRequest = controls::cancelEdit,
+        sheetState = rememberModalBottomSheetState(
+            skipPartiallyExpanded = true, confirmValueChange = { it != SheetValue.Hidden || !isSending },
+        ),
+        title = stringResource(R.string.b23_branch_edit),
+    ) {
+        ThreadBranchEditContent(
+            edit = edit, state = state, canSend = controls.canSend(state, edit), isReplaced = controls.isReplaced(state, edit),
+            onDraft = controls::updateDraft,
+            onRestoresFiles = controls::setRestoresFiles, onCancel = controls::cancelEdit, onSend = controls::sendEdit,
+        )
+    }
+}
+
+@Composable
+internal fun ThreadBranchEditContent(
+    edit: ThreadBranchEdit,
+    state: ThreadBranchUiState,
+    canSend: Boolean,
+    isReplaced: Boolean,
+    onDraft: (TextFieldValue) -> Unit,
+    onRestoresFiles: (Boolean) -> Unit,
+    onCancel: () -> Unit,
+    onSend: () -> Unit,
+) {
+    val colors = GoatTheme.colors
+    val isSending = state.isMutating
+    Column(
+        modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 16.dp).testTag("thread-branch-edit"),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        BranchDraftField(edit.draft, enabled = !isSending, onDraft = onDraft)
+        // Stays while it is on, so losing the computer never turns a file restore into a plain send.
+        if (edit.checkpointTurn != null && (state.availability.canRestoreFiles || edit.restoresFiles)) {
+            GoatSwitchRow(
+                title = stringResource(R.string.b23_branch_restore_files), checked = edit.restoresFiles, onCheckedChange = onRestoresFiles,
+                subtitle = planText(edit), enabled = !isSending,
+            )
+        }
+        Column(Modifier.padding(horizontal = GoatLayout.ScreenHorizontalPadding), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            val refused = (edit.plan as? ThreadBranchFilePlan.Refused)?.let { stringResource(R.string.b23_branch_plan_refused, it.message) }
+            (edit.error ?: refused)?.let { problem ->
+                Text(problem, style = GoatType.Caption, color = colors.danger, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+            }
+            when {
+                isSending -> Unit
+                isReplaced -> Text(stringResource(R.string.b23_branch_already_replaced), style = GoatType.Caption, color = colors.foreground)
+                state.isRunning -> Text(stringResource(R.string.b23_branch_turn_running), style = GoatType.Caption, color = colors.foreground)
+                !state.showsControls -> Text(stringResource(R.string.b23_branch_unavailable), style = GoatType.Caption, color = colors.foreground)
+            }
+            Text(
+                stringResource(if (edit.restoresFiles) R.string.b23_branch_notice_files else R.string.b23_branch_notice),
+                style = GoatType.Caption, color = colors.foregroundMuted,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+            ) {
+                GoatPillButton(text = stringResource(R.string.b23_branch_cancel), onClick = onCancel, enabled = !isSending)
+                GoatPrimaryButton(
+                    text = stringResource(
+                        when {
+                            isSending -> R.string.b23_branch_sending
+                            edit.restoresFiles -> R.string.b23_branch_restore_and_resend
+                            else -> R.string.b23_branch_resend
+                        },
+                    ),
+                    onClick = onSend, enabled = canSend,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun BranchDraftField(draft: TextFieldValue, enabled: Boolean, onDraft: (TextFieldValue) -> Unit) {
+    val colors = GoatTheme.colors
+    val shape = RoundedCornerShape(FieldRadius)
+    val focus = remember { FocusRequester() }
+    val label = stringResource(R.string.b23_branch_placeholder)
+    LaunchedEffect(focus) { focus.requestFocus() }
+    BasicTextField(
+        value = draft, onValueChange = onDraft, enabled = enabled,
+        textStyle = GoatType.Body.copy(color = colors.foreground), cursorBrush = SolidColor(colors.foreground),
+        visualTransformation = rememberMentionLabels(),
+        modifier = Modifier
+            .padding(horizontal = GoatLayout.ScreenHorizontalPadding)
+            .fillMaxWidth()
+            .heightIn(min = FieldMinHeight, max = FieldMaxHeight)
+            .background(colors.groupedCard, shape)
+            .border(GoatLayout.BorderWidth, colors.border, shape)
+            .padding(12.dp)
+            .focusRequester(focus),
+        decorationBox = { field ->
+            Box {
+                if (draft.text.isEmpty()) Text(label, style = GoatType.Body, color = colors.foregroundMuted)
+                field()
+            }
+        },
+    )
+}
+
+/** What the restore will do, so nobody overwrites files without seeing how many. */
+@Composable
+private fun planText(edit: ThreadBranchEdit): String? = when (val plan = edit.plan) {
+    null, is ThreadBranchFilePlan.Refused -> null
+    ThreadBranchFilePlan.Loading -> stringResource(R.string.b23_branch_plan_loading)
+    is ThreadBranchFilePlan.Ready -> listOfNotNull(
+        if (edit.isPlanRenewed) stringResource(R.string.b23_branch_plan_renewed) else null,
+        if (plan.created + plan.modified + plan.deleted == 0) stringResource(R.string.b23_branch_plan_none)
+        else stringResource(R.string.b23_branch_plan_summary, plan.created, plan.modified, plan.deleted),
+        if (plan.editedOutside > 0) stringResource(R.string.b23_branch_plan_overwrites, plan.editedOutside) else null,
+    ).joinToString("\n")
+}

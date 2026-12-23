@@ -22,6 +22,7 @@ use std::collections::HashMap;
 mod autolink;
 mod classify;
 mod emit;
+pub(crate) mod source;
 
 pub(crate) use classify::{decode_text, is_cjk, is_currency_safe_inline_dollar, is_unicode_punct};
 use classify::{flanking, is_autolink_letter, is_special, parse_entity};
@@ -61,7 +62,7 @@ impl Content {
     }
 
     /// Source byte where content byte `p` starts.
-    fn map_start(&self, p: usize) -> usize {
+    pub(crate) fn map_start(&self, p: usize) -> usize {
         let i = self.pieces.partition_point(|x| x.c <= p);
         if i == 0 {
             return self.pieces.first().map_or(0, |x| x.s);
@@ -71,7 +72,7 @@ impl Content {
     }
 
     /// Source byte where content ending at `p` ends.
-    fn map_end(&self, p: usize) -> usize {
+    pub(crate) fn map_end(&self, p: usize) -> usize {
         let i = self.pieces.partition_point(|x| x.c < p);
         if i == 0 {
             return self.pieces.first().map_or(0, |x| x.s);

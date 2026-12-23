@@ -18,6 +18,7 @@ export type EvalTok =
         | "comma"
         | "colon"
         | "arrow"
+        | "semi"
         /** `==`, `!=`, `===`, `!==`, `<=` or `>=`. */
         | "cmp"
         /** The `#` of a private name. */
@@ -148,6 +149,15 @@ function foldConstantTemplates(input: EvalTok[]): { readonly tokens: EvalTok[]; 
   return { tokens: out, changed };
 }
 
+export interface RegexBody {
+  readonly text: string;
+  /**
+   * Whether the literal opens where V8 can only read an operand (after an operator, an opening bracket, `return` or at the
+   * start), so its body is a pattern and never runs.
+   */
+  readonly onlyOperand: boolean;
+}
+
 /**
  * The tokens of an expression, and whether a `/` V8 may read as division or as a regular expression (after `}`, an `if`
  * head's `)`, a postfix `++`, `of`, ...) would, read as a regular expression, hide a quote, a backtick, a brace or a
@@ -159,7 +169,7 @@ function foldConstantTemplates(input: EvalTok[]): { readonly tokens: EvalTok[]; 
 export interface Tokenized {
   readonly tokens: EvalTok[];
   readonly ambiguousRegex: boolean;
-  readonly regexBodies: string[];
+  readonly regexBodies: RegexBody[];
   /** Whether a tagged template holds an escape: its tag can use the raw text or the decoded one, so both are judged. */
   readonly rawTagsDiffer: boolean;
 }
@@ -244,7 +254,7 @@ export function tokenizeJsForCookieGuard(expression: string, rawTags = false): T
   let braceDepth = 0;
   let i = 0;
   let ambiguousRegex = false;
-  const regexBodies: string[] = [];
+  const regexBodies: RegexBody[] = [];
   const budget = { left: len * 4 + 4096 };
   // The raw token index of the last regular expression literal (a `/` after one is a division).
   let lastRegex: number | null = null;
@@ -350,9 +360,11 @@ export function tokenizeJsForCookieGuard(expression: string, rawTags = false): T
         if (scan.kind === "exhausted") {
           ambiguousRegex = true;
         } else if (scan.kind === "literal" && operand) {
+          // `1./x/1` divides, and a keyword the list above misjudges might.
+          const onlyOperand = last?.kind === "ident" ? last.value === "return" : last?.kind !== "dot" && last?.kind !== "optDot";
           raw.push({ kind: "other" });
           lastRegex = raw.length - 1;
-          regexBodies.push(scan.body);
+          regexBodies.push({ text: scan.body, onlyOperand });
           i = scan.end;
           continue;
         } else if (
@@ -523,6 +535,9 @@ export function tokenizeJsForCookieGuard(expression: string, rawTags = false): T
         break;
       case ":":
         raw.push({ kind: "colon" });
+        break;
+      case ";":
+        raw.push({ kind: "semi" });
         break;
       case "#":
         lastUnknown = raw.length;

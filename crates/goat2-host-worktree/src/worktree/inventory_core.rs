@@ -205,20 +205,73 @@ pub fn contains_project(project_roots: &[PathBuf], key: &Path) -> bool {
 
 /// v1 `WorktreeHolderGuard` path matching: threads whose recorded path, resolved through
 /// symlinks (missing tails kept), is the worktree or inside it. Case is folded except on Linux.
+/// Reads the disk now, for one check right before something changes; a pass over many worktrees
+/// uses [ThreadPaths].
 pub fn threads_within<'a>(threads: &'a [BoundThread], key: &Path) -> Vec<&'a BoundThread> {
-    let root = fold(&real(key));
-    let sep = std::path::MAIN_SEPARATOR;
-    let mut memo: HashMap<&Path, String> = HashMap::new();
-    threads
-        .iter()
-        .filter(|t| {
-            let c = memo
-                .entry(t.worktree_path.as_path())
-                .or_insert_with(|| fold(&real(&t.worktree_path)))
-                .clone();
-            c == root || c.starts_with(&format!("{root}{sep}"))
-        })
-        .collect()
+    ThreadPaths::read(distinct_paths(threads)).within(threads, key)
+}
+
+fn distinct_paths(threads: &[BoundThread]) -> HashSet<PathBuf> {
+    threads.iter().map(|t| t.worktree_path.clone()).collect()
+}
+
+/// Where the threads' folders really are, read once for a pass over many worktrees: thousands of
+/// threads resolved again for every worktree kept a core busy for minutes. A removal checks its
+/// one worktree again with a fresh context and [threads_within].
+pub struct ThreadPaths(HashMap<PathBuf, String>);
+
+impl ThreadPaths {
+    /// Reads the folders off the async workers.
+    pub async fn resolve(threads: &[BoundThread]) -> Self {
+        let paths = distinct_paths(threads);
+        tokio::task::spawn_blocking(move || Self::read(paths))
+            .await
+            .unwrap_or_else(|_| Self(HashMap::new()))
+    }
+
+    fn read(paths: HashSet<PathBuf>) -> Self {
+        Self(
+            paths
+                .into_iter()
+                .map(|path| {
+                    let real = resolved(&path);
+                    (path, real)
+                })
+                .collect(),
+        )
+    }
+
+    /// [threads_within], from what was read. A folder that was not read is resolved now, so a
+    /// holder is never missed.
+    pub fn within<'a>(&self, threads: &'a [BoundThread], key: &Path) -> Vec<&'a BoundThread> {
+        let root = fold(&real(key));
+        let inside = format!("{root}{}", std::path::MAIN_SEPARATOR);
+        let holds = |path: &str| path == root || path.starts_with(&inside);
+        threads
+            .iter()
+            .filter(|t| match self.0.get(&t.worktree_path) {
+                Some(path) => holds(path),
+                None => holds(&resolved(&t.worktree_path)),
+            })
+            .collect()
+    }
+}
+
+/// Tests: how often each thread's worktree path was resolved on disk.
+#[cfg(any(test, feature = "test-support"))]
+pub static THREAD_PATH_READS: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, usize>>> =
+    std::sync::LazyLock::new(Default::default);
+
+fn resolved(worktree_path: &Path) -> String {
+    #[cfg(any(test, feature = "test-support"))]
+    {
+        *THREAD_PATH_READS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(worktree_path.to_path_buf())
+            .or_default() += 1;
+    }
+    fold(&real(worktree_path))
 }
 
 /// v1 `countStatusEntries`: a rename or copy carries its source as an extra field.
@@ -281,6 +334,7 @@ pub fn count_status_probe(repository: &Path) {
 pub async fn facts_of(
     git: &Git,
     ctx: &InventoryContext,
+    paths: &ThreadPaths,
     cwd: &Path,
     repository: &Path,
     main: bool,
@@ -291,7 +345,7 @@ pub async fn facts_of(
 ) -> WorktreeFacts {
     let path = cwd.join(&record.path);
     let key = real(&path);
-    let holders = threads_within(&ctx.threads, &key);
+    let holders = paths.within(&ctx.threads, &key);
     // Only a folder known to be absent is missing. One that cannot be checked (a parent
     // without permission; git then also lists it as prunable) keeps its status unread,
     // so it is kept (review P3). v1 also counted every prunable record as missing.
@@ -375,13 +429,15 @@ pub async fn scan_repository(
     cwd: &Path,
     ctx: &InventoryContext,
 ) -> Option<Vec<WorktreeFacts>> {
-    scan_repository_with(git, cwd, ctx, true).await
+    let paths = ThreadPaths::resolve(&ctx.threads).await;
+    scan_repository_with(git, cwd, ctx, &paths, true).await
 }
 
 pub async fn scan_repository_with(
     git: &Git,
     cwd: &Path,
     ctx: &InventoryContext,
+    paths: &ThreadPaths,
     probe: bool,
 ) -> Option<Vec<WorktreeFacts>> {
     if !cwd.exists() {
@@ -409,6 +465,7 @@ pub async fn scan_repository_with(
             facts_of(
                 repo_git,
                 ctx,
+                paths,
                 cwd,
                 &repository,
                 main,
@@ -513,6 +570,7 @@ pub async fn scan_with(
     repo: Option<&Path>,
     probe: bool,
 ) -> Result<Vec<WorktreeFacts>, InventoryError> {
+    let paths = ThreadPaths::resolve(&ctx.threads).await;
     if let Some(repo) = repo {
         registered(git, ctx, repo).await?;
         let repo_git = super::managed_repo::git_for_verified_repos_root(
@@ -520,7 +578,7 @@ pub async fn scan_with(
             ctx.managed_repos_root.as_deref(),
             repo,
         );
-        let mut scanned = scan_repository_with(&repo_git, repo, ctx, probe)
+        let mut scanned = scan_repository_with(&repo_git, repo, ctx, &paths, probe)
             .await
             .unwrap_or_default();
         let repository = repository_of(&repo_git, repo).await;
@@ -543,7 +601,7 @@ pub async fn scan_with(
     let mut seen = HashSet::new();
     let mut facts = Vec::new();
     for root in &ctx.project_roots {
-        let Some(scanned) = scan_repository_with(git, root, ctx, probe).await else {
+        let Some(scanned) = scan_repository_with(git, root, ctx, &paths, probe).await else {
             continue;
         };
         let Some(repository) = scanned.first().map(|f| f.entry.repository.clone()) else {
@@ -563,7 +621,8 @@ pub async fn scan_with(
         if seen.contains(&checkout) || !listed_checkouts.insert(checkout) {
             continue;
         }
-        let Some(scanned) = scan_repository_with(git, &record.main_checkout, ctx, probe).await
+        let Some(scanned) =
+            scan_repository_with(git, &record.main_checkout, ctx, &paths, probe).await
         else {
             continue;
         };
@@ -621,6 +680,7 @@ pub async fn scan_one(
         facts_of(
             &repo_git,
             ctx,
+            &ThreadPaths::resolve(&ctx.threads).await,
             target,
             &repository,
             record.path == first,
@@ -695,6 +755,7 @@ pub async fn still_listed(
         facts_of(
             git,
             ctx,
+            &ThreadPaths::resolve(&ctx.threads).await,
             target,
             &repository,
             record.path == first,

@@ -5,7 +5,7 @@
 //! only after the masking values were read again.
 
 use super::super::dynamic_secrets::{DynamicSecretRedactor, DynamicSecrets, merge};
-use super::super::ops_evaluate::snapshot;
+use super::super::ops::known_secrets;
 use super::super::outcome::{fits_value_budget, ok_value, refused};
 use super::super::tab::TabHandle;
 use super::super::transport::CdpError;
@@ -74,7 +74,7 @@ pub(super) async fn run(handle: &TabHandle, request: &Map<String, Value>) -> Val
             return refused("unavailable");
         }
         if held.as_ref().is_none_or(|(known, _)| *known != document) {
-            held = snapshot(handle).await.map(|values| (document, values));
+            held = known_secrets(handle).await.map(|values| (document, values));
         }
         let Some((_, before)) = &held else {
             failed_runs += 1;
@@ -151,7 +151,7 @@ async fn met(
     polls: u64,
 ) -> Option<Value> {
     let (Some(after), Some(seen)) = (
-        snapshot(handle).await,
+        known_secrets(handle).await,
         super::super::ops::seen_secrets(handle),
     ) else {
         return Some(refused("redaction_refused"));
@@ -164,10 +164,8 @@ async fn met(
         sensitive_values: seen,
     };
     let mut value = result["value"].clone();
-    let cut = super::super::redact::redact_unknown_value(&mut value);
-    if let Some(redactor) = DynamicSecretRedactor::new(&merge(&merge(before, &after), &seen)) {
-        redactor.redact_value(&mut value);
-    }
+    let redactor = DynamicSecretRedactor::new(&merge(&merge(before, &after), &seen));
+    let cut = super::super::redact::redact_unknown_value(&mut value, redactor.as_ref());
     let reply = json!({"status": "met", "met": true, "value": value, "polls": polls});
     Some(if fits_value_budget(&reply) {
         ok_value(reply, cut > 0)

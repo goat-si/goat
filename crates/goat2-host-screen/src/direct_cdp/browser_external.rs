@@ -48,9 +48,10 @@ impl Browser {
         let context = match existing_context {
             Some(ctx) => ctx,
             None => {
+                let grants = super::guard::LoopbackGrants::default();
                 let proxy = EgressProxy::start(ProxyConfig {
                     allow_loopback: self.egress.allow_loopback,
-                    authorize_loopback: None,
+                    authorize_loopback: Some(grants.proxy_authorizer()),
                     policy: self.policy.clone(),
                     lookup: None,
                 })
@@ -61,7 +62,7 @@ impl Browser {
                     id: ctx_id.clone(),
                     thread_key: thread_key.to_owned(),
                     ephemeral: false,
-                    grants: super::guard::LoopbackGrants::default(),
+                    grants,
                     _proxy: proxy,
                 });
                 let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());

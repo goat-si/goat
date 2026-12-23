@@ -41,13 +41,17 @@ public struct ThreadBranchSwitchResult: Sendable, Equatable {
     }
 }
 
-// MARK: - Protocol & Live Client RPCs (`rewind_branch`, `switch_branch`)
+// MARK: - Protocol & Live Client RPCs ("rewind_branch", "switch_branch")
 
 public protocol GoatThreadBranchClientProtocol: Sendable {
+    /// restoreCheckpointTurn also puts the workspace files back to that turn. The host takes it only with the hash of the
+    /// plan the person saw (planThreadCheckpointRestore).
     func rewindThreadBranch(
         threadID: String,
         targetRunID: String,
-        newText: String?
+        newText: String?,
+        restoreCheckpointTurn: Int?,
+        expectedPlanHash: String?
     ) async throws -> ThreadBranchSwitchResult
 
     func switchThreadBranch(
@@ -57,37 +61,31 @@ public protocol GoatThreadBranchClientProtocol: Sendable {
 }
 
 extension LiveGoatCoreClient: GoatThreadBranchClientProtocol {
-    /// Sends `ClientFrame::RewindBranch` (`phone_policy.rs:324-327`: paired phones MUST omit
-    /// `machine` and `restoreCheckpointTurn`; remote-relayed threads fail closed).
+    /// Sends ClientFrame::RewindBranch. Fields a host may not know yet (machine, restoreCheckpointTurn) are left out
+    /// unless they are needed, and the controls that need them stay hidden until the host says it takes them.
     public func rewindThreadBranch(
         threadID: String,
         targetRunID: String,
-        newText: String? = nil
+        newText: String? = nil,
+        restoreCheckpointTurn: Int? = nil,
+        expectedPlanHash: String? = nil
     ) async throws -> ThreadBranchSwitchResult {
         let cleanRunID = targetRunID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanRunID.isEmpty else {
             throw GoatCoreError.rpcFailure(message: "Target run ID is required to rewind.")
         }
-        let (envID, rawThreadID) = try resolveDirectLocalBranchTarget(threadID: threadID)
-        var params: [String: Any] = [
-            "threadId": rawThreadID,
-            "targetRunId": cleanRunID,
-        ]
+        var fields: [String: Any] = ["targetRunId": cleanRunID]
         if let cleanText = newText?.trimmingCharacters(in: .whitespacesAndNewlines), !cleanText.isEmpty {
-            params["newText"] = cleanText
+            fields["newText"] = cleanText
         }
-        let raw = try await performCanonicalRPCWithStructuredError(
-            environmentID: envID,
-            method: "rewind_branch",
-            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
-            clientRequestID: UUID().uuidString
-        )
-        let parsed = try Self.parseBranchSwitchedResult(rawJSON: raw, fallbackThreadID: rawThreadID)
-        notifyThreadChanged(environmentID: envID, rawThreadID: rawThreadID)
-        return parsed
+        if let restoreCheckpointTurn {
+            fields["restoreCheckpointTurn"] = restoreCheckpointTurn
+            if let expectedPlanHash { fields["expectedPlanHash"] = expectedPlanHash }
+        }
+        return try await sendBranchFrame("rewind_branch", threadID: threadID, fields: fields)
     }
 
-    /// Sends `ClientFrame::SwitchBranch` (`phone_policy.rs:328`: paired phones MUST omit `machine`).
+    /// Sends ClientFrame::SwitchBranch.
     public func switchThreadBranch(
         threadID: String,
         targetRunID: String
@@ -96,55 +94,52 @@ extension LiveGoatCoreClient: GoatThreadBranchClientProtocol {
         guard !cleanRunID.isEmpty else {
             throw GoatCoreError.rpcFailure(message: "Target run ID is required to switch branches.")
         }
-        let (envID, rawThreadID) = try resolveDirectLocalBranchTarget(threadID: threadID)
-        let params: [String: Any] = [
-            "threadId": rawThreadID,
-            "targetRunId": cleanRunID,
-        ]
+        return try await sendBranchFrame("switch_branch", threadID: threadID, fields: ["targetRunId": cleanRunID])
+    }
+
+    private func sendBranchFrame(_ method: String, threadID: String, fields: [String: Any]) async throws -> ThreadBranchSwitchResult {
+        let request = try branchRequest(method, threadID: threadID, fields: fields)
         let raw = try await performCanonicalRPCWithStructuredError(
-            environmentID: envID,
-            method: "switch_branch",
-            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
+            environmentID: request.environmentID,
+            method: method,
+            paramsJSON: request.paramsJSON,
             clientRequestID: UUID().uuidString
         )
-        let parsed = try Self.parseBranchSwitchedResult(rawJSON: raw, fallbackThreadID: rawThreadID)
-        notifyThreadChanged(environmentID: envID, rawThreadID: rawThreadID)
+        let parsed = try Self.parseBranchSwitchedResult(rawJSON: raw, fallbackThreadID: request.wireThreadID)
+        notifyThreadChanged(environmentID: request.environmentID, rawThreadID: request.wireThreadID)
         return parsed
     }
 
-    private func resolveDirectLocalBranchTarget(threadID: String) throws -> (environmentID: String, rawThreadID: String) {
-        let scoped = HostScopedThreadID.parse(threadID)
-        let raw = scoped?.threadID ?? threadID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !raw.isEmpty else {
+    /// Where a branch frame goes and what it carries. A peer's thread goes through its hub with "machine", and only when the
+    /// client's routing table can carry that frame to another machine.
+    func branchRequest(
+        _ method: String, threadID: String, fields: [String: Any],
+        carriesMachine: (String) -> Bool = MobileWireRoutingBridge.methodSupportsRemoteMachine
+    ) throws -> (environmentID: String, wireThreadID: String, paramsJSON: String) {
+        guard !HostScopedThreadID.rawThreadID(from: threadID).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw GoatCoreError.rpcFailure(message: "Thread identifier is required.")
         }
-        if raw.hasPrefix("goat2-remote:") || threadID.contains("goat2-fleet-remote:") {
-            throw GoatCoreError.rpcFailure(
-                message: "Branch rewind and switching are only available on directly paired hosts."
-            )
+        let unavailable = GoatCoreError.rpcFailure(message: "Branch rewind and switching are not available on this thread's machine.")
+        guard !threadID.contains("goat2-fleet-remote:") else { throw unavailable }
+        let target = try resolveReadPageTarget(threadID: threadID, machineID: nil)
+        var params = fields
+        params["threadId"] = target.wireThreadID
+        if let machine = target.remoteMachineWire {
+            guard carriesMachine(method) else { throw unavailable }
+            params["machine"] = machine
         }
-        // A peer's thread can be listed without the prefix. The client's own routing says which machine owns it.
-        guard isThreadOnPairedHost(threadID: threadID, machineID: nil) else {
-            throw GoatCoreError.rpcFailure(
-                message: "Branch rewind and switching are only available on directly paired hosts."
-            )
+        let isAttached = lock.withLock { socketIDByEnv[target.transportEnvironmentID] != nil }
+        guard isAttached else {
+            throw GoatCoreError.rpcFailure(message: "Branch rewind and switching need a connection to this thread's machine.")
         }
-        let explicitEnv = scoped?.environmentID
-        let envID = try resolveEnvironmentID(explicit: explicitEnv)
-        let isDirectlyAttached: Bool = lock.withLock { socketIDByEnv[envID] != nil }
-        guard isDirectlyAttached else {
-            throw GoatCoreError.rpcFailure(
-                message: "Branch rewind and switching require a direct connection to this thread's host."
-            )
-        }
-        return (envID, raw)
+        return (target.transportEnvironmentID, target.wireThreadID, LiveGoatCoreClientProjections.encodeJSON(params))
     }
 
-    /// True when the paired host itself owns the thread. phone_policy.rs:206-215 refuses branch frames that name a machine.
-    func isThreadOnPairedHost(threadID: String, machineID: String?) -> Bool {
-        guard !threadID.contains("goat2-remote:"), !threadID.contains("goat2-fleet-remote:"),
-              let target = try? resolveReadPageTarget(threadID: threadID, machineID: machineID) else { return false }
-        return target.remoteMachineWire == nil
+    /// Whether the paired host itself owns the thread, or relays it from a peer. Nil while the owner is not known.
+    func isThreadRelayed(threadID: String, machineID: String?) -> Bool? {
+        guard !threadID.contains("goat2-fleet-remote:"),
+              let target = try? resolveReadPageTarget(threadID: threadID, machineID: machineID) else { return nil }
+        return target.remoteMachineWire != nil
     }
 
     /// The thread's loaded log lines, oldest first.
@@ -153,15 +148,14 @@ extension LiveGoatCoreClient: GoatThreadBranchClientProtocol {
         return historyPages.cachedParsedPage(scopedThreadID: target.cacheScopedID)?.lines ?? []
     }
 
-    /// Asks the thread's host once whether it serves rewind and branch switching. An older host leaves the flag out.
-    func servesConversationBranching(threadID: String, machineID: String?) async -> Bool {
-        guard let target = try? resolveReadPageTarget(threadID: threadID, machineID: machineID) else { return false }
-        let answers = openLiveSubscriptionStream(
+    /// What the thread's host (the hub, for a peer's thread) says it serves, now and each time it changes. Nil while there is
+    /// no host to ask. The stream moves to the next socket by itself after a reconnect.
+    func branchHostSupport(threadID: String, machineID: String?) -> AsyncStream<ThreadBranchHostSupport>? {
+        guard let target = try? resolveReadPageTarget(threadID: threadID, machineID: machineID) else { return nil }
+        return openLiveSubscriptionStream(
             environmentID: target.transportEnvironmentID, subscribeType: "subscribe_host_status",
             subIDPrefix: "sub-branching", acceptedFrameTypes: ["host_status"]
-        ) { _, _, _, root, _ in (root["conversationBranching"] as? Bool) ?? false }
-        for await serves in answers { return serves }
-        return false
+        ) { _, _, _, root, _ in ThreadBranchHostSupport(hostStatus: root) }
     }
 
     private static func parseBranchSwitchedResult(
@@ -173,6 +167,8 @@ extension LiveGoatCoreClient: GoatThreadBranchClientProtocol {
             throw GoatCoreError.rpcFailure(message: "Invalid branch switch response from host.")
         }
         let payload = (root["value"] as? [String: Any]) ?? root
+        // The host changed nothing: not the files, and not the conversation either.
+        if let refusal = ThreadBranchRestoreRefusal(answer: payload["checkpointRestore"]) { throw refusal }
         let branchObj = (payload["branchSwitched"] as? [String: Any]) ?? payload
         let modeRaw = (branchObj["executionMode"] as? String) ?? "context_carryover"
         return ThreadBranchSwitchResult(
@@ -194,12 +190,16 @@ extension MobileThreadBranchForwarding {
     public func rewindThreadBranch(
         threadID: String,
         targetRunID: String,
-        newText: String?
+        newText: String?,
+        restoreCheckpointTurn: Int?,
+        expectedPlanHash: String?
     ) async throws -> ThreadBranchSwitchResult {
         try await mobileLiveClient(self).rewindThreadBranch(
             threadID: threadID,
             targetRunID: targetRunID,
-            newText: newText
+            newText: newText,
+            restoreCheckpointTurn: restoreCheckpointTurn,
+            expectedPlanHash: expectedPlanHash
         )
     }
 
@@ -226,9 +226,20 @@ public final class ThreadBranchState {
     public var rewindEditedText: String = ""
     @ObservationIgnored var composerMentions = ComposerMentionText()
     var projection = ThreadBranchProjection.empty
-    /// The paired host owns this thread, rather than a peer it relays to.
-    var isDirectHostThread = false
+    /// The paired host relays this thread from a peer. Nil until the owner is known.
+    var isRelayedThread: Bool?
+    /// host_status.conversationBranching, for the paired host's own threads.
     var hostSupportsBranching = false
+    /// host_status.remoteConversationBranching, for threads it relays.
+    var hostRelaysBranching = false
+    /// The host lets a phone put files back while it rewinds.
+    var hostRestoresFiles = false
+    /// The file half of an open edit.
+    var fileRestore = ThreadBranchFileRestore()
+    /// The last send was refused because the files changed after their plan was made.
+    var isRestorePlanStale = false
+    /// The user message whose fork is being made.
+    var forkingMessageID: String?
     @ObservationIgnored var lastVisible: (input: ThreadDetailSnapshot, projection: ThreadBranchProjection, output: ThreadDetailSnapshot)?
 
     public init() {}
@@ -240,10 +251,15 @@ extension ThreadDetailViewModel {
 
     public var branchState: ThreadBranchState { Self.branchStates.state(for: self) }
 
-    /// Whether Edit and the switcher show at all: the thread's own host serves branching and is connected.
+    /// Whether Edit and the switcher show at all: the host serves branching for this thread and is connected.
     var canShowBranchControls: Bool {
-        client is any GoatThreadBranchClientProtocol && branchState.isDirectHostThread && branchState.hostSupportsBranching
-            && !isMachineOffline
+        let state = branchState
+        let isServed = switch state.isRelayedThread {
+        case false?: state.hostSupportsBranching
+        case true?: state.hostRelaysBranching
+        case nil: false
+        }
+        return isServed && client is any GoatThreadBranchClientProtocol && !isMachineOffline
     }
 
     /// Whether they can be used now. They stay visible but disabled while a turn runs, as on the web.
@@ -263,17 +279,40 @@ extension ThreadDetailViewModel {
         let scopedID = inlineDiffScopedThreadID
         let next = ThreadBranchProjection.project(lines: live.loadedThreadLines(threadID: scopedID, machineID: machineID))
         if state.projection != next { state.projection = next }
-        let isDirect = live.isThreadOnPairedHost(threadID: scopedID, machineID: machineID)
-        if state.isDirectHostThread != isDirect { state.isDirectHostThread = isDirect }
+        applyThreadRoute(from: live)
     }
 
-    func refreshBranchSupport() async {
-        guard let live = await ThreadDetailLiveAccess.states.state(for: self).resolve(client) else { return }
-        let scopedID = inlineDiffScopedThreadID
-        guard live.isThreadOnPairedHost(threadID: scopedID, machineID: machineID) else { return }
-        let serves = await live.servesConversationBranching(threadID: scopedID, machineID: machineID)
-        guard !Task.isCancelled else { return }
-        branchState.hostSupportsBranching = serves
+    private func applyThreadRoute(from live: LiveGoatCoreClient) {
+        let isRelayed = live.isThreadRelayed(threadID: inlineDiffScopedThreadID, machineID: machineID)
+        if branchState.isRelayedThread != isRelayed { branchState.isRelayedThread = isRelayed }
+    }
+
+    /// Asks the host what it serves. With keepsWatching it stays subscribed until the task is cancelled: the first answer can
+    /// come long after the thread opened, before the host knows its own flags, or never, when no socket was attached yet.
+    func refreshBranchSupport(keepsWatching: Bool = false, retryAfter: Duration = .seconds(2)) async {
+        guard client is any GoatThreadBranchClientProtocol else { return }
+        repeat {
+            if let live = await ThreadDetailLiveAccess.states.state(for: self).resolve(client),
+               let answers = live.branchHostSupport(threadID: inlineDiffScopedThreadID, machineID: machineID) {
+                for await support in answers {
+                    guard !Task.isCancelled else { return }
+                    applyBranchSupport(support, routesRelayedFrames: ThreadBranchHostSupport.routesRelayedFrames)
+                    applyThreadRoute(from: live)
+                    if !keepsWatching { return }
+                }
+            }
+            guard keepsWatching, !Task.isCancelled else { return }
+            try? await Task.sleep(for: retryAfter)
+        } while !Task.isCancelled
+    }
+
+    /// routesRelayedFrames is false while this build's routing table refuses to name another machine in a branch frame.
+    func applyBranchSupport(_ support: ThreadBranchHostSupport, routesRelayedFrames: Bool) {
+        let state = branchState
+        let relays = support.relayedThreads && routesRelayedFrames
+        if state.hostSupportsBranching != support.ownThreads { state.hostSupportsBranching = support.ownThreads }
+        if state.hostRelaysBranching != relays { state.hostRelaysBranching = relays }
+        if state.hostRestoresFiles != support.phoneFileRestore { state.hostRestoresFiles = support.phoneFileRestore }
     }
 
     /// Pages back until the active branch's own turns are loaded. Stops when the host or the phone's page cache has no more.
@@ -312,9 +351,61 @@ extension ThreadDetailViewModel {
         return projection.siblingsByRunID[runID]
     }
 
+    /// Where a fork of this message starts: after the run before it, so the message itself becomes the new thread's draft
+    /// (web deriveMessageForkTargets). Nil for a message that did not start a run of this thread.
+    func messageForkPoint(forMessageID id: String) -> ThreadMessageForkPoint? {
+        let projection = branchState.projection
+        guard canForkThread, !projection.steerMessageIDs.contains(id), let runID = projection.runIDByMessageID[id],
+              !projection.hiddenRunIDs.contains(runID) else { return nil }
+        return switch projection.parentByRunID[runID] {
+        case .run(let parent)?: .afterRun(parent)
+        case .threadStart?: .firstMessage
+        case nil: hasMoreHistory ? .needsHistory : nil
+        }
+    }
+
+    /// Forks the conversation before the message into a new thread with the message as its draft.
+    @discardableResult
+    func forkBeforeMessage(id: String, text: String, worktree: ThreadForkWorktreeOptions? = nil) async -> ThreadSummary? {
+        let state = branchState
+        guard forkingRunID == nil, state.forkingMessageID == nil else { return nil }
+        state.forkingMessageID = id
+        defer { state.forkingMessageID = nil }
+        while messageForkPoint(forMessageID: id) == .needsHistory {
+            guard await loadOlderHistory() else { break }
+            await refreshBranchProjection()
+        }
+        guard case .afterRun(let runID)? = messageForkPoint(forMessageID: id) else {
+            let locale = GoatL10n.activeLocale
+            let isFirst = messageForkPoint(forMessageID: id) == .firstMessage
+            sessionActionAlert = ComposerAlert(
+                title: ThreadBranchL10n.forkFailed(locale),
+                message: isFirst ? ThreadBranchL10n.forkFirstMessage(locale) : ThreadBranchL10n.forkNotLoaded(locale)
+            )
+            return nil
+        }
+        guard let forked = await forkThread(runID: runID, worktree: worktree) else { return nil }
+        saveForkDraft(ThreadUserMessageText.draft(text), for: forked)
+        return forked
+    }
+
+    /// Saved under the id the thread opens with. The composer reads it when the new thread's screen is built.
+    private func saveForkDraft(_ text: String, for forked: ThreadSummary) {
+        guard let draftStore, !text.isEmpty else { return }
+        var ref = GoatThreadRef(
+            environmentId: forked.machineID.isEmpty ? resolvedComposerEnvironmentID : forked.machineID, threadId: forked.id
+        )
+        if case .resolved(let opened)? = resolveLinkedThread?(forked.id, ref.environmentId, threadID) { ref = opened }
+        let key = ComposerDraftStore.key(environmentID: ref.environmentId, threadID: ref.threadId)
+        guard draftStore.draft(for: key) == nil else { return }
+        draftStore.setDraft(text, attachments: [], for: key, pruneUnlisted: false)
+        draftStore.postDraftChange(for: key, hydrated: true)
+    }
+
     public func beginRewindEdit(targetRunID: String, originalText: String) {
         guard canUseBranchControls else { return }
         branchState.lastBranchError = nil
+        branchState.fileRestore = ThreadBranchFileRestore()
         branchState.pendingRewindRunID = targetRunID
         branchState.rewindEditedText = ThreadUserMessageText.draft(originalText)
     }
@@ -324,6 +415,7 @@ extension ThreadDetailViewModel {
         branchState.pendingRewindRunID = nil
         branchState.rewindEditedText = ""
         branchState.lastBranchError = nil
+        branchState.fileRestore = ThreadBranchFileRestore()
     }
 
     @discardableResult
@@ -331,6 +423,10 @@ extension ThreadDetailViewModel {
         targetRunID: String,
         newText: String? = nil
     ) async -> ThreadBranchSwitchResult? {
+        await rewindBranch(targetRunID: targetRunID, newText: newText, restoring: nil)
+    }
+
+    func rewindBranch(targetRunID: String, newText: String?, restoring plan: ThreadBranchRestorePlan?) async -> ThreadBranchSwitchResult? {
         let state = branchState
         guard !state.isBranchMutating, !isRevertingCheckpoint, !isStreamingActive else { return nil }
         guard let branchClient = client as? any GoatThreadBranchClientProtocol else {
@@ -341,21 +437,28 @@ extension ThreadDetailViewModel {
         }
         state.isBranchMutating = true
         state.lastBranchError = nil
+        state.isRestorePlanStale = false
         defer { state.isBranchMutating = false }
         do {
             let result = try await branchClient.rewindThreadBranch(
                 threadID: inlineDiffScopedThreadID,
                 targetRunID: targetRunID,
-                newText: newText.map { ComposerContextSerializer.prepareForSend(text: $0).text }
+                newText: newText.map { ComposerContextSerializer.prepareForSend(text: $0).text },
+                restoreCheckpointTurn: plan?.turn,
+                expectedPlanHash: plan?.hash
             )
             state.lastBranchResult = result
             state.pendingRewindRunID = nil
             state.rewindEditedText = ""
+            state.fileRestore = ThreadBranchFileRestore()
             await refreshSilently()
             await refreshBranchProjection()
             return result
         } catch {
-            let msg = GoatCoreError.userFacingMessage(for: error, fallback: ThreadBranchL10n.rewindFailed(GoatL10n.activeLocale))
+            let isStale = (error as? ThreadBranchRestoreRefusal)?.isStale ?? false
+            state.isRestorePlanStale = isStale
+            let msg = isStale ? ThreadBranchL10n.planStale(GoatL10n.activeLocale)
+                : GoatCoreError.userFacingMessage(for: error, fallback: ThreadBranchL10n.rewindFailed(GoatL10n.activeLocale))
             state.lastBranchError = msg
             // The edit sheet shows the error itself. An alert would sit behind it.
             if state.pendingRewindRunID == nil {
@@ -394,6 +497,13 @@ extension ThreadDetailViewModel {
             return nil
         }
     }
+}
+
+enum ThreadMessageForkPoint: Equatable {
+    case afterRun(String)
+    /// The run before it is on a page that is not loaded yet.
+    case needsHistory
+    case firstMessage
 }
 
 // MARK: - Branch Switcher Pill UI (`< 1 / 2 >`)

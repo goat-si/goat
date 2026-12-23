@@ -3,7 +3,7 @@
 use super::*;
 use crate::api::WsHost;
 use crate::core::HostOptions;
-use crate::engine::fake::FakeEngine;
+use crate::engine::fake::{FakeEngine, FakeScript};
 use goat2_contracts::{
     ClientFrame, CommandValue, InputMode, ModelSelection, ProviderInstanceId, RunOutcome,
     RuntimeMode,
@@ -68,7 +68,11 @@ async fn thread_in_repo(
     git_repo(&repo);
     let data = dir.join("data");
     std::fs::create_dir(&data).unwrap();
-    let fake = Arc::new(FakeEngine::new(Default::default()));
+    // A turn ends only when its test ends it: one that ended by itself could win against the Stop.
+    let fake = Arc::new(FakeEngine::new(FakeScript {
+        auto_finish: false,
+        ..Default::default()
+    }));
     let (store, _) = crate::store::LaneAStore::open(&data).unwrap();
     let host = Host::open(
         HostOptions::new(data.clone(), 1, "t".into(), "/tmp".into()),

@@ -134,62 +134,30 @@ public enum GoatBotProposalProjection {
     }
 }
 
-/// EN/KO copy matching RN `GoatBotProposalCard.tsx` and `GoatBotNativeFeed.tsx`.
+/// Copy matching RN `GoatBotProposalCard.tsx` and `GoatBotNativeFeed.tsx`.
 public enum GoatBotProposalCopy {
-    private static func isKorean(_ locale: Locale) -> Bool {
-        GoatSupportedLocale.resolve(from: locale) == .ko
-    }
-
-    public static func badge(locale: Locale) -> String {
-        isKorean(locale) ? "새 봇 제안" : "Bot proposal"
-    }
-
-    public static func instructionsTitle(locale: Locale) -> String {
-        isKorean(locale) ? "지침" : "Instructions"
-    }
-
-    public static func showDetails(locale: Locale) -> String {
-        isKorean(locale) ? "지침 보기" : "Show instructions"
-    }
-
-    public static func hideDetails(locale: Locale) -> String {
-        isKorean(locale) ? "지침 숨기기" : "Hide instructions"
-    }
-
-    public static func accept(locale: Locale) -> String {
-        isKorean(locale) ? "수락" : "Accept"
-    }
-
-    public static func dismiss(locale: Locale) -> String {
-        isKorean(locale) ? "거절" : "Dismiss"
-    }
-
-    public static func deferAction(locale: Locale) -> String {
-        isKorean(locale) ? "나중에" : "Later"
-    }
-
-    public static func deferredLabel(name: String, locale: Locale) -> String {
-        isKorean(locale) ? "\(name) 제안 보류됨" : "\(name) proposal deferred"
-    }
-
-    public static func showDeferred(locale: Locale) -> String {
-        isKorean(locale) ? "다시 보기" : "Show"
-    }
+    public static func badge(locale: Locale) -> String { BotL10n.chatProposalBadge(locale) }
+    public static func instructionsTitle(locale: Locale) -> String { BotL10n.chatProposalInstructions(locale) }
+    public static func showDetails(locale: Locale) -> String { BotL10n.chatProposalShowInstructions(locale) }
+    public static func hideDetails(locale: Locale) -> String { BotL10n.chatProposalHideInstructions(locale) }
+    public static func accept(locale: Locale) -> String { BotL10n.chatProposalAccept(locale) }
+    public static func dismiss(locale: Locale) -> String { BotL10n.chatProposalDismiss(locale) }
+    public static func deferAction(locale: Locale) -> String { BotL10n.chatProposalLater(locale) }
+    public static func deferredLabel(name: String, locale: Locale) -> String { BotL10n.chatProposalDeferred(name, locale) }
+    public static func showDeferred(locale: Locale) -> String { BotL10n.chatProposalShow(locale) }
 
     public static func statusLabel(status: GoatBotProposalStatus, expired: Bool, canResolve: Bool, locale: Locale) -> String {
-        let ko = isKorean(locale)
         switch status {
-        case .accepted: return ko ? "수락됨" : "Accepted"
-        case .dismissed: return ko ? "거절됨" : "Dismissed"
-        case .expired: return ko ? "만료됨" : "Expired"
-        case .unknown: return ko ? "처리됨" : "Resolved"
+        case .accepted: return BotL10n.chatProposalAccepted(locale)
+        case .dismissed: return BotL10n.chatProposalDismissed(locale)
+        case .expired: return BotL10n.chatProposalExpired(locale)
+        case .unknown: return BotL10n.chatProposalResolved(locale)
         case .pending:
-            if expired { return ko ? "만료됨" : "Expired" }
-            return canResolve ? (ko ? "검토 대기 중" : "Awaiting review") : (ko ? "검토 대기 중" : "Awaiting review")
+            return expired ? BotL10n.chatProposalExpired(locale) : BotL10n.chatProposalAwaitingReview(locale)
         }
     }
 
     public static func resolveFailedTitle(locale: Locale = GoatL10n.activeLocale) -> String {
-        isKorean(locale) ? "제안을 처리하지 못했습니다" : "Couldn't resolve proposal"
+        BotL10n.chatProposalResolveFailed(locale)
     }
 }
