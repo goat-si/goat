@@ -1,12 +1,14 @@
 // Settings > Providers: every account of one provider in one place, numbered in the order GOAT tries them (#1 is the
 // default). Each card shows who is signed in and the room left, and holds that account's own actions.
+import "../i18n/groups/providers.ts";
 import { useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { useWebT } from "../i18n/index.ts";
 import { HintTooltip } from "../HintTooltip.tsx";
 import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
-import { accountCredits, accountResetCredits, isPaused, usesApiKey, type AccountView } from "./accounts.ts";
+import { accountCredits, accountResetCredits } from "./accountChanges.ts";
+import { isPaused, usesApiKey, type AccountView } from "./accounts.ts";
 import { AccountHealthNote, accountStatus } from "./accountHealth.tsx";
 import { Button, DotMark, Logo, Section } from "./ui.tsx";
 import { UsageWindowBar } from "./UsageSection.tsx";

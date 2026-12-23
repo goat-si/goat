@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { demoProviderEntries } from "../host/fakeProviders.ts";
-import { accountCredits, accountIndexOf, accountRemaining, accountResetCredits, accountsOf, duplicateAccountOf, editLanded, nextOpenAccount, orderWithDefault, orderWithMove, withAccountEdits, withoutRefused } from "./accounts.ts";
+import { accountCredits, accountResetCredits, duplicateAccountOf, editLanded, nextOpenAccount, orderWithDefault, orderWithMove, withAccountEdits, withoutRefused } from "./accountChanges.ts";
+import { accountIndexOf, accountRemaining, accountsOf } from "./accounts.ts";
 import type { ServerProviderEntry } from "./wire.ts";
 
 const NOW = Date.parse("2026-12-23T00:00:00.000Z");

@@ -1,5 +1,6 @@
 // What the host says about an account's ability to take work (ServerProviderEntry.accountHealth): a word and a dot for the
 // compact places, and a sentence with the end of the limit for the account's card.
+import "../i18n/groups/providers.ts";
 import { useWebT } from "../i18n/index.ts";
 import { heldBack, isPaused, type AccountView } from "./accounts.ts";
 import { openUrl } from "./providerInstance.ts";

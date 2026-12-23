@@ -7,6 +7,7 @@
 // A provider with several accounts is one rail icon: the list header switches between them (AccountSwitcher.tsx), and a
 // bar under the footer says when the chosen model runs on another account than the default.
 // A provider that needs you says what is missing above its dimmed list, with one button (ModelPickerSetup.tsx).
+import "../i18n/groups/providers.ts";
 import { useRef, useState, type ReactNode } from "react";
 import { useWebT } from "../i18n/index.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";

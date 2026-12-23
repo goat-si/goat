@@ -1,5 +1,6 @@
 // Settings > Providers > one provider > Details (board 1PBB-2): the settings most people never open. The host takes them
 // with set_provider_instance and lists only the names of what is set, never the values.
+import "../i18n/groups/providers.ts";
 import { useState } from "react";
 import { confirmDialog } from "../surfaces.ts";
 import { useWebT, webT, type WebTranslationKey } from "../i18n/index.ts";

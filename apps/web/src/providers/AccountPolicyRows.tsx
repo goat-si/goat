@@ -1,5 +1,6 @@
 // What the host may do between accounts by itself: one inline row per choice, saved with one click. Shown only for a host
 // that keeps these settings (hostAccounts.ts). A choice the host stores without acting on it yet says so in its note.
+import "../i18n/groups/providers.ts";
 import type { ReactNode } from "react";
 import { useWebT } from "../i18n/index.ts";
 import type { AccountPolicy } from "./hostAccounts.ts";

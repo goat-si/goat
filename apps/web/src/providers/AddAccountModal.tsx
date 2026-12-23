@@ -1,6 +1,7 @@
 // Add another account of a provider, in three steps: name it and choose how to sign in, sign in, then the result. The
 // host needs an instance before a sign-in can start, so one exists while the dialog is open; it is kept only once the
 // sign-in finished with an account that is not here yet. Every other way out deletes it again.
+import "../i18n/groups/providers.ts";
 import { useRef, useState } from "react";
 import { Dialog, DialogAction, DialogDescription, DialogFooter, DialogHeader, DialogPanel, DialogPopup, DialogTitle } from "../components/ui/dialog.tsx";
 import { Button as DialogButton } from "../components/ui/button.tsx";
@@ -8,7 +9,7 @@ import { Input } from "../components/ui/input.tsx";
 import { useWebT } from "../i18n/index.ts";
 import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
 import { AccountSection } from "./AccountSection.tsx";
-import { API_KEY_DRIVERS, API_KEY_METHOD, duplicateAccountOf } from "./accounts.ts";
+import { API_KEY_DRIVERS, API_KEY_METHOD, duplicateAccountOf } from "./accountChanges.ts";
 import { currentEntries, holdAccountId, isAccountIdHeld, madeByRequest, type AskedAccount } from "./accountRequests.ts";
 import { useAction, useProviderCall, useProviderEntries, useProviderPort, useProvidersMachine } from "./context.tsx";
 import { ProviderRefusedError } from "./hostProviderPort.ts";

@@ -29,7 +29,7 @@ import { cycleSpeed, persisted, resolveEffortTrack, resolveSpeed } from "./effor
 import { ComposerEffortPopover } from "./ComposerEffortPopover.tsx";
 import { ModelPicker } from "./deferredModelPicker.ts";
 import { accountIndexOf } from "./accounts.ts";
-import { useAccountView } from "./providerOrder.ts";
+import { useDefaultAccounts } from "./accountView.ts";
 import { StatusDot, needsYou } from "./modelPickerStatus.tsx";
 import { InfinityGlyph, SpeedGlyph } from "./composerGlyphs.tsx";
 
@@ -309,7 +309,7 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
   const chipNeed = needsYou(entry);
   // The default account keeps the plain mark; another one carries its number, and its name joins the hint and the label.
   const owner = machine === undefined ? contextMachine : machine;
-  const accountView = useAccountView({ elsewhere: entriesOverride !== undefined || owner !== null, machine: owner }).view;
+  const accountView = useDefaultAccounts({ elsewhere: entriesOverride !== undefined || owner !== null, machine: owner });
   const accountIndex = accountIndexOf(entries, selection.instanceId, accountView);
   const otherAccount = accountIndex !== undefined && accountIndex > 1 && entry ? titleParts(entry).account ?? t("providers.detail.accountN", { count: accountIndex }) : null;
   const logo = (

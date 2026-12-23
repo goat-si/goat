@@ -1,4 +1,5 @@
 // What a provider needs before it can run: the repair card, the install card and the install progress (board 2LEU-2).
+import "../i18n/groups/providers.ts";
 import { useState } from "react";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
 import { Button, Chevron, INK, LinkButton, MUTED, Section, text } from "./ui.tsx";

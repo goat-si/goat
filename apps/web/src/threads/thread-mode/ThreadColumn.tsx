@@ -47,7 +47,7 @@ import { ContextUsageRing } from "../ContextUsageRing.tsx";
 import { resolveContextWindowFallbackMaxTokens, resolveContextWindowModelDisplayName } from "../contextWindowCatalog.ts";
 import { useManualCompaction } from "../useManualCompaction.ts";
 import { deriveStatusBanners, StatusBanners, useHostDiskCritical } from "../StatusBanners.tsx";
-import { ThreadRateLimitRecovery } from "../../providers/RateLimitRecoveryBar.tsx";
+import { ThreadRateLimitRecovery } from "../../providers/deferredRateLimitRecovery.ts";
 import { useNavigate } from "~/npm-shims/tanstack-react-router.tsx";
 import { useWebLocale, webT } from "../../i18n/index.ts";
 import { WorkspaceRestoreBanner } from "../../surfaces.ts";

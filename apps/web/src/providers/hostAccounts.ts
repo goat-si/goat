@@ -1,37 +1,10 @@
 // The account settings a host keeps itself (host_status.multiAccountSettings): each provider's default account, the order
 // of the others, the paused ones, and the policy for work that names no account. Pure state: what the host last said, with
 // the person's changes shown on top until the host answers them. useProviderOrder feeds and saves it.
-import type { HostSettings, ProviderAccountEdit, ProviderAccounts, RunningSessionSwitchPolicy } from "@goat2/contracts-rs";
+import type { HostSettings, ProviderAccountEdit, ProviderAccounts } from "@goat2/contracts-rs";
+import { readAccountSettings, type AccountPolicy, type AccountPrefs, type AccountSettings } from "./accountView.ts";
 
-export interface AccountPrefs {
-  /** The chosen default account per driver; a driver without one uses its built-in account. */
-  readonly defaults: Readonly<Record<string, string>>;
-  readonly order: Readonly<Record<string, readonly string[]>>;
-  readonly paused: Readonly<Record<string, readonly string[]>>;
-}
-
-export interface AccountPolicy {
-  readonly automaticAccountSwitching: boolean;
-  readonly excludeApiKeysFromAutoSwitch: boolean;
-  readonly codexAllowExtraCredits: boolean;
-  /** Stored by the host, which does not act on it yet. */
-  readonly claudeOAuthUsageChecks: boolean;
-  readonly runningSessionSwitchPolicy: RunningSessionSwitchPolicy;
-}
-
-export interface AccountSettings { readonly prefs: AccountPrefs; readonly policy: AccountPolicy }
-
-/** What the settings feed says. The host leaves a setting out while it is at its default. */
-export const readAccountSettings = (s: HostSettings): AccountSettings => ({
-  prefs: { defaults: s.driverDefaultAccounts ?? {}, order: s.providerAccountOrder ?? {}, paused: s.pausedAccounts ?? {} },
-  policy: {
-    automaticAccountSwitching: s.automaticAccountSwitching ?? false,
-    excludeApiKeysFromAutoSwitch: s.excludeApiKeysFromAutoSwitch ?? true,
-    codexAllowExtraCredits: s.codexAllowExtraCredits ?? false,
-    claudeOAuthUsageChecks: s.claudeOAuthUsageChecks ?? false,
-    runningSessionSwitchPolicy: s.runningSessionSwitchPolicy ?? "ask",
-  },
-});
+export type { AccountPolicy, AccountPrefs, AccountSettings } from "./accountView.ts";
 
 export type AccountChange =
   | { readonly kind: "accounts"; readonly driver: string; readonly edits: readonly ProviderAccountEdit[] }

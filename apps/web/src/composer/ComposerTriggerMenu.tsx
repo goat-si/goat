@@ -1,3 +1,4 @@
+import "../i18n/groups/providers.ts";
 import { localizeHostError } from "../i18n/hostErrors";
 // Floating composer trigger popover (@ / # / $ / /, W5-S2 + Web-S3).
 // Portaled into the [data-v1][data-v1-portal] root (matching v1-lift.py portal convention) and anchored

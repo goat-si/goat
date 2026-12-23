@@ -9,7 +9,7 @@ import type { ThreadCard } from "../../host/wire.ts";
 import { startableSelection, useThreadModelChange, type Selection } from "../../providers/ModelChip.tsx";
 import { onDefaultAccount } from "../../providers/accounts.ts";
 import { useProviderLock } from "../../providers/lock.ts";
-import { useProviderOrder } from "../../providers/providerOrder.ts";
+import { useDefaultAccounts } from "../../providers/accountView.ts";
 import { interactionModeAvailable } from "../planMode.ts";
 import { selectionForMachine } from "../newThreadRemote.ts";
 import type { ThreadColumnRun, ThreadMachineArg, ThreadProviderEntries } from "./threadColumnHelpers.ts";
@@ -36,7 +36,7 @@ export function useThreadModelSelection({ card, newTarget, providerEntries }: {
   const savedDefault = welcome ? withoutPersistence(welcome) : null;
   // The last-used model may have run on an account picked for one thread only; a new chat starts on the default account.
   // The default chosen at setup names its account on purpose, so it stays as it is.
-  const accountView = useProviderOrder({ scoped: false });
+  const accountView = useDefaultAccounts();
   const onDefault = (selection: Selection | null) => selection && onDefaultAccount(selection, providerEntries, accountView);
   const localNewChatFallback: Selection | null = newTarget.machine
     ? null

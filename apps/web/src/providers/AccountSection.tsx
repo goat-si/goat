@@ -1,5 +1,6 @@
 // One account's sign-in (board 1Q0P-2): who is signed in, and every step of a running sign-in flow. Settings > Providers
 // shows it on the provider's page and the add-account dialog shows it as its second step.
+import "../i18n/groups/providers.ts";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useWebT } from "../i18n/index.ts";
 import { ProtectedSecretValue } from "../components/ProtectedSecretValue.tsx";

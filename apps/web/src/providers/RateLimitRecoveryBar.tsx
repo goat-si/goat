@@ -1,11 +1,13 @@
 // A thread that ran into its account's limit: what happened and every way on that really exists now. Another provider,
 // the next account with room, a paid way when the host offers one, or waiting for the reset.
+import "../i18n/groups/providers.ts";
 import { useState, type MouseEvent } from "react";
 import { useWebT } from "../i18n/index.ts";
 import { HintTooltip } from "../HintTooltip.tsx";
 import { useMinuteNow } from "../mux/minuteNow.ts";
 import type { MachineRef } from "@goat2/contracts-rs";
-import { accountsOf, nextOpenAccount, paidAccount } from "./accounts.ts";
+import { accountsOf } from "./accounts.ts";
+import { nextOpenAccount, paidAccount } from "./accountChanges.ts";
 import { useAccountView } from "./providerOrder.ts";
 import type { Selection } from "./defaultSelection.ts";
 import { titleParts } from "./view.ts";

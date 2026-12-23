@@ -1,6 +1,7 @@
 // The model picker's account controls, for a provider with two or more accounts: the pill in the list header, its menu
 // (a row moves only this thread, "Set default" changes the provider's default in one click) and the bar that says this
 // thread runs on another account than the default.
+import "../i18n/groups/providers.ts";
 import type { KeyboardEvent, MouseEvent, RefObject } from "react";
 import { flushSync } from "react-dom";
 import { useWebT } from "../i18n/index.ts";

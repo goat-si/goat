@@ -16,7 +16,8 @@ import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { webT } from "../i18n/index.ts";
 import { useSettingsMachineScope } from "../settings/settingsScope.tsx";
 import { saveScopedHostSettings } from "../settings/scopedHostSettings.ts";
-import { NO_ACCOUNT_VIEW, orderWithDefault, type AccountView } from "./accounts.ts";
+import { NO_ACCOUNT_VIEW, type AccountView } from "./accounts.ts";
+import { orderWithDefault } from "./accountChanges.ts";
 import type { ServerProviderEntry } from "./wire.ts";
 import { NO_HOST_ACCOUNTS, hostAccountsReducer, shownAccountSettings, type AccountPolicy, type AccountPrefs } from "./hostAccounts.ts";
 

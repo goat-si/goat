@@ -1,6 +1,7 @@
 // One provider, as plain sections (boards 1PBB-2 list+detail, 1Q0P-2 sign-in, 2LET-2 cloud opt-in, 2LEU-2 repair /
 // install / another account). Every action is a provider command on the approved wire (docs/part2/provider-wire.md);
 // what the wire cannot do yet is not offered.
+import "../i18n/groups/providers.ts";
 import { useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { confirmDialog, projectSettingsToast } from "../surfaces.ts";
@@ -11,7 +12,8 @@ import { CLOUD, DRIVERS } from "./catalogMeta.ts";
 import { headerLine, providerState, readyNote, title, titleParts, iconOf, warningNote } from "./view.ts";
 import { Button, DotMark, ErrorLine, FAINT, INK, Logo, MUTED, Row, Section, Toggle, text } from "./ui.tsx";
 import type { ProviderAccountEdit } from "@goat2/contracts-rs";
-import { accountsOf, editLanded, isPaused, moveEdits, orderWithDefault, orderWithMove, withAccountEdits, withoutRefused, type AccountEdit, type ShownEdit } from "./accounts.ts";
+import { accountsOf, isPaused } from "./accounts.ts";
+import { editLanded, moveEdits, orderWithDefault, orderWithMove, withAccountEdits, withoutRefused, type AccountEdit, type ShownEdit } from "./accountChanges.ts";
 import { AccountCardList, type AccountCardActions } from "./AccountCardList.tsx";
 import { heldStatus } from "./accountHealth.tsx";
 import { AccountPolicyRows } from "./AccountPolicyRows.tsx";

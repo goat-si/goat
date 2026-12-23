@@ -54,6 +54,13 @@ PR 2 was merged into this branch, because pushed branches are not rebased here (
   stale, two places for an API key account in the order, focus after resuming a single account) are fixed after it with tests.
   NOT RUN: a review of those four small fixes.
 - `seamContracts.test.ts` failed since PR 1 split `phone_policy.rs` again. PR 2 fixed its reader in `f2a9fa8903`.
+- **First-frame size:** CI found the thread start with a terminal drawer 7.4 KB over its 2,960,000 B gzip budget (PR 2 had
+  2.0 KB left). The budget stays. Strings that only on-demand screens name moved to lazy groups (`providers`, `botFace`,
+  `automations`), the limit bar loads on its own (`deferredRateLimitRecovery.ts`), and the chip and new chats read the default
+  through the small `accountView.ts`. Now 2,959,212 B. `node apps/web/scripts/check-entry-bundle.mjs` is not part of the local
+  gates listed above, so run it too.
+- `ci.yml` runs only for pull requests into `goat2` or `main`. A stacked one gets no web jobs from `ci:web`, so they were
+  started with `gh workflow run ci.yml --ref <branch> -f lane=web`.
 
 ## Known limits
 

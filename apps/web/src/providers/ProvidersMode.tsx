@@ -1,3 +1,4 @@
+import "../i18n/groups/providers.ts";
 import { localizeHostError } from "../i18n/hostErrors";
 // Settings > Providers (boards 1PBB-2, 1Q0P-2, 1QAN-2, 2LET-2, 2LEU-2, 2LEV-2; owner rule: Settings configures, the
 // rail operates): the settings nav in the sidebar, and in the main pane a flat column of the providers you added next

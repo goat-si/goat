@@ -1,5 +1,6 @@
 // Signing one account out when the provider has several: says that only this account changes, and offers the two real
 // choices, sign out (the account stays in the list) or delete (the host also removes the folder it made for it).
+import "../i18n/groups/providers.ts";
 import { useRef } from "react";
 import { AlertDialog, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogPopup, AlertDialogTitle } from "../components/ui/alert-dialog.tsx";
 import { Button as DialogButton } from "../components/ui/button.tsx";
