@@ -1,5 +1,5 @@
 import { useLatestRef, useStableCallback } from "../lib/useLatest";
-import { useInstanceFor } from "../lib/useInstanceFor.ts";
+import { cacheLast } from "../lib/cacheLast.ts";
 import { useComposerIssueSource } from "./useComposerIssueSource.ts";
 import type { buildIssueItems } from "./composerIssueItems.ts";
 import { findThreadCard } from "../host/threadIdentity";
@@ -257,12 +257,12 @@ function defaultEmptyMessage(
 }
 
 /** The default host-backed search port wired to client.workspaceSearchEntries. */
-function hostPathSearchPort([client, threadId, machine, fileSearchScopeKey]: readonly [
-  ReturnType<typeof useOptionalHostClient>,
-  string | null | undefined,
-  ThreadCard["machine"] | null,
-  string,
-]): WorkspacePathSearchPort | null {
+function hostPathSearchPort(
+  client: ReturnType<typeof useOptionalHostClient>,
+  threadId: string | null | undefined,
+  machine: ThreadCard["machine"] | null,
+  fileSearchScopeKey: string,
+): WorkspacePathSearchPort | null {
   if (!client || typeof client.workspaceSearchEntries !== "function") return null;
   const scope = threadId ? { threadId, ...(machine ? { machine } : {}) } : undefined;
   return createHostWorkspacePathSearchPort(
@@ -347,7 +347,8 @@ export function useComposerTriggerSources(
   );
 
   // The file search effect below re-runs on the port, so one port is held per client, thread, machine and scope key.
-  const defaultPort = useInstanceFor([client, threadId, resolvedThreadMachine, fileSearchScopeKey], hostPathSearchPort);
+  const [hostPortFor] = useState(() => cacheLast(hostPathSearchPort));
+  const defaultPort = hostPortFor(client, threadId, resolvedThreadMachine, fileSearchScopeKey);
 
   const activePort = pathSearchPort ?? defaultPort;
 

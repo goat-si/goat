@@ -193,7 +193,7 @@ export interface CatalogItem {
   recheck?: true;
 }
 
-/** The catalog rows, worded in locale (the page locale when absent). */
+/** The catalog rows. locale words the badges and notes (the page locale when absent); driver blurbs follow the page. */
 export function catalog(entries: ReadonlyArray<ServerProviderEntry>, keptOff: ReadonlyArray<string>,
   registry: ReadonlyArray<AcpRegistrySearchAgent>, filter: CatalogFilter, query: string, hidden: ReadonlyArray<string> = [], locale?: WebLocale): CatalogItem[] {
   const added = addedProviders(entries, keptOff, hidden);

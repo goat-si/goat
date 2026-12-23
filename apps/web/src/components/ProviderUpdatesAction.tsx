@@ -4,6 +4,7 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { useDesktopUpdates } from "../desktop/desktopUpdates.ts";
 import { createNewerHostUpdateCheck } from "../desktop/newerHostUpdateCheck.ts";
+import { cacheLast } from "../lib/cacheLast.ts";
 import { fleetUpdateProbe, type FleetProbeSnapshot } from "../host/fleetUpdateProbe.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { useWebT } from "../i18n/index.ts";
@@ -60,6 +61,8 @@ export function ProviderUpdatesAction(props: ProviderUpdatesActionProps = {}) {
   );
 }
 
+const newerHostCheck = (appVersion: string, checkForUpdate: () => unknown) => createNewerHostUpdateCheck(appVersion, () => { void checkForUpdate(); });
+
 function ProviderUpdatesTrigger({
   variant = "button",
   autoCheck = true,
@@ -86,8 +89,10 @@ function ProviderUpdatesTrigger({
   const snapshot = shared.latest ?? shared.settled;
   const appVersion = desktop.state?.currentVersion;
   const checkForAppUpdate = desktop.checkForUpdate;
-  // React Compiler caches the checker (and the versions it has checked) on appVersion and checkForAppUpdate.
-  const checkNewer = createNewerHostUpdateCheck(appVersion ?? "", () => { void checkForAppUpdate(); });
+  // The checker remembers the versions it has checked, so one is kept per app version: a new one each render would ask
+  // for the same update again from the effect below.
+  const [newerCheckFor] = useState(() => cacheLast(newerHostCheck));
+  const checkNewer = newerCheckFor(appVersion ?? "", checkForAppUpdate);
   useEffect(() => {
     if (variant !== "sidebar" || !bridge) return;
     for (const row of snapshot?.appAndServers ?? []) {

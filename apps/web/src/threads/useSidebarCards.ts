@@ -1,6 +1,6 @@
-import { createContext, useLayoutEffect, useSyncExternalStore } from "react";
+import { createContext, useLayoutEffect, useState, useSyncExternalStore } from "react";
 import type { HostClient } from "../host/client.ts";
-import { useInstanceFor } from "../lib/useInstanceFor.ts";
+import { cacheLast } from "../lib/cacheLast.ts";
 import { createListCardsProjector } from "./listCards.ts";
 import { changedCardKeys } from "../host/cardRevisions.ts";
 import type { ThreadCard } from "../host/wire.ts";
@@ -114,7 +114,8 @@ function sidebarCardsStore(client: Pick<HostClient, "subscribe" | "getSnapshot">
 
 export function useSidebarCards(client: Pick<HostClient, "subscribe" | "getSnapshot">, inputs: ReadonlyArray<unknown>) {
   // The store holds the shown cards, the committed inputs and its timer, so one is kept per client.
-  const store = useInstanceFor([client], ([forClient]) => sidebarCardsStore(forClient));
+  const [storeFor] = useState(() => cacheLast(sidebarCardsStore));
+  const store = storeFor(client);
   // The committed inputs and the held cards live in the store, outside React. useSyncExternalStore calls the snapshot
   // function on every render, so a render whose inputs changed reads the latest cards at once without a render-time ref.
   const snapshot = () => store.snapshotFor(inputs);

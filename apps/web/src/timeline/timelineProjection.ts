@@ -4,9 +4,9 @@
 // and useIncrementalTimelineEntries needs its inputs to keep their identity while nothing changed.
 import type { OrchestrationV2ProjectedTurnItem } from "@goat2/contracts";
 import type { WebLocale } from "../i18n/index.ts";
+import { cacheLast } from "../lib/cacheLast.ts";
 import type { TimelineEntry } from "../session-logic.ts";
 import type { ChatMessage } from "../types.ts";
-import { cacheLast } from "./forkHistoryProjection.ts";
 import { buildOptimisticUserMessages } from "./outboxTimeline.tsx";
 import { projectGoat2Lines, withStreaming, type Goat2ThreadInput, type ProjectedLines } from "./projectThread.ts";
 import { orderAroundSteers, steerOrderFacts, steerOrderSources } from "./steerOrder.ts";
