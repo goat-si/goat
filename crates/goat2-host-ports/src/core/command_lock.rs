@@ -320,6 +320,7 @@ pub fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::ComputerUsePermissions { .. } => "ComputerUsePermissions",
         crate::api::Command::ListComputerUseApps { .. } => "ListComputerUseApps",
         crate::api::Command::DeviceSettings { .. } => "DeviceSettings",
+        crate::api::Command::CloudAgent { .. } => "CloudAgent",
         crate::api::Command::FleetRouting { .. } => "FleetRouting",
         crate::api::Command::ListBots { .. } => "ListBots",
         crate::api::Command::ListDesktopApps { .. } => "ListDesktopApps",

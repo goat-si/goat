@@ -145,8 +145,13 @@ impl Providers {
             let (_, existing_env) = existing_secrets
                 .map(partition_instance_secrets)
                 .unwrap_or_default();
-            let env_values = settings::apply_environment(&existing_env, environment)
+            let env_values = settings::apply_environment(&next, &existing_env, environment)
                 .map_err(ProviderRefusal::Invalid)?;
+            next.own_data_home = match instances.iter().find(|i| i.instance_id == next.instance_id)
+            {
+                Some(existing) => existing.own_data_home,
+                None => cloud_accounts::needs_own_data_home(&next, &instances),
+            };
             // Fail closed when `sensitive` is omitted (`None`): every environment variable is
             // persisted in provider-secrets.json unless explicitly marked `sensitive: Some(false)`.
             for change in environment {

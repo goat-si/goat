@@ -130,6 +130,14 @@ impl AcpFlavor for RegistryAgentFlavor {
     fn driver(&self) -> &str {
         "acpRegistry"
     }
+    /// Devin refuses the version 2 `initialize` GOAT sends, so it is offered version 1.
+    fn offered_protocol_version(&self) -> u16 {
+        if self.is_devin() {
+            1
+        } else {
+            crate::engine::OFFERED_PROTOCOL_VERSION
+        }
+    }
     /// On: `AcpEngineFactory` enforces `crate::approval_identity::resolve` fail-closed on every
     /// registry agent permission request, combining `crate::mcp_tool` (including qwen `_meta.serverId`,
     /// goose extensions, Hermes server names, qualified MCP names, and `acp-mcp-call` fallbacks)

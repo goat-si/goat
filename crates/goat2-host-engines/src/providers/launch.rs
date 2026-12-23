@@ -238,6 +238,17 @@ impl Providers {
         } else {
             None
         };
+        if instance.own_data_home
+            && let Some(home) = &home
+        {
+            let data = home.join("data");
+            prepare_home(home, &data)
+                .map_err(|_| "Could not prepare this account's data folder.".to_owned())?;
+            env.insert(
+                cloud_accounts::DEVIN_DATA_HOME.to_owned(),
+                data.to_string_lossy().into_owned(),
+            );
+        }
         let binary = path_of(settings::BINARY_PATH);
         let args = instance
             .config

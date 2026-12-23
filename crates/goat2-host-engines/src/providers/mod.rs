@@ -159,6 +159,7 @@ pub mod binary_identity;
 pub mod bot_api_confined;
 pub mod capability_manifest;
 pub mod catalog_cache;
+pub mod cloud_accounts;
 pub mod codex_hooks;
 mod entries;
 pub mod install_recipes;
@@ -283,6 +284,10 @@ pub struct ProviderInstance {
     /// this field, which [Providers::open] reads once ([untouched_default]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_enabled: Option<bool>,
+    /// A Devin account added while another existed: its data folder is in its private home. Set when the
+    /// instance is added and never changed ([cloud_accounts::needs_own_data_home]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own_data_home: bool,
 }
 
 /// Names only: config values can be paths with a person's user name.
@@ -299,6 +304,7 @@ impl std::fmt::Debug for ProviderInstance {
             .field("environment", &self.environment)
             .field("sign_in_environment", &self.sign_in_environment)
             .field("auto_enabled", &self.auto_enabled)
+            .field("own_data_home", &self.own_data_home)
             .finish()
     }
 }

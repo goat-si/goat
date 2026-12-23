@@ -759,7 +759,7 @@ pub(super) async fn locked_admission<'a>(
             // Answered even when this caller goes away mid-run, so a waiting repeat never hangs.
             let issue_mutation =
                 matches!(&frame, Command::IssueWrite { input, .. } if input.is_mutation());
-            let forge_write = crate::core::command_receipts::is_pr_write(&frame);
+            let forge_write = crate::core::command_receipts::is_unknown_on_drop(&frame);
             let finish = FinishInFlight {
                 host,
                 key: &key,

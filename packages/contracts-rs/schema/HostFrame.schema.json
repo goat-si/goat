@@ -6797,6 +6797,752 @@
       ],
       "type": "object"
     },
+    "CloudAgentAccessBasis": {
+      "anyOf": [
+        {
+          "enum": [
+            "installation_selected",
+            "installation_all",
+            "public_repo",
+            "goat_forge_fallback"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "CloudAgentAccountAccess": {
+      "description": "One of this machine's accounts of a cloud provider.",
+      "properties": {
+        "displayName": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "health": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProviderAccountHealth"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why the account is closed or limited."
+        },
+        "providerInstanceId": {
+          "$ref": "#/$defs/ProviderInstanceId"
+        },
+        "state": {
+          "$ref": "#/$defs/CloudAgentAccountState"
+        }
+      },
+      "required": [
+        "providerInstanceId",
+        "state"
+      ],
+      "type": "object"
+    },
+    "CloudAgentAccountState": {
+      "anyOf": [
+        {
+          "enum": [
+            "ready",
+            "closed",
+            "credential_missing"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "CloudAgentAlternative": {
+      "description": "Another account that can be used instead.",
+      "properties": {
+        "coversAll": {
+          "type": "boolean"
+        },
+        "missingRepos": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "providerId": {
+          "$ref": "#/$defs/CloudAgentProviderId"
+        },
+        "providerInstanceId": {
+          "$ref": "#/$defs/ProviderInstanceId"
+        }
+      },
+      "required": [
+        "providerId",
+        "providerInstanceId",
+        "coversAll",
+        "missingRepos"
+      ],
+      "type": "object"
+    },
+    "CloudAgentCapabilities": {
+      "description": "What a provider's cloud agents can do.",
+      "properties": {
+        "githubAccess": {
+          "$ref": "#/$defs/CloudAgentGithubAccess"
+        },
+        "keepAwake": {
+          "type": "boolean"
+        },
+        "models": {
+          "items": {
+            "$ref": "#/$defs/CloudAgentModel"
+          },
+          "type": "array"
+        },
+        "operatingSystems": {
+          "description": "For example `linux`, `macos` or `windows`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "resourceSamples": {
+          "type": "boolean"
+        },
+        "sleep": {
+          "description": "The machine can sleep and wake.",
+          "type": "boolean"
+        },
+        "spendingLimit": {
+          "type": "boolean"
+        },
+        "steer": {
+          "description": "A person can send a message while the session works.",
+          "type": "boolean"
+        },
+        "vmPresets": {
+          "items": {
+            "$ref": "#/$defs/CloudAgentVmPreset"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "operatingSystems",
+        "vmPresets",
+        "models",
+        "githubAccess",
+        "steer",
+        "sleep",
+        "keepAwake",
+        "spendingLimit",
+        "resourceSamples"
+      ],
+      "type": "object"
+    },
+    "CloudAgentGithubAccess": {
+      "anyOf": [
+        {
+          "enum": [
+            "provider_app",
+            "goat_forge"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "CloudAgentLifecycle": {
+      "anyOf": [
+        {
+          "enum": [
+            "submitting",
+            "booting",
+            "running",
+            "waiting_input",
+            "budget_paused",
+            "pr_ready",
+            "sleeping",
+            "expired",
+            "failed",
+            "unknown"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "CloudAgentModel": {
+      "description": "A model the provider's cloud offers.",
+      "properties": {
+        "efforts": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "CloudAgentProviderId": {
+      "anyOf": [
+        {
+          "enum": [
+            "devinCloud",
+            "grokCloud",
+            "codexCloud",
+            "claudeCloud",
+            "antigravityCloud",
+            "cursorCloud"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "CloudAgentProviderOverview": {
+      "description": "One provider in the `overview` answer.",
+      "properties": {
+        "accounts": {
+          "description": "Empty: a person has to connect the provider first.",
+          "items": {
+            "$ref": "#/$defs/CloudAgentAccountAccess"
+          },
+          "type": "array"
+        },
+        "available": {
+          "description": "This GOAT version can start the provider's cloud agents.",
+          "type": "boolean"
+        },
+        "capabilities": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CloudAgentCapabilities"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "providerId": {
+          "$ref": "#/$defs/CloudAgentProviderId"
+        },
+        "selectedInstanceId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProviderInstanceId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The account a start that names none gets now."
+        }
+      },
+      "required": [
+        "providerId",
+        "available",
+        "accounts"
+      ],
+      "type": "object"
+    },
+    "CloudAgentRepoAccess": {
+      "anyOf": [
+        {
+          "enum": [
+            "accessible",
+            "reauth_or_install_needed",
+            "sso_authorization_required",
+            "org_mismatch_or_restricted",
+            "no_github_remote",
+            "branch_not_on_remote",
+            "scratch_only",
+            "unknown_unverified"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "CloudAgentRepoPreflight": {
+      "description": "The `preflight` answer.",
+      "properties": {
+        "accessBasis": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CloudAgentAccessBasis"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Set when every repository is reachable for the same reason."
+        },
+        "cached": {
+          "description": "Every result was already known.",
+          "type": "boolean"
+        },
+        "checkedAt": {
+          "type": "string"
+        },
+        "holderHost": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MachineRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The machine that holds the account."
+        },
+        "providerId": {
+          "$ref": "#/$defs/CloudAgentProviderId"
+        },
+        "providerInstanceId": {
+          "$ref": "#/$defs/ProviderInstanceId"
+        },
+        "repoResults": {
+          "items": {
+            "$ref": "#/$defs/CloudAgentRepoResult"
+          },
+          "type": "array"
+        },
+        "repoVisibility": {
+          "$ref": "#/$defs/CloudAgentRepoVisibility"
+        },
+        "retryAt": {
+          "description": "The provider is not asked again before this time.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "suggestedAlternatives": {
+          "items": {
+            "$ref": "#/$defs/CloudAgentAlternative"
+          },
+          "type": "array"
+        },
+        "targetRemote": {
+          "description": "The first repository.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "providerId",
+        "providerInstanceId",
+        "repoVisibility",
+        "repoResults",
+        "suggestedAlternatives",
+        "checkedAt",
+        "cached"
+      ],
+      "type": "object"
+    },
+    "CloudAgentRepoResult": {
+      "description": "The answer for one repository, in the order they were asked.",
+      "properties": {
+        "access": {
+          "$ref": "#/$defs/CloudAgentRepoAccess"
+        },
+        "accessBasis": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CloudAgentAccessBasis"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "actionUrl": {
+          "description": "The provider's or GitHub's page where a person can fix it. Always a checked https address.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "branch": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "repository": {
+          "description": "`github.com/owner/name`, without the address it came from. Absent without a GitHub remote.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "visibility": {
+          "$ref": "#/$defs/CloudAgentRepoVisibility"
+        }
+      },
+      "required": [
+        "access",
+        "visibility"
+      ],
+      "type": "object"
+    },
+    "CloudAgentRepoVisibility": {
+      "anyOf": [
+        {
+          "enum": [
+            "private",
+            "public",
+            "unknown"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "CloudAgentResourceSample": {
+      "description": "What a session's machine used at one moment.",
+      "properties": {
+        "at": {
+          "type": "string"
+        },
+        "cpuPercent": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "diskPercent": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "memoryPercent": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "at"
+      ],
+      "type": "object"
+    },
+    "CloudAgentResult": {
+      "description": "The answer to [CloudAgentRequest].",
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {
+              "const": "overview",
+              "type": "string"
+            },
+            "providers": {
+              "items": {
+                "$ref": "#/$defs/CloudAgentProviderOverview"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "providers"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "preflight",
+              "type": "string"
+            },
+            "preflight": {
+              "$ref": "#/$defs/CloudAgentRepoPreflight"
+            }
+          },
+          "required": [
+            "kind",
+            "preflight"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The number of accounts whose answers were dropped.",
+          "properties": {
+            "accounts": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "preflightInvalidated",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "accounts"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "sessions",
+              "type": "string"
+            },
+            "nextCursor": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "sessions": {
+              "items": {
+                "$ref": "#/$defs/CloudAgentSessionState"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "sessions"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`session`, `spawn` and `control`.",
+          "properties": {
+            "kind": {
+              "const": "session",
+              "type": "string"
+            },
+            "session": {
+              "$ref": "#/$defs/CloudAgentSessionState"
+            }
+          },
+          "required": [
+            "kind",
+            "session"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "CloudAgentSessionState": {
+      "description": "One session.",
+      "properties": {
+        "activeRunId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Present only while `lifecycle` is `booting` or `running`."
+        },
+        "branch": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "createdAt": {
+          "type": "string"
+        },
+        "id": {
+          "description": "GOAT's id of the session, set before the provider answers.",
+          "type": "string"
+        },
+        "keepAwake": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "lifecycle": {
+          "$ref": "#/$defs/CloudAgentLifecycle"
+        },
+        "maxCostCents": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "message": {
+          "description": "What the provider says about the state.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "providerId": {
+          "$ref": "#/$defs/CloudAgentProviderId"
+        },
+        "providerInstanceId": {
+          "$ref": "#/$defs/ProviderInstanceId"
+        },
+        "pullRequestUrl": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "repository": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "resources": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CloudAgentResourceSample"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sessionId": {
+          "description": "The provider's id. Absent until it answered.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "spentCents": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "updatedAt": {
+          "description": "When this state was read from the provider.",
+          "type": "string"
+        },
+        "url": {
+          "description": "The session's page at the provider, or the provider's list of sessions while its id is not known.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "providerId",
+        "providerInstanceId",
+        "lifecycle",
+        "createdAt",
+        "updatedAt"
+      ],
+      "type": "object"
+    },
+    "CloudAgentVmPreset": {
+      "description": "A machine size the provider offers.",
+      "properties": {
+        "cpus": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "diskGb": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "gpu": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "memoryGb": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "label"
+      ],
+      "type": "object"
+    },
     "CloudSourceRestriction": {
       "description": "v1 `OrchestrationV2CloudSourceRestriction`.",
       "enum": [
@@ -7695,6 +8441,10 @@
         "checkpointRevert": {
           "$ref": "#/$defs/CheckpointRevertResult",
           "description": "Result of revert_checkpoint."
+        },
+        "cloudAgent": {
+          "$ref": "#/$defs/CloudAgentResult",
+          "description": "Result of `cloud_agent`."
         },
         "codeJoinAnswer": {
           "$ref": "#/$defs/CodeJoinAnswer",
@@ -42506,6 +43256,10 @@
         },
         "checkpointRevertMarkers": {
           "description": "This host marks the turns a checkpoint file restore undid (`TurnCheckpoint.reverted` in\n`vcs_diff` turns), so the UI reads them from the host instead of browser storage. Omitted\nwhen false, as a host before this field sends.",
+          "type": "boolean"
+        },
+        "cloudAgents": {
+          "description": "This host answers `cloud_agent` for its own accounts and for those of another machine, and this\nbuild can start at least one provider's cloud agents. It says nothing about accounts. Omitted\nwhen false, as a host before this field sends.",
           "type": "boolean"
         },
         "codeJoin": {

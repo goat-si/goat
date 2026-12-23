@@ -394,6 +394,7 @@ pub(super) fn runs_off_the_command_lock(frame: &Command) -> bool {
         | Command::CreateAssetUrl { .. }
         // Waits up to stop_agents_wait for runs to end: never under the command lock.
         | Command::StopAgents { .. }
+        | Command::CloudAgent { .. } // waits on a provider
         // git, a snapshot and a folder move (P5-W): never under the command lock.
         | Command::RemoveWorktree { .. }
         | Command::CleanWorktreeBuildArtifacts { .. }

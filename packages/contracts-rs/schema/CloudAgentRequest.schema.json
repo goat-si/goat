@@ -1,0 +1,436 @@
+{
+  "$defs": {
+    "CloudAgentControl": {
+      "description": "`control`: act on a session. Every step has its reverse. A step without fields is an empty struct, because serde\nlets unknown fields pass on a unit variant.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "A message to the agent. A sleeping machine wakes, and may cost money, only with `allowWake`.",
+          "properties": {
+            "allowWake": {
+              "type": "boolean"
+            },
+            "kind": {
+              "const": "send",
+              "type": "string"
+            },
+            "text": {
+              "maxLength": 100000,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "sleep",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "wake",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "keepAwake",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "cancelKeepAwake",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "raiseBudgetAndResume",
+              "type": "string"
+            },
+            "maxCostCents": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "maxCostCents"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "stop",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "CloudAgentInvalidateReasonKnown": {
+      "enum": [
+        "window_focused",
+        "refresh",
+        "signed_in",
+        "access_refused"
+      ],
+      "type": "string"
+    },
+    "CloudAgentPreflightRequest": {
+      "additionalProperties": false,
+      "description": "`preflight`: can this account reach these repositories.",
+      "properties": {
+        "includeAlternatives": {
+          "description": "Check the other accounts too, although this one reaches everything.",
+          "type": "boolean"
+        },
+        "providerId": {
+          "$ref": "#/$defs/CloudAgentProviderIdKnown"
+        },
+        "providerInstanceId": {
+          "$ref": "#/$defs/ProviderInstanceId",
+          "description": "Absent: the account a start would get."
+        },
+        "refresh": {
+          "description": "Ask the provider again. A provider that said to wait is not asked before then.",
+          "type": "boolean"
+        },
+        "repos": {
+          "items": {
+            "$ref": "#/$defs/CloudAgentRepoTarget"
+          },
+          "maxItems": 16,
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "providerId",
+        "repos"
+      ],
+      "type": "object"
+    },
+    "CloudAgentProviderIdKnown": {
+      "enum": [
+        "devinCloud",
+        "grokCloud",
+        "codexCloud",
+        "claudeCloud",
+        "antigravityCloud",
+        "cursorCloud"
+      ],
+      "type": "string"
+    },
+    "CloudAgentRepoTarget": {
+      "additionalProperties": false,
+      "description": "A repository a person wants to work in.",
+      "properties": {
+        "branch": {
+          "maxLength": 255,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "remoteUrl": {
+          "description": "The Git remote's address. Absent: the folder has no remote. The host reads the repository from it and never\nanswers or keeps the address, which can hold a credential.",
+          "maxLength": 2048,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "CloudAgentSpawnRequest": {
+      "additionalProperties": false,
+      "description": "`spawn`: start a session.",
+      "properties": {
+        "effort": {
+          "maxLength": 64,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "maxCostCents": {
+          "description": "The most the session may cost, in US cents.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "model": {
+          "maxLength": 200,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "operatingSystem": {
+          "maxLength": 64,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "prompt": {
+          "maxLength": 100000,
+          "minLength": 1,
+          "type": "string"
+        },
+        "providerId": {
+          "$ref": "#/$defs/CloudAgentProviderIdKnown"
+        },
+        "providerInstanceId": {
+          "$ref": "#/$defs/ProviderInstanceId",
+          "description": "Absent: the default account when it takes work, else the next open one."
+        },
+        "repos": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/CloudAgentRepoTarget"
+          },
+          "maxItems": 16,
+          "type": "array"
+        },
+        "title": {
+          "maxLength": 200,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "vmPreset": {
+          "maxLength": 200,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "providerId",
+        "prompt"
+      ],
+      "type": "object"
+    },
+    "ProviderInstanceId": {
+      "description": "A configured provider instance (v1 `ProviderInstanceId`), e.g. `codex`.",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "One `cloud_agent` step on the machine that holds the account.",
+  "oneOf": [
+    {
+      "additionalProperties": false,
+      "description": "The providers, what they can do and this machine's accounts.",
+      "properties": {
+        "kind": {
+          "const": "overview",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "input": {
+          "$ref": "#/$defs/CloudAgentPreflightRequest"
+        },
+        "kind": {
+          "const": "preflight",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "input"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Forget preflight answers of one account, one provider or all.",
+      "properties": {
+        "kind": {
+          "const": "invalidatePreflight",
+          "type": "string"
+        },
+        "providerId": {
+          "$ref": "#/$defs/CloudAgentProviderIdKnown"
+        },
+        "providerInstanceId": {
+          "$ref": "#/$defs/ProviderInstanceId"
+        },
+        "reason": {
+          "$ref": "#/$defs/CloudAgentInvalidateReasonKnown"
+        }
+      },
+      "required": [
+        "kind",
+        "reason"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "The sessions this machine started, newest first.",
+      "properties": {
+        "cursor": {
+          "description": "`nextCursor` of the page before.",
+          "maxLength": 128,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "const": "sessions",
+          "type": "string"
+        },
+        "limit": {
+          "format": "uint32",
+          "maximum": 100,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "One session. Never wakes its machine.",
+      "properties": {
+        "id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        },
+        "kind": {
+          "const": "session",
+          "type": "string"
+        },
+        "refresh": {
+          "description": "Ask the provider instead of answering what is known.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "kind",
+        "id"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "input": {
+          "$ref": "#/$defs/CloudAgentSpawnRequest"
+        },
+        "kind": {
+          "const": "spawn",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "input"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "control": {
+          "$ref": "#/$defs/CloudAgentControl"
+        },
+        "id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        },
+        "kind": {
+          "const": "control",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "id",
+        "control"
+      ],
+      "type": "object"
+    }
+  ],
+  "title": "CloudAgentRequest"
+}

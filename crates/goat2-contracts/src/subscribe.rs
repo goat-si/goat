@@ -81,6 +81,8 @@ mod client_frame_pull_request_writes;
 #[macro_use]
 mod client_frame_queue_precompact;
 #[macro_use]
+mod client_frame_cloud_agent;
+#[macro_use]
 mod client_frame_board;
 mod client_frame_impl;
 
