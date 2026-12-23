@@ -98,6 +98,18 @@ extension Build26NewTaskListInboxTests {
         XCTAssertFalse(client.isAwaitingFirstInbox())
     }
 
+    func testInboxDoesNotWaitAgainEachTimeAComputerThatIsAwayIsRedialed() {
+        let (client, _, _) = makeClient()
+        client.lock.withLock {
+            client.socketGenerationByEnv[Self.env] = 1
+            client.socketIDByEnv[Self.env] = nil
+            client.connectionStatusByEnv[Self.env] = .connecting
+        }
+        XCTAssertTrue(client.isAwaitingFirstInbox(), "the first dial of a launch")
+        client.lock.withLock { client.socketGenerationByEnv[Self.env] = 2 }
+        XCTAssertFalse(client.isAwaitingFirstInbox())
+    }
+
     // MARK: - TH-18: dismissing an optional question
 
     private func question(dismissible: Bool) -> [String: Any] {

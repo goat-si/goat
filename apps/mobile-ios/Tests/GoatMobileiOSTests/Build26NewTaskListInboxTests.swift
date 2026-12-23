@@ -301,6 +301,29 @@ final class Build26NewTaskListInboxTests: XCTestCase {
         XCTAssertEqual(sent, GoatThreadRef(environmentId: Self.peer, threadId: "thr-moved"))
     }
 
+    func testNewSettingsAfterALostAnswerAreNotDroppedWithTheDraft() async throws {
+        let (client, bridge, answers) = makeClient()
+        deliverProject(to: client)
+        answers.answer([
+            (false, nil, "RPC 'start_thread' timed out after 15000ms."), (true, #"{"threadId":"thr-first"}"#, nil), (true, #"{"threadId":"thr-second"}"#, nil),
+        ])
+        let model = await openDraft(client)
+        model.text = "Go"
+        model.configuration = ComposerConfiguration(modelID: "default", runtimeMode: .fullAccess)
+        _ = await model.send()
+        model.configuration = ComposerConfiguration(modelID: "default", runtimeMode: .approvalRequired)
+        let first = await model.send()
+        XCTAssertNil(first)
+        XCTAssertEqual(starts(bridge).count, 2, "only the first request, once more")
+        XCTAssertEqual(model.record?.text, "Go", "the person sees that the earlier settings were used and still has the draft")
+        XCTAssertNotNil(model.alert)
+        let second = await model.send()
+        XCTAssertEqual(second?.threadId, "thr-second")
+        let calls = starts(bridge)
+        XCTAssertNotEqual(calls.last?.id, calls.first?.id)
+        XCTAssertNotEqual(calls.last?.params["runtimeMode"] as? String, calls.first?.params["runtimeMode"] as? String)
+    }
+
     // MARK: - DV-08: a checkout over a slow connection
 
     func testSwitchingAndCreatingABranchWaitsAsLongAsOtherSlowGitCalls() async throws {
