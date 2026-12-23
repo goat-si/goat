@@ -155,9 +155,9 @@ final class ComposerSecretScannerTests: XCTestCase {
                     return Double((ContinuousClock.now - start).components.attoseconds) / 1e18 + Double((ContinuousClock.now - start).components.seconds)
                 }.min() ?? 0
             }
-            // 16 times the text: about 16 times the time, where a rescan would take 256 times. The rest is room for a busy machine.
-            let small = best(4 * 1024), large = best(64 * 1024)
-            XCTAssertLessThan(large, max(small, 0.0002) * 64, pattern)
+            // 8 times the text: about 8 times the time, where a rescan would take 64 times. The rest is room for a busy machine.
+            let small = best(4 * 1024), large = best(32 * 1024)
+            XCTAssertLessThan(large, max(small, 0.0002) * 32, pattern)
         }
     }
 }

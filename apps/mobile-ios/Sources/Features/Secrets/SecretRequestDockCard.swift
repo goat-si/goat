@@ -99,7 +99,7 @@ struct SecretRequestDock: View {
 
     var body: some View {
         SecretRequestDockCard(
-            card: card, route: route, machine: viewModel.secretMachineName,
+            card: card, route: route, machine: viewModel.secretMachineName(card.decisionID),
             isBusy: flow.isSending || viewModel.isDecisionBusy(card.decisionID),
             onChoice: { choice in
                 let seen = route

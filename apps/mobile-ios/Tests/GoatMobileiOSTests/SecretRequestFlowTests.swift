@@ -264,6 +264,19 @@ final class SecretRequestFlowTests: XCTestCase {
         let other = await store.check("h", details: nil) { .hubUnconfirmed(hub: "office", id: "b") }
         XCTAssertTrue(other.locksInput, "trust in one hub says nothing about another one of the same name")
         XCTAssertNotEqual(other, trusted)
+        // A hub that shows another machine's request as its own looks like a direct connection.
+        for (key, tier) in [("s1", SecretRouteTrustTier.hubForwardedSealed), ("s2", .hubWebRelayed)] {
+            let intake = SecretIntake(route: SecretRouteTrust(tier: tier, targetMachine: "mac"), allowsPhoneVaultSave: true, fileTtlSeconds: nil)
+            for reply in [SecretIntakeReply.intake(intake), SecretIntakeCapability.reply(intake, viaHub: false, hub: nil, hubID: "h")] {
+                let state = await store.check(key, details: nil) { reply }
+                XCTAssertTrue(state.locksInput, key)
+                XCTAssertFalse(state.isProtected, key)
+            }
+            let fromRequest = await store.check(key, details: SecretVaultDetails(route: intake.route)) { .notReported }
+            XCTAssertTrue(fromRequest.locksInput, key)
+        }
+        store.trustHub("s2")
+        XCTAssertEqual(store.state("s2")?.locksInput, false)
         let local = await store.check("l", details: nil) {
             .intake(SecretIntake(route: SecretRouteTrust(tier: .local), allowsPhoneVaultSave: true, fileTtlSeconds: nil))
         }

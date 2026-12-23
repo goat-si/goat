@@ -82,7 +82,8 @@ enum SecretVaultL10n {
                              "This request names two different sites, so entry is locked. Decline it and have the agent ask again.", locale)
             )
         case .reported(let intake):
-            route(intake.route.tier, machine: intake.route.targetMachine ?? machine, hub: intake.route.hubName, locale: locale)
+            // The names in a report are the host's own words, so they are not shown.
+            route(intake.route.tier, machine: machine, hub: nil, locale: locale)
         }
     }
 

@@ -353,6 +353,18 @@ final class ComposerSecretFlowTests: XCTestCase {
         XCTAssertEqual(SecretIntakeCapability.reply(open, viaHub: true, hub: "hub", hubID: "h"), .hubUnconfirmed(hub: "hub", id: "h"),
                        "a hub that says it can read the value still needs the person's trust")
         XCTAssertEqual(SecretIntakeCapability.reply(open, viaHub: false, hub: nil, hubID: "h"), .intake(open))
+        for tier in SecretRouteTrustTier.allCases {
+            let report = SecretIntake(route: SecretRouteTrust(tier: tier, targetMachine: "mac"), allowsPhoneVaultSave: true, fileTtlSeconds: nil)
+            switch SecretIntakeCapability.reply(report, viaHub: true, hub: "hub", hubID: "h") {
+            case .hubUnconfirmed(let hub, let id, _):
+                XCTAssertEqual([hub, id], ["hub", "h"], "the name comes from this phone, not from the report")
+                XCTAssertFalse([.unverified, .directUnpinnedSas].contains(tier))
+            case .intake(let intake):
+                XCTAssertTrue([.unverified, .directUnpinnedSas].contains(tier))
+                XCTAssertTrue(SecretRouteState.reported(intake).locksInput)
+            case .notReported: XCTFail("\(tier)")
+            }
+        }
     }
 }
 

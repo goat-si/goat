@@ -129,7 +129,7 @@ final class SecretWaysOutTests: XCTestCase {
         let bridge = FakeNativeClientBridge()
         let machines = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
         machines.savePairedMachines([PersistedPairedMachineRecord(
-            environmentID: "env-1", nodeID: "node-1", displayName: "env-1",
+            environmentID: "env-1", nodeID: "node-1", displayName: "My Mac",
             remoteNoisePubB64: Data(repeating: 0x42, count: 32).base64EncodedString(),
             relays: [], direct: [], hostAddress: "", routeKindRaw: "tailscale_direct"
         )])
@@ -139,9 +139,11 @@ final class SecretWaysOutTests: XCTestCase {
         let choice = VaultChoiceItem(id: "sec_1", name: "Key")
         let check = try await client.openSecretIntake(threadID: "env-1::thr-1", requestID: "r1")
         XCTAssertEqual(check.reply, .notReported)
+        XCTAssertEqual(check.machineName, "My Mac", "the name this phone paired")
         let pin = try XCTUnwrap(check.pin)
         XCTAssertNotNil(pin.socketID)
-        for moved in [SecretRoutePin(environmentID: "env-1", nodeID: nil, socketID: "gone"), SecretRoutePin(environmentID: "hub", nodeID: nil, socketID: nil),
+        for moved in [SecretRoutePin(environmentID: "env-1", nodeID: nil, socketID: "gone"), SecretRoutePin(environmentID: "env-1", nodeID: nil, socketID: nil),
+                      SecretRoutePin(environmentID: "hub", nodeID: nil, socketID: nil),
                       SecretRoutePin(environmentID: "env-1", nodeID: "other", socketID: pin.socketID)] {
             do {
                 try await client.answerThreadSecretRequest(threadID: "env-1::thr-1", requestID: "r1", choice: choice, pin: moved)

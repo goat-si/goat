@@ -14,7 +14,8 @@ enum SecretIntakeReply: Sendable, Equatable {
     /// A directly connected host that predates the call.
     case notReported
     /// A hub passes the value on, and nothing confirms that only the target can read it. `id` tells hubs of one name apart.
-    case hubUnconfirmed(hub: String?, id: String)
+    /// `origin` is the site the reply named, if any.
+    case hubUnconfirmed(hub: String?, id: String, origin: String? = nil)
 }
 
 /// The exact connection a check used. Later calls go over this one or not at all.
@@ -27,6 +28,8 @@ struct SecretRoutePin: Sendable, Equatable {
 struct SecretIntakeCheck: Sendable {
     let reply: SecretIntakeReply
     var pin: SecretRoutePin?
+    /// The directly connected machine as this phone paired it. A host can rename itself, so its own label proves nothing.
+    var machineName: String?
 }
 
 /// Which machines report connections (`host_status.secretIntake`). A machine that did once must keep doing so:
@@ -70,10 +73,12 @@ final class SecretIntakeCapability: @unchecked Sendable {
         return viaHub ? .hubUnconfirmed(hub: hub, id: hubID) : .notReported
     }
 
-    /// The host's report as this phone may use it. Behind a hub, "the hub can read it" needs the person's trust in that hub,
-    /// also when the hub says so itself.
+    /// The host's report as this phone may use it. Behind a hub the value goes as text the hub can read, whatever the report
+    /// calls the route, because the report itself came through that hub. So it needs the person's trust in that hub.
     static func reply(_ intake: SecretIntake, viaHub: Bool, hub: String?, hubID: String) -> SecretIntakeReply {
-        if viaHub, intake.route.tier == .hubWebRelayed { return .hubUnconfirmed(hub: hub, id: hubID) }
+        if viaHub, intake.route.tier == .hubWebRelayed || intake.route.tier.tone == .neutral {
+            return .hubUnconfirmed(hub: hub, id: hubID, origin: intake.origin)
+        }
         return .intake(deliverable(intake, viaHub: viaHub))
     }
 

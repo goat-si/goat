@@ -18,7 +18,8 @@ extension ThreadDetailViewModel {
 
     var openSecretRequestIDs: Set<String> { Set(ThreadPendingRequests.secretRequests(in: messages).map(\.decisionID)) }
 
-    var secretMachineName: String {
+    func secretMachineName(_ requestID: String) -> String {
+        if let paired = SecretRouteStore.shared.machineName(secretRouteKey(requestID)) { return paired }
         if case .loaded(let detail) = loadState { return detail.summary.machineName }
         return SecretVaultL10n.pick("이 컴퓨터", "this computer")
     }
@@ -33,6 +34,7 @@ extension ThreadDetailViewModel {
         let state = await SecretRouteStore.shared.check(secretRouteKey(card.decisionID), details: details) {
             let check = try await vault?.openSecretIntake(threadID: threadID, requestID: card.decisionID)
             pin = check?.pin
+            SecretRouteStore.shared.setMachineName(check?.machineName, for: self.secretRouteKey(card.decisionID))
             return check?.reply
         }
         return SecretRouteCheck(state: state, pin: pin)
@@ -59,14 +61,15 @@ extension ThreadDetailViewModel {
                         try await self.client.answerSecretRequest(decisionID: requestID, submission: submission)
                     }
                 }
-                SecretRouteStore.shared.recordAnswer(requestID, choice: nil, fileTtlSeconds: self.fileTtl(card), isProtected: isProtected)
+                SecretRouteStore.shared.recordAnswer(requestID, choice: nil, fileTtlSeconds: self.fileTtl(card), isProtected: isProtected,
+                                                    machine: self.secretMachineName(requestID))
             },
             answerChoice: { choice, pin in
                 try await self.answeringSecret(requestID, label: "Saved") {
                     guard let vault else { throw GoatCoreError.coreBindingNotAttached(operation: "secret vault") }
                     try await vault.answerThreadSecretRequest(threadID: threadID, requestID: requestID, choice: choice, pin: pin)
                 }
-                SecretRouteStore.shared.recordAnswer(requestID, choice: choice.name, fileTtlSeconds: self.fileTtl(card))
+                SecretRouteStore.shared.recordAnswer(requestID, choice: choice.name, fileTtlSeconds: self.fileTtl(card), machine: self.secretMachineName(requestID))
             },
             create: { name, marker, value, pin in
                 await vault?.createVaultSecret(threadID: threadID, name: name, marker: marker, value: value, pin: pin) ?? .refused

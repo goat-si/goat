@@ -29,6 +29,15 @@ final class SecretVaultL10nTests: XCTestCase {
         XCTAssertEqual(SecretVaultL10n.route(.notReported, machine: "mac", locale: ko).badge, "연결 보안 정보를 호스트가 보고하지 않았어요")
     }
 
+    func testAReportCannotPutItsOwnNamesOnTheScreen() {
+        for tier in SecretRouteTrustTier.allCases {
+            let route = SecretRouteTrust(tier: tier, targetMachine: "Payroll Mac", hubName: "Trusted hub")
+            let copy = SecretVaultL10n.route(.reported(SecretIntake(route: route, allowsPhoneVaultSave: false, fileTtlSeconds: nil)), machine: "mac", locale: en)
+            let shown = copy.badge + (copy.detail ?? "")
+            XCTAssertFalse(shown.contains("Payroll Mac") || shown.contains("Trusted hub"), tier.rawValue)
+        }
+    }
+
     func testKoreanParticlesFollowTheName() {
         XCTAssertEqual(SecretVaultL10n.route(.directEncrypted, machine: "맥북", hub: nil, locale: ko).badge, "맥북과 암호화해 직접 연결됨")
         XCTAssertEqual(SecretVaultL10n.route(.directEncrypted, machine: "스튜디오", hub: nil, locale: ko).badge, "스튜디오와 암호화해 직접 연결됨")

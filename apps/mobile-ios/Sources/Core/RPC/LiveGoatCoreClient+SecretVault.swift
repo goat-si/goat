@@ -35,7 +35,9 @@ extension LiveGoatCoreClient: SecretVaultActionsClient {
         let hubID = relay?.environmentId ?? environmentID
         let targetID = target.remoteMachineNodeID ?? relay?.nodeId ?? environmentID
         let viaHub = machine != nil || relay != nil
-        let hub = viaHub ? GoatMachineNameDirectory.shared.name(for: hubID) : nil
+        // Both names come from the pairing record. A machine behind a hub has none, and its name is only the hub's word.
+        let paired = lock.withLock { pairedMachines[hubID]?.displayName }
+        let hub = viaHub ? paired : nil, directName = viaHub ? nil : paired
         let pin = SecretRoutePin(environmentID: environmentID, nodeID: target.remoteMachineNodeID, socketID: secretSocketID(environmentID))
         var payload: [String: Any] = ["threadId": target.wireThreadID, "requestId": requestID]
         if let machine { payload["machine"] = machine }
@@ -49,7 +51,7 @@ extension LiveGoatCoreClient: SecretVaultActionsClient {
                 machineIDs: [targetID] + [frames.catalog.transportEnvironmentID(forLocalNodeID: targetID)].compactMap { $0 },
                 viaHub: viaHub, hub: hub, hubID: hubID
             )
-            return SecretIntakeCheck(reply: reply, pin: pin)
+            return SecretIntakeCheck(reply: reply, pin: pin, machineName: directName)
         }
         let raw = try await performCanonicalRPCWithStructuredError(
             environmentID: environmentID, method: method, paramsJSON: params, clientRequestID: UUID().uuidString, timeoutMs: 10_000,
@@ -57,7 +59,7 @@ extension LiveGoatCoreClient: SecretVaultActionsClient {
         )
         let intake = try Self.parseSecretIntake(raw)
         capability.remember(targetID)
-        return SecretIntakeCheck(reply: SecretIntakeCapability.reply(intake, viaHub: viaHub, hub: hub, hubID: hubID), pin: pin)
+        return SecretIntakeCheck(reply: SecretIntakeCapability.reply(intake, viaHub: viaHub, hub: hub, hubID: hubID), pin: pin, machineName: directName)
     }
 
     private func secretSocketID(_ environmentID: String) -> String? {
@@ -74,8 +76,10 @@ extension LiveGoatCoreClient: SecretVaultActionsClient {
               ]),
               let route = details.route
         else { throw GoatCoreError.rpcFailure(message: "The machine sent an unreadable connection report.") }
+        // Only the site is read from the offer. This build does not seal, so it takes no key and no machine id from it.
+        let meta = (intake["offer"] as? [String: Any])?["meta"] as? [String: Any]
         return SecretIntake(route: route, allowsPhoneVaultSave: details.allowsPhoneVaultSave, fileTtlSeconds: details.fileTtlSeconds,
-                            origin: SecretVaultDetails.canonicalOrigin(intake["origin"] as? String))
+                            origin: SecretVaultDetails.canonicalOrigin(meta?["canonicalOrigin"] as? String))
     }
 
     func answerThreadSecretRequest(
@@ -127,7 +131,7 @@ extension LiveGoatCoreClient: SecretVaultActionsClient {
     ) async throws -> String? {
         let target = try resolveReadPageTarget(threadID: threadID, machineID: nil)
         if let pin, target.transportEnvironmentID != pin.environmentID || target.remoteMachineNodeID != pin.nodeID
-            || (pin.socketID != nil && secretSocketID(pin.environmentID) != pin.socketID) { throw SecretRouteMoved() }
+            || pin.socketID == nil || secretSocketID(pin.environmentID) != pin.socketID { throw SecretRouteMoved() }
         var payload = fields
         if namesThread { payload["threadId"] = target.wireThreadID }
         if let machine = target.remoteMachineWire { payload["machine"] = machine }

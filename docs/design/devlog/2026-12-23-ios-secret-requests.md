@@ -38,7 +38,14 @@ value goes, and keeps a key pasted into a message out of the conversation. This 
   hub that claims sealing stays locked.
 - The six digit check has no code source on the phone yet, so such a route stays locked and the sheet says why.
 - A value goes over the exact connection that was checked. If the machine is reached another way by then, nothing is sent.
-  Trust in a hub counts for that hub and that request only, and a hub may not call its own hop protected.
+  Trust in a hub counts for that hub and that request only, and a hub may not call its own hop protected. The phone tells from
+  its own connection whether a hub is in between. Behind one, a report of a protected route gets the same lock and the same
+  "Trust hub and unlock" as no report, because the report came through that hub.
+- A hub can also show another machine's request as its own, which looks like a direct connection. So hub_forwarded_sealed never
+  unlocks while the app does not seal, and hub_web_relayed always needs the trust tap. Machine and hub names come from the
+  phone's pairing record. The names inside a report are never shown.
+- When sealing is added: the expected machine id must come from the phone's own pairing record, never from the hub, its machine
+  list or the offer. A changed id is refused. Until then the app reads only canonicalOrigin from an offer.
 - VITE_ and NEXT_PUBLIC_ variables are public by design and are never treated as keys, even with a private key inside.
 - The new task screen, the bot chat, Edit message and typed answers to a question ask the same two questions before a key goes out as text. They have no
   chips, so there the key can only be taken out. No draft file holds a key.
@@ -52,8 +59,7 @@ value goes, and keeps a key pasted into a message out of the conversation. This 
   trust given to one hub carried over to another. All three and its P2s are fixed with regression tests.
 - The second review (Claude Opus 5.6, commit 0ba2be50e3) found no P0 or P1. Its five P2s are fixed with tests: a submitted
   task's file copy, a hub that says it can read the value, a corrected key after a save, a review comment that replaced a typed
-  key, and typed answers. A key in a notification reply is refused, because a notification cannot ask first. Seven of its eight
-  P3s are fixed too. Open: a check made without a live socket gives a pin without one, so the next call compares only the
-  machine. These last fixes were not reviewed again.
+  key, and typed answers. A key in a notification reply is refused, because a notification cannot ask first. All eight
+  P3s are fixed too. These last fixes were not reviewed again.
 - A test for a message with only a chip was added after the Android review: the button showed Stop during a run.
 - Results, reviews and checks that were not run are in the pull request.

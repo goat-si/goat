@@ -13,7 +13,7 @@ struct SecretRequestSheet: View {
     @State private var sas = DirectSasVerificationState.unavailable
 
     private var kind: SecretFieldKind { card.fieldKind }
-    private var machine: String { viewModel.secretMachineName }
+    private var machine: String { viewModel.secretMachineName(card.decisionID) }
     private var routeKey: String { viewModel.secretRouteKey(card.decisionID) }
     private var route: SecretRouteState { SecretRouteStore.shared.state(routeKey) ?? .checking }
     private var isLocked: Bool { route.locksInput || !card.canRespond }

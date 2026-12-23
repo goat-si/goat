@@ -124,7 +124,7 @@ final class SecretVaultContractTests: XCTestCase {
         let different = SecretVaultDetails.parse(["kind": "login", "siteOrigin": "https://github.com", "origin": "https://github.com.evil.example"])
         XCTAssertEqual(different?.origins.count, 2)
         XCTAssertNotEqual(SecretVaultDetails.canonicalOrigin("http://github.com"), SecretVaultDetails.canonicalOrigin("https://github.com"))
-        let intake = try LiveGoatCoreClient.parseSecretIntake(#"{"secretIntake":{"routeTrust":{"kind":"direct_encrypted"},"origin":"https://github.com"}}"#)
+        let intake = try LiveGoatCoreClient.parseSecretIntake(#"{"secretIntake":{"routeTrust":{"kind":"direct_encrypted","targetMachine":"mac"},"offer":{"meta":{"hostId":"n1","canonicalOrigin":"https://github.com"}}}}"#)
         XCTAssertEqual(intake.origin, "https://github.com")
         let store = await SecretRouteStore()
         let agreed = await store.check("same", details: same) { .intake(intake) }
@@ -135,6 +135,9 @@ final class SecretVaultContractTests: XCTestCase {
         let other = SecretVaultDetails.parse(["kind": "login", "siteOrigin": "https://other.example"])
         let offered = await store.check("offer", details: other) { .intake(intake) }
         XCTAssertEqual(offered, .originMismatch)
+        let viaHub = SecretIntakeCapability.reply(intake, viaHub: true, hub: "hub", hubID: "h")
+        let hubOffered = await store.check("hub-offer", details: other) { viaHub }
+        XCTAssertEqual(hubOffered, .originMismatch, "trusting a hub does not settle two different sites")
         let failed = await store.check("failed", details: same) { throw GoatCoreError.transportBackpressure }
         XCTAssertEqual(failed, .failed)
     }
