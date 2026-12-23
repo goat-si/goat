@@ -3,7 +3,7 @@
 ## Goal
 
 A new task on Android starts with the model, options, branch and files the person chose. New project can create its GitHub
-repository, as React Native and iOS do.
+repository, as React Native does.
 
 ## Baseline & audit evidence
 
@@ -38,7 +38,8 @@ the composer token audit. All were confirmed in the code and by tests that faile
 - **Publishing starts from a title.** Only a project created from its title alone gets a folder with Git and a first commit from the host
   (`goat2-host-projects/src/projects/named.rs`). With "Publish to GitHub" on, the folder fields are therefore hidden. The repository is
   private, as in React Native and iOS. The option shows only when the computer reports a signed-in GitHub publish account. Once it
-  is on, it stays on when the person picks another machine, and "Add project" waits until that machine has an account too.
+  is on, it stays on when the person picks another machine, and "Add project" waits until that machine has an account too. It is asked
+  again every 5 seconds while the switch is on.
 - **Own `publish_repository` frame.** `LiveLibraryAndMemoryClients.publishRepository` omits `cwdOnlyIntent`, and the host refuses a Git
   write without a thread or that intent (`execute_10_16.rs`). New project sends the frame itself.
 - **Lost answers.** A project whose answer was lost is asked for again under the same request key, so it is not made twice. A publish
@@ -50,6 +51,11 @@ the composer token audit. All were confirmed in the code and by tests that faile
 
 ## Known limits
 
+- When the computer's only provider is turned off while a draft is open, its list becomes empty and the draft keeps the old one. Send
+  stays on and the host refuses the start. No other model is used.
+- A queued task that is delivered while its provider is being checked returns to its draft with its model, and is not tried again.
+- While a chosen account is missing, the draft and its settings can show the icon and options of an account whose name starts the same
+  (`ComposerModelOption.resolve`). Send is off then.
 - When the computer's own speed is Fast and nobody chose one, the speed menu still marks the first speed, Standard. The mark comes from
   `features/threads/detail/ModelPickerState.kt`, which this lane does not own. What is sent is right.
 - After a mention is picked in the middle of a text, the shared field puts its caret at the end
@@ -71,7 +77,7 @@ the host refuses. `Beta25NewTaskPartsTest` has the parts.
 - `AndroidTF5EWireAndWave11FTest`: the same change to its fake model.
 - Red after the first review: the eight new or extended tests failed 8 of 8 before their fixes. One of them first failed on a wrong machine
   name, so it was run again with the old rule put back, and failed because "Add project" was on.
-- Full `:app:testPreviewDebugUnitTest` (JDK 17, one worker): 4036 tests, 0 failures, 13 skipped.
+- Full `:app:testPreviewDebugUnitTest` (JDK 17, one worker): 4037 tests, 0 failures, 13 skipped, on `e1a9ed1431`.
 - `check-native-mobile-ratchets.ts` 0 / 0 and `check-discipline.ts a609bec603 HEAD` 0 findings. The longest owned production file has
   790 lines.
 - Light and Dark headless renders of New project, the branch picker, the settings and the blocked Send were looked at before the first
@@ -82,6 +88,10 @@ the host refuses. `Beta25NewTaskPartsTest` has the parts.
 Round 1 (Sonnet 5.6, high) on `b66c1c8d7a`: FAIL with one P1. A chosen model was replaced by another provider's while the computer checked a
 new sign-in. That P1, its four P2 and three of its P3 findings (account matching, the lost commit reason, "Add existing folder") are fixed.
 A project whose folder is `.` still cannot create a branch.
+
+Round 2 (same reviewer) on `bf398b69e2`: PASS, no P0 or P1. Its P2, a GitHub sign-in on the computer that New project never noticed, is
+fixed in `e1a9ed1431` with a test that failed first. That fix came after the last review round. Its P3 findings are under Known limits,
+except that no test catches the old model list signal or checks that the 5 second questions to a relayed machine stop.
 
 ## Not run
 
