@@ -1,3 +1,4 @@
+// Parity-Pair: crates/goat2-bot-face/src/eyes.rs
 // Eyes and mouth: flat art laid on an ellipsoid that turns with the gaze.
 import { clamp, RAD } from "./math.ts";
 import type { FacePose } from "./motion.ts";

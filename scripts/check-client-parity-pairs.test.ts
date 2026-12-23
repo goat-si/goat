@@ -105,6 +105,29 @@ test("client pairs: no fixture needs a reason, and a pair is listed once inside 
   assert.ok(findings({ "apps/web/src/a.ts": CLEAN[TS] }, [outside]).some((f) => /not a source file of packages\/goat2-client/.test(f)));
 });
 
+test("client pairs: the bot face engines pair, under the same rules", () => {
+  const ts = "packages/bot-face/src/engine/a.ts";
+  const rust = "crates/goat2-bot-face/src/a.rs";
+  const golden = "packages/bot-face/fixtures/face.json";
+  const rustTest = "crates/goat2-bot-face/src/golden_tests.rs";
+  const pairs = [PAIR, { tsPath: ts, rustPath: rust, goldenFixture: golden }];
+  const files = {
+    [ts]: "// Parity-Pair: " + rust + "\nexport const a = 1;\n",
+    [rust]: "// Parity-Pair: " + ts + "\npub const A: u8 = 1;\n",
+    [golden]: '{"cases":[1]}',
+    "packages/bot-face/test/fixtures.test.ts": 'it.each(["face.json"])("replays %s", () => {});\n',
+    [rustTest]: 'const GOLDEN: &str = include_str!("../../../packages/bot-face/fixtures/face.json");\n#[test]\nfn replays() {}\n',
+  };
+  assert.deepEqual(findings(files, pairs), []);
+  one(findings({ ...files, [ts]: "export const a = 1;\n" }, pairs), /bot-face\/src\/engine\/a\.ts: must start with/);
+  one(findings({ ...files, [rust]: "pub const A: u8 = 1;\n" }, pairs), /goat2-bot-face\/src\/a\.rs: must start with/);
+  one(findings({ ...files, [rustTest]: undefined }, pairs), /face\.json: is read by no Rust test/);
+  // Only the engine folder counts, not the rest of the package.
+  const gallery = "packages/bot-face/src/a.ts";
+  const outside = { ...files, [ts]: undefined, [gallery]: files[ts], [rust]: "// Parity-Pair: " + gallery + "\n" };
+  one(findings(outside, [PAIR, { tsPath: gallery, rustPath: rust, goldenFixture: golden }]), /src\/a\.ts is not a source file/);
+});
+
 test("client pairs: a counterpart elsewhere still names a real Rust file and a reason", () => {
   one(findings({}, [PAIR], [{ rustPath: "crates/goat2-client-core/src/gone.rs", counterpart: "x.ts", reason: "r" }]), /gone\.rs does not exist/);
   one(findings({}, [PAIR], [{ rustPath: RUST, counterpart: "x.ts", reason: " " }]), /needs a counterpart and a reason/);
