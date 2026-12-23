@@ -399,6 +399,12 @@ function withoutAdaptation(source: string): string {
     "  const openPullRequest = useOpenPrLink(citationThreadRef ?? undefined);\n",
   );
   s = cut(s, "    threadRef: citationThreadRef,\n    panelThreadRef,\n", "    threadRef: citationThreadRef,\n");
+  // Wave 1 frontend-layer cleanup: openPullRequestLink moved from L2-kit (src/lib) to web:shell (src/forge).
+  s = cut(
+    s,
+    'import { useOpenPrLink } from "~/forge/openPullRequestLink";\n',
+    'import { useOpenPrLink } from "~/lib/openPullRequestLink";\n',
+  );
   return undoPackageRename(s);
 }
 

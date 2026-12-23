@@ -20,7 +20,7 @@ import {
 
 import { isGlobalAgentThread } from "../globalAgentRoute";
 import { useGlobalAgentStore } from "../globalAgentStore";
-import { useThreadActionMenu } from "../hooks/useThreadActionMenu";
+import { useThreadActionMenu } from "../threads/useThreadActionMenu";
 import {
   ADDON_ICON_CLASS,
   ITEM_ICON_CLASS,

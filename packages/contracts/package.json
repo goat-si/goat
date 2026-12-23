@@ -55,6 +55,10 @@
     "./connectAssurance": {
       "types": "./src/connectAssurance.ts",
       "import": "./src/connectAssurance.ts"
+    },
+    "./voice": {
+      "types": "./src/voice.ts",
+      "import": "./src/voice.ts"
     }
   },
   "scripts": {
