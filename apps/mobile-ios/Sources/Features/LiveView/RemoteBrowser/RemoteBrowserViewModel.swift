@@ -103,6 +103,8 @@ public final class RemoteBrowserViewModel {
     @ObservationIgnored var sessionLoadTask: Task<Void, Never>?
     @ObservationIgnored var sessionEpoch = 0
     @ObservationIgnored var lastSessionGeneration: UInt64?
+    /// The machine left while the first load was under way, whose answer can still come.
+    @ObservationIgnored private var leftDuringFirstLoad = false
 
     public init(
         service: any RemoteBrowserServiceProtocol,
@@ -274,6 +276,7 @@ public final class RemoteBrowserViewModel {
     private func loadForSession(epoch: Int) async {
         cancelStreams()
         loadState = .loading
+        leftDuringFirstLoad = false
         errorMessage = nil
         do {
             let nextCapabilities = try await service.capabilities()
@@ -286,6 +289,10 @@ public final class RemoteBrowserViewModel {
             tabsLoaded = true
             activeTabId = RemoteBrowserTabs.resolveActive(tabs, selected: activeTabId)
             loadState = .live
+            if leftDuringFirstLoad {
+                streamUnavailableReason = .disconnected
+                return
+            }
             if surface == .browser { startTabUpdates() }
             startAgentActivity()
             retarget()
@@ -299,6 +306,15 @@ public final class RemoteBrowserViewModel {
     private func applySessionState(_ state: RemoteBrowserSessionState) {
         switch state {
         case .disconnected:
+            // A browser that never loaded has nothing to show, so it says that the load failed. Its load goes on: an answer
+            // that still comes opens the browser, and the next connection loads it again.
+            guard tabsLoaded, loadState == .live || loadState == .loading else {
+                if loadState == .loading {
+                    leftDuringFirstLoad = true
+                    loadState = .failed(RemoteBrowserServiceError.disconnected.message)
+                }
+                return
+            }
             sessionEpoch += 1
             sessionLoadTask?.cancel()
             cancelStreams()

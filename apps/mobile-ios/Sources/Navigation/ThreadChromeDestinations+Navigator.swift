@@ -400,7 +400,7 @@ extension ThreadChromeDestinations {
         )
     }
 
-    private static func resolvedClientThreadID(
+    static func resolvedClientThreadID(
         ref: GoatThreadRef,
         client: any GoatCoreClientProtocol
     ) -> String {
