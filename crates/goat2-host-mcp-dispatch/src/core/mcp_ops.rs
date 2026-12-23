@@ -681,7 +681,12 @@ impl McpHost for McpSurface {
     }
 
     async fn thread_send(&self, caller: &Caller, args: ThreadSendArgs) -> SurfaceResult {
-        self.mcp_thread_send(caller, args).await
+        // Private connector content goes with the message, and comes back with a waited reply.
+        let target = args.thread_id.clone();
+        self.carry_private_output(&caller.thread_id, &target);
+        let sent = self.mcp_thread_send(caller, args).await;
+        self.carry_private_output(&target, &caller.thread_id);
+        sent
     }
 
     async fn thread_replies_read(&self, caller: &Caller, thread_id: ThreadId) -> SurfaceResult {
@@ -813,7 +818,10 @@ impl McpHost for McpSurface {
     }
 
     async fn thread_read(&self, caller: &Caller, args: ThreadReadArgs) -> SurfaceResult {
-        self.mcp_thread_read(caller, args).await
+        let source = args.thread_id.clone();
+        let read = self.mcp_thread_read(caller, args).await;
+        self.carry_private_output(&source, &caller.thread_id);
+        read
     }
 
     async fn thread_list(&self, caller: &Caller, args: ThreadListArgs) -> SurfaceResult {
@@ -832,7 +840,10 @@ impl McpHost for McpSurface {
     }
 
     async fn thread_wait(&self, caller: &Caller, args: ThreadWaitArgs) -> SurfaceResult {
-        self.mcp_thread_wait(caller, args).await
+        let source = args.thread_id.clone();
+        let waited = self.mcp_thread_wait(caller, args).await;
+        self.carry_private_output(&source, &caller.thread_id);
+        waited
     }
 
     fn thread_wait_uses_remote_host(&self, caller: &Caller, thread_id: &ThreadId) -> bool {

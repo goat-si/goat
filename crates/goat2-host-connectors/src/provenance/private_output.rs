@@ -1,0 +1,237 @@
+//! Threads that hold content read through a Google Workspace connector (calendar events, mail,
+//! files).
+//!
+//! That content must not reach long-term memory unless the person asks for it. Once it is in a
+//! thread's context any later answer can repeat it, so the mark belongs to the thread, stays for good
+//! and survives a restart. The file holds thread ids only, never content.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::io::Write;
+use std::path::Path;
+use std::sync::Mutex;
+
+use goat2_contracts::ConnectorCatalogCategory;
+use serde_json::Value;
+
+use crate::ConnectorService;
+use crate::catalog::find_catalog_entry;
+
+/// One thread id per line, append only, below the host data directory.
+const FILE_NAME: &str = "connector-private-output-threads.log";
+
+/// Requests whose answer never holds the person's content. Anything else counts as content, so a
+/// method this list does not know is treated as private.
+const CONTENT_FREE_METHODS: [&str; 5] = [
+    "initialize",
+    "ping",
+    "tools/list",
+    "prompts/list",
+    "logging/setLevel",
+];
+
+/// How engines spell a Google Workspace server or tool, with every separator folded to a dash.
+const GOOGLE_WORKSPACE_NAMES: [&str; 10] = [
+    "gmail",
+    "google-calendar",
+    "googlecalendar",
+    "google-drive",
+    "googledrive",
+    "google-docs",
+    "google-sheets",
+    "google-slides",
+    "google-workspace",
+    "googleapis",
+];
+
+/// Whether a connector reads a person's Google Workspace data, by its address, its catalog preset
+/// or its id.
+pub fn is_google_workspace_source(
+    server: &str,
+    upstream_url: Option<&str>,
+    preset: Option<&str>,
+) -> bool {
+    let by_address = upstream_url
+        .and_then(|raw| url::Url::parse(raw).ok())
+        .and_then(|url| url.host_str().map(str::to_ascii_lowercase))
+        .is_some_and(|host| {
+            let host = host.trim_end_matches('.');
+            host == "googleapis.com" || host.ends_with(".googleapis.com")
+        });
+    by_address
+        || [Some(server), preset].into_iter().flatten().any(|id| {
+            find_catalog_entry(id)
+                .is_some_and(|entry| entry.category == ConnectorCatalogCategory::GoogleWorkspace)
+        })
+}
+
+/// Whether an engine's tool name names a Google Workspace connector, GOAT's or the engine's own.
+pub fn names_google_workspace_tool(tool_name: &str) -> bool {
+    let folded: String = tool_name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    GOOGLE_WORKSPACE_NAMES
+        .iter()
+        .any(|name| folded.contains(name))
+}
+
+/// Whether the answer to this gateway request can hold content. A request without a body only
+/// can when it resumes an earlier stream: a fresh one carries no responses (MCP Streamable HTTP).
+pub fn can_return_content(payload: Option<&Value>, resumes_stream: bool) -> bool {
+    let content = |item: &Value| {
+        // An item without a method answers the server and gets nothing back.
+        item.get("method")
+            .and_then(Value::as_str)
+            .is_some_and(|method| {
+                !CONTENT_FREE_METHODS.contains(&method) && !method.starts_with("notifications/")
+            })
+    };
+    match payload {
+        None => resumes_stream,
+        Some(Value::Array(items)) => items.iter().any(content),
+        Some(item) => content(item),
+    }
+}
+
+#[derive(Default)]
+struct Marks {
+    loaded: bool,
+    /// The file is there and cannot be read: every thread counts as marked.
+    unreadable: bool,
+    threads: BTreeSet<String>,
+    /// Marks the file does not hold yet, written again with the next one.
+    unsaved: BTreeSet<String>,
+}
+
+/// The marked threads of one host, read from disk on first use.
+#[derive(Default)]
+pub struct PrivateOutputThreads(Mutex<Marks>);
+
+impl PrivateOutputThreads {
+    fn with<R>(&self, data_dir: &Path, read: impl FnOnce(&mut Marks, &Path) -> R) -> R {
+        let path = data_dir.join(FILE_NAME);
+        let mut marks = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if !marks.loaded {
+            marks.loaded = true;
+            match fs::read_to_string(&path) {
+                Ok(text) => marks.threads.extend(
+                    text.lines()
+                        .map(str::trim)
+                        .filter(|line| !line.is_empty())
+                        .map(str::to_owned),
+                ),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => {
+                    marks.unreadable = true;
+                    tracing::warn!(kind = ?err.kind(), "private connector output marks unreadable; no answer is kept in memory");
+                }
+            }
+        }
+        read(&mut marks, &path)
+    }
+}
+
+/// Appends whole lines, starting a new one when an earlier write was cut short.
+fn append(path: &Path, threads: &BTreeSet<String>) -> std::io::Result<()> {
+    let torn = fs::read(path).is_ok_and(|bytes| bytes.last().is_some_and(|b| *b != b'\n'));
+    let mut lines = if torn { "\n".to_owned() } else { String::new() };
+    for thread in threads {
+        lines.push_str(thread);
+        lines.push('\n');
+    }
+    let mut options = fs::OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    file.write_all(lines.as_bytes())?;
+    file.sync_data()
+}
+
+impl ConnectorService {
+    /// Records that these threads hold, or are about to hold, private connector content.
+    pub fn mark_private_output<'a>(&self, threads: impl IntoIterator<Item = &'a str>) {
+        self.provenance.private_output.with(self.data_dir(), |marks, path| {
+            for thread in threads {
+                if !thread.is_empty()
+                    && !thread.contains(['\n', '\r'])
+                    && marks.threads.insert(thread.to_owned())
+                {
+                    marks.unsaved.insert(thread.to_owned());
+                }
+            }
+            if marks.unsaved.is_empty() {
+                return;
+            }
+            match append(path, &marks.unsaved) {
+                Ok(()) => marks.unsaved.clear(),
+                Err(err) => {
+                    tracing::warn!(kind = ?err.kind(), "private connector output mark not saved; kept until the next one");
+                }
+            }
+        });
+    }
+
+    /// Whether this thread is marked. True for every thread when the marks cannot be read.
+    pub fn has_private_output(&self, thread: &str) -> bool {
+        self.provenance
+            .private_output
+            .with(self.data_dir(), |marks, _| {
+                marks.unreadable || marks.threads.contains(thread)
+            })
+    }
+
+    /// Whether `thread` or any thread linked to it, over any number of links, is marked. `links`
+    /// lists the pairs of related threads and is only read when some other thread is marked.
+    pub fn has_linked_private_output(
+        &self,
+        thread: &str,
+        links: impl FnOnce() -> Vec<(String, String)>,
+    ) -> bool {
+        let marked = self
+            .provenance
+            .private_output
+            .with(self.data_dir(), |marks, _| {
+                (!marks.unreadable && !marks.threads.contains(thread))
+                    .then(|| marks.threads.clone())
+            });
+        let Some(marked) = marked else {
+            return true;
+        };
+        if marked.is_empty() {
+            return false;
+        }
+        let mut near: std::collections::HashMap<String, Vec<String>> = Default::default();
+        for (a, b) in links() {
+            near.entry(a.clone()).or_default().push(b.clone());
+            near.entry(b).or_default().push(a);
+        }
+        let mut seen = BTreeSet::from([thread.to_owned()]);
+        let mut open = vec![thread.to_owned()];
+        while let Some(current) = open.pop() {
+            if marked.contains(&current) {
+                return true;
+            }
+            for next in near.remove(&current).unwrap_or_default() {
+                if seen.insert(next.clone()) {
+                    open.push(next);
+                }
+            }
+        }
+        false
+    }
+}
+
+#[cfg(test)]
+#[path = "private_output_tests.rs"]
+mod tests;

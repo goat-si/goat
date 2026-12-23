@@ -1,0 +1,99 @@
+# Google Workspace connector data: long-term memory and host log hygiene
+
+## Goal
+
+- Content read through a Google Workspace connector (calendar events, mail, files) never reaches
+  GOAT's long-term memory by itself. A person can still ask for it to be saved.
+- Host logs never hold Google response bodies, call arguments or text derived from them.
+
+Work class C4 (privacy, log hygiene). Scope ruling by the coordinator, 2026-12-23: the scope pin,
+`access_type=offline` and the discovery fix belong to `feat/bot-home-connectors-ux`. This branch does
+not touch `catalog.rs`, `oauth/flow.rs`, `oauth/discovery.rs`, `connectors/src/lib.rs`, `health.rs`,
+`connectors_http.rs`, `unified_manager.rs` or any client. No AI provider or plan gate.
+
+## Baseline & Audit Evidence
+
+Baseline `e23388f9f1` (2026-12-23). Everything here is from reading that commit unless marked observed.
+
+### Paths into long-term memory
+
+| Path | Can it carry Google content? |
+|---|---|
+| `TurnDigest` built in `crates/goat2-host-core/src/core/actor/finish.rs:559` | Raw tool output: no, the struct has no field for it. **Restated output: yes.** `final_assistant_answer` is the whole last answer |
+| `extract/shard.rs` (deterministic) and `extract/llm.rs` (model) | **Yes**, both read `final_assistant_answer` and write `episodic/<date>/<device>.md` |
+| Dreaming (`memory/dream/`) | Only by way of episodic entries and memory files. It does not read threads |
+| Proactive project memory (`goat2-host-bot/src/bot/proactive/memory_sync.rs`) | No. Only ids, fixed state words and dates, enforced by types |
+| `memory.remember` tool | **Yes**, by the agent's choice. Its guide says "Save without being asked when a turn reveals a durable fact" and has no exception for connector content |
+| Claude Code auto memory, Codex memories | Written by the engine, outside GOAT's memory. GOAT can only instruct |
+
+### Log sites
+
+| Site | Finding |
+|---|---|
+| `goat2-host-mcp/src/oauth/gateway_tiers.rs:228` | **Leak.** Logs the auto-review classifier's free-text `reason` at info. The classifier prompt contains the raw call arguments, so the reason can quote an event title or a mail subject |
+| `goat2-host-mcp/src/oauth/{flow,records,gateway,inject}.rs` | Server names, fixed codes, HTTP status numbers and store error kinds only |
+| `goat2-host-connectors` other sites | Tool name and class, manifest name, store errors |
+| `goat2-host-mcp/src/mcp/stdio_pool/transport.rs` | Server name only. The frame is not logged |
+
+## Decisions
+
+1. **The unit is the thread.** Once Google content is in a thread's context, any later answer can
+   repeat it, so a per-run flag is not enough.
+2. **The mark is durable.** `<data dir>/connector-private-output-threads.log` holds one thread id per
+   line, append only, mode 0600. It holds ids and no content. If the file cannot be read, every
+   thread counts as marked. A mark that cannot be saved stays in memory and is written with the next.
+3. **Two places set it.** The OAuth gateway marks as soon as a request that can return content arrives
+   for a Google Workspace server (by address, catalog preset or connector id), before any draft lookup
+   or approval. Only a short list of methods counts as free of content, so an unknown method marks. The
+   thread actor marks when an engine starts or completes a tool item that names a Google Workspace
+   server, which also covers connectors the engine holds itself.
+4. **It follows relayed content.** When a run ends, the thread counts as private if any thread linked
+   to it over any number of links (parent, launcher, fork source, side chat owner) is marked. It then
+   marks itself and the threads its report goes to. `thread.read`, `thread.wait` and `thread.send` carry the
+   mark between threads of this machine.
+5. **Only the assistant answer and the touched file names are left out of the digest.** The person's
+   own messages still feed memory, and `memory.remember` stays available for explicit requests.
+6. **Agents are told the same rule** in the `memory.remember` and `memory.edit` guides. The session prompt
+   has 7 bytes left in its budget, so the rule is not repeated there. `bot.notes_change` already saves only
+   what a person's message asked for.
+7. **Auto review logs a fixed code.** Reasons the host sets itself are logged as they are. Any text
+   from the classifier is logged as `classifier_reason`.
+
+The cost of 4 is recall: one Google call in a large tree of linked threads stops answers in the whole
+tree from being extracted. Facts the person states are still extracted.
+
+## Plan audit (independent, read only, 2026-12-23)
+
+Verdict NEAR-PASS, no P0, four P1.
+
+| Finding | Outcome |
+|---|---|
+| P1-1 links missed side chats, launched threads, merge-backs and more than one hop | Fixed: decision 4 |
+| P1-2 `memory.edit` was missing from the write paths | Fixed as guidance: decision 6 |
+| P1-3 `memory.remember` should need a person's approval card in a marked thread | Not built. The scope ruling names prompt rules as a mechanism, and in a bot's permanent thread every note would need a card. Open question for the owner |
+| P1-4 the instruction line breaks the prompt budget | Fixed: the rule lives in the tool guides |
+| P2 mark before draft lookup, allowlist of methods, mark on item start, file names, unavailable service counts as private | Fixed |
+| P2 engine-held connectors used by native subagents, deleted children, remote relays | Open gaps |
+
+## Active Branches/SHAs
+
+| Branch | Scope | Tip |
+|---|---|---|
+| `fix/google-mcp-oauth-scope-pin-and-hygiene` | this entry | see the pull request |
+
+## Verification Proofs
+
+Pending.
+
+## Open Gaps
+
+- Owner decision: whether agent calls to `memory.remember` and `memory.edit` in a marked thread need an
+  approval card. Today the host cannot tell if such a call was asked for, so this path is guidance only.
+- Content relayed from a thread on another machine does not carry the mark. Neither does a search
+  result excerpt, nor a child deleted before its parent's run ended.
+- A native subagent that uses a connector held by the engine itself may report no tool item, so
+  nothing marks the thread.
+- Threads that read Google content before this change are marked at their next Google call. Memory
+  entries written before it are not changed.
+- Claude Code and Codex keep their own memory files outside GOAT's memory. This change does not reach
+  them.

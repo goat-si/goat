@@ -1,0 +1,172 @@
+use serde_json::json;
+
+use super::*;
+
+#[test]
+fn google_workspace_is_known_by_address_preset_and_id() {
+    for (server, url, preset) in [
+        (
+            "work",
+            Some("https://calendarmcp.googleapis.com/mcp/v1"),
+            None,
+        ),
+        (
+            "work",
+            Some("https://GMAILMCP.googleapis.com./mcp/v1"),
+            None,
+        ),
+        (
+            "work",
+            Some("https://proxy.example/mcp"),
+            Some("google-drive"),
+        ),
+        ("google-sheets", None, None),
+    ] {
+        assert!(
+            is_google_workspace_source(server, url, preset),
+            "{server} {url:?}"
+        );
+    }
+    for (server, url, preset) in [
+        ("notion", Some("https://mcp.notion.com/mcp"), Some("notion")),
+        (
+            "work",
+            Some("https://googleapis.com.evil.example/mcp"),
+            None,
+        ),
+        ("work", Some("https://notgoogleapis.com/mcp"), None),
+        ("work", None, None),
+    ] {
+        assert!(
+            !is_google_workspace_source(server, url, preset),
+            "{server} {url:?}"
+        );
+    }
+}
+
+#[test]
+fn engine_tool_names_are_matched_in_every_spelling() {
+    for name in [
+        "mcp__google-calendar__list_events",
+        "google-calendar.list_events",
+        "mcp__claude_ai_Google_Calendar__list_events",
+        "mcp__claude_ai_Gmail__search_threads",
+        "codex_apps.google_drive_fetch",
+        "mcp_gmail_get_thread",
+    ] {
+        assert!(names_google_workspace_tool(name), "{name}");
+    }
+    for name in [
+        "mcp__goat__goat_call",
+        "notion.search",
+        "Bash",
+        "calendar.list",
+    ] {
+        assert!(!names_google_workspace_tool(name), "{name}");
+    }
+}
+
+#[test]
+fn only_requests_that_can_return_content_count() {
+    let request = |method: &str| json!({"jsonrpc": "2.0", "id": 1, "method": method});
+    for method in [
+        "tools/call",
+        "resources/read",
+        "resources/list",
+        "prompts/get",
+        "new/method",
+    ] {
+        assert!(
+            can_return_content(Some(&request(method)), false),
+            "{method}"
+        );
+    }
+    for method in [
+        "initialize",
+        "ping",
+        "tools/list",
+        "notifications/initialized",
+    ] {
+        assert!(
+            !can_return_content(Some(&request(method)), false),
+            "{method}"
+        );
+    }
+    let batch = json!([request("ping"), request("tools/call")]);
+    assert!(can_return_content(Some(&batch), false));
+    assert!(!can_return_content(None, false));
+    assert!(
+        can_return_content(None, true),
+        "a resumed stream replays answers"
+    );
+}
+
+#[test]
+fn a_mark_survives_a_restart_and_a_torn_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let svc = ConnectorService::open(dir.path()).unwrap();
+    assert!(!svc.has_private_output("thr-1"));
+    svc.mark_private_output(["thr-1"]);
+    svc.mark_private_output(["thr-1", "", "bad\nid"]);
+    let path = dir.path().join(FILE_NAME);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "thr-1\n");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    fs::write(&path, "thr-1\nthr-cut").unwrap();
+    let svc = ConnectorService::open(dir.path()).unwrap();
+    svc.mark_private_output(["thr-2"]);
+    let svc = ConnectorService::open(dir.path()).unwrap();
+    assert!(svc.has_private_output("thr-1") && svc.has_private_output("thr-2"));
+    assert!(!svc.has_private_output("thr-3"));
+}
+
+#[test]
+fn unreadable_marks_count_every_thread_and_unsaved_ones_are_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(FILE_NAME);
+    // A folder in the file's place can be neither read nor written.
+    fs::create_dir(&path).unwrap();
+    let svc = ConnectorService::open(dir.path()).unwrap();
+    assert!(svc.has_private_output("thr-any"));
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(FILE_NAME);
+    let svc = ConnectorService::open(dir.path()).unwrap();
+    assert!(!svc.has_private_output("thr-1"));
+    fs::create_dir(&path).unwrap();
+    svc.mark_private_output(["thr-1"]);
+    assert!(svc.has_private_output("thr-1"));
+    fs::remove_dir(&path).unwrap();
+    svc.mark_private_output(["thr-2"]);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "thr-1\nthr-2\n");
+}
+
+#[test]
+fn links_are_followed_over_any_distance_in_both_directions() {
+    let dir = tempfile::tempdir().unwrap();
+    let svc = ConnectorService::open(dir.path()).unwrap();
+    let links = || {
+        [
+            ("root", "child"),
+            ("child", "grandchild"),
+            ("fork", "root"),
+            ("other", "alone"),
+        ]
+        .map(|(a, b)| (a.to_owned(), b.to_owned()))
+        .to_vec()
+    };
+    assert!(!svc.has_linked_private_output("root", || unreachable!("nothing is marked")),);
+    svc.mark_private_output(["grandchild"]);
+    for thread in ["root", "child", "grandchild", "fork"] {
+        assert!(svc.has_linked_private_output(thread, links), "{thread}");
+    }
+    for thread in ["other", "alone", "unknown"] {
+        assert!(!svc.has_linked_private_output(thread, links), "{thread}");
+    }
+}

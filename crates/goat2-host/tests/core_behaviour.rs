@@ -17,6 +17,8 @@ mod invalid_send;
 mod launch_placement;
 #[path = "core_behaviour/persistence.rs"]
 mod persistence;
+#[path = "core_behaviour/private_output.rs"]
+mod private_output;
 #[path = "core_behaviour/provider_auth_barrier.rs"]
 mod provider_auth_barrier;
 #[path = "core_behaviour/provider_wait.rs"]

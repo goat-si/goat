@@ -24,6 +24,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
+pub mod private_output;
+
 /// Default TTL for pending human-only connector install / Draft->Send approvals (15 minutes).
 pub const APPROVAL_TTL_MS: i64 = 15 * 60 * 1000;
 
@@ -133,6 +135,8 @@ pub fn build_approval_origin(
 #[derive(Default)]
 pub struct RunProvenanceTracker {
     runs: Mutex<HashMap<(String, String), TurnProvenance>>,
+    /// Threads that hold content read through a Google Workspace connector.
+    pub(crate) private_output: private_output::PrivateOutputThreads,
 }
 
 impl RunProvenanceTracker {
