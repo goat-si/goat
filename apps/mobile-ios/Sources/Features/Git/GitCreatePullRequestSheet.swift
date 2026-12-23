@@ -4,7 +4,7 @@ import SwiftUI
 struct GitCreatePullRequestSheet: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.dismiss) private var dismiss
-    @State private var draft = ThreadGitPullRequestDraft()
+    @State var draft: ThreadGitPullRequestDraft
     let title: String
     let locale: Locale
     let onCreate: (ThreadGitPullRequestDraft) -> Void

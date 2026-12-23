@@ -123,6 +123,8 @@ struct ForgeLinkContext {
     let environmentID: String
     let projectID: String?
     let host: String?
+    /// The thread the screen came from. A peer computer loads pull requests through it.
+    var threadID: String?
     let projects: [ForgeIssueProjectOption]
 
     enum Destination: Equatable {
@@ -141,7 +143,10 @@ struct ForgeLinkContext {
         switch link.kind {
         case .pullRequest:
             guard let project = own?.projectId ?? (borrows ? projectID : nil),
-                  let route = PullRequestLinkParser.route(fromURL: url.absoluteString, environmentId: environmentID, projectId: project)
+                  let route = PullRequestLinkParser.route(
+                      fromURL: url.absoluteString, environmentId: environmentID, projectId: project,
+                      threadId: project == projectID ? threadID : nil
+                  )
             else { return nil }
             return .pullRequest(route)
         case .issue:
@@ -198,7 +203,7 @@ private struct PullRequestForgeLinks: ViewModifier {
 
     private func open(_ url: URL) -> Bool {
         let context = ForgeLinkContext(
-            environmentID: target.environmentId, projectID: target.projectId, host: target.host,
+            environmentID: target.environmentId, projectID: target.projectId, host: target.host, threadID: target.threadId,
             projects: client?.availableIssueProjects() ?? []
         )
         switch context.destination(for: url) {

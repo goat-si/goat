@@ -376,6 +376,15 @@ public final class GitOverviewViewModel {
         return outcome
     }
 
+    var pullRequestDraft: ThreadGitPullRequestDraft { feedbackStore.pullRequestDrafts[thread] ?? ThreadGitPullRequestDraft() }
+
+    func createPullRequest(_ draft: ThreadGitPullRequestDraft) async {
+        feedbackStore.pullRequestDrafts[thread] = draft
+        if await runAction(ThreadGitActionRequest(action: .createPR, pullRequest: draft)) != nil {
+            feedbackStore.pullRequestDrafts[thread] = nil
+        }
+    }
+
     @discardableResult
     public func pullLatest() async -> ThreadGitActionOutcome? {
         guard let row = pullLatestRow, !row.disabled else { return nil }

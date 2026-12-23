@@ -11,15 +11,22 @@ final class Build26PullRequestTextTests: XCTestCase {
     func testTheDetailScreensHaveNoEnglishOfTheirOwn() throws {
         let files = [
             "PullRequestOverviewContentView", "PullRequestChecksRow", "PullRequestCheckLogSheetView", "PullRequestIdentityHeaderView",
-            "PullRequestActivityContentView", "PullRequestGuideView", "PRReviewDiscussionModels", "PullRequestDetailView", "PullRequestDetailViewModel", "PullRequestNumberFormatting",
+            "PullRequestActivityContentView", "PullRequestGuideView", "PRReviewDiscussionModels", "PRInlineReviewSheets",
+            "PullRequestDetailView", "PullRequestDetailViewModel", "PullRequestNumberFormatting",
         ]
         // Words inside a call that shows or speaks them. Prompts for an agent and code samples are not shown.
         let shown = try NSRegularExpression(pattern:
             #"(?:Text|Label|Button|Picker|PrimaryButton|SecondaryButton|accessibilityLabel|showFeedback)\(\s*(?:[^"()]*\?\s*)?"[^"]*[A-Za-z]{3,}"#
                 + #"|(?:title|message|confirmTitle|fallback|label|roleLabel): "[^"]*[A-Za-z]{3,}|return "[^"]*[A-Z][a-z]{3,}"#
         )
-        for file in files {
-            let source = try String(contentsOf: Self.sources.appendingPathComponent("\(file).swift"), encoding: .utf8)
+        var screens = try files.map { file in
+            (file, try String(contentsOf: Self.sources.appendingPathComponent("\(file).swift"), encoding: .utf8))
+        }
+        // The review and comment forms before it are screens of their own.
+        let routes = try String(contentsOf: Self.sources.appendingPathComponent("PullRequestReviewRouteScreens.swift"), encoding: .utf8)
+        let discussion = try XCTUnwrap(routes.range(of: "public struct PullRequestDiscussionContentView"))
+        screens.append(("Discussion", String(routes[discussion.lowerBound...])))
+        for (file, source) in screens {
             for raw in source.components(separatedBy: "\n") where !raw.contains("systemName:") {
                 let line = Self.withoutInterpolation(raw.components(separatedBy: "systemImage:")[0])
                 let found = shown.firstMatch(in: line, range: NSRange(line.startIndex..., in: line))

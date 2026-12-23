@@ -124,7 +124,7 @@ struct PullRequestWorkflowForm: Equatable {
     }
 
     var isReady: Bool {
-        workflow.inputs.allSatisfy { !$0.required || $0.defaultValue != nil || values[$0.name]?.isEmpty == false }
+        workflow.inputs.allSatisfy { !$0.required || values[$0.name]?.isEmpty == false }
     }
 
     /// An empty field is left out, unless emptying it replaces a default.

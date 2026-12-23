@@ -216,6 +216,53 @@ final class Build26GitPrsIssuesTests: XCTestCase {
         XCTAssertNil(input["headSha"])
     }
 
+    /// Bitbucket names no method and GitLab leaves out rebase. The host refuses a merge that names a head there.
+    private func loadedDetail(_ harness: Harness, head: String, headMethods: [String]?) async -> PullRequestDetailViewModel {
+        let answer = Self.detailJSON(head: head)
+        var capabilities: [String: Any] = [
+            "diff": true, "comment": true, "actions": ["merge", "close"], "mergeMethods": ["merge", "squash", "rebase"],
+        ]
+        capabilities["expectedHeadMergeMethods"] = headMethods
+        let permissions = Self.json(["pullRequestCapabilities": [
+            "capabilities": capabilities, "viewerPermissions": ["actions": ["merge", "close"], "comment": true],
+        ] as [String: Any]])
+        harness.bridge.base.rpcResponder = { method, _ in
+            (true, method == "pull_request_get" ? answer : method == "pull_request_capabilities" ? permissions : "{}", nil)
+        }
+        let model = PullRequestDetailViewModel(target: prTarget, coordinator: PullRequestCoordinatorStore(client: harness.client))
+        await model.loadAll()
+        return model
+    }
+
+    func testMergeNamesNoHeadWhereTheHostRefusesOne() async throws {
+        for (methods, method, sendsHead) in [
+            (nil, PrMergeMethod.squash, false), (["merge", "squash"], .rebase, false), (["merge", "squash"], .squash, true),
+        ] as [([String]?, PrMergeMethod, Bool)] {
+            let harness = try await makeHarness()
+            let model = await loadedDetail(harness, head: "aaaaaaa1", headMethods: methods)
+            model.requestConfirmation(for: .merge(method: method))
+            await model.confirmPendingAction()
+            let input = try XCTUnwrap(actionInputs(harness.bridge).first)
+            XCTAssertEqual(input["action"] as? String, "merge")
+            XCTAssertEqual(input["headSha"] as? String, sendsHead ? "aaaaaaa1" : nil, "\(String(describing: methods)) \(method)")
+        }
+    }
+
+    func testMergeStopsAtANewCommitWhereTheHostCannotCheckTheHead() async throws {
+        let harness = try await makeHarness()
+        let model = await loadedDetail(harness, head: "aaaaaaa1", headMethods: nil)
+        model.requestConfirmation(for: .merge(method: .squash))
+        let newer = Self.detailJSON(head: "bbbbbbb2")
+        let permissions = Self.json(["pullRequestCapabilities": ["capabilities": ["actions": ["merge"], "mergeMethods": ["squash"]]]])
+        harness.bridge.base.rpcResponder = { method, _ in
+            (true, method == "pull_request_get" ? newer : method == "pull_request_capabilities" ? permissions : "{}", nil)
+        }
+        await model.confirmPendingAction()
+        XCTAssertTrue(actionInputs(harness.bridge).isEmpty, "nobody has seen the new commit")
+        XCTAssertTrue(model.feedbackIsError)
+        XCTAssertEqual(model.detail?.entry.headSha, "bbbbbbb2", "the new commit shows")
+    }
+
     // MARK: - D4-NEW-10: one cursor per project
 
     /// Project goat has three pages, pen has two and docs has one.
@@ -291,6 +338,22 @@ final class Build26GitPrsIssuesTests: XCTestCase {
         }
         let third = try await harness.client.loadPullRequestList(request: request(try XCTUnwrap(second.nextCursor)))
         XCTAssertEqual(Set(third.items.map(\.number)), [103, 202], "pen continues where it stopped")
+    }
+
+    func testAComputerThatGoesOfflineKeepsItsPlaceInTheList() async throws {
+        let harness = try await makeHarness(projects: ["goat", "pen"])
+        harness.bridge.base.rpcResponder = { method, params in
+            (true, method == "pull_request_list" ? Self.pagedList(params) : "{}", nil)
+        }
+        var away = PullRequestProjectCursors()
+        away[PullRequestProjectCursors.key(environmentID: "env-away", projectID: "far")] = #"{"page":2}"#
+        away[PullRequestProjectCursors.key(environmentID: Self.hubEnvID, projectID: "proj-goat")] = #"{"page":3,"owner":"goat"}"#
+        let page = try await harness.client.loadPullRequestList(request: PullRequestListRequest(
+            environmentId: Self.hubEnvID, controls: .defaultControls, cursor: away.encoded
+        ))
+        XCTAssertEqual(page.items.map(\.number), [103])
+        let left = try XCTUnwrap(PullRequestProjectCursors(raw: page.nextCursor))
+        XCTAssertEqual(left.byProject, ["env-away|far": #"{"page":2}"#])
     }
 
     // MARK: - D4-NEW-19: slow Git actions get two minutes
@@ -503,6 +566,26 @@ final class Build26GitPrsIssuesTests: XCTestCase {
         XCTAssertEqual(model.resolveSelection(for: row), .composePullRequest)
     }
 
+    func testAFailedCreateKeepsWhatWasTyped() async throws {
+        let harness = try await makeHarness()
+        let store = ThreadGitActionFeedbackStore()
+        let status = ThreadGitStatusSnapshot(
+            isRepo: true, refName: "feature/b26", isDefaultRef: false, hasPrimaryRemote: true, hasUpstream: true,
+            hasWorkingTreeChanges: false, workingTreeFiles: [], aheadCount: 1, behindCount: 0,
+            capabilities: ThreadGitCapabilities(canWriteSourceControl: true, canChangeThreadBranch: true, canManageBranchRefs: true)
+        )
+        func model() -> GitOverviewViewModel {
+            GitOverviewViewModel(thread: thread, client: harness.client, feedbackStore: store, initialStatus: status)
+        }
+        let draft = ThreadGitPullRequestDraft(title: "Fix login", body: "Long text")
+        harness.bridge.base.rpcResponder = { method, _ in
+            if method == "git_run_action" { return (false, nil, "rejected") }
+            return (true, "{}", nil)
+        }
+        await model().createPullRequest(draft)
+        XCTAssertEqual(model().pullRequestDraft, draft, "the form opens with the text again")
+    }
+
     // MARK: - DV-05: labels and assignees of an existing issue
 
     private func issueModel(_ harness: Harness, labels: [String], metadata: Bool = true) async -> ForgeIssueDetailViewModel {
@@ -691,6 +774,9 @@ final class Build26GitPrsIssuesTests: XCTestCase {
         XCTAssertFalse(form.isReady, "env has no value yet")
         form.set("env", "prod")
         XCTAssertTrue(form.isReady)
+        form.set("dry", "")
+        XCTAssertFalse(form.isReady, "a required value was cleared")
+        form.set("dry", "true")
         XCTAssertEqual(form.payload, ["env": "prod", "dry": "true"], "an empty optional field is left out")
         form.set("notes", "a\nb" + String(repeating: "x", count: 2_000))
         XCTAssertEqual(form.payload["notes"]?.count, 1_024)

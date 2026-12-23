@@ -128,6 +128,17 @@ final class Build26ForgeLinksTests: XCTestCase {
         )
     }
 
+    /// Pull requests on a peer load through a thread on that machine.
+    func testALinkInTheSameProjectKeepsTheThread() {
+        let context = ForgeLinkContext(environmentID: "e", projectID: "p-goat", host: "github.com", threadID: "thr-1", projects: projects)
+        func thread(_ url: String) -> String? {
+            guard case .pullRequest(.pullRequest(_, _, _, _, _, let thread, _))? = context.destination(for: URL(string: url)!) else { return nil }
+            return thread
+        }
+        XCTAssertEqual(thread("https://github.com/goat-si/goat/pull/3"), "thr-1")
+        XCTAssertNil(thread("https://github.com/goat-si/pen/pull/3"), "the thread belongs to another project")
+    }
+
     private struct LinkProbe: View {
         @Environment(\.openURL) private var openURL
         let capture: (OpenURLAction) -> Void

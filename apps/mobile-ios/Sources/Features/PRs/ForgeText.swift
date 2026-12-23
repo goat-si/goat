@@ -286,6 +286,11 @@ enum ForgeText: String, CaseIterable {
     case replyPlaceholder = "pr_discussion_reply_placeholder"
     case replyPosted = "pr_discussion_reply_posted"
     case discussionGone = "pr_discussion_gone"
+    case headChanged = "pr_merge_head_changed"
+    case listOffline = "pr_list_computer_offline"
+    case viewFileDiff = "pr_view_file_diff"
+    case loadMoreReplies = "pr_load_more_replies"
+    case loadingShort = "pr_loading_short"
 
     var english: String {
         switch self {
@@ -573,6 +578,11 @@ enum ForgeText: String, CaseIterable {
         case .replyPlaceholder: "Reply…"
         case .replyPosted: "Reply posted."
         case .discussionGone: "This discussion is no longer available."
+        case .headChanged: "This pull request has new commits. Check them before you merge."
+        case .listOffline: "A computer went offline. Try again when it is connected."
+        case .viewFileDiff: "View file diff"
+        case .loadMoreReplies: "Load more replies"
+        case .loadingShort: "Loading…"
         }
     }
 

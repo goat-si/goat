@@ -162,12 +162,13 @@ public struct GitOverviewSheetView: View {
         }
         .sheet(isPresented: $showsCreatePullRequest) {
             GitCreatePullRequestSheet(
+                draft: viewModel.pullRequestDraft,
                 title: GitL10n.createShortLabel(viewModel.terminology.shortLabel, locale: effectiveLocale), locale: effectiveLocale
             ) { draft in
                 showsCreatePullRequest = false
                 let model = viewModel
                 closeSheet()
-                Task { _ = await model.runAction(ThreadGitActionRequest(action: .createPR, pullRequest: draft)) }
+                Task { await model.createPullRequest(draft) }
             }
             .environment(\.goatPalette, palette)
         }

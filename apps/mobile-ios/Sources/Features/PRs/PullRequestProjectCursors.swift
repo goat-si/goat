@@ -23,6 +23,13 @@ struct PullRequestProjectCursors: Equatable, Sendable {
         set { byProject[key] = newValue }
     }
 
+    /// The cursors of computers that are not in environmentIDs.
+    func outside(environmentIDs: Set<String>) -> PullRequestProjectCursors {
+        var rest = PullRequestProjectCursors()
+        rest.byProject = byProject.filter { key, _ in !environmentIDs.contains { key.hasPrefix("\($0)|") } }
+        return rest
+    }
+
     var encoded: String? {
         byProject.isEmpty ? nil : LiveGoatCoreClientProjections.encodeJSON([Self.field: byProject])
     }

@@ -7,7 +7,7 @@ Branch `goat2_ios_b26_i2_git_prs_issues`, based on `goat2` at `2f3c2e15df`. No P
 | Item | Result |
 |---|---|
 | DV-07 | Re-run all checks, enter and leave the merge queue, dismiss a review with a reason, start a workflow with its inputs. Each action shows only where the host, the viewer and the phone may use it. |
-| D4-NEW-09 | Merge sends the head commit that was on screen. Auto-merge and merge-queue repositories send none. |
+| D4-NEW-09 | Merge sends the head commit that was on screen where the host accepts one for that method. Elsewhere the phone reads the pull request again and stops at a new commit. Auto-merge and merge-queue repositories send none. |
 | D4-NEW-10 | The list keeps one cursor per project. A project that fails to load more keeps its cursor. |
 | DV-05 | Label and assignee pickers in the issue edit sheet. |
 | DV-08 | Remote branches section, search and checkout. |
@@ -27,12 +27,20 @@ Branch `goat2_ios_b26_i2_git_prs_issues`, based on `goat2` at `2f3c2e15df`. No P
 - Merge method names (Squash, Rebase) stay as Git terms in every language.
 - Older tests that looked for English literals in the source now look for the text key. The Bitbucket link in the "opens in the browser" tests became an Azure DevOps link.
 
+## Review
+
+Round 1 (Claude Sonnet 5.6, high) on `88b9bc1dcd` failed with one P1. The phone named a head commit on every merge, and the host refuses that where `expectedHeadMergeMethods` leaves the method out (Bitbucket, Cursor Origin, GitLab rebase). Fixed with tests that failed first. Also fixed: links in the same project keep their thread, so they open on a peer. A computer that goes offline keeps its place in the list. A failed Create PR keeps the typed text. A cleared required workflow input blocks Run. Four English strings in discussions are translated.
+
+Where the forge cannot compare the commit, a push between the last read and the merge can still slip through. Only the host can close that gap.
+
 ## Open points
 
+- New Task switches branches with the 15 second default (`Features/Threads/LiveGoatCoreClient+NewTask.swift`), outside this lane.
+- The confirmation for creating a pull request from the default branch does not offer the new fields.
 - The New project page cannot create or publish against a live host yet: the live client returns no `newProjectsRoot` and no publish targets. The request is fixed and tested, and the page still needs that data.
 - Links in Markdown tables and small text need the `openURL` change that lane I4 owns in `Features/Threads/Detail`.
 - The relative time in the header ("Updated 3d") comes from the shared date formatter and is not translated in every language. The Code, Tests and Docs labels of the change breakdown are English.
-- The files sheet, the list filters, the edit form and the reviewer and label pickers keep some English. They are separate screens outside D4-NEW-21.
+- The files sheet, the list filters, the edit form, the review and comment forms and the reviewer and label pickers keep some English. They are separate screens outside D4-NEW-21.
 
 ## Checks
 

@@ -320,6 +320,7 @@ extension LiveGoatCoreClient {
         }
 
         if targetEnvs.isEmpty && !state.order.isEmpty {
+            if request.cursor?.isEmpty == false { throw GoatCoreError.rpcFailure(message: ForgeText.listOffline.string()) }
             return PullRequestListPage(
                 items: [],
                 nextCursor: nil,
@@ -355,9 +356,10 @@ extension LiveGoatCoreClient {
             }
         }
 
-        let isSingleProjectQuery = queryPlans.count == 1
         let requestCursor = request.cursor.flatMap { $0.isEmpty ? nil : $0 }
         let projectCursors = PullRequestProjectCursors(raw: requestCursor)
+        let isSingleProjectQuery = queryPlans.count == 1 && projectCursors == nil
+        let reachable = Set(queryPlans.map(\.panel.logicalEnvironmentID))
         if requestCursor != nil {
             // The first page already said which computers cannot be listed.
             errors = []
@@ -414,7 +416,11 @@ extension LiveGoatCoreClient {
         if requestCursor != nil, !planOutcomes.isEmpty, planOutcomes.allSatisfy({ $0.error != nil }) {
             throw GoatCoreError.rpcFailure(message: planOutcomes.compactMap(\.error).first ?? "")
         }
-        var nextCursors = PullRequestProjectCursors()
+        // A computer that went offline since the last page continues from the same place later.
+        var nextCursors = projectCursors?.outside(environmentIDs: reachable) ?? PullRequestProjectCursors()
+        if planOutcomes.isEmpty, !nextCursors.byProject.isEmpty {
+            throw GoatCoreError.rpcFailure(message: ForgeText.listOffline.string())
+        }
         for outcome in planOutcomes {
             if let err = outcome.error {
                 errors.append(err)
