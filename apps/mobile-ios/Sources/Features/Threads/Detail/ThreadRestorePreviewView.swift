@@ -49,7 +49,7 @@ struct ThreadRestorePreviewView: View {
     }
 
     private func diff(_ locale: Locale) -> some View {
-        let lines = plan.unifiedDiff.split(separator: "\n", omittingEmptySubsequences: false)
+        let lines = plan.unifiedDiff.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
         return VStack(alignment: .leading, spacing: 6) {
             ScrollView([.vertical, .horizontal]) {
                 Text(verbatim: lines.prefix(Self.maxDiffLines).joined(separator: "\n"))

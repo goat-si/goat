@@ -85,6 +85,31 @@ final class Build26ComposerTokenTests: XCTestCase {
         XCTAssertEqual(vm.draftText.components(separatedBy: "<review_comment").count, 2, vm.draftText)
     }
 
+    func testCommentsAloneArePastedAsChips() {
+        let vm = composer("Hi")
+        XCTAssertEqual(vm.handlePastedText(Self.comment + "\n", selectionLength: 0), .attached)
+        XCTAssertEqual(vm.composerText, "Hi")
+        XCTAssertEqual(vm.draftText, "Hi\n\n" + Self.comment)
+        XCTAssertEqual(vm.handlePastedText("plain", selectionLength: 0), .insert)
+    }
+
+    func testATagTypedInASentenceTakesNoComment() {
+        let vm = composer("Use\n\n" + Self.comment)
+        for text in ["Use <review_comment", "Use <review_comment a", "Use <review_comment a>", "<review_comment", "<review_comment>x"] {
+            vm.composerText = text
+            XCTAssertEqual(vm.draftText, text + "\n\n" + Self.comment)
+        }
+    }
+
+    func testFencesInsideCommentsDoNotHideOtherComments() {
+        let ticks = Self.comment.replacingOccurrences(of: "```", with: "````").replacingOccurrences(of: "let a = 1", with: "```")
+        let draft = "````\nopen\n\n" + [Self.comment, ticks].joined(separator: "\n\n")
+        XCTAssertEqual(ComposerReviewComments.chips(in: draft).count, 2)
+        XCTAssertEqual(ComposerReviewComments.split([Self.comment, ticks, "after"].joined(separator: "\n\n")).text, "after")
+        XCTAssertEqual(ComposerReviewComments.split(["Hi", Self.comment, ticks, "after"].joined(separator: "\n\n")).text, "Hi\n\nafter")
+        for fence in ["```", "````"] { XCTAssertTrue(ComposerReviewComments.chips(in: "\(fence)\n\(Self.comment)\n\(fence)").isEmpty) }
+    }
+
     func testSentReviewCommentsShowNoTags() {
         let sent = "Please fix\n\n" + Self.comment
         for text in [ThreadUserMessageText.display(sent), ThreadUserMessageText.plain(sent)] {

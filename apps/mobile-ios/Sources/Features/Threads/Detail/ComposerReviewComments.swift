@@ -3,22 +3,29 @@ import Foundation
 /// Review comments in a draft or a message. The text holds each as a `<review_comment>` block, which the agent reads. People see
 /// the file, the lines and what was written.
 enum ComposerReviewComments {
-    private static let block = try? NSRegularExpression(pattern: #"<review_comment\b[^>]*>[\s\S]*?</review_comment>"#)
+    /// A block starts its own line and holds no other one, so a tag typed in a sentence takes nothing with it.
+    private static let block = try? NSRegularExpression(
+        pattern: #"^<review_comment\b[^>\n]*>(?:(?!^<review_comment\b)[\s\S])*?</review_comment>"#, options: .anchorsMatchLines
+    )
 
     /// The blocks outside code, each with the blank line that sets it apart.
     private static func ranges(in text: String) -> [(block: NSRange, whole: NSRange)] {
         guard text.contains("<review_comment"), let block else { return [] }
-        let source = text as NSString, code = ComposerContextSerializer.closedCodeRanges(in: text)
+        let source = text as NSString, matches = block.matches(in: text, range: NSRange(location: 0, length: source.length))
+        // The fences inside the comments open and close no code around them.
+        let blanked = NSMutableString(string: text)
+        for match in matches { blanked.replaceCharacters(in: match.range, with: String(repeating: " ", count: match.range.length)) }
+        let code = ComposerContextSerializer.closedCodeRanges(in: blanked as String)
         // Two comments share the line between them.
-        var taken = 0
-        return block.matches(in: text, range: NSRange(location: 0, length: source.length)).compactMap { match in
+        var taken = 0, leads = true
+        return matches.compactMap { match in
             let range = match.range
-            // Only a whole comment is code. The fence inside a comment closes one the person just opened before it.
-            guard !code.contains(where: { $0.start <= range.location && NSMaxRange(range) <= $0.end }) else { return nil }
+            guard !code.contains(where: { $0.start <= range.location && range.location < $0.end }) else { return nil }
             var start = range.location, end = NSMaxRange(range)
             while start > taken, range.location - start < 2, source.character(at: start - 1) == 0x0A { start -= 1 }
-            // A comment in front of the text leaves no empty lines behind.
-            if start == 0 { while end < source.length, end - NSMaxRange(range) < 2, source.character(at: end) == 0x0A { end += 1 } }
+            // Comments in front of the text leave no empty lines behind.
+            leads = leads && start == taken
+            if leads { while end < source.length, end - NSMaxRange(range) < 2, source.character(at: end) == 0x0A { end += 1 } }
             taken = end
             return (range, NSRange(location: start, length: end - start))
         }

@@ -42,3 +42,29 @@ Base: 2f3c2e15df.
 - **CT-31 is unchanged.** The caret is not reported while a syllable is composed. `Build18ComposerBounceVideoTests` guards that on
   purpose, because the update made the composer jump.
 - **A file search** that takes over 3 s opens the link as written. Two files that fit open neither.
+
+## Verification Proofs
+
+- Red first: 16 tests of `Build26ThreadStateTests`, `Build26ThreadHistoryTests` and `Build26ComposerTokenTests` ran on the sources
+  before the fixes, and all 16 failed. The fork, resend, restore and date tests of `Build26ThreadBranchTests` and the owner's mention
+  test failed first as well. Tests that name new types do not compile there: file lookup, paths in code, `localhost`, held model,
+  approval in a script, review comment chips, whole mention delete, delivery words, link routing and FR-18. FR-19 and the I-07 and
+  I-15 wiring have no test of their own.
+- `swift build --build-tests`: 0 warnings. Full `swift test` on the final sources: 871 Swift Testing tests pass, and XCTest fails
+  `testTheWorkDotStopsWhenTheAppGoesAway` and `testTheThreadsTabShowsNoMadeUpFace`, which fail on the base too, and
+  `testSavedMessagesShowBeforeTheMachineAnswers` (Build 25) once, while the simulator build ran beside it. That one passed 12 of 12
+  runs alone. It looked for the page request in the moment the saved messages showed, and now waits for it. The full run was not
+  repeated after this change to the test.
+- `GOAT2Native` Debug simulator build: passed. iOS file size ratchet 0 / 0, discipline check 0 findings. NOT RUN:
+  `check-ratchets.ts`, which needs `node_modules`.
+- Independent review, round 1: 1 P0, 2 P1, 1 P2. Two review comments without text crashed the composer, a typed code fence dropped
+  a pending review comment, a repeated background fill hid older messages, and a pasted review comment was copied with every key.
+  All four were reproduced by tests first and are fixed.
+- Round 2: no P0 or P1, 1 P2, 3 P3, all about review comments in unusual texts and diffs with CRLF. Fixed after the review, with
+  tests for the comments. One case stays: a comment pasted together with other text shows its tags in the editor until the text is
+  replaced, and an edit inside such a paste can store parts of it twice.
+- Renders in Light and Dark (`Build26ThreadRenderTests`) were looked at for the stopped run, the approval, the notices and the
+  restore preview.
+- `testForkLoadsEarlierMessagesWhenThePageStartsAtThePrompt` (Build 24) failed once at a machine load of 25 and passed six of six
+  runs after that. It reads a state that the background fill changes.
+- NOT RUN: taps on a device or simulator. Links, the Delete key and Korean input were checked by tests only.
