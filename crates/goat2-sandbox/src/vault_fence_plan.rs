@@ -5,7 +5,7 @@ use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use super::paths::{self, Found, can_be_replaced, is_missing, passed};
+use super::paths::{self, Found, can_be_replaced, holds, is_inside, is_missing, passed, real_path};
 use super::{
     FenceDataDir, FenceMount, FencePlan, FenceRefusal, FenceUnavailable, HiddenKind, HiddenPath,
     VaultFencePolicy,
@@ -14,6 +14,8 @@ use crate::unix_paths::is_static_forbidden_write_root_bytes;
 
 /// Most files and folders looked at in the secret folders.
 const MAX_SECRET_ENTRIES: usize = 20_000;
+/// Most files and folders looked at for other names of a program.
+const MAX_INSTALL_ENTRIES: usize = 4_096;
 /// The host's secret store links a new file to its name and then removes the first name, so a second
 /// name can exist for a moment.
 const HARD_LINK_TRIES: u32 = 3;
@@ -48,9 +50,20 @@ pub(crate) fn plan_for_homes(
     homes: &[PathBuf],
 ) -> Result<FencePlan, FenceRefusal> {
     policy.validate()?;
+    for folder in &policy.required_folders {
+        super::install::check_private_folder(folder)
+            .map_err(|err| cannot("rely on", folder, &err))?;
+    }
     let mut data = DataFolders::default();
+    let elsewhere = leading_elsewhere(policy)?;
     for (i, dir) in policy.data_dirs.iter().enumerate() {
-        add_data_folder(&mut data, dir, i == 0, homes)?;
+        if elsewhere.contains(&i) {
+            check_unchanged(dir, &find(&dir.path)?)?;
+            data.absent.insert(dir.path.clone());
+            (data.in_the_way).insert(entry_itself(&dir.path)?, HiddenKind::Link);
+        } else {
+            add_data_folder(&mut data, dir, i == 0, homes)?;
+        }
     }
     if data.covers.is_empty() {
         return Err(FenceRefusal::unsupported("no data folder exists"));
@@ -73,25 +86,36 @@ pub(crate) fn plan_for_homes(
         protected.insert(real);
     }
 
-    // Folders to show again. A path in both lists ends up read-only.
+    // Folders to show again. A path in both lists ends up read-only. What cannot be shown in a data folder that is
+    // not the host's own stays hidden: an agent may have put it there to stop later sessions.
     let mut shown: BTreeMap<PathBuf, bool> = BTreeMap::new();
     let mut links: BTreeMap<PathBuf, (PathBuf, bool)> = BTreeMap::new();
+    // The entries of the host's own data folder.
+    let mut own: BTreeSet<PathBuf> = BTreeSet::new();
     for (given, read_only) in (policy.read_only_subdirs.iter().map(|dir| (dir, true)))
         .chain(policy.visible_subdirs.iter().map(|dir| (dir, false)))
         .filter(|(given, _)| !data.is_absent(given))
     {
+        let is_own = is_own(policy, given);
         if !read_only && (policy.data_dirs.iter()).any(|dir| holds_thread_log(given, &dir.path)) {
             return Err(thread_log(given));
         }
-        match visible_place(given, covers, &links)? {
-            None => {}
-            Some(Place::Folder(path)) => {
+        match visible_place(given, covers, &links) {
+            Err(refusal) if is_own => return Err(refusal),
+            Err(_) | Ok(None) => {}
+            Ok(Some(Place::Folder(path))) => {
                 if !read_only && covers.iter().any(|cover| holds_thread_log(&path, cover)) {
                     return Err(thread_log(given));
                 }
+                if is_own {
+                    own.insert(path.clone());
+                }
                 *shown.entry(path).or_default() |= read_only;
             }
-            Some(Place::Link { path, target }) => {
+            Ok(Some(Place::Link { path, target })) => {
+                if is_own {
+                    own.insert(path.clone());
+                }
                 links.entry(path).or_insert((target, false)).1 |= read_only;
             }
         }
@@ -105,10 +129,16 @@ pub(crate) fn plan_for_homes(
         .filter(|(given, _)| !data.is_absent(given))
     {
         denied.insert(given.clone());
-        let (path, kind) = match find(given)? {
+        let is_own = is_own(policy, given);
+        let found = match find(given) {
+            // It stays hidden with its data folder.
+            Err(_) if !is_own => continue,
+            found => found?,
+        };
+        let (path, kind) = match found {
             Found::Missing => continue,
             // A secret saved through this link later would appear in a place that cannot be hidden now.
-            Found::BrokenLink(link) if is_secret && !appeared_later(policy, given) => {
+            Found::BrokenLink(link) if is_secret && is_own => {
                 return Err(FenceRefusal::unsupported(format!(
                     "{link:?} is a link to something that does not exist"
                 )));
@@ -117,9 +147,32 @@ pub(crate) fn plan_for_homes(
             Found::At(real) if real.is_dir() => (real, HiddenKind::Folder),
             Found::At(real) => (real, HiddenKind::File),
         };
+        if kind == HiddenKind::Folder && is_home_or_system(&path, homes) {
+            if is_own {
+                return Err(FenceRefusal::unsupported(format!(
+                    "{given:?} leads to a home or system folder"
+                )));
+            }
+            continue;
+        }
+        // Hiding it would take away a folder of the host's own that this session needs.
+        let needed = |folder: &PathBuf| folder.starts_with(&path) || path.starts_with(folder);
+        let link_target = |entry: &PathBuf| links.get(entry).map(|(target, _)| target.clone());
+        if !is_own
+            && (own.iter()).any(|entry| {
+                needed(entry) || link_target(entry).is_some_and(|target| needed(&target))
+            })
+        {
+            continue;
+        }
         denied.insert(path.clone());
         existing.insert(path, kind);
     }
+    drop_overlaps(covers, &mut shown, &mut links, &denied, &own);
+    keep_own_writable(&shown, &mut links, &own);
+    links.retain(|path, (target, read_only)| {
+        own.contains(path) || !*read_only || !holds_home(target, homes)
+    });
     refuse_overlaps(covers, &shown, &links, &denied)?;
     check_hard_links(policy, &data, &shown)?;
 
@@ -174,19 +227,53 @@ pub(crate) fn plan_for_homes(
         aliases: data.aliases,
         denied: denied.into_iter().collect(),
         denied_loopback_ports: policy.denied_loopback_ports.clone(),
+        host_program: policy.host_program.clone(),
     })
 }
 
-fn add_data_folder(
-    data: &mut DataFolders,
-    dir: &FenceDataDir,
-    is_own: bool,
-    homes: &[PathBuf],
-) -> Result<(), FenceRefusal> {
+/// Whether `given` belongs to the running host: it lies in the host's data folder and not in another one below that,
+/// or in no data folder at all.
+fn is_own(policy: &VaultFencePolicy, given: &Path) -> bool {
+    (policy.data_dirs.iter().enumerate())
+        .filter(|(_, dir)| given.starts_with(&dir.path))
+        .max_by_key(|(i, dir)| (dir.path.components().count(), std::cmp::Reverse(*i)))
+        .is_none_or(|(i, _)| i == 0)
+}
+
+/// The data folders that are links from or to a place that has to do with another data folder. The names of
+/// subfolders to show again would then count in a folder where they mean something else, or a cover would lie over
+/// more than a data folder.
+fn leading_elsewhere(policy: &VaultFencePolicy) -> Result<BTreeSet<usize>, FenceRefusal> {
+    let mut found: Vec<(usize, PathBuf, bool)> = Vec::new();
+    for (i, dir) in policy.data_dirs.iter().enumerate() {
+        if let Found::At(real) = find(&dir.path)? {
+            let is_link = entry_itself(&dir.path)? != real;
+            found.push((i, real, is_link));
+        }
+    }
+    let mut out = BTreeSet::new();
+    for (i, real, _) in found.iter().filter(|(i, _, is_link)| *i != 0 && *is_link) {
+        let others = || found.iter().filter(|(other, ..)| other != i);
+        if others().any(|(_, other, _)| is_inside(real, other) || is_inside(other, real)) {
+            out.insert(*i);
+        }
+    }
+    if let Some((0, real, true)) = found.first()
+        && (found.iter()).any(|(i, other, _)| !out.contains(i) && is_inside(real, other))
+    {
+        return Err(FenceRefusal::unsupported(format!(
+            "data folder {:?} is a link into another data folder",
+            policy.data_dirs[0].path
+        )));
+    }
+    Ok(out)
+}
+
+/// Refuse when `dir` is not what the host recorded.
+fn check_unchanged(dir: &FenceDataDir, now: &Found) -> Result<(), FenceRefusal> {
     let given = &dir.path;
-    let now = find(given)?;
     if let Some(recorded) = &dir.found {
-        let same = match &now {
+        let same = match now {
             Found::At(real) => {
                 paths::folder_identity(real.clone()).is_ok_and(|identity| identity == *recorded)
             }
@@ -199,6 +286,18 @@ fn add_data_folder(
             ));
         }
     }
+    Ok(())
+}
+
+fn add_data_folder(
+    data: &mut DataFolders,
+    dir: &FenceDataDir,
+    is_own: bool,
+    homes: &[PathBuf],
+) -> Result<(), FenceRefusal> {
+    let given = &dir.path;
+    let now = find(given)?;
+    check_unchanged(dir, &now)?;
     match now {
         Found::Missing => {
             data.absent.insert(given.clone());
@@ -237,13 +336,8 @@ fn entry_itself(given: &Path) -> Result<PathBuf, FenceRefusal> {
     let (Some(parent), Some(name)) = (given.parent(), given.file_name()) else {
         return Ok(given.to_path_buf());
     };
-    let parent = std::fs::canonicalize(parent).map_err(|err| cannot("resolve", parent, &err))?;
+    let parent = real_path(parent).map_err(|err| cannot("resolve", parent, &err))?;
     Ok(parent.join(name))
-}
-
-/// Whether `given` lies in a data folder that was not there when the host started.
-fn appeared_later(policy: &VaultFencePolicy, given: &Path) -> bool {
-    (policy.data_dirs.iter()).any(|dir| dir.found.is_none() && given.starts_with(&dir.path))
 }
 
 /// Every folder and link that leads to a step's path and that this user could replace. In the covers there is
@@ -278,10 +372,9 @@ fn pins(
 }
 
 fn holds_home(folder: &Path, homes: &[PathBuf]) -> bool {
-    homes.iter().any(|home| {
-        let real_home = std::fs::canonicalize(home);
-        home.starts_with(folder) || real_home.is_ok_and(|home| home.starts_with(folder))
-    })
+    homes
+        .iter()
+        .any(|home| holds(folder, home) || real_path(home).is_ok_and(|home| holds(folder, &home)))
 }
 
 /// Whether `path` is the folder of all threads in `data_dir`, or the whole folder of one thread. The host
@@ -317,15 +410,18 @@ fn find(path: &Path) -> Result<Found, FenceRefusal> {
 }
 
 /// Hiding a home folder or a system folder would leave the agent without its tools.
-fn check_data_folder(given: &Path, real: &Path, homes: &[PathBuf]) -> Result<(), FenceRefusal> {
+fn is_home_or_system(real: &Path, homes: &[PathBuf]) -> bool {
     use std::os::unix::ffi::OsStrExt;
+    holds_home(real, homes) || is_static_forbidden_write_root_bytes(real.as_os_str().as_bytes())
+}
+
+fn check_data_folder(given: &Path, real: &Path, homes: &[PathBuf]) -> Result<(), FenceRefusal> {
     if !real.is_dir() {
         return Err(FenceRefusal::unsupported(format!(
             "data folder {given:?} is not a folder"
         )));
     }
-    if holds_home(real, homes) || is_static_forbidden_write_root_bytes(real.as_os_str().as_bytes())
-    {
+    if is_home_or_system(real, homes) {
         return Err(FenceRefusal::unsupported(format!(
             "data folder {given:?} is a home or system folder"
         )));
@@ -372,12 +468,52 @@ fn visible_place(
         }
         return Ok(Some(Place::Folder(path)));
     }
-    match std::fs::canonicalize(&path) {
+    match real_path(&path) {
         Ok(target) => Ok(Some(Place::Link { path, target })),
         // Nothing to show.
         Err(err) if is_missing(&err) => Ok(None),
         Err(err) => Err(cannot("resolve", &path, &err)),
     }
+}
+
+/// Leave out what [refuse_overlaps] would refuse, except in the host's own data folder.
+fn drop_overlaps(
+    covers: &BTreeSet<PathBuf>,
+    shown: &mut BTreeMap<PathBuf, bool>,
+    links: &mut BTreeMap<PathBuf, (PathBuf, bool)>,
+    denied: &BTreeSet<PathBuf>,
+    own: &BTreeSet<PathBuf>,
+) {
+    shown.retain(|path, read_only| {
+        let alone = BTreeMap::from([(path.clone(), *read_only)]);
+        own.contains(path) || refuse_overlaps(covers, &alone, &BTreeMap::new(), denied).is_ok()
+    });
+    // After the folders, because a link inside a data folder may only lead to a folder that is shown.
+    let folders = shown.clone();
+    links.retain(|path, link| {
+        let alone = BTreeMap::from([(path.clone(), link.clone())]);
+        own.contains(path) || check_link_targets(covers, &folders, &alone, denied).is_ok()
+    });
+}
+
+/// Leave out links of other data folders whose target would make a writable folder of the host's own read-only. An agent
+/// can write to that target anyway.
+fn keep_own_writable(
+    shown: &BTreeMap<PathBuf, bool>,
+    links: &mut BTreeMap<PathBuf, (PathBuf, bool)>,
+    own: &BTreeSet<PathBuf>,
+) {
+    let writable: Vec<PathBuf> = (shown.iter())
+        .map(|(path, read_only)| (path, path, read_only))
+        .chain((links.iter()).map(|(path, (target, read_only))| (path, target, read_only)))
+        .filter(|(path, _, read_only)| !**read_only && own.contains(*path))
+        .map(|(_, folder, _)| folder.clone())
+        .collect();
+    links.retain(|path, (target, read_only)| {
+        own.contains(path)
+            || !*read_only
+            || !(writable.iter()).any(|own| holds(target, own) || holds(own, target))
+    });
 }
 
 /// Refuse a visible folder that equals, contains or lies in a hidden one. The one exception is a whole data
@@ -388,36 +524,46 @@ fn refuse_overlaps(
     links: &BTreeMap<PathBuf, (PathBuf, bool)>,
     denied: &BTreeSet<PathBuf>,
 ) -> Result<(), FenceRefusal> {
-    let refuse = |visible: &Path, hidden: &Path| {
-        Err(FenceRefusal::unsupported(format!(
-            "visible folder {visible:?} overlaps hidden {hidden:?}"
-        )))
-    };
     for visible in shown.keys() {
         if covers.contains(visible) {
-            return refuse(visible, visible);
+            return Err(overlap(visible, visible));
         }
         for hidden in denied {
             let covered_later = covers
                 .iter()
                 .any(|cover| inside(cover, visible) && hidden.starts_with(cover));
             if visible.starts_with(hidden) || (hidden.starts_with(visible) && !covered_later) {
-                return refuse(visible, hidden);
+                return Err(overlap(visible, hidden));
             }
         }
     }
+    check_link_targets(covers, shown, links, denied)
+}
+
+fn overlap(visible: &Path, hidden: &Path) -> FenceRefusal {
+    FenceRefusal::unsupported(format!(
+        "visible folder {visible:?} overlaps hidden {hidden:?}"
+    ))
+}
+
+fn check_link_targets(
+    covers: &BTreeSet<PathBuf>,
+    shown: &BTreeMap<PathBuf, bool>,
+    links: &BTreeMap<PathBuf, (PathBuf, bool)>,
+    denied: &BTreeSet<PathBuf>,
+) -> Result<(), FenceRefusal> {
     for (target, _) in links.values() {
         // Inside a data folder only a folder that is listed itself may be the target.
         if let Some(cover) = covers.iter().find(|cover| {
-            cover.starts_with(target) || (target.starts_with(cover) && !shown.contains_key(target))
+            holds(target, cover) || (target.starts_with(cover) && !shown.contains_key(target))
         }) {
-            return refuse(target, cover);
+            return Err(overlap(target, cover));
         }
         if let Some(hidden) = denied
             .iter()
-            .find(|hidden| hidden.starts_with(target) || target.starts_with(hidden))
+            .find(|hidden| holds(target, hidden) || target.starts_with(hidden))
         {
-            return refuse(target, hidden);
+            return Err(overlap(target, hidden));
         }
     }
     Ok(())
@@ -516,8 +662,43 @@ fn check_hard_links(
     }
 }
 
-/// Refuse a secret file with a name outside the hidden folders. Names inside them do not count: the secret
-/// store leaves two there when the host stops while it creates a file.
+/// Refuse when `program`, which must be resolved, has a name that the agent could write to. A build folder holds two
+/// names of each program, so names in the same read-only folder count as found.
+pub(super) fn check_program_names(plan: &FencePlan, program: &Path) -> Result<(), FenceRefusal> {
+    let meta = (program.symlink_metadata()).map_err(|err| cannot("inspect", program, &err))?;
+    if meta.nlink() == 1 {
+        return Ok(());
+    }
+    let root = deepest_above(&plan.mounts, program).map_or(program, step_path);
+    let mut names = 0;
+    let mut looked_at = 0;
+    let mut queue = vec![root.to_path_buf()];
+    while let Some(path) = queue.pop() {
+        looked_at += 1;
+        if looked_at > MAX_INSTALL_ENTRIES {
+            break;
+        }
+        let Ok(found) = path.symlink_metadata() else {
+            continue;
+        };
+        if found.is_dir() {
+            let entries = std::fs::read_dir(&path).map_err(|err| cannot("list", &path, &err))?;
+            queue.extend(entries.flatten().map(|entry| entry.path()));
+        } else if (found.dev(), found.ino()) == (meta.dev(), meta.ino()) && plan.protects(&path) {
+            names += 1;
+            if names == meta.nlink() {
+                return Ok(());
+            }
+        }
+    }
+    Err(FenceRefusal::unsupported(format!(
+        "{program:?} has {} names, and only {names} were found where the agent cannot write",
+        meta.nlink()
+    )))
+}
+
+/// the secret store leaves two there when the host stops while it creates a file. Other data folders are not
+/// searched, because an agent could have filled them to stop later sessions.
 fn find_hard_links(
     policy: &VaultFencePolicy,
     data: &DataFolders,
@@ -526,6 +707,7 @@ fn find_hard_links(
     let mut queue: Vec<PathBuf> = Vec::new();
     for given in policy.secret_paths.iter().chain(&policy.control_paths) {
         if !data.is_absent(given)
+            && is_own(policy, given)
             && let Found::At(real) = find(given)?
         {
             queue.push(real);
@@ -550,7 +732,7 @@ fn find_hard_links(
         };
         if meta.is_symlink() {
             // The target is hidden only if it lies in a data folder and is not shown again.
-            let Ok(target) = std::fs::canonicalize(&path) else {
+            let Ok(target) = real_path(&path) else {
                 continue;
             };
             let is_hidden = data.covers.iter().any(|cover| target.starts_with(cover))

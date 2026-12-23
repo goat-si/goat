@@ -133,6 +133,20 @@ pub fn bind_exclusive(port: u16) -> Result<(tokio::net::TcpListener, PortGuard),
     })
 }
 
+fn enable_tcp_nodelay(tcp_stream: &mut tokio::net::TcpStream) {
+    if let Err(err) = tcp_stream.set_nodelay(true) {
+        tracing::debug!(%err, "failed to set TCP_NODELAY on accepted socket");
+    }
+}
+
+/// Enable TCP_NODELAY on each accepted connection.
+pub fn with_tcp_nodelay(
+    listener: tokio::net::TcpListener,
+) -> axum::serve::TapIo<tokio::net::TcpListener, fn(&mut tokio::net::TcpStream)> {
+    use axum::serve::ListenerExt as _;
+    listener.tap_io(enable_tcp_nodelay as fn(&mut tokio::net::TcpStream))
+}
+
 #[cfg(test)]
 mod tests {
     use tokio::io::AsyncReadExt;
