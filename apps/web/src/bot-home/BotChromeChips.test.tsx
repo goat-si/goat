@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // Red-first unit tests for the cohesive monochrome SVG chrome icon & chip system across Web Bot Sidebar,
-// ConnectHub, BotInspector (Suggested / Tasks / Routines / Computers), and BotLibrary (file-type SVGs + Memory card).
+// BotInspector (Suggested / Tasks / Routines / Computers), and BotLibrary (file-type SVGs + Memory card).
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -13,7 +13,6 @@ import { BotLibraryView } from "../slot-features/bot-inspector/BotLibrary.tsx";
 import { BotOverviewComputers } from "./BotOverviewComputers.tsx";
 import { BotOverviewRoutines } from "../slot-features/bot-inspector/BotOverviewRoutines.tsx";
 import { BotOverviewTasks } from "../slot-features/bot-inspector/BotOverviewTasks.tsx";
-import { ConnectHub } from "./ConnectHub.tsx";
 import { click, mountBotHome, setUpDom, tearDown, waitFor } from "./botHomeAppHarness.tsx";
 import { slackStatusStore } from "./connectStatus.ts";
 
@@ -119,47 +118,17 @@ function msgLine(seq: number, at: string, attachments: ChatAttachment[]): LogLin
   } as never);
 }
 
-describe("Web Bot Sidebar & ConnectHub SVG chrome chips", () => {
-  it("renders compact SVG status chips for Working and Needs you roster rows while keeping text labels", async () => {
+describe("Bot Home row states", () => {
+  it("says Working and Needs you in words, with a decorative icon only beside Working", async () => {
     setUpDom();
     const { container } = await mountBotHome();
-
-    const workingChip = container.querySelector<HTMLElement>('[data-bot-row="ci"] [data-chrome-chip="bot-working"]');
-    expect(workingChip).not.toBeNull();
-    expect(workingChip?.textContent).toBe("Working");
-    const workingSvg = workingChip?.querySelector("svg");
-    expect(workingSvg).not.toBeNull();
-    expect(workingSvg?.getAttribute("aria-hidden")).toBe("true");
-
-    const needsChip = container.querySelector<HTMLElement>('[data-bot-row="reviewer"] [data-chrome-chip="bot-needs-you"]');
-    expect(needsChip).not.toBeNull();
-    expect(needsChip?.textContent).toBe("Needs you");
-    expect(needsChip?.querySelector("[data-bot-needs-you-dot]")).not.toBeNull();
-  });
-
-  it("renders ConnectHub bespoke computer/channel SVG icons and neutral status count chips", () => {
-    const host = renderNode(
-      createElement(ConnectHub, {
-        computers: { kind: "ready", online: 22, total: 24 },
-        slack: { kind: "ready", status: "connected" },
-        onOpenComputers: vi.fn(),
-        onOpenChannels: vi.fn(),
-      }),
-    );
-
-    const compIcon = host.querySelector<SVGElement>('[data-connect-hub-line="computers"] [data-chrome-icon="computer"] svg');
-    const chanIcon = host.querySelector<SVGElement>('[data-connect-hub-line="channels"] [data-chrome-icon="channel"] svg');
-    expect(compIcon).not.toBeNull();
-    expect(chanIcon).not.toBeNull();
-    expect(compIcon?.getAttribute("aria-hidden")).toBe("true");
-    expect(chanIcon?.getAttribute("aria-hidden")).toBe("true");
-
-    const compChip = host.querySelector<HTMLElement>('[data-connect-hub-line="computers"] [data-chrome-chip="hub-status"]');
-    const chanChip = host.querySelector<HTMLElement>('[data-connect-hub-line="channels"] [data-chrome-chip="hub-status"]');
-    expect(compChip).not.toBeNull();
-    expect(chanChip).not.toBeNull();
-    expect(compChip?.textContent).toContain("22 of 24 online");
-    expect(chanChip?.textContent).toContain("Slack connected");
+    const working = container.querySelector<HTMLElement>('[data-bot-row="ci"] [data-bot-status]');
+    expect(working?.textContent).toBe("Working");
+    expect(working?.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
+    const needs = container.querySelector<HTMLElement>('[data-bot-row="reviewer"] [data-bot-status]');
+    expect(needs?.textContent).toBe("Needs you");
+    // The bot's own face already carries the mark.
+    expect(needs?.querySelector("svg")).toBeNull();
   });
 });
 

@@ -106,6 +106,8 @@ function buildHeaders(token: string | null, withJsonBody: boolean): Record<strin
 
 interface ErrorBody {
   readonly code?: string;
+  /** The sign-in routes name their reason here (McpOAuthErrorBody). */
+  readonly error?: string;
   readonly message?: string;
 }
 
@@ -211,7 +213,7 @@ async function runConnectorPost(
     );
     const raw = (await response.json().catch(() => null)) as ErrorBody | null;
     if (!response.ok) {
-      const code = raw?.code ?? `http_${response.status}`;
+      const code = raw?.code ?? raw?.error ?? `http_${response.status}`;
       const message = raw?.message ?? `Request failed (${response.status})`;
       emit(entry, {
         ...entry.snapshot,
@@ -356,6 +358,19 @@ export function revokeBotReadOnlyAllow(
   );
 }
 
+/**
+ * Records on the host that the person agreed (or no longer agrees) to send this Google app's content to the AI with this
+ * fingerprint. Only for a host that sends googleAiTransfer: an older one has no such route.
+ */
+export function saveGoogleAiConsent(connectorId: string, fingerprint: string, consented: boolean): Promise<ConnectorMutationOutcome> {
+  return runConnectorPost(null, `google-ai:${connectorId}`, "/api/connectors/google-ai-transfer/consent", { connectorId, fingerprint, consented });
+}
+
+/** The person's word that this exact Gemini key is on a paid plan. The host drops it when the key changes. */
+export function attestPaidGeminiKey(providerInstanceId: string, fingerprint: string, attested: boolean): Promise<ConnectorMutationOutcome> {
+  return runConnectorPost(null, `gemini-key:${providerInstanceId}`, "/api/connectors/google-ai-transfer/paid-gemini-key", { providerInstanceId, fingerprint, attested });
+}
+
 export function saveConnectorVaultSecret(
   remoteMachineId: string | null,
   connectorId: string,
@@ -421,7 +436,7 @@ export async function startConnectorOAuthLogin(
       | ({ readonly authorizationUrl?: string } & ErrorBody)
       | null;
     if (!response.ok || !raw?.authorizationUrl || !isSafeOAuthLaunchUrl(raw.authorizationUrl)) {
-      const code = raw?.code ?? `http_${response.status}`;
+      const code = raw?.code ?? raw?.error ?? `http_${response.status}`;
       const message = raw?.message ?? `OAuth sign-in failed (${response.status})`;
       emit(entry, {
         ...entry.snapshot,

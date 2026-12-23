@@ -1,0 +1,239 @@
+// @vitest-environment jsdom
+// App Connections against a host that answers over HTTP: what each click sends, in which order, and what the person reads
+// when the host refuses. The Google cases hold the owner's rule that nothing opens before the host has the agreement.
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ConnectorManifestRecord, ConnectorsSnapshot, McpOAuthConnection, StarterCatalogEntry } from "@goat2/contracts-rs";
+import { HostClient } from "../host/client.ts";
+import { demoWorld } from "../host/demoWorld.ts";
+import { FakeHost } from "../host/fakeHost.ts";
+import { HostProvider } from "../host/HostProvider.tsx";
+import { sharedMcpOAuthStore } from "../settings/mcp/mcpOAuthClient.ts";
+import { V1I18n } from "../surfaces.shell.ts";
+import { AppConnectionsButton } from "./AppConnectionsButton.tsx";
+import { AppConnectionsDialog } from "./AppConnectionsDialog.tsx";
+import { CANCEL_NOTICE_MS, openAppConnections, resetAppConnections } from "./appConnectionsStore.ts";
+
+vi.mock("../hosted/hostedHttp.ts", async (real) => ({ ...(await real<object>()), hostedHttp: () => null }));
+vi.mock("../host/hostHttpBase.ts", async (real) => ({ ...(await real<object>()), hostAuthToken: () => "token", hostHttpBase: () => "http://host.test" }));
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const opened: string[] = [];
+// Before anything else asks for the shared store: the browser this test looks at.
+sharedMcpOAuthStore(() => ({ open: (url) => { opened.push(url); return true; }, cancel: () => {} }));
+
+const catalog = (id: string, name: string, extra: Partial<StarterCatalogEntry> = {}) => ({ id, displayName: name, description: name, category: "official_mcp", requiresAppRegistration: false, topic: "productivity", ...extra }) as StarterCatalogEntry;
+const google = (id: string, name: string, extra: Partial<StarterCatalogEntry> = {}) => catalog(id, name, { category: "google_workspace", requiresAppRegistration: true, ...extra } as Partial<StarterCatalogEntry>);
+const record = (id: string, state: string, health: string) => ({
+  id, displayName: id, enabled: true, onboardingState: state, health, accounts: [], surfaceHash: "h", catalogPresetId: id, spec: { tierKind: "mcp", oauth_supported: true },
+}) as unknown as ConnectorManifestRecord;
+const ai = (policy: string, extra: Record<string, unknown> = {}) => ({ policy, providerId: "codex", providerInstanceId: "codex", planTier: "plus", fingerprint: "f1", ...extra });
+
+interface Host {
+  snapshot: Record<string, unknown>;
+  connections: McpOAuthConnection[];
+  answers: Record<string, () => { status: number; body: unknown }>;
+  calls: { path: string; body: Record<string, unknown> }[];
+}
+let host: Host;
+let close: () => void = () => {};
+
+function start(extra: Record<string, unknown> = {}, connections: McpOAuthConnection[] = []) {
+  host = {
+    snapshot: {
+      connectors: [], channels: [], catalog: [catalog("notion", "Notion"), google("google-calendar", "Google Calendar"), google("gmail", "Gmail")],
+      ownClientIds: ["google-calendar"], ...extra,
+    } as unknown as Partial<ConnectorsSnapshot> as Record<string, unknown>,
+    connections, calls: [], answers: {},
+  };
+}
+
+beforeEach(() => {
+  localStorage.clear();
+  opened.length = 0;
+  start();
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const path = new URL(String(input)).pathname;
+    const reply = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+    if (init?.method !== "POST") return reply(200, path.endsWith("/oauth/status") ? { connections: host.connections } : host.snapshot);
+    host.calls.push({ path, body: JSON.parse(String(init.body)) as Record<string, unknown> });
+    const answer = host.answers[path]?.();
+    if (answer) return reply(answer.status, answer.body);
+    if (path.endsWith("/oauth/login")) return reply(200, { authorizationUrl: "https://sign.in/page", expiresAtMs: Date.now() + 60_000 });
+    return reply(200, {});
+  });
+});
+afterEach(() => { close(); close = () => {}; vi.useRealTimers(); vi.restoreAllMocks(); });
+
+const q = (selector: string) => document.body.querySelector<HTMLElement>(selector);
+async function settle() { for (let i = 0; i < 6; i += 1) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); }); }
+async function press(selector: string) {
+  const target = q(selector);
+  if (!target) throw new Error("missing " + selector);
+  await act(async () => target.click());
+  await settle();
+}
+
+const settings = { onOpenChannel: vi.fn(), onOpenAdvanced: vi.fn(), onSwitchAi: vi.fn() };
+async function show(appId: string | null = null) {
+  resetAppConnections();
+  const fake = new FakeHost(demoWorld());
+  const client = new HostClient(fake, { outbox: { load: () => [], save: () => {} }, cache: null, demo: null });
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  close = () => { act(() => { resetAppConnections(); root.unmount(); }); client.close(); fake.close(); document.body.replaceChildren(); };
+  await act(async () => root.render(
+    <HostProvider value={{ client, desktop: false, build: null, now: () => new Date("2026-12-23T00:00:00Z") }}>
+      <V1I18n><AppConnectionsButton place="header" /><AppConnectionsButton place="dock" /><AppConnectionsDialog {...settings} /></V1I18n>
+    </HostProvider>,
+  ));
+  await settle();
+  if (appId !== null) { await act(async () => openAppConnections(appId)); await settle(); }
+}
+const posts = () => host.calls.map((call) => call.path.replace("/api/", ""));
+const CONSENT = "/api/connectors/google-ai-transfer/consent";
+
+describe("App Connections", () => {
+  it("opens from the top and from the bottom, and both mark an app that needs a new sign-in", async () => {
+    start({ connectors: [record("notion", "expired", "needs_auth")] }, [{ server: "notion", state: "needs_sign_in", scopes: [] } as unknown as McpOAuthConnection]);
+    await show();
+    expect(document.querySelectorAll("[data-app-needs-login]")).toHaveLength(2);
+    for (const place of ["header", "dock"]) {
+      await press('[data-app-connections-open="' + place + '"]');
+      expect(q("[data-app-list]")).not.toBeNull();
+      await press("[data-app-connections-close]");
+      expect(q('[data-app-connections-open="' + place + '"]')!.getAttribute("aria-expanded")).toBe("false");
+    }
+  });
+
+  it("connects in one click: adds the app, then opens its own sign-in", async () => {
+    await show();
+    await press('[data-app-connections-open="header"]');
+    await press('[data-app-action="notion"]');
+    expect(posts()).toEqual(["connectors/install", "mcp/oauth/login"]);
+    expect(opened).toEqual(["https://sign.in/page"]);
+  });
+
+  it("says a cancelled sign-in for a moment and then reads as before", async () => {
+    await show();
+    await press('[data-app-connections-open="header"]');
+    host.connections = [{ server: "notion", state: "pending", scopes: [] } as unknown as McpOAuthConnection];
+    await press('[data-app-action="notion"]');
+    const line = () => q('[data-app-row="notion"] .ac-row-line')!.textContent;
+    expect(q('[data-app-row="notion"]')!.dataset.appState).toBe("connecting");
+    vi.useFakeTimers();
+    await act(async () => q('[data-app-action="notion"]')!.click());
+    expect(q('[data-app-row="notion"]')!.dataset.appState).toBe("cancelled");
+    const cancelled = line();
+    await act(async () => vi.advanceTimersByTime(CANCEL_NOTICE_MS));
+    expect(q('[data-app-row="notion"]')!.dataset.appState).toBe("not_connected");
+    expect(line()).not.toBe(cancelled);
+  });
+
+  it("says beforehand which app needs a setup, and drops that once GOAT's own client signs in", async () => {
+    await show();
+    await press('[data-app-connections-open="header"]');
+    expect(q('[data-app-row="gmail"] [data-app-setup-cue]')).not.toBeNull();
+    expect(q('[data-app-row="google-calendar"] [data-app-setup-cue]')).toBeNull();
+    close();
+    start({ catalog: [google("gmail", "Gmail", { managedOauthClient: true })] });
+    await show("gmail");
+    expect(q("[data-app-google-setup]")).toBeNull();
+    expect(q("[data-app-consent]")).not.toBeNull();
+  });
+});
+
+describe("Google data and the AI it goes to", () => {
+  it("opens Google only after the tick and after the host has the agreement", async () => {
+    start({ ownClientIds: ["google-calendar"], googleAiTransfer: ai("personal_plan_confirm") });
+    await show("google-calendar");
+    expect((q("[data-app-primary]") as HTMLButtonElement).disabled).toBe(true);
+    await press("[data-app-consent-check]");
+    await press("[data-app-primary]");
+    expect(posts()).toEqual(["connectors/google-ai-transfer/consent", "connectors/install", "mcp/oauth/login"]);
+    expect(host.calls[0]!.body).toEqual({ connectorId: "google-calendar", fingerprint: "f1", consented: true });
+  });
+
+  it("asks again, unticked, when the host says another AI answers now", async () => {
+    start({ googleAiTransfer: ai("personal_plan_confirm") });
+    host.answers[CONSENT] = () => {
+      host.snapshot.googleAiTransfer = ai("personal_plan_confirm", { providerId: "claudeAgent", providerInstanceId: "claudeAgent", fingerprint: "f2" });
+      return { status: 409, body: { code: "google_ai_transfer_fingerprint_stale" } };
+    };
+    await show("google-calendar");
+    await press("[data-app-consent-check]");
+    await press("[data-app-primary]");
+    expect(posts()).toEqual(["connectors/google-ai-transfer/consent"]);
+    expect(opened).toEqual([]);
+    expect(localStorage.getItem("goat2.googleAiAgreement.v1")).toBeNull();
+    expect(q('[data-app-problem="google_ai_transfer_fingerprint_stale"]')).not.toBeNull();
+    expect(q("[data-app-consent]")!.textContent).toContain("Claude");
+    expect((q("[data-app-primary]") as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("connects nothing when the host cannot keep the agreement", async () => {
+    for (const [status, code, shown] of [[503, "google_ai_transfer_unavailable", "google_ai_transfer_unavailable"], [403, "google_ai_transfer_blocked", "google_ai_transfer_blocked"], [404, "not_found", "google_ai_transfer_unavailable"]] as const) {
+      start({ googleAiTransfer: ai("commercial_or_api_confirm") });
+      host.answers[CONSENT] = () => ({ status, body: { code } });
+      await show("google-calendar");
+      await press("[data-app-primary]");
+      expect(posts(), code).toEqual(["connectors/google-ai-transfer/consent"]);
+      expect(q("[data-app-problem]")!.dataset.appProblem).toBe(shown);
+      close();
+    }
+  });
+
+  it("shows the host's refusal at the sign-in itself", async () => {
+    start({ googleAiTransfer: ai("local_only") });
+    host.answers["/api/mcp/oauth/login"] = () => ({ status: 403, body: { code: "google_ai_transfer_consent_required", error: "invalid_request" } });
+    await show("google-calendar");
+    await press("[data-app-primary]");
+    expect(posts()).toEqual(["connectors/install", "mcp/oauth/login"]);
+    expect(q("[data-app-problem]")!.dataset.appProblem).toBe("google_ai_transfer_consent_required");
+  });
+
+  it("names the real reason for a refused AI, offers another one, and has no way to connect", async () => {
+    start({ googleAiTransfer: ai("free_gemini_blocked", { providerId: "cursor", providerInstanceId: "cursor", reason: "unverified_provider_training_policy", canAttestPaidGeminiKey: true }) });
+    await show("google-calendar");
+    const text = q("[data-app-ai-blocked]")!.textContent ?? "";
+    expect(text).toContain("Cursor");
+    expect(text).not.toContain("Gemini");
+    expect(q("[data-app-primary], [data-app-paid-key]")).toBeNull();
+    await press("[data-app-switch-ai]");
+    expect(settings.onSwitchAi).toHaveBeenCalled();
+  });
+
+  it("takes the person's word for a paid Gemini key and still asks about the transfer", async () => {
+    const gemini = { providerId: "antigravity", providerInstanceId: "live-voice:gemini", planTier: "api" };
+    start({ googleAiTransfer: ai("free_gemini_blocked", { ...gemini, reason: "gemini_api_key_unverified_billing", canAttestPaidGeminiKey: true }) });
+    const PAID = "/api/connectors/google-ai-transfer/paid-gemini-key";
+    host.answers[PAID] = () => {
+      host.snapshot.googleAiTransfer = ai("commercial_or_api_confirm", { ...gemini, paidGeminiKeyAttested: true, fingerprint: "f2" });
+      return { status: 200, body: {} };
+    };
+    await show("google-calendar");
+    expect((q("[data-app-paid-key-save]") as HTMLButtonElement).disabled).toBe(true);
+    await press("[data-app-paid-key-check]");
+    await press("[data-app-paid-key-save]");
+    expect(host.calls[0]).toEqual({ path: PAID, body: { providerInstanceId: "live-voice:gemini", fingerprint: "f1", attested: true } });
+    expect(q("[data-app-consent]")!.dataset.appConsent).toBe("commercial");
+    expect(opened).toEqual([]);
+  });
+
+  it("asks before signing in again when the AI changed since", async () => {
+    localStorage.setItem("goat2.googleAiAgreement.v1", "f0");
+    start({ googleAiTransfer: ai("personal_plan_confirm"), connectors: [record("google-calendar", "expired", "needs_auth")] }, [{ server: "google-calendar", state: "needs_sign_in", scopes: [] } as unknown as McpOAuthConnection]);
+    await show();
+    await press('[data-app-connections-open="header"]');
+    await press('[data-app-action="google-calendar"]');
+    expect(posts()).toEqual([]);
+    expect((q("[data-app-primary]") as HTMLButtonElement).disabled).toBe(true);
+    close();
+    localStorage.setItem("goat2.googleAiAgreement.v1", "f1");
+    await show("google-calendar");
+    await press("[data-app-primary]");
+    expect(posts()).toEqual(["mcp/oauth/login"]);
+  });
+});

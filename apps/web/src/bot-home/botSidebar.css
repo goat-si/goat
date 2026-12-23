@@ -1,0 +1,115 @@
+/* Bot Home's frame around its list (BotSidebar.tsx): the owner and actions on top, the shelf, and the bottom dock with App
+   Connections and the search. Rows and tiles are in botHome.css. */
+
+.bh-top { align-items: center; display: flex; flex-shrink: 0; gap: 2px; padding-bottom: 8px; }
+.bh-slot { display: inline-flex; flex-shrink: 0; }
+
+.bh-owner,
+.bh-icon-btn,
+.bh-more {
+  align-items: center;
+  appearance: none;
+  background: transparent;
+  border: none;
+  border-radius: 8px;
+  box-sizing: border-box;
+  color: var(--fg-secondary);
+  cursor: pointer;
+  display: inline-flex;
+  font: inherit;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.bh-owner:hover,
+.bh-icon-btn:hover,
+.bh-icon-btn[aria-expanded="true"],
+.bh-more:hover { background: var(--surface-row-hover); color: var(--fg-primary); }
+.bh-owner:focus-visible,
+.bh-icon-btn:focus-visible,
+.bh-more:focus-visible { outline: 2px solid var(--goat2-focus-ring); outline-offset: -2px; }
+.bh-icon-btn { flex-shrink: 0; height: 32px; justify-content: center; padding: 0; width: 32px; }
+.bh-icon-btn[data-small] { border-radius: 6px; height: 24px; width: 24px; }
+
+.bh-owner { flex: 1 1 0%; gap: 8px; min-height: 40px; min-width: 0; padding: 3px 6px 3px 4px; text-align: start; }
+.bh-owner-mark {
+  align-items: center;
+  background: var(--surface-bevel-outer);
+  border-radius: 999px;
+  color: var(--fg-primary);
+  display: inline-flex;
+  flex-shrink: 0;
+  font-size: 12px;
+  font-weight: 600;
+  height: 28px;
+  justify-content: center;
+  position: relative;
+  width: 28px;
+}
+.bh-owner-dot {
+  background: var(--fg-faint);
+  border-radius: 999px;
+  bottom: 0;
+  box-shadow: 0 0 0 2px var(--surface-sidebar);
+  height: 7px;
+  position: absolute;
+  right: 0;
+  width: 7px;
+}
+.bh-owner-dot[data-state="on"] { background: var(--signal-success); }
+.bh-owner-text { display: flex; flex: 1 1 0%; flex-direction: column; min-width: 0; }
+.bh-owner-name { color: var(--fg-primary); font-size: 13px; font-weight: 600; line-height: 17px; }
+.bh-owner-status { color: var(--fg-secondary); font-size: 12px; line-height: 16px; }
+.bh-owner-name, .bh-owner-status { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.bh-scroll { flex: 1 1 0%; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding-bottom: 12px; }
+
+.bh-shelf { align-items: center; display: flex; flex-direction: column; gap: 4px; padding: 8px 0 12px; }
+.bh-shelf-grid { display: flex; flex-wrap: wrap; gap: 4px; justify-content: center; width: 100%; }
+.bh-more { color: var(--fg-secondary); font-size: 12px; line-height: 16px; min-height: 28px; padding: 0 10px; }
+.bh-drop { background: var(--surface-row-hover); border-radius: 12px; color: var(--fg-secondary); font-size: 12px; line-height: 40px; margin: 0; text-align: center; width: 100%; }
+.bh-list-title { color: var(--fg-secondary); font-size: 12px; font-weight: 500; line-height: 16px; margin: 0; padding: 4px 10px 6px; }
+
+.bh-offer { display: flex; flex-direction: column; gap: 10px; margin: 4px 0 8px; padding: 12px; }
+.bh-offer[data-done] { align-items: center; flex-direction: row; gap: 4px; padding: 6px 6px 6px 12px; }
+.bh-offer-head { align-items: center; display: flex; gap: 10px; }
+.bh-offer-text { color: var(--fg-secondary); flex: 1 1 0%; font-size: 12px; line-height: 16px; min-width: 0; overflow-wrap: anywhere; }
+.bh-offer-title { color: var(--fg-primary); display: block; font-size: 13px; font-weight: 600; line-height: 18px; }
+.bh-offer-actions { display: flex; flex-wrap: wrap; gap: 4px; justify-content: flex-end; }
+
+.bh-message { align-items: flex-start; color: var(--fg-secondary); display: flex; flex-direction: column; font-size: 13px; gap: 10px; line-height: 19px; padding: 12px 10px; }
+.bh-message p { margin: 0; overflow-wrap: anywhere; word-break: keep-all; }
+.bh-skeleton { align-items: center; display: flex; gap: 12px; height: 60px; padding: 0 10px; }
+.bh-skeleton-face { border-radius: 999px; flex-shrink: 0; height: 40px; width: 40px; }
+.bh-skeleton-text { display: flex; flex: 1 1 0%; flex-direction: column; gap: 8px; min-width: 0; }
+.bh-skeleton-text > span { height: 10px; }
+
+.bh-dock { align-items: center; display: flex; flex-shrink: 0; gap: 8px; padding: 4px 0 12px; }
+.bh-search,
+.bh-dock .ac-entry-dock {
+  align-items: center;
+  background: var(--surface-bevel-inner);
+  border: 1px solid var(--border-bevel-inner);
+  border-radius: 12px;
+  box-shadow: var(--composer-float);
+  box-sizing: border-box;
+  color: var(--fg-secondary);
+  display: flex;
+  min-height: 40px;
+}
+.bh-dock .ac-entry-dock { appearance: none; cursor: pointer; justify-content: center; padding: 0; width: 40px; }
+.bh-dock .ac-entry-dock:hover { color: var(--fg-primary); }
+.bh-dock .ac-entry-dock:focus-visible { outline: 2px solid var(--goat2-focus-ring); outline-offset: 1px; }
+.bh-dock .ac-entry-dot { right: 8px; top: 8px; }
+.bh-search { cursor: text; flex: 1 1 0%; gap: 8px; min-width: 0; padding: 0 6px 0 12px; }
+.bh-search:focus-within { border-color: var(--goat2-focus-ring); box-shadow: 0 0 0 1px var(--goat2-focus-ring); }
+.bh-search input { appearance: none; background: transparent; border: none; color: var(--fg-primary); flex: 1 1 0%; font: inherit; font-size: 13px; line-height: 20px; min-width: 0; outline: none; padding: 0; text-overflow: ellipsis; }
+.bh-search input::placeholder { color: var(--fg-secondary); opacity: 1; }
+.bh-search input::-webkit-search-cancel-button { appearance: none; }
+
+@media (pointer: coarse) {
+  .bh-icon-btn { height: 44px; width: 44px; }
+  .bh-owner, .bh-more, .bh-search, .bh-dock .ac-entry-dock { min-height: 44px; }
+  .bh-dock .ac-entry-dock { width: 44px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .bh-owner, .bh-icon-btn, .bh-more { transition: none; }
+}

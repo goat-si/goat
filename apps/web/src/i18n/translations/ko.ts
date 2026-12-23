@@ -2,6 +2,7 @@
 // One module per language, so the runtime (../index.ts) loads each language as one chunk.
 import ns_agents from "./ko/agents.json";
 import ns_app from "./ko/app.json";
+import ns_appConnections from "./ko/appConnections.json";
 import ns_artifacts from "./ko/artifacts.json";
 import ns_authGate from "./ko/authGate.json";
 import ns_automations from "./ko/automations.json";
@@ -152,6 +153,7 @@ import ns_worktree from "./ko/worktree.json";
 const catalog = {
   ...ns_agents,
   ...ns_app,
+  ...ns_appConnections,
   ...ns_artifacts,
   ...ns_authGate,
   ...ns_automations,

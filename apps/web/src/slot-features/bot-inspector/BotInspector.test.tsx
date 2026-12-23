@@ -6,7 +6,7 @@
 import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostClient } from "../../host/client.ts";
-import { click, mountBotHome, setUpDom, tearDown, waitFor } from "../../bot-home/botHomeAppHarness.tsx";
+import { click, flush, mountBotHome, setUpDom, tearDown, waitFor } from "../../bot-home/botHomeAppHarness.tsx";
 import { slackStatusStore } from "../../bot-home/connectStatus.ts";
 import { libraryItems } from "./libraryItems.ts";
 
@@ -158,7 +158,7 @@ describe("Activity: Tasks, Routines, Computers, quiet bottom collapsible Suggest
   it("suggests nothing it cannot back: the demo host has no Slack and no routines service", async () => {
     const { container } = await mountBotHome();
     await waitFor(() => q(container, '[data-bot-inspector="reviewer"] [data-bot-routines]')?.textContent?.includes("doesn't support routines"), "routines to settle");
-    await waitFor(() => q(container, '[data-connect-hub-line="channels"]')?.textContent?.includes("Not on this host"), "Slack to settle");
+    await flush(50);
     expect(q(container, "[data-suggestion]")).toBeNull();
     expect(q(container, '[data-inspector-section="suggested"]')).toBeNull();
   });
