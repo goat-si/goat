@@ -171,7 +171,7 @@ it("stills an idle face at rest, and a working one only once the window is unfoc
     try { await until(() => host.getAnimations({ subtree: true }).length); }
     finally { view.unmount(); host.remove(); root.removeAttribute("data-motion-rest"); }
   };
-  const frame = () => new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve)));
+  const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
   try {
     await moving("idle", async (animations) => {
       root.setAttribute("data-motion-rest", "true");
