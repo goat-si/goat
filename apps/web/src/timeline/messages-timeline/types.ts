@@ -169,6 +169,8 @@ type MessagesTimelineRowContent =
       id: string;
       createdAt: string;
       message: ChatMessage;
+      /** Bot chat: the same bot's next messages, folded into this row (bot-home/botChatRows.ts). */
+      agentUpdates?: ReadonlyArray<ChatMessage>;
       projectedItem?: OrchestrationV2ProjectedTurnItem;
       durationStart: string;
       showAssistantMeta: boolean;

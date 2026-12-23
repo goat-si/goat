@@ -183,7 +183,8 @@ describe("turn thread cards for a thread on another machine", () => {
       expandedRunIds: new Set(),
     });
     const cardsRow = rows.find((r): r is CardsRow => r.kind === "thread-cards");
-    expect(cardsRow?.targets).toEqual([
+    // Each send also carries what it said (botCrossThread.test.ts).
+    expect(cardsRow?.targets.map(({ sentText: _sentText, ...target }) => target)).toEqual([
       { threadId: "t-remote", title: "Studio probe", via: "launch", host: "Mac Studio", nodeId: "peer-b" },
       { threadId: "t-local", title: "Local probe", via: "launch", host: null, nodeId: null },
       { threadId: "t-same", title: null, via: "send", host: null, nodeId: null },

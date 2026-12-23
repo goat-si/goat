@@ -1,0 +1,71 @@
+# Bot cross-thread UX on web and desktop
+
+## Goal
+A person can tell at a glance when a bot wrote into a thread, when a turn wrote to a bot, and which bot a message goes to.
+
+- A message from a bot's thread is a left-aligned card with that bot's face, name, machine and a clean one-line preview.
+- A turn that messaged a bot shows that bot's face, name and what was sent, and opens the bot's chat with one click.
+- `@` lists bots. In a bot chat a pick docks "Sending to <bot>" above the composer, in any other thread it inserts a bot chip.
+
+The host side (extra wire fields) is a parallel lane. This branch works on the current host and only reads those fields when present.
+
+## Baseline & Audit Evidence
+Baseline `3a9bd6149deb45c01166d5996234f1dc690f231a` (2026-12-23). Everything below is inferred from reading code at that commit unless marked observed.
+
+| # | Finding | Where |
+|---|---|---|
+| B1 | A bot thread turns every cross-thread input into a grey system notice during projection, so no row component ever sees the sender | `apps/web/src/timeline/projectThread.ts:513-534` |
+| B2 | In other threads the input row written before the engine echo drops `createdBy` and `senderThreadId`, so another agent's message is drawn as the person's own right-aligned bubble | `apps/web/src/timeline/projectThread.ts:583-596` |
+| B3 | The bot chat drops every agent message, peer bots included | `apps/web/src/bot-home/botChatRows.ts:58-68` |
+| B4 | The turn card keeps the thread ids of a `thread.send` call and none of its text | `apps/web/src/components/chat/goatThreadCalls.ts:75-115` |
+| B5 | `@` leaves out all bot threads | `apps/web/src/composer/composerUnifiedMentions.ts` (threads, step 4) |
+| B6 | The host already routes a bot-chat message that carries one `bot` context record to that bot's session thread. It refuses the record outside a bot chat and refuses an archived bot | `crates/goat2-host-channels/src/bot_address.rs:131-200` |
+| B7 | A routed message is confirmed but never logged in the chat it was typed in, so its outbox row would stay there | `packages/goat2-client/src/outbox.ts:229-257` |
+| B8 | `dock.beforeSend` declines the open approval of the current bot before a message leaves | `apps/web/src/requests/useDock.tsx:130` |
+| B9 | A `thread` context record ignores unknown fields on the host (internally tagged serde enum without `deny_unknown_fields`), so an extra `botId` is safe | `crates/goat2-contracts/src/context.rs:20-93` |
+| B10 | Sent `[Thread: x](thread:id)` links are drawn by `MarkdownThreadLink`. `UserMessageContextChips` only receives `goat-context://` references | `apps/web/src/components/chat/MarkdownThreadLink.tsx` |
+
+## Decisions
+1. **Identity comes from the loaded roster.** `host/botIdentity.ts` keeps one index per `state.bots` object (session thread and chat tabs to profile). Rows subscribe to a single profile reference, so card and streaming frames do not re-render them. A bot on another machine is recognised by its relayed `bot` card. No request is sent.
+2. **Projection keeps the sender.** Cross-thread inputs keep `createdBy` and `senderThreadId` in every thread. In a bot thread an `update` notice with a sender becomes a message row. Decision answers, closed questions, watchdog wakes and `<remote_reports>` keep their current handling.
+3. **The bot chat keeps only peer bots.** `botChatRows` takes a predicate for "this thread belongs to another bot". Workers, reports and watchdog wakes stay hidden.
+4. **The target is part of the draft.** It is stored beside the draft text. If it were component state, a reload or a chat switch would keep the text and lose the target, and the message would go to the wrong bot.
+5. **A routed message acts only on its target.** It goes as a follow-up, does not decline the current bot's approval, is not taken as a local `/clear` or `/compact`, and leaves this chat once confirmed. A failed one stays with Retry, and "copy to composer" restores the target.
+6. **Bots are offered only where they can be reached.** The roster is this machine's, so a thread on another machine lists none.
+7. **Sent bot chips live in `MarkdownThreadLink`** because of B10. A chip gets a face only when its thread id resolves to a bot. The label alone never does.
+8. **Faces are still.** `StillBotFace` draws the shared face art with no motion hook, observer or timer.
+
+Polish spec from the coordinating thread (2026-12-23), which replaces the matching parts of the visual spec below:
+
+9. **One row for inbound, outbound and peer messages.** Still 20px face, name, one-line preview, neutral status text,
+   chevron. The row toggles its body and Open is its own button. No colored status dots, spinners or side accents.
+10. **Position decides what a bot pick means in a bot chat.** At the start of the message it is the recipient. Anywhere
+    else, and in every other thread, it is a reference chip. The bar shows only for a bot other than this chat's.
+11. **Consecutive updates from one bot are one row with a count** until a person speaks. Opening it shows every message.
+12. **No state is inferred from timing.** "Replied to", the loop limit and delivery states need explicit host data.
+
+## Wiring
+| Layer | Inbound card | Outbound card | `@` pick in a thread | `@` pick in a bot chat |
+|---|---|---|---|---|
+| Source | `input.accepted` / echo `senderThreadId` | `thread.send` `args.text`, result ids | `state.bots` | `state.bots` |
+| Logic | `projectThread.ts`, `crossThreadPreview`, `botChatRows.ts` | `goatThreadCalls.ts`, `turnThreadTargets.ts` | `composerUnifiedMentions.ts`, `mentionSections.ts` | same, then the draft store `botTarget` |
+| View | `BotCrossThreadCard.tsx` from `TimelineUserMessageRow.tsx` | `TurnThreadCards.tsx` | `composer-bot` node, `MarkdownThreadLink.tsx` | `ComposerBotTargetBar.tsx` in the composer's banner dock |
+| Exit | Open goes to the bot's chat, Expand shows the body | Click goes to the bot's chat | `thread` record + `botId` | `bot` record on `send_input`, ✕ clears it |
+
+## Visual spec
+- Inbound card: full content width, left-aligned, `rounded-2xl`, `border-border/60`, `bg-muted/45` (the report card's surface). One line: 20px face, name (semibold), role word, machine when remote, preview (muted, truncated), open and expand buttons. Expanded: body, attachments, then a quiet footer with source, time, copy and open.
+- Other threads: the same card frame with the existing thread glyph and no face or role word, so a bot is the only sender with a face.
+- Outbound card: the current card frame. 28px face in place of the send glyph, name with role word, "Sent: …" line, status dot on the right.
+- Target bar: `ComposerBanner` attached surface, one line, 16px face, "Sending to <name>", ✕.
+- Text sizes and colors come from existing tokens. No new color, shadow or animation.
+
+## Active Branches/SHAs
+| Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
+|---|---|---|---|
+| `feat/bot-cross-thread-ux-web` | web lane | `apps/web`, `packages/goat2-client` | in progress |
+
+## Verification Proofs
+- `node apps/web/scripts/check-entry-bundle.mjs` on the baseline -> passed, entry 4,664,992 B raw / 1,388,534 B gzip (observed 2026-12-23).
+
+## Open Gaps
+Filled in as the work moves.

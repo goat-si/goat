@@ -19,8 +19,10 @@ import {
   getComposerDraft,
   setComposerDraft,
   setComposerDraftContextRecords,
+  setComposerDraftBotTarget,
   setComposerDraftChips,
   useComposerDraft,
+  type ComposerBotTarget,
 } from "./composerDraftStore.ts";
 import {
   getRecordedPrompts,
@@ -57,6 +59,9 @@ export interface ThreadComposerState {
   readonly setContextRecords: (next: ReadonlyArray<ComposerContextRecord>) => void;
   readonly draftChips?: ComposerDraftChips | undefined;
   readonly setDraftChips: (chips: ComposerDraftChips) => void;
+  /** The bot this draft goes to instead of the chat's own (bot chats only); null for the chat's own bot. */
+  readonly botTarget: ComposerBotTarget | null;
+  readonly setBotTarget: (target: ComposerBotTarget | null) => void;
   readonly hasContent: boolean;
   readonly handleLargePaste: (pastedText: string) => void;
   readonly removeLargePaste: (chipId: string) => void;
@@ -71,6 +76,7 @@ export interface ThreadComposerState {
     readonly text: string;
     readonly largePastes: ReadonlyArray<LargePasteChip>;
     readonly contextRecords: ReadonlyArray<ComposerContextRecord>;
+    readonly botTarget: ComposerBotTarget | null;
   };
   readonly restoreAfterFailedSend: (snapshot: {
     readonly text: string;
@@ -98,6 +104,8 @@ export function useThreadComposerState(input: {
   readonly editorRef: { readonly current: ComposerEditorHandle | null };
   /** When true (e.g. editing a queued message or answering a dock question), disable history & stash replacement. */
   readonly suspended?: boolean;
+  /** This composer can address another bot (a bot chat on this machine). Elsewhere a stored target is never read. */
+  readonly botTargets?: boolean | undefined;
   /** Optional upload hook for main/bot threads: uploads collapsed `.txt` pastes eagerly to the host. */
   readonly onPasteUpload?: ((chip: LargePasteChip) => void) | undefined;
   /** Optional cleanup hook for unsent paste discards (remove, inline unwrap, stash, swap-restore). */
@@ -125,6 +133,7 @@ export function useThreadComposerState(input: {
     timelinePrompts = [],
     editorRef,
     suspended = false,
+    botTargets = false,
     onPasteUpload,
     onReleasePasteUpload,
     pasteUploadsAvailable = false,
@@ -174,6 +183,11 @@ export function useThreadComposerState(input: {
     expandLargePaste: expandPersistedLargePaste,
   } = persisted;
 
+  const botTarget = botTargets ? persisted.botTarget : null;
+  const setBotTarget = (target: ComposerBotTarget | null) => {
+    if (botTargets || target === null) setComposerDraftBotTarget(draftKey, target);
+  };
+
   const setDraftChips = (chips: ComposerDraftChips) => setComposerDraftChips(draftKey, chips);
 
   const setContextRecords = (next: ReadonlyArray<ComposerContextRecord>) => {
@@ -193,11 +207,17 @@ export function useThreadComposerState(input: {
     setPersistedDraft({ text: persistedText, largePastes: next });
   };
 
-  const setDraftWithPastes = (nextText: string, nextPastes: ReadonlyArray<LargePasteChip>) => {
+  /** botTarget absent: the draft keeps the bot it is addressed to, which the target bar shows. */
+  const setDraftWithPastes = (nextText: string, nextPastes: ReadonlyArray<LargePasteChip>, nextTarget?: ComposerBotTarget | null) => {
     draftRef.current = nextText;
     pastesRef.current = nextPastes;
     contextRecordsRef.current = [];
-    setPersistedDraft({ text: nextText, largePastes: nextPastes, contextRecords: [] });
+    setPersistedDraft({
+      text: nextText,
+      largePastes: nextPastes,
+      contextRecords: [],
+      ...(nextTarget !== undefined ? { botTarget: nextTarget } : {}),
+    });
   };
 
   // Prompt history cursor, tagged with the thread/bot scope it browses. Leaving that scope, or editing the text away
@@ -295,6 +315,8 @@ export function useThreadComposerState(input: {
       text: liveText,
       largePastes: pastesRef.current,
       contextRecords: mergedRecords,
+      // From the store, as the text is: a pick made just before Enter counts.
+      botTarget: botTargets ? getComposerDraft(draftKey).botTarget ?? null : null,
     };
   };
 
@@ -385,6 +407,7 @@ export function useThreadComposerState(input: {
       text: nextText,
       largePastes: remainingPastes,
       contextRecords: nextContextRecords,
+      ...(nextText === "" ? { botTarget: null } : {}),
     });
     draftRef.current = nextText;
     contextRecordsRef.current = nextContextRecords;
@@ -449,14 +472,14 @@ export function useThreadComposerState(input: {
       }
       return false;
     }
-    const result = stashPromptAction({ prompt: text, largePastes: pastes });
+    const result = stashPromptAction({ prompt: text, largePastes: pastes, botTarget });
     if (!result.written) return false;
     for (const paste of pastes) {
       releasePasteUpload(paste.id);
     }
     clearIsolatedSecretsForDraft(historyScopeKey);
     setHistoryCursor(null);
-    setDraftWithPastes("", []);
+    setDraftWithPastes("", [], null);
     return true;
   };
 
@@ -467,7 +490,7 @@ export function useThreadComposerState(input: {
     // Atomically swap in storage before modifying the composer so QuotaExceededError never loses the active draft.
     const result = swapStashAction(
       entry.id,
-      hasCurrentDraft ? { prompt: currentText, largePastes: currentPastes } : null,
+      hasCurrentDraft ? { prompt: currentText, largePastes: currentPastes, botTarget } : null,
     );
     if (!result.written || !result.entry) return;
     for (const paste of currentPastes) {
@@ -475,7 +498,7 @@ export function useThreadComposerState(input: {
     }
     clearIsolatedSecretsForDraft(historyScopeKey);
     setHistoryCursor(null);
-    setDraftWithPastes(result.entry.prompt, result.entry.largePastes);
+    setDraftWithPastes(result.entry.prompt, result.entry.largePastes, botTargets ? result.entry.botTarget ?? null : null);
     for (const restoredPaste of result.entry.largePastes) {
       onPasteUploadRef.current?.(restoredPaste);
     }
@@ -503,6 +526,8 @@ export function useThreadComposerState(input: {
     setContextRecords,
     draftChips: persisted.draftChips,
     setDraftChips,
+    botTarget,
+    setBotTarget,
     hasContent,
     handleLargePaste,
     removeLargePaste,
