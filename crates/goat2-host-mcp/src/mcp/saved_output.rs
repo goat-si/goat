@@ -1,5 +1,5 @@
 //! Keeps an answer that is over the caller's byte cap in a file of its thread, so the agent can read
-//! what the cut envelope leaves out ([super::outbound::tool_result_with_saved]).
+//! what the cut envelope leaves out ([super::outbound::tool_result_saving]).
 //!
 //! Only an agent of a thread on this machine gets a file: an outside client or a remote caller could
 //! not open it and learns no path. Private answers get none ([is_private_path]), and neither does a
