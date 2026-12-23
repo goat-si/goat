@@ -86,7 +86,7 @@ Common patterns for `goat_screen_run` cells against `screen.tab()`, `screen.app(
 ## Controls with the same label (`rowAnchor`, `nearLabel`)
 
 - `app.click({ name: "Delete", rowAnchor: "Bob" })` names the Delete button on the row that shows "Bob". `app.click({ name: "Edit", nearLabel: "Phone" })` names the Edit button nearest "Phone"; it has to be at least 8 points nearer than the next one, or the only one of the close ones in the label's column.
-- The text must match a whole label (any letter case) that appears once in the window. Take a full `app.observe()` first: a filtered or cut read cannot prove which control is meant.
+- The text must match a whole label (any letter case) that appears once in the window. Take a full `app.observe()` first: a filtered or cut read cannot prove which control is meant. After `waitForSettle` or `settle: true` observe again first, or pass `observeDiff: true`.
 - When an earlier step can change a list, such as typing into its filter, name the later targets in that list with `rowAnchor`: a number follows the control that looks the same.
 - When no single control is proven, the call is refused as `ambiguous_target` with nothing sent. They work in every app call that takes an element except `drag` and secret fills, and not on tabs.
 

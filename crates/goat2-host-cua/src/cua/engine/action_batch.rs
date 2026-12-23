@@ -906,6 +906,7 @@ impl CuaAppEngine {
         if self.batch_held_back(ctx) || inner.unconfirmed_stop_fence {
             return None;
         }
+        self.drain_revocations(inner);
         let key = Self::bound_key(ctx)?;
         Self::bound_window(inner, ctx).ok()?;
         let asked = Map::from_iter([("waitForSettle".to_owned(), json!(true))]);
