@@ -47,7 +47,7 @@ function follow(client: Parameters<typeof browserMemoryToneStore>[0]) {
   stops.push(store.subscribe(() => caps.push(browserWarmLimits(store.getSnapshot()).softCap)));
   return { caps, cap: () => browserWarmLimits(store.getSnapshot()).softCap };
 }
-const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+const settle = () => new Promise<void>((resolve) => queueMicrotask(() => queueMicrotask(resolve)));
 
 beforeEach(() => {
   delete window.goat2Desktop;
