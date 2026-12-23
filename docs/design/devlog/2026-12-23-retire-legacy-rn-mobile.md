@@ -36,7 +36,7 @@ compression to `crates/goat2-client-ffi/tests/zstd_secret_bypass.rs`, the acknow
   the waiver label before it judges a cut-off list. A head that moved during the check still fails first.
 - Ratchets removed: `mobile-file-lines-over-1000`, `mobile-unsafe-dynamic-imports`, `android-expoview-missing-layout`, and the
   two RN perf guards. Lowered: `frontend-layer-allowlist` 1866 to 90, `unwired-stub-placeholders` 16 to 11,
-  `deep-relative-package` 9 to 2, surface parity baseline 21 to 6.
+  `deep-relative-package` 9 to 0, surface parity baseline 21 to 6.
 - The UniFFI listener guard read only the RN module. It now reads `GoatPenCore` and `goat-pen-core` under `native/`.
 - `check-frontend-layers.py` lets an app leave the lattice only with its last file.
 

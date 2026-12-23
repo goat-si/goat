@@ -194,7 +194,7 @@
       "description": "Production files in packages/client-runtime that are not re-export shims (every statement export ... from another package): Part 13 countdown"
     },
     "deep-relative-package": {
-      "max": 2,
+      "max": 0,
       "description": "Relative import sites in production app and package code whose path lands in another package or app (use the package name): Part 13 countdown"
     },
     "lifted-v1-package-stale-files": {
