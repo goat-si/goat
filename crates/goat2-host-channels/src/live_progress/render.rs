@@ -115,6 +115,7 @@ fn label(phase: Phase, lang: Lang) -> &'static str {
             "Waiting for your answer in GOAT",
             "GOAT에서 답변을 기다리고 있어요",
         ),
+        Phase::WaitingHere => ("Waiting for your answer…", "답변을 기다리는 중…"),
     };
     match lang {
         Lang::En => en,

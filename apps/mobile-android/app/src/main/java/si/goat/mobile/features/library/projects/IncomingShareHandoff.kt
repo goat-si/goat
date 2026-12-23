@@ -123,6 +123,8 @@ object IncomingShareIntentInbox {
         context: Context,
         intent: Intent?,
         nowMs: Long = System.currentTimeMillis(),
+        /** What the share lost on its way here, for the new task to say. */
+        warnings: List<String> = emptyList(),
     ): IncomingShareDraft? {
         if (intent == null) return null
         val action = intent.action ?: return null
@@ -170,7 +172,7 @@ object IncomingShareIntentInbox {
             createdAtMs = nowMs,
             text = combinedText,
             attachments = attachments,
-            warnings = emptyList(),
+            warnings = warnings,
         )
         change { it + draft }
         copyFiles(context.applicationContext ?: context, draft, restored = false)

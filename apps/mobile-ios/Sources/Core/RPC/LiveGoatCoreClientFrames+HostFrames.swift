@@ -18,7 +18,7 @@ extension Notification.Name {
     public static let goatLiveStorageCleanupDidChange = Notification.Name("si.goat.native.liveStorageCleanupDidChange")
 }
 
-// MARK: - Exhaustive 85-HostFrame Discriminants (R-19C Parity)
+// MARK: - Exhaustive 87-HostFrame Discriminants (R-19C Parity)
 
 public enum HostFrameDomain: String, Sendable, Equatable, CaseIterable {
     case projects, threadGroups = "thread_groups", providers, inbox, attention, settings, cards, handshake
@@ -30,7 +30,7 @@ public enum HostFrameDomain: String, Sendable, Equatable, CaseIterable {
     case computerUse = "computer_use", clientPreferences = "client_preferences", liveView = "live_view", board
 }
 
-/// Exhaustive 86-variant `HostFrame` route discriminant (`crates/goat2-client-core/src/ingest/types.rs`).
+/// Exhaustive 87-variant `HostFrame` route discriminant (`crates/goat2-client-core/src/ingest/types.rs`).
 public enum HostFrameRouteKind: String, Sendable, Equatable, CaseIterable {
     case projects = "projects", threadGroups = "thread_groups", providers = "providers", inbox = "inbox"
     case attention = "attention", settings = "settings", cardsReset = "cards_reset", cardChanged = "card_changed"
@@ -49,6 +49,7 @@ public enum HostFrameRouteKind: String, Sendable, Equatable, CaseIterable {
     case phonePairingEnded = "phone_pairing_ended", phoneInviteEnded = "phone_invite_ended"
     case notificationDismissed = "notification_dismissed"
     case temporaryWebSessionAlert = "temporary_web_session_alert", phoneAlert = "phone_alert"
+    case pushSealKey = "push_seal_key"
     case vcsCommits = "vcs_commits", vcsDiff = "vcs_diff", vcsPatch = "vcs_patch"
     case vcsDiffFileContents = "vcs_diff_file_contents", checkpointRestore = "checkpoint_restore"
     case checkpointRedo = "checkpoint_redo", gitActionProgress = "git_action_progress"
@@ -82,7 +83,7 @@ public enum HostFrameRouteKind: String, Sendable, Equatable, CaseIterable {
         case .fleet, .fleetSummary, .fleetDelta: .fleet; case .fleetUsage, .fleetUsageDelta: .fleetUsage
         case .memoryStatus: .memory; case .usage: .usage; case .hostStatus: .hostStatus
         case .phones, .phonePairing, .phonePairingEnded, .phoneInviteEnded: .phones
-        case .notificationDismissed, .temporaryWebSessionAlert, .phoneAlert: .notifications
+        case .notificationDismissed, .temporaryWebSessionAlert, .phoneAlert, .pushSealKey: .notifications
         case .vcsCommits, .vcsDiff, .vcsPatch, .vcsDiffFileContents, .gitActionProgress, .vcsStatusChanged, .vcsBranchChanged: .vcs
         case .checkpointRestore, .checkpointRedo: .checkpoints; case .error, .ping, .clientPong, .commandResult: .protocolFrame
         case .botChanged, .botRemoved, .botWorkChanged: .bots; case .proactiveChanged: .proactive
@@ -360,6 +361,7 @@ public enum HostFrameRouter {
         case .phonePairingEnded: .phonePairingEnded; case .phoneInviteEnded: .phoneInviteEnded
         case .notificationDismissed: .notificationDismissed
         case .temporaryWebSessionAlert: .temporaryWebSessionAlert; case .phoneAlert: .phoneAlert
+        case .pushSealKey: .pushSealKey
         case .vcsCommits: .vcsCommits; case .vcsDiff: .vcsDiff; case .vcsPatch: .vcsPatch
         case .vcsDiffFileContents: .vcsDiffFileContents; case .checkpointRestore: .checkpointRestore
         case .checkpointRedo: .checkpointRedo; case .gitActionProgress: .gitActionProgress

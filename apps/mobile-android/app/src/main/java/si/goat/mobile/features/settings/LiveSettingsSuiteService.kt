@@ -22,11 +22,17 @@ import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
 import si.goat.mobile.core.transport.PersistedPairedHost
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.liveview.LiveViewHostRpc
+import si.goat.mobile.features.bots.LiveBotProfile
+import si.goat.mobile.features.settings.bot.BotConnectorBindings
 import si.goat.mobile.features.settings.bot.ChannelSupportStore
 import si.goat.mobile.features.settings.bot.PreferencesPendingChannelOAuthStore
+import si.goat.mobile.features.settings.bot.SettingsApprovalScope
+import si.goat.mobile.features.settings.bot.SettingsBotAlerts
+import si.goat.mobile.features.settings.bot.SettingsConnectorGrant
 import si.goat.mobile.features.settings.machines.EnvironmentDetailData
 import si.goat.mobile.features.settings.machines.EnvironmentUpdateReport
 import si.goat.mobile.features.settings.machines.HostLanConnectionsStore
+import si.goat.mobile.features.settings.machines.PhonePermissionStore
 import si.goat.mobile.features.settings.machines.WorktreeCleanupPatch
 import si.goat.mobile.features.settings.memory.SettingsMemoryCache
 import si.goat.mobile.features.settings.memory.SettingsMemoryStatusStore
@@ -117,12 +123,13 @@ internal class LiveSettingsSuiteService(
     private val confirmedHostTogglesByEnv = ConcurrentHashMap<String, ConcurrentHashMap<String, Boolean>>()
     private val lastHostSettingsRawByEnv = ConcurrentHashMap<String, String>()
     internal val beta17 = LiveSettingsBeta17State()
-    init { registerLiveBeta17Service(); AttachedLiveSettings.register(this); HostLanConnectionsStore.attach(); ChannelSupportStore.attach(); SettingsHostPermissionStore.attach(); SettingsMemoryStatusStore.attach() }
+    init { registerLiveBeta17Service(); AttachedLiveSettings.register(this); HostLanConnectionsStore.attach(); ChannelSupportStore.attach(); SettingsHostPermissionStore.attach(); PhonePermissionStore.attach(); SettingsMemoryStatusStore.attach() }
     internal val lastDirectFailureByEnv = ConcurrentHashMap<String, String>()
     internal val lastUpdateReportByEnv = ConcurrentHashMap<String, EnvironmentUpdateReport>()
     internal val channels = si.goat.mobile.features.settings.bot.BotChannelOperationsClient(::openBrowserUrl, { runtime.clockMs() }, PreferencesPendingChannelOAuthStore(contextProvider), ChannelSupportStore::current, ::performScopedRpc)
     internal val cachedFallbacksByBot = ConcurrentHashMap<String, List<BotFallbackEntry>>()
-    internal val cachedBotFastRoutingByKey = ConcurrentHashMap<String, Boolean>()
+    internal val confirmedFastRoutingByKey = ConcurrentHashMap<String, Pair<LiveBotProfile, JSONObject>>()
+    internal val confirmedBotAlertsByEnv = ConcurrentHashMap<String, Pair<JSONObject?, SettingsBotAlerts>>()
     internal val cachedBotExcludeSharedMemoryByKey = ConcurrentHashMap<String, Boolean>()
     internal val cachedBotInstructionsByKey = ConcurrentHashMap<String, String>()
     internal val cachedBotSessionThreadByKey = ConcurrentHashMap<String, String>()
@@ -134,7 +141,8 @@ internal class LiveSettingsSuiteService(
     internal val memoryCache = SettingsMemoryCache()
     internal val cachedConnectorsByEnv = ConcurrentHashMap<String, List<SettingsConnector>>()
     internal val cachedConnectorSurfaceHashByEnv = ConcurrentHashMap<String, ConcurrentHashMap<String, String>>()
-    internal val cachedBotConnectorAccessByEnv = ConcurrentHashMap<String, Map<String, Map<String, SettingsConnectorAccess>>>()
+    internal val cachedBotConnectorBindingsByEnv = ConcurrentHashMap<String, Map<String, BotConnectorBindings>>()
+    internal val cachedConnectorGrantsByEnv = ConcurrentHashMap<String, List<SettingsConnectorGrant>>()
     internal val selectedConnectorBotIdByEnv = ConcurrentHashMap<String, String>()
     internal val cachedConnectorOAuthUrlById = ConcurrentHashMap<String, String>()
     internal val cachedApprovalsByEnv = ConcurrentHashMap<String, List<SettingsConnectorApproval>>()
@@ -335,6 +343,7 @@ internal class LiveSettingsSuiteService(
                     SettingsControlIds.NOTIFICATIONS_NEEDS_YOU -> return applyHostNotificationsPatchImpl(envId, JSONObject().put("muteExemptNeedsYou", mutation.value))
                     SettingsControlIds.NOTIFICATIONS_ONLY_AWAY -> return applyHostNotificationsPatchImpl(envId, JSONObject().put("phoneOnlyWhenAway", mutation.value))
                 }
+                if (mutation.id == SettingsControlIds.GOAT_BOT_FAST_REPLIES) return applyFastRepliesImpl(envId, mutation.value)
                 desktopOnlyToggleMessageImpl(mutation.id)?.let { return desktopOnlyFailure(it) }
             }
             is SettingsMutation.Choose -> {
@@ -354,6 +363,7 @@ internal class LiveSettingsSuiteService(
                         return applyHostNotificationsPatchImpl(envId, JSONObject().put("heldEscalationSecs", secs))
                     }
                 }
+                if (mutation.id == SettingsControlIds.GOAT_BOT_ALERTS) return applyBotAlertsImpl(envId, mutation.index)
                 desktopOnlyChooseMessageImpl(mutation.id)?.let { return desktopOnlyFailure(it) }
                 if (mutation.id.startsWith(SettingsControlIds.CONNECTOR_ACCESS_PREFIX)) {
                     val access = SettingsConnectorAccess.entries.getOrNull(mutation.index) ?: return loadSnapshot()
@@ -367,16 +377,19 @@ internal class LiveSettingsSuiteService(
                         val approve = id.startsWith("connector.approve.")
                         return applyConnectorApprovalImpl(envId, id.removePrefix(if (approve) "connector.approve." else "connector.deny."), approve)
                     }
+                    id.startsWith(SettingsControlIds.CONNECTOR_ALWAYS_TARGET_PREFIX) ->
+                        return applyConnectorApprovalImpl(envId, id.removePrefix(SettingsControlIds.CONNECTOR_ALWAYS_TARGET_PREFIX), true, SettingsApprovalScope.ALWAYS_FOR_TARGET)
+                    id.startsWith(SettingsControlIds.CONNECTOR_ALWAYS_BOT_PREFIX) ->
+                        return applyConnectorApprovalImpl(envId, id.removePrefix(SettingsControlIds.CONNECTOR_ALWAYS_BOT_PREFIX), true, SettingsApprovalScope.ALWAYS_FOR_BOT)
+                    id.startsWith(SettingsControlIds.CONNECTOR_SIGN_OUT_PREFIX) -> return applyConnectorSignOutImpl(envId, id.removePrefix(SettingsControlIds.CONNECTOR_SIGN_OUT_PREFIX))
+                    id.startsWith(SettingsControlIds.CONNECTOR_GRANT_REVOKE_PREFIX) ->
+                        return applyConnectorGrantRevokeImpl(envId, id.removePrefix(SettingsControlIds.CONNECTOR_GRANT_REVOKE_PREFIX))
                     id.startsWith(SettingsControlIds.CONNECTOR_TOGGLE_PREFIX) -> return applyConnectorToggleImpl(envId, id.removePrefix(SettingsControlIds.CONNECTOR_TOGGLE_PREFIX))
                     id.startsWith(SettingsControlIds.CONNECTOR_RECONSENT_PREFIX) -> return applyConnectorReconsentOrOAuthImpl(envId, id.removePrefix(SettingsControlIds.CONNECTOR_RECONSENT_PREFIX))
                     id.startsWith(SettingsControlIds.CONNECTOR_OAUTH_LOGIN_PREFIX) -> return applyConnectorOAuthLoginImpl(envId, id.removePrefix(SettingsControlIds.CONNECTOR_OAUTH_LOGIN_PREFIX))
                     id.startsWith(SettingsControlIds.CONNECTOR_BOT_SELECT_PREFIX) -> {
                         val botId = id.removePrefix(SettingsControlIds.CONNECTOR_BOT_SELECT_PREFIX)
-                        if (envId != null && botId.isNotBlank()) {
-                            selectedConnectorBotIdByEnv[envId] = botId
-                            val accessMap = cachedBotConnectorAccessByEnv[envId]?.get(botId).orEmpty()
-                            cachedConnectorsByEnv[envId] = cachedConnectorsByEnv[envId].orEmpty().map { c -> accessMap[c.id]?.let { c.copy(access = it) } ?: c }
-                        }
+                        if (envId != null && botId.isNotBlank()) selectConnectorBotImpl(envId, botId)
                         return M4CResult.Success(buildSnapshotImpl())
                     }
                     id.startsWith(SettingsControlIds.GOAT_BOT_RESET_SESSION_PREFIX) ->
@@ -430,9 +443,11 @@ internal class LiveSettingsSuiteService(
         }
         id == SettingsControlIds.KEYBOARD_PROMPT_SUGGESTIONS -> PlannedHostRpc("update_settings", JSONObject().put("promptSuggestions", value)) { recordConfirmedHostToggle(envId, id, value) }
         id == SettingsControlIds.NOTIFICATIONS_BOT_ALERTS -> PlannedHostRpc("update_settings", JSONObject().put("goatBotAlerts", if (value) "needs_you" else "off")) { recordConfirmedHostToggle(envId, id, value) }
-        id == SettingsControlIds.GOAT_BOT_SESSION_ROUTING -> {
-            val botId = resolvedMainBotId(envId)
-            PlannedHostRpc("update_bot", JSONObject().put("botId", botId).put("fastRouting", JSONObject().put("enabled", !value))) { cachedBotFastRoutingByKey[botCacheKey(envId, botId)] = value }
+        // One setting on two pages. Each page once saved its own key, so a change writes both.
+        id == SettingsControlIds.THREAD_SHOW_GOAT_BOT || id == SettingsControlIds.GOAT_BOT_SHOW_THREADS -> {
+            localPrefsStore.putToggle(SettingsControlIds.THREAD_SHOW_GOAT_BOT, value)
+            localPrefsStore.putToggle(SettingsControlIds.GOAT_BOT_SHOW_THREADS, value)
+            null
         }
         id.startsWith(SettingsControlIds.GOAT_BOT_MEMORY_ISOLATE_PREFIX) -> {
             val botId = id.removePrefix(SettingsControlIds.GOAT_BOT_MEMORY_ISOLATE_PREFIX).ifBlank { resolvedMainBotId(envId) }

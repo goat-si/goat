@@ -167,13 +167,26 @@ internal fun goatBot(snapshot: SettingsSuiteSnapshot): SettingsPage {
                 add(
                     section(
                         SettingsControl.Toggle(
-                            id = SettingsControlIds.GOAT_BOT_SESSION_ROUTING,
-                            label = "Answer with the bot session",
-                            subtitle = "Use the bot session to understand and answer messages. Turn off to use reception first.",
-                            checked = prefs.sessionRouting,
-                            enabled = homeConnected && prefs.canEditModel,
+                            id = SettingsControlIds.GOAT_BOT_FAST_REPLIES,
+                            label = "Fast replies",
+                            subtitle = if (prefs.fastReplies == null) FAST_REPLIES_UNKNOWN else FAST_REPLIES_DETAIL,
+                            checked = prefs.fastReplies == true,
+                            enabled = homeConnected && prefs.canEditModel && prefs.fastReplies != null,
                         ),
                         title = "Messages",
+                    ),
+                )
+                add(
+                    section(
+                        SettingsControl.Choice(
+                            id = SettingsControlIds.GOAT_BOT_ALERTS,
+                            label = "Bot alerts",
+                            options = SettingsBotAlerts.entries.map { it.label },
+                            selectedIndex = SettingsBotAlerts.entries.indexOf(prefs.alerts),
+                            enabled = SettingsGoatBotLogic.canChangeAlerts(snapshot),
+                        ),
+                        title = "Bot alerts",
+                        footer = BOT_ALERTS_FOOTER,
                     ),
                 )
                 add(
@@ -365,19 +378,31 @@ internal fun connectors(snapshot: SettingsSuiteSnapshot): SettingsPage {
     val sections = buildList {
         if (snapshot.connectorApprovals.isNotEmpty()) {
             val approvalControls = snapshot.connectorApprovals.flatMap { approval ->
-                listOf(
-                    SettingsControl.Action(
-                        id = "connector.approve.${approval.id}",
-                        label = SettingsConnectorsLogic.approveButtonLabel(approval),
-                        subtitle = SettingsConnectorsLogic.approvalSubtitle(approval),
-                    ),
-                    SettingsControl.Action(
-                        id = "connector.deny.${approval.id}",
-                        label = "Deny",
-                        subtitle = SettingsConnectorsLogic.approvalTitle(approval),
-                        destructive = true,
-                    ),
-                )
+                buildList {
+                    add(
+                        SettingsControl.Action(
+                            id = "connector.approve.${approval.id}",
+                            label = SettingsConnectorsLogic.approveButtonLabel(approval),
+                            subtitle = SettingsConnectorsLogic.approvalSubtitle(approval),
+                        ),
+                    )
+                    SettingsConnectorsLogic.standingChoices(approval).forEach { (scope, label) ->
+                        val prefix = if (scope == SettingsApprovalScope.ALWAYS_FOR_BOT) {
+                            SettingsControlIds.CONNECTOR_ALWAYS_BOT_PREFIX
+                        } else {
+                            SettingsControlIds.CONNECTOR_ALWAYS_TARGET_PREFIX
+                        }
+                        add(SettingsControl.Action(id = prefix + approval.id, label = label, subtitle = approval.name))
+                    }
+                    add(
+                        SettingsControl.Action(
+                            id = "connector.deny.${approval.id}",
+                            label = "Deny",
+                            subtitle = SettingsConnectorsLogic.approvalTitle(approval),
+                            destructive = true,
+                        ),
+                    )
+                }
             }
             add(section(*approvalControls.toTypedArray(), title = "Pending owner approvals"))
         }
@@ -407,7 +432,7 @@ internal fun connectors(snapshot: SettingsSuiteSnapshot): SettingsPage {
                         id = SettingsControlIds.CONNECTOR_ACCESS_PREFIX + connector.id,
                         label = "${connector.name} access",
                         options = SettingsConnectorAccess.entries.map { it.label },
-                        selectedIndex = selected(SettingsConnectorAccess.entries, connector.access),
+                        selectedIndex = if (connector.accessKnown) SettingsConnectorAccess.entries.indexOf(connector.access) else -1,
                     ),
                 )
             }

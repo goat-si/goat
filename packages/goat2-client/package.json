@@ -460,10 +460,6 @@
       "types": "./src/shared/semver.ts",
       "import": "./src/shared/semver.ts"
     },
-    "./source-control": {
-      "types": "./src/shared/sourceControl.ts",
-      "import": "./src/shared/sourceControl.ts"
-    },
     "./release-resource": {
       "types": "./src/shared/releaseResource.ts",
       "import": "./src/shared/releaseResource.ts"
@@ -743,6 +739,18 @@
     "./genui": {
       "types": "./src/genui/index.ts",
       "import": "./src/genui/index.ts"
+    },
+    "./card-sync": {
+      "types": "./src/cardSync.ts",
+      "import": "./src/cardSync.ts"
+    },
+    "./session-host-client": {
+      "types": "./src/hostClient/session.ts",
+      "import": "./src/hostClient/session.ts"
+    },
+    "./shell-persist-throttle": {
+      "types": "./src/shellPersistThrottle.ts",
+      "import": "./src/shellPersistThrottle.ts"
     },
     "./control-media-envelope": {
       "types": "./src/controlMediaEnvelope.ts",

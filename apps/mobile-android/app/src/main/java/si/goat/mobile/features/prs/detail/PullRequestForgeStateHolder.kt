@@ -16,16 +16,26 @@ import si.goat.mobile.features.prs.LivePullRequestCoreCalls
 import si.goat.mobile.features.prs.LivePullRequestCoreCalls.PullRequestAssigneeCandidate
 import si.goat.mobile.features.prs.LivePullRequestCoreCalls.PullRequestAssigneeCandidateList
 import si.goat.mobile.features.prs.LivePullRequestCoreCalls.PullRequestCheckLogResult
-import si.goat.mobile.features.prs.LivePullRequestCoreCalls.PullRequestDeploymentSummary
 import si.goat.mobile.features.prs.LivePullRequestCoreCalls.PullRequestMilestoneCandidate
 import si.goat.mobile.features.prs.LivePullRequestCoreCalls.PullRequestMilestoneCandidateList
 import si.goat.mobile.features.prs.data.PullRequestCheck
+import si.goat.mobile.features.prs.data.PullRequestDeployments
+import si.goat.mobile.features.prs.data.PullRequestDispatchWorkflow
+import si.goat.mobile.features.prs.data.PullRequestForgeAction
+import si.goat.mobile.features.prs.data.PullRequestPendingDeployment
 import si.goat.mobile.features.prs.data.PullRequestRef
 import si.goat.mobile.features.prs.data.PullRequestUpdateInput
+import si.goat.mobile.features.prs.data.PullRequestWorkflowJob
+import si.goat.mobile.features.prs.data.PullRequestWorkflowRun
+import si.goat.mobile.features.prs.data.PullRequestWorkflowRuns
+import si.goat.mobile.features.prs.loadPullRequestDeploymentPage
+import si.goat.mobile.features.prs.loadPullRequestWorkflowRuns
 
 /** The host calls behind the Manage sheet, answered by the existing [LivePullRequestCoreCalls] methods. */
 internal interface PullRequestForgeCalls {
-    suspend fun deployments(ref: PullRequestRef): CoreValueResult<List<PullRequestDeploymentSummary>>
+    suspend fun deployments(ref: PullRequestRef): CoreValueResult<PullRequestDeployments>
+    suspend fun workflowRuns(ref: PullRequestRef, runId: Long?, includeWorkflows: Boolean): CoreValueResult<PullRequestWorkflowRuns>
+    suspend fun runAction(ref: PullRequestRef, action: PullRequestForgeAction): CoreValueResult<Unit>
     suspend fun checkLog(ref: PullRequestRef, checkUrl: String): CoreValueResult<PullRequestCheckLogResult>
     suspend fun assignees(ref: PullRequestRef, query: String): CoreValueResult<PullRequestAssigneeCandidateList>
     suspend fun setAssignee(ref: PullRequestRef, login: String, assigned: Boolean): CoreValueResult<Unit>
@@ -47,7 +57,10 @@ internal fun pullRequestForgeCallsFor(client: GoatCoreClient): PullRequestForgeC
             return live?.let { block(it) } ?: hostCallNotAttached()
         }
 
-        override suspend fun deployments(ref: PullRequestRef) = call { it.loadPullRequestDeployments(ref) }
+        override suspend fun deployments(ref: PullRequestRef) = call { it.loadPullRequestDeploymentPage(ref) }
+        override suspend fun workflowRuns(ref: PullRequestRef, runId: Long?, includeWorkflows: Boolean) =
+            call { it.loadPullRequestWorkflowRuns(ref, runId, includeWorkflows) }
+        override suspend fun runAction(ref: PullRequestRef, action: PullRequestForgeAction) = call { it.runForgeAction(ref, action) }
         override suspend fun checkLog(ref: PullRequestRef, checkUrl: String) = call { it.loadPullRequestCheckLog(ref, checkUrl) }
         override suspend fun assignees(ref: PullRequestRef, query: String) = call { it.loadPullRequestAssigneeCandidates(ref, query) }
         override suspend fun setAssignee(ref: PullRequestRef, login: String, assigned: Boolean) =
@@ -60,7 +73,9 @@ internal fun pullRequestForgeCallsFor(client: GoatCoreClient): PullRequestForgeC
     }
 }
 
-internal enum class PullRequestForgePage { HOME, BASE, ASSIGNEES, MILESTONE, DEPLOYMENTS, CHECKS, CHECK_LOG }
+internal enum class PullRequestForgePage {
+    HOME, BASE, ASSIGNEES, MILESTONE, DEPLOYMENTS, CHECKS, CHECK_LOG, WORKFLOWS, WORKFLOW_RUN, DISPATCH, DISPATCH_FORM,
+}
 
 internal data class PullRequestForgeUiState(
     /** Null while the sheet is closed. */
@@ -75,10 +90,23 @@ internal data class PullRequestForgeUiState(
     val milestones: List<PullRequestMilestoneCandidate> = emptyList(),
     /** The host sent only part of the list; searching finds the rest. */
     val isTruncated: Boolean = false,
-    val deployments: List<PullRequestDeploymentSummary> = emptyList(),
+    val deployments: PullRequestDeployments? = null,
+    /** The waiting deployment whose review dialog is open. */
+    val reviewing: PullRequestPendingDeployment? = null,
+    val runs: List<PullRequestWorkflowRun> = emptyList(),
+    val run: PullRequestWorkflowRun? = null,
+    val jobs: List<PullRequestWorkflowJob> = emptyList(),
+    val confirmsCancel: Boolean = false,
+    val workflows: List<PullRequestDispatchWorkflow> = emptyList(),
+    val workflow: PullRequestDispatchWorkflow? = null,
+    val workflowInputs: Map<String, String> = emptyMap(),
     val check: PullRequestCheck? = null,
     val checkLog: PullRequestCheckLogResult? = null,
 )
+
+/** Every required input of the chosen workflow has a value or a default. */
+internal val PullRequestForgeUiState.workflowReady: Boolean
+    get() = workflow != null && workflow.inputs.all { !it.required || it.defaultValue != null || !workflowInputs[it.name].isNullOrBlank() }
 
 /** State of the Manage sheet of one pull request. [onChanged] runs after a write, so the detail reads again. */
 internal class PullRequestForgeStateHolder(
@@ -109,6 +137,8 @@ internal class PullRequestForgeStateHolder(
     fun back() = when (_uiState.value.page) {
         null, PullRequestForgePage.HOME -> close()
         PullRequestForgePage.CHECK_LOG -> show(PullRequestForgePage.CHECKS)
+        PullRequestForgePage.WORKFLOW_RUN, PullRequestForgePage.DISPATCH -> open(PullRequestForgePage.WORKFLOWS)
+        PullRequestForgePage.DISPATCH_FORM -> open(PullRequestForgePage.DISPATCH)
         else -> show(PullRequestForgePage.HOME)
     }
 
@@ -149,9 +179,18 @@ internal class PullRequestForgeStateHolder(
                     calls.assignees(target, query).show { copy(assignees = it.candidates, isTruncated = it.truncated) }
                 PullRequestForgePage.MILESTONE ->
                     calls.milestones(target, query).show { copy(milestones = it.candidates, isTruncated = it.truncated) }
-                PullRequestForgePage.DEPLOYMENTS -> calls.deployments(target).show { copy(deployments = it) }
+                PullRequestForgePage.DEPLOYMENTS -> calls.deployments(target).show { copy(deployments = it, isTruncated = it.truncated) }
+                PullRequestForgePage.WORKFLOWS ->
+                    calls.workflowRuns(target, runId = null, includeWorkflows = false).show { copy(runs = it.runs, isTruncated = it.truncated) }
+                PullRequestForgePage.WORKFLOW_RUN -> state.run?.let { run ->
+                    calls.workflowRuns(target, run.id, includeWorkflows = false).show { answer ->
+                        copy(run = answer.runs.firstOrNull { it.id == run.id } ?: run, jobs = answer.jobs)
+                    }
+                }
+                PullRequestForgePage.DISPATCH -> calls.workflowRuns(target, runId = null, includeWorkflows = true)
+                    .show { copy(workflows = it.workflows.orEmpty(), isTruncated = it.truncated) }
                 PullRequestForgePage.CHECK_LOG -> state.check?.url?.let { url -> calls.checkLog(target, url).show { copy(checkLog = it) } }
-                PullRequestForgePage.HOME, PullRequestForgePage.CHECKS, null -> Unit
+                PullRequestForgePage.HOME, PullRequestForgePage.CHECKS, PullRequestForgePage.DISPATCH_FORM, null -> Unit
             }
             _uiState.update { it.copy(isLoading = false) }
         }
@@ -184,8 +223,60 @@ internal class PullRequestForgeStateHolder(
         write({ calls.setBaseBranch(it, branch) }) { PullRequestForgeUiState(page = PullRequestForgePage.HOME) }
     }
 
+    fun openRun(run: PullRequestWorkflowRun) {
+        show(PullRequestForgePage.WORKFLOW_RUN)
+        _uiState.update { it.copy(run = run) }
+        load()
+    }
+
+    fun askToCancel(asks: Boolean) = _uiState.update { it.copy(confirmsCancel = asks) }
+
+    fun cancelRun(headSha: String) {
+        val run = _uiState.value.run ?: return
+        askToCancel(false)
+        write({ calls.runAction(it, PullRequestForgeAction.CancelRun(headSha, run.id)) }, thenReload = true) { this }
+    }
+
+    fun openWorkflow(workflow: PullRequestDispatchWorkflow) {
+        show(PullRequestForgePage.DISPATCH_FORM)
+        val defaults = workflow.inputs.mapNotNull { field -> field.defaultValue?.let { field.name to it } }.toMap()
+        _uiState.update { it.copy(workflow = workflow, workflowInputs = defaults) }
+    }
+
+    /** The computer takes at most 1024 characters on one line for an input. */
+    fun setWorkflowInput(name: String, value: String) = _uiState.update { state ->
+        state.copy(workflowInputs = state.workflowInputs + (name to value.filterNot(Char::isISOControl).take(MAX_INPUT)))
+    }
+
+    fun runWorkflow(headSha: String) {
+        val state = _uiState.value
+        val workflow = state.workflow?.takeIf { state.workflowReady } ?: return
+        // A field left empty is not sent, unless emptying it replaces a default.
+        val inputs = workflow.inputs.mapNotNull { field ->
+            state.workflowInputs[field.name]?.takeIf { it.isNotEmpty() || field.defaultValue != null }?.let { field.name to it }
+        }.toMap()
+        write({ calls.runAction(it, PullRequestForgeAction.DispatchWorkflow(headSha, workflow.id, inputs)) }, thenReload = true) {
+            PullRequestForgeUiState(page = PullRequestForgePage.WORKFLOWS)
+        }
+    }
+
+    fun reviewDeployment(pending: PullRequestPendingDeployment?) = _uiState.update { it.copy(reviewing = pending) }
+
+    /** For the head the list was read for: when newer commits arrive while the dialog is open, the computer refuses it. */
+    fun submitDeploymentReview(approve: Boolean, comment: String) {
+        val pending = _uiState.value.reviewing ?: return
+        val headSha = _uiState.value.deployments?.headSha ?: return
+        reviewDeployment(null)
+        val action = PullRequestForgeAction.ReviewDeployment(
+            headSha, pending.runId, listOf(pending.environmentId), approve, comment.trim().take(MAX_INPUT),
+        )
+        write({ calls.runAction(it, action) }, thenReload = true) { this }
+    }
+
     private fun write(
         send: suspend (PullRequestRef) -> CoreValueResult<Unit>,
+        /** The forge answers with nothing, so the page is read again to show what it did. */
+        thenReload: Boolean = false,
         applied: PullRequestForgeUiState.() -> PullRequestForgeUiState,
     ) {
         val target = ref ?: return
@@ -199,7 +290,10 @@ internal class PullRequestForgeStateHolder(
             _uiState.update { it.copy(isSaving = false) }
             when (result) {
                 is CoreValueResult.Success -> {
-                    if (stillOpen) _uiState.update { it.applied() }
+                    if (stillOpen) {
+                        _uiState.update { it.applied() }
+                        if (thenReload) load()
+                    }
                     onChanged()
                 }
                 is CoreValueResult.Failure -> if (stillOpen) {
@@ -214,5 +308,6 @@ internal class PullRequestForgeStateHolder(
     private companion object {
         const val SEARCH_DELAY_MS = 250L
         const val MAX_QUERY = 100
+        const val MAX_INPUT = 1024
     }
 }

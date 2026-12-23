@@ -1225,6 +1225,7 @@ export type * from "./PullRequestViewerPermissions.ts";
 export type * from "./PullRequestWatchPolicy.ts";
 export type * from "./PullRequestWatchWakeMode.ts";
 export type * from "./PullRequestWorkflowRuns.ts";
+export type * from "./PushSealKeyMaterial.ts";
 export type * from "./QueuedInput.ts";
 export type * from "./QuietHoursSettings.ts";
 export type * from "./RemoteCardCursor.ts";

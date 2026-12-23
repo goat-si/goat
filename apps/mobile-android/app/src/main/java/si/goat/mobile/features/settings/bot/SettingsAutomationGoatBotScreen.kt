@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
@@ -24,6 +26,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
@@ -279,14 +282,42 @@ internal fun SettingsGoatBotScreen(
                 item {
                     AutomationInsetSection(title = stringResource(R.string.settings_suite_messages)) {
                         AutomationToggleRow(
-                            label = "Answer with the bot session",
-                            subtitle = "Use the bot session to understand and answer messages. Turn off to use reception first.",
-                            checked = prefs.sessionRouting,
-                            enabled = homeConnected && prefs.canEditModel && !state.isMutating,
+                            label = "Fast replies",
+                            subtitle = if (prefs.fastReplies == null) FAST_REPLIES_UNKNOWN else FAST_REPLIES_DETAIL,
+                            checked = prefs.fastReplies == true,
+                            enabled = homeConnected && prefs.canEditModel && prefs.fastReplies != null && !state.isMutating,
                             onCheckedChange = {
-                                viewModel.apply(SettingsMutation.Toggle(SettingsControlIds.GOAT_BOT_SESSION_ROUTING, it))
+                                viewModel.apply(SettingsMutation.Toggle(SettingsControlIds.GOAT_BOT_FAST_REPLIES, it))
                             },
                         )
+                    }
+                }
+                item {
+                    val alertsEnabled = SettingsGoatBotLogic.canChangeAlerts(snapshot) && !state.isMutating
+                    AutomationInsetSection(title = "Bot alerts", footer = BOT_ALERTS_FOOTER) {
+                        Column(Modifier.selectableGroup()) {
+                            SettingsBotAlerts.entries.forEachIndexed { index, choice ->
+                                if (index > 0) HorizontalDivider(color = colors.divider)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = GoatTokens.MinTouchTarget)
+                                        .selectable(prefs.alerts == choice, enabled = alertsEnabled, role = Role.RadioButton) {
+                                            viewModel.apply(SettingsMutation.Choose(SettingsControlIds.GOAT_BOT_ALERTS, index))
+                                        }
+                                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    RadioButton(selected = prefs.alerts == choice, onClick = null, enabled = alertsEnabled)
+                                    Text(
+                                        localizedSettingsText(choice.label),
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = colors.foreground,
+                                        modifier = Modifier.padding(start = 12.dp),
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
                 item {

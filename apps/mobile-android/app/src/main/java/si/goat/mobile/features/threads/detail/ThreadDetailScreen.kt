@@ -250,19 +250,23 @@ fun ThreadDetailScreen(
             onForkNewWorktree = resolvedOnOpenThread?.let { open ->
                 { runId ->
                     vmScope.launch {
-                        val (result, createdId) = forkIntoNewWorktree(coreClient, threadKey, runId)
+                        val (result, createdId) = forkIntoNewWorktree(coreClient, feedController.extras.threadKeyOfRun(runId), runId)
                         if (createdId != null) open(createdId) else actionResultFeedback(result)?.let(viewModel::showFeedback)
                     }
                 }
             },
             onOpenBoard = { wave11f.openBoard() },
             onOpenAutomation = openAutomationSettings(navigator),
-            onApprovePlan = {
-                feedController.sendPlanDecision("Approved. Please proceed with the plan.", viewModel.uiState.value.composerSelection)
+            onApprovePlan = { itemId ->
+                feedController.extras.decidePlan(itemId, ThreadPlanDecision.APPROVED) {
+                    feedController.sendPlanDecision("Approved. Please proceed with the plan.", viewModel.uiState.value.composerSelection)
+                }
             },
-            onRevisePlan = { _, feedback ->
+            onRevisePlan = { itemId, feedback ->
                 val prompt = if (feedback.isBlank()) "Please reject this plan and propose an alternative." else "Please revise the plan:\n$feedback"
-                feedController.sendPlanDecision(prompt, viewModel.uiState.value.composerSelection)
+                feedController.extras.decidePlan(itemId, if (feedback.isBlank()) ThreadPlanDecision.REJECTED else ThreadPlanDecision.REVISED) {
+                    feedController.sendPlanDecision(prompt, viewModel.uiState.value.composerSelection)
+                }
             },
             onSavePlanToWorkspace = { relPath, md ->
                 saveProposedPlanToWorkspaceRpc(coreClient, environmentId, rawId, workspaceRoot.orEmpty(), relPath, md)
@@ -371,6 +375,8 @@ private fun ThreadFeedPane(
     modifier: Modifier = Modifier,
 ) {
     val feed by feedController.uiState.collectAsStateWithLifecycle()
+    val extras by feedController.extras.state.collectAsStateWithLifecycle()
+    val resources = LocalContext.current.resources
     val overlayFlow = remember(viewModel) {
         viewModel.uiState
             .map {
@@ -449,13 +455,34 @@ private fun ThreadFeedPane(
                 viewModel.updateDraftText("Please fix this visual rendering error:\n$errorText")
             },
             mathRenderingEnabled = true,
+            onFollowUp = { text ->
+                val now = feedController.uiState.value
+                // An open request is answered first, so the words wait in the composer (web ThreadColumn.tsx:358-373).
+                if (now.approval != null || now.question != null) {
+                    viewModel.updateDraftText(listOf(viewModel.uiState.value.draftText.trimEnd(), text.trim()).filter(String::isNotEmpty).joinToString("\n"))
+                    viewModel.showFeedback(resources.getString(R.string.b24f_follow_up_waits))
+                } else feedController.extras.sendFollowUp(text, onResult = { actionResultFeedback(it)?.let(viewModel::showFeedback) }) {
+                    feedController.sendPlanDecision(it, viewModel.uiState.value.composerSelection)
+                }
+            },
+            onComposerPrefill = { draft ->
+                val current = viewModel.uiState.value
+                val isFree = current.draftText.isBlank() && current.attachments.isEmpty()
+                if (isFree) viewModel.updateDraftText(draft) else viewModel.showFeedback(resources.getString(R.string.b24f_draft_first))
+                isFree
+            },
         )
+    }
+    val preparationActions = extras.preparation?.let { state ->
+        PreparationActions(state, enabled = online && feed.canOperateThread, onRetry = feedController.extras::retryPreparation)
     }
     ProvideRichContent(richScope) {
         val chips = visiblePreviewChips(wave11f)
         val hasFloatingBottomControl = effectiveSubagentPill != null || showJumpToBottom || chips.isNotEmpty()
         Column(modifier = modifier) {
-            ThreadWorktreeSetupSlot(feed = feed, controller = feedController, controlCoordinator = controlCoordinator)
+            CompositionLocalProvider(LocalPreparationActions provides preparationActions) {
+                ThreadWorktreeSetupSlot(feed = feed, controller = feedController, controlCoordinator = controlCoordinator)
+            }
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 ThreadFeedList(
                     hasFloatingChips = hasFloatingBottomControl,
@@ -466,6 +493,7 @@ private fun ThreadFeedPane(
                     listState = listState,
                     streamingState = framePacedStreamState,
                     actions = feedActions,
+                    extras = extras,
                 )
 
                 if (effectiveSubagentPill != null || showJumpToBottom) {
@@ -537,11 +565,15 @@ private fun ThreadFeedPane(
                             .padding(horizontal = 12.dp, vertical = 8.dp),
                     )
                 }
-                val messages = remember(feed.rows) {
-                    feed.rows.asReversed().mapNotNull { (it as? ThreadFeedRow.Message)?.message?.item }
-                }
-                Wave11FFeedOverlays(wave11f, messages, listState, chips) { id ->
-                    feed.rows.asReversed().indexOfFirst { it is ThreadFeedRow.Message && it.message.item.id == id }
+                // Find also reads the messages a closed fold hides, and opens the fold to show one.
+                val messages = remember(feed.rows, extras.messages) { findableMessages(feed.rows, extras.messages) }
+                Wave11FFeedOverlays(
+                    wave11f, messages, listState, chips,
+                    hasOlderHistory = feed.hasMoreHistory, isLoadingOlder = feed.olderHistory == ThreadOlderHistory.LOADING, onLoadOlder = feedController::loadOlderHistory,
+                ) { id ->
+                    val index = feed.rows.asReversed().indexOfFirst { it is ThreadFeedRow.Message && it.message.item.id == id }
+                    if (index < 0) uiScope.launch { feedController.findMessageRow(id)?.let { listState.animateScrollToItem(it) } }
+                    index
                 }
             }
 

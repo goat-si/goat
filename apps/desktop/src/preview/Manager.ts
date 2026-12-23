@@ -97,6 +97,7 @@ export const createPreviewManager = (
   options?: {
     readonly artifacts?: PreviewArtifactPort;
     readonly backgroundThrottling?: BackgroundThrottlingController;
+    readonly popupPreload?: string;
     readonly onPersonDialog?: (presentation: JavaScriptDialogPresentation) => void;
     /** #5783: the person's Leave/Cancel answer to a person-owned tab's beforeunload. */
     readonly onBeforeUnload?: BeforeUnloadPrompt;
@@ -236,6 +237,7 @@ export const createPreviewManager = (
     input,
     screencast,
     mainWindow: () => currentMainWindow,
+    popupPreload: options?.popupPreload,
     popupRegistry: createManagedPopupRegistry({
       onRegister: (record) => recordPopupWebContents(record.openerTabId, record.webContents.id),
       onUnregister: (popupTabId) => oopifRouter.clearTab(popupTabId),
@@ -461,6 +463,7 @@ export const createPreviewManager = (
       answerJavaScriptDialog: (tabId, answer) => tabs.answerJavaScriptDialog(tabId, answer),
       hasOpenDialog: (tabId) => tabs.hasOpenDialog(tabId),
       waitForDialogOpen: (tabId) => tabs.waitForDialogOpen(tabId),
+      waitForDialogClosed: (tabId) => tabs.waitForDialogClosed(tabId),
       observedDialog: (tabId) => tabs.observedDialog(tabId),
       recentAlerts: (tabId) => tabs.recentAlerts(tabId),
       readCookies: async (tabId) => {
@@ -786,6 +789,23 @@ export const createPreviewManager = (
     recordings.clearListeners();
   };
 
+  /** True while an agent, and no person, controls the guest. Contents that are neither a tab nor a popup count as agent-controlled. */
+  const isAgentControlledWebContents = (webContentsId: number): boolean => {
+    const tabId = store.tabIdForWebContents(webContentsId);
+    const popup = tabId === null ? tabs.listPopups().find((entry) => entry.webContents.id === webContentsId) : undefined;
+    const owners = tabId !== null ? [tabId] : popup ? [popup.tabId, popup.openerTabId] : null;
+    if (owners === null) return true;
+    const controllerOf = (id: string) => store.get().get(id)?.controller;
+    if (owners.some((id) => input.isHumanControlling(id) || input.isExplicitHumanTakeover(id) || controllerOf(id) === "human")) return false;
+    return owners.some((id) => automation.isAgentTab(id) || controllerOf(id) === "agent");
+  };
+  /** Whether an agent controls a tab or popup that shows this origin; with no origin, any tab or popup. */
+  const isAgentControlledOrigin = (origin: string | null): boolean => {
+    const guests = [...store.get().values()].flatMap((tab) => (tab.webContentsId === null ? [] : [port.fromId(tab.webContentsId)]));
+    return [...guests, ...tabs.listPopups().map((popup) => popup.webContents)].some(
+      (wc) => wc && !wc.isDestroyed() && isAgentControlledWebContents(wc.id) && (origin === null || URL.parse(wc.getURL())?.origin === origin),
+    );
+  };
   return {
     setMainWindow,
     /** The page that may drive the manager (ipc.ts refuses every other sender). */
@@ -896,16 +916,8 @@ export const createPreviewManager = (
       }
       return false;
     },
-    /** True while an agent, and no person, controls the guest. Contents that are neither a tab nor a popup count as agent-controlled. */
-    isAgentControlledWebContents: (webContentsId: number): boolean => {
-      const tabId = store.tabIdForWebContents(webContentsId);
-      const popup = tabId === null ? tabs.listPopups().find((entry) => entry.webContents.id === webContentsId) : undefined;
-      const owners = tabId !== null ? [tabId] : popup ? [popup.tabId, popup.openerTabId] : null;
-      if (owners === null) return true;
-      const controllerOf = (id: string) => store.get().get(id)?.controller;
-      if (owners.some((id) => input.isHumanControlling(id) || input.isExplicitHumanTakeover(id) || controllerOf(id) === "human")) return false;
-      return owners.some((id) => automation.isAgentTab(id) || controllerOf(id) === "agent");
-    },
+    isAgentControlledWebContents,
+    isAgentControlledOrigin,
     agentDownloadThreadId: (webContentsId: number): string | null => {
       const tabId = store.tabIdForWebContents(webContentsId);
       if (tabId !== null) {

@@ -212,11 +212,11 @@ private fun rememberMachineGroups(
     val groups by controller.groupsState.collectAsStateWithLifecycle()
     val hasGroups = groups.groups.isNotEmpty()
     // Most machines have no group, and then no card is needed.
-    val cards = remember(state.allThreads, state.metadataByThreadId, access.routes, hasGroups) {
+    val cards = remember(state.allThreads, state.metadataByThreadId, access.routes, hasGroups, state.showGoatBotThreads) {
         if (!hasGroups) {
             emptyList()
         } else {
-            val hidden = threadsHiddenUnderBots(state.allThreads, state.metadataByThreadId, bots())
+            val hidden = threadsHiddenUnderBots(state.allThreads, state.metadataByThreadId, bots(), state.showGoatBotThreads)
             threadGroupCards(state.allThreads, state.metadataByThreadId, environmentId, access, hidden)
         }
     }

@@ -72,6 +72,8 @@ pnpm --filter @goat2/web test
 
 When touching `pen/`, also run `(cd pen && go vet ./... && go test -count=1 ./...)`.
 
+- **File size guidance:** Do not create new god files (multi-thousand-line monoliths); keep new modules cohesive within `pnpm check:ratchets`. Existing files around ~1,000 lines are readable as-is—avoid mechanical file-splitting churn unless a file is genuinely growing into a monolith.
+
 On Linux with glibc older than 2.38 (Ubuntu 22.04, Debian 12), add `--features goat2-host/semantic-onnx-dynamic` to the
 cargo commands above that build goat2-host (`cargo check --workspace`, `cargo test -p goat2-host`); the README's
 "Build & test" section explains why and how to run the ONNX inference tests there.

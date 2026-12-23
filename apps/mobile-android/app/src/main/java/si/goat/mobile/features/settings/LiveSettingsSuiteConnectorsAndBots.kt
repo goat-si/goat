@@ -16,7 +16,14 @@ import si.goat.mobile.features.bots.GoatBotRosterClient
 import si.goat.mobile.features.settings.bot.BotChannelOutcome
 import si.goat.mobile.features.settings.bot.ChannelSupport
 import si.goat.mobile.features.settings.bot.channelsHomeComputer
+import si.goat.mobile.features.settings.bot.BotConnectorBindings
 import si.goat.mobile.features.settings.bot.BotProfileDraft
+import si.goat.mobile.features.settings.bot.CONNECTOR_MOBILE_SCHEMES
+import si.goat.mobile.features.settings.bot.ConnectorOAuthReturns
+import si.goat.mobile.features.settings.bot.FAST_REPLIES_UNKNOWN
+import si.goat.mobile.features.settings.bot.SettingsApprovalScope
+import si.goat.mobile.features.settings.bot.SettingsBotAlerts
+import si.goat.mobile.features.settings.bot.connectorAccessOf
 import si.goat.mobile.features.settings.bot.botHasPatch
 import kotlinx.coroutines.delay
 import si.goat.mobile.features.settings.pages.ComputerThemeChoice
@@ -111,6 +118,55 @@ internal fun LiveSettingsSuiteService.buildUpdateBotProfileCallImpl(
     }
 }
 
+/** The computer whose bot and alert settings the GOAT Bot page shows and changes. */
+internal fun LiveSettingsSuiteService.botPageEnvironmentImpl(targetEnvId: String?): String? {
+    val hosts = runtime.workspaceFlow.value.hosts
+    return chosenHomeEnvId ?: targetEnvId ?: hosts.firstOrNull { it.isOnline || runtime.isConnected(it.id) }?.id ?: hosts.firstOrNull()?.id
+}
+
+/**
+ * The fast reply settings the computer reports for a bot; empty when it has none. Null when this phone cannot know them:
+ * a computer that relays its Hub's bots leaves them out (phone_roster.rs trimmed_profile).
+ */
+internal fun LiveSettingsSuiteService.fastRoutingImpl(envId: String?, botId: String): JSONObject? {
+    if (envId == null || !runtime.isDirectlyConnected(envId)) return null
+    val profile = runtime.frames.botRoster.machines.value[envId]?.profiles?.get(botId) ?: return null
+    // A confirmed change counts until the computer sends the bot again.
+    confirmedFastRoutingByKey[botCacheKey(envId, botId)]?.let { (seen, config) -> if (seen === profile) return config }
+    return profile.fastRouting ?: JSONObject()
+}
+
+/** Turns fast replies on or off. The computer replaces the whole setting, so everything else in it is sent back as it was. */
+internal suspend fun LiveSettingsSuiteService.applyFastRepliesImpl(envId: String?, enabled: Boolean): M4CResult<SettingsSuiteSnapshot> {
+    val home = botPageEnvironmentImpl(envId)
+    val botId = resolvedMainBotId(home)
+    val current = fastRoutingImpl(home, botId)
+    if (home == null || current == null) {
+        return M4CResult.Failure(M4CServiceError.ValidationFailed(FAST_REPLIES_UNKNOWN))
+    }
+    val next = JSONObject(current.toString()).put("enabled", enabled)
+    return rpcOrFail(home, "update_bot", JSONObject().put("botId", botId).put("fastRouting", next)) {
+        runtime.frames.botRoster.machines.value[home]?.profiles?.get(botId)?.let { confirmedFastRoutingByKey[botCacheKey(home, botId)] = it to next }
+        loadSnapshot()
+    }
+}
+
+internal fun LiveSettingsSuiteService.botAlertsImpl(envId: String?): SettingsBotAlerts? {
+    val settings = envId?.let { runtime.frames.hostSettingsFor(it) }
+    if (envId != null) confirmedBotAlertsByEnv[envId]?.let { (seen, choice) -> if (seen === settings) return choice }
+    return SettingsBotAlerts.entries.firstOrNull { it.wire == settings?.optString("goatBotAlerts") }
+}
+
+internal suspend fun LiveSettingsSuiteService.applyBotAlertsImpl(envId: String?, index: Int): M4CResult<SettingsSuiteSnapshot> {
+    val home = botPageEnvironmentImpl(envId) ?: return M4CResult.Failure(M4CServiceError.Offline("No paired machine connected."))
+    val choice = SettingsBotAlerts.entries.getOrNull(index) ?: return loadSnapshot()
+    return rpcOrFail(home, "update_settings", JSONObject().put("goatBotAlerts", choice.wire)) {
+        // The choice counts until the computer sends its settings again.
+        confirmedBotAlertsByEnv[home] = runtime.frames.hostSettingsFor(home) to choice
+        loadSnapshot()
+    }
+}
+
 internal fun LiveSettingsSuiteService.isRemotePoolHubListBotsAllowed(
     transportEnvId: String?,
     machineRef: JSONObject?,
@@ -158,7 +214,6 @@ internal fun LiveSettingsSuiteService.ingestBotObjectImpl(envId: String?, botObj
     if (botObj.has("approvedFallbacks")) {
         cachedFallbacksByBot[key] = LiveSettingsSuiteParsers.parseBotFallbackEntries(botObj.optJSONArray("approvedFallbacks"))
     }
-    botObj.optJSONObject("fastRouting")?.let { cachedBotFastRoutingByKey[key] = !it.optBoolean("enabled", false) }
     if (botObj.has("excludeSharedMemory")) {
         cachedBotExcludeSharedMemoryByKey[key] = botObj.optBoolean("excludeSharedMemory", false)
     }
@@ -330,25 +385,35 @@ private fun LiveSettingsSuiteService.commitFallbacksAfterUpdateImpl(
     else cachedFallbacksByBot[cacheKey] = fallbackExpected
 }
 
+/**
+ * True for a computer this phone reaches through another one. The connector routes name no machine, so a request for it
+ * would read and change the connectors of the computer in between.
+ */
+internal fun LiveSettingsSuiteService.isRelayedImpl(envId: String): Boolean = runtime.resolveTransportAndMachine(envId).second != null
+
 internal suspend fun LiveSettingsSuiteService.refreshConnectorsImpl(envId: String) {
+    if (isRelayedImpl(envId)) {
+        cachedConnectorsByEnv.remove(envId)
+        cachedApprovalsByEnv.remove(envId)
+        cachedConnectorGrantsByEnv.remove(envId)
+        return
+    }
     val snapPair = performHostHttp(envId, "GET", "/api/connectors/snapshot")
     if (snapPair != null && snapPair.first in 200..299) {
         runCatching { JSONObject(snapPair.second) }.getOrNull()?.let { root ->
-            val allBotAccess = fetchAllBotConnectorAccessImpl(envId)
-            if (allBotAccess.isNotEmpty()) cachedBotConnectorAccessByEnv[envId] = allBotAccess
-            val activeBotId = selectedConnectorBotIdByEnv[envId] ?: resolvedMainBotId(envId)
-            val botAccessMap = cachedBotConnectorAccessByEnv[envId]?.get(activeBotId)
-                ?: cachedBotConnectorAccessByEnv[envId]?.get(resolvedMainBotId(envId))
-                ?: emptyMap()
-            val (connectors, approvals, surfaceHashes) = LiveSettingsSuiteParsers.parseConnectorsSnapshot(root, botAccessMap)
-            cachedConnectorsByEnv[envId] = connectors
-            cachedApprovalsByEnv[envId] = approvals
+            fetchBotConnectorBindingsImpl(envId)?.let { cachedBotConnectorBindingsByEnv[envId] = it }
+            val parsed = LiveSettingsSuiteParsers.parseConnectorsSnapshot(root, connectorBindingsImpl(envId, connectorBotIdImpl(envId)))
+            cachedConnectorsByEnv[envId] = parsed.connectors
+            cachedApprovalsByEnv[envId] = parsed.approvals
+            cachedConnectorGrantsByEnv[envId] = parsed.grants
             val hashMap = cachedConnectorSurfaceHashByEnv.computeIfAbsent(envId) { ConcurrentHashMap() }
             hashMap.clear()
-            hashMap.putAll(surfaceHashes)
+            hashMap.putAll(parsed.surfaceHashes)
             return
         }
     }
+    // The settings know nothing about health, so they never replace a list the computer sent before.
+    if (cachedConnectorsByEnv[envId] != null && cachedConnectorSurfaceHashByEnv[envId] != null) return
     val mcpObj = runtime.frames.hostSettingsFor(envId)?.optJSONObject("mcpServers") ?: return
     val list = buildList {
         val keys = mcpObj.keys()
@@ -360,8 +425,9 @@ internal suspend fun LiveSettingsSuiteService.refreshConnectorsImpl(envId: Strin
                 SettingsConnector(
                     id = name,
                     name = entry.optString("displayName").ifBlank { name },
-                    status = if (enabled) SettingsConnectorStatus.CONNECTED else SettingsConnectorStatus.DISABLED,
-                    access = LiveSettingsSuiteParsers.parseConnectorAccess(entry.optString("access"), enabled),
+                    status = if (enabled) SettingsConnectorStatus.UNKNOWN else SettingsConnectorStatus.DISABLED,
+                    access = connectorAccessOf(entry.optString("access")) ?: SettingsConnectorAccess.OFF,
+                    accessKnown = connectorAccessOf(entry.optString("access")) != null,
                     enabled = enabled,
                 ),
             )
@@ -370,31 +436,33 @@ internal suspend fun LiveSettingsSuiteService.refreshConnectorsImpl(envId: Strin
     if (list.isNotEmpty()) cachedConnectorsByEnv[envId] = list
 }
 
-private suspend fun LiveSettingsSuiteService.fetchAllBotConnectorAccessImpl(
-    envId: String,
-): Map<String, Map<String, SettingsConnectorAccess>> {
-    val botsPair = performHostHttp(envId, "GET", "/api/connectors/bots")?.takeIf { it.first in 200..299 } ?: return emptyMap()
-    val root = runCatching { JSONObject(botsPair.second) }.getOrNull() ?: return emptyMap()
-    val perBot = LinkedHashMap<String, Map<String, SettingsConnectorAccess>>()
-    root.optJSONArray("bots").mapObjects { b ->
-        val id = b.optString("botId").ifBlank { return@mapObjects null }
-        val grants = b.optJSONObject("connectors")?.optJSONObject("connectors") ?: return@mapObjects null
-        val map = LinkedHashMap<String, SettingsConnectorAccess>()
-        val keys = grants.keys()
-        while (keys.hasNext()) {
-            val connId = keys.next()
-            val rawAccess = grants.optJSONObject(connId)?.optString("access").orEmpty()
-            if (rawAccess.isNotBlank()) map[connId] = LiveSettingsSuiteParsers.parseConnectorAccess(rawAccess, rawAccess != "off")
-        }
-        perBot[id] = map
+/** The bot whose access the Connectors page shows. */
+internal fun LiveSettingsSuiteService.connectorBotIdImpl(envId: String): String = selectedConnectorBotIdByEnv[envId] ?: resolvedMainBotId(envId)
+
+private fun LiveSettingsSuiteService.connectorBindingsImpl(envId: String, botId: String): BotConnectorBindings? =
+    cachedBotConnectorBindingsByEnv[envId]?.get(botId)
+
+/** Null when the computer did not answer, so bindings read before stay. */
+private suspend fun LiveSettingsSuiteService.fetchBotConnectorBindingsImpl(envId: String): Map<String, BotConnectorBindings>? {
+    val answer = performHostHttp(envId, "GET", "/api/connectors/bots")?.takeIf { it.first in 200..299 } ?: return null
+    val bots = runCatching { JSONObject(answer.second) }.getOrNull()?.optJSONArray("bots") ?: return null
+    return bots.mapObjects { bot -> bot.optNullableString("botId")?.let { it to BotConnectorBindings.parse(bot) } }.toMap()
+}
+
+/** Shows what another bot may do. Every connector is worked out again, so no level stays from the previous bot. */
+internal fun LiveSettingsSuiteService.selectConnectorBotImpl(envId: String, botId: String) {
+    selectedConnectorBotIdByEnv[envId] = botId
+    val bindings = connectorBindingsImpl(envId, botId)
+    cachedConnectorsByEnv.computeIfPresent(envId) { _, connectors ->
+        connectors.map { it.copy(access = bindings?.accessFor(it.id) ?: SettingsConnectorAccess.OFF, accessKnown = bindings != null) }
     }
-    return perBot
 }
 
 internal suspend fun LiveSettingsSuiteService.applyConnectorApprovalImpl(
     envId: String?,
     approvalId: String,
     approve: Boolean,
+    scope: SettingsApprovalScope = SettingsApprovalScope.ONCE,
 ): M4CResult<SettingsSuiteSnapshot> {
     val target = envId ?: return M4CResult.Failure(M4CServiceError.Offline("No paired machine connected."))
     var existing = cachedApprovalsByEnv[target]?.firstOrNull { it.id == approvalId }
@@ -402,10 +470,15 @@ internal suspend fun LiveSettingsSuiteService.applyConnectorApprovalImpl(
         refreshConnectorsImpl(target)
         existing = cachedApprovalsByEnv[target]?.firstOrNull { it.id == approvalId }
     }
+    if (scope != SettingsApprovalScope.ONCE && scope !in existing?.allowedScopes.orEmpty()) {
+        return M4CResult.Failure(M4CServiceError.ValidationFailed("This approval does not offer that choice. Refresh and try again."))
+    }
+    val body = JSONObject().put("approvalId", approvalId).put("approvalHash", existing?.approvalHash.orEmpty()).put("approve", approve)
+    if (scope != SettingsApprovalScope.ONCE) body.put("scope", scope.wire)
     return postConnectorHttp(
         target,
         "/api/connectors/approvals/approve",
-        JSONObject().put("approvalId", approvalId).put("approvalHash", existing?.approvalHash.orEmpty()).put("approve", approve),
+        body,
         "Could not submit connector approval.",
     ) {
         cachedApprovalsByEnv[target] = cachedApprovalsByEnv[target].orEmpty().filterNot { it.id == approvalId }
@@ -433,10 +506,14 @@ internal suspend fun LiveSettingsSuiteService.applyConnectorAccessImpl(
         JSONObject().put("botId", botId).put("connectorId", connectorId).put("access", wireAccess),
         "Could not update connector access on this host.",
     ) {
-        val existingByBot = LinkedHashMap(cachedBotConnectorAccessByEnv[target].orEmpty())
-        existingByBot[botId] = LinkedHashMap(existingByBot[botId].orEmpty()).apply { put(connectorId, access) }
-        cachedBotConnectorAccessByEnv[target] = existingByBot
-        cachedConnectorsByEnv[target] = cachedConnectorsByEnv[target].orEmpty().map { if (it.id == connectorId) it.copy(access = access) else it }
+        cachedBotConnectorBindingsByEnv.computeIfPresent(target) { _, byBot ->
+            byBot[botId]?.let { byBot + (botId to it.with(connectorId, access)) } ?: byBot
+        }
+        if (connectorBotIdImpl(target) == botId) {
+            cachedConnectorsByEnv.computeIfPresent(target) { _, all ->
+                all.map { if (it.id == connectorId) it.copy(access = access, accessKnown = true) else it }
+            }
+        }
         loadSnapshot()
     }
 }
@@ -456,7 +533,8 @@ internal suspend fun LiveSettingsSuiteService.applyConnectorToggleImpl(
         "Could not update connector state.",
     ) {
         cachedConnectorsByEnv[target] = cachedConnectorsByEnv[target].orEmpty().map { c ->
-            if (c.id == connectorId) c.copy(enabled = nextEnabled, status = if (nextEnabled) SettingsConnectorStatus.CONNECTED else SettingsConnectorStatus.DISABLED) else c
+            // Turning it on says nothing about its health, which only the reload below knows.
+            if (c.id == connectorId) c.copy(enabled = nextEnabled, status = if (nextEnabled) c.status else SettingsConnectorStatus.DISABLED) else c
         }
         loadSnapshot()
     }
@@ -509,6 +587,7 @@ internal suspend fun LiveSettingsSuiteService.applyConnectorOAuthLoginImpl(
         val authUrl = runCatching { JSONObject(raw) }.getOrNull()?.optNullableString("authorizationUrl")?.takeIf { it.startsWith("https://") }
             ?: return@postConnectorHttp M4CResult.Failure(M4CServiceError.ValidationFailed("Host did not return a valid OAuth sign-in URL."))
         cachedConnectorOAuthUrlById[connectorId] = authUrl
+        ConnectorOAuthReturns.expect(authUrl)
         if (!openBrowserUrl(authUrl)) {
             M4CResult.Failure(
                 M4CServiceError.ValidationFailed("Could not open a browser for connector sign-in. Complete OAuth on GOAT Desktop or use the manual callback fallback."),
@@ -534,6 +613,25 @@ internal suspend fun LiveSettingsSuiteService.applyConnectorOAuthCompleteImpl(
         JSONObject().put("state", trimmedState).put("code", trimmedCode),
         "Could not complete connector OAuth callback.",
     ) { loadSnapshot() }
+}
+
+internal suspend fun LiveSettingsSuiteService.applyConnectorSignOutImpl(envId: String?, connectorId: String): M4CResult<SettingsSuiteSnapshot> {
+    val target = envId ?: return M4CResult.Failure(M4CServiceError.Offline("No paired machine connected."))
+    return postConnectorHttp(
+        target, "/api/connectors/oauth/revoke", JSONObject().put("server", connectorId), "Could not sign out of this connector.",
+    ) { loadSnapshot() }
+}
+
+internal suspend fun LiveSettingsSuiteService.applyConnectorGrantRevokeImpl(envId: String?, grantKey: String): M4CResult<SettingsSuiteSnapshot> {
+    val target = envId ?: return M4CResult.Failure(M4CServiceError.Offline("No paired machine connected."))
+    val grant = cachedConnectorGrantsByEnv[target].orEmpty().firstOrNull { it.key == grantKey } ?: return loadSnapshot()
+    val (path, body) = if (grant.grantId != null) {
+        "/api/connectors/standing-grants/revoke" to JSONObject().put("grantId", grant.grantId)
+    } else {
+        "/api/connectors/bot-readonly-allows/revoke" to JSONObject().put("botId", grant.botId).put("connectorId", grant.connectorId)
+            .put("accountId", grant.accountId).put("toolName", grant.action)
+    }
+    return postConnectorHttp(target, path, body, "Could not revoke this grant.") { loadSnapshot() }
 }
 
 internal suspend fun LiveSettingsSuiteService.applyConnectorVaultSecretImpl(
@@ -563,6 +661,7 @@ private suspend fun LiveSettingsSuiteService.postConnectorHttp(
     fallbackForStatus: (Int) -> String = { defaultError },
     onSuccess: suspend (String) -> M4CResult<SettingsSuiteSnapshot>,
 ): M4CResult<SettingsSuiteSnapshot> {
+    if (isRelayedImpl(envId)) return M4CResult.Failure(M4CServiceError.Offline("Connect to this computer directly first."))
     val httpRes = performHostHttp(envId, "POST", path, body)
         ?: return M4CResult.Failure(M4CServiceError.Offline("Connector tunnel is unavailable."))
     if (httpRes.first !in 200..299) {
@@ -573,5 +672,3 @@ private suspend fun LiveSettingsSuiteService.postConnectorHttp(
     }
     return onSuccess(httpRes.second)
 }
-
-private val CONNECTOR_MOBILE_SCHEMES = setOf("goat2", "goat2-dev", "goat2-preview", "goat2-native", "goat2-native-dev")

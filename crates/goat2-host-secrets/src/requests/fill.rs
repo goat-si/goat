@@ -197,7 +197,7 @@ impl SecretRequests {
         name: &str,
         stored: &StoredSecret,
     ) -> Result<(), SecretRequestError> {
-        let encoded = serde_json::to_vec(stored).expect("a stored secret serializes");
+        let encoded = serde_json::to_vec(stored).map_err(|_| Reason::StoreFailed)?;
         self.store.set(name, &encoded).map_err(|error| {
             tracing::warn!(
                 target: "goat2_host_secrets::requests",
@@ -640,7 +640,7 @@ impl SecretRequests {
             .await
             .map_err(|_| Reason::LoadFailed)?;
         let secret_ref = self.ref_for(thread_id, &item.request_id);
-        let hex = secret_ref.hex().expect("a minted ref matches the pattern");
+        let hex = secret_ref.hex().ok_or(Reason::InvalidRef)?;
         let name = format!("secret-request-{hex}");
         let file = files_dir.join(hex);
         let _guard = self.lock();

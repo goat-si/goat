@@ -36,7 +36,7 @@ class NewTaskThreadSettingsRobolectricTest {
             ui.assertShows("What should we build")
             ui.click(ui.labelStartingWith("Model "))
             assertTrue(session.nav.topRoute is GoatRoute.NewTaskThreadSettings)
-            ui.click("Model Claude Sonnet 4. Change model")
+            ui.clickContaining("Change model")
             assertTrue(session.nav.topRoute is GoatRoute.NewTaskModelPicker)
             ui.click("OpenAI")
             ui.click("GPT-6.3 Astra")
@@ -46,7 +46,7 @@ class NewTaskThreadSettingsRobolectricTest {
             ui.assertShows("Runtime, Full access")
             ui.click("Runtime, Full access", settleMillis = 0)
             ui.stepFrames(1)
-            listOf("Ask before commands and file changes.", "Auto-accept edits", "Auto", "Full access").forEach(ui::assertShows)
+            listOf("Auto-accept edits", "Auto", "Supervised", "Full access").forEach(ui::assertShows)
             ui.click("Supervised", settleMillis = 0)
             assertEquals(NewTaskRuntimeMode.APPROVAL_REQUIRED, session.draftState().runtimeMode)
         } finally {

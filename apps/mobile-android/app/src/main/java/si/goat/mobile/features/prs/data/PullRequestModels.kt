@@ -250,6 +250,8 @@ data class PullRequestCapabilities(
     val stacks: Boolean = false,
     val labels: Boolean = false,
     val mentions: Boolean = false,
+    val workflowRuns: Boolean = false,
+    val forgeActions: Set<PullRequestForgeActionKind> = emptySet(),
 )
 
 /** PullRequestViewerPermissions (pullRequest.ts:328-339). Null means the host did not report it. */
@@ -263,6 +265,7 @@ data class PullRequestViewerPermissions(
     val labels: Boolean? = null,
     val editChangeRequest: Boolean? = null,
     val maintainerEdits: Boolean? = null,
+    val forgeActions: Set<PullRequestForgeActionKind> = emptySet(),
 )
 
 data class PullRequestMergeQueueRemoval(val id: String, val removedAt: String, val reason: String?)
@@ -308,6 +311,7 @@ data class PullRequestDetail(
     val workflowApprovalsRequired: Int? = null,
     val mergeQueueRemoval: PullRequestMergeQueueRemoval? = null,
     val maintainerCanModify: Boolean? = null,
+    val mergeQueue: PullRequestMergeQueue? = null,
 )
 
 /** PullRequestStack (pullRequest.ts:546-561). */

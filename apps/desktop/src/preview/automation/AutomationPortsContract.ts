@@ -68,6 +68,8 @@ export interface AutomationTabSource {
   dispatchDirectInput?(runtimeTabId: string, method: string, params: Record<string, unknown>, admit?: () => void): Promise<boolean>;
   answerJavaScriptDialog?(runtimeTabId: string, answer: { readonly accept: boolean; readonly promptText?: string }): boolean;
   hasOpenDialog?(runtimeTabId: string): boolean; waitForDialogOpen?(runtimeTabId: string): { readonly promise: Promise<{ readonly type: "alert" | "confirm" | "prompt" | "beforeunload"; readonly message: string }>; readonly cancel: () => void };
+  /** Resolves once no dialog holds the page; window.prompt() closes without a Page.javascriptDialogClosed event. */
+  waitForDialogClosed?(runtimeTabId: string): { readonly promise: Promise<void>; readonly cancel: () => void };
   observedDialog?(runtimeTabId: string): { readonly seq?: number; readonly type: "alert" | "confirm" | "prompt" | "beforeunload"; readonly message: string } | null;
   recentAlerts?(runtimeTabId: string): ReadonlyArray<string>;
   scrollByAt?(runtimeTabId: string, input: { readonly x: number; readonly y: number; readonly deltaX: number; readonly deltaY: number; readonly frameId?: string }): Promise<"ok" | "devtools_open" | "unavailable" | null>;

@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -23,11 +24,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatRadius
 import si.goat.mobile.designsystem.theme.GoatTheme
@@ -37,7 +42,6 @@ import si.goat.mobile.features.settings.SettingsActions
 import si.goat.mobile.features.settings.SettingsChannelPlatform
 import si.goat.mobile.features.settings.SettingsConnector
 import si.goat.mobile.features.settings.SettingsConnectorAccess
-import si.goat.mobile.features.settings.SettingsConnectorApproval
 import si.goat.mobile.features.settings.SettingsConnectorStatus
 import si.goat.mobile.features.settings.pages.SettingsControlIds
 import si.goat.mobile.features.settings.pages.SettingsMutation
@@ -61,8 +65,17 @@ internal fun SettingsConnectorsScreen(
 ) {
     val colors = GoatTheme.colors
     val bots = SettingsGoatBotLogic.activeBots(snapshot.goatBot)
-    var selectedBotId by remember(bots) { mutableStateOf(bots.firstOrNull()?.id) }
-    val selectedBot = bots.firstOrNull { it.id == selectedBotId } ?: bots.firstOrNull()
+    // The access levels belong to the bot the service last read them for, so that bot is the one shown as chosen.
+    // A bot that is not in this list is never named as another one.
+    val selectedBot = if (snapshot.connectorBotId == null) bots.firstOrNull() else bots.firstOrNull { it.id == snapshot.connectorBotId }
+    var oauthNotice by remember { mutableStateOf<ConnectorOAuthOutcome?>(null) }
+    val oauthReturn by ConnectorOAuthReturns.result.collectAsStateWithLifecycle()
+    LaunchedEffect(oauthReturn) {
+        val returned = oauthReturn ?: return@LaunchedEffect
+        oauthNotice = returned.outcome
+        ConnectorOAuthReturns.consume(returned)
+        viewModel.load(preserveStatus = true)
+    }
     var oauthFallbackOpen by remember { mutableStateOf(false) }
     var oauthStateInput by remember { mutableStateOf("") }
     var oauthCodeInput by remember { mutableStateOf("") }
@@ -101,6 +114,17 @@ internal fun SettingsConnectorsScreen(
             return@LazyColumn
         }
 
+        oauthNotice?.let { outcome ->
+            item(key = "oauth-notice") {
+                Text(
+                    text = localizedSettingsText(outcome.notice),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (outcome == ConnectorOAuthOutcome.ERROR) colors.danger else colors.foreground,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                )
+            }
+        }
+
         if (bots.size > 1) {
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -116,10 +140,8 @@ internal fun SettingsConnectorsScreen(
                                 primary = active,
                                 role = Role.RadioButton,
                                 selectedState = active,
-                                onClick = {
-                                    selectedBotId = bot.id
-                                    viewModel.apply(SettingsMutation.Act(SettingsControlIds.CONNECTOR_BOT_SELECT_PREFIX + bot.id))
-                                },
+                                enabled = !state.isMutating,
+                                onClick = { viewModel.apply(SettingsMutation.Act(SettingsControlIds.CONNECTOR_BOT_SELECT_PREFIX + bot.id)) },
                             )
                         }
                     }
@@ -134,7 +156,14 @@ internal fun SettingsConnectorsScreen(
                     ConnectorApprovalCard(
                         approval = approval,
                         busy = state.isMutating,
-                        onApprove = { viewModel.apply(SettingsMutation.Act("connector.approve.${approval.id}")) },
+                        onApprove = { scope ->
+                            val prefix = when (scope) {
+                                SettingsApprovalScope.ONCE -> "connector.approve."
+                                SettingsApprovalScope.ALWAYS_FOR_TARGET -> SettingsControlIds.CONNECTOR_ALWAYS_TARGET_PREFIX
+                                SettingsApprovalScope.ALWAYS_FOR_BOT -> SettingsControlIds.CONNECTOR_ALWAYS_BOT_PREFIX
+                            }
+                            viewModel.apply(SettingsMutation.Act(prefix + approval.id))
+                        },
                         onDeny = { viewModel.apply(SettingsMutation.Act("connector.deny.${approval.id}")) },
                     )
                 }
@@ -166,7 +195,13 @@ internal fun SettingsConnectorsScreen(
                         .border(GoatLayout.BorderWidth, colors.border, RoundedCornerShape(GoatRadius.Card)),
                 ) {
                     Text(
-                        text = localizedSettingsText("No connectors installed on this computer yet. Add official MCP or Google Workspace connectors from GOAT Desktop."),
+                        text = localizedSettingsText(
+                            if (snapshot.connectorsReachable) {
+                                "No connectors installed on this computer yet. Add official MCP or Google Workspace connectors from GOAT Desktop."
+                            } else {
+                                "Connect to this computer directly first."
+                            },
+                        ),
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.foregroundMuted,
                         modifier = Modifier.fillMaxWidth().padding(16.dp),
@@ -191,12 +226,35 @@ internal fun SettingsConnectorsScreen(
                             viewModel.apply(SettingsMutation.Act(SettingsControlIds.CONNECTOR_RECONSENT_PREFIX + connector.id))
                         },
                         onOAuthLogin = {
+                            oauthNotice = null
                             viewModel.apply(SettingsMutation.Act(SettingsControlIds.CONNECTOR_OAUTH_LOGIN_PREFIX + connector.id))
+                        },
+                        onSignOut = {
+                            viewModel.apply(SettingsMutation.Act(SettingsControlIds.CONNECTOR_SIGN_OUT_PREFIX + connector.id))
                         },
                         onSaveSecret = { slot, value ->
                             viewModel.apply(SettingsMutation.SaveConnectorSecret(connector.id, slot, value))
                         },
                     )
+                }
+            }
+        }
+
+        if (snapshot.connectorGrants.isNotEmpty()) {
+            item(key = "standing-grants") {
+                AutomationInsetSection(
+                    title = "Standing grants",
+                    footer = "Bots can repeat these actions without asking. Revoke one to be asked again.",
+                ) {
+                    snapshot.connectorGrants.forEachIndexed { index, grant ->
+                        if (index > 0) HorizontalDivider(color = colors.divider)
+                        ConnectorGrantRow(
+                            grant = grant,
+                            botName = bots.firstOrNull { it.id == grant.botId }?.name,
+                            busy = state.isMutating,
+                            onRevoke = { viewModel.apply(SettingsMutation.Act(SettingsControlIds.CONNECTOR_GRANT_REVOKE_PREFIX + grant.key)) },
+                        )
+                    }
                 }
             }
         }
@@ -306,7 +364,7 @@ internal fun builtInIntegrationsFor(snapshot: SettingsSuiteSnapshot): List<Built
 }
 
 @Composable
-private fun ConnectorSectionLabel(text: String) {
+internal fun ConnectorSectionLabel(text: String) {
     Text(
         text = text,
         style = MaterialTheme.typography.labelMedium.copy(
@@ -368,148 +426,6 @@ private fun BuiltInIntegrationCard(
     }
 }
 
-@Composable
-private fun ConnectorApprovalCard(
-    approval: SettingsConnectorApproval,
-    busy: Boolean,
-    onApprove: () -> Unit,
-    onDeny: () -> Unit,
-) {
-    val colors = GoatTheme.colors
-    Surface(
-        color = colors.card,
-        shape = RoundedCornerShape(GoatRadius.Card),
-        modifier = Modifier
-            .fillMaxWidth()
-            .border(GoatLayout.BorderWidth, colors.border, RoundedCornerShape(GoatRadius.Card)),
-    ) {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                ConnectorBrandChip(brandId = approval.name)
-                Text(
-                    text = localizedSettingsText(SettingsConnectorsLogic.approvalTitle(approval)),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = colors.foreground,
-                    modifier = Modifier.weight(1f),
-                )
-                AutomationStatusBadge(label = localizedSettingsText(SettingsConnectorsLogic.approvalBadge(approval)))
-            }
-            // A request that names no role reads as "subagent", in the reader's language.
-            val role = approval.originRole ?: localizedSettingsText("subagent")
-            SettingsConnectorsLogic.originLabel(approval.copy(originRole = role))?.let { origin ->
-                AutomationStatusBadge(label = localizedSettingsText(origin))
-            }
-            if (approval.kind == SettingsConnectorApprovalKind.DRAFT_TO_SEND) {
-                if (approval.fromLabel.isNotBlank()) {
-                    Text("${localizedSettingsText("From:")} ${approval.fromLabel}", style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
-                }
-                if (approval.to.isNotEmpty()) {
-                    Text("${localizedSettingsText("To:")} ${approval.to.joinToString(", ")}", style = MaterialTheme.typography.bodySmall, color = colors.foreground)
-                }
-                if (approval.cc.isNotEmpty()) {
-                    Text("${localizedSettingsText("Cc:")} ${approval.cc.joinToString(", ")}", style = MaterialTheme.typography.bodySmall, color = colors.foreground)
-                }
-                if (approval.bcc.isNotEmpty()) {
-                    Text("${localizedSettingsText("Bcc:")} ${approval.bcc.joinToString(", ")}", style = MaterialTheme.typography.bodySmall, color = colors.foreground)
-                }
-                if (approval.attachmentNames.isNotEmpty()) {
-                    Text(localizedSettingsText("Attachments: ${approval.attachmentNames.joinToString(", ")}"), style = MaterialTheme.typography.bodySmall, color = colors.foreground)
-                }
-                if (approval.subject.isNotBlank()) {
-                    Text(approval.subject, style = MaterialTheme.typography.bodyMedium, color = colors.foreground)
-                }
-                if (approval.bodyPreview.isNotBlank()) {
-                    Surface(
-                        color = colors.screen,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .border(GoatLayout.BorderWidth, colors.border, RoundedCornerShape(12.dp)),
-                    ) {
-                        Text(
-                            text = approval.bodyPreview,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.foreground,
-                            modifier = Modifier.fillMaxWidth().padding(12.dp),
-                        )
-                    }
-                }
-            } else {
-                approval.serverUrl?.takeIf { it.isNotBlank() }?.let { url ->
-                    Text(url, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
-                }
-                approval.command?.takeIf { it.isNotBlank() }?.let { cmd ->
-                    Text(localizedSettingsText("Command: $cmd"), style = MaterialTheme.typography.bodySmall, color = colors.foreground)
-                }
-                Text(
-                    text = localizedSettingsText(
-                        "Domains: ${approval.allowedDomains.joinToString(", ").ifEmpty { localizedSettingsText("None") }}",
-                    ),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.foregroundMuted,
-                )
-                if (approval.scopes.isNotEmpty()) {
-                    Text(
-                        text = localizedSettingsText("Scopes: ${approval.scopes.joinToString(", ")}"),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.foregroundMuted,
-                    )
-                }
-                if (approval.subject.isNotBlank()) {
-                    Text(
-                        text = approval.subject,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.foregroundMuted,
-                    )
-                }
-                if (approval.bodyPreview.isNotBlank()) {
-                    Surface(
-                        color = colors.screen,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .border(GoatLayout.BorderWidth, colors.border, RoundedCornerShape(12.dp)),
-                    ) {
-                        Text(
-                            text = approval.bodyPreview,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.foreground,
-                            modifier = Modifier.fillMaxWidth().padding(12.dp),
-                        )
-                    }
-                }
-                val hasToolCounts = approval.readToolCount > 0 || approval.writeToolCount > 0 || approval.externalSendToolCount > 0
-                if (hasToolCounts || approval.bodyPreview.isBlank()) {
-                    Text(
-                        text = localizedSettingsText(SettingsConnectorsLogic.toolsSummary(approval)),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.foregroundMuted,
-                    )
-                }
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-            ) {
-                AutomationPillButton(label = localizedSettingsText("Deny"), enabled = !busy, onClick = onDeny)
-                AutomationPillButton(
-                    label = localizedSettingsText(SettingsConnectorsLogic.approveButtonLabel(approval)),
-                    primary = true,
-                    enabled = !busy,
-                    onClick = onApprove,
-                )
-            }
-        }
-    }
-}
-
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ConnectorCard(
@@ -521,6 +437,7 @@ private fun ConnectorCard(
     onToggleEnabled: () -> Unit,
     onReconsent: () -> Unit,
     onOAuthLogin: () -> Unit,
+    onSignOut: () -> Unit,
     onSaveSecret: (slotName: String, value: String) -> Unit,
 ) {
     val colors = GoatTheme.colors
@@ -567,7 +484,7 @@ private fun ConnectorCard(
                         Text(detail, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
                     }
                 }
-                AutomationStatusBadge(label = localizedSettingsText(connector.status.label))
+                AutomationStatusBadge(label = localizedSettingsText(connector.status.label), tone = connector.status.badgeTone)
             }
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -577,11 +494,12 @@ private fun ConnectorCard(
                     AutomationPillButton(label = localizedSettingsText("Approve"), primary = true, enabled = !busy, onClick = onReconsent)
                 }
                 if (connector.oauthSupported) {
-                    val oauthLabel = when (connector.status) {
-                        SettingsConnectorStatus.NEEDS_SIGN_IN -> "Sign in"
-                        else -> "Re-authenticate"
-                    }
+                    val needsSignIn = !connector.signedIn || connector.status == SettingsConnectorStatus.NEEDS_SIGN_IN
+                    val oauthLabel = if (needsSignIn) "Sign in" else "Re-authenticate"
                     AutomationPillButton(label = localizedSettingsText(oauthLabel), enabled = !busy && !isPending, onClick = onOAuthLogin)
+                    if (connector.signedIn) {
+                        AutomationPillButton(label = localizedSettingsText("Sign out"), enabled = !busy, onClick = onSignOut)
+                    }
                 }
                 AutomationPillButton(
                     label = localizedSettingsText(if (connector.enabled) "Disable" else "Enable"),
@@ -641,7 +559,7 @@ private fun ConnectorCard(
                     modifier = Modifier.align(Alignment.CenterVertically),
                 )
                 SettingsConnectorAccess.entries.forEach { level ->
-                    val active = connector.access == level
+                    val active = connector.accessKnown && connector.access == level
                     AutomationPillButton(
                         label = localizedSettingsText(level.label),
                         primary = active,

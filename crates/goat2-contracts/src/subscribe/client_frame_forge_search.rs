@@ -3,7 +3,7 @@
 
 macro_rules! client_frame_forge_search {
     ($($variants:tt)*) => {
-        client_frame_workspace_turns! {
+        client_frame_workspace_files! {
             $($variants)*
             /// Probe forge providers and authentication status on this host (P3-G; `forge.providers`).
             /// Answer: `command_result` with `forgeProviders`. Read outside the command lock.

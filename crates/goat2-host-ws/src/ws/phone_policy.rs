@@ -24,7 +24,11 @@ mod routines;
 pub use routines::ROUTINE_WRITE_SCOPES;
 #[path = "phone_policy_bot_ops.rs"]
 mod bot_ops;
-pub use bot_ops::{bot_api_policy, bot_channel_policy, slack_channel_policy};
+pub use bot_ops::{bot_api_policy, slack_channel_policy};
+
+#[path = "phone_policy_bot_channel.rs"]
+mod bot_channel;
+pub use bot_channel::bot_channel_policy;
 
 /// Exhaustive frame -> required scope / policy mapping for every [ClientFrame] variant.
 ///
@@ -293,6 +297,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::ListBotProposals { .. }
         | ClientFrame::ListBotWork { .. }
         | ClientFrame::ListQueued { .. }
+        | ClientFrame::PushSealKey { .. }
         | ClientFrame::SurfaceIconUrl { .. } => PhoneFramePolicy::Scope("orchestration:read"),
 
         // A project script edit sets commands this machine runs: `settings:write` beside operate, as

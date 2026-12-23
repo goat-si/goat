@@ -573,10 +573,9 @@ private fun EnvironmentRoutesCard(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                PermissionScopeRow("Read threads & workspace", detail.canRead)
-                PermissionScopeRow("Update host settings", detail.canUpdateSettings)
-                PermissionScopeRow("Manage providers", detail.canManageProviders)
-                PermissionScopeRow("Host maintenance", detail.canMaintain)
+                PhonePermission.entries.forEach { permission ->
+                    PermissionScopeRow(permission.label, detail.permissions?.contains(permission))
+                }
             }
         }
         HorizontalDivider(thickness = GoatLayout.HairlineWidth, color = colors.divider)
@@ -607,7 +606,7 @@ private fun EnvironmentRoutesCard(
 }
 
 @Composable
-private fun PermissionScopeRow(label: String, granted: Boolean) {
+private fun PermissionScopeRow(label: String, granted: Boolean?) {
     val colors = GoatTheme.colors
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -616,7 +615,13 @@ private fun PermissionScopeRow(label: String, granted: Boolean) {
     ) {
         Text(localizedSettingsText(label), style = MaterialTheme.typography.bodySmall, color = colors.foreground)
         Text(
-            text = localizedSettingsText(if (granted) "Allowed" else "Not granted"),
+            text = localizedSettingsText(
+                when (granted) {
+                    true -> "Allowed"
+                    false -> "Not granted"
+                    null -> "Unknown"
+                },
+            ),
             style = MaterialTheme.typography.bodySmall,
             color = colors.foregroundMuted,
         )

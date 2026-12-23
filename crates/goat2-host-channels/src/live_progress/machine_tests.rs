@@ -1,5 +1,14 @@
 use super::*;
 
+/// Stop acts on a run being followed, not on a message on its way out.
+#[test]
+fn a_message_that_is_leaving_has_no_working_stop() {
+    let mut bench = Bench::busy(CADENCE);
+    assert!(bench.machine.working());
+    bench.machine.supersede();
+    assert!(!bench.machine.working() && !bench.machine.ending());
+}
+
 const CADENCE: Cadence = Cadence {
     typing: Duration::from_secs(4),
     typing_with_message: true,

@@ -56,6 +56,7 @@ internal object DirectWave19RoutingAndDeliveryMappers {
         remoteFleetRouting = v.remoteFleetRouting,
         remoteBots = v.remoteBots,
         remoteSkillsMcp = v.remoteSkillsMcp,
+        remoteConversationBranching = v.remoteConversationBranching,
     )
 
     fun mapGateFlags(v: FfiRemoteCommandGateFlags): RustRemoteCommandGateFlags = RustRemoteCommandGateFlags(
@@ -73,6 +74,7 @@ internal object DirectWave19RoutingAndDeliveryMappers {
         remoteFleetRouting = v.remoteFleetRouting,
         remoteBots = v.remoteBots,
         remoteSkillsMcp = v.remoteSkillsMcp,
+        remoteConversationBranching = v.remoteConversationBranching,
     )
 
     fun mapCommandBlock(v: FfiRemoteCommandBlock): RustRemoteCommandBlock = RustRemoteCommandBlock(

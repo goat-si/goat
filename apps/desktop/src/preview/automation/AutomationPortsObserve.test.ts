@@ -80,6 +80,80 @@ test("I3b logs: console, exceptions and failed requests, masked and scrubbed, pa
   assert.equal(h.listenerCount(), 0);
 });
 
+test("console events stay off until logs() asks, the replay keeps its times, and a reattach adds nothing twice", async () => {
+  const h = harness(undefined, undefined, { now: () => 5_000 });
+  const port = h.ports.portFor(THREAD);
+  const { ref, runtime } = await openTab(h, port);
+  await flush();
+  const enables = () => h.sent.filter(([, method]) => method === "Runtime.enable").length;
+  assert.ok(h.sent.some(([, method]) => method === "Network.enable"), "the network record runs from attach");
+  assert.equal(enables(), 0);
+  const early = { type: "log", timestamp: 1_000.25, args: [{ type: "string", value: "early" }] };
+  // Chromium replays the document's stored messages while it handles Runtime.enable.
+  h.setOnSend((method) => { if (method === "Runtime.enable") h.cdpEvent("Runtime.consoleAPICalled", early); });
+  const first = await port.logs(ref, 0);
+  assert.ok(!("kind" in first));
+  assert.deepEqual(first.entries.map((entry) => [entry.text, entry.timestamp]), [["early", 1_001]]);
+  await port.logs(ref, 0);
+  assert.equal(enables(), 1, "one enable per debugger session");
+  h.detach();
+  h.set(runtime, { ...(h.tabs.get(runtime) as DesktopPreviewTabState), canGoBack: true });
+  await flush();
+  assert.equal(enables(), 2, "a console that was read keeps recording after a reattach");
+  h.cdpEvent("Runtime.exceptionThrown", { timestamp: 2_000, exceptionDetails: { text: "late" } });
+  const again = await port.logs(ref, 0);
+  assert.ok(!("kind" in again));
+  assert.deepEqual(again.entries.map((entry) => entry.text), ["early", "late"]);
+});
+
+test("logs() answers without the console when the page does not answer Runtime.enable", async (t) => {
+  const h = harness();
+  const port = h.ports.portFor(THREAD);
+  const { ref } = await openTab(h, port);
+  await flush();
+  h.cdpEvent("Network.requestWillBeSent", { requestId: "r1", request: { url: "https://api.example/v1", method: "GET" } });
+  h.cdpEvent("Network.loadingFailed", { requestId: "r1", errorText: "net::ERR_FAILED" });
+  h.setOnSend((method) => (method === "Runtime.enable" ? new Promise(() => undefined) : undefined));
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const pending = port.logs(ref, 0);
+  await flush();
+  t.mock.timers.tick(2_000);
+  const logs = await pending;
+  assert.ok(!("kind" in logs));
+  assert.deepEqual(logs.entries.map((entry) => entry.kind), ["network_failed"]);
+});
+
+test("localStorage import and virtual paste run no script on a fenced page or before a pending read-back", async () => {
+  const h = harness();
+  const port = h.ports.portFor(THREAD);
+  const { ref, runtime } = await openTab(h, port);
+  const writes = [
+    () => port.importLocalStorage?.(ref, { expectedOrigin: "https://example.test", entries: [{ key: "k", value: "v" }] }),
+    () => port.pasteVirtualClipboard?.(ref, { text: "hello" }),
+  ];
+  const evaluations = () => h.sent.filter(([, method]) => method === "Runtime.evaluate").length;
+  const expectRefused = async (reason: string) => {
+    const before = evaluations();
+    for (const write of writes) assert.equal(((await write()) as { reason?: string } | undefined)?.reason, reason);
+    assert.equal(evaluations(), before, "nothing reached the page");
+  };
+  h.setSendResult({ result: { value: { dispatched: true, handledByPage: true, insertedFallback: false, targetTag: "input", inShadowDom: false } } });
+  assert.deepEqual(await writes[1]?.(), { dispatched: true, handledByPage: true, insertedFallback: false, targetTag: "input", inShadowDom: false });
+
+  // An effect with an unknown outcome must be read back before any other write.
+  h.setNavigateFails(true);
+  assert.equal((await port.navigate(id(90), ref, "https://example.test/")).kind, "unknown");
+  await expectRefused("unavailable");
+  h.setNavigateFails(false);
+  h.setSources(echoPage("Zq8Wn4Tr6"));
+  assert.ok(!("kind" in (await port.observe(ref))));
+
+  // A person's hold refuses as before.
+  h.set(runtime, { ...(h.tabs.get(runtime) as DesktopPreviewTabState), controller: "human" });
+  await flush();
+  await expectRefused("user_in_control");
+});
+
 test("I3b: page strings are cut at insertion; oversized request URLs are not kept (review P1 on a2706b1)", async () => {
   const h = harness();
   const port = h.ports.portFor(THREAD);

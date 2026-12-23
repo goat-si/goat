@@ -231,9 +231,10 @@ fun ThreadsScreen(
         if (!state.terminalsSelected) HardwareKeyboardCommandEffect(THREAD_JUMP_COMMANDS) { command ->
             if (navigator.stack.isNotEmpty()) return@HardwareKeyboardCommandEffect false
             val target = state.listItems.asSequence().filterIsInstance<ThreadListV2Entry.ThreadRow>()
-                .elementAtOrNull(threadJumpIndex(command))?.thread
+                .elementAtOrNull(threadJumpIndex(command))
             if (target != null) {
-                openThreadViaNavigatorOrCallback(navigator, target.environmentId, target.id, onOpenThread)
+                target.requestMessageJump()
+                openThreadViaNavigatorOrCallback(navigator, target.thread.environmentId, target.thread.id, onOpenThread)
             }
             true
         }
@@ -241,7 +242,10 @@ fun ThreadsScreen(
     val haptics = LocalGoatHaptics.current
     val hostView = LocalView.current
     val context = LocalContext.current
-    remember(context) { ThreadProjectGroupingSetting.attach(context) }
+    remember(context) {
+        ThreadProjectGroupingSetting.attach(context)
+        ThreadListSettingsStore.attach(context)
+    }
     val is24Hour = remember(context) { runCatching { DateFormat.is24HourFormat(context) }.getOrDefault(false) }
     val copyToClipboard: (String) -> Unit = remember(context, haptics) {
         { text ->

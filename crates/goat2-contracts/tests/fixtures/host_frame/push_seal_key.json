@@ -1,0 +1,11 @@
+{
+  "type": "push_seal_key",
+  "reqId": "req_1",
+  "environmentId": "env_1",
+  "accountId": "acct_1",
+  "deviceId": "paired-0123",
+  "keyEpoch": 1,
+  "kid": "AAECAwQFBgcICQoLDA0ODw",
+  "pushSealKey": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+  "confirmed": false
+}

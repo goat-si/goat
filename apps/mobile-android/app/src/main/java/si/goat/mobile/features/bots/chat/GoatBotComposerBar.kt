@@ -689,6 +689,7 @@ internal fun GoatBotComposerDialogs(
             selection = snapshot.selectedModel,
             onSelect = viewModel::selectModel,
             onDismiss = viewModel::closeModelPicker,
+            offersModelOptions = false,
         )
     }
 }

@@ -198,6 +198,7 @@ internal object LiveGoatBotFullSupport {
             val outcome = when (opt.decision) {
                 ProviderApprovalDecision.ACCEPT -> "accept"
                 ProviderApprovalDecision.ACCEPT_FOR_SESSION -> "acceptForSession"
+                ProviderApprovalDecision.ACCEPT_ALWAYS -> "acceptAlways"
                 ProviderApprovalDecision.DECLINE -> "decline"
                 ProviderApprovalDecision.CANCEL -> "cancel"
             }
@@ -205,7 +206,7 @@ internal object LiveGoatBotFullSupport {
                 id = outcome,
                 label = opt.label,
                 approves = opt.decision == ProviderApprovalDecision.ACCEPT ||
-                    opt.decision == ProviderApprovalDecision.ACCEPT_FOR_SESSION,
+                    opt.decision == ProviderApprovalDecision.ACCEPT_FOR_SESSION || opt.decision == ProviderApprovalDecision.ACCEPT_ALWAYS,
             )
         }?.takeIf { it.isNotEmpty() } ?: listOf(
             GoatBotApprovalOption("accept", "Allow once", true),

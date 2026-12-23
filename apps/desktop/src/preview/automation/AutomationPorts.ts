@@ -3,17 +3,16 @@
 // dispose() ends only one port's subscriptions; the ledger and tabs survive across reconnects.
 import type { DesktopPreviewTabState } from "../previewContracts.ts";
 import { agentInputOptionsForCdp } from "../Input.ts";
-import { createDocIdentityReader, createSecretFence, filterDraftElements, filterObservationByQuery } from "./AutomationSecretFence.ts";
+import { createDocIdentityReader, createSecretFence, filterDraftElements, filterObservationByQuery, liveOriginOf } from "./AutomationSecretFence.ts";
 import { normalizePreviewUrl } from "../previewUrl.ts";
 import { isSensitiveField, redactText, REDACTION_REPLACEMENT } from "@goat2/secret-redaction";
 import { createDeliverySessions } from "./DeliverySession.ts";
-import { DEFAULT_LOGS_LIMITS, DEFAULT_OBSERVATION_LIMITS, finalizeLogs, finalizeObservation, HTTP_METHODS, LOG_BUFFER, logsSlots, observationSlots, type LogEntry, type LogKind, type ObservationLimits } from "./Observation.ts";
+import { DEFAULT_OBSERVATION_LIMITS, finalizeLogs, finalizeObservation, logsSlots, observationSlots, type ObservationLimits } from "./Observation.ts";
 import { buildObservationDraft } from "./ObservationDraftBuilder.ts";
 import { createAutomationActions } from "./AutomationActions.ts";
 import { createAgentScopeKeeper, type AgentScopeFields } from "./AutomationAgentScope.ts";
 import { createInspectActions } from "./AutomationInspectActions.ts";
 import { agentProfileRefusal, createLeapfrogActions, rendererProfileId } from "./AutomationLeapfrogActions.ts";
-import { createNetworkRecorder } from "./AutomationNetworkRecorder.ts";
 import { createAutomationCollabGuards } from "./AutomationCollabGuards.ts";
 import { enableLeaseFocusEmulation, focusEmulationClaim, maskPendingDialogForThread, observeOpenDialogFastPath, raceCdpSendWithDialog, releaseLeaseFocusEmulation, runWithDragIntercept } from "./AutomationLeaseHelpers.ts";
 import { isRendererGone } from "../RendererCrashRecovery.ts";
@@ -22,10 +21,11 @@ import { createAutomationLiveControl } from "./AutomationLiveControl.ts";
 import { attachAdoptedPopupLifecycle, createAutomationPopupActions, scrubPopupObservationDraft, syntheticPopupTabState } from "./AutomationPopupBridge.ts";
 import { canonicalLoopbackOrigin, checkAgentUrlDns, checkAgentUrlSync, type AgentEgressOptions } from "./egressGuard.ts";
 import { admitLeaseCall, AUTOMATION_PORT_VERSION, CDP_ALLOWED_EVENTS, createBoundedQueue, createReceiptLedger, deadlineClock, DispatchExpiredError, EFFECTING_CDP_METHODS, newAutomationEpoch, projectCdpEvent, projectCdpResult, refusal, relayDeadlinePassed, toAutomationNavState, type AgentTabRef, type AutomationController, type AutomationEvent, type AutomationPort, type AutomationReceipt, type AutomationRefusal, type CdpLease, type SurfaceResetReason } from "./AutomationPort.ts";
-import { MAX_AGENT_TABS, MAX_AGENT_TABS_PER_THREAD, runtimeTabIdFor, type AgentTabRenderer, type AutomationTabSource } from "./AutomationPortsContract.ts";
-import { CONSOLE_KINDS, consoleText, cut, LOG_TIMESTAMP_THRESHOLD_MS, MAX_TRACKED_REQUESTS, type LogCollector } from "./AutomationPortLogs.ts";
+import { MAX_AGENT_TABS, MAX_AGENT_TABS_PER_THREAD, runtimeTabIdFor, type AgentTabRenderer, type AutomationCdpSession, type AutomationTabSource } from "./AutomationPortsContract.ts";
+import { createLogCollectors, LOG_TIMESTAMP_THRESHOLD_MS } from "./AutomationPortLogs.ts";
 import type { AgentTab } from "./AutomationAgentTab.ts";
 import { createAgentTabSleep } from "./AutomationAgentTabSleep.ts";
+import { EffectRefusedError } from "./AutomationRoutes.ts";
 import { createAgentActivityTracker, finalizeAgentTabOpen } from "./AutomationTabReadiness.ts";
 import { importLocalStorageInIsolatedWorld, type LocalStorageImportInput } from "./localStorageImport.ts";
 import { dispatchVirtualClipboardPaste, type VirtualClipboardPasteInput } from "./virtualClipboardPaste.ts";
@@ -63,87 +63,10 @@ export function createAutomationPorts(deps: {
   const collabGuards = createAutomationCollabGuards();
   const readDoc = createDocIdentityReader(deps.tabs);
 
-  /** Starts (or keeps) an agent tab's log collector on its debugger; otherwise why it could not. */
-  const startLogs = async (runtimeTabId: string, tab: AgentTab): Promise<true | "devtools_open" | "unavailable"> => {
-    if (tab.logs) return true;
-    const generation = tab.generation;
-    const webContentsId = tab.webContentsId;
-    const session = await deps.tabs.cdp(runtimeTabId);
-    if (session === "devtools_open") return "devtools_open";
-    // A guest replaced, the tab closed or the ports destroyed during the await: nothing is attached (review P2).
-    if (session === null || session === "unavailable" || tab.closed || destroyed || tab.generation !== generation || tab.webContentsId !== webContentsId)
-      return "unavailable";
-    if (tab.logs) return true;
-    const collector: LogCollector = { entries: [], dropped: 0, seq: 0, stop: () => undefined };
-    const requests = new Map<string, { url: string; method: string }>();
-    const add = (kind: LogKind, text: string, timestamp: number, network?: LogEntry["network"]) => {
-      collector.seq += 1;
-      collector.entries.push({ seq: collector.seq, timestamp, kind, text, ...(network ? { network } : {}) });
-      if (collector.entries.length > LOG_BUFFER) {
-        collector.entries.shift();
-        collector.dropped += 1;
-      }
-    };
-    const recorder = tab.network ?? (tab.network = createNetworkRecorder());
-    const offEvent = session.onEvent((method, params) => {
-      const p = (params ?? {}) as Record<string, unknown>;
-      recorder.feed(method, p, now());
-      if (method === "Runtime.consoleAPICalled") add(CONSOLE_KINDS[String(p["type"])] ?? "console.log", consoleText(p), now());
-      else if (method === "Runtime.exceptionThrown") {
-        const details = (p["exceptionDetails"] ?? {}) as { text?: string; exception?: { description?: string } };
-        add("exception", cut([cut(details.text ?? ""), cut(details.exception?.description ?? "")].filter(Boolean).join(" ")), now());
-      } else if (method === "Network.requestWillBeSent") {
-        const request = (p["request"] ?? {}) as { url?: string; method?: string };
-        if (typeof p["requestId"] === "string" && typeof request.url === "string" && request.url.length <= DEFAULT_LOGS_LIMITS.maxUrlChars) {
-          requests.set(p["requestId"], { url: request.url, method: HTTP_METHODS.has((request.method ?? "GET").toUpperCase()) ? (request.method ?? "GET") : "OTHER" });
-          if (requests.size > MAX_TRACKED_REQUESTS) requests.delete(requests.keys().next().value as string);
-        }
-      } else if (method === "Network.responseReceived") {
-        const status = ((p["response"] ?? {}) as { status?: number }).status;
-        const request = requests.get(String(p["requestId"]));
-        if (request && typeof status === "number" && status >= 400) add("network_failed", `HTTP ${status}`, now(), { method: request.method, status, url: request.url });
-      } else if (method === "Network.loadingFailed") {
-        const request = requests.get(String(p["requestId"]));
-        requests.delete(String(p["requestId"]));
-        if (request && p["canceled"] !== true) add("network_failed", cut(String(p["errorText"] ?? "failed")), now(), { method: request.method, url: request.url });
-      } else if (method === "Network.loadingFinished") requests.delete(String(p["requestId"]));
-      else if (method === "Page.navigatedWithinDocument" && fence.hasTabFence(runtimeTabId)) {
-        void fence.learnCurrentDoc(runtimeTabId, readDoc);
-      } else if (method === "Page.frameNavigated" && fence.hasTabFence(runtimeTabId)) {
-        const frame = p["frame"] as { parentId?: unknown } | undefined;
-        if (!frame || frame.parentId === undefined || frame.parentId === null || frame.parentId === "") {
-          void fence.learnCurrentDoc(runtimeTabId, readDoc);
-        }
-      }
-    });
-    const offDetach = session.onDetach(() => {
-      // DevTools or a crash took the debugger: the next logs() starts a new collector; entries so far are kept.
-      offEvent();
-      offDetach();
-      tab.logs = undefined;
-      pendingLogs.set(runtimeTabId, collector);
-    });
-    collector.stop = () => {
-      offEvent();
-      offDetach();
-    };
-    // Resume an earlier collector's entries after a detach.
-    const earlier = pendingLogs.get(runtimeTabId);
-    if (earlier) {
-      pendingLogs.delete(runtimeTabId);
-      collector.entries.push(...earlier.entries);
-      collector.dropped = earlier.dropped;
-      collector.seq = earlier.seq;
-    }
-    tab.logs = collector;
-    void session.send("Runtime.enable", {}).catch(() => undefined);
-    void session.send("Page.enable", {}).catch(() => undefined);
-    // No response-body buffers: logs() never reads bodies (review P2 on a2706b1).
-    void session.send("Network.enable", { maxTotalBufferSize: 0, maxResourceBufferSize: 0, maxPostDataSize: 0 }).catch(() => undefined);
-    return true;
-  };
-  /** Collectors whose debugger detached, kept until the next logs() resumes them. */
-  const pendingLogs = new Map<string, LogCollector>();
+  const { start: startLogs, pending: pendingLogs } = createLogCollectors({
+    tabs: deps.tabs, now, isDestroyed: () => destroyed,
+    onDocument: (runtimeTabId) => { if (fence.hasTabFence(runtimeTabId)) void fence.learnCurrentDoc(runtimeTabId, readDoc); },
+  });
   /** runtime tab id -> agent tab. */
   const agentTabs = new Map<string, AgentTab>();
   const emulation = createAgentScopeKeeper({ tabs: deps.tabs, tabOf: (id) => agentTabs.get(id), tabIds: () => agentTabs.keys(), egress: deps.egress });
@@ -352,7 +275,13 @@ export function createAutomationPorts(deps: {
     ): Promise<AutomationReceipt> => {
       const reservation = threadLedger().reserve(requestId, fingerprint);
       if (reservation.kind !== "new") return reservation.receipt;
-      const touched = agentTabs.get(ref.tabId); if (touched) { const at = now(); touched.lastEffectAt = at; touched.lastEffectStartedAt = at; } // the agent's latest action (download waits)
+      const touched = agentTabs.get(ref.tabId);
+      if (touched) {
+        const at = now();
+        touched.lastEffectAt = at;
+        // Download waits start at the agent's latest page action; emulate, route and unroute start no download.
+        if (!skipCollabGuard) touched.lastEffectStartedAt = at;
+      }
       // Expired before anything ran: settled as refused, so a repeat of the id answers the same (P3-S relay).
       const expired = () => threadLedger().settle(requestId, refusal("expired", "The deadline passed before the browser acted."));
       if (relayDeadlinePassed(requestId, deadlineAt)) return expired();
@@ -366,11 +295,34 @@ export function createAutomationPorts(deps: {
         return threadLedger().settle(requestId, { kind: "dispatched", requestId, ref, at: now() });
       } catch (error) {
         if (error instanceof DispatchExpiredError) return expired();
+        if (error instanceof EffectRefusedError) return threadLedger().settle(requestId, error.refusal);
         if (!skipCollabGuard) collabGuards.latchUnknownEffect(ref.tabId, requestId, fingerprint.split("|", 1)[0] ?? "effect", now());
         return threadLedger().settle(requestId, { kind: "unknown", requestId, ref, at: now(), reason: "lost_channel" });
       } finally {
         if (touched) { touched.stepsInFlight = Math.max(0, (touched.stepsInFlight ?? 1) - 1); activity.sync(ref.tabId); }
       }
+    };
+    /**
+     * The debugger session for a page write that runs script outside the leased calls: refused, with nothing sent, on a page
+     * a secret was filled into and while an unknown effect or a person's edits must be read back first.
+     */
+    const pageWriteSession = async (ref: AgentTabRef, what: string): Promise<AutomationCdpSession | AutomationRefusal> => {
+      const admitted = () => {
+        const checked = live(ref);
+        return "kind" in checked ? checked : (collabGuards.checkMutationAllowed(ref.tabId) ?? checked);
+      };
+      const first = admitted();
+      if ("kind" in first) return first;
+      const cdp = await deps.tabs.cdp(ref.tabId);
+      if (cdp === null || typeof cdp === "string" || cdp.devtoolsOpen()) return refusal("unavailable", `CDP session unavailable for ${what}.`);
+      const origin = liveOriginOf(first.state, first.tab.url);
+      if (await fence.isFenced(ref.tabId, threadKey, origin, readDoc, typeof deps.tabs.mainFrameHistoryEntryId === "function")) {
+        return refusal("redaction_refused", `The ${what} is unavailable after filling a secret until the filled page navigates to a new document or closes.`);
+      }
+      // The person may have taken the tab, or the page moved, while the document was read.
+      const last = admitted();
+      if ("kind" in last) return last;
+      return liveOriginOf(last.state, last.tab.url) === origin ? cdp : refusal("stale_generation", `The page changed before the ${what}; nothing was sent.`);
     };
     const needsDnsCheck = deps.egress?.dnsCheck === true || deps.egress?.lookup !== undefined;
     const notYet = (what: string) => refusal("method_not_allowed", `${what} is not available on this desktop build yet.`);
@@ -842,9 +794,11 @@ export function createAutomationPorts(deps: {
         const started = await startLogs(ref.tabId, checked.tab);
         if (started === "devtools_open") return refusal("devtools_open", "DevTools holds this tab's debugger.");
         if (started !== true) return refusal("unavailable", "The tab's logs could not be read; try again.");
+        await checked.tab.logs?.enableConsole();
         const recheck = live(ref);
         if ("kind" in recheck) return recheck;
-        const collector = recheck.tab.logs as LogCollector;
+        const collector = recheck.tab.logs ?? pendingLogs.get(ref.tabId);
+        if (collector === undefined) return refusal("unavailable", "The tab's logs could not be read; try again.");
         const masking = sessions.masking(threadKey);
         if ("kind" in masking) return masking;
         let sinceSeq = 0;
@@ -869,7 +823,10 @@ export function createAutomationPorts(deps: {
       ...createInspectActions({
         threadKey, tabs: deps.tabs, sessions, fence, effect, live, requestEmulationClear: emulation.requestClear,
         startRecording: (id) => { const t = agentTabs.get(id); return t ? startLogs(id, t) : Promise.resolve("unavailable" as const); },
-        consoleErrorsOf: (id) => agentTabs.get(id)?.logs?.entries.filter((e) => e.kind === "console.error" || e.kind === "exception").length ?? 0,
+        consoleErrorsOf: async (id) => {
+          await agentTabs.get(id)?.logs?.enableConsole();
+          return agentTabs.get(id)?.logs?.entries.filter((e) => e.kind === "console.error" || e.kind === "exception").length ?? 0;
+        },
       }),
       ...createLeapfrogActions({ threadKey, tabs: deps.tabs, sessions, fence, effect, live, agentTabs, routes: emulation.routes, now, startRecording: (id) => { const t = agentTabs.get(id); return t ? startLogs(id, t) : Promise.resolve("unavailable" as const); } }),
       ...createAutomationPopupActions({
@@ -890,12 +847,13 @@ export function createAutomationPorts(deps: {
       noteAgentFieldWrite: (ref, node, value) => collabGuards.noteAgentFieldWrite(ref.tabId, node, value),
       async requestHandoff() { return notYet("requestHandoff()"); },
       async importLocalStorage(ref: AgentTabRef, input: LocalStorageImportInput) {
-        const c = live(ref); if ("kind" in c) return c; const cdp = await deps.tabs.cdp(ref.tabId);
-        return cdp === null || typeof cdp === "string" || cdp.devtoolsOpen() ? refusal("unavailable", "CDP session unavailable for localStorage import.") : importLocalStorageInIsolatedWorld({ send: (m, p) => cdp.send(m, p ?? {}) }, input);
+        const cdp = await pageWriteSession(ref, "localStorage import");
+        return "kind" in cdp ? cdp : importLocalStorageInIsolatedWorld({ send: (m, p) => cdp.send(m, p ?? {}) }, input);
       },
       async pasteVirtualClipboard(ref: AgentTabRef, input: VirtualClipboardPasteInput) {
-        const c = live(ref); if ("kind" in c) return c; const cdp = await deps.tabs.cdp(ref.tabId);
-        return cdp === null || typeof cdp === "string" || cdp.devtoolsOpen() ? refusal("unavailable", "CDP session unavailable for virtual clipboard paste.") : dispatchVirtualClipboardPaste({ sendForFrame: async (m, p, f) => m === "Input.insertText" && f === undefined && (await deps.tabs.dispatchDirectInput?.(ref.tabId, m, p ?? {})) ? {} : cdp.send(m, p ?? {}, f) }, input);
+        const cdp = await pageWriteSession(ref, "virtual clipboard paste");
+        if ("kind" in cdp) return cdp;
+        return dispatchVirtualClipboardPaste({ sendForFrame: async (m, p, f) => m === "Input.insertText" && f === undefined && (await deps.tabs.dispatchDirectInput?.(ref.tabId, m, p ?? {})) ? {} : cdp.send(m, p ?? {}, f) }, input);
       },
       receipt(requestId) { return threadLedger().get(requestId); },
       async pendingDialog(ref) { const checked = live(ref); if ("kind" in checked) return checked; const raw = deps.tabs.hasOpenDialog?.(ref.tabId) === true ? (deps.tabs.observedDialog?.(ref.tabId) ?? null) : null; return raw ? maskPendingDialogForThread(sessions, threadKey, raw) : null; },

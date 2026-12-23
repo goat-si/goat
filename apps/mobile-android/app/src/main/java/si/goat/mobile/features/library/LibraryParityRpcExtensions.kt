@@ -459,9 +459,20 @@ internal suspend fun LiveLibraryAndMemoryClients.execCheckpointRestore(
     environmentId: String, threadId: String, checkpointId: String, dryRun: Boolean, expectedPlanHash: String?,
 ): CoreValueResult<CheckpointRestoreResult> {
     val scoped = HostScopedThreadId.parse(threadId.trim())
+    val effectiveEnv = scoped.environmentId.trim().ifEmpty { environmentId.trim() }
+    val params = ThreadControlExtendedOpsCodec.checkpointRestoreParams(scoped.threadId, checkpointId, dryRun, expectedPlanHash)
+    val hub = runtime.resolveRouteTarget(effectiveEnv)?.takeIf { it.remoteMachine != null }?.transportEnvironmentId
+    // The preview also works for a thread on another computer, through a host that passes it on (PR #7061).
+    if (dryRun && params != null && hub != null &&
+        MobileWireFfi.methodSupportsRemoteMachineWithGates("checkpoint_restore", runtime.rpc.hostGateFlagsFor(hub))
+    ) {
+        return performRoutedJsonRpc(
+            effectiveEnv, "checkpoint_restore", params, includeClientRequestId = false,
+            parse = ThreadControlExtendedOpsCodec::parseCheckpointRestoreResult,
+        )
+    }
     return execLocalOnlyR19ARpc(
-        scoped.environmentId.trim().ifEmpty { environmentId.trim() }, environmentId, "checkpoint_restore",
-        ThreadControlExtendedOpsCodec.checkpointRestoreParams(scoped.threadId, checkpointId, dryRun, expectedPlanHash),
+        effectiveEnv, environmentId, "checkpoint_restore", params,
         includeClientRequestId = false, parse = ThreadControlExtendedOpsCodec::parseCheckpointRestoreResult,
     )
 }

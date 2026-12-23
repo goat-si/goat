@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.OpenableColumns
+import android.widget.Toast
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -15,9 +16,16 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
+import si.goat.mobile.R
+import si.goat.mobile.features.git.GitInitPatchStrings
 import si.goat.mobile.features.threads.AttachmentKind
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.library.projects.IncomingShareIntentInbox
+import si.goat.mobile.features.threads.attach.ComposerAttachText
+import si.goat.mobile.features.threads.attach.fileAttachmentTooLargeMessage
+import si.goat.mobile.features.threads.attach.resolve
 import si.goat.mobile.navigation.GoatThreadRef
 import java.io.File
 import java.util.Locale
@@ -77,6 +85,7 @@ internal object DurableAttachmentCopies {
     private const val DAY_MS = 24L * 60L * 60L * 1000L
     private const val MAX_AGE_MS = 30L * DAY_MS
     private const val MAX_COPY_BYTES = 50L * 1024L * 1024L
+    private const val MAX_LENGTH_WAIT_MS = 300L
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val started = ConcurrentHashMap<String, Deferred<File?>>()
 
@@ -93,6 +102,31 @@ internal object DurableAttachmentCopies {
     /** The private copy of [uri], or null when it cannot be read (the caller keeps the original address). */
     suspend fun obtain(context: Context, uri: String, name: String): File? =
         (started.remove(uri) ?: copyAsync(context, DRAFTS, uri, name)).await()
+
+    /**
+     * The length the opened file names, or 0. A share arrives on the main thread and a cloud app may download the file first, so the
+     * wait is short.
+     */
+    fun lengthOf(context: Context, uri: Uri): Long {
+        val length = scope.async { runCatching { context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } }.getOrNull() }
+        return runBlocking { withTimeoutOrNull(MAX_LENGTH_WAIT_MS) { length.await() } }?.coerceAtLeast(0L) ?: 0L
+    }
+
+    /**
+     * A photo this app turned into a JPEG, as a file of its own. Any kind of draft can hold it, so it goes the way of the outbox
+     * copies: gone after [MAX_AGE_MS].
+     */
+    fun saveConverted(context: Context, jpeg: ByteArray): File? {
+        val target = File(File(context.noBackupFilesDir, "$THREADS/converted"), UUID.randomUUID().toString() + ".jpg")
+        val saved = runCatching {
+            target.parentFile?.mkdirs()
+            // The sweep of the thread copies may never start for somebody who only picks photos.
+            target.parentFile?.listFiles()?.filter { isOlder(it, MAX_AGE_MS) }?.forEach { it.delete() }
+            target.writeBytes(jpeg)
+        }.isSuccess
+        if (!saved) target.delete()
+        return target.takeIf { saved }
+    }
 
     /** Deletes New Task copies no draft uses any more; an address outside their folder is ignored. */
     fun removeDraftCopies(context: Context, uris: Set<String>) {
@@ -203,6 +237,8 @@ object ShareIntentIntake {
     const val MAX_FILE_BYTES: Long = 25L * 1024L * 1024L
     const val MAX_TOTAL_BYTES: Long = 50L * 1024L * 1024L
     const val MAX_TEXT_CHARS: Int = 32_768
+    private const val MAX_SHOWN_NAMES = 3
+    private const val MAX_SHOWN_NAME = 40
 
     private val MIME_TOKEN_REGEX = Regex("^[a-z0-9][a-z0-9!#\$&^_.+-]{0,63}/[a-z0-9][a-z0-9!#\$&^_.+-]{0,63}$")
 
@@ -244,12 +280,21 @@ object ShareIntentIntake {
         metadataResolver: (Uri) -> Pair<String, Long> = { uri ->
             queryUriNameAndSize(context, uri)
         },
+    ): ValidatedIncomingShare? = inspectIntent(context, intent, mimeResolver, metadataResolver)
+        ?.takeUnless { it.text.isEmpty() && it.attachments.isEmpty() }
+
+    /** Like [validateIntent], but a share with nothing left still says why in its warnings. Null when this is no share. */
+    private fun inspectIntent(
+        context: Context,
+        intent: Intent?,
+        mimeResolver: (Uri) -> String?,
+        metadataResolver: (Uri) -> Pair<String, Long>,
     ): ValidatedIncomingShare? {
         if (intent == null) return null
         val action = intent.action ?: return null
         if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return null
 
-        val warnings = ArrayList<String>()
+        val warnings = ArrayList<ComposerAttachText>()
 
         val subject = sanitizeSharedText(intent.getCharSequenceExtra(Intent.EXTRA_SUBJECT)?.toString())
         val body = sanitizeSharedText(intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString())
@@ -260,11 +305,11 @@ object ShareIntentIntake {
         }
         val combinedText = when {
             isUnsafeStandaloneScheme(rawCombined) -> {
-                warnings.add("Blocked unsupported URI scheme in shared text.")
+                warnings.add(ComposerAttachText.Res(R.string.a8_composer_err_unsupported_file_type, rawCombined.take(MAX_SHOWN_NAME)))
                 ""
             }
             rawCombined.length > MAX_TEXT_CHARS -> {
-                warnings.add("Shared text exceeded $MAX_TEXT_CHARS character limit and was truncated.")
+                warnings.add(ComposerAttachText.Raw(textCutMessage(context)))
                 rawCombined.substring(0, MAX_TEXT_CHARS)
             }
             else -> rawCombined
@@ -274,37 +319,36 @@ object ShareIntentIntake {
         val fallbackIntentMime = normalizeMime(intent.type)?.takeUnless { it == "*/*" || it.endsWith("/*") }
         val accepted = ArrayList<ValidatedShareAttachment>()
         var totalBytes = 0L
-        var rejectedUriCount = 0
-        var rejectedMimeCount = 0
-        var rejectedSizeCount = 0
-        var droppedCountLimit = 0
+        val unreadable = ArrayList<String>()
+        val unsupported = ArrayList<String>()
+        val tooLarge = ArrayList<String>()
+        val overTotal = ArrayList<String>()
+        var overCount = false
 
         for (uri in rawUris.distinct()) {
             if (!isAllowedExternalContentUri(context, uri)) {
-                rejectedUriCount += 1
+                // Not asked for its name: it may be a private file of this app.
+                unreadable += sanitizeFilename(uri.lastPathSegment.orEmpty())
                 continue
             }
             if (accepted.size >= MAX_ATTACHMENTS) {
-                droppedCountLimit += 1
+                overCount = true
                 continue
             }
             val resolvedMime = normalizeMime(mimeResolver(uri)) ?: fallbackIntentMime
-            if (resolvedMime != null && !isAllowedMimeType(resolvedMime)) {
-                rejectedMimeCount += 1
-                continue
-            }
             val (rawName, sizeBytes) = metadataResolver(uri)
             val safeName = sanitizeFilename(rawName)
-            if (resolvedMime == null && isBlockedFilenameExtension(safeName)) {
-                rejectedMimeCount += 1
+            val blocked = if (resolvedMime == null) isBlockedFilenameExtension(safeName) else !isAllowedMimeType(resolvedMime)
+            if (blocked) {
+                unsupported += safeName
                 continue
             }
             if (sizeBytes > MAX_FILE_BYTES) {
-                rejectedSizeCount += 1
+                tooLarge += safeName
                 continue
             }
             if (sizeBytes > 0L && totalBytes + sizeBytes > MAX_TOTAL_BYTES) {
-                rejectedSizeCount += 1
+                overTotal += safeName
                 continue
             }
             totalBytes += sizeBytes.coerceAtLeast(0L)
@@ -318,26 +362,28 @@ object ShareIntentIntake {
             )
         }
 
-        if (rejectedUriCount > 0) {
-            warnings.add("Skipped $rejectedUriCount unsupported or private file URI(s).")
-        }
-        if (rejectedMimeCount > 0) {
-            warnings.add("Skipped $rejectedMimeCount blocked file type(s).")
-        }
-        if (rejectedSizeCount > 0) {
-            warnings.add("Skipped $rejectedSizeCount file(s) exceeding the share size limit.")
-        }
-        if (droppedCountLimit > 0) {
-            warnings.add("Skipped $droppedCountLimit extra file(s) above the $MAX_ATTACHMENTS-file limit.")
-        }
+        if (tooLarge.isNotEmpty()) warnings.add(fileAttachmentTooLargeMessage(shownNames(tooLarge), MAX_FILE_BYTES))
+        if (overTotal.isNotEmpty()) warnings.add(fileAttachmentTooLargeMessage(shownNames(overTotal), MAX_TOTAL_BYTES))
+        if (unsupported.isNotEmpty()) warnings.add(ComposerAttachText.Res(R.string.a8_composer_err_unsupported_file_type, shownNames(unsupported)))
+        if (unreadable.isNotEmpty()) warnings.add(ComposerAttachText.Res(R.string.a8_composer_err_failed_to_read, shownNames(unreadable)))
+        if (overCount) warnings.add(ComposerAttachText.Res(R.string.a8_composer_err_max_files, MAX_ATTACHMENTS))
 
-        if (combinedText.isEmpty() && accepted.isEmpty()) return null
         return ValidatedIncomingShare(
             text = combinedText,
             attachments = accepted,
-            warnings = warnings,
+            warnings = warnings.map { it.resolve(context.resources) },
         )
     }
+
+    /** The names a message can hold, shortened so it stays readable. */
+    private fun shownNames(names: List<String>): String {
+        val shown = names.take(MAX_SHOWN_NAMES).joinToString(", ") { if (it.length <= MAX_SHOWN_NAME) it else it.take(MAX_SHOWN_NAME - 1) + "\u2026" }
+        return if (names.size <= MAX_SHOWN_NAMES) shown else "$shown, +${names.size - MAX_SHOWN_NAMES}"
+    }
+
+    private fun textCutMessage(context: Context): String =
+        if (GitInitPatchStrings.isKorean(context.resources.configuration.locales[0])) "공유한 텍스트가 길어서 앞의 ${MAX_TEXT_CHARS}자만 추가했어요."
+        else "The shared text was too long, so only its first $MAX_TEXT_CHARS characters were added."
 
     fun routeShareIntent(
         context: Context,
@@ -352,8 +398,12 @@ object ShareIntentIntake {
             queryUriNameAndSize(context, uri)
         },
     ): RouteDestination {
-        val validated = validateIntent(context, intent, mimeResolver, metadataResolver)
-            ?: return RouteDestination.REJECTED
+        val validated = inspectIntent(context, intent, mimeResolver, metadataResolver) ?: return RouteDestination.REJECTED
+        if (validated.text.isEmpty() && validated.attachments.isEmpty()) {
+            // No screen opens for this share, so nothing else can say why.
+            if (validated.warnings.isNotEmpty()) Toast.makeText(context, validated.warnings.joinToString(" "), Toast.LENGTH_LONG).show()
+            return RouteDestination.REJECTED
+        }
 
         if (activeThreadRef != null &&
             activeThreadRef.environmentId.isNotBlank() &&
@@ -366,7 +416,7 @@ object ShareIntentIntake {
             val allWarnings = buildList {
                 addAll(validated.warnings)
                 if (overflowDropped > 0) {
-                    add("Skipped $overflowDropped attachment(s) exceeding the $MAX_COMPOSER_ATTACHMENTS-attachment composer cap.")
+                    add(ComposerAttachText.Res(R.string.a8_composer_err_max_attachments, MAX_COMPOSER_ATTACHMENTS).resolve(context.resources))
                 }
             }
             if (allWarnings.isNotEmpty()) {
@@ -377,7 +427,7 @@ object ShareIntentIntake {
 
         validated.attachments.forEach { DurableAttachmentCopies.start(context, it.uri.toString(), it.name) }
         val sanitizedIntent = buildSanitizedNewTaskIntent(validated)
-        val ingested = IncomingShareIntentInbox.ingestIntent(context, sanitizedIntent)
+        val ingested = IncomingShareIntentInbox.ingestIntent(context, sanitizedIntent, warnings = validated.warnings)
         return if (ingested != null) RouteDestination.NEW_TASK_SHEET else RouteDestination.REJECTED
     }
 
@@ -573,6 +623,10 @@ object ShareIntentIntake {
                     if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) sizeBytes = cursor.getLong(sizeIdx).coerceAtLeast(0L)
                 }
             }
+        }
+        if (sizeBytes <= 0L) {
+            // Some apps leave the size out. Asking the file keeps one that is too large from being taken and then failing on Send.
+            sizeBytes = DurableAttachmentCopies.lengthOf(context, uri)
         }
         val fallbackName = uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "shared-file"
         return (displayName ?: fallbackName) to sizeBytes

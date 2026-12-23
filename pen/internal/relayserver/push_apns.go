@@ -265,7 +265,7 @@ func (p *APNsProvider) Send(ctx context.Context, t PushTarget, m PushMessage) (P
 	if m.EnvironmentID != "" && m.ThreadID != "" {
 		apnsThreadID = m.EnvironmentID + ":" + m.ThreadID
 	}
-	dismiss := m.Kind == PushKindDismiss
+	dismiss := m.Sealed == nil && m.Kind == PushKindDismiss
 	// A dismiss is badge-only: aps holds just the badge (no alert, sound or content-available), so
 	// iOS updates the icon without showing anything.
 	aps := apnsAps{Badge: m.Badge}
@@ -282,6 +282,10 @@ func (p *APNsProvider) Send(ctx context.Context, t PushTarget, m PushMessage) (P
 		BotID:         m.BotID,
 		EnvironmentID: m.EnvironmentID,
 	})
+	clear := m.Sealed != nil && m.Sealed.clear()
+	if m.Sealed != nil {
+		body, err = apnsSealedBody(m)
+	}
 	if err != nil {
 		return PushFailed, errors.New("apns: encoding payload failed")
 	}
@@ -313,6 +317,9 @@ func (p *APNsProvider) Send(ctx context.Context, t PushTarget, m PushMessage) (P
 			req.Header.Set("apns-collapse-id", "goat-badge")
 		} else {
 			req.Header.Set("apns-priority", "10")
+			if clear {
+				req.Header.Set("apns-priority", "5")
+			}
 			req.Header.Set("apns-expiration", strconv.FormatInt(p.now().Add(m.TTL).Unix(), 10))
 			if m.CollapseID != "" {
 				req.Header.Set("apns-collapse-id", m.CollapseID)

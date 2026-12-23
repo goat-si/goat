@@ -10,13 +10,15 @@ import {
   classifyHostExpr,
   collectSensitiveAliases,
   endsValue,
-  findExprEnd,
+  classifyExprAt,
   findMatchingBracketEnd,
   findMatchingDelimEnd,
   findMatchingParenEnd,
   GET_PROTOTYPE_OF_METHODS,
   isDot,
   isIdent,
+  isSpread,
+  isTypeTested,
   isStr,
   matchMethodAfter,
   matchSimpleMemberName,
@@ -24,8 +26,12 @@ import {
   sliceMentionsSensitiveTarget,
   splitTopLevelArgs,
   walkHostChain,
+  type AliasRules,
   type HostKind,
+  type SensitiveAliases,
 } from "./evaluateGuardAliases.ts";
+import { callsConstructor, callsFunction, definesEvalMethod, reachesGuardedSink, takesOnlyArithmetic } from "./evaluateGuardSinks.ts";
+import { constBracketKey, readsHostWholesale, usesBlockedApi } from "./evaluateGuardHostAccess.ts";
 import { tokenizeJsForCookieGuard, type EvalTok } from "./evaluateGuardTokenizer.ts";
 
 export type EvaluateGuardVerdict =
@@ -34,6 +40,9 @@ export type EvaluateGuardVerdict =
 
 const COOKIE_BLOCK_REASON =
   "evaluate cannot read or modify browser cookies, storage, or credential APIs (document.cookie / cookieStore / localStorage / sessionStorage).";
+
+const SINK_BLOCK_REASON =
+  "evaluate cannot open connections (fetch / XMLHttpRequest / WebSocket: use tab.fetch(url) to read one), list a window's or document's properties (Object.entries / values / getOwnPropertyNames, Reflect.ownKeys, spread), use Proxy or Object.create with a prototype, create script elements or elements with a computed tag name, or set HTML that runs or decodes script.";
 
 const BLOCKED_GLOBALS: ReadonlySet<string> = new Set([
   "cookieStore",
@@ -66,12 +75,22 @@ const BLOCKED_REFLECT_PROPS: ReadonlySet<string> = new Set([
   "getEntries",
   "getEntriesByType",
   "getEntriesByName",
+  "fetch",
+  "XMLHttpRequest",
+  "sendBeacon",
+  "WebSocket",
+  "EventSource",
+  "Proxy",
+  "createElement",
+  "createElementNS",
 ]);
 const REFLECT_METHODS: ReadonlySet<string> = new Set(["get", "set", "getOwnPropertyDescriptor"]);
 const GET_OWN_PROP_DESC_METHODS: ReadonlySet<string> = new Set(["getOwnPropertyDescriptor"]);
 const GET_OWN_PROP_DESCS_METHODS: ReadonlySet<string> = new Set(["getOwnPropertyDescriptors"]);
 /** Code-running globals reached by name through a member or a constant key (`window['ev'+'al']`). */
 const CODE_SINK_KEYS: ReadonlySet<string> = new Set(["eval", "Function", "setTimeout", "setInterval", "execScript"]);
+/** Globals that run text or hide a host, refused when a pattern takes them off a window (`const { eval: e } = window`). */
+const HIDDEN_GLOBALS: ReadonlySet<string> = new Set(["eval", "Function", "Proxy"]);
 /** String literals are read as code this many levels deep (`eval("eval('document.cookie')")`), every string whatever it holds. */
 const MAX_STRING_DEPTH = 2;
 /** How many levels of regular-expression bodies are read as code (a body's own regular expressions are the second); deeper is refused. */
@@ -133,7 +152,8 @@ function matchesMemberInSet(
   if (isDot(tokens[pos])) {
     const m = tokens[pos + 1];
     if (m?.kind === "ident" && names.has(m.value)) return true;
-    return false;
+    // `x?.[key]` is judged as `x[key]`.
+    if (m?.kind !== "lBracket") return false;
   }
   const p = skipOptDot(tokens, pos);
   if (tokens[p]?.kind !== "lBracket") return false;
@@ -175,14 +195,7 @@ export function checkBlockedEvaluateExpression(expression: string): EvaluateGuar
   if (typeof expression !== "string") {
     return { blocked: false };
   }
-  return isBlockedAtDepth(expression, 0, 0) ? { blocked: true, reason: COOKIE_BLOCK_REASON } : { blocked: false };
-}
-
-/** The constant string a "[" at open indexes with (the tokenizer folds `'ev' + 'al'`), else null. */
-function constBracketKey(tokens: ReadonlyArray<EvalTok>, open: number): string | null {
-  const end = findMatchingBracketEnd(tokens, open);
-  const inner = tokens[open + 1];
-  return end === open + 3 && inner?.kind === "str" ? inner.value : null;
+  return verdictAtDepth(expression, 0, 0, true);
 }
 
 /** Stores read through a member or a constant key on any value the analysis cannot prove is a plain local object. */
@@ -421,7 +434,7 @@ function isJavascriptUrl(text: string): boolean {
  */
 function timerRunsText(tokens: ReadonlyArray<EvalTok>, at: number, callbacks: ReadonlySet<string>, inString: boolean): boolean {
   if (tokens[at + 1]?.kind !== "lParen") {
-    return !inString && tokens[at + 1]?.kind !== "colon" && identAt(tokens, at - 1) !== "typeof";
+    return !inString && tokens[at + 1]?.kind !== "colon" && !isTypeTested(tokens, at, at + 1);
   }
   const args = splitTopLevelArgs(tokens, at + 1);
   if (args === null) return true;
@@ -434,23 +447,28 @@ function timerRunsText(tokens: ReadonlyArray<EvalTok>, at: number, callbacks: Re
 }
 
 /**
+ * Whether the `eval` at i is an object's own method: one being defined, or `obj.eval(...)` on a named receiver given only
+ * numbers and arithmetic. The receiver may still be a window under a name the analysis cannot see (a named frame, a
+ * prototype), and its result is not followed, so text that names anything (`o.eval('document')[k]`) stays refused. The alias
+ * rules refuse `window.eval` whatever it is given.
+ */
+function isMethodNamedEval(tokens: ReadonlyArray<EvalTok>, i: number): boolean {
+  if (!isDot(tokens[i - 1])) return definesEvalMethod(tokens, i);
+  return identAt(tokens, i - 2) !== null && takesOnlyArithmetic(tokens, i + 1);
+}
+
+/**
  * Rules that need no alias analysis (P15-1 probe and review round 1, 2026-12-12; mirrors cookie_guard.rs
  * `blocks_without_aliases`). In code: a blocked store read through a member or a constant key on any value but a
  * plain local object, `.navigator.credentials` / `.performance.getEntries*` on any value (`this` and `opener` are
- * windows for the alias analysis), a bare `eval`, `Function` as a value or member, a code-running global by constant
- * key, `import(...)`, a `javascript:` URL, and timers used as values or given anything but a function. Everywhere:
+ * windows for the alias analysis), an `eval` that may be the global one, `Function` as a value or member, a
+ * code-running global by constant key, `import(...)`, a `javascript:` URL, and timers used as values or given anything but a function. Everywhere:
  * `__lookupGetter__` / `__lookupSetter__` with a blocked name, a timer called with text, and every string literal that
  * names a blocked API is read as code itself (MAX_STRING_DEPTH levels).
  */
-function blocksWithoutAliases(tokens: ReadonlyArray<EvalTok>, depth: number, regexDepth: number): boolean {
+function blocksWithoutAliases(tokens: ReadonlyArray<EvalTok>, baseIsPlain: (access: number) => boolean, depth: number, regexDepth: number): boolean {
   const inString = depth > 0;
-  const plain = plainConstObjects(tokens);
   const callbacks = timerCallbacks(tokens);
-  const baseIsPlain = (access: number): boolean => {
-    const base = access - 1;
-    const name = identAt(tokens, base);
-    return name !== null && plain.has(name) && !(base > 0 && isDot(tokens[base - 1]));
-  };
   const memberOf = (access: number, host: string): boolean =>
     access >= 2 && identAt(tokens, access - 1) === host && isDot(tokens[access - 2]);
   let lookup = false;
@@ -469,16 +487,18 @@ function blocksWithoutAliases(tokens: ReadonlyArray<EvalTok>, depth: number, reg
       ) {
         return true;
       }
-      if (!inString && tok.value === "eval" && tokens[i + 1]?.kind !== "colon") return true;
+      if (!inString && tok.value === "eval" && tokens[i + 1]?.kind !== "colon" && !isMethodNamedEval(tokens, i)) return true;
       if (
         !inString &&
         tok.value === "Function" &&
         tokens[i + 1]?.kind !== "colon" &&
-        (precededByDot || (!isDot(tokens[i + 1]) && identAt(tokens, i - 1) !== "instanceof"))
+        (precededByDot || callsFunction(tokens, i + 1) || !((isDot(tokens[i + 1]) && matchSimpleMemberName(tokens, i + 1) !== null) || isTypeTested(tokens, i, i + 1)))
       ) {
         return true;
       }
-      if (!inString && tok.value === "import" && !precededByDot && tokens[i + 1]?.kind === "lParen") return true;
+      // `f.constructor.call(null, text)` is `Function(text)`.
+      if (!inString && tok.value === "constructor" && precededByDot && callsConstructor(tokens, i + 1)) return true;
+      if (!inString && tok.value === "import" && (!precededByDot || isSpread(tokens, i)) && tokens[i + 1]?.kind === "lParen") return true;
       // A PerformanceObserver hands back the entries performance.getEntries* is refused for.
       if (!inString && tok.value === "PerformanceObserver") return true;
       if (TEXT_TIMERS.has(tok.value) && timerRunsText(tokens, i, callbacks, inString)) return true;
@@ -501,8 +521,10 @@ function blocksWithoutAliases(tokens: ReadonlyArray<EvalTok>, depth: number, reg
       }
     } else if (tok.kind === "str") {
       if (BLOCKED_REFLECT_PROPS.has(tok.value)) reflectName = true;
+      const isKey = tokens[i - 1]?.kind === "lBracket" && tokens[i + 1]?.kind === "rBracket";
+      if (!inString && isKey && tok.value === "constructor" && callsConstructor(tokens, i + 2)) return true;
       if (!inString && isJavascriptUrl(tok.value)) return true;
-      if (depth < MAX_STRING_DEPTH && isBlockedAtDepth(tok.value, depth + 1, regexDepth)) return true;
+      if (depth < MAX_STRING_DEPTH && isBlockedAtDepth(tok.value, depth + 1, regexDepth, false)) return true;
     }
   }
   return lookup && reflectName;
@@ -513,40 +535,78 @@ function blocksWithoutAliases(tokens: ReadonlyArray<EvalTok>, depth: number, reg
  * blocked global counts only when it is used as a value (`localStorage.getItem`), so prose such as
  * "No caches found" stays allowed.
  *
+ * `hostAccess` applies the evaluateGuardHostAccess.ts and evaluateGuardSinks.ts rules: to code, and to the body of a
+ * regular expression V8 might read as a division; never to a string or to a body that is certainly a pattern
+ * (`match(/fetch/i)`).
+ *
  * `regexDepth` counts the regular-expression bodies the text sits in: each body the tokenizer reads is judged as code
  * at the same depth too, because should V8 read a division where the tokenizer read a regular expression (a token it
  * misreads), that body runs (`x++ /(c = document.cookie)/ 1`).
  */
-function isBlockedAtDepth(expression: string, depth: number, regexDepth: number): boolean {
-  if (expression.length === 0) return false;
-  const tokenized = tokenizeJsForCookieGuard(expression);
+function verdictAtDepth(expression: string, depth: number, regexDepth: number, hostAccess: boolean, rawTags = false): EvaluateGuardVerdict {
+  if (expression.length === 0) return { blocked: false };
+  const tokenized = tokenizeJsForCookieGuard(expression, rawTags);
   // A `/` V8 may read as a regular expression that would hide text from this tokenizer.
-  if (tokenized.ambiguousRegex) return true;
+  if (tokenized.ambiguousRegex) return { blocked: true, reason: COOKIE_BLOCK_REASON };
   for (const body of tokenized.regexBodies) {
-    if (regexDepth >= MAX_REGEX_DEPTH || isBlockedAtDepth(body, depth, regexDepth + 1)) return true;
+    const mayRun = hostAccess && !(regexDepth === 0 && body.onlyOperand);
+    if (regexDepth >= MAX_REGEX_DEPTH || isBlockedAtDepth(body.text, depth, regexDepth + 1, mayRun)) return { blocked: true, reason: COOKIE_BLOCK_REASON };
   }
-  const verdict = checkTokens(tokenized.tokens, depth, regexDepth);
-  return verdict.blocked;
+  const verdict = checkTokens(tokenized.tokens, depth, regexDepth, hostAccess);
+  return !verdict.blocked && tokenized.rawTagsDiffer && !rawTags ? verdictAtDepth(expression, depth, regexDepth, hostAccess, true) : verdict;
 }
 
-function checkTokens(tokens: ReadonlyArray<EvalTok>, depth: number, regexDepth: number): EvaluateGuardVerdict {
-  if (blocksWithoutAliases(tokens, depth, regexDepth)) return { blocked: true, reason: COOKIE_BLOCK_REASON };
+function isBlockedAtDepth(expression: string, depth: number, regexDepth: number, hostAccess: boolean): boolean {
+  return verdictAtDepth(expression, depth, regexDepth, hostAccess).blocked;
+}
+
+/** Answers whether the member access starting at a token (a dot or a bracket) reads from a plain local object named directly. */
+function plainBases(tokens: ReadonlyArray<EvalTok>): (access: number) => boolean {
+  const plain = plainConstObjects(tokens);
+  return (access) => {
+    const name = identAt(tokens, access - 1);
+    return name !== null && plain.has(name) && !isDot(tokens[access - 2]);
+  };
+}
+
+function checkTokens(tokens: ReadonlyArray<EvalTok>, depth: number, regexDepth: number, hostAccess: boolean): EvaluateGuardVerdict {
+  const baseIsPlain = plainBases(tokens);
+  if (blocksWithoutAliases(tokens, baseIsPlain, depth, regexDepth)) return { blocked: true, reason: COOKIE_BLOCK_REASON };
+  if (hostAccess && usesBlockedApi(tokens, baseIsPlain)) return { blocked: true, reason: SINK_BLOCK_REASON };
+  const look = (rules: AliasRules) => {
+    const aliases = collectSensitiveAliases(tokens, rules);
+    return { aliases, verdict: checkAliases(tokens, depth, hostAccess, aliases) };
+  };
+  const { aliases, verdict } = look({ wide: true, names: true });
+  if (verdict.blocked || !(aliases.widened || aliases.named)) return verdict;
+  // The names alone: a wide rule may have hidden what a name gives, or that there is a name to read.
+  if (aliases.widened) {
+    const named = look({ wide: false, names: true }).verdict;
+    if (named.blocked) return named;
+  }
+  return look({ wide: false, names: false }).verdict;
+}
+
+function checkAliases(tokens: ReadonlyArray<EvalTok>, depth: number, hostAccess: boolean, aliases: SensitiveAliases): EvaluateGuardVerdict {
   const inString = depth > 0;
-  const aliases = collectSensitiveAliases(tokens);
   const sensitive = buildSensitiveTargetPrefix(tokens, aliases);
   const reflectStrs = buildStrPrefix(tokens, BLOCKED_REFLECT_PROPS);
   const chainHooks = {
     isBlockedAt: (pos: number, kind: HostKind) => isSensitiveHostMemberBlocked(tokens, pos, kind),
   };
 
+  const namesHost = (sensitive[tokens.length] ?? 0) > 0;
+  if (hostAccess && (reachesGuardedSink(tokens, aliases) || readsHostWholesale(tokens, aliases, namesHost))) return { blocked: true, reason: SINK_BLOCK_REASON };
+
   for (let i = 0; i < tokens.length; i += 1) {
     const tok = tokens[i] as EvalTok;
     const precededByDot = i > 0 && isDot(tokens[i - 1]);
+    const standsAlone = !precededByDot || isSpread(tokens, i);
 
     // 0. Container flow: walk the member/call/index chain from every expression start and check each step
     // (`[document].at(0).cookie`, `arr.slice(0, 1)[0].cookie`, `[window].pop().localStorage`).
     if (
-      !precededByDot &&
+      standsAlone &&
       (tok.kind === "ident" || ((tok.kind === "lBracket" || tok.kind === "lParen") && !endsValue(tokens, i))) &&
       walkHostChain(tokens, i, tokens.length, aliases, chainHooks).blocked
     ) {
@@ -557,7 +617,7 @@ function checkTokens(tokens: ReadonlyArray<EvalTok>, depth: number, regexDepth: 
     if (
       tok.kind === "ident" &&
       BLOCKED_GLOBALS.has(tok.value) &&
-      !precededByDot &&
+      standsAlone &&
       tokens[i + 1]?.kind !== "colon" &&
       (!inString || ["dot", "optDot", "lBracket", "lParen"].includes(tokens[i + 1]?.kind ?? ""))
     ) {
@@ -565,15 +625,16 @@ function checkTokens(tokens: ReadonlyArray<EvalTok>, depth: number, regexDepth: 
     }
 
     // 2. Dynamic code execution smuggling (`eval(...)`, `Function(...)`, `.constructor(...)`).
-    if (tok.kind === "ident" && (tok.value === "eval" || tok.value === "Function") && !precededByDot) {
-      if (tokens[i + 1]?.kind === "lParen") return { blocked: true, reason: COOKIE_BLOCK_REASON };
+    if (tok.kind === "ident" && (tok.value === "eval" || tok.value === "Function") && standsAlone) {
+      const definition = tok.value === "eval" && definesEvalMethod(tokens, i);
+      if (tokens[i + 1]?.kind === "lParen" && !definition) return { blocked: true, reason: COOKIE_BLOCK_REASON };
     }
     if (tok.kind === "ident" && tok.value === "constructor" && precededByDot && tokens[i + 1]?.kind === "lParen") {
       return { blocked: true, reason: COOKIE_BLOCK_REASON };
     }
 
     // 3. `with (...)` statement referencing any sensitive host/alias.
-    if (tok.kind === "ident" && tok.value === "with" && !precededByDot && tokens[i + 1]?.kind === "lParen") {
+    if (tok.kind === "ident" && tok.value === "with" && standsAlone && tokens[i + 1]?.kind === "lParen") {
       const wEnd = findMatchingParenEnd(tokens, i + 1);
       if (wEnd === -1 || sliceMentionsSensitiveTarget(sensitive, i + 2, wEnd - 1)) {
         return { blocked: true, reason: COOKIE_BLOCK_REASON };
@@ -583,7 +644,7 @@ function checkTokens(tokens: ReadonlyArray<EvalTok>, depth: number, regexDepth: 
     // 4. Global hosts, global aliases, and global-yielding properties (`.contentWindow`, `.defaultView`, etc.).
     if (
       tok.kind === "ident" &&
-      ((!precededByDot && aliases.global.has(tok.value)) || (precededByDot && aliases.globalProps.has(tok.value)))
+      ((standsAlone && aliases.global.has(tok.value)) || (precededByDot && aliases.globalProps.has(tok.value)))
     ) {
       if (matchesGlobalSensitiveChain(tokens, i + 1)) {
         return { blocked: true, reason: COOKIE_BLOCK_REASON };
@@ -598,7 +659,7 @@ function checkTokens(tokens: ReadonlyArray<EvalTok>, depth: number, regexDepth: 
     }
 
     // 5. Storage.prototype / Storage[dynamic]
-    if (tok.kind === "ident" && tok.value === "Storage" && !precededByDot) {
+    if (tok.kind === "ident" && tok.value === "Storage" && standsAlone) {
       if (matchesMemberInSet(tokens, i + 1, new Set(["prototype"]), true)) {
         return { blocked: true, reason: COOKIE_BLOCK_REASON };
       }
@@ -607,7 +668,7 @@ function checkTokens(tokens: ReadonlyArray<EvalTok>, depth: number, regexDepth: 
     // 6. navigator / Navigator.prototype / nav aliases / navProps
     if (
       tok.kind === "ident" &&
-      ((!precededByDot && aliases.nav.has(tok.value)) || (precededByDot && aliases.navProps.has(tok.value)))
+      ((standsAlone && aliases.nav.has(tok.value)) || (precededByDot && aliases.navProps.has(tok.value)))
     ) {
       if (matchesMemberInSet(tokens, i + 1, CREDENTIALS_SET, true)) {
         return { blocked: true, reason: COOKIE_BLOCK_REASON };
@@ -622,7 +683,7 @@ function checkTokens(tokens: ReadonlyArray<EvalTok>, depth: number, regexDepth: 
     // 7. performance / Performance.prototype / perf aliases / perfProps
     if (
       tok.kind === "ident" &&
-      ((!precededByDot && aliases.perf.has(tok.value)) || (precededByDot && aliases.perfProps.has(tok.value)))
+      ((standsAlone && aliases.perf.has(tok.value)) || (precededByDot && aliases.perfProps.has(tok.value)))
     ) {
       if (matchesMemberInSet(tokens, i + 1, BLOCKED_PERF_METHODS, true)) {
         return { blocked: true, reason: COOKIE_BLOCK_REASON };
@@ -637,7 +698,7 @@ function checkTokens(tokens: ReadonlyArray<EvalTok>, depth: number, regexDepth: 
     // 8. document / doc aliases / docProps / Document.prototype / HTMLDocument.prototype / ['document']
     if (
       tok.kind === "ident" &&
-      ((!precededByDot && aliases.doc.has(tok.value)) || (precededByDot && aliases.docProps.has(tok.value)))
+      ((standsAlone && aliases.doc.has(tok.value)) || (precededByDot && aliases.docProps.has(tok.value)))
     ) {
       if (matchesDocumentSensitiveMemberAccess(tokens, i + 1)) {
         return { blocked: true, reason: COOKIE_BLOCK_REASON };
@@ -658,7 +719,7 @@ function checkTokens(tokens: ReadonlyArray<EvalTok>, depth: number, regexDepth: 
     }
 
     // 8b. Functions returning sensitive hosts (`getD().cookie`, `getW().localStorage`, `arr[0].cookie` / `map.get('d').cookie`).
-    if (tok.kind === "ident" && !precededByDot && tokens[i + 1]?.kind === "lParen") {
+    if (tok.kind === "ident" && standsAlone && tokens[i + 1]?.kind === "lParen") {
       const fnKind: HostKind | null = aliases.docFns.has(tok.value)
         ? "doc"
         : aliases.globalFns.has(tok.value)
@@ -677,7 +738,7 @@ function checkTokens(tokens: ReadonlyArray<EvalTok>, depth: number, regexDepth: 
     }
     if (
       tok.kind === "ident" &&
-      !precededByDot &&
+      standsAlone &&
       isDot(tokens[i + 1]) &&
       (isIdent(tokens[i + 2], "get") || isIdent(tokens[i + 2], "at") || isIdent(tokens[i + 2], "pop") || isIdent(tokens[i + 2], "shift")) &&
       tokens[i + 3]?.kind === "lParen"
@@ -698,7 +759,7 @@ function checkTokens(tokens: ReadonlyArray<EvalTok>, depth: number, regexDepth: 
         }
       }
     }
-    if (tok.kind === "ident" && !precededByDot && tokens[i + 1]?.kind === "lBracket") {
+    if (tok.kind === "ident" && standsAlone && tokens[i + 1]?.kind === "lBracket") {
       const containerKind: HostKind | null = aliases.global.has(tok.value)
         ? "global"
         : aliases.nav.has(tok.value)
@@ -845,13 +906,12 @@ function checkTokens(tokens: ReadonlyArray<EvalTok>, depth: number, regexDepth: 
           sawDynamicOrRest = true;
         } else if (cur.kind === "ident" || cur.kind === "str") {
           if (cur.value === "cookie") sawCookie = true;
-          if (BLOCKED_GLOBAL_PROPS.has(cur.value)) sawGlobalBlocked = true;
+          if (BLOCKED_GLOBAL_PROPS.has(cur.value) || HIDDEN_GLOBALS.has(cur.value)) sawGlobalBlocked = true;
           if (cur.value === "credentials") sawCredentials = true;
           if (BLOCKED_PERF_METHODS.has(cur.value)) sawPerf = true;
         }
       }
-      const rhsEnd = findExprEnd(tokens, j + 2);
-      const rhsKind = classifyHostExpr(tokens, j + 2, rhsEnd, aliases);
+      const rhsKind = classifyExprAt(tokens, j + 2, aliases);
       if (rhsKind === "doc" && (sawCookie || sawDynamicOrRest)) {
         return { blocked: true, reason: COOKIE_BLOCK_REASON };
       }

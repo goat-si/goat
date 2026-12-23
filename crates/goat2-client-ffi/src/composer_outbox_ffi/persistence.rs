@@ -738,7 +738,7 @@ mod draft_persistence_tests {
         .expect("rm");
         assert!(ld("e\"1", "t:1").is_none());
         sv("e", "channel-bot:m", 1, b"b").expect("bot");
-        for i in 0..26u64 {
+        for i in 0..goat2_client_cache::MAX_THREAD_BASELINE_ORDINARY_SCOPES as u64 + 2 {
             sv("e", &format!("thr-{i:02}"), i + 1, b"x").expect("o");
         }
         assert!(ld("e", "thr-00").is_none() && ld("e", "thr-01").is_none());

@@ -10,6 +10,7 @@ import { isKnownTurnItem, type BrowserEngine, type EngineAttempt, type EngineCho
 import { extractRuntimeTabId } from "../host/agentCursor.ts";
 import type { LogLine } from "../host/wire.ts";
 import { latestComputerUseItems, screenCellAssociations } from "../timeline/screenCellThumbnails.tsx";
+import { asRecord as record } from "~/lib/records.ts";
 
 const SCREEN_TOOL = /(?:^|__)goat_screen_run$/i;
 
@@ -20,10 +21,6 @@ type DynamicTool = Extract<CompletedLine["item"], { type: "dynamic_tool" }>;
 export interface BrowserEngineInfo {
   readonly engine: BrowserEngine;
   readonly choice: EngineChoice | null;
-}
-
-function record(value: unknown): Record<string, unknown> | null {
-  return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
 }
 
 function nonEmpty(value: unknown): value is string {

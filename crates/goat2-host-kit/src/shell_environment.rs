@@ -379,7 +379,9 @@ mod posix {
             killed: false,
         };
         let result = (|| -> io::Result<String> {
-            let mut stdout = probe.child.stdout.take().expect("piped stdout");
+            let Some(mut stdout) = probe.child.stdout.take() else {
+                return Err(io::Error::other("shell probe stdout was not piped"));
+            };
             use std::os::fd::AsRawFd;
             // SAFETY: stdout is a live owned descriptor; flags are read and updated on it only.
             let flags_ok = unsafe {

@@ -118,6 +118,45 @@ internal object ThreadsBotVisibility {
         return hidden
     }
 
+    /**
+     * The threads that get no row of their own while browsing (RN `hiddenGoatBotThreadKeysAtom`): the bots' threads unless
+     * [showBotThreads], and always the ones the bots fold shows ([folded]), so no thread is listed twice.
+     */
+    fun unlistedThreadIds(
+        threads: List<ThreadSummary>,
+        metaMap: Map<String, ThreadListItemMetadata>,
+        knownBotSessions: Set<String>,
+        folded: List<ThreadSummary>,
+        showBotThreads: Boolean,
+    ): Set<String> {
+        val foldedIds = folded.mapTo(HashSet()) { it.id }
+        if (showBotThreads) return withAgentChildren(foldedIds, threads, metaMap)
+        val hidden = computeHiddenBotThreadIds(threads, metaMap, knownBotSessions)
+        return if (foldedIds.isEmpty()) hidden else hidden + foldedIds
+    }
+
+    /** [rootIds] and every subagent and delegated child below them (RN `foldedThreadKeys`). */
+    private fun withAgentChildren(
+        rootIds: Set<String>,
+        threads: List<ThreadSummary>,
+        metaMap: Map<String, ThreadListItemMetadata>,
+    ): Set<String> {
+        if (rootIds.isEmpty()) return emptySet()
+        val loadedIds = threads.mapTo(HashSet()) { it.id }
+        val scopedByRaw = HashMap<String, String>()
+        threads.forEach { scopedByRaw.putIfAbsent(HostScopedThreadId.parse(it.id, it.environmentId).threadId, it.id) }
+        val childrenByParent = HashMap<String, MutableList<String>>()
+        for (thread in threads) {
+            val meta = metaMap[thread.id] ?: continue
+            if (!meta.isSubagent && meta.launchedByVia != "delegate_task") continue
+            observedParents(thread, meta, loadedIds, scopedByRaw).forEach { childrenByParent.getOrPut(it) { mutableListOf() }.add(thread.id) }
+        }
+        val found = HashSet(rootIds)
+        val stack = ArrayDeque(rootIds)
+        while (stack.isNotEmpty()) childrenByParent[stack.removeLast()].orEmpty().forEach { if (found.add(it)) stack.addLast(it) }
+        return found
+    }
+
     private fun isBotDispatchedWork(
         thread: ThreadSummary,
         rawId: String,

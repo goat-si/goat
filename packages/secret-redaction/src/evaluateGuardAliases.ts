@@ -19,6 +19,8 @@ export const SENSITIVE_PROTO_TARGETS: ReadonlySet<string> = new Set([
   "Performance",
 ]);
 export const GET_PROTOTYPE_OF_METHODS: ReadonlySet<string> = new Set(["getPrototypeOf"]);
+/** `Object.create(proto)` reads through to proto, so what it returns is judged as proto. */
+const CREATE_METHODS: ReadonlySet<string> = new Set(["create"]);
 /**
  * Methods whose result may still hold (or be) an element of the container they were called on,
  * including callback results that can hand the element straight back (`map(x => x)`, `reduce((a, x) => x)`).
@@ -34,7 +36,9 @@ const ITERATION_CALLBACK_METHODS: ReadonlySet<string> = new Set([
   "reduceRight", "flatMap", "sort", "toSorted",
 ]);
 const ARRAY_FACTORY_METHODS: ReadonlySet<string> = new Set(["from", "of"]);
-const CONTAINER_CONSTRUCTORS: ReadonlySet<string> = new Set(["Array", "Set", "Map", "WeakSet", "WeakMap", "WeakRef"]);
+const CONTAINER_CONSTRUCTORS: ReadonlySet<string> = new Set(["Array", "Set", "Map", "WeakSet", "WeakMap", "WeakRef", "Proxy"]);
+/** What a frame element hands out. */
+const FRAME_HOSTS: ReadonlyMap<string, HostKind> = new Map([["contentWindow", "global"], ["contentDocument", "doc"]]);
 /** Keywords after which `[` or `(` starts a new expression rather than indexing or calling. */
 const EXPRESSION_KEYWORDS: ReadonlySet<string> = new Set([
   "return", "typeof", "void", "delete", "in", "of", "case", "yield", "await", "new", "throw", "else", "do",
@@ -48,6 +52,11 @@ const EXPRESSION_KEYWORDS: ReadonlySet<string> = new Set([
 export const MAX_HOST_NESTING = 64;
 
 export type HostKind = "doc" | "global" | "nav" | "perf";
+
+export interface AliasRules {
+  readonly wide: boolean;
+  readonly names: boolean;
+}
 
 export interface SensitiveAliases {
   readonly doc: Set<string>;
@@ -69,6 +78,15 @@ export interface SensitiveAliases {
   depth: number;
   /** Set once a classification nested deeper than MAX_HOST_NESTING; the guard then refuses. */
   tooDeep: boolean;
+  /**
+   * Which rules find aliases. `wide`: `Object.create`, `Proxy`, a callback after a spread, a statement ended by a line
+   * break, and a frame's window or document read off a known host. `names`: `?.['name']` on a host is read by its name, else
+   * it stays a host's. An alias one rule adds can hide one of another kind, so the guard judges the expression again
+   * without the rules it used (`widened`, `named`).
+   */
+  readonly rules: AliasRules;
+  widened: boolean;
+  named: boolean;
 }
 
 interface DelimIndex {
@@ -76,6 +94,8 @@ interface DelimIndex {
   readonly end: Int32Array;
   /** For a closer: the index of its matching opener, else -1. */
   readonly open: Int32Array;
+  /** The opener of the innermost group holding each token, else -1. */
+  readonly parent: Int32Array;
   /** For "(": the innermost "(" reached by unwrapping groups that exactly wrap one another. */
   readonly unwrap: Int32Array;
   /** Prefix count of identifiers in DOC_PROTOTYPE_TARGETS. */
@@ -110,6 +130,14 @@ function delimIndex(tokens: ReadonlyArray<EvalTok>): DelimIndex {
       }
     }
   }
+  const parent = new Int32Array(n).fill(-1);
+  for (let i = 1; i < n; i += 1) {
+    // Inside the group just opened, after the group just closed, or beside the token before.
+    const before = i - 1;
+    if (isOpener(tokens[before])) parent[i] = before;
+    else if (isCloser(tokens[before])) parent[i] = open[before] === -1 ? -1 : (parent[open[before] as number] as number);
+    else parent[i] = parent[before] as number;
+  }
   const unwrap = new Int32Array(n).fill(-1);
   for (let i = n - 1; i >= 0; i -= 1) {
     if (tokens[i]?.kind !== "lParen") continue;
@@ -125,7 +153,7 @@ function delimIndex(tokens: ReadonlyArray<EvalTok>): DelimIndex {
   for (let i = n - 1; i >= 0; i -= 1) {
     nextReturn[i] = isIdent(tokens[i], "return") ? i : (nextReturn[i + 1] as number);
   }
-  const index: DelimIndex = { end, open, unwrap, docProtoPrefix, nextReturn };
+  const index: DelimIndex = { end, open, parent, unwrap, docProtoPrefix, nextReturn };
   DELIM_CACHE.set(tokens, index);
   return index;
 }
@@ -140,6 +168,27 @@ export function skipOptDot(tokens: ReadonlyArray<EvalTok>, pos: number): number 
 
 export function isIdent(tok: EvalTok | undefined, name: string): boolean {
   return tok?.kind === "ident" && tok.value === name;
+}
+
+/** Whether `...` stands before pos: its last dot reads no member. */
+export function isSpread(tokens: ReadonlyArray<EvalTok>, pos: number): boolean {
+  return pos >= 3 && tokens[pos - 1]?.kind === "dot" && tokens[pos - 2]?.kind === "dot" && tokens[pos - 3]?.kind === "dot";
+}
+
+/** Whether the word at pos is a member or a private name (`o.class`, `this.#class`), so never a keyword. */
+export function isMemberName(tokens: ReadonlyArray<EvalTok>, pos: number): boolean {
+  return isDot(tokens[pos - 1]) || tokens[pos - 1]?.kind === "hash";
+}
+
+/**
+ * Whether the value at i, ending before next, is only what `typeof` or `instanceof` looks at. Called, indexed, read
+ * further or used as a tag, it runs first.
+ */
+export function isTypeTested(tokens: ReadonlyArray<EvalTok>, i: number, next: number): boolean {
+  const before = tokens[i - 1];
+  if (!(isIdent(before, "typeof") || isIdent(before, "instanceof")) || isMemberName(tokens, i - 1)) return false;
+  const after = tokens[next]?.kind;
+  return after !== "lParen" && after !== "lBracket" && after !== "dot" && after !== "optDot" && after !== "str" && after !== "tmplStart";
 }
 
 export function isStr(tok: EvalTok | undefined, value: string): boolean {
@@ -172,11 +221,19 @@ export function findMatchingBracketEnd(tokens: ReadonlyArray<EvalTok>, openBrack
   return findMatchingDelimEnd(tokens, openBracket, "lBracket", "rBracket");
 }
 
+/** The opener the closer at pos matches, else -1. */
+export const findOpenerOf = (tokens: ReadonlyArray<EvalTok>, pos: number): number => delimIndex(tokens).open[pos] ?? -1;
+
+/** The opener of the innermost group holding pos, else -1. */
+export function findOpeningDelim(tokens: ReadonlyArray<EvalTok>, pos: number): number {
+  return delimIndex(tokens).parent[pos] ?? -1;
+}
+
 /**
  * Splits [start, end) at top-level commas, jumping over nested groups. An opener left open inside the
  * range keeps the rest of the range in the current segment.
  */
-function splitTopLevel(
+export function splitTopLevel(
   tokens: ReadonlyArray<EvalTok>,
   start: number,
   end: number,
@@ -222,7 +279,7 @@ export function matchSimpleMemberName(
   if (isDot(tokens[pos])) {
     const m = tokens[pos + 1];
     if (m?.kind === "ident") return { name: m.value, next: pos + 2 };
-    return null;
+    if (tokens[pos]?.kind === "dot") return null;
   }
   const p = skipOptDot(tokens, pos);
   if (tokens[p]?.kind === "lBracket" && tokens[p + 1]?.kind === "str" && tokens[p + 2]?.kind === "rBracket") {
@@ -276,6 +333,16 @@ export function sliceMentionsSensitiveTarget(prefix: Int32Array, start: number, 
   return hi > start && (prefix[hi] as number) - (prefix[start] as number) > 0;
 }
 
+/**
+ * Whether a new statement starts at pos: a value and then another one stand side by side only where a line break ends
+ * the first (`const d = document`, then `d[k]` on the next line).
+ */
+function startsStatement(tokens: ReadonlyArray<EvalTok>, pos: number): boolean {
+  const tok = tokens[pos];
+  if (tok?.kind === "ident" ? tok.value === "in" || tok.value === "instanceof" || tok.value === "of" : tok?.kind !== "str" && tok?.kind !== "num" && tok?.kind !== "lBrace") return false;
+  return endsValue(tokens, pos) || tokens[pos - 1]?.kind === "rBrace";
+}
+
 /** End of the expression starting at start: the first top-level , ; : = => or closer, jumping nested groups. */
 export function findExprEnd(tokens: ReadonlyArray<EvalTok>, start: number): number {
   const ends = delimIndex(tokens).end;
@@ -290,10 +357,55 @@ export function findExprEnd(tokens: ReadonlyArray<EvalTok>, start: number): numb
     }
     if (isCloser(tok)) break;
     const k = tok?.kind;
-    if (k === "comma" || k === "other" || k === "colon" || k === "eq" || k === "arrow") break;
+    if (k === "comma" || k === "other" || k === "semi" || k === "cmp" || k === "hash" || k === "colon" || k === "eq" || k === "arrow") break;
     i += 1;
   }
   return i;
+}
+
+/**
+ * What the expression at start holds. Values side by side may be one expression (a tag and its template,
+ * `new function () {}`) or two statements, so the first statement alone counts only where the whole names no host.
+ */
+export function classifyExprAt(tokens: ReadonlyArray<EvalTok>, start: number, aliases: SensitiveAliases): HostKind | null {
+  const end = findExprEnd(tokens, start);
+  const whole = classifyHostExpr(tokens, start, end, aliases);
+  if (whole !== null || !aliases.rules.wide) return whole;
+  const ends = delimIndex(tokens).end;
+  let definition = false;
+  let sawText = false;
+  for (let i = start; i < end; i = isOpener(tokens[i]) && ends[i] !== -1 ? (ends[i] as number) : i + 1) {
+    const tok = tokens[i];
+    if (isIdent(tok, "function") || isIdent(tok, "class")) definition = true;
+    if (i === start || !startsStatement(tokens, i) || (definition && tok?.kind === "lBrace")) continue;
+    // A template after a value is a tag's, so the statement may go on.
+    if (tok?.kind === "str" && sawText) continue;
+    const kind = classifyHostExpr(tokens, start, i, aliases);
+    if (kind !== null && widens(aliases)) return kind;
+    if (tok?.kind !== "str") return null;
+    sawText = true;
+  }
+  return null;
+}
+
+/** Whether a wider rule that matched may be used here; notes that it was. */
+function widens(aliases: SensitiveAliases): boolean {
+  if (aliases.rules.wide) aliases.widened = true;
+  return aliases.rules.wide;
+}
+
+/** The member read at pos, for a host's chain; `?.['name']` counts only under the `names` rule. */
+function readMember(tokens: ReadonlyArray<EvalTok>, pos: number, aliases: SensitiveAliases): { readonly name: string; readonly next: number } | null {
+  const member = matchSimpleMemberName(tokens, pos);
+  const optionalKey = tokens[pos]?.kind === "optDot" && tokens[pos + 1]?.kind === "lBracket";
+  if (member === null || !optionalKey) return member;
+  aliases.named = true;
+  return aliases.rules.names ? member : null;
+}
+
+function readMethod(tokens: ReadonlyArray<EvalTok>, pos: number, names: ReadonlySet<string>, aliases: SensitiveAliases): number {
+  const member = readMember(tokens, pos, aliases);
+  return member !== null && names.has(member.name) ? member.next : -1;
 }
 
 function varKind(aliases: SensitiveAliases, name: string): HostKind | null {
@@ -363,19 +475,27 @@ function resolveChainAtom(
     return none;
   }
   if (first.value === "Document" || first.value === "HTMLDocument") {
-    const m = matchSimpleMemberName(tokens, pos + 1);
+    const m = readMember(tokens, pos + 1, aliases);
     return m?.name === "prototype" ? { kind: "doc", cur: m.next } : none;
   }
   if (first.value === "Navigator") {
-    const m = matchSimpleMemberName(tokens, pos + 1);
+    const m = readMember(tokens, pos + 1, aliases);
     return m?.name === "prototype" ? { kind: "nav", cur: m.next } : none;
   }
   if (first.value === "Performance") {
-    const m = matchSimpleMemberName(tokens, pos + 1);
+    const m = readMember(tokens, pos + 1, aliases);
     return m?.name === "prototype" ? { kind: "perf", cur: m.next } : none;
   }
   if (first.value === "Object" || first.value === "Reflect") {
-    const protoParen = matchMethodAfter(tokens, pos + 1, GET_PROTOTYPE_OF_METHODS);
+    const createParen = first.value === "Object" ? readMethod(tokens, pos + 1, CREATE_METHODS, aliases) : -1;
+    if (createParen !== -1 && widens(aliases)) {
+      const args = splitTopLevelArgs(tokens, createParen);
+      const close = findMatchingParenEnd(tokens, createParen);
+      const proto = args?.[0];
+      if (proto === undefined || close > end) return none;
+      return { kind: classifySpreadableHost(tokens, proto.start, proto.end, aliases), cur: close };
+    }
+    const protoParen = readMethod(tokens, pos + 1, GET_PROTOTYPE_OF_METHODS, aliases);
     if (protoParen === -1) return none;
     const close = findMatchingParenEnd(tokens, protoParen);
     if (close === -1 || close > end) return none;
@@ -385,13 +505,13 @@ function resolveChainAtom(
     return none;
   }
   if (first.value === "Array") {
-    const factoryParen = matchMethodAfter(tokens, pos + 1, ARRAY_FACTORY_METHODS);
+    const factoryParen = readMethod(tokens, pos + 1, ARRAY_FACTORY_METHODS, aliases);
     if (factoryParen === -1 || tokens[factoryParen]?.kind !== "lParen") return none;
     return resolveArgsHost(tokens, factoryParen, end, aliases);
   }
   if (first.value === "new") {
     const ctor = tokens[pos + 1];
-    if (ctor?.kind === "ident" && CONTAINER_CONSTRUCTORS.has(ctor.value) && tokens[pos + 2]?.kind === "lParen") {
+    if (ctor?.kind === "ident" && CONTAINER_CONSTRUCTORS.has(ctor.value) && tokens[pos + 2]?.kind === "lParen" && (ctor.value !== "Proxy" || widens(aliases))) {
       return resolveArgsHost(tokens, pos + 2, end, aliases);
     }
   }
@@ -429,7 +549,7 @@ export function walkHostChain(
   let afterNext = false;
   while (kind !== null && cur < end) {
     if (hooks.isBlockedAt?.(cur, kind)) return stop(kind, cur, true);
-    const m = matchSimpleMemberName(tokens, cur);
+    const m = readMember(tokens, cur, aliases);
     if (m) {
       const name = m.name;
       const callParen = tokens[m.next]?.kind === "lParen" ? m.next : -1;
@@ -467,7 +587,7 @@ export function walkHostChain(
   return stop(kind, cur);
 }
 
-function classifySpreadableHost(
+export function classifySpreadableHost(
   tokens: ReadonlyArray<EvalTok>,
   start: number,
   end: number,
@@ -524,7 +644,13 @@ function classifyHostExprUncached(
   }
 
   const walk = walkHostChain(tokens, pos, end, aliases);
-  if (walk.atomKind !== null) return walk.kind !== null && walk.cur === end ? walk.kind : null;
+  if (walk.atomKind !== null) {
+    if (walk.kind !== null && walk.cur === end) return walk.kind;
+    // `document.querySelector('iframe').contentWindow`.
+    const tail = isDot(tokens[end - 2]) && tokens[end - 1]?.kind === "ident" ? (tokens[end - 1] as { readonly value: string }).value : "";
+    const kind = FRAME_HOSTS.get(tail) ?? null;
+    return kind !== null && widens(aliases) ? kind : null;
+  }
   if (end >= pos + 2 && isDot(tokens[end - 2]) && tokens[end - 1]?.kind === "ident") {
     const tail = (tokens[end - 1] as { readonly kind: "ident"; readonly value: string }).value;
     if (aliases.docProps.has(tail)) return "doc";
@@ -639,8 +765,7 @@ class BodyReturns {
     while (r < end) {
       if (this.stamp[r] !== aliases.version) {
         const version = aliases.version;
-        const rEnd = findExprEnd(tokens, r + 1);
-        this.kind[r] = classifyHostExpr(tokens, r + 1, rEnd, aliases);
+        this.kind[r] = classifyExprAt(tokens, r + 1, aliases);
         this.stamp[r] = version;
         this.jump[r] = r + 1 < n ? (nextReturn[r + 1] as number) : n;
       }
@@ -686,7 +811,7 @@ function aliasCallbackParams(
   return changed;
 }
 
-export function collectSensitiveAliases(tokens: ReadonlyArray<EvalTok>): SensitiveAliases {
+export function collectSensitiveAliases(tokens: ReadonlyArray<EvalTok>, rules: AliasRules): SensitiveAliases {
   const aliases: SensitiveAliases = {
     doc: new Set(["document"]),
     global: new Set(GLOBAL_HOSTS),
@@ -704,6 +829,9 @@ export function collectSensitiveAliases(tokens: ReadonlyArray<EvalTok>): Sensiti
     classifyMemo: new Map(),
     depth: 0,
     tooDeep: false,
+    rules,
+    widened: false,
+    named: false,
   };
   const index = delimIndex(tokens);
   const fnParams = collectParamIdents(tokens);
@@ -726,9 +854,8 @@ export function collectSensitiveAliases(tokens: ReadonlyArray<EvalTok>): Sensiti
       if (tok.kind === "eq" && i > 0 && tokens[i - 1]?.kind === "ident") {
         const lhsName = (tokens[i - 1] as { readonly kind: "ident"; readonly value: string }).value;
         const asProp = i >= 2 && isDot(tokens[i - 2]);
-        const rhsEnd = findExprEnd(tokens, i + 1);
         const kind =
-          classifyHostExpr(tokens, i + 1, rhsEnd, aliases) ??
+          classifyExprAt(tokens, i + 1, aliases) ??
           (tokens[i + 1]?.kind === "lBracket" ? classifyArrayLiteralHost(tokens, i + 1, aliases) : null);
         if (kind !== null) addAlias(aliases, kind, lhsName, asProp);
         if (!asProp) {
@@ -744,7 +871,7 @@ export function collectSensitiveAliases(tokens: ReadonlyArray<EvalTok>): Sensiti
               const bEnd = findMatchingDelimEnd(tokens, arrowPos + 1, "lBrace", "rBrace");
               if (bEnd !== -1) retKind = bodies.firstHost(arrowPos + 2, bEnd - 1, aliases);
             } else {
-              retKind = classifyHostExpr(tokens, arrowPos + 1, findExprEnd(tokens, arrowPos + 1), aliases);
+              retKind = classifyExprAt(tokens, arrowPos + 1, aliases);
             }
             if (retKind !== null) addFnAlias(aliases, retKind, lhsName);
           } else if (isIdent(tokens[i + 1], "function")) {
@@ -789,14 +916,14 @@ export function collectSensitiveAliases(tokens: ReadonlyArray<EvalTok>): Sensiti
       }
       if (tok.kind === "colon" && i > 0 && (tokens[i - 1]?.kind === "ident" || tokens[i - 1]?.kind === "str")) {
         const propName = (tokens[i - 1] as { readonly kind: "ident" | "str"; readonly value: string }).value;
-        const kind = classifyHostExpr(tokens, i + 1, findExprEnd(tokens, i + 1), aliases);
+        const kind = classifyExprAt(tokens, i + 1, aliases);
         if (kind !== null) addAlias(aliases, kind, propName, true);
       }
       // Array destructuring from any container expression: const [x] = arr / [document] / arr.slice(0).
       if (tok.kind === "lBracket") {
         const bEnd = findMatchingBracketEnd(tokens, i);
         if (bEnd !== -1 && tokens[bEnd]?.kind === "eq") {
-          const rhsKind = classifyHostExpr(tokens, bEnd + 1, findExprEnd(tokens, bEnd + 1), aliases);
+          const rhsKind = classifyExprAt(tokens, bEnd + 1, aliases);
           if (rhsKind !== null) {
             for (let j = i + 1; j < bEnd - 1; j += 1) {
               if (tokens[j]?.kind === "ident") addAlias(aliases, rhsKind, (tokens[j] as { readonly kind: "ident"; readonly value: string }).value, false);
@@ -807,7 +934,7 @@ export function collectSensitiveAliases(tokens: ReadonlyArray<EvalTok>): Sensiti
       if (tok.kind === "lBrace") {
         const braceEnd = findMatchingDelimEnd(tokens, i, "lBrace", "rBrace");
         if (braceEnd !== -1 && tokens[braceEnd]?.kind === "eq") {
-          const rhsKind = classifyHostExpr(tokens, braceEnd + 1, findExprEnd(tokens, braceEnd + 1), aliases);
+          const rhsKind = classifyExprAt(tokens, braceEnd + 1, aliases);
           if (rhsKind !== null) {
             for (let j = i + 1; j < braceEnd - 1; j += 1) {
               const keyTok = tokens[j];
@@ -839,13 +966,13 @@ export function collectSensitiveAliases(tokens: ReadonlyArray<EvalTok>): Sensiti
           }
         }
         if (names.length > 0) {
-          const rhsKind = classifyHostExpr(tokens, i + 1, findExprEnd(tokens, i + 1), aliases);
+          const rhsKind = classifyExprAt(tokens, i + 1, aliases);
           if (rhsKind !== null) for (const name of names) addAlias(aliases, rhsKind, name, false);
         }
       }
       // Iteration callbacks on containers: [document].map((d) => ...), arr.forEach(function (d) {...}).
       if (
-        !precededByDot &&
+        (!precededByDot || (isSpread(tokens, i) && widens(aliases))) &&
         (tok.kind === "ident" || ((tok.kind === "lBracket" || tok.kind === "lParen") && !endsValue(tokens, i)))
       ) {
         const callbacks: Array<readonly [number, HostKind]> = [];

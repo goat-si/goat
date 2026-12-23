@@ -405,7 +405,7 @@ func TestPushNotifyAuthorization(t *testing.T) {
 			t.Fatalf("content member %s: %d, want 400", extra, code)
 		}
 	}
-	if code, _ := e.notifyRaw(bytes.Repeat([]byte(" "), 9<<10), hostEnt); code != http.StatusRequestEntityTooLarge {
+	if code, _ := e.notifyRaw(bytes.Repeat([]byte(" "), 65<<10), hostEnt); code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("oversize notify: %d", code)
 	}
 	bad := func(mut func(*relayserver.PushNotifyRequest)) relayserver.PushNotifyRequest {

@@ -16,10 +16,7 @@ import {
   type WebhookSignatureEncoding,
   type WebhookVerificationScheme,
 } from "./webhookPresets.ts";
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
+import { isRecord } from "~/lib/records.ts";
 
 function asString(value: unknown): string | null {
   return typeof value === "string" && value.trim().length > 0 ? value : null;

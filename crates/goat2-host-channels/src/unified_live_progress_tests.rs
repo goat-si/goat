@@ -23,12 +23,12 @@ impl UnifiedChannelInboundSink for RunSink {
     fn subscribe_thread_updates(&self) -> Option<mpsc::UnboundedReceiver<ThreadId>> {
         self.inner.subscribe_thread_updates()
     }
-    async fn read_thread_replies(
+    async fn read_thread_reply_items(
         &self,
         tid: &ThreadId,
         after: u64,
-    ) -> Result<(Vec<(u64, String)>, u64), String> {
-        self.inner.read_thread_replies(tid, after).await
+    ) -> Result<ReplyItems, String> {
+        self.inner.read_thread_reply_items(tid, after).await
     }
     fn entitlement_credentials(&self) -> Option<(String, String)> {
         self.inner.entitlement_credentials()

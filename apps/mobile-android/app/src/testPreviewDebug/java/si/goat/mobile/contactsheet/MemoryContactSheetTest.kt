@@ -3,6 +3,7 @@ package si.goat.mobile.contactsheet
 import android.content.res.Resources
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.Composable
 import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
 import androidx.compose.foundation.layout.fillMaxSize
@@ -29,19 +30,34 @@ import si.goat.mobile.features.library.memory.LibrarySegment
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.CompletableDeferred
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
+import si.goat.mobile.navigation.GoatDestinationRegistry
+import si.goat.mobile.navigation.GoatNavigationHost
+import si.goat.mobile.navigation.GoatNavigationState
+import si.goat.mobile.navigation.GoatNavigator
 
 /** RN features/library/HostMemoryBrowser.tsx:270-687. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "w411dp-h891dp-xhdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class MemoryContactSheetTest {
+    private fun setMemoryContent(activity: ComponentActivity, dark: Boolean = false, content: @Composable () -> Unit) {
+        val navigator = GoatNavigator(GoatNavigationState(), GoatDestinationRegistry())
+        activity.setContent {
+            GoatNativeTheme(darkTheme = dark, dynamicColor = false) {
+                GoatNavigationHost(navigator) {
+                    Surface(Modifier.fillMaxSize()) { content() }
+                }
+            }
+        }
+    }
+
     @Test fun rendersAndNavigatesMemoryInBothThemes() {
         for (dark in listOf(false, true)) {
             val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
             val client = PreviewGoatCoreClient()
-            controller.get().setContent { GoatNativeTheme(darkTheme = dark) { Surface(Modifier.fillMaxSize()) {
+            setMemoryContent(controller.get(), dark) {
                 MemoryBrowser(client, "host-mac-lan", "Mac Studio", true, true, true, "", {}, {})
-            } } }
+            }
             val ui = ComposeWindowDriver(); ui.settle(); ui.assertShows("4 memory files")
             capture(ui, "populated", dark)
             ui.assertShows("Remember the project context.")
@@ -52,9 +68,9 @@ class MemoryContactSheetTest {
             controller.get().onBackPressedDispatcher.onBackPressed(); ui.settle(); ui.assertShows("4 memory files")
             controller.pause().stop().destroy()
             val denied = Robolectric.buildActivity(ComponentActivity::class.java).setup()
-            denied.get().setContent { GoatNativeTheme(darkTheme = dark) { Surface(Modifier.fillMaxSize()) {
+            setMemoryContent(denied.get(), dark) {
                 MemoryBrowser(client, "host-mac-lan", "Mac Studio", true, false, false, "", {}, {})
-            } } }
+            }
             ui.settle(); ui.assertShows("Memory is managed on Mac Studio"); capture(ui, "denied", dark)
             denied.pause().stop().destroy()
         }
@@ -79,18 +95,18 @@ class MemoryContactSheetTest {
             }
             override suspend fun listBotNotes(environmentId: String): BotNotes { noteCalls++; return BotNotes(emptyList()) }
         }
-        controller.get().setContent { GoatNativeTheme { Surface(Modifier.fillMaxSize()) {
+        setMemoryContent(controller.get()) {
             MemoryBrowser(fake, "machine", "Machine", true, true, false, "", {}, {})
-        } } }
+        }
         val ui = ComposeWindowDriver(); ui.settle(); ui.assertShows("1 memory file"); ui.click("file.md"); ui.assertShows("Read failed")
         ui.click("Retry"); ui.assertShows("Recovered")
         org.junit.Assert.assertEquals(2, fake.reads)
         org.junit.Assert.assertEquals(0, fake.noteCalls)
         controller.pause().stop().destroy()
         val denied = Robolectric.buildActivity(ComponentActivity::class.java).setup()
-        denied.get().setContent { GoatNativeTheme { Surface(Modifier.fillMaxSize()) {
+        setMemoryContent(denied.get()) {
             MemoryBrowser(fake, "machine", "Machine", true, false, false, "", {}, {})
-        } } }
+        }
         ui.settle(); ui.assertShows("Memory is managed on Machine")
         org.junit.Assert.assertEquals(1, fake.calls)
         denied.pause().stop().destroy()
@@ -99,9 +115,9 @@ class MemoryContactSheetTest {
     private fun missingSeamShowsUnavailableAndBrowseFilesActs() {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         var browsed = false
-        controller.get().setContent { GoatNativeTheme { Surface(Modifier.fillMaxSize()) {
+        setMemoryContent(controller.get()) {
             MemoryBrowser(null, "machine", "Machine", true, null, false, "", { browsed = true }, {})
-        } } }
+        }
         val ui = ComposeWindowDriver(); ui.settle(); ui.assertShows("Memory is managed on Machine")
         ui.click("Browse files")
         org.junit.Assert.assertTrue(browsed)
@@ -122,9 +138,9 @@ class MemoryContactSheetTest {
             override suspend fun listBotNotes(environmentId: String) = BotNotes(emptyList())
         }
         try {
-            controller.get().setContent { GoatNativeTheme { Surface(Modifier.fillMaxSize()) {
+            setMemoryContent(controller.get()) {
                 MemoryBrowser(fake, "machine", "Machine", true, true, false, "", {}, {})
-            } } }
+            }
             val ui = ComposeWindowDriver(); ui.settle(); ui.assertShows("Host busy")
             ui.click("Retry"); ui.assertShows("No memory files yet")
             org.junit.Assert.assertEquals(2, fake.calls)
@@ -142,9 +158,9 @@ class MemoryContactSheetTest {
         }
         val search = LibrarySearchState()
         try {
-            controller.get().setContent { GoatNativeTheme { Surface(Modifier.fillMaxSize()) {
+            setMemoryContent(controller.get()) {
                 LibraryScreen(client, search, onOpenPairing = {}, onOpenArtifact = { _, _, _, _ -> })
-            } } }
+            }
             val ui = ComposeWindowDriver(); ui.settle()
             ui.assertShows("Memory is managed on Mac Studio")
             ui.click("Browse files")
@@ -164,17 +180,17 @@ class MemoryContactSheetTest {
         }
         val loading = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         try {
-            loading.get().setContent { GoatNativeTheme { Surface(Modifier.fillMaxSize()) {
+            setMemoryContent(loading.get()) {
                 MemoryBrowser(client, "machine", "Machine", true, true, false, "", {}, {})
-            } } }
+            }
             val ui = ComposeWindowDriver(); ui.assertShows("Loading host memory...")
             result.complete(emptyList()); ui.assertShows("No memory files yet")
         } finally { loading.pause().stop().destroy() }
         val offline = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         try {
-            offline.get().setContent { GoatNativeTheme { Surface(Modifier.fillMaxSize()) {
+            setMemoryContent(offline.get()) {
                 MemoryBrowser(client, "machine", "Machine", false, true, false, "", {}, {})
-            } } }
+            }
             val ui = ComposeWindowDriver(); ui.settle(); ui.assertShows("Connect to Machine to browse memory")
             org.junit.Assert.assertEquals(1, client.calls)
         } finally { offline.pause().stop().destroy() }

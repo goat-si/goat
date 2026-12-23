@@ -8,6 +8,7 @@ public enum GoatNativeExtensionIdentity {
     public static let appBundleID = "si.goat.goat2.native"
     public static let widgetBundleID = "si.goat.goat2.native.widgets"
     public static let shareBundleID = "si.goat.goat2.native.share"
+    public static let notificationServiceBundleID = "si.goat.goat2.native.notifications"
     public static let watchBundleID = "si.goat.goat2.native.watchkitapp"
     public static let appGroupID = "group.si.goat.goat2.native"
     public static let urlScheme = "goat2-native"
@@ -21,12 +22,13 @@ public enum GoatNativeExtensionIdentity {
     /// Verifies every native extension bundle ID and App Group ID belongs strictly to
     /// `si.goat.goat2.native.*` and never touches legacy RN `si.goat.goat2.mobile`.
     public static func validateIsolation() -> Bool {
-        let allIDs = [appBundleID, widgetBundleID, shareBundleID, watchBundleID, appGroupID]
+        let allIDs = [appBundleID, widgetBundleID, shareBundleID, notificationServiceBundleID, watchBundleID, appGroupID]
         guard allIDs.allSatisfy({ !$0.contains(legacyRNNamespace) }) else {
             return false
         }
         guard widgetBundleID.hasPrefix(appBundleID + "."),
               shareBundleID.hasPrefix(appBundleID + "."),
+              notificationServiceBundleID.hasPrefix(appBundleID + "."),
               watchBundleID.hasPrefix(appBundleID + "."),
               appGroupID == "group.\(appBundleID)"
         else {

@@ -8,22 +8,12 @@ import {
 } from "./fleetControlMeta.ts";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
 import { formatFleetErrorMessage } from "./fleetErrorFormat.ts";
-
-const FONT = '"SF Pro", system-ui, sans-serif';
+import { fleetText as textStyle } from "./fleetType.ts";
 const INK = "var(--goat2-ink, #0D0D0D)";
 const MUTED = "var(--goat2-muted, #5D5D5D)";
 const FAINT = "var(--goat2-faint, #8F8F8F)";
 const DANGER = "var(--goat2-danger-strong, #DC2626)";
 const WARN = "var(--goat2-status-warn, #C27A0E)";
-
-const textStyle = (size: number, line: number, color: string, weight?: number): CSSProperties => ({
-  boxSizing: "border-box",
-  color,
-  fontFamily: FONT,
-  fontSize: size,
-  lineHeight: `${line}px`,
-  ...(weight === undefined ? {} : { fontWeight: weight, fontVariationSettings: `"wght" ${weight}` }),
-});
 
 const ACTION_BUTTON_STYLE: CSSProperties = {
   alignItems: "center",

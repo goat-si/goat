@@ -9,10 +9,28 @@ import {
   createFaceMotionArbiter,
   faceMotionEligible,
   faceMotionStatePriority,
-  faceMotionStillFraction,
   goatBotFaceMotion,
   projectSphericalEyes,
+  type FaceMotion,
 } from "./faceMotion.ts";
+
+function faceMotionStillFraction(motion: FaceMotion): number {
+  let still = 0;
+  for (let index = 1; index < motion.frames.length; index++) {
+    const previous = motion.frames[index - 1];
+    const frame = motion.frames[index];
+    if (previous === undefined || frame === undefined) continue;
+    if (
+      previous.x === frame.x &&
+      (previous.y ?? 0) === (frame.y ?? 0) &&
+      previous.scaleY === frame.scaleY &&
+      (previous.yawDeg ?? 0) === (frame.yawDeg ?? 0)
+    ) {
+      still += frame.at - previous.at;
+    }
+  }
+  return still;
+}
 
 const ALL: ReadonlyArray<GoatBotFaceState> = [
   "idle",

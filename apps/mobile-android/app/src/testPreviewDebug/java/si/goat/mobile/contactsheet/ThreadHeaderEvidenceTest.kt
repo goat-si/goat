@@ -93,6 +93,7 @@ class ThreadHeaderEvidenceTest {
             captured += file
         }
 
+        ui.click("Threads")
         ui.click("M3-B Android 4-screen interactive MVP")
         ui.assertShows("Thread actions")
         ui.assertShows("goat · Mac Studio (Office)")

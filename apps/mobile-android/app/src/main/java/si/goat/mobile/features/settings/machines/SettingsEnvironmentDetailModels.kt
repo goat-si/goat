@@ -192,6 +192,8 @@ data class EnvironmentDetailData(
     val canManageProviders: Boolean = true,
     val canRead: Boolean = true,
     val canUpdateSettings: Boolean = true,
+    /** What the computer lets this phone do. Null while it has not said. */
+    val permissions: Set<PhonePermission>? = null,
     val memoryReachable: Boolean = false,
     val hasConfig: Boolean = true,
     val serverVersion: String = "",

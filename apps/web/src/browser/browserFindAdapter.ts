@@ -3,6 +3,7 @@
 // Electron's native <webview> findInPage / stopFindInPage / found-in-page APIs.
 import type { DesktopPreviewFindResult } from "@goat2/contracts";
 import type { PreviewBridge } from "../components/preview/previewBridge";
+import { escapeAttr } from "~/lib/cssEscape.ts";
 
 interface FindableWebviewElement extends HTMLElement {
   findInPage?: (text: string, options?: { readonly forward?: boolean; readonly findNext?: boolean }) => number;
@@ -14,11 +15,6 @@ interface WebviewFoundInPageEvent extends Event {
     readonly activeMatchOrdinal?: number;
     readonly matches?: number;
   };
-}
-
-function escapeAttr(value: string): string {
-  if (typeof CSS !== "undefined" && typeof CSS.escape === "function") return CSS.escape(value);
-  return value.replaceAll("\\", "\\\\").replaceAll('"', '\\"');
 }
 
 function findWebviewElement(runtimeTabId: string): FindableWebviewElement | null {

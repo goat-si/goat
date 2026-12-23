@@ -5,7 +5,9 @@ use crate::discord::{
     DiscordOutboxStatus, DiscordRestError, DiscordSendMessageRequest, SecretToken, SendOutcome,
 };
 use crate::telegram::{TelegramBotApiClient, TelegramOutboxStatus};
-use crate::unified_runtime::{UnifiedChannelInboundSink, UnifiedInboundMessage};
+use crate::unified_runtime::{
+    ChannelReplyItem, ReplyItems, UnifiedChannelInboundSink, UnifiedInboundMessage,
+};
 use axum::{
     Json, Router,
     extract::ws::{Message as AxumMsg, WebSocketUpgrade},
@@ -242,20 +244,25 @@ impl UnifiedChannelInboundSink for MockSink {
     fn subscribe_thread_updates(&self) -> Option<mpsc::UnboundedReceiver<ThreadId>> {
         self.updates_rx.lock().unwrap().take()
     }
-    async fn read_thread_replies(
+    async fn read_thread_reply_items(
         &self,
         tid: &ThreadId,
         after: u64,
-    ) -> Result<(Vec<(u64, String)>, u64), String> {
+    ) -> Result<ReplyItems, String> {
         let g = self.replies.lock().unwrap();
         let rows: Vec<_> = g
             .get(tid.as_str())
             .into_iter()
             .flatten()
             .filter(|(s, _)| *s > after)
-            .cloned()
+            .map(|(seq, text)| ChannelReplyItem {
+                seq: *seq,
+                run_id: None,
+                text: text.clone(),
+                is_result: true,
+            })
             .collect();
-        let last = rows.last().map_or(after, |(s, _)| *s);
+        let last = rows.last().map_or(after, |r| r.seq);
         Ok((rows, last))
     }
     fn entitlement_credentials(&self) -> Option<(String, String)> {

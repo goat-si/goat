@@ -69,10 +69,6 @@ fun formatRejectedPairingInput(classified: ClassifiedPairingInput): String = whe
     is ClassifiedPairingInput.PenLink, is ClassifiedPairingInput.HubLink -> error("accepted input is not rejected")
 }
 
-/** RN copy of `handleSubmit` for an Address that is a GOAT 2 computer (ConnectionsNewRouteScreen.tsx:785-792). */
-const val GOAT2_ADDRESS_COPY =
-    "This looks like a GOAT 2 computer. Address and code are for GOAT 1 hubs. To pair GOAT 2, open Settings › Machines › Devices that can connect › Pair a device on the computer, then scan its QR code or paste its pairing link below."
-
 /**
  * What a scanned approval QR does. 12G's approval sheet (#6537) implements it; the page reads it from
  * [LocalQrApprovalLauncher] and RN's `setQrApprovalRequest` becomes [open].

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b24m_model_signed_out">Sign in to %1$s on the computer</string>
+    <string name="b24m_model_not_installed">%1$s is not installed on the computer</string>
+    <string name="b24m_approval_needs_tap">Tap the card to answer it.</string>
+    <string name="b24m_approval_changed">The approval changed. Tap the card to review it.</string>
+    <string name="b24m_open_parent">Open parent thread</string>
+    <string name="b24m_read_aloud">Read aloud</string>
+    <string name="b24m_read_aloud_stop">Stop reading</string>
+    <string name="b24m_read_aloud_failed">Could not read this response aloud</string>
+    <string name="b24m_read_aloud_code">Code block omitted.</string>
+</resources>

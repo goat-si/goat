@@ -7,7 +7,11 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import si.goat.mobile.features.threads.AttachmentKind
 import si.goat.mobile.features.threads.ComposerAttachment
+import si.goat.mobile.features.threads.attach.COMPOSER_MAX_FILE_BYTES
+import si.goat.mobile.features.threads.attach.COMPOSER_MAX_IMAGE_BYTES
+import si.goat.mobile.features.threads.attach.ComposerImageConversion
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
 import si.goat.mobile.core.ffi.LivePenHttp
@@ -41,14 +45,10 @@ internal class LiveAttachmentUpload(
         try {
             val uri = Uri.parse(attachment.uriString ?: error("missing content"))
             require(uri.scheme == "content" || uri.scheme == "file")
-            val name = attachment.name.trim()
-            val mime = uploadMimeType(name, attachment.mimeType)
-            require(name.isNotEmpty() && name.length <= 255 && mime.length <= 100)
-            // Every other type (HEIC, SVG, BMP, TIFF, AVIF, documents) is a file: the host takes only these four as images
-            // (goat2-host-assets uploads.rs AttachmentImageMimeType).
-            val wireAsImage = mime in setOf("image/gif", "image/jpeg", "image/png", "image/webp")
-            val max = if (wireAsImage) 10 * 1024 * 1024 else 50 * 1024 * 1024
-            val bytes = withContext(Dispatchers.IO) {
+            val sourceName = attachment.name.trim()
+            val sourceMime = uploadMimeType(sourceName, attachment.mimeType)
+            require(sourceName.isNotEmpty() && sourceName.length <= 255 && sourceMime.length <= 100)
+            val source = withContext(Dispatchers.IO) {
                 val stream = openContent(uri) ?: error("missing content")
                 stream.use {
                     val out = ByteArrayOutputStream()
@@ -56,14 +56,16 @@ internal class LiveAttachmentUpload(
                     while (true) {
                         val count = it.read(buffer)
                         if (count < 0) break
-                        require(count <= max - out.size())
+                        require(count <= COMPOSER_MAX_FILE_BYTES - out.size())
                         out.write(buffer, 0, count)
                     }
                     out.toByteArray()
                 }
             }
-            require(bytes.isNotEmpty())
-            val type = if (wireAsImage) "image" else "file"
+            require(source.isNotEmpty())
+            val payload = withContext(Dispatchers.Default) { payloadFor(sourceName, sourceMime, attachment.kind, source) }
+            val (name, mime, bytes) = payload
+            val type = if (payload.isImage) "image" else "file"
             val request = JSONObject().put("type", type).put("name", name).put("mimeType", mime).put("sizeBytes", bytes.size)
             val signed = sign(environmentId, threadId, request, remoteMachine)
             val id = requireNotNull(signed.string("attachmentId"))
@@ -89,6 +91,25 @@ internal class LiveAttachmentUpload(
             throw IllegalStateException("Attachment upload failed.")
         }
     }
+}
+
+/** What goes to the computer for one attachment. */
+private data class UploadPayload(val name: String, val mime: String, val bytes: ByteArray, val isImage: Boolean)
+
+/**
+ * The host takes GIF, JPEG, PNG and WebP up to 10 MB as images (goat2-contracts AttachmentImageMimeType) and anything up to
+ * 50 MB as a file. A HEIC photo and a picture over 10 MB become a JPEG first, whatever way they came in. Everything else goes as
+ * a file: SVG, BMP, TIFF, AVIF, documents, a large picture chosen as a file, a large animation, and a photo this phone cannot decode.
+ */
+private fun payloadFor(name: String, mime: String, kind: AttachmentKind, bytes: ByteArray): UploadPayload {
+    val readable = mime in setOf("image/gif", "image/jpeg", "image/png", "image/webp")
+    val fits = bytes.size <= COMPOSER_MAX_IMAGE_BYTES
+    if (readable && fits) return UploadPayload(name, mime, bytes, isImage = true)
+    val converts = ComposerImageConversion.isHeic(name, mime) ||
+        (readable && kind == AttachmentKind.IMAGE && !ComposerImageConversion.canBeAnimated(name, mime))
+    val jpeg = if (converts) ComposerImageConversion.toJpeg(bytes) else null
+    return if (jpeg == null) UploadPayload(name, mime, bytes, isImage = false)
+    else UploadPayload(ComposerImageConversion.jpegName(name), "image/jpeg", jpeg, isImage = true)
 }
 
 /** The type another app named, or the one the name stands for when it named none. */

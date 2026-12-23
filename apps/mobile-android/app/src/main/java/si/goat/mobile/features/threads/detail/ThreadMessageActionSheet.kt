@@ -3,6 +3,7 @@ package si.goat.mobile.features.threads.detail
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -16,6 +17,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.CallSplit
+import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.AccountTree
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Compress
@@ -24,6 +26,7 @@ import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FormatQuote
 import androidx.compose.material.icons.outlined.SelectAll
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -33,6 +36,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -86,6 +90,8 @@ enum class ThreadMessageActionKind(
     SELECT_TEXT("Select text"),
     SHARE("Share"),
     QUOTE_REPLY("Quote reply"),
+    READ_ALOUD("Read aloud"),
+    STOP_READING("Stop reading"),
     EDIT_AND_RESEND("Edit & resend"),
     SWITCH_BRANCH("Switch branch"),
     FORK_FROM_HERE("Fork from here"),
@@ -124,9 +130,11 @@ object ThreadMessageActionsResolver {
         canEditAndResend: Boolean,
         canSwitchBranch: Boolean,
         canQuote: Boolean,
+        isReadingAny: Boolean = false,
     ): List<ThreadMessageActionKind> {
         val hasText = item.body.isNotBlank()
         return buildList {
+            if (isReadingAny) add(ThreadMessageActionKind.STOP_READING)
             if (hasText) {
                 add(ThreadMessageActionKind.COPY)
                 add(ThreadMessageActionKind.COPY_MARKDOWN)
@@ -152,15 +160,20 @@ object ThreadMessageActionsResolver {
         canSwitchBranch: Boolean,
         canQuote: Boolean,
         canForkNewWorktree: Boolean = false,
+        canReadAloud: Boolean = false,
+        /** Some message is being read, this one or another. Stopping comes first: it is what somebody opens the menu for. */
+        isReadingAny: Boolean = false,
     ): List<ThreadMessageActionKind> {
         val hasText = responseText.isNotBlank()
         return buildList {
+            if (isReadingAny) add(ThreadMessageActionKind.STOP_READING)
             if (hasText) {
                 add(ThreadMessageActionKind.COPY)
                 add(ThreadMessageActionKind.COPY_MARKDOWN)
                 add(ThreadMessageActionKind.SELECT_TEXT)
                 add(ThreadMessageActionKind.SHARE)
                 if (!item.isStreaming && canQuote) add(ThreadMessageActionKind.QUOTE_REPLY)
+                if (!item.isStreaming && canReadAloud) add(ThreadMessageActionKind.READ_ALOUD)
             }
             if (!item.isStreaming && canFork) {
                 add(ThreadMessageActionKind.FORK_FROM_HERE)
@@ -339,6 +352,7 @@ internal fun ThreadMessageActionSheetHost(
     actions: ThreadFeedActions,
     onCopy: (String, String) -> Unit,
     onDismiss: () -> Unit,
+    reader: ThreadReadAloud = ThreadReadAloud.of(LocalContext.current),
 ) {
     val context = LocalContext.current
     var selectText by remember { mutableStateOf<String?>(null) }
@@ -347,10 +361,23 @@ internal fun ThreadMessageActionSheetHost(
     val branches = LocalThreadBranchControls.current
     val branchState by (branches?.state ?: NoBranchControls).collectAsStateWithLifecycle()
     val canSwitch = branchState.canUseControls && actions.siblingBranches.any { !it.isActive && it.targetRunId.isNotBlank() }
+    // The thread itself, because everything remembered here is new after the screen is built anew.
+    val ownScreen = remember { Any() }
+    val screen: Any = actions.controlCoordinator?.resolvedThreadKey ?: ownScreen
+    val reading by reader.state.collectAsStateWithLifecycle()
+    val codeSummary = stringResource(R.string.b24m_read_aloud_code)
+    val readFailed = stringResource(R.string.b24m_read_aloud_failed)
+    // Turning the phone builds the screen anew, and the reading goes on.
+    DisposableEffect(reader, screen) { onDispose { if ((context as? Activity)?.isChangingConfigurations != true) reader.leave(screen) } }
+    LaunchedEffect(reading.failedKey) {
+        if (reading.failedKey == null) return@LaunchedEffect
+        Toast.makeText(context, readFailed, Toast.LENGTH_LONG).show()
+        reader.failureShown()
+    }
 
     if (target != null) {
         val canEdit = branchState.canUseControls && branchState.editRunId(target.item.id) != null
-        val available = remember(target, actions, canSwitch, canEdit, branchState.messages) {
+        val available = remember(target, actions, canSwitch, canEdit, branchState.messages, reading.readingKey) {
             if (target.isUser) {
                 ThreadMessageActionsResolver.actionsForUserMessage(
                     item = target.item.copy(runId = target.runId ?: target.item.runId),
@@ -358,6 +385,7 @@ internal fun ThreadMessageActionSheetHost(
                     canEditAndResend = canEdit,
                     canSwitchBranch = canSwitch && target.item.id !in branchState.messages.steerMessageIds,
                     canQuote = actions.onQuoteReply != null,
+                    isReadingAny = reading.readingKey != null,
                 )
             } else {
                 ThreadMessageActionsResolver.actionsForAssistantMessage(
@@ -369,6 +397,8 @@ internal fun ThreadMessageActionSheetHost(
                     canSwitchBranch = canSwitch,
                     canQuote = actions.onQuoteReply != null,
                     canForkNewWorktree = actions.onForkNewWorktree != null && actions.canOperateThread,
+                    canReadAloud = reading.readingKey != target.key,
+                    isReadingAny = reading.readingKey != null,
                 )
             }
         }
@@ -388,6 +418,9 @@ internal fun ThreadMessageActionSheetHost(
                         shareThreadMessage(context, target.rawMarkdown)
                     ThreadMessageActionKind.QUOTE_REPLY ->
                         actions.onQuoteReply?.invoke(target.rawMarkdown)
+                    ThreadMessageActionKind.READ_ALOUD ->
+                        reader.read(screen, target.key, target.rawMarkdown, context.resources.configuration.locales[0], codeSummary)
+                    ThreadMessageActionKind.STOP_READING -> reader.stop()
                     ThreadMessageActionKind.EDIT_AND_RESEND ->
                         branches?.beginEdit(target.item.id, target.editText)
                     ThreadMessageActionKind.SWITCH_BRANCH ->
@@ -474,6 +507,8 @@ internal fun ThreadMessageActionSheet(
                             ThreadMessageActionKind.FORK_NEW_WORKTREE -> stringResource(R.string.b22t_fork_new_worktree)
                             ThreadMessageActionKind.EDIT_AND_RESEND -> stringResource(R.string.b23_branch_edit)
                             ThreadMessageActionKind.SWITCH_BRANCH -> stringResource(R.string.b23_branch_switch)
+                            ThreadMessageActionKind.READ_ALOUD -> stringResource(R.string.b24m_read_aloud)
+                            ThreadMessageActionKind.STOP_READING -> stringResource(R.string.b24m_read_aloud_stop)
                             else -> action.label
                         },
                         style = MaterialTheme.typography.bodyLarge,
@@ -613,6 +648,8 @@ private fun threadActionIcon(action: ThreadMessageActionKind): ImageVector = whe
     ThreadMessageActionKind.SELECT_TEXT -> Icons.Outlined.SelectAll
     ThreadMessageActionKind.SHARE -> Icons.Outlined.Share
     ThreadMessageActionKind.QUOTE_REPLY -> Icons.Outlined.FormatQuote
+    ThreadMessageActionKind.READ_ALOUD -> Icons.AutoMirrored.Outlined.VolumeUp
+    ThreadMessageActionKind.STOP_READING -> Icons.Outlined.Stop
     ThreadMessageActionKind.EDIT_AND_RESEND -> Icons.Outlined.Edit
     ThreadMessageActionKind.SWITCH_BRANCH -> Icons.Outlined.AccountTree
     ThreadMessageActionKind.FORK_FROM_HERE, ThreadMessageActionKind.FORK_NEW_WORKTREE -> Icons.AutoMirrored.Outlined.CallSplit

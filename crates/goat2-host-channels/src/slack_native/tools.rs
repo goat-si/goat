@@ -182,6 +182,10 @@ async fn post(ctx: &ApiCtx, params: &Params) -> Result<Map<String, Value>, Slack
     let body = Body::new()
         .put("channel", channel.as_str())
         .put("text", text(params, "text", 12_000)?)
+        .opt(
+            "blocks",
+            params.get("blocks").filter(|b| b.is_array()).cloned(),
+        )
         .opt("thread_ts", thread_ts)
         .extend(customize.fields()?);
     let answer = ctx

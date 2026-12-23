@@ -284,8 +284,11 @@ class ComposerCapsuleAndHeaderRobolectricTest {
             driver.assertShows("Expand user input")
             driver.click("Decline")
             driver.assertShows("Ask anything")
+            driver.setText("Ask anything", "/model")
+            driver.assertShows("Switch model")
+            // No provider of this thread offers Plan, and a host refuses it then (FR-10).
             driver.setText("Ask anything", "/plan")
-            driver.assertShows("Switch to plan mode")
+            driver.assertAbsent("Switch to plan mode")
             driver.setText("Ask anything", "@")
             driver.assertShows("Dismiss suggestions")
             assertEquals("@", draftStore.get(previewClient.threadKey("host-mac-lan", "thread-m3b")).draftText)

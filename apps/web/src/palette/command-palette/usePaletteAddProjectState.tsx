@@ -19,7 +19,7 @@ import { useEnvironmentQuery } from "../../state/query";
 import { useEnvironmentScope } from "../../state/session";
 import { sourceControlEnvironment } from "../../state/sourceControl";
 import { useNewProject } from "../../hooks/useNewProject";
-import { useProjectPin } from "../../hooks/useProjectGroupUpdate";
+import { useProjectPin } from "../useProjectGroupUpdate";
 import { resolveThreadActionProjectRef } from "../../lib/chatThreadActions";
 import {
   type CommandPaletteActionItem,

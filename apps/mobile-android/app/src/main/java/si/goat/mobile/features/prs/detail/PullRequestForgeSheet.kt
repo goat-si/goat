@@ -19,6 +19,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.CallSplit
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.Flag
@@ -52,6 +53,7 @@ import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.git.GitInitPatchStrings
 import si.goat.mobile.features.prs.data.PullRequestDetail
+import si.goat.mobile.features.prs.data.PullRequestForgeActionKind
 import si.goat.mobile.features.prs.data.PullRequestState
 import si.goat.mobile.features.prs.data.PullRequestStatus
 import si.goat.mobile.features.prs.ui.PullRequestSheetHeader
@@ -62,7 +64,7 @@ internal object PullRequestForgeStrings {
 
     fun manage(l: Locale) = pick(l, "관리", "Manage")
     fun manageDetail(l: Locale) =
-        pick(l, "베이스 브랜치, 담당자, 마일스톤, 배포, 검사 로그", "Base branch, assignees, milestone, deployments, check logs")
+        pick(l, "베이스 브랜치, 담당자, 마일스톤, 워크플로, 배포, 검사 로그", "Base branch, assignees, milestone, workflows, deployments, check logs")
     fun title(page: PullRequestForgePage, l: Locale) = when (page) {
         PullRequestForgePage.HOME -> manage(l)
         PullRequestForgePage.BASE -> pick(l, "베이스 브랜치", "Base branch")
@@ -71,12 +73,18 @@ internal object PullRequestForgeStrings {
         PullRequestForgePage.DEPLOYMENTS -> pick(l, "배포", "Deployments")
         PullRequestForgePage.CHECKS -> pick(l, "검사 로그", "Check logs")
         PullRequestForgePage.CHECK_LOG -> pick(l, "로그", "Log")
+        PullRequestForgePage.WORKFLOWS -> PullRequestForgeActionStrings.workflows(l)
+        PullRequestForgePage.WORKFLOW_RUN -> PullRequestForgeActionStrings.workflowRun(l)
+        PullRequestForgePage.DISPATCH, PullRequestForgePage.DISPATCH_FORM -> PullRequestForgeActionStrings.runWorkflow(l)
     }
     fun empty(page: PullRequestForgePage, l: Locale) = when (page) {
         PullRequestForgePage.BASE -> pick(l, "바꿀 수 있는 브랜치가 없어요", "No other branch to choose")
         PullRequestForgePage.ASSIGNEES -> pick(l, "담당자로 지정할 사람이 없어요", "No one to assign")
         PullRequestForgePage.MILESTONE -> pick(l, "열린 마일스톤이 없어요", "No open milestones")
         PullRequestForgePage.DEPLOYMENTS -> pick(l, "배포가 없어요", "No deployments")
+        PullRequestForgePage.WORKFLOWS -> PullRequestForgeActionStrings.noRuns(l)
+        PullRequestForgePage.WORKFLOW_RUN -> PullRequestForgeActionStrings.noJobs(l)
+        PullRequestForgePage.DISPATCH -> PullRequestForgeActionStrings.noWorkflows(l)
         else -> pick(l, "표시할 로그가 없어요", "No log available")
     }
     fun assigned(l: Locale) = pick(l, "지정됨", "Assigned")
@@ -84,6 +92,7 @@ internal object PullRequestForgeStrings {
     fun clearMilestone(l: Locale) = pick(l, "마일스톤 없음", "No milestone")
     fun search(l: Locale) = pick(l, "검색", "Search")
     fun truncated(l: Locale) = pick(l, "일부만 표시됩니다. 검색해서 찾아보세요.", "Showing part of the list. Search to find more.")
+    fun partial(l: Locale) = pick(l, "일부만 표시됩니다.", "Showing part of the list.")
     fun changeBase(l: Locale) = pick(l, "베이스 변경", "Change base")
     fun changeBaseTitle(l: Locale) = pick(l, "베이스 브랜치를 바꿀까요?", "Change the base branch?")
     fun changeBaseBody(from: String, to: String, l: Locale) = pick(
@@ -103,6 +112,7 @@ internal fun pullRequestForgePages(state: PullRequestDetailUiState): List<PullRe
             add(PullRequestForgePage.ASSIGNEES)
             add(PullRequestForgePage.MILESTONE)
         }
+        if (pr.capabilities.workflowRuns) add(PullRequestForgePage.WORKFLOWS)
         // Only GitHub reports deployments (WEB V1PullRequestDetailSurface.tsx:653).
         if (pr.provider == "github") add(PullRequestForgePage.DEPLOYMENTS)
         if (pr.checks.any { !it.url.isNullOrBlank() }) add(PullRequestForgePage.CHECKS)
@@ -117,6 +127,7 @@ internal fun PullRequestForgeSheet(
     pr: PullRequestDetail,
     pages: List<PullRequestForgePage>,
     onOpenUrl: (String) -> Unit,
+    allowed: Set<PullRequestForgeActionKind> = emptySet(),
 ) {
     val state by holder.uiState.collectAsStateWithLifecycle()
     val page = state.page ?: return
@@ -130,7 +141,12 @@ internal fun PullRequestForgeSheet(
         Column(Modifier.fillMaxWidth().navigationBarsPadding()) {
             PullRequestSheetHeader(
                 title = PullRequestForgeStrings.title(page, locale),
-                subtitle = if (page == PullRequestForgePage.CHECK_LOG) state.check?.name else null,
+                subtitle = when (page) {
+                    PullRequestForgePage.CHECK_LOG -> state.check?.name
+                    PullRequestForgePage.WORKFLOW_RUN -> state.run?.name
+                    PullRequestForgePage.DISPATCH_FORM -> state.workflow?.name
+                    else -> null
+                },
                 closeIsBack = page != PullRequestForgePage.HOME,
                 onClose = holder::back,
             )
@@ -157,7 +173,11 @@ internal fun PullRequestForgeSheet(
                     PullRequestForgePage.BASE -> baseRows(state, pr, locale, holder)
                     PullRequestForgePage.ASSIGNEES -> assigneeRows(state, locale, holder)
                     PullRequestForgePage.MILESTONE -> milestoneRows(state, locale, holder)
-                    PullRequestForgePage.DEPLOYMENTS -> deploymentRows(state, onOpenUrl)
+                    PullRequestForgePage.DEPLOYMENTS -> deploymentRows(state, pr, allowed, locale, holder, onOpenUrl)
+                    PullRequestForgePage.WORKFLOWS -> workflowRunRows(state, allowed, locale, holder)
+                    PullRequestForgePage.WORKFLOW_RUN -> workflowJobRows(state, allowed, locale, holder, onOpenUrl)
+                    PullRequestForgePage.DISPATCH -> dispatchWorkflowRows(state, holder)
+                    PullRequestForgePage.DISPATCH_FORM -> dispatchFormRows(state, pr, locale, holder)
                     PullRequestForgePage.CHECKS -> checkRows(pr, holder)
                     PullRequestForgePage.CHECK_LOG -> checkLogRows(state, locale, onOpenUrl)
                 }
@@ -165,6 +185,7 @@ internal fun PullRequestForgeSheet(
             }
         }
     }
+    PullRequestWorkflowDialogs(state, pr, locale, holder)
     state.pendingBase?.let { branch ->
         AlertDialog(
             onDismissRequest = holder::cancelBase,
@@ -202,6 +223,7 @@ private fun LazyListScope.homeRows(
             PullRequestForgePage.ASSIGNEES -> Icons.Rounded.Person
             PullRequestForgePage.MILESTONE -> Icons.Rounded.Flag
             PullRequestForgePage.DEPLOYMENTS -> Icons.Rounded.Cloud
+            PullRequestForgePage.WORKFLOWS -> Icons.Rounded.Build
             else -> Icons.Rounded.Notes
         },
         value = if (target == PullRequestForgePage.BASE) pr.baseBranch else null,
@@ -270,19 +292,6 @@ private fun LazyListScope.milestoneRows(state: PullRequestForgeUiState, locale: 
     }
 }
 
-private fun LazyListScope.deploymentRows(state: PullRequestForgeUiState, onOpenUrl: (String) -> Unit) =
-    items(state.deployments, key = { "deployment:${it.id}" }) { deployment ->
-        // The address comes from the repository; open web pages only.
-        val url = deployment.environmentUrl?.takeIf { it.startsWith("https://") || it.startsWith("http://") }
-        PullRequestCardRow(
-            title = deployment.environment,
-            icon = Icons.Rounded.Cloud,
-            value = deployment.state?.replace('_', ' '),
-            detail = url,
-            onClick = url?.let { { onOpenUrl(it) } },
-        )
-    }
-
 private fun LazyListScope.checkRows(pr: PullRequestDetail, holder: PullRequestForgeStateHolder) =
     items(pr.checks.filter { !it.url.isNullOrBlank() }.sortedBy { PullRequestChecksLogic.sortPriority(it.status) }) { check ->
         val label = PullRequestStatus.check(check)
@@ -328,9 +337,12 @@ private fun LazyListScope.statusRow(state: PullRequestForgeUiState, page: PullRe
         PullRequestForgePage.BASE -> otherBases(state, pr).isEmpty()
         PullRequestForgePage.ASSIGNEES -> state.assignees.isEmpty()
         PullRequestForgePage.MILESTONE -> state.milestones.isEmpty()
-        PullRequestForgePage.DEPLOYMENTS -> state.deployments.isEmpty()
+        PullRequestForgePage.DEPLOYMENTS -> state.deployments.let { it == null || it.deployments.isEmpty() && it.pending.isEmpty() }
+        PullRequestForgePage.WORKFLOWS -> state.runs.isEmpty()
+        PullRequestForgePage.WORKFLOW_RUN -> state.jobs.isEmpty()
+        PullRequestForgePage.DISPATCH -> state.workflows.isEmpty()
         PullRequestForgePage.CHECK_LOG -> state.checkLog.let { it?.log == null && it?.detail == null }
-        PullRequestForgePage.HOME, PullRequestForgePage.CHECKS -> false
+        PullRequestForgePage.HOME, PullRequestForgePage.CHECKS, PullRequestForgePage.DISPATCH_FORM -> false
     }
     when {
         state.isLoading && isEmpty || state.isSaving -> item(key = "progress") {
@@ -339,12 +351,15 @@ private fun LazyListScope.statusRow(state: PullRequestForgeUiState, page: PullRe
             }
         }
         isEmpty && state.error == null -> item(key = "empty") { QuietLine(PullRequestForgeStrings.empty(page, locale)) }
-        state.isTruncated -> item(key = "truncated") { QuietLine(PullRequestForgeStrings.truncated(locale)) }
+        state.isTruncated -> item(key = "truncated") {
+            val searches = page == PullRequestForgePage.ASSIGNEES || page == PullRequestForgePage.MILESTONE
+            QuietLine(if (searches) PullRequestForgeStrings.truncated(locale) else PullRequestForgeStrings.partial(locale))
+        }
     }
 }
 
 @Composable
-private fun QuietLine(text: String) = Column(
+internal fun QuietLine(text: String) = Column(
     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
     verticalArrangement = Arrangement.Center,
 ) {

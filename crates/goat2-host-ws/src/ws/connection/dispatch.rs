@@ -115,6 +115,10 @@ pub(super) async fn dispatch(frame: ClientFrame, cx: FrameCx<'_>) {
                 },
             );
         }
+        ClientFrame::PushSealKey { req_id, account_id, device_id, known_kid, disable } => {
+            let store = app.options.phone_alerts.as_ref().and_then(|hub| hub.seal_store());
+            push_seal::answer(tx, store, phone.as_ref(), push_seal::Ask { req_id, account_id, device_id, known_kid, disable }).await;
+        }
         ClientFrame::SubscribeThread {
             sub_id,
             thread_id,

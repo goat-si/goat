@@ -26,19 +26,6 @@ export type DurationUnit = keyof typeof UNIT_MINUTES;
 
 export const DURATION_UNITS: ReadonlyArray<DurationUnit> = ["minutes", "hours", "days"];
 
-export const WHEN_LABELS: Readonly<Record<"after" | SnoozePresetDay, string>> = {
-  after: "In",
-  today: "Today",
-  tomorrow: "Tomorrow",
-  monday: "Monday",
-  tuesday: "Tuesday",
-  wednesday: "Wednesday",
-  thursday: "Thursday",
-  friday: "Friday",
-  saturday: "Saturday",
-  sunday: "Sunday",
-};
-
 export const WHEN_VALUES = ["after", ...SnoozePresetDay.literals] as const;
 
 const RESOLVED_DAY_LABELS: Readonly<Record<string, WebTranslationKey>> = {

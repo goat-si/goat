@@ -1,5 +1,5 @@
 //! UniFFI megazord facade for Wave 19-R R-19C:
-//! - Exhaustive 86-`HostFrame` router (`route_host_frame_json`, `known_host_frame_wire_types`)
+//! - Exhaustive 87-`HostFrame` router (`route_host_frame_json`, `known_host_frame_wire_types`)
 //! - Canonical internal-delivery classifier, envelope stripper, `<remote_reports>` / PR watch /
 //!   board wake / `gate_script.rs:102` parsers, assistant sanitizer, and Bot Chat D3 clean-view
 //!   suppression (`NO_REPLY`, `[SILENT]`, `Recalled N memories`).
@@ -23,7 +23,7 @@ pub use host_frame_types::{
     FfiHostFrameDomain, FfiHostFrameParseError, FfiHostFrameRouteKind, FfiNormalizedHostFrame,
 };
 
-/// Decode and route any of the 86 `goat2_contracts::subscribe::HostFrame` variants into a flat,
+/// Decode and route any of the 87 `goat2_contracts::subscribe::HostFrame` variants into a flat,
 /// typed UniFFI record (zero silent drops).
 #[uniffi::export]
 pub fn route_host_frame_json(
@@ -39,7 +39,7 @@ pub fn route_host_frame_json(
     }
 }
 
-/// Returns all 86 canonical `snake_case` `HostFrame` wire `"type"` tags known to the Rust router.
+/// Returns all 87 canonical `snake_case` `HostFrame` wire `"type"` tags known to the Rust router.
 #[uniffi::export]
 pub fn known_host_frame_wire_types() -> Vec<String> {
     catch_unwind(AssertUnwindSafe(|| {

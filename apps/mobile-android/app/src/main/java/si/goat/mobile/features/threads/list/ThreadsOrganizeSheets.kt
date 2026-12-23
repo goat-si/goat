@@ -49,6 +49,7 @@ internal fun ThreadsOrganizeSheets(
         threads = state.allThreads,
         metadataByThreadId = state.metadataByThreadId,
         bots = { coreClient.workspace.value.bots },
+        showBotThreads = state.showGoatBotThreads,
         onDismiss = { organize.choosingParentFor = null },
         onPick = { source, parentId ->
             organize.choosingParentFor = null
@@ -72,8 +73,11 @@ internal fun ThreadsOrganizeSheets(
     }
     val actions = coreClient as? ThreadsListActionsClient
     if (organize.isArranging && actions != null) {
-        val rows = remember(state.allThreads, state.metadataByThreadId, access) {
-            arrangeThreadsRows(state.allThreads, state.metadataByThreadId, access, coreClient.workspace.value.bots, viewModel.currentClockEpochMs())
+        val rows = remember(state.allThreads, state.metadataByThreadId, access, state.showGoatBotThreads) {
+            arrangeThreadsRows(
+                state.allThreads, state.metadataByThreadId, access, coreClient.workspace.value.bots, viewModel.currentClockEpochMs(),
+                state.showGoatBotThreads,
+            )
         }
         ArrangeThreadsSheet(actions, rows, onChange = viewModel::noteInteraction, onDismiss = { organize.isArranging = false })
     }

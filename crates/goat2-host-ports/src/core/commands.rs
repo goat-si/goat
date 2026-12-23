@@ -321,6 +321,7 @@ pub fn execute_part(frame: &Command) -> u8 {
         | Command::SubscribeThread { .. }
         | Command::Unsubscribe { .. }
         | Command::ReadPage { .. }
+        | Command::PushSealKey { .. }
         | Command::HistoryBackfill { .. }
         | Command::FindInThread { .. }
         | Command::ResyncItem { .. }

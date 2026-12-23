@@ -18,11 +18,9 @@ import si.goat.mobile.features.threads.detail.THREAD_ACTIONS_MENU_TITLE
 import si.goat.mobile.features.threads.detail.ThreadBoardEntrySummary
 import si.goat.mobile.features.threads.detail.ThreadChromeDestinations
 import si.goat.mobile.features.threads.detail.ThreadChromeSnapshot
-import si.goat.mobile.features.threads.detail.ThreadContentKind
 import si.goat.mobile.features.threads.detail.ThreadHeaderIcon
 import si.goat.mobile.features.threads.detail.ThreadProjectScript
 import si.goat.mobile.features.threads.detail.ThreadSideChatRole
-import si.goat.mobile.features.threads.detail.ThreadSyncStatus
 import si.goat.mobile.features.threads.detail.ThreadUiState
 import si.goat.mobile.features.threads.detail.headerProjection
 import si.goat.mobile.features.threads.detail.mergeAndroidHeaderOverflowMenu
@@ -359,16 +357,11 @@ class ThreadHeaderModelTest {
                 subtitle = "Parent · Working",
             ),
             remoteManagementReason = "Manage this thread on Mac Mini.",
-            syncStatus = ThreadSyncStatus.SYNCHRONIZING,
-            contentKind = ThreadContentKind.READY,
         )
         assertEquals("Side chat", threadHeaderTitle("Original title", base))
-        assertEquals("Syncing messages…", threadHeaderSubtitle(base))
+        assertEquals("What the connection says comes first", "Syncing messages…", threadHeaderSubtitle(base, status = "Syncing messages…"))
 
-        val loading = base.copy(contentKind = ThreadContentKind.LOADING)
-        assertEquals("Loading messages…", threadHeaderSubtitle(loading))
-
-        val remoteOnly = base.copy(syncStatus = ThreadSyncStatus.READY)
+        val remoteOnly = base
         assertEquals("Manage this thread on Mac Mini.", threadHeaderSubtitle(remoteOnly))
 
         val sideChatOnly = remoteOnly.copy(remoteManagementReason = null)

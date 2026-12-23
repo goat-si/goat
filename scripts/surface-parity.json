@@ -432,6 +432,12 @@
       "client:purge_delete_receipt": {
         "mobile": "tracked:baseline"
       },
+      "client:push_seal_key": {
+        "desktop": "na: a push key belongs to a phone the push relay delivers sealed alerts to; browsers and the desktop app have no push registration, and the host refuses them (crates/goat2-host-ws/src/ws/push_seal.rs)",
+        "web": "na: a push key belongs to a phone the push relay delivers sealed alerts to; browsers and the desktop app have no push registration, and the host refuses them (crates/goat2-host-ws/src/ws/push_seal.rs)",
+        "hosted": "na: a push key belongs to a phone the push relay delivers sealed alerts to; browsers and the desktop app have no push registration, and the host refuses them (crates/goat2-host-ws/src/ws/push_seal.rs)",
+        "mobile": "na: sealed pushes are opened by the native apps (apps/mobile-ios, apps/mobile-android); the React Native app names no key, so the host keeps ringing it as before"
+      },
       "client:remove_phones": {
         "mobile": "na: a phone is paired, listed and removed from the machine's desktop Settings > Machines; a phone never pairs phones"
       },
@@ -572,6 +578,12 @@
         "desktop": "na: the host sends phone alerts only to paired phone connections (phone_alerts/1, crates/goat2-host-ws/src/ws/connection/dispatch.rs); desktop and web show their own banners from host cards (apps/web/src/notifications/coordinator.ts)",
         "web": "na: the host sends phone alerts only to paired phone connections (phone_alerts/1, crates/goat2-host-ws/src/ws/connection/dispatch.rs); desktop and web show their own banners from host cards (apps/web/src/notifications/coordinator.ts)",
         "hosted": "na: the host sends phone alerts only to paired phone connections (phone_alerts/1, crates/goat2-host-ws/src/ws/connection/dispatch.rs); desktop and web show their own banners from host cards (apps/web/src/notifications/coordinator.ts)"
+      },
+      "host:push_seal_key": {
+        "desktop": "na: a push key belongs to a phone the push relay delivers sealed alerts to; browsers and the desktop app have no push registration, and the host refuses them (crates/goat2-host-ws/src/ws/push_seal.rs)",
+        "web": "na: a push key belongs to a phone the push relay delivers sealed alerts to; browsers and the desktop app have no push registration, and the host refuses them (crates/goat2-host-ws/src/ws/push_seal.rs)",
+        "hosted": "na: a push key belongs to a phone the push relay delivers sealed alerts to; browsers and the desktop app have no push registration, and the host refuses them (crates/goat2-host-ws/src/ws/push_seal.rs)",
+        "mobile": "na: sealed pushes are opened by the native apps (apps/mobile-ios, apps/mobile-android); the React Native app names no key, so the host keeps ringing it as before"
       },
       "host:screen_browser_policy": {
         "web": "na: desktop tab relay; only the desktop app's main process holds the screen relay credential and the browser tabs it drives",

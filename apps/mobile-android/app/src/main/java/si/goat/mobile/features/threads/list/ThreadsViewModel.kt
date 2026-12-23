@@ -133,8 +133,9 @@ class ThreadsViewModel(
         filterStore.selectedProjectKeyFlow,
         filterStore.shelfPreferencesFlow,
         ThreadProjectGroupingSetting.mode,
-    ) { selectedMachineId, projectKey, shelves, groupingMode ->
-        ThreadsPartitionFilterInputs(selectedMachineId, projectKey, shelves, groupingMode)
+        ThreadListSettingsStore.settings,
+    ) { selectedMachineId, projectKey, shelves, groupingMode, settings ->
+        ThreadsPartitionFilterInputs(selectedMachineId, projectKey, shelves, groupingMode, settings)
     }.distinctUntilChanged()
 
     private val partitionSeamFlow = combine(
@@ -249,6 +250,7 @@ class ThreadsViewModel(
                 tabFilter = tabFilterState.current,
                 hubId = hubIdFlow.value,
                 shelves = filterStore.shelfPreferences,
+                settings = ThreadListSettingsStore.settings.value,
             ),
             chrome = chrome.value,
             seamInputs = ThreadsListSeamInputs(

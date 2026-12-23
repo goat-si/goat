@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -26,6 +27,7 @@ import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -57,6 +59,8 @@ import si.goat.mobile.features.prs.data.PullRequestRoutes
 import si.goat.mobile.features.prs.data.PullRequestStatus
 import si.goat.mobile.features.prs.data.PullRequestTarget
 import si.goat.mobile.features.prs.data.PullRequestTime
+import si.goat.mobile.features.prs.detail.PullRequestForgeActionStrings
+import si.goat.mobile.features.prs.detail.forgeLocale
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
@@ -134,6 +138,7 @@ internal fun TimelineCommentRow(
     reactions: List<PullRequestReaction>,
     permissions: PullRequestPermissions,
     onToggleReaction: (PullRequestReactionContent, Boolean) -> Unit,
+    onDismissReview: (() -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
     var expanded by remember(comment.id) { mutableStateOf(false) }
@@ -258,6 +263,11 @@ internal fun TimelineCommentRow(
             permissions = permissions,
             onToggleReaction = onToggleReaction,
         )
+        if (onDismissReview != null) {
+            TextButton(onClick = onDismissReview, contentPadding = PaddingValues(horizontal = 0.dp)) {
+                Text(PullRequestForgeActionStrings.dismissReview(forgeLocale()), style = MaterialTheme.typography.labelMedium, color = colors.foregroundMuted)
+            }
+        }
     }
 }
 
