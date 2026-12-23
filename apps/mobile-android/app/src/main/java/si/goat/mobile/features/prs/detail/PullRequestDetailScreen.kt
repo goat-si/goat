@@ -48,6 +48,7 @@ import si.goat.mobile.features.prs.data.BindPullRequestDetailSubscription
 import si.goat.mobile.features.prs.data.PullRequestAction
 import si.goat.mobile.features.prs.data.PullRequestDetail
 import si.goat.mobile.features.prs.data.PullRequestEditField
+import si.goat.mobile.features.prs.data.PullRequestForgeActionKind
 import si.goat.mobile.features.prs.data.PullRequestMergeMethod
 import si.goat.mobile.features.prs.data.PullRequestReactionContent
 import si.goat.mobile.features.prs.data.PullRequestReviewDraftStore
@@ -137,9 +138,7 @@ fun PullRequestDetailRouteScreen(
             if (navigator.canDraw(replacement)) navigator.replace(replacement)
         }
     }
-    val detailHost = remember(state.detail?.url) {
-        state.detail?.url?.let { runCatching { java.net.URI(it).host }.getOrNull() }
-    }
+    val detailHost = remember(state.detail?.url) { changeRequestHost(state.detail?.url) }
     BindPullRequestDetailSubscription(
         coreClient = coreClient,
         target = activeTarget,
@@ -193,9 +192,12 @@ fun PullRequestDetailRouteScreen(
         forgeControls?.attach(activeTarget.ref.let { it.copy(host = it.host ?: detailHost) })
     }
 
+    val locale = forgeLocale()
     PullRequestDetailScreen(
         state = state,
         forgeControls = forgeControls,
+        onForgeAction = { kind -> viewModel.forgeActions.request(kind, locale) },
+        onConfirmForgeAction = { viewModel.forgeActions.confirm(locale) },
         filesSection = filesSection,
         pendingReviewCommentCount = pendingReviewCount,
         canDrawReview = canDrawReview,
@@ -320,6 +322,8 @@ internal fun PullRequestDetailScreen(
     modifier: Modifier = Modifier,
     filesSection: PullRequestFilesStateHolder? = null,
     forgeControls: PullRequestForgeStateHolder? = null,
+    onForgeAction: (PullRequestForgeActionKind) -> Unit = {},
+    onConfirmForgeAction: () -> Unit = {},
 ) {
     val colors = GoatTheme.colors
     val overviewListState = rememberLazyListState()
@@ -442,6 +446,7 @@ internal fun PullRequestDetailScreen(
                                         onTaskToggle = onTaskToggle,
                                         onToggleReaction = onToggleReaction,
                                         onOpenUrl = onOpenUrl,
+                                        onForgeAction = onForgeAction,
                                     )
                                 }
                                 // The header is each tab list's first row, so it scrolls away as on Overview (N7-304).
@@ -486,7 +491,17 @@ internal fun PullRequestDetailScreen(
 
     val managed = state.detail
     if (forgeControls != null && managed != null) {
-        PullRequestForgeSheet(holder = forgeControls, pr = managed, pages = forgePages, onOpenUrl = onOpenUrl)
+        PullRequestForgeSheet(
+            holder = forgeControls,
+            pr = managed,
+            pages = forgePages,
+            onOpenUrl = onOpenUrl,
+            allowed = remember(state.detail, state.permissions) { state.forgeActions },
+        )
+    }
+
+    state.pendingForgeAction?.let { pending ->
+        PullRequestForgeConfirmDialog(pending, onConfirm = onConfirmForgeAction, onDismiss = onDismissConfirmDialog)
     }
 
     state.pendingConfirmation?.let { confirm ->

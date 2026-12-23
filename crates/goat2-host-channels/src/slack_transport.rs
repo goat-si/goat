@@ -45,6 +45,12 @@ pub enum SlackTransportError {
         slack_error: String,
         message: String,
     },
+    /// Slack still limits the method after the transport's own retries.
+    #[error("the Slack transport failed (ratelimited): {message}")]
+    RateLimited {
+        message: String,
+        retry_after_ms: Option<u64>,
+    },
     #[error("the Slack transport failed ({code}): {message}")]
     Failed { code: String, message: String },
     #[error("the Slack transport did not answer within {0:?}")]
@@ -174,6 +180,10 @@ pub(crate) fn transport_error(error: &Value) -> SlackTransportError {
     match code.as_str() {
         "refused" => SlackTransportError::Refused(message),
         "unavailable" => SlackTransportError::Unavailable(message),
+        "ratelimited" => SlackTransportError::RateLimited {
+            message,
+            retry_after_ms: error.get("retryAfterMs").and_then(Value::as_u64),
+        },
         "slack_error" => SlackTransportError::Slack {
             slack_error: error
                 .get("slackError")

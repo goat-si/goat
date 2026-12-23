@@ -3,6 +3,7 @@ package si.goat.mobile.features.threads
 data class ApprovalPresentation(val title: String, val badge: String, val options: List<ProviderApprovalOption>)
 private fun option(decision: ProviderApprovalDecision, label: String) = ProviderApprovalOption(decision, label)
 private val once = option(ProviderApprovalDecision.ACCEPT, "Allow once")
+private val alwaysThisSession = option(ProviderApprovalDecision.ACCEPT_FOR_SESSION, "Always allow this session")
 private val decline = option(ProviderApprovalDecision.DECLINE, "Decline")
 private val pausedPattern = Regex(
     "paused,\\s*you\\s+used\\s+the\\s+screen|" +
@@ -26,6 +27,11 @@ fun resolveApprovalPresentation(approval: PendingApproval): ApprovalPresentation
     val text = "$name ${approval.detail.orEmpty()} ${approval.reason.orEmpty()}"
     val cua = approval.requestId.startsWith("cua_")
     val presentation = when {
+        // First, as on Web: what this request says about the app can read like one of the notices below.
+        approval.computerUseApp != null -> ApprovalPresentation(
+            approval.computerUseApp, "Computer use approval",
+            if (approval.isSingleCall) listOf(once, decline) else listOf(once, alwaysThisSession, decline),
+        )
         name == "Sign in" -> ApprovalPresentation(
             "Sign in", "Sign-in required",
             listOf(
@@ -60,7 +66,7 @@ fun resolveApprovalPresentation(approval: PendingApproval): ApprovalPresentation
                     ProviderRequestKind.PERMISSION -> "App permission"
                 }
             }
-            val options = if (singleCallPattern.containsMatchIn(text)) {
+            val options = if (approval.isSingleCall || singleCallPattern.containsMatchIn(text)) {
                 listOf(once, decline)
             } else {
                 listOf(once, option(ProviderApprovalDecision.ACCEPT_FOR_SESSION, "Allow session"), decline)

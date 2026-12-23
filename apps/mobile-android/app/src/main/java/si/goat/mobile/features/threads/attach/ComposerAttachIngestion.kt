@@ -135,7 +135,7 @@ internal suspend fun readMediaCandidateFromUri(
     } else {
         measureUriBytesBounded(context, uri, limit)
     }
-    CandidateAttachmentInput(
+    val candidate = CandidateAttachmentInput(
         id = "att-media-${UUID.randomUUID()}",
         name = name,
         uriString = uri.toString(),
@@ -145,6 +145,7 @@ internal suspend fun readMediaCandidateFromUri(
         isImage = isImage,
         unreadable = measured == null,
     )
+    ComposerImageConversion.fit(context, uri, candidate, resize = true)
 }
 
 internal suspend fun readFileCandidateFromUri(
@@ -167,7 +168,7 @@ internal suspend fun readFileCandidateFromUri(
     } else {
         measureUriBytesBounded(context, uri, effectiveLimit)
     }
-    CandidateAttachmentInput(
+    val candidate = CandidateAttachmentInput(
         id = "att-file-${UUID.randomUUID()}",
         name = name,
         uriString = uri.toString(),
@@ -177,6 +178,8 @@ internal suspend fun readFileCandidateFromUri(
         isVideo = isVideoMimeOrExtension(name, meta.mimeType),
         unreadable = measured == null,
     )
+    // A large JPEG chosen as a file stays whole and goes as a file (RN pickComposerFilesNow).
+    ComposerImageConversion.fit(context, uri, candidate, resize = false)
 }
 
 internal suspend fun readCapturedPhotoCandidateFromUri(
@@ -187,7 +190,7 @@ internal suspend fun readCapturedPhotoCandidateFromUri(
     val meta = queryUriMeta(context, uri)
     val name = meta.displayName ?: "photo.jpg"
     val measured = measureUriBytesBounded(context, uri, COMPOSER_MAX_IMAGE_BYTES)
-    CandidateAttachmentInput(
+    val candidate = CandidateAttachmentInput(
         id = "att-cam-${UUID.randomUUID()}",
         name = name,
         uriString = uri.toString(),
@@ -196,4 +199,5 @@ internal suspend fun readCapturedPhotoCandidateFromUri(
         isImage = true,
         unreadable = measured == null,
     )
+    ComposerImageConversion.fit(context, uri, candidate, resize = true)
 }

@@ -284,7 +284,7 @@ class Beta20FfiWire2RpcCatalogTest {
         assertEquals("unavailable", (panelRes as CoreValueResult.Failure).errorCode)
         assertTrue("Gated RPC must never hit bridge", bridge.sentRpcs.isEmpty())
 
-        // Local-only checkpoint_restore carrying remote machine fails closed BEFORE bridge
+        // A checkpoint_restore preview for another machine fails closed BEFORE bridge while the host does not pass it on (PR #7061)
         val localOnlyRes = rpc.performCanonicalRpc(
             explicitEnvironmentId = HUB_UUID,
             method = "checkpoint_restore",
@@ -296,7 +296,7 @@ class Beta20FfiWire2RpcCatalogTest {
             clientRequestId = null,
         )
         assertTrue(localOnlyRes is CoreValueResult.Failure)
-        assertEquals("local_ui_only", (localOnlyRes as CoreValueResult.Failure).errorCode)
+        assertEquals("remote_unsupported", (localOnlyRes as CoreValueResult.Failure).errorCode)
         assertTrue("Local-only remote attempt must never hit bridge", bridge.sentRpcs.isEmpty())
     }
 
@@ -349,10 +349,10 @@ class Beta20FfiWire2RpcCatalogTest {
         assertEquals(PEER_UUID, sent[0].third.getJSONObject("machine").getString("nodeId"))
         assertEquals("Remote Peer", sent[0].third.getJSONObject("machine").getString("name"))
 
-        // Remote checkpoint_restore fails closed with local_ui_only without calling performLiveViewRpc
+        // Remote checkpoint_restore fails closed without calling performLiveViewRpc
         val cpRes = ext.checkpointRestore("$PEER_UUID::$THREAD_ID", "turn:1", dryRun = true)
         assertTrue(cpRes is CoreValueResult.Failure)
-        assertEquals("local_ui_only", (cpRes as CoreValueResult.Failure).errorCode)
+        assertEquals("remote_unsupported", (cpRes as CoreValueResult.Failure).errorCode)
         assertEquals(1, sent.size)
 
         // Remote codex_hooks strips cwd when threadId is absent & injects machine

@@ -40,7 +40,7 @@ fun formatThreadDeletionMessage(
     if (softDeleteReceipts != true) {
         return "“$title” may be deleted permanently: the paired host has not said whether it keeps deleted threads for 7 days."
     }
-    return "“$title” moves to Recently deleted. You can restore it for 7 days from Settings › Memory & Storage › Archived threads on your computer."
+    return "“$title” moves to Recently deleted. You can restore it for 7 days from Settings › Archived threads on this phone."
 }
 
 /** RN `features/home/ThreadUndoNotice.tsx:86-89`, `thread-undo-notice.ts:4-8`. */

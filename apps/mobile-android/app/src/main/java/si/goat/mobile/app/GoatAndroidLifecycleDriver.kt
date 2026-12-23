@@ -497,7 +497,10 @@ class GoatAndroidLifecycleDriver(
         }
     }
 
-    override fun onConfigurationChanged(newConfig: Configuration) = Unit
+    /** Reaches the whole process, also with no activity, for example while a notification is written. */
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        synchronized(lock) { attachedContext }?.let { MainActivity.applyLegacyLocaleDefault(it) }
+    }
 
     private fun dispatchMemoryTrim(
         what: String,

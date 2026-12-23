@@ -29,6 +29,7 @@ import si.goat.mobile.app.MainActivity
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.features.notes.NoteOutboxRow
+import si.goat.mobile.features.notes.NoteStatus
 import si.goat.mobile.preview.PreviewGoatCoreClient
 import si.goat.mobile.features.notes.PreviewNotesHostCalls
 import si.goat.mobile.features.notes.NoteConflictDestination
@@ -264,6 +265,20 @@ class A8NotesRenderTest {
         private val delegate: GoatCoreClient,
         private val gate: CompletableDeferred<Unit>,
     ) : GoatCoreClient by delegate {
+        override suspend fun enqueueNoteOutboxRow(
+            environmentId: String,
+            path: String,
+            body: String,
+            status: NoteStatus?,
+            baseRevision: String?,
+            nowMs: Long,
+            title: String?,
+            tags: List<String>,
+        ): CoreValueResult<NoteOutboxRow> {
+            gate.await()
+            return delegate.enqueueNoteOutboxRow(environmentId, path, body, status, baseRevision, nowMs, title, tags)
+        }
+
         override suspend fun saveNoteOutboxRow(row: NoteOutboxRow): CoreValueResult<Unit> {
             gate.await()
             return delegate.saveNoteOutboxRow(row)

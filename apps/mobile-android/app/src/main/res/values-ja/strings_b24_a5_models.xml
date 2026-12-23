@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b24m_model_signed_out">コンピューターで%1$sにサインインしてください</string>
+    <string name="b24m_model_not_installed">コンピューターに%1$sがインストールされていません</string>
+    <string name="b24m_approval_needs_tap">カードをタップして回答してください。</string>
+    <string name="b24m_approval_changed">承認リクエストが変わりました。カードをタップして確認してください。</string>
+    <string name="b24m_open_parent">親スレッドを開く</string>
+    <string name="b24m_read_aloud">読み上げる</string>
+    <string name="b24m_read_aloud_stop">読み上げを停止</string>
+    <string name="b24m_read_aloud_failed">この応答を読み上げられませんでした</string>
+    <string name="b24m_read_aloud_code">コードブロックは省略しました。</string>
+</resources>

@@ -93,9 +93,18 @@ fn lines(h: &Harness, thread: &ThreadId) -> Vec<goat2_contracts::LogLine> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn agent_status_shows_processing_and_returns_to_active() {
     let (h, rt, lease_seq) = connected(held()).await;
+    // This workspace has agent sessions and no Assistant status texts.
+    answer_with(&h, |method, params| {
+        (method == "slack/set_status" && params["mode"] == "assistant").then(|| {
+            Err(SlackTransportError::Slack {
+                slack_error: "feature_disabled".into(),
+                message: String::new(),
+            })
+        })
+    });
     let root = "1700000410.000100";
     let thread = ask_bot(&h, &rt, lease_seq, "EvStatus2", root).await;
-    let busy = wait_for(|| h.calls("slack/set_status").into_iter().next()).await;
+    let busy = wait_for(|| h.calls("slack/set_status").into_iter().nth(1)).await;
     assert_eq!(busy["mode"], "agent");
     assert_eq!(busy["status"], "processing");
     turn_of(&h, &thread).await;
@@ -116,14 +125,6 @@ async fn agent_status_shows_processing_and_returns_to_active() {
 #[tokio::test]
 async fn an_assistant_status_is_refreshed_while_the_run_lasts() {
     let (h, rt, lease_seq) = connected(held()).await;
-    answer_with(&h, |method, params| {
-        (method == "slack/set_status" && params["mode"] == "agent").then(|| {
-            Err(SlackTransportError::Slack {
-                slack_error: "feature_disabled".into(),
-                message: String::new(),
-            })
-        })
-    });
     let thread = ask_bot(&h, &rt, lease_seq, "EvRefresh", "1700000415.000100").await;
     turn_of(&h, &thread).await;
     let shown = |h: &Harness| {
@@ -137,19 +138,32 @@ async fn an_assistant_status_is_refreshed_while_the_run_lasts() {
     // discipline-allow: test-fixed-sleep paused clock: no real time passes
     tokio::time::sleep(Duration::from_secs(200)).await;
     tokio::time::resume();
-    assert_eq!(shown(&h), 3);
+    // Every minute the text counts on; Slack never waits two minutes.
+    assert!(shown(&h) >= 4, "{}", shown(&h));
     assert!(h.engine.finish_turn(&thread, "Done."));
     wait_for(|| {
         let calls = h.calls("slack/set_status");
         calls.iter().any(|p| p["status"] == "").then_some(())
     })
     .await;
+    let ended = shown(&h);
     tokio::time::pause();
     // discipline-allow: test-fixed-sleep paused clock: no real time passes
     tokio::time::sleep(Duration::from_secs(200)).await;
     tokio::time::resume();
-    assert_eq!(shown(&h), 3);
+    assert_eq!(shown(&h), ended);
     h.host.shutdown().await;
+}
+
+/// A followed conversation, stopped while Slack does not answer: shutdown ends it and lets go of the host all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shutdown_while_slack_holds_a_status_call_joins_the_followed_conversation() {
+    let (h, rt, lease_seq) = connected(held()).await;
+    *h.helper.held.lock().unwrap() = Some("slack/set_status");
+    ask_bot(&h, &rt, lease_seq, "EvHeld", "1700000417.000100").await;
+    wait_for(|| (!h.calls("slack/set_status").is_empty()).then_some(())).await;
+    h.host.shutdown().await;
+    assert_released(&h, &rt);
 }
 
 fn stop_event(lease_seq: u64, root: &str, user: &str) -> SlackBridgeEvent {
@@ -203,7 +217,7 @@ async fn stop_in_slack_interrupts_the_run_only_for_an_allowed_person() {
     let idle = wait_for(|| {
         h.calls("slack/set_status")
             .into_iter()
-            .find(|p| p["status"] == "active")
+            .find(|p| p["status"] == "")
     })
     .await;
     assert_eq!(idle["threadTs"], root);

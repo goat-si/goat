@@ -55,6 +55,7 @@ class CommandPaletteModelTest {
     private fun items(
         navigator: GoatNavigator,
         memoryAvailable: Boolean = true,
+        notesAvailable: Boolean = true,
         onCopyThreadReference: ((GoatThreadRef) -> Unit)? = {},
     ) = buildCommandPaletteItems(
         navigator = navigator,
@@ -64,6 +65,7 @@ class CommandPaletteModelTest {
         copyText = {},
         onCopyThreadReference = onCopyThreadReference,
         memoryAvailable = memoryAvailable,
+        notesAvailable = notesAvailable,
     )
 
     @Test
@@ -96,6 +98,7 @@ class CommandPaletteModelTest {
     @Test
     fun memoryAndCopyStayHiddenWithoutTheirScreenOrHost() {
         assertFalse(items(navigator(), memoryAvailable = false).any { it.key == "memory" })
+        assertFalse(items(navigator(), notesAvailable = false).any { it.key == "notes" })
         assertFalse(items(navigator(GoatRouteName.SettingsMemory)).any { it.key == "memory" })
         assertFalse(items(navigator(), onCopyThreadReference = null).any { it.key == "copyThreadReference" })
     }

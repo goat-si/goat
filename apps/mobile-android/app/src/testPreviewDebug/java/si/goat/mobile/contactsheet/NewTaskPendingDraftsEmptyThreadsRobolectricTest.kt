@@ -32,7 +32,7 @@ import si.goat.mobile.navigation.registerWorkspaceDestinations
 
 /**
  * Review P1-6: saved pending drafts are visible in ThreadsScreen even when allThreads is empty,
- * with the empty-threads prompt below them instead of "No matching threads".
+ * without the filter-empty message or a second empty-state card while the saved draft is shown.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33], qualifiers = "w411dp-h891dp-xhdpi")
@@ -76,7 +76,7 @@ class NewTaskPendingDraftsEmptyThreadsRobolectricTest {
         ui.settle()
         try {
             ui.assertShows("Draft on an empty host")
-            ui.assertShows("No threads in Mac Studio (Office)")
+            ui.assertAbsent("No threads in Mac Studio (Office)")
             assertTrue("Should not show filter empty message when allThreads is empty", ui.enabledStates("No matching threads").isEmpty())
             ui.click("Draft on an empty host")
             ui.assertShows("What should we build")

@@ -61,6 +61,7 @@ class PullRequestDetailViewModel(
     val state: StateFlow<PullRequestDetailUiState> = _state.asStateFlow()
     private val activeTarget: PullRequestTarget get() = _state.value.target
 
+    internal val forgeActions = PullRequestForgeActionRunner(_state, coreClient, scope, dispatcher)
     private var draftStore: ThreadDraftStore = draftStore
     private val previousPrompts = mutableMapOf<String, String>()
     private var liveChecksJob: Job? = null
@@ -187,7 +188,7 @@ class PullRequestDetailViewModel(
     fun requestConfirmApproveWorkflows() = _state.value.detail?.let { pr -> _state.update { it.copy(pendingConfirmation = PullRequestConfirmations.approveWorkflows(pr)) } }
     fun requestConfirmMerge(action: PullRequestAction, method: PullRequestMergeMethod?) =
         PullRequestConfirmations.merge(_state.value, action, method)?.let { c -> _state.update { it.copy(pendingConfirmation = c) } }
-    fun dismissConfirmation() = _state.update { it.copy(pendingConfirmation = null) }
+    fun dismissConfirmation() = _state.update { it.copy(pendingConfirmation = null, pendingForgeAction = null) }
     fun dismissAlert() = _state.update { it.copy(alert = null) }
 
     fun confirmPendingAction() {

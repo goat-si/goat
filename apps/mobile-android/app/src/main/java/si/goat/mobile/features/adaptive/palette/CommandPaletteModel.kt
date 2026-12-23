@@ -50,6 +50,7 @@ data class PaletteSources(
  * @param onCopyThreadReference the Ctrl+Shift+C action ("Copy PR link or thread"); null leaves the row out.
  * @param memoryAvailable RN memoryPaletteAvailable (memoryReachability.logic.ts): the open thread's host, or with
  *   no thread open any host, serves memory.
+ * @param notesAvailable a paired computer has a notes service.
  */
 fun buildCommandPaletteItems(
     navigator: GoatNavigator,
@@ -59,6 +60,7 @@ fun buildCommandPaletteItems(
     copyText: (String) -> Unit,
     onCopyThreadReference: ((GoatThreadRef) -> Unit)?,
     memoryAvailable: Boolean,
+    notesAvailable: Boolean,
 ): List<CommandPaletteItem> {
     val actions = ArrayList<CommandPaletteItem>()
     fun action(key: String, title: String, terms: List<String>, run: () -> Unit) {
@@ -68,7 +70,7 @@ fun buildCommandPaletteItems(
         val route = GoatRoute.settingsPageRoute(page) ?: return
         if (navigator.canOpen(GoatRouteName.Settings) && navigator.canDraw(route)) action(key, title, terms) { navigator.openSettings(route) }
     }
-    if (navigator.canOpen(GoatRouteName.Notes)) {
+    if (notesAvailable && navigator.canOpen(GoatRouteName.Notes)) {
         action("notes", labels.openNotes, listOf("Open notes", "note", "markdown", "hub", "노트", "메모")) { navigator.navigate(GoatRoute.Notes) }
     }
     if (onNewTask != null) action("newTask", labels.newThreadIn, listOf("New thread in…", "new task", "chat", "create", "project"), onNewTask)

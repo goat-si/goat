@@ -131,13 +131,18 @@ internal object MobileWireFfi {
 
     // 1:1 stub tables mirroring `crates/goat2-client-core/src/rpc/remote_gates_tables.rs`.
     private val LOCAL_ONLY_METHODS = csvSet(
-        "account_join_answer,answer_phone_pairing,bot_api,cancel_bot_wait,cancel_phone_invite,cancel_project_clone,checkpoint_redo,checkpoint_restore,clean_worktree_build_artifacts,client_settings_get,client_settings_update,clone_project,code_join_answer,code_join_finish,code_join_start,compact_storage,create_attachment_upload_url,create_phone_invite,create_scheduled_task,delete_attachment_upload,delete_project,delete_scheduled_task,dismiss_dev_import_offer,fleet_update_apply,fleet_update_check,forget_machine,identity_read,identity_set,import_from_dev,import_goat1_threads,keybindings_get,keybindings_save,lan_lease,list_app_event_attempts,list_app_event_catalog,list_bot_notes,list_bot_proposals,list_bot_waits,list_bot_work,list_delete_receipts,list_desktop_apps,list_scheduled_tasks,list_team_routines,list_webhook_deliveries,list_worktrees,live_view_remote_guard,locate_thread,machine_invite_create,machine_join_invite,measure_storage,memory_approve_pending_l1,memory_reject_pending_l1,native_app_icon_url,opencodex_sync,orchestration_change,permission_guide_reply,pong,pool_primary_set,proactive_action,purge_delete_receipt,read_appearance,remove_phones,replay_webhook_delivery,resolve_bot_proposal,respond_worktree_cleanup_preview,restore_deleted_thread,resync_item,rotate_scheduled_task_webhook_token,rotate_webhook_token,run_scheduled_task,screen_tab_event,screen_tab_favicon,screen_tab_reply,search_threads,send_chat_approval,set_client_presence,set_push,ssh_connect,ssh_forget,ssh_host_prepare,ssh_hosts_list,subscribe_attention,subscribe_cards,subscribe_fleet,subscribe_fleet_summary,subscribe_fleet_usage,subscribe_host_status,subscribe_inbox,subscribe_phones,subscribe_project_clones,subscribe_pull_request_refreshes,subscribe_thread_groups,subscribe_usage,surface_icon_url,tailnet_peers_list,test_app_event_task,test_webhook_task,trust_machine,unsubscribe,update_appearance,update_project,update_scheduled_task,work_stall_stop,work_stall_wait,write_bot_notes",
+        "account_join_answer,answer_phone_pairing,bot_api,cancel_bot_wait,cancel_phone_invite,cancel_project_clone,checkpoint_redo,clean_worktree_build_artifacts,client_settings_get,client_settings_update,clone_project,code_join_answer,code_join_finish,code_join_start,compact_storage,create_attachment_upload_url,create_phone_invite,create_scheduled_task,delete_attachment_upload,delete_project,delete_scheduled_task,dismiss_dev_import_offer,fleet_update_apply,fleet_update_check,forget_machine,identity_read,identity_set,import_from_dev,import_goat1_threads,keybindings_get,keybindings_save,lan_lease,list_app_event_attempts,list_app_event_catalog,list_bot_notes,list_bot_proposals,list_bot_waits,list_bot_work,list_delete_receipts,list_desktop_apps,list_scheduled_tasks,list_team_routines,list_webhook_deliveries,list_worktrees,live_view_remote_guard,locate_thread,machine_invite_create,machine_join_invite,measure_storage,memory_approve_pending_l1,memory_reject_pending_l1,native_app_icon_url,opencodex_sync,orchestration_change,permission_guide_reply,pong,pool_primary_set,proactive_action,purge_delete_receipt,read_appearance,remove_phones,replay_webhook_delivery,resolve_bot_proposal,respond_worktree_cleanup_preview,restore_deleted_thread,resync_item,rotate_scheduled_task_webhook_token,rotate_webhook_token,run_scheduled_task,screen_tab_event,screen_tab_favicon,screen_tab_reply,search_threads,send_chat_approval,set_client_presence,set_push,ssh_connect,ssh_forget,ssh_host_prepare,ssh_hosts_list,subscribe_attention,subscribe_cards,subscribe_fleet,subscribe_fleet_summary,subscribe_fleet_usage,subscribe_host_status,subscribe_inbox,subscribe_phones,subscribe_project_clones,subscribe_pull_request_refreshes,subscribe_thread_groups,subscribe_usage,surface_icon_url,tailnet_peers_list,test_app_event_task,test_webhook_task,trust_machine,unsubscribe,update_appearance,update_project,update_scheduled_task,work_stall_stop,work_stall_wait,write_bot_notes",
     )
     private val OPTIONAL_MACHINE_METHODS = csvSet(
         "accept_acp_registry_url_auth,answer_secret_request,approve_worktree_script,archive_bot,archive_thread,artifact_create,artifact_delete,artifact_get,artifact_list,artifact_promote,artifact_read_text,artifact_rename,artifact_render_open,artifact_restore,artifact_save_to_workspace,artifact_set_pinned,artifact_set_starred,artifact_update,board_action,bot_channel,bot_chat_tab,browse_directory,cancel_queued,change_thread,change_thread_workspace,clear_session,codex_hooks,computer_use_install_driver,computer_use_permissions,create_asset_url,create_bot,create_directory,create_project,create_secret,create_side_chat,delete_bot,delete_provider_instance,delete_thread,device_settings,edit_queued,find_in_thread,fleet_routing,forge_github_app,forge_providers,fork_thread,get_thread_workspace_status,get_turn_item,git_apply_patch,git_checkout_branch,git_create_branch,git_delete_branch,git_init,git_prepare_pull_request_thread,git_pull,git_run_action,git_status,goal_control,handoff_take_over,handoff_worktree,history_backfill,hold_queue,issue_comments,issue_get,issue_search,issue_write,link_thread_pull_request,list_acp_registry_sessions,list_bots,list_computer_use_apps,list_queued,list_refs,list_secrets,live_view_close_tab,live_view_input,live_view_navigate,live_view_release_control,live_view_take_control,mark_read,mcp_app_request,memory_cancel_dream,memory_compact,memory_dream_now,memory_dream_pending,memory_dream_resolve,memory_effective_prompt,memory_external_source_add,memory_external_source_refresh,memory_external_source_remove,memory_external_sources,memory_forget,memory_list_files,memory_list_history_runs,memory_read_file,memory_rebuild_index,memory_remove_file,memory_revert_run,memory_search,memory_semantic_action,memory_sync_now,memory_turn_receipt,memory_write_file,merge_back,open_project_folder,patch_mcp_server,persistence_control,pin_thread,pre_compact_fork,prepare_acp_registry_agent,promote_to_steer,provider_auth_cancel,provider_auth_complete,provider_auth_logout,provider_auth_respond,provider_auth_start,provider_install_cancel,provider_install_remove,provider_install_start,publish_repository,pull_request_assignee_candidates,pull_request_base_candidates,pull_request_capabilities,pull_request_check_log,pull_request_comment,pull_request_deployments,pull_request_diff,pull_request_diff_file_contents,pull_request_get,pull_request_label_candidates,pull_request_linked_threads,pull_request_list,pull_request_milestone_candidates,pull_request_reply_thread,pull_request_request_reviewers,pull_request_reviewer_candidates,pull_request_run_action,pull_request_search,pull_request_set_assignees,pull_request_set_file_viewed,pull_request_set_labels,pull_request_set_milestone,pull_request_set_reaction,pull_request_set_thread_resolution,pull_request_submit_review,pull_request_timeline,pull_request_update,pull_request_update_comment,pull_request_viewed_files,pull_request_workflow_runs,query_usage,read_page,refresh_providers,regenerate_thread_title,remove_global_skill,remove_mcp_server,remove_worktree,rename_thread,reorder_pinned_thread,reorder_queued,rescan_global_skills,reset_bot_memory,resolve_request,restore_bot,restore_thread_workspace,resume_computer_use,resume_queue,retry_thread,revert_checkpoint,revoke_computer_use_app,revoke_secret,rotate_secret,run_storage_cleanup,search_acp_registry,send_input,set_auto_settle,set_provider_instance,set_thread_parent,settle_thread,slack_channel,snooze_thread,start_thread,stop_agents,stop_computer_use,stop_held_turn,stop_thread,subscribe_artifacts,subscribe_board,subscribe_memory,subscribe_preview_frames,subscribe_projects,subscribe_providers,subscribe_pull_request,subscribe_settings,subscribe_storage_cleanup,subscribe_terminal,subscribe_thread,subscribe_vcs_branch,subscribe_vcs_status,subscribe_workspace,terminal_clear,terminal_close,terminal_input,terminal_list,terminal_open,terminal_open_tui,terminal_resize,terminal_restart,thread_pull_request,uninstall_acp_registry_managed_binary,unlink_thread_pull_request,unpin_thread,unsettle_thread,unsnooze_thread,unsubscribe_board,update_bot,update_provider,update_settings,upsert_mcp_server,vcs_commits,vcs_diff,vcs_diff_file_contents,vcs_patch,vcs_refresh_upstream,watch_thread_pull_request,workspace_asset_url,workspace_create_directory,workspace_git_status,workspace_list_entries,workspace_read_file,workspace_search_contents,workspace_search_entries,workspace_write_file",
     )
     private val REQUIRED_MACHINE_METHODS = csvSet("get_machine_new_thread_options,open_machine,retry_machine,set_machine_enabled,set_machine_interest")
-    private val REFUSED_REMOTE_METHODS = csvSet("rewind_branch,switch_branch")
+    // Another computer gets these only through a host with host_status.remoteConversationBranching (PR #7061). Rust gates
+    // checkpoint_redo the same way. A phone may never send that one (phone_policy.rs), so it stays with the local-only frames.
+    private const val CHECKPOINT_REDO = "checkpoint_redo"
+    private const val CHECKPOINT_RESTORE = "checkpoint_restore"
+    private const val REWIND_BRANCH = "rewind_branch"
+    private val REMOTE_BRANCHING_METHODS = csvSet("$CHECKPOINT_RESTORE,$REWIND_BRANCH,switch_branch")
     private val PANEL_METHODS = csvSet(
         "forge_providers,git_apply_patch,git_checkout_branch,git_create_branch,git_delete_branch,git_init,git_prepare_pull_request_thread,git_run_action,git_status,issue_comments,issue_get,issue_search,issue_write,link_thread_pull_request,publish_repository,pull_request_assignee_candidates,pull_request_base_candidates,pull_request_capabilities,pull_request_check_log,pull_request_comment,pull_request_deployments,pull_request_diff,pull_request_diff_file_contents,pull_request_get,pull_request_label_candidates,pull_request_linked_threads,pull_request_list,pull_request_milestone_candidates,pull_request_reply_thread,pull_request_request_reviewers,pull_request_reviewer_candidates,pull_request_run_action,pull_request_set_assignees,pull_request_set_file_viewed,pull_request_set_labels,pull_request_set_milestone,pull_request_set_reaction,pull_request_set_thread_resolution,pull_request_submit_review,pull_request_timeline,pull_request_update,pull_request_update_comment,pull_request_viewed_files,pull_request_workflow_runs,terminal_clear,terminal_close,terminal_list,terminal_open,terminal_open_tui,terminal_restart,thread_pull_request,unlink_thread_pull_request,watch_thread_pull_request,workspace_asset_url,workspace_git_status,workspace_list_entries,workspace_read_file,workspace_search_contents,workspace_search_entries,workspace_write_file",
     )
@@ -263,8 +268,15 @@ internal object MobileWireFfi {
             remotePanels = true, remoteSettings = true, remoteStorageSupported = true, remoteProviderSetup = true,
             remoteProviderFlowsSupported = true, remoteMcpEdit = true, remoteSourceControl = true,
             remoteComputerUse = true, remoteDevices = true, remoteSecrets = true, remoteMemory = true,
-            remoteFleetRouting = true, remoteBots = true, remoteSkillsMcp = true,
+            remoteFleetRouting = true, remoteBots = true, remoteSkillsMcp = true, remoteConversationBranching = true,
         )
+
+    /**
+     * Opens or closes only the branching frames. The other gates stay open here as before, and the host refuses what it
+     * does not support.
+     */
+    fun branchingGateFlags(isAnnounced: Boolean): RustRemoteCommandGateFlags =
+        allSupportedRemoteCommandGateFlags().copy(remoteConversationBranching = isAnnounced)
 
     fun buildRoutedRpcEnvelope(
         method: String, paramsJson: String, targetNodeId: String, transportEnvId: String,
@@ -289,6 +301,7 @@ internal object MobileWireFfi {
         method: String, paramsJson: String, machine: WireMachineRef?, gateFlags: RustRemoteCommandGateFlags,
     ): RustRemoteGateCheckResult {
         testAdapter?.checkRemoteCommandGate(method, paramsJson, machine, gateFlags)?.let { return it }
+        if (isBranchingFrame(method)) return evaluateStubRemoteGate(method, paramsJson, machine, gateFlags)
         val direct = DirectMobileWireUniFfi.checkRemoteCommandGate(method, paramsJson, machine, gateFlags)
         if (direct != RustRemoteGateCheckResult.Unavailable) return direct
         return evaluateStubRemoteGate(method, paramsJson, machine, gateFlags)
@@ -296,10 +309,12 @@ internal object MobileWireFfi {
 
     fun parseRemoteGateFlagsJson(hostStatusJson: String): RustRemoteCommandGateFlags? {
         testAdapter?.parseRemoteGateFlagsJson(hostStatusJson)?.let { return it }
-        DirectMobileWireUniFfi.parseRemoteGateFlagsJson(hostStatusJson)?.let { return it }
-        val obj = runCatching { JSONObject(hostStatusJson) }.getOrNull() ?: return null
-        if (obj.opt("type") != "host_status") return null
-        fun flag(k: String) = obj.opt(k) == true
+        val obj = runCatching { JSONObject(hostStatusJson) }.getOrNull()
+        fun flag(k: String) = obj?.opt(k) == true
+        // The branching frames are decided in Kotlin, so their flag is read here as well.
+        DirectMobileWireUniFfi.parseRemoteGateFlagsJson(hostStatusJson)
+            ?.let { return it.copy(remoteConversationBranching = flag("remoteConversationBranching")) }
+        if (obj?.opt("type") != "host_status") return null
         return RustRemoteCommandGateFlags(
             remotePanels = flag("remotePanels"), remoteSettings = flag("remoteSettings"),
             remoteStorageSupported = flag("remoteStorage"), remoteProviderSetup = flag("remoteProviderSetup"),
@@ -308,11 +323,14 @@ internal object MobileWireFfi {
             remoteDevices = flag("remoteDevices"), remoteSecrets = flag("remoteSecrets"),
             remoteMemory = flag("remoteMemory"), remoteFleetRouting = flag("remoteFleetRouting"),
             remoteBots = flag("remoteBots"), remoteSkillsMcp = flag("remoteSkillsMcp"),
+            remoteConversationBranching = flag("remoteConversationBranching"),
         )
     }
 
     fun classifyClientFrameMachineSupport(method: String): String? {
         testAdapter?.classifyClientFrameMachineSupport(method)?.let { return it }
+        if (method in REMOTE_BRANCHING_METHODS) return "machine_scoped_but_refused"
+        if (method == CHECKPOINT_REDO) return "local_only"
         DirectMobileWireUniFfi.classifyClientFrameMachineSupport(method)?.let { return it }
         // Distinguish authoritative Rust `None` (unknown method while `.so` is loaded) from LinkageError/stub.
         if (DirectMobileWireUniFfi.methodSupportsRemoteMachine(method) != null) {
@@ -321,7 +339,6 @@ internal object MobileWireFfi {
         return when {
             method in LOCAL_ONLY_METHODS || method.startsWith("notes.") -> "local_only"
             method in REQUIRED_MACHINE_METHODS -> "required_machine_ref"
-            method in REFUSED_REMOTE_METHODS -> "machine_scoped_but_refused"
             method == "desktop_screen_attach" -> "screen_relay_machine"
             method in OPTIONAL_MACHINE_METHODS -> "optional_machine_ref"
             else -> null
@@ -335,6 +352,37 @@ internal object MobileWireFfi {
         DirectMobileWireUniFfi.methodSupportsRemoteMachine(method)?.let { return it }
         val kind = classifyClientFrameMachineSupport(method)
         return kind == "optional_machine_ref" || kind == "required_machine_ref"
+    }
+
+    /**
+     * [methodSupportsRemoteMachine] for a host with these flags, like Rust wire_method_supports_remote_machine_with_gates:
+     * rewind, version switch and restore preview also count once the host announces them.
+     */
+    fun methodSupportsRemoteMachineWithGates(method: String, flags: RustRemoteCommandGateFlags?): Boolean =
+        methodSupportsRemoteMachine(method) || (flags?.remoteConversationBranching == true && method in REMOTE_BRANCHING_METHODS)
+
+    /**
+     * The branching frames are always decided in Kotlin, because Rust would let checkpoint_redo through.
+     */
+    private fun isBranchingFrame(method: String): Boolean = method in REMOTE_BRANCHING_METHODS || method == CHECKPOINT_REDO
+
+    private fun branchingOutdatedMessage(machineName: String): String =
+        "Update GOAT 2 on the connected host to edit earlier messages and switch versions on $machineName."
+
+    /** Why a branching frame may not go to another computer, or null when it may. Unknown flags refuse it. */
+    private fun remoteBranchingRefusal(
+        method: String, params: JSONObject, machineName: String, clientRequestId: String?, flags: RustRemoteCommandGateFlags?,
+    ): RoutedRpcParamsOutcome.Rejected? = when {
+        method == CHECKPOINT_RESTORE && params.opt("dryRun") != true ->
+            RoutedRpcParamsOutcome.Rejected("local_ui_only", "$method is only supported on a direct local host unless it is a dry run.")
+        flags == null -> RoutedRpcParamsOutcome.Rejected("remote_unsupported", "$method does not support remote execution.")
+        !flags.remoteConversationBranching ->
+            RoutedRpcParamsOutcome.Rejected("remote_unsupported", branchingOutdatedMessage(machineName))
+        method != CHECKPOINT_RESTORE && clientRequestId.isNullOrBlank() ->
+            RoutedRpcParamsOutcome.Rejected("invalid_request", "$method requires a clientRequestId.")
+        method == REWIND_BRANCH && !params.isNull("restoreCheckpointTurn") && params.isNull("expectedPlanHash") ->
+            RoutedRpcParamsOutcome.Rejected("invalid_request", "$method with restoreCheckpointTurn needs expectedPlanHash.")
+        else -> null
     }
 
     private fun normalizeRoutedRpcErrorCode(rawCode: String): String = when (rawCode) {
@@ -383,8 +431,9 @@ internal object MobileWireFfi {
         val cleanTarget = targetNodeId.trim()
         val cleanTransport = transportEnvId.trim()
         val cleanName = sanitizeDisplayName(targetMachineName)
+        val isDecidedHere = cleanTarget != cleanTransport && isBranchingFrame(method)
         when (
-            val rust = buildRoutedRpcEnvelopeWithGates(
+            val rust = if (isDecidedHere) RustRoutedRpcResult.Unavailable else buildRoutedRpcEnvelopeWithGates(
                 method, params.toString(), cleanTarget, cleanName, cleanTransport, reqId, clientRequestId, gateFlags,
             )
         ) {
@@ -436,7 +485,7 @@ internal object MobileWireFfi {
                 "local_only", "screen_relay_machine" ->
                     return RoutedRpcParamsOutcome.Rejected("local_ui_only", "$method is only supported on a direct local host.")
                 "machine_scoped_but_refused" ->
-                    return RoutedRpcParamsOutcome.Rejected("remote_unsupported", "$method does not support remote execution.")
+                    remoteBranchingRefusal(method, out, resolvedName, clientRequestId, gateFlags)?.let { return it }
                 null -> return RoutedRpcParamsOutcome.Rejected("unknown_remote_method", "Unknown remote method '$method'.")
             }
             val machineRef = WireMachineRef(cleanTarget, resolvedName)
@@ -549,6 +598,11 @@ internal object MobileWireFfi {
         fun block(cat: String, code: String, msg: String) = RustRemoteGateCheckResult.Blocked(
             RustRemoteCommandBlock(cat, code, "remote_outdated", msg, false),
         )
+        if (method == CHECKPOINT_REDO) return RustRemoteGateCheckResult.Rejected("$method is only supported on a direct local host.")
+        if (method in REMOTE_BRANCHING_METHODS) {
+            return if (flags.remoteConversationBranching) RustRemoteGateCheckResult.Allowed
+            else block("branching", "failed_precondition", branchingOutdatedMessage(label))
+        }
         if (!flags.remotePanels && ((method in PANEL_METHODS && !(method == "forge_providers" && !hasTid)) || (method == "list_refs" && hasTid))) {
             return block("panels", "unavailable", "This host runs an older GOAT 2; update it to use remote Files, terminal and Git on $label.")
         }
@@ -633,6 +687,7 @@ internal object LiveRequestWire {
         when (decision) {
             ProviderApprovalDecision.ACCEPT -> "accept"
             ProviderApprovalDecision.ACCEPT_FOR_SESSION -> "acceptForSession"
+            ProviderApprovalDecision.ACCEPT_ALWAYS -> "acceptAlways"
             ProviderApprovalDecision.DECLINE -> "decline"
             ProviderApprovalDecision.CANCEL -> "cancel"
         },

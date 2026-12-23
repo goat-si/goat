@@ -14,6 +14,8 @@ mod ledger;
 mod machine;
 mod projector;
 mod render;
+pub(crate) mod slack;
+mod status;
 pub(crate) mod telegram;
 mod transport;
 
@@ -107,6 +109,8 @@ struct Registry {
     /// Messages a live task still answers for.
     owned: HashSet<Posted>,
     swept: HashSet<(&'static str, String)>,
+    /// Tasks beside the followed conversations ([LiveProgress::spawn]).
+    beside: Vec<JoinHandle<()>>,
     closed: bool,
 }
 
@@ -173,6 +177,22 @@ impl LiveProgress {
                 handle,
             },
         );
+        true
+    }
+
+    /// The followed conversation of a thread.
+    pub(crate) fn current(&self, thread: &ThreadId) -> Option<u64> {
+        self.lock().by_thread.get(thread.as_str()).copied()
+    }
+
+    /// Runs a task that ends with this host's channels at the latest. False once they are closed.
+    pub(crate) fn spawn(&self, work: impl Future<Output = ()> + Send + 'static) -> bool {
+        let mut registry = self.lock();
+        if registry.closed {
+            return false;
+        }
+        registry.beside.retain(|task| !task.is_finished());
+        registry.beside.push(tokio::spawn(work));
         true
     }
 
@@ -260,6 +280,10 @@ impl LiveProgress {
         let mut registry = self.lock();
         registry.closed = true;
         registry.by_thread.clear();
+        let beside = std::mem::take(&mut registry.beside);
+        for task in &beside {
+            task.abort();
+        }
         registry
             .tasks
             .drain()
@@ -267,20 +291,26 @@ impl LiveProgress {
                 let _ = task.commands.send(Command::Cancel);
                 task.handle
             })
+            .chain(beside)
             .collect()
     }
 
     /// [Self::cancel_all], letting a call in flight finish so its message is remembered.
     pub(crate) async fn shutdown(&self) {
         let deadline = Instant::now() + SHUTDOWN_MAX;
+        let mut late = Vec::new();
         for mut handle in self.cancel_all() {
             if tokio::time::timeout_at(deadline, &mut handle)
                 .await
                 .is_err()
             {
                 handle.abort();
+                late.push(handle);
             }
         }
+        // An aborted task lets go of what it holds (the host among it) once it is polled again.
+        let ended = futures_util::future::join_all(late);
+        let _in_time = tokio::time::timeout(SHUTDOWN_MAX, ended).await;
     }
 
     /// Reopens the registry after [Self::shutdown], for a supervisor that starts again.
@@ -298,6 +328,21 @@ impl LiveProgress {
     /// The answer was refused: the message is progress again.
     pub(crate) fn remember(&self, row: &Posted) {
         self.ledger.add(row, crate::unified_manager::now_ms());
+    }
+
+    /// A message no task answers for may still be in this channel.
+    pub(crate) fn has_strays(
+        &self,
+        platform: &'static str,
+        connection: &str,
+        channel: &str,
+    ) -> bool {
+        let mut left = self
+            .ledger
+            .of(platform, connection, crate::unified_manager::now_ms());
+        left.retain(|row| row.channel == channel);
+        let registry = self.lock();
+        left.iter().any(|row| !registry.owned.contains(row))
     }
 
     /// Deletes messages of a connection that no task answers for, once per connect. `target` builds the transport of a
@@ -321,7 +366,7 @@ impl LiveProgress {
             return;
         }
         let live = Arc::downgrade(self);
-        tokio::spawn(async move {
+        self.spawn(async move {
             for attempt in 0..SWEEP_ATTEMPTS {
                 if attempt > 0 {
                     tokio::time::sleep(SWEEP_RETRY).await;
@@ -423,7 +468,20 @@ impl LiveProgress {
         handle: Option<&LiveHandle>,
     ) -> Outcome<Option<LiveHandle>> {
         let outcome = match (action, handle) {
-            (Action::Typing, _) => self.typing(follow).await.map(|()| None),
+            (Action::Typing, _) => {
+                let call = follow.transport.send_typing();
+                self.presence(follow, call).await.map(|()| None)
+            }
+            (Action::Status(text), _) => {
+                let call = follow.transport.set_status(Some(text));
+                self.presence(follow, call).await.map(|()| None)
+            }
+            (Action::ClearStatus, _) => limited(
+                follow.transport.set_status(None),
+                Outcome::RetryAfter(Duration::from_secs(1)),
+            )
+            .await
+            .map(|()| None),
             (Action::Post(text), _) => {
                 let posted =
                     limited(follow.transport.post_or_stream(text), Outcome::Ambiguous).await;
@@ -467,7 +525,8 @@ impl LiveProgress {
         outcome
     }
 
-    async fn typing(&self, follow: &Follow) -> Outcome {
+    /// Typing or a status, held back while the platform keeps rejecting the connection.
+    async fn presence(&self, follow: &Follow, call: impl Future<Output = Outcome>) -> Outcome {
         let breaker = self
             .lock()
             .breakers
@@ -478,11 +537,7 @@ impl LiveProgress {
         if let Some(wait) = lock().hold(Instant::now()) {
             return Outcome::RetryAfter(wait);
         }
-        let outcome = limited(
-            follow.transport.send_typing(),
-            Outcome::RetryAfter(Duration::from_secs(1)),
-        )
-        .await;
+        let outcome = limited(call, Outcome::RetryAfter(Duration::from_secs(1))).await;
         let mut breaker = lock();
         let before = breaker.suspended();
         breaker.record(&outcome, Instant::now());
@@ -563,8 +618,12 @@ impl Run {
     fn new(follow: Follow, details: bool) -> Self {
         let started = Instant::now();
         let unconfirmed = render::closing(Closing::Unconfirmed, follow.lang).to_owned();
+        let mut machine = Machine::new(follow.transport.cadence(), unconfirmed, started);
+        if follow.transport.shows_status() {
+            machine = machine.with_status(started);
+        }
         Self {
-            machine: Machine::new(follow.transport.cadence(), unconfirmed, started),
+            machine,
             follow,
             projector: Projector::default(),
             started,
@@ -610,11 +669,15 @@ impl Run {
         let elapsed = self.started.elapsed();
         let (lang, detail) = (self.follow.lang, self.follow.detail);
         let shown = watching && self.follow.source.output_ok(&self.follow.thread);
-        let view = if shown {
+        let mut view = if shown {
             self.projector.view()
         } else {
             TurnView::default()
         };
+        let waiting = view.phase == Phase::Waiting;
+        if waiting && self.follow.transport.asks_here() {
+            view.phase = Phase::WaitingHere;
+        }
         let text = if elapsed >= LIVE_MAX {
             render::still_running(lang).to_owned()
         } else {
@@ -625,8 +688,8 @@ impl Run {
             };
             render::render(&view, detail, lang, elapsed)
         };
-        self.machine
-            .set_text(text, view.phase == Phase::Waiting, Instant::now());
+        self.machine.set_planned(view.plan.len() > 1);
+        self.machine.set_text(text, waiting, Instant::now());
     }
 
     fn after(&mut self, action: &Action, outcome: Outcome<Option<LiveHandle>>) {

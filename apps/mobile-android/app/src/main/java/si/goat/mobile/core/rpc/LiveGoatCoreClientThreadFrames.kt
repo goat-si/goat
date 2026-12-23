@@ -66,7 +66,7 @@ internal data class AttentionFrameSnapshot(
     val hasGap: Boolean,
 )
 
-internal val ALL_85_HOST_FRAME_WIRE_TYPES: List<String> = listOf(
+internal val ALL_HOST_FRAME_WIRE_TYPES: List<String> = listOf(
     "projects", "thread_groups", "providers", "inbox", "attention", "settings", "cards_reset", "card_changed",
     "card_page", "cards_changed", "card_removed", "cards_caught_up", "mesh_hello", "phone_hello", "thread_reset",
     "thread_event", "thread_event_batch", "thread_usage", "prompt_suggestion", "thread_caught_up", "browser_tab_owner",
@@ -75,7 +75,7 @@ internal val ALL_85_HOST_FRAME_WIRE_TYPES: List<String> = listOf(
     "fleet", "fleet_summary", "fleet_delta", "fleet_usage", "fleet_usage_delta", "memory_status", "usage", "host_status",
     "phones", "phone_pairing", "phone_pairing_ended", "phone_invite_ended", "notification_dismissed",
     "temporary_web_session_alert", "phone_alert", "vcs_commits", "vcs_diff", "vcs_patch", "vcs_diff_file_contents",
-    "checkpoint_restore", "checkpoint_redo", "git_action_progress", "error", "ping", "command_result", "bot_changed",
+    "checkpoint_restore", "checkpoint_redo", "git_action_progress", "error", "ping", "client_pong", "command_result", "bot_changed",
     "bot_removed", "bot_work_changed", "proactive_changed", "terminal_output", "terminal_exited", "terminal_resized",
     "terminal_status", "terminal_resume", "workspace_watching", "workspace_changed", "screen_tab_request",
     "screen_browser_policy", "screen_tab_cancel", "show_permission_guide", "close_permission_guide", "pull_request_changed",
@@ -264,6 +264,7 @@ internal class LiveGoatCoreClientThreadFrames(
         trackedReplayGapThreads.remove(scopedId)
         threadCursorByScopedId.remove(scopedId)
         threadModels.remove(scopedId)
+        InheritedHistoryStore.remove(scopedId)
         ThreadLogFactsStore.remove(parsed.threadId)
         liveCoveredInputIdsByThread.remove(scopedId)
         liveSuppressedInputIdsByThread.remove(scopedId)
@@ -360,6 +361,7 @@ internal class LiveGoatCoreClientThreadFrames(
             onThreadCursorUpdatedProvider()?.invoke(environmentId, scopedId, cursorJson)
         }
         ThreadReplayGap.of(root)?.let { gap -> onReplayGap?.invoke(scopedId, gap) }
+        root.optJSONObject("inheritedHistory")?.let { InheritedHistoryStore.receiveFirst(scopedId, it) { source, id -> recordAttachmentThread(machineNodeId, source, id) } }
         val fold = root.optJSONObject("fold")
         var caughtUpStreaming: Boolean? = null
         if (fold != null) {

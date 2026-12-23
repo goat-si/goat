@@ -4,7 +4,13 @@ import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
 import si.goat.mobile.features.settings.bot.SettingsChannelStatus
+import si.goat.mobile.features.settings.bot.BotConnectorBindings
+import si.goat.mobile.features.settings.bot.SettingsActionClass
+import si.goat.mobile.features.settings.bot.SettingsApprovalScope
 import si.goat.mobile.features.settings.bot.SettingsConnectorApprovalKind
+import si.goat.mobile.features.settings.bot.SettingsConnectorGrant
+import si.goat.mobile.features.settings.bot.connectorAccessOf
+import si.goat.mobile.features.settings.bot.connectorStatusOf
 import si.goat.mobile.features.settings.pages.SettingsVoiceEnvironmentState
 import si.goat.mobile.features.settings.pages.SettingsVoiceModel
 import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskRecord
@@ -291,60 +297,48 @@ internal object LiveSettingsSuiteParsers {
         }
     }
 
-    fun parseConnectorAccess(raw: String?, enabled: Boolean): SettingsConnectorAccess = when (raw?.trim()?.lowercase(Locale.US)) {
-        "off" -> SettingsConnectorAccess.OFF
-        "read", "read_only" -> SettingsConnectorAccess.READ
-        "read_write", "readwrite" -> SettingsConnectorAccess.READ_WRITE
-        else -> if (enabled) SettingsConnectorAccess.READ else SettingsConnectorAccess.OFF
-    }
+    data class ConnectorsSnapshot(
+        val connectors: List<SettingsConnector>,
+        val approvals: List<SettingsConnectorApproval>,
+        val grants: List<SettingsConnectorGrant>,
+        val surfaceHashes: Map<String, String>,
+    )
 
-    fun parseConnectorsSnapshot(
-        root: JSONObject,
-        botAccessByConnectorId: Map<String, SettingsConnectorAccess> = emptyMap(),
-    ): Triple<List<SettingsConnector>, List<SettingsConnectorApproval>, Map<String, String>> {
+    /** [bindings] are those of the bot the page shows, or null when the computer did not send them. */
+    fun parseConnectorsSnapshot(root: JSONObject, bindings: BotConnectorBindings?): ConnectorsSnapshot {
         val surfaceHashes = LinkedHashMap<String, String>()
         val connectors = root.optJSONArray("connectors").mapObjects { c ->
             val id = c.optNonBlank("id", "name").ifBlank { return@mapObjects null }
             val enabled = c.optBoolean("enabled", true)
-            val status = when (c.optNonBlank("onboardingState", "status").lowercase(Locale.US)) {
-                "pending_approval" -> SettingsConnectorStatus.PENDING_APPROVAL
-                "needs_auth", "needs_sign_in", "auth_in_progress" -> SettingsConnectorStatus.NEEDS_SIGN_IN
-                "needs_reconsent" -> SettingsConnectorStatus.NEEDS_RECONSENT
-                "connected" -> SettingsConnectorStatus.CONNECTED
-                "active" -> SettingsConnectorStatus.ACTIVE
-                "disabled" -> SettingsConnectorStatus.DISABLED
-                else -> if (enabled) SettingsConnectorStatus.CONNECTED else SettingsConnectorStatus.DISABLED
-            }
+            val setupState = c.optNonBlank("onboardingState", "status").lowercase(Locale.US)
             c.optNullableString("surfaceHash")?.let { surfaceHashes[id] = it }
             val spec = c.optJSONObject("spec")
             val oauthSupported = spec?.optBoolean("oauth_supported", false) == true ||
                 spec?.optBoolean("oauthSupported", false) == true || c.optBoolean("oauthSupported", false)
-            val explicitAccess = c.optNullableString("access")
-            val access = when {
-                explicitAccess != null -> parseConnectorAccess(explicitAccess, enabled)
-                id in botAccessByConnectorId -> botAccessByConnectorId.getValue(id)
-                else -> parseConnectorAccess(null, enabled)
-            }
+            val access = connectorAccessOf(c.optNullableString("access")) ?: bindings?.accessFor(id)
             SettingsConnector(
                 id = id,
                 name = c.optNonBlank("displayName", "name").ifBlank { id },
-                status = status,
-                access = access,
+                status = connectorStatusOf(setupState, c.optString("health").lowercase(Locale.US), enabled),
+                access = access ?: SettingsConnectorAccess.OFF,
                 enabled = enabled,
                 healthDetail = c.optNullableString("healthDetail"),
                 oauthSupported = oauthSupported,
+                signedIn = setupState == "connected",
+                accessKnown = access != null,
             )
         }
         val approvals = (root.optJSONArray("pendingApprovals") ?: root.optJSONArray("approvals")).mapObjects { a ->
             val id = a.optNonBlank("approvalId", "id").ifBlank { return@mapObjects null }
             val connectorId = a.optString("connectorId")
-            val kind = if (a.optString("kind").equals("draft_to_send", ignoreCase = true)) {
-                SettingsConnectorApprovalKind.DRAFT_TO_SEND
-            } else SettingsConnectorApprovalKind.INSTALL
-            val origin = a.optJSONObject("origin")
-            val allowedDomains = a.optJSONArray("allowedDomains").toNonBlankStrings().ifEmpty {
-                listOfNotNull(a.optNullableString("recipientOrTarget"))
+            // A kind this version does not know is shown as an action, never as an install or an email.
+            val kind = when (a.optString("kind").lowercase(Locale.US)) {
+                "draft_to_send" -> SettingsConnectorApprovalKind.DRAFT_TO_SEND
+                "install_preview", "install", "" -> SettingsConnectorApprovalKind.INSTALL
+                else -> SettingsConnectorApprovalKind.EXTERNAL_ACTION
             }
+            val origin = a.optJSONObject("origin")
+            val offered = a.optJSONArray("allowedScopes").toNonBlankStrings()
             SettingsConnectorApproval(
                 id = id,
                 name = a.optNonBlank("displayName", "toolName", "name").ifBlank { connectorId.ifBlank { id } },
@@ -359,18 +353,40 @@ internal object LiveSettingsSuiteParsers {
                 cc = a.optJSONArray("cc").toNonBlankStrings(),
                 bcc = a.optJSONArray("bcc").toNonBlankStrings(),
                 attachmentNames = a.optJSONArray("attachmentNames").toNonBlankStrings(),
-                subject = a.optNonBlank("subject", "reason"),
+                subject = a.optString("subject"),
                 bodyPreview = a.optNonBlank("bodyPreview", "argumentsPreview"),
                 serverUrl = a.optNullableString("serverUrl"),
                 command = a.optNullableString("command"),
-                allowedDomains = allowedDomains,
+                allowedDomains = a.optJSONArray("allowedDomains").toNonBlankStrings(),
                 scopes = a.optJSONArray("scopes").toNonBlankStrings(),
                 readToolCount = a.optJSONArray("readTools")?.length() ?: 0,
                 writeToolCount = a.optJSONArray("writeTools")?.length() ?: 0,
                 externalSendToolCount = a.optJSONArray("externalSendTools")?.length() ?: 0,
+                accountId = a.optString("accountId"),
+                target = a.optNullableString("recipientOrTarget"),
+                actionClass = SettingsActionClass.entries.firstOrNull { it.wire == a.optString("actionClass") },
+                heldReason = a.optString("reason"),
+                allowedScopes = SettingsApprovalScope.entries.filter { it.wire in offered }.toSet(),
+                expiresAtMs = a.optLong("expiresAtMs", 0L).takeIf { it > 0L },
             )
         }
-        return Triple(connectors, approvals, surfaceHashes)
+        return ConnectorsSnapshot(connectors, approvals, parseConnectorGrants(root), surfaceHashes)
+    }
+
+    private fun parseConnectorGrants(root: JSONObject): List<SettingsConnectorGrant> {
+        val standing = root.optJSONArray("standingGrants").mapObjects { g ->
+            SettingsConnectorGrant(
+                connectorId = g.optString("connectorId"), accountId = g.optString("accountId"), action = g.optString("action"),
+                target = g.optNullableString("recipientOrTarget"), grantId = g.optNullableString("grantId") ?: return@mapObjects null,
+            )
+        }
+        val perBot = root.optJSONArray("botReadOnlyAllows").mapObjects { g ->
+            SettingsConnectorGrant(
+                connectorId = g.optString("connectorId"), accountId = g.optString("accountId"), action = g.optString("toolName"),
+                botId = g.optNullableString("botId") ?: return@mapObjects null,
+            )
+        }
+        return standing + perBot
     }
 
     fun parseVoiceCatalog(environmentId: String, raw: String): SettingsVoiceEnvironmentState {
