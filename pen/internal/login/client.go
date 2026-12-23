@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/goat-si/goat/apps/pen/internal/ident"
 )
@@ -69,6 +70,16 @@ type Start struct {
 	Interval                int    `json:"interval"`
 	ExpiresIn               int    `json:"expiresIn"`
 }
+
+// What a sign-in is for. IntentFleetReset is a sign-in whose page also confirms that the account's fleet may be
+// replaced; only such a sign-in may call FleetReset, and it does nothing else.
+const (
+	IntentLogin      = "login"
+	IntentFleetReset = "fleet_reset"
+)
+
+// ValidIntent reports whether s names a sign-in intent ("" is IntentLogin).
+func ValidIntent(s string) bool { return s == "" || s == IntentLogin || s == IntentFleetReset }
 
 // AccountIdentity is one linked external identity under a canonical account.
 type AccountIdentity struct {
@@ -148,6 +159,8 @@ type Token struct {
 var (
 	ErrExpired = errors.New("the sign-in code expired; run goat2-pen login again")
 	ErrDenied  = errors.New("the sign-in was denied")
+	// ErrFleetResetSuperseded is ErrExpired for a sign-in that was started before the account's fleet was reset.
+	ErrFleetResetSuperseded = fmt.Errorf("the account's fleet was reset after this sign-in was started; sign in again (%w)", ErrExpired)
 	// ErrOtherMesh is the registry's 409: the account is registered with another mesh.
 	ErrOtherMesh = errors.New("this Google account is registered with another mesh")
 	// ErrAssertionUsed is the registry's 409 for an assertion that already registered.
@@ -302,12 +315,21 @@ func (c *Client) do(req *http.Request) (int, []byte, error) {
 
 // Start begins a Google device flow for id under name.
 func (c *Client) Start(ctx context.Context, id *ident.Identity, name string) (Start, error) {
-	return c.startDeviceFlow(ctx, id, name, "")
+	return c.startDeviceFlow(ctx, id, name, "", IntentLogin)
 }
 
 // StartWithProvider begins a device flow for provider ("google" or "github").
 // Apple Sign-In does not use device flow; call SignInApple instead.
 func (c *Client) StartWithProvider(ctx context.Context, id *ident.Identity, name, provider string) (Start, error) {
+	return c.StartWithIntent(ctx, id, name, provider, IntentLogin)
+}
+
+// StartWithIntent is StartWithProvider for a sign-in with intent. The service is told only of IntentFleetReset: one that
+// does not know the member may refuse a request that carries it.
+func (c *Client) StartWithIntent(ctx context.Context, id *ident.Identity, name, provider, intent string) (Start, error) {
+	if !ValidIntent(intent) {
+		return Start{}, fmt.Errorf("login: unknown sign-in intent %q", intent)
+	}
 	if provider == "" {
 		provider = ProviderGoogle
 	}
@@ -317,7 +339,7 @@ func (c *Client) StartWithProvider(ctx context.Context, id *ident.Identity, name
 	if !ValidProvider(provider) {
 		return Start{}, fmt.Errorf("login: unsupported provider %q", provider)
 	}
-	return c.startDeviceFlow(ctx, id, name, provider)
+	return c.startDeviceFlow(ctx, id, name, provider, intent)
 }
 
 // StartGitHub begins a GitHub device flow for id under name.
@@ -325,7 +347,7 @@ func (c *Client) StartGitHub(ctx context.Context, id *ident.Identity, name strin
 	return c.StartWithProvider(ctx, id, name, ProviderGitHub)
 }
 
-func (c *Client) startDeviceFlow(ctx context.Context, id *ident.Identity, name, provider string) (Start, error) {
+func (c *Client) startDeviceFlow(ctx context.Context, id *ident.Identity, name, provider, intent string) (Start, error) {
 	if id == nil {
 		return Start{}, errors.New("login: identity is required")
 	}
@@ -338,6 +360,9 @@ func (c *Client) startDeviceFlow(ctx context.Context, id *ident.Identity, name, 
 	}
 	if provider != "" {
 		reqBody["provider"] = provider
+	}
+	if intent == IntentFleetReset {
+		reqBody["intent"] = intent
 	}
 	code, body, err := c.post(ctx, "/v1/device/start", reqBody)
 	if err != nil {
@@ -477,6 +502,9 @@ func (c *Client) Poll(ctx context.Context, id *ident.Identity, deviceCode string
 	case http.StatusTooManyRequests:
 		return nil, true, nil
 	case http.StatusGone:
+		if serviceError(body) == "fleet_reset_superseded" {
+			return nil, false, ErrFleetResetSuperseded
+		}
 		return nil, false, ErrExpired
 	case http.StatusForbidden:
 		return nil, false, ErrDenied
@@ -657,6 +685,11 @@ func (c *Client) RefreshEntitlement(ctx context.Context, id *ident.Identity, acc
 	if err != nil {
 		return nil, err
 	}
+	if code == http.StatusForbidden {
+		if e := parseDisplaced(body); e != nil {
+			return nil, e
+		}
+	}
 	if code != http.StatusOK {
 		return nil, &HTTPError{Status: code, Body: string(body)}
 	}
@@ -669,6 +702,144 @@ func (c *Client) RefreshEntitlement(ctx context.Context, id *ident.Identity, acc
 		return nil, errors.New("login: entitlement refresh returned empty token")
 	}
 	return &res, nil
+}
+
+// DisplacedError is the refresh answer to a machine that a fleet reset on another machine took off the account.
+type DisplacedError struct {
+	DisplacedAtMs int64
+	// ActorNodeName is the machine that did it, as text for a person: at most 64 printable characters.
+	ActorNodeName string
+}
+
+func (e *DisplacedError) Error() string {
+	return "this machine was removed from its account by a fleet reset on another machine"
+}
+
+func parseDisplaced(body []byte) *DisplacedError {
+	var in struct {
+		Error         string `json:"error"`
+		DisplacedAtMs int64  `json:"displacedAtMs"`
+		ActorNodeName string `json:"actorNodeName"`
+	}
+	if json.Unmarshal(body, &in) != nil || in.Error != "fleet_reset_displaced" {
+		return nil
+	}
+	name := make([]rune, 0, 64)
+	for _, r := range strings.TrimSpace(in.ActorNodeName) {
+		if unicode.IsPrint(r) && len(name) < cap(name) {
+			name = append(name, r)
+		}
+	}
+	return &DisplacedError{DisplacedAtMs: max(in.DisplacedAtMs, 0), ActorNodeName: string(name)}
+}
+
+// serviceError is the "error" member of a refusal, "" when it has none.
+func serviceError(body []byte) string {
+	var in struct {
+		Error string `json:"error"`
+	}
+	if json.Unmarshal(body, &in) != nil {
+		return ""
+	}
+	return in.Error
+}
+
+// FleetResetConfirmPhrase is what a person types to replace the account's fleet; the service asks for it too.
+const FleetResetConfirmPhrase = "RESET FLEET"
+
+// The codes of a FleetResetError.
+const (
+	FleetResetIntentRequired       = "reset_intent_required"
+	FleetResetRecoveryCodeRequired = "recovery_code_required"
+	FleetResetInvalidRecoveryCode  = "invalid_recovery_code"
+	FleetResetMeshMismatch         = "mesh_mismatch"
+	FleetResetRateLimited          = "fleet_reset_rate_limited"
+	FleetResetCodeRateLimited      = "recovery_code_rate_limited"
+	// FleetResetAssertionStale: the sign-in is more than five minutes old or was overtaken by another reset.
+	FleetResetAssertionStale = "assertion_stale"
+	// FleetResetApplied: the account's fleet is the new mesh, but this machine is not registered with it yet. An ordinary
+	// sign-in does that.
+	FleetResetApplied = "reset_applied_sign_in_again"
+)
+
+// FleetResetError is the service's refusal of a fleet reset: nothing changed there, except with FleetResetApplied.
+type FleetResetError struct{ Code string }
+
+func (e *FleetResetError) Error() string {
+	switch e.Code {
+	case FleetResetIntentRequired:
+		return "this sign-in may not replace the account's fleet; start the reset again"
+	case FleetResetRecoveryCodeRequired:
+		return "this account needs a recovery code to replace its fleet"
+	case FleetResetInvalidRecoveryCode:
+		return "the recovery code is not valid"
+	case FleetResetMeshMismatch:
+		return "the account's fleet changed meanwhile; start the reset again"
+	case FleetResetRateLimited:
+		return "too many fleet resets; try again later"
+	case FleetResetCodeRateLimited:
+		return "too many wrong recovery codes; try again later"
+	case FleetResetAssertionStale:
+		return "this sign-in is too old to replace the account's fleet; start the reset again"
+	case FleetResetApplied:
+		return "the account's fleet is this one now; sign in on this machine once more to finish"
+	}
+	return "the login service refused the fleet reset"
+}
+
+// FleetResetResult is the 200 answer of POST /v1/account/fleet/reset.
+type FleetResetResult struct {
+	OK             bool   `json:"ok"`
+	MeshID         string `json:"meshId"`
+	NodeID         string `json:"nodeId"`
+	DisplacedCount int    `json:"displacedCount"`
+	Entitlement    string `json:"entitlement"`
+}
+
+// FleetReset makes newMeshID the account's fleet instead of oldMeshID ("" for none) and id its first machine. The machines
+// of the old fleet lose the account. The two meshes must differ. A *FleetResetError or an *HTTPError below 500 means nothing changed; any other error
+// leaves open whether the service did it.
+func (c *Client) FleetReset(ctx context.Context, id *ident.Identity, a *Assertion, oldMeshID, newMeshID, name, recoveryCode string, now time.Time) (*FleetResetResult, error) {
+	if id == nil || a == nil {
+		return nil, errors.New("login: identity and assertion are required")
+	}
+	if a.A.AccountID == "" {
+		return nil, errors.New("login: the sign-in names no account id, so its fleet cannot be reset")
+	}
+	ts := uint64(now.UnixMilli())
+	proof := ed25519.Sign(id.SignPriv, FleetResetMessage(a.Body, a.A.AccountID, oldMeshID, newMeshID, ts))
+	in := map[string]any{
+		"assertion": a, "oldMeshId": oldMeshID, "newMeshId": newMeshID, "name": name, "ts": ts,
+		"proof": ident.B64.EncodeToString(proof), "confirmPhrase": FleetResetConfirmPhrase,
+	}
+	if recoveryCode != "" {
+		in["recoveryCode"] = recoveryCode
+	}
+	code, body, err := c.post(ctx, "/v1/account/fleet/reset", in)
+	if err != nil {
+		return nil, err
+	}
+	if code == http.StatusOK {
+		var res FleetResetResult
+		if err := json.Unmarshal(body, &res); err != nil || !res.OK || res.MeshID != newMeshID || res.NodeID != id.NodeID() {
+			return nil, errors.New("login: malformed fleet reset answer")
+		}
+		res.Entitlement = strings.TrimSpace(res.Entitlement)
+		return &res, nil
+	}
+	switch e := serviceError(body); e {
+	case FleetResetIntentRequired, FleetResetRecoveryCodeRequired, FleetResetInvalidRecoveryCode, FleetResetMeshMismatch,
+		FleetResetRateLimited, FleetResetCodeRateLimited, FleetResetAssertionStale, FleetResetApplied:
+		return nil, &FleetResetError{Code: e}
+	case "assertion_superseded":
+		return nil, &FleetResetError{Code: FleetResetAssertionStale}
+	case "fleet_changed":
+		return nil, &FleetResetError{Code: FleetResetMeshMismatch}
+	case "assertion_used":
+		// An earlier request with this sign-in arrived: whether it did the reset is what the caller does not know.
+		return nil, ErrAssertionUsed
+	}
+	return nil, &HTTPError{Status: code, Body: string(body)}
 }
 
 // DeleteAccountResponse is the outcome of DELETE /v1/account.

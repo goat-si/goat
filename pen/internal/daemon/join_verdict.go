@@ -168,7 +168,13 @@ type heldSignIn struct {
 	prov, loginURL string
 	zeroTok        func()
 	timer          *time.Timer
+	// reset is the started device code (loginStartKey) of a fleet reset sign-in, zero for an ordinary one, and accepted that
+	// the service already made this mesh the account's. Such a sign-in finishes nothing but its reset.
+	reset    [32]byte
+	accepted bool
 }
+
+func (h *heldSignIn) isReset() bool { return h != nil && h.reset != [32]byte{} }
 
 func (h *heldSignIn) zero() {
 	if h == nil {
@@ -181,12 +187,13 @@ func (h *heldSignIn) zero() {
 	h.tok = nil
 }
 
-// holdSignIn makes tok the one join generation gen keeps until its assertion expires. The caller holds acctJoinMu.
-func (d *Daemon) holdSignInLocked(gen uint64, tok *login.Token, prov, loginURL string) {
+// holdSignInLocked makes tok the one sign-in the current join generation keeps until its assertion expires. The caller
+// holds acctJoinMu.
+func (d *Daemon) holdSignInLocked(tok *login.Token, prov, loginURL string) *heldSignIn {
 	d.acctJoin.held.zero()
 	d.acctJoin.held = nil
 	if tok.Assertion == nil {
-		return
+		return nil
 	}
 	cp, zero := cloneTokenSecrets(tok)
 	h := &heldSignIn{tok: cp, prov: prov, loginURL: loginURL, zeroTok: zero}
@@ -199,6 +206,7 @@ func (d *Daemon) holdSignInLocked(gen uint64, tok *login.Token, prov, loginURL s
 		}
 	})
 	d.acctJoin.held = h
+	return h
 }
 
 // takeAccountJoin ends the account join like cancelAccountJoinNonBlocking(true) and hands its sign-in to the caller, who

@@ -579,7 +579,7 @@ func (d *Daemon) startAccountJoinFlow(
 	}
 	d.acctJoin.facts = facts
 	facts.stamp(d.acctJoin.status)
-	d.holdSignInLocked(gen, tok, prov, loginURL)
+	d.holdSignInLocked(tok, prov, loginURL)
 	d.acctJoinMu.Unlock()
 	d.acctSave.Unlock()
 	if prevCancel != nil {
@@ -974,7 +974,7 @@ func (d *Daemon) finalizeJoinedAccount(
 			var h *login.HTTPError
 			switch {
 			case errors.Is(err, login.ErrAssertionUsed):
-				if ref, rerr := cl.RefreshEntitlement(ctx, d.id, localState.AccountID, d.now()); rerr == nil && ref != nil && strings.TrimSpace(ref.Entitlement) != "" {
+				if ref, rerr := d.refreshAccountEntitlement(ctx, cl, localState.AccountID); rerr == nil && ref != nil && strings.TrimSpace(ref.Entitlement) != "" {
 					localState.EntitlementRaw = []byte(strings.TrimSpace(ref.Entitlement))
 				}
 			case errors.As(err, &h) && (h.Status == http.StatusGone || strings.Contains(strings.ToLower(h.Body), "expired")):
@@ -987,7 +987,7 @@ func (d *Daemon) finalizeJoinedAccount(
 		} else if reg != nil && strings.TrimSpace(reg.Entitlement) != "" {
 			localState.EntitlementRaw = []byte(strings.TrimSpace(reg.Entitlement))
 		} else if len(localState.EntitlementRaw) == 0 || !entitlementAllowsRelay(string(localState.EntitlementRaw)) {
-			if ref, rerr := cl.RefreshEntitlement(ctx, d.id, localState.AccountID, d.now()); rerr == nil && ref != nil && strings.TrimSpace(ref.Entitlement) != "" {
+			if ref, rerr := d.refreshAccountEntitlement(ctx, cl, localState.AccountID); rerr == nil && ref != nil && strings.TrimSpace(ref.Entitlement) != "" {
 				localState.EntitlementRaw = []byte(strings.TrimSpace(ref.Entitlement))
 			}
 		}
@@ -1003,6 +1003,7 @@ func (d *Daemon) finalizeJoinedAccount(
 		"email":    tok.Account.Email,
 		"meshId":   joinedMeshID,
 	}, 0o600)
+	d.clearFleetDisplaced()
 	d.pokeEntitlementRefresh()
 	d.spawn(func() { d.pushAll(d.runCtx) })
 

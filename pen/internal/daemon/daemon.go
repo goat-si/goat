@@ -252,6 +252,10 @@ type Daemon struct {
 	logoutMu sync.Mutex
 	// loginFlights runs one completion per device code (login_flight.go).
 	loginFlights deviceLoginFlights
+	// fleetResets and displaced are this machine's side of a fleet reset: doing one, and being removed by one
+	// (fleet_reset.go).
+	fleetResets fleetResets
+	displaced   displacedState
 	// acctJoinMu guards the single generation-fenced background account-join worker (account_join.go).
 	acctJoinMu sync.Mutex
 	acctJoin   accountJoinController
@@ -587,6 +591,7 @@ func New(opt Options) (*Daemon, error) {
 	d.svc.onPhones = opt.PhoneSlots
 	d.svc.maxDeliveries = clampMaxDeliveries(opt.MaxDeliveries)
 	d.loginFlights.loadStarts(st, d.now(), opt.Logf)
+	d.loadFleetDisplaced()
 	switch opt.SSHUser {
 	case "":
 		d.sshUser = LoginUser()

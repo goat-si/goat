@@ -1238,6 +1238,8 @@ type AccountStatus struct {
 	EarlyAccess *AccountEarlyAccess     `json:"earlyAccess,omitempty"`
 	MeshJoin    *AccountMeshJoinStatus  `json:"meshJoin,omitempty"`
 	MeshVouch   *MeshVouchStatus        `json:"meshVouch,omitempty"`
+	// FleetResetDisplaced is set while a fleet reset on another machine keeps this one off the account.
+	FleetResetDisplaced *FleetDisplaced `json:"fleetResetDisplaced,omitempty"`
 }
 
 func decodeEntitlementEarlyAccess(rawJWT string) *AccountEarlyAccess {
@@ -1417,6 +1419,7 @@ func (d *Daemon) AccountStatus() AccountStatus {
 	out.Uplink = d.uplinkState()
 	out.MeshJoin = d.accountJoinStatus()
 	out.MeshVouch = d.meshVouchStatus(out.AccountID, v)
+	out.FleetResetDisplaced = d.fleetDisplaced(out.AccountID, v.MeshID)
 	return out
 }
 
@@ -1436,32 +1439,39 @@ func (d *Daemon) nodeName() string {
 
 // AccountLoginResult is the reply for control ops "account.login" and "account.login.complete".
 type AccountLoginResult struct {
-	Provider        string                 `json:"provider"`
-	LoginURL        string                 `json:"loginUrl"`
-	VerificationURI string                 `json:"verificationUri,omitempty"`
-	UserCode        string                 `json:"userCode,omitempty"`
-	DeviceCode      string                 `json:"deviceCode,omitempty"`
-	Interval        int                    `json:"interval,omitempty"`
-	ExpiresIn       int                    `json:"expiresIn,omitempty"`
-	ExpiresAt       int64                  `json:"expiresAt,omitempty"`
-	NativeRequired  bool                   `json:"nativeRequired,omitempty"`
-	Message         string                 `json:"message,omitempty"`
-	Account         AccountStatus          `json:"account"`
-	EarlyAccess     *AccountEarlyAccess    `json:"earlyAccess,omitempty"`
-	MeshJoin        *AccountMeshJoinStatus `json:"meshJoin,omitempty"`
+	Provider        string `json:"provider"`
+	LoginURL        string `json:"loginUrl"`
+	VerificationURI string `json:"verificationUri,omitempty"`
+	UserCode        string `json:"userCode,omitempty"`
+	DeviceCode      string `json:"deviceCode,omitempty"`
+	Interval        int    `json:"interval,omitempty"`
+	ExpiresIn       int    `json:"expiresIn,omitempty"`
+	ExpiresAt       int64  `json:"expiresAt,omitempty"`
+	NativeRequired  bool   `json:"nativeRequired,omitempty"`
+	// Intent echoes login.IntentFleetReset, so a caller knows that this pen kept the sign-in apart; absent otherwise.
+	Intent      string                 `json:"intent,omitempty"`
+	Message     string                 `json:"message,omitempty"`
+	Account     AccountStatus          `json:"account"`
+	EarlyAccess *AccountEarlyAccess    `json:"earlyAccess,omitempty"`
+	MeshJoin    *AccountMeshJoinStatus `json:"meshJoin,omitempty"`
 }
 
 // AccountLogin validates provider/loginUrl and initiates a real device flow for Google/GitHub, or
 // returns structured native-exchange guidance for Apple Sign-In. When wait is true (or when
 // AccountLoginComplete is called), it completes Wait -> Register -> mesh bind -> local state persist.
 func (d *Daemon) AccountLogin(ctx context.Context, provider, loginURL string) (AccountLoginResult, error) {
-	return d.accountLogin(ctx, provider, loginURL, false)
+	return d.accountLogin(ctx, provider, loginURL, login.IntentLogin, false)
+}
+
+// AccountLoginFor is AccountLogin for a sign-in with intent (login.IntentFleetReset is finished by FleetResetComplete only).
+func (d *Daemon) AccountLoginFor(ctx context.Context, provider, loginURL, intent string) (AccountLoginResult, error) {
+	return d.accountLogin(ctx, provider, loginURL, intent, false)
 }
 
 // AccountLoginComplete runs the full device flow (Start -> Wait -> Register -> bindAccount) and
 // persists canonical LocalAccountState when sign-in succeeds.
 func (d *Daemon) AccountLoginComplete(ctx context.Context, provider, loginURL string) (AccountLoginResult, error) {
-	return d.accountLogin(ctx, provider, loginURL, true)
+	return d.accountLogin(ctx, provider, loginURL, login.IntentLogin, true)
 }
 
 func resolveLoginURL(override, saved string) string {
@@ -1507,7 +1517,7 @@ func (d *Daemon) AccountRedeemEarlyAccessCode(ctx context.Context, code, loginUR
 	if ent := strings.TrimSpace(res.Entitlement); ent != "" {
 		d.SetEntitlementToken(ent)
 	} else if res.RelayAllowed || res.Redeemed {
-		if ref, rerr := login.New(validatedURL).RefreshEntitlement(ctx, d.id, acctID, d.now()); rerr == nil && ref != nil && strings.TrimSpace(ref.Entitlement) != "" {
+		if ref, rerr := d.refreshAccountEntitlement(ctx, login.New(validatedURL), acctID); rerr == nil && ref != nil && strings.TrimSpace(ref.Entitlement) != "" {
 			d.cacheEntitlementCounts(acctID, ref.ActiveHosts, ref.ActivePhones)
 			d.SetEntitlementToken(ref.Entitlement)
 		} else {
@@ -1557,6 +1567,10 @@ func (d *Daemon) AccountLoginCompleteDeviceWithOptions(ctx context.Context, prov
 	st.DeviceCode = strings.TrimSpace(st.DeviceCode)
 	if st.DeviceCode == "" {
 		return AccountLoginResult{}, errors.New("deviceCode is required to complete device login")
+	}
+	if d.loginFlights.intentOf(loginStartKey(st.DeviceCode)) == login.IntentFleetReset {
+		// Refused before the code is asked for: asking redeems it.
+		return AccountLoginResult{}, coded(codeFleetResetBlocked, "this sign-in was started to reset the account's fleet and cannot sign in")
 	}
 	if st.Interval < 1 {
 		st.Interval = 2
@@ -1652,7 +1666,7 @@ func (d *Daemon) redeemDeviceCode(ctx context.Context, res AccountLoginResult, s
 				return res, true, err
 			}
 			// Assertion already registered this node: fetch the post-register relayAllowed:true JWT via PoP refresh.
-			if ref, rerr := cl.RefreshEntitlement(ctx, d.id, localState.AccountID, d.now()); rerr == nil && ref != nil && strings.TrimSpace(ref.Entitlement) != "" {
+			if ref, rerr := d.refreshAccountEntitlement(ctx, cl, localState.AccountID); rerr == nil && ref != nil && strings.TrimSpace(ref.Entitlement) != "" {
 				localState.EntitlementRaw = []byte(strings.TrimSpace(ref.Entitlement))
 			}
 		} else if reg != nil && strings.TrimSpace(reg.Entitlement) != "" {
@@ -1660,7 +1674,7 @@ func (d *Daemon) redeemDeviceCode(ctx context.Context, res AccountLoginResult, s
 			// post-register JWT (relayAllowed: true) returned by POST /v1/mesh/register.
 			localState.EntitlementRaw = []byte(strings.TrimSpace(reg.Entitlement))
 		} else if len(localState.EntitlementRaw) == 0 || !entitlementAllowsRelay(string(localState.EntitlementRaw)) {
-			if ref, rerr := cl.RefreshEntitlement(ctx, d.id, localState.AccountID, d.now()); rerr == nil && ref != nil && strings.TrimSpace(ref.Entitlement) != "" {
+			if ref, rerr := d.refreshAccountEntitlement(ctx, cl, localState.AccountID); rerr == nil && ref != nil && strings.TrimSpace(ref.Entitlement) != "" {
 				localState.EntitlementRaw = []byte(strings.TrimSpace(ref.Entitlement))
 			}
 		}
@@ -1707,6 +1721,8 @@ func (d *Daemon) redeemDeviceCode(ctx context.Context, res AccountLoginResult, s
 			return res, true, err
 		}
 	}
+	d.clearFleetDisplaced()
+	d.removeFleetResetPending()
 	d.pokeEntitlementRefresh()
 	joinState := "bound"
 	if tok.Mesh != nil && tok.Mesh.MeshID != "" && tok.Mesh.MeshID == meshID {
@@ -1726,7 +1742,10 @@ func (d *Daemon) redeemDeviceCode(ctx context.Context, res AccountLoginResult, s
 	return res, true, nil
 }
 
-func (d *Daemon) accountLogin(ctx context.Context, provider, loginURL string, wait bool) (AccountLoginResult, error) {
+func (d *Daemon) accountLogin(ctx context.Context, provider, loginURL, intent string, wait bool) (AccountLoginResult, error) {
+	if !login.ValidIntent(intent) || (wait && intent == login.IntentFleetReset) {
+		return AccountLoginResult{}, fmt.Errorf("unsupported sign-in intent %q", intent)
+	}
 	if d.isAccountDeleting() {
 		return AccountLoginResult{}, login.ErrAccountDeleting
 	}
@@ -1758,7 +1777,7 @@ func (d *Daemon) accountLogin(ctx context.Context, provider, loginURL string, wa
 	cl := login.New(loginURL)
 	// Read before the service is asked: a sign-out while it answers ends this sign-in (#5558).
 	fence := d.loginFlights.fenceNow()
-	st, err := cl.StartWithProvider(ctx, d.id, d.nodeName(), provider)
+	st, err := cl.StartWithIntent(ctx, d.id, d.nodeName(), provider, intent)
 	if err != nil {
 		return AccountLoginResult{}, err
 	}
@@ -1767,7 +1786,7 @@ func (d *Daemon) accountLogin(ctx context.Context, provider, loginURL string, wa
 	if life <= 0 {
 		life = loginStartDefaultLife
 	}
-	if err := d.loginFlights.noteStart(st.DeviceCode, fence, d.now().Add(life+loginStartGrace), d.now()); err != nil {
+	if err := d.loginFlights.noteStartFor(st.DeviceCode, intent, fence, d.now().Add(life+loginStartGrace), d.now()); err != nil {
 		if errors.Is(err, errLoginFlightForgotten) {
 			return AccountLoginResult{}, err
 		}
@@ -1784,7 +1803,11 @@ func (d *Daemon) accountLogin(ctx context.Context, provider, loginURL string, wa
 	if st.ExpiresIn > 0 {
 		expiresAt = d.now().Add(time.Duration(st.ExpiresIn) * time.Second).UnixMilli()
 	}
+	if intent != login.IntentFleetReset {
+		intent = ""
+	}
 	return AccountLoginResult{
+		Intent:          intent,
 		Provider:        prov,
 		LoginURL:        loginURL,
 		VerificationURI: st.VerificationURI,
@@ -1874,6 +1897,8 @@ func (d *Daemon) accountLogout(ctx context.Context, requested bool) (_ AccountLo
 	// Cancel any background account-join worker BEFORE releasing acctSave or closing clients so it cannot clear
 	// account-signed-out or re-bind after sign-out. Non-blocking under acctSave to prevent deadlock.
 	d.cancelAccountJoinNonBlocking(true)
+	d.clearFleetDisplaced()
+	d.removeFleetResetPending()
 	d.acctSave.Unlock()
 	d.closeAccountVerifiedClients()
 	d.closeTempWebClients(nil)
@@ -2301,6 +2326,8 @@ func (d *Daemon) DeleteAccountCascade(ctx context.Context, opts DeleteAccountOpt
 	acctFileErr := d.persistLocalAccountState(nil)
 	fenceErr2 := d.loginFlights.forget()
 	d.cancelAccountJoinNonBlocking(true)
+	d.clearFleetDisplaced()
+	d.removeFleetResetPending()
 	entFileErr := d.persistEntitlementToken(nil)
 	roomKeyErr := d.roomKeys.clear()
 	var tempWebClearErr error
