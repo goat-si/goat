@@ -33,7 +33,8 @@ final class ThreadBackgroundWorkTests: XCTestCase {
     func testStopFanOutAndPartialFailure() async {
         let work = ThreadBackgroundWork(items: [item("a", .subagent, "Search", child: "child"), item("b", .subagent, "Search", child: "child")], parentBusy: false, canOperateThread: true)
         let calls = BackgroundStopCalls()
-        let result = await stopThreadBackgroundWork(parent: "parent", work: work) { id in
+        let tasks = work.items.map { FloatingWorkingStatus.NamedStopTarget(kind: $0.kind.rawValue, childThreadID: $0.childThreadID, description: $0.label) }
+        let result = await FloatingWorkingStatus.stopBackgroundTargets(parent: "parent", tasks: tasks, activeThreadBusy: false) { id in
             await calls.add(id)
             return id == "child" ? .init(failed: true, detail: "Denied") : .init(failed: false)
         }

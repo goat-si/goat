@@ -156,8 +156,10 @@ final class Build26ComposerTokenTests: XCTestCase {
         XCTAssertTrue(sent.contains("<goat_context"))
         let file = ComposerAttachmentItem(id: "a", fileName: "shot.png", mimeType: "image/png", sizeLabel: "3 B", localURI: "file:///tmp/shot.png")
         let entry = OutboxMessageEntry(id: "o", threadID: "thr", text: sent, attachments: [file], createdAt: Date())
-        let row = ThreadUserMessageText.display(try XCTUnwrap(ThreadQueuedMessages.rows(for: [entry]).first).bubbleText)
+        let message = try XCTUnwrap(ThreadQueuedMessages.rows(for: [entry]).first)
+        let row = ThreadUserMessageText.display(message.bubbleText)
         XCTAssertFalse(row.contains("goat_context") || row.contains("[Capability"), row)
-        XCTAssertTrue(row.contains("@Browser") && row.contains("shot.png"), row)
+        XCTAssertTrue(row.contains("@Browser") && !row.contains("shot.png"), row)
+        XCTAssertEqual(message.entry.attachments.map(\.fileName), ["shot.png"], "the file shows as a picture")
     }
 }

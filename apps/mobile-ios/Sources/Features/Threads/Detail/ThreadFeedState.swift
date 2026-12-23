@@ -51,6 +51,8 @@ public enum ThreadFeedSourceResolver {
                 if message.id == "streaming-tail" || message.isStreaming { return true }
                 if case .queued = message.localTime { return true }
                 if case .sending = message.localTime { return true }
+                // Dated by this phone, whose clock may differ from the host's. The host's copy brings the real place.
+                if case .now = message.localTime, message.role == .user { return true }
                 return false
             }()
             if !isLiveOrQueuedTail,
@@ -427,13 +429,9 @@ extension ThreadMessageItem {
     /// The item with the feed message's times where it has none of its own; the host's own times stay.
     func withFeedDates(createdAt: Date, updatedAt: Date) -> ThreadMessageItem {
         guard self.createdAt == nil || self.updatedAt == nil else { return self }
-        return ThreadMessageItem(
-            id: id, role: role, authorLabel: authorLabel, body: body, timestampLabel: timestampLabel, isStreaming: isStreaming,
-            createdAt: self.createdAt ?? createdAt, updatedAt: self.updatedAt ?? updatedAt, localTime: localTime,
-            toolCalls: toolCalls, diffPreview: diffPreview, inlineApproval: inlineApproval, askRequest: askRequest,
-            secretRequest: secretRequest, humanHandoff: humanHandoff, usageLimitRecovery: usageLimitRecovery, proposedPlan: proposedPlan,
-            attachments: attachments, inlineAttachmentIDs: inlineAttachmentIDs,
-            inputAttribution: inputAttribution, scheduledTaskId: scheduledTaskId, steer: steer
-        )
+        var copy = self
+        copy.createdAt = self.createdAt ?? createdAt
+        copy.updatedAt = self.updatedAt ?? updatedAt
+        return copy
     }
 }

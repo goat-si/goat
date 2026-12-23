@@ -858,10 +858,13 @@ final class Wave7DThreadFeedQualityTests: XCTestCase {
         let stagedAURL = try XCTUnwrap(URL(string: vm.stagedAttachments[0].localURI))
         XCTAssertTrue(FileManager.default.fileExists(atPath: stagedAURL.path))
 
-        // Send succeeds -> owned staged file A must be unlinked
+        // Send succeeds -> owned staged file A is unlinked once the thread shows the host's copy (Build 27)
         await vm.sendDraft()
         await vm.waitForPendingAttachmentCleanup()
-        XCTAssertFalse(FileManager.default.fileExists(atPath: stagedAURL.path), "Staged file must be deleted after send succeeds")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: stagedAURL.path), "The bubble still reads it")
+        await vm.load()
+        await vm.waitForPendingAttachmentCleanup()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stagedAURL.path), "Staged file must be deleted after the echo")
 
         // 2. Offline outbox retry succeeds -> staged file B survives while queued, deleted on retry success
         let stageDir = tempDir.appendingPathComponent("custom-stage")
