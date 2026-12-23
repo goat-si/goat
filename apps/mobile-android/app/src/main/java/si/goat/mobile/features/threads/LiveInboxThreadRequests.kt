@@ -19,7 +19,7 @@ internal data class InboxThreadRequest(
     val requestId: String,
     /** The kinds it can be. A question and a decision look the same in the messages of a thread. */
     val kinds: Set<String>,
-    /** The texts a summary of it can carry. */
+    /** The texts a summary of it can carry, with its own title first. */
     val texts: List<String>,
     /** False while its content is not known. Then it is never offered for an answer. */
     val isComplete: Boolean,
@@ -34,8 +34,9 @@ internal data class InboxThreadRequest(
     val secretKind: InboxSecretKind? = null,
     val secretPlaceholder: String? = null,
 ) {
-    /** The card with this request in place of its summary. */
+    /** The card with this request in place of its summary. The summary can already be about a newer one, so its title goes too. */
     fun fill(item: InboxQueueItem): InboxQueueItem = item.copy(
+        title = texts.firstOrNull { it.isNotBlank() }?.let(LiveInboxThreadRequests::plain) ?: item.title,
         requestId = requestId,
         responseCapability = if (isResumable) InboxResponseCapability.LIVE else InboxResponseCapability.NOT_RESUMABLE,
         detail = detail ?: approval?.detail,
@@ -125,7 +126,7 @@ internal object LiveInboxThreadRequests {
     private fun isSame(summary: String, text: String): Boolean =
         summary == text || (summary.endsWith('…') && summary.length > 8 && text.startsWith(summary.dropLast(1).trimEnd()))
 
-    private fun plain(text: String): String = text.trim().replace(WHITESPACE, " ")
+    fun plain(text: String): String = text.trim().replace(WHITESPACE, " ")
 
     private fun resend(id: String, reason: String, held: List<String>) = InboxThreadRequest(
         id, setOf("resend"), listOf(reason), isComplete = true,
@@ -142,10 +143,12 @@ internal object LiveInboxThreadRequests {
             shown != null && !shown.detail.isNullOrBlank() && shown.detail != summary -> shown.copy(requestId = request.requestId)
             else -> line.approvalDetails(request.requestId, context.ifEmpty { summary })
         }
+        // As on a card of the phone's own computer, what is asked for shows beside the explanation.
+        val reason = listOf(body.reason.orEmpty(), prompt).filter { it.isNotBlank() && it != body.detail }.distinct().joinToString("\n\n").ifEmpty { null }
         val hasBody = request.item != null || body.detail.orEmpty().trim().let { it.isNotEmpty() && it != summary } || line.saysAll()
         return InboxThreadRequest(
             request.requestId, setOf("approval"), listOf(summary, context, prompt), isComplete = hasBody && body.detail.orEmpty().isNotBlank(),
-            isResumable = body.responseCapability == RequestResponseCapability.LIVE && line.isResumable(), approval = body,
+            isResumable = body.responseCapability == RequestResponseCapability.LIVE && line.isResumable(), approval = body.copy(reason = reason),
         )
     }
 

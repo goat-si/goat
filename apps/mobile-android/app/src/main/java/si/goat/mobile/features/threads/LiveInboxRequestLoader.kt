@@ -71,7 +71,7 @@ internal class LiveInboxRequestLoader(private val runtime: LiveGoatCoreClientRun
         val released = MutableStateFlow<String?>(null)
         val pagesRead = MutableStateFlow(0)
         var kept: String? = null
-        var leaving: String? = null
+        var leaving: Job? = null
         var pageAsked = -1
         var wasConnected = runtime.isConnected(thread.environmentId)
         combine(flow, ThreadOpenStore.observe(key), ThreadLogNotes.version, released, pagesRead) { snapshot, open, _, free, pages -> Seen(snapshot, open, free, pages) }.collect { seen ->
@@ -82,20 +82,23 @@ internal class LiveInboxRequestLoader(private val runtime: LiveGoatCoreClientRun
             if (kept != null && kept == seen.released) {
                 kept = null
                 leaving = null
+                released.value = null
             }
             val requests = LiveInboxThreadRequests.of(thread.threadId, seen.snapshot)
             val keptId = kept
             if (keptId != null && requests.none { it.requestId == keptId }) {
                 // It was answered. Another request must not take its place under a finger that is about to tap.
-                if (leaving != keptId) {
-                    leaving = keptId
-                    launch {
+                if (leaving == null) {
+                    leaving = launch {
                         delay(SETTLE_MS)
                         released.value = keptId
                     }
                 }
                 return@collect publish(itemId, watch, InboxRequestLoad(InboxRequestState.LOADING))
             }
+            // It is still open, for example after the thread was read again.
+            leaving?.cancel()
+            leaving = null
             val item = runtime.workspaceFlow.value.inboxItems.firstOrNull { it.id == itemId }
             val match = when {
                 keptId != null -> requests.first { it.requestId == keptId }
