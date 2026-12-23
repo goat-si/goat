@@ -100,6 +100,15 @@ NOT RUN: the full web and mobile suites and the web browser tests locally (`ci:w
 NOT RUN: a Metro bundle or a simulator (no file under `apps/mobile` changes).
 NOT RUN: `cargo` (no Rust change).
 
+### After merging `b21d0672ec` (#7098, #7101, #7105, #7107)
+
+PR #7106. On the merge commit `eb03e4fe40`: only two import lines of `apps/web/src/face/useBotFace.ts` conflicted, and
+both changes are kept. `pnpm check:ratchets` (still 317 and 74), `pnpm check:frontend --changed origin/goat2`,
+`pnpm -r typecheck` and `check-entry-bundle.mjs` exit 0, discipline 0 findings, and 69 web unit test files (563 tests) that
+import or sit beside a changed module pass. The merge changed nothing under `packages/`.
+
+NOT RUN: the package suites and mobile tests again after this merge, and the full web suite (`ci:web` was taken off the PR).
+
 ## Open Gaps
 
 1. `mediaSource.ts`, which can move now that #7097 landed, and `hubDevices.ts` after M1 moves `state/hubFleet.ts`.
