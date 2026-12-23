@@ -83,7 +83,28 @@ Round 2, same reviewer, on `362959fb03`. PASS with no P0 or P1, three P2 and fou
 
 ## Verification Proofs
 
-PENDING
+On `453d5c4501` (the branch with `goat2` at `3c7479401e` merged in), 2026-12-23, Linux. Only this entry changed after that commit.
+
+| Command | Result |
+|---|---|
+| `cargo test -p goat2-client-core -p goat2-client-ffi --no-fail-fast` | 1460 passed, 1 failed (see below). On `c6ccb3d44d`, before the merge, 1423 passed, 0 failed |
+| `cargo clippy -p goat2-client-core -p goat2-client-ffi --all-targets -- -D warnings` | clean |
+| `pnpm --filter @goat2/client test` | 3826 passed |
+| `pnpm -r typecheck` | passed |
+| web unit tests of `bot-home`, `components/chat`, `timeline`, `composer`, `state`, `palette`, `forge` | 2496 passed, 1 failed (see below) |
+| web browser tests of the cross-thread rows, card preview and row overlap | 25 passed |
+| `node apps/web/scripts/check-entry-bundle.mjs` | passed. Bots first screen 2,588,033 B gzip of 2,590,000 B |
+| `pnpm check:parity`, `node scripts/check-discipline.ts origin/goat2 HEAD` | 0 findings |
+| `pnpm check:ratchets` | `host-core-src-lines` is 88367 of 88000 in `goat2` itself. This branch changes no line there. All others passed |
+
+Failures that the base `8b5d929483` has too, run there the same day:
+
+- `pen_pairing_ffi` (`room_events_carry_their_room_id_…`) failed 2 of 40 runs at the base, and `pen_go_l2e` (`a_4429_on_one_relay_…`)
+  4 of 40. `shutdown_ends_a_held_call_…` of the same file failed once on this branch and not at the base.
+- `apps/web/src/timeline/ProofTimelineCard.test.tsx` fails every time at the base.
+
+NOT RUN: the `@goat2/shared` tests (their runner needs Node.js 26.12.1, which this machine does not have; the change there
+only deletes a module nothing imports), Swift and Kotlin bindings and builds, a live host, and the opt-in CI lanes.
 
 ## Open Gaps
 
