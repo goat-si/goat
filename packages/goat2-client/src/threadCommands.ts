@@ -353,6 +353,7 @@ export function clearAllAgentCursors<E>(reg: AgentCursorRegistry<E>): void {
 // ---- Browser tab owners ----
 
 export type BrowserOwnerFrame = FrameOf<HostFrame, "browser_tab_owner">;
+export type BrowserOwnersCaughtUpFrame = FrameOf<HostFrame, "browser_tab_owners_caught_up">;
 export type BrowserOwnerEvent =
   | FrameOf<HostFrame, "browser_tab_owner" | "browser_tab_owners_caught_up">
   | { type: "browser_tab_owners_reset"; threadId: string | null };
@@ -360,8 +361,9 @@ export type BrowserOwnerEvent =
 export interface BrowserOwnerRegistry {
   readonly watchers: Set<(event: BrowserOwnerEvent) => void>;
   readonly owners: Map<string, Map<string, BrowserOwnerFrame>>;
-  /** Threads whose owner replay finished, with the host's owner epoch. */
-  readonly ready: Map<string, string | undefined>;
+  /** Threads whose owner replay finished, with the marker that ended it: what the host said about the list (its owner
+   * epoch, whether it is complete) reaches a late listener too. */
+  readonly ready: Map<string, BrowserOwnersCaughtUpFrame>;
 }
 
 /** Fences a new listener, then replays every owner and the caught-up marker of each thread whose replay finished. */
@@ -376,11 +378,9 @@ export function subscribeBrowserOwners(
   listener({ type: "browser_tab_owners_reset", threadId: null });
   for (const [threadId, owners] of reg.owners) {
     for (const owner of owners.values()) listener(owner);
-    if (reg.ready.has(threadId)) {
-      const subId = subIdOf(threadId);
-      const ownerEpoch = reg.ready.get(threadId);
-      if (subId) listener({ type: "browser_tab_owners_caught_up", subId, threadId, ...(ownerEpoch ? { ownerEpoch } : {}) });
-    }
+    const marker = reg.ready.get(threadId);
+    const subId = marker ? subIdOf(threadId) : null;
+    if (marker && subId) listener({ ...marker, subId });
   }
   return () => { reg.watchers.delete(listener); };
 }

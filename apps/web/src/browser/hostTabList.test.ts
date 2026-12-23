@@ -61,6 +61,16 @@ describe("a host's complete Browser tab list", () => {
     expect(openTabs("t-other")).toEqual(["browser:tab-9"]);
   });
 
+  it("a window that starts listening after the list ended (a page reload) drops the tabs too", () => {
+    open("tab-1", "tab-2");
+    const { owner, reset, end } = setup();
+    // HostClient.subscribeBrowserOwners replays to a late listener: one reset for every thread, the owners, the marker.
+    reset(null);
+    owner("tab-1");
+    end();
+    expect(openTabs()).toEqual(["browser:tab-1"]);
+  });
+
   it("an older host's short list removes nothing", () => {
     open("tab-1", "tab-2");
     const { gone, owner, reset, end } = setup();

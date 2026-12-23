@@ -30,6 +30,7 @@ import {
   type VcsRequestPorts,
   type VcsWaiter,
 } from "./threadCommands.ts";
+import { foldBrowserOwnerFrame } from "./frameRouter.ts";
 import type { FrameOf } from "./wire.ts";
 
 const machine = { nodeId: "n1", name: "Studio" };
@@ -275,7 +276,7 @@ describe("browser owner registry", () => {
     const reg: BrowserOwnerRegistry = { watchers: new Set(), owners: new Map(), ready: new Map() };
     const o = owner("t", "tab1");
     reg.owners.set("t", new Map([["tab1", o]]));
-    reg.ready.set("t", "e1");
+    reg.ready.set("t", { type: "browser_tab_owners_caught_up", subId: "sub-0", threadId: "t", ownerEpoch: "e1" });
     const seen: BrowserOwnerEvent[] = [];
     const off = subscribeBrowserOwners(reg, (e) => seen.push(e), () => "sub-1");
     expect(seen).toEqual([
@@ -289,5 +290,19 @@ describe("browser owner registry", () => {
     expect(seen).toEqual([{ type: "browser_tab_owners_reset", threadId: "t" }]);
     off();
     expect(reg.watchers.size).toBe(0);
+  });
+
+  it("tells a late listener that the host's tab list was complete, and adds nothing an older host did not say", () => {
+    const frame = (threadId: string, extra: object = {}) =>
+      ({ type: "browser_tab_owners_caught_up", subId: "sub-1", threadId, ownerEpoch: "e1", ...extra }) as FrameOf<HostFrame, "browser_tab_owners_caught_up">;
+    const reg: BrowserOwnerRegistry = { watchers: new Set(), owners: new Map(), ready: new Map() };
+    expect(foldBrowserOwnerFrame(reg.owners, reg.ready, frame("full", { tabsComplete: true }), "sub-1")).toBe("notify");
+    expect(foldBrowserOwnerFrame(reg.owners, reg.ready, frame("older"), "sub-1")).toBe("notify");
+    const seen: BrowserOwnerEvent[] = [];
+    subscribeBrowserOwners(reg, (e) => seen.push(e), () => "sub-2");
+    expect(seen.slice(1)).toEqual([
+      { type: "browser_tab_owners_caught_up", subId: "sub-2", threadId: "full", ownerEpoch: "e1", tabsComplete: true },
+      { type: "browser_tab_owners_caught_up", subId: "sub-2", threadId: "older", ownerEpoch: "e1" },
+    ]);
   });
 });
