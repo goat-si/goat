@@ -225,6 +225,10 @@
 @container bh-row (max-width: 279.98px) {
   .bh-row-word { clip-path: inset(50%); height: 1px; overflow: hidden; position: absolute; width: 1px; }
 }
+/* Narrower still, the name wins over the time. */
+@container bh-row (max-width: 189.98px) {
+  .bh-row-time { display: none; }
+}
 
 /* Pin / Unpin: always in the accessibility tree and the tab order, shown on hover or keyboard focus. */
 .bh-pin-action {

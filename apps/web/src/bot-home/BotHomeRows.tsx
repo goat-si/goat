@@ -121,17 +121,19 @@ export function HomeRow({ item, now, selected, unread, proactive, onOpen, pin, h
             {proactive ? <ProactiveDot /> : null}
             <span className="bh-row-time">{shortTime(item.at || null, now, locale)}</span>
           </span>
-          <span className="bh-row-head">
-            <span className="bh-row-line">{line}</span>
-            {word !== null ? (
-              <HintTooltip label={word}>
-                <span className="bh-row-state" data-state={state} data-bot-status="">
-                  {state === "working" ? <WorkingPulseIcon size={12} /> : null}
-                  <span className="bh-row-word">{word}</span>
-                </span>
-              </HintTooltip>
-            ) : unread ? <span className="bh-unread" data-bot-unread="" /> : null}
-          </span>
+          {line !== "" || word !== null || unread ? (
+            <span className="bh-row-head">
+              <span className="bh-row-line">{line}</span>
+              {word !== null ? (
+                <HintTooltip label={word}>
+                  <span className="bh-row-state" data-state={state} data-bot-status="">
+                    {state === "working" ? <WorkingPulseIcon size={12} /> : null}
+                    <span className="bh-row-word">{word}</span>
+                  </span>
+                </HintTooltip>
+              ) : unread ? <span className="bh-unread" data-bot-unread="" /> : null}
+            </span>
+          ) : null}
         </span>
       </div>
       {pin ? (

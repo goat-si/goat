@@ -903,6 +903,31 @@ async fn discord_gateway_manager(
 }
 
 #[tokio::test]
+async fn a_channel_counts_as_connected_only_while_it_works() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mgr, _sent) = discord_gateway_manager(dir.path()).await;
+    let set = |status, error: Option<&str>| {
+        mgr.discord()
+            .record_runtime_status("disc-byob", status, error.map(str::to_owned))
+            .unwrap();
+    };
+    for (status, error, expected) in [
+        (ChannelConnectionStatus::Connected, None, true),
+        (ChannelConnectionStatus::Reconnecting, None, false),
+        (ChannelConnectionStatus::Error, Some("invalid token"), false),
+        (ChannelConnectionStatus::Connected, None, true),
+    ] {
+        set(status, error);
+        // Slack and Telegram were never set up.
+        assert_eq!(
+            mgr.connected_channel_flags(),
+            (false, expected, false),
+            "{status:?}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn byob_discord_gateway_e2e_inbound_and_outbox_flush() {
     let dir = tempfile::tempdir().unwrap();
     let (mgr, mut sent_rx) = discord_gateway_manager(dir.path()).await;

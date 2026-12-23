@@ -509,6 +509,8 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
             data-sidebar-overlay="true"
             data-resizable-sidebar=""
             style={{
+              // Over the page, Bot Home is not held to the docked sidebar's width: names and previews need the room.
+              ...(ui.mode === "bots" ? { ["--goat2-sidebar-width" as string]: "min(300px, calc(100vw - 72px))" } : {}),
               bottom: 0,
               boxShadow: "var(--goat2-shadow-dialog)",
               display: "flex",

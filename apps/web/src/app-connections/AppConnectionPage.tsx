@@ -266,7 +266,14 @@ function Disconnect({ entry, live, busy }: Pick<PageProps, "entry" | "live" | "b
 /** A saved client can be a mistyped one: the same form replaces it. */
 function ChangeClient({ entry, onChange }: { readonly entry: AppEntry; readonly onChange: () => void }) {
   const t = useWebT();
-  return entry.ownClient ? <Button variant="ghost-muted" className="ac-text-action" data-app-change-client="" onClick={onChange}>{t("appConnections.setup.change")}</Button> : null;
+  const { ai } = useGoogleAi();
+  // With an AI that may not get the data there is no sign-in the client could be wrong for.
+  if (!entry.ownClient || ai.blocked !== null) return null;
+  return (
+    <div className="ac-block-actions">
+      <Button variant="ghost-muted" className="ac-text-action" data-app-change-client="" onClick={onChange}>{t("appConnections.setup.change")}</Button>
+    </div>
+  );
 }
 
 function GoogleConnect(props: PageProps) {

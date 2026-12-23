@@ -223,7 +223,7 @@
 .ac-block-note { color: var(--fg-secondary); font-size: 13px; line-height: 19px; margin: 10px 0 0; word-break: keep-all; }
 .ac-block-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
 /* A text-only button that leads its row lines up with the text above it. */
-.ac-text-action.ac-text-action:first-child { margin-inline-start: -10px; }
+.ac-text-action.ac-text-action:first-child { margin-inline-start: -12px; }
 
 .ac-facts { display: flex; flex-direction: column; gap: 8px; margin: 8px 0 0; }
 .ac-fact { align-items: baseline; display: flex; flex-wrap: wrap; font-size: 14px; gap: 2px 16px; justify-content: space-between; line-height: 20px; }
@@ -255,6 +255,7 @@
 .ac-form label:not(:first-child) { margin-top: 8px; }
 .ac-consent { margin-top: 18px; }
 .ac-consent:first-child { margin-top: 0; }
+.ac-consent > .ac-block { margin-top: 18px; padding-bottom: 0; }
 .ac-link {
   appearance: none;
   background: transparent;

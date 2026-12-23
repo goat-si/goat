@@ -338,7 +338,7 @@ async fn list_for_thread(
 
 /// The boards two or more of `bots` are active on, the most recently active first. A thread counts for
 /// a bot only when it is one of that bot's own chats, so a bot's coding threads never make a room.
-async fn list_bot_rooms(
+pub(super) async fn list_bot_rooms(
     runtime: &HostBoardRuntime,
     bots: &[BotProfile],
 ) -> BoardServiceResult<BotRooms> {
