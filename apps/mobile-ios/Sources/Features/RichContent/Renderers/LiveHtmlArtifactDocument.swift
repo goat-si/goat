@@ -5,22 +5,31 @@ import SwiftUI
 /// (`crates/goat2-host-assets/src/artifact_render/mod.rs`), so the page keeps its `<html>` and `<body>`, its load events and
 /// its scrolling. This does the same, behind the policy every other visual has.
 extension LiveHtmlDocumentBuilder {
-    /// Whether the text brings a page of its own. Otherwise it is a fragment that needs GOAT's styles.
+    /// Whether the text brings a page of its own rather than a fragment.
     static func isStandaloneDocument(_ html: String) -> Bool {
         html.range(of: #"<(?:!doctype|html|body)\b"#, options: [.regularExpression, .caseInsensitive]) != nil
     }
 
+    /// The shared core's page for `html`, which every GOAT app loads as it is. Nil, and the page is built below, when
+    /// - the core is older than the artifact surface: it answers with a themed shell around a text cut at 256 KiB,
+    /// - its policy does not come before every script, or
+    /// - the text needs what only this app adds: GOAT's chart runtime, or `window.goat`.
+    static func corePage(_ answer: String, for html: String) -> String? {
+        guard !needsChartRuntime(html), !html.contains("window.goat"),
+              let page = RustRichContentBridge.decodeLiveHtmlDocumentEnvelope(answer)?.html, !page.contains("id=\"goat-theme\""),
+              let policy = page.range(of: "http-equiv=\"Content-Security-Policy\""),
+              let script = page.range(of: "<script", options: .caseInsensitive), policy.lowerBound < script.lowerBound else { return nil }
+        return page
+    }
+
     /// The policy and the lockdown come before the first byte of the artifact. A page of its own then continues in the same
     /// open `<head>`: an HTML parser skips its second doctype and head, and adds its `<html>` attributes to the first one.
-    static func buildArtifactDocument(html rawHTML: String, palette: GoatColorPalette, colorScheme: ColorScheme) -> String {
+    /// Neither a page nor a fragment gets GOAT's styles or theme: it looks as it does in every other GOAT app.
+    static func buildArtifactDocument(html rawHTML: String, colorScheme: ColorScheme) -> String {
         // Anywhere but at the start of a file a byte order mark is a character, which would open the body with a blank line.
         let html = rawHTML.unicodeScalars.first == "\u{FEFF}" ? String(rawHTML.unicodeScalars.dropFirst()) : rawHTML
         let standalone = isStandaloneDocument(html)
-        let appearance = colorScheme == .dark ? "dark" : "light"
         let hasChart = needsChartRuntime(html)
-        let styles = standalone
-            ? pageCSS + (hasChart ? chartCSS : "")
-            : LiveHtmlThemeTokens.rootCSSRule(for: palette, colorScheme: colorScheme) + buildKitCSS(fullscreen: true, document: true)
         var scripts = "<script>\(pageWorldEgressLockdownScript)</script>"
         // A saved visual brings its own copy of the bridge, which cannot be defined twice.
         if !html.contains("__goatBridge") {
@@ -32,19 +41,19 @@ extension LiveHtmlDocumentBuilder {
         let content = LiveHtmlSecurityPolicy.sanitizeFragment(rewriteExternalChartScripts(html), mode: .liveHtml)
         return """
         <!doctype html>
-        <html\(standalone ? "" : " class=\"\(appearance)\" data-theme=\"\(appearance)\"")>
+        <html>
         <head>
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
         <meta http-equiv="x-dns-prefetch-control" content="off">
         <meta http-equiv="Content-Security-Policy" content="\(LiveHtmlSecurityPolicy.csp(for: .liveHtml))">
-        <style id="goat-document">\(styles)</style>
+        <style id="goat-document">\(standalone ? pageCSS : "")\(hasChart ? chartCSS : "")</style>
         \(scripts)
-        \(standalone ? content : "</head><body><div id=\"goat-viz-root\">\(content)</div></body></html>")
+        \(standalone ? content : "</head><body>" + content + "</body></html>")
         """
     }
 
-    /// All that GOAT adds to a page of its own. Only a visual saved from a chat has the root: it was saved as a card that clips
+    /// The page touches the edges of the screen. Only a visual saved from a chat has the root: it was saved as a card that clips
     /// its content (which breaks `position: sticky`) and leaves the space around it to the chat.
     private static let pageCSS = "html{-webkit-text-size-adjust:100%}body{margin:0;padding:0;overflow-y:visible}"
         + "#goat-viz-root{overflow-y:visible!important;padding:16px}"

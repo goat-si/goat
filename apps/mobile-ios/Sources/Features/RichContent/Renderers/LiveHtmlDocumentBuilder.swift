@@ -130,17 +130,15 @@ public enum LiveHtmlDocumentBuilder {
 
     /// Canonical GOAT Viz KitCSS (`packages/shared/src/htmlRender.ts`) including `.viz-table`, `.viz-kpi`,
     /// `.viz-badge`, `.viz-tabs`, `<details>`/`<summary>`, Korean `word-break: keep-all`, and horizontal scroll.
-    /// A `document` scrolls itself, so its root never clips (clipping breaks `position: sticky`). Its body has no padding, only a
-    /// margin that a page's own reset takes away.
-    public static func buildKitCSS(fullscreen: Bool, document: Bool = false) -> String {
+    public static func buildKitCSS(fullscreen: Bool) -> String {
         """
         :root{--hairline-width:1px}
         @media (resolution >= 1.5x){:root{--hairline-width:0.5px}}
         *,*::before,*::after{box-sizing:border-box}
         html{background:transparent;color:var(--color-foreground);font-family:var(--font-sans);font-size:max(12px,calc(14px * var(--goat-font-scale,1)));line-height:1.5;-webkit-font-smoothing:antialiased;-webkit-text-size-adjust:100%;scrollbar-width:none}
         html::-webkit-scrollbar{display:none}
-        body{margin:\(document ? "16px" : "0");padding:\(fullscreen && !document ? "16px" : "0");background:\(fullscreen || document ? "var(--color-screen)" : "transparent");color:var(--color-foreground);overflow-x:hidden}
-        #goat-viz-root{width:100%;min-width:0;overflow-y:\(fullscreen || document ? "visible" : "hidden");touch-action:pan-y}
+        body{margin:0;padding:\(fullscreen ? "16px" : "0");background:\(fullscreen ? "var(--color-screen)" : "transparent");color:var(--color-foreground);overflow-x:hidden}
+        #goat-viz-root{width:100%;min-width:0;overflow-y:\(fullscreen ? "visible" : "hidden");touch-action:pan-y}
         p,li,blockquote{line-height:1.65;word-break:keep-all;overflow-wrap:break-word}
         strong,b{font-weight:600}
         .goat-svg-stage{width:100%;display:flex;align-items:center;justify-content:center;padding:8px}

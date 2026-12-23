@@ -137,7 +137,7 @@ final class Build26ArtifactHtmlTests: XCTestCase {
         // It was saved as a card that clips its content, which would break what sticks.
         let overflow = await viewer.poll(web, "getComputedStyle(document.getElementById('goat-viz-root')).overflowY", until: { $0 == "visible" })
         XCTAssertEqual(overflow, "visible")
-        let page = LiveHtmlDocumentBuilder.buildArtifactDocument(html: saved, palette: .light, colorScheme: .light)
+        let page = LiveHtmlDocumentBuilder.buildArtifactDocument(html: saved, colorScheme: .light)
         XCTAssertEqual(page.components(separatedBy: "Object.defineProperty(window,\"goat\"").count - 1, 1)
     }
 
@@ -334,22 +334,40 @@ final class Build26ArtifactHtmlTests: XCTestCase {
     }
 
     func testAPageNeverClipsOrPadsItsBody() {
-        let page = LiveHtmlDocumentBuilder.buildArtifactDocument(html: "<!DOCTYPE html><body>x</body>", palette: .light, colorScheme: .light)
-        let fragment = LiveHtmlDocumentBuilder.buildArtifactDocument(html: "<h1>x</h1>", palette: .light, colorScheme: .dark)
+        let page = LiveHtmlDocumentBuilder.buildArtifactDocument(html: "\u{FEFF}<!DOCTYPE html><body>x</body>", colorScheme: .light)
+        XCTAssertTrue(page.contains("body{margin:0;padding:0;overflow-y:visible}"))
+        XCTAssertFalse(page.contains("\u{FEFF}"))
+        let fragment = LiveHtmlDocumentBuilder.buildArtifactDocument(html: "<h1>x</h1>", colorScheme: .dark)
+        XCTAssertTrue(fragment.contains("</head><body><h1>x</h1></body>"), "the body exists before the fragment's scripts")
         for html in [page, fragment] {
             XCTAssertFalse(html.contains("overflow-y:hidden"))
-            XCTAssertTrue(html.contains("overflow-y:visible"))
+            XCTAssertFalse(html.contains(".viz-table"), "no styles of GOAT's own")
+            XCTAssertFalse(html.contains("--color-screen"), "and no theme")
             XCTAssertTrue(html.contains(LiveHtmlSecurityPolicy.strictCSP))
-            XCTAssertNotNil(html.range(of: #"body\{margin:[^;]+;padding:0;"#, options: .regularExpression))
         }
-        XCTAssertTrue(fragment.contains("#goat-viz-root{width:100%;min-width:0;overflow-y:visible"), "a fragment gets GOAT's styles")
-        XCTAssertTrue(fragment.contains("data-theme=\"dark\""))
-        XCTAssertFalse(page.contains(".viz-table"), "a page of its own does not")
-        XCTAssertFalse(LiveHtmlDocumentBuilder.buildArtifactDocument(
-            html: "\u{FEFF}<!doctype html><body>x</body>", palette: .light, colorScheme: .light).contains("\u{FEFF}"))
         // The chat's card still sizes itself to its content.
         XCTAssertTrue(LiveHtmlDocumentBuilder.buildKitCSS(fullscreen: false).contains("overflow-y:hidden"))
         XCTAssertTrue(LiveHtmlDocumentBuilder.buildKitCSS(fullscreen: true).contains("padding:16px"))
+    }
+
+    func testTheCoresPageIsLoadedAsItIsUnlessItIsOldOrUnsafe() throws {
+        func answer(_ page: String) throws -> String {
+            let data = try JSONSerialization.data(withJSONObject: ["schemaVersion": 1, "ok": true, "data": ["html": page, "csp": "x"]] as [String: Any])
+            return try XCTUnwrap(String(data: data, encoding: .utf8))
+        }
+        let html = "<!doctype html><body class=\"night\">x</body>"
+        let policy = "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'\">"
+        let page = "<!doctype html><html><head>" + policy + "<script>lock()</script></head><body class=\"night\">x</body></html>"
+        XCTAssertEqual(LiveHtmlDocumentBuilder.corePage(try answer(page), for: html), page)
+        // A core without the surface puts a themed shell around a cut text.
+        let old = "<html><head>" + policy + "<style id=\"goat-theme\"></style><script>lock()</script></head><body><div id=\"goat-viz-root\">x</div></body></html>"
+        XCTAssertNil(LiveHtmlDocumentBuilder.corePage(try answer(old), for: html))
+        XCTAssertNil(LiveHtmlDocumentBuilder.corePage(try answer("<script>early()</script>" + policy), for: html))
+        XCTAssertNil(LiveHtmlDocumentBuilder.corePage(try answer("<p>x</p>"), for: html))
+        for needsApp in ["<body><script>new Chart(c,{})</script>", "<body><script>window.goat.openLink('https://a.b')</script>"] {
+            XCTAssertNil(LiveHtmlDocumentBuilder.corePage(try answer(page), for: needsApp))
+        }
+        XCTAssertNil(LiveHtmlDocumentBuilder.corePage(#"{"schemaVersion":1,"ok":false,"error":{"code":"too_large"}}"#, for: html))
     }
 
     func testOnlyAnHTMLPreviewFillsTheScreen() {

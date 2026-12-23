@@ -24,7 +24,7 @@ final class LiveHtmlWebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDele
     var onProcessTerminated: () -> Void
     var onRuntimeError: ((String) -> Void)?
     var onSizeRefused: ((RichRustSizeRefusal) -> Void)?
-    /// The shared core's answer for an artifact. It decides on the size; the page itself is put together here.
+    /// The shared core's answer for an artifact: its page, or a refusal.
     var artifactEnvelope: (String, GoatColorPalette, ColorScheme) -> String? = {
         RustRichContentBridge.artifactEnvelope(html: $0, palette: $1, colorScheme: $2)
     }
@@ -174,15 +174,14 @@ final class LiveHtmlWebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDele
                     }
                     webView.load(URLRequest(url: uri))
                 } else if isDocument {
+                    let answer = self.artifactEnvelope(capturedFragment, capturedPalette, capturedScheme)
+                    let corePage = answer.flatMap { LiveHtmlDocumentBuilder.corePage($0, for: capturedFragment) }
                     // Refused is refused: building the page here anyway would go around the limit.
-                    if let answer = self.artifactEnvelope(capturedFragment, capturedPalette, capturedScheme),
-                       let refusal = RustRichContentBridge.decodeSizeRefusal(answer) {
+                    if corePage == nil, let refusal = answer.flatMap(RustRichContentBridge.decodeSizeRefusal) {
                         self.onSizeRefused?(refusal)
                         return
                     }
-                    let page = LiveHtmlDocumentBuilder.buildArtifactDocument(
-                        html: capturedFragment, palette: capturedPalette, colorScheme: capturedScheme
-                    )
+                    let page = corePage ?? LiveHtmlDocumentBuilder.buildArtifactDocument(html: capturedFragment, colorScheme: capturedScheme)
                     webView.loadHTMLString(page, baseURL: URL(string: "about:blank"))
                 } else {
                     // Load inert bootstrap shell first and funnel all content (initial + streaming + finalization)
@@ -226,8 +225,8 @@ final class LiveHtmlWebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDele
         // Reload-free Light/Dark theme synchronization (queued if navigation is still in-flight).
         if lastThemeSignature != themeSignature {
             lastThemeSignature = themeSignature
-            // A page of its own keeps its own colors, as on the web. It can follow `prefers-color-scheme`.
-            if isDocument, LiveHtmlDocumentBuilder.isStandaloneDocument(fragment) { return }
+            // An artifact keeps its own colors, as on the web. It can follow `prefers-color-scheme`.
+            if isDocument { return }
             if didFinishNavigation {
                 let themeScript = LiveHtmlDocumentBuilder.buildThemeUpdateScript(palette: palette, colorScheme: colorScheme)
                 webView.evaluateJavaScript(themeScript, in: nil, in: .defaultClient)
