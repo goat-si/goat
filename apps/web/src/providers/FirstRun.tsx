@@ -1,4 +1,5 @@
 // First run (board 2LEV-2): no providers added yet. Lists what GOAT found on this Mac with one-click Add.
+import "../i18n/groups/providers.ts";
 import type { ServerProviderEntry } from "./wire.ts";
 import { useAction, useProviderCall } from "./context.tsx";
 import { detected, detectedLine, enableBody, titleParts, unchecked, iconOf } from "./view.ts";
