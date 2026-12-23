@@ -2471,6 +2471,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "windows-sys 0.61.2",
  "zip",
  "zstd",
 ]
@@ -3327,6 +3328,7 @@ dependencies = [
  "goat2-host-screen",
  "goat2-host-search",
  "goat2-host-secrets",
+ "goat2-host-service",
  "goat2-host-speech",
  "goat2-host-store",
  "goat2-host-terminal",

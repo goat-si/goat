@@ -390,6 +390,7 @@ pub fn route_host_frame(frame: &HostFrame, raw_json: &str) -> NormalizedHostFram
             lines,
             has_more,
             next_before_seq,
+            ..
         } => {
             let mut out = NormalizedHostFrame::base(HostFrameRouteKind::HistoryBackfill, raw_json)
                 .with_req_id(req_id)

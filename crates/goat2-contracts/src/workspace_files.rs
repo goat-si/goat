@@ -79,6 +79,12 @@ pub struct WorkspaceGitStatusList {
     /// More changes than [crate::limits::WORKSPACE_GIT_STATUS_MAX_ENTRIES] (or
     /// [crate::limits::WORKSPACE_GIT_STATUS_MAX_PATH_BYTES] of paths) exist; these are the first.
     pub truncated: bool,
+    /// Set when the list is incomplete for a reason that is not an error: `wsl_cross_mount_slow`
+    /// means reading across the Windows and WSL bridge was too slow to look for new files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub degraded_reason: Option<String>,
 }
 
 crate::open_enum! {

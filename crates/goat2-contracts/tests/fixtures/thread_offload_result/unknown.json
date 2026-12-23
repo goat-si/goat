@@ -1,0 +1,6 @@
+{
+  "threadId": "t",
+  "targetNodeId": "node-2",
+  "phase": "starting",
+  "message": "Mini did not confirm."
+}
