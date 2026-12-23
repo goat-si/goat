@@ -89,7 +89,7 @@ if (run.halted) return run.refusal;               // { code, message, nextStep, 
 const screen1 = run.finalObservation;             // screen1.ref(n) works; missing when run.finalObserve says why
 ```
 - Step arguments are `{ text, timeoutMs }` for `waitFor` and `waitGone`, `{ ms }` (`1..5000`) for `sleep`, the conditions of `phone.assert` for `assert`, `{ button }` for `press`, `{ key }` for `pressKey`, and `{ startX, startY, endX, endY, durationMs, motion, edge }` for `swipe`.
-- Every step is checked and every app name resolved before the first one runs, so a bad argument, an ambiguous name or a protected app stops the batch with nothing sent. The snake_case step names (`open_app`, `wait_for`) work too.
+- Every step is checked and every app name resolved before the first one runs, so a bad argument, an ambiguous name or a protected app stops the batch with nothing sent. Only the phone knows its button and key names, so an unknown one is refused at its own step. The snake_case step names (`open_app`, `wait_for`) work too.
 - `finalObserve` takes `true` or `phone.observe` options and runs only after every step succeeded. If that read fails, the steps still count: `finalObserve` then holds `{ code, message, nextStep }`, or `{ skipped: "return_budget" }` when the reply had no room left. A read too slow for the cell is given up as `deadline_exceeded`.
 - After `openApp`, put a `waitFor` or `observe` step before any input: input on an app that no step has observed is refused with `foreground_changed`. An app other than the expected one stops the batch with `app_switched`.
 - After an input step, `observe` again before the next `@eN` step (`stale_snapshot`).

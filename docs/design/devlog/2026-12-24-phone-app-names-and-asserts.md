@@ -38,6 +38,9 @@ Baseline `goat2` at `3c7479401e`.
   - A closing observation is given up shortly before the cell ends, so the steps that ran are still reported.
   - A batch checks a swipe's motion, edge and duration before its first step.
   - The full skill went back under its earlier size.
+- Final review round 2 at `3da5c8f306`: GO, no P0 or P1. One of its three P3 items, a sentence in `references/phone.md`, is corrected. Two stay open:
+  - On another machine's phone a slow closing observation can still outlast the caller when connecting takes longer than 300 ms. Read in source, not reproduced.
+  - No test covers the guard that keeps the host's own refusal from being recorded as a driver taint when another cell clears it at that moment.
 
 ## Verification Proofs
 Fresh runs on the branch:
