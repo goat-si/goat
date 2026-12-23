@@ -40,7 +40,8 @@ the production load is not known.
 | 12 | P2 | C | desktop/trayMenuFeed.ts:370 | The tray follows the 8 most recently updated running threads, so with more than 8 running it swaps subscriptions. | code, simulated |
 | 13 | P2 | C | packages/goat2-client/src/hostClient/snapshot.ts:299 | The local cache payload is built before its debounce, on every push, and steady traffic postpones the write for ever. | code, counted |
 | 14 | P2 | C | apps/web/src/browser/remoteBrowserTabs.ts:155 | Walks every card whenever any held thread changes. | measured |
-| 15 | P2 | C | apps/web/src/browser/hostedBrowserWebviewStyle.ts:69 | On macOS a hidden browser tab is parked off screen but stays paintable. | code |
+| 15 | P2 | C | apps/web/src/browser/hostedBrowserWebviewStyle.ts:69 | On macOS a hidden browser tab is parked off screen but stays paintable. | refuted by measurement: 0 frames/s while parked (Fix 4) |
+| 15a | P2 | C | apps/desktop/src/preview/TabLife.ts:655 | An agent's tab keeps its page unthrottled for its whole life, and Electron then draws it at the full rate even parked off screen. | measured |
 | 16 | P2 | B | state/review.ts:104, timeline/hostItems.ts:24, chunkedCow.ts:317, threadSync.ts:294 and small maps | Kept per key without a count or byte limit. | code |
 
 ## Refuted
@@ -123,3 +124,35 @@ Same load as the baseline (20 background threads streaming, a remote thread open
 
 What is left in the profile is spread out; the largest app function is 0.4% (comparing the sidebar's card maps on each push).
 The sidebar passes named in the plan audit only stood out under the discarded load and are not changed.
+
+## Fix 3: memory (causes 11 and 16)
+- When the last timeline of a thread closes at its live end, hostStore.ts releaseOlderLines cuts the thread back to its live
+  window, for the lines held now and for what streams next. A reader who left inside the history keeps the lines and the
+  place. A thread still reading a page, a backfill or a folded turn is left alone. A thread that stays open after
+  scrolling back keeps its lines until it is closed.
+- Inline tool images are limited to 16 MiB of data URLs per client, diff lists to 32 and pull request details to 64. What is on
+  screen is never dropped, and a dropped entry is read from the host again.
+- The view for a thread link nobody holds lets go of its redirect handler, and the render it closed over, once answered.
+- Left alone: board stores, terminals, project logos and turn checkpoints (drafts, live state or a few hundred bytes each), the
+  file-change output (a shared vector keeps it whole on purpose), and a single very long running turn (kept whole on purpose).
+
+## Fix 4: idle drawing (causes 8, 9, 10 and 15a)
+- motion/motionRest.ts gives script-driven motion the state CSS already reads: awake, resting (20 s without input or a change on
+  screen) and away (resting while another window has the focus).
+- Idle and sleeping faces are still while the page rests. The spinner of a running row and a working face are activity signals:
+  they go on in a focused window, as docs/MOTION.md has it, and stop once the window is away. The spinner now also follows the
+  app's own Reduce motion setting, which it ignored.
+- Streamed text no longer puts off the rest of an unfocused window. Input or the focus coming back wakes it.
+- A browser tab inside the window takes the focus from the app's document. The document cannot tell that from another window, so
+  a window whose active element is a browser tab counts as in use and keeps its old behaviour. NOT RUN: that case in a real
+  focused Electron window (no window could take the focus on the build machine).
+- An agent's tab is throttled 90 s after the agent's last step, and runs at full speed again before the next one. Agent input, an
+  open dialog and a running capture put it off. Before, only an idle thread of this machine let the tab hibernate.
+
+A page that draws on every frame, in the repository's Electron on macOS:
+
+| Embedded page | Throttling on | Throttling off (an agent's tab) |
+|---|---|---|
+| On screen | 60 frames/s | 60 frames/s |
+| Parked off screen, as the app does | 0 frames/s | 60 frames/s |
+| Parked with opacity 0 | 0 frames/s | not measured |
