@@ -60,16 +60,9 @@ function collectActiveBackdropFilters(root: Element): string[] {
   return hits;
 }
 
-function activeAnimatedBotFaceRoots(container: ParentNode): HTMLElement[] {
-  const faces = [...container.querySelectorAll<HTMLElement>("[data-bot-face]")];
-  return faces.filter((face) => {
-    const layers = face.querySelectorAll<HTMLElement>(
-      "[data-face-eyes], [data-face-eye], [data-face-body]",
-    );
-    return [...layers].some((layer) =>
-      layer.getAnimations().some((anim) => anim.playState === "running"),
-    );
-  });
+/** The faces the canvas of the 3D engine draws now (face/liveFace.ts). */
+function movingBotFaces(container: ParentNode): HTMLElement[] {
+  return [...container.querySelectorAll<HTMLElement>("[data-bot-face][data-face-live]")];
 }
 
 describe("GOAT 2 Recessed Precision — Phase 18 Chromium Browser Gate", () => {
@@ -173,7 +166,7 @@ describe("GOAT 2 Recessed Precision — Phase 18 Chromium Browser Gate", () => {
     },
   );
 
-  it("INV-10: enforces <= 1 animating GOAT Bot face per screen via single-owner WAAPI arbiter and pauses under reduced motion", async () => {
+  it("INV-10: enforces <= 1 animating GOAT Bot face per screen via the single-owner arbiter and stops under reduced motion", async () => {
     await page.viewport(1280, 800);
     setReducedMotion(false);
 
@@ -226,16 +219,16 @@ describe("GOAT 2 Recessed Precision — Phase 18 Chromium Browser Gate", () => {
       ),
     );
 
-    // Wait for IntersectionObserver + WAAPI arbiter to grant motion to the single highest-ranked face.
+    // Wait for the visibility observer, the engine chunk and the arbiter to grant motion to the single highest-ranked face.
     await vi.waitFor(
       () => {
-        const active = activeAnimatedBotFaceRoots(host);
+        const active = movingBotFaces(host);
         expect(active.length).toBe(1);
       },
       { timeout: 5000 },
     );
 
-    const winners = activeAnimatedBotFaceRoots(host);
+    const winners = movingBotFaces(host);
     expect(winners.length).toBe(1);
     expect(winners[0]!.closest("[data-face-slot]")?.getAttribute("data-face-slot")).toBe("header");
 
@@ -243,7 +236,7 @@ describe("GOAT 2 Recessed Precision — Phase 18 Chromium Browser Gate", () => {
     setReducedMotion(true);
     await vi.waitFor(
       () => {
-        expect(activeAnimatedBotFaceRoots(host).length).toBe(0);
+        expect(movingBotFaces(host).length).toBe(0);
       },
       { timeout: 5000 },
     );

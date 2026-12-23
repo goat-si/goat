@@ -98,8 +98,6 @@ import si.goat.mobile.designsystem.components.GoatMenuItem
 import si.goat.mobile.designsystem.components.GoatStateCard
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
-import si.goat.mobile.features.git.openPullRequestRoute
-import si.goat.mobile.features.richcontent.markdown.isWebLinkNeverFromAMessage
 
 /**
  * Retains per-destination [ViewModelStore]s across configuration changes and compact/split layout
@@ -220,15 +218,9 @@ private fun ThreadTerminalScreen(
         }
     }
 
-    if (state.pendingKillSessionId != null) {
-        AlertDialog(
-            onDismissRequest = viewModel::cancelKillSession,
-            containerColor = colors.card,
-            title = { Text(stringResource(R.string.b25_a4_kill_title), color = colors.foreground) },
-            text = { Text(stringResource(R.string.b25_a4_kill_body), color = colors.foregroundMuted) },
-            confirmButton = { TextButton(onClick = viewModel::confirmKillSession) { Text(stringResource(R.string.terminal_kill_session), color = colors.danger) } },
-            dismissButton = { TextButton(onClick = viewModel::cancelKillSession) { Text(stringResource(R.string.bot_roster_cancel), color = colors.foreground) } },
-        )
+    state.pendingKillSessionId?.let { closing ->
+        val name = state.sessions.firstOrNull { it.sessionId == closing }?.metadata?.title.orEmpty()
+        TerminalCloseDialog(name, viewModel::confirmKillSession, viewModel::cancelKillSession)
     }
 
     if (state.pendingRestartSessionId != null) {
@@ -293,13 +285,7 @@ private fun ThreadTerminalScreen(
     val navigator = if (entryKey == null) null else LocalGoatNavigator.current
     val openLink: (String) -> Unit = { url ->
         val computer = activeSession?.environmentId?.ifBlank { null } ?: environmentId
-        val route = terminalLinkRoute(url, coreClient.newTaskCatalog.value, computer)?.takeIf { navigator?.canDraw(it) == true }
-        val opened = when {
-            route is GoatRoute.PullRequest && navigator != null -> navigator.openPullRequestRoute(route)
-            route != null && navigator != null -> navigator.push(route)
-            else -> !isWebLinkNeverFromAMessage(url) && runCatching { uriHandler.openUri(url) }.isSuccess
-        }
-        if (!opened) pasteNotice = context.getString(R.string.b25_a4_link_failed) to true
+        openTerminalLink(url, coreClient, computer, navigator, context, uriHandler)?.let { pasteNotice = it to true }
     }
     var linkToConfirm by remember { mutableStateOf<String?>(null) }
     linkToConfirm?.let { url ->
@@ -522,6 +508,10 @@ private fun ThreadTerminalScreen(
             hasActiveSession = hasActiveSession,
             optionsMenuItems = optionsMenuItems,
             onBack = dismissDestination,
+            canClose = canOperate,
+            onClose = {
+                if (canOperate) viewModel.requestKillActiveSession() else pasteNotice = context.getString(R.string.b26_terminal_close_not_allowed_here) to false
+            },
             onToggleBrowseMode = {
                 if (!state.browseMode) {
                     flushLiveInput()

@@ -36,6 +36,9 @@ import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.settings.LiveSettingsSuiteService
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.changeConnectorImpl
+import si.goat.mobile.features.settings.isRelayedImpl
+import si.goat.mobile.features.settings.storedConnectorInstructionsImpl
+import si.goat.mobile.features.settings.text
 
 /** Changes connector details on one computer. A refusal stays next to the control it belongs to, named by its key. */
 @Stable
@@ -50,12 +53,17 @@ internal class ConnectorDetailsController(
         private set
     val errors = mutableStateMapOf<String, String>()
 
-    private fun send(key: String, path: String, body: JSONObject, onSaved: () -> Unit = {}) {
+    /** Instructions another device saved since this one read them, by connector. Shown before they can be replaced. */
+    val newerInstructions = mutableStateMapOf<String, String>()
+
+    /** [mayGoOn] runs first and stops the change when it says no. It explains why itself. */
+    private fun send(key: String, path: String, body: JSONObject, mayGoOn: suspend () -> Boolean = { true }, onSaved: () -> Unit = {}) {
         if (busy) return
         busy = true
         errors.remove(key)
         scope.launch {
             try {
+                if (!mayGoOn()) return@launch
                 when (val result = service.changeConnectorImpl(environmentId, path, body)) {
                     is M4CResult.Success -> {
                         onSaved()
@@ -82,15 +90,37 @@ internal class ConnectorDetailsController(
         "$connectorId.accounts", "/api/connectors/update",
         JSONObject().put("connectorId", connectorId)
             .put("accountAction", JSONObject().put("action", action).put("accountId", accountId).apply { label?.let { put("label", it) } }),
-        onSaved,
+        onSaved = onSaved,
     )
 
-    fun saveInstructions(connectorId: String, text: String) =
-        send("$connectorId.instructions", "/api/connectors/update", JSONObject().put("connectorId", connectorId).put("customInstructions", text))
+    /**
+     * The computer keeps the last text it gets, so this reads what it has first. A text other than the one the person has [seen] is shown
+     * before it can be replaced.
+     */
+    fun saveInstructions(connectorId: String, text: String, seen: String, onSaved: () -> Unit = {}) {
+        val key = "$connectorId.instructions"
+        send(
+            key, "/api/connectors/update", JSONObject().put("connectorId", connectorId).put("customInstructions", text),
+            mayGoOn = mayGoOn@{
+                // A computer behind another one has no connector route. The change itself says so.
+                if (service.isRelayedImpl(environmentId)) return@mayGoOn true
+                val stored = service.storedConnectorInstructionsImpl(environmentId, connectorId)
+                when (stored) {
+                    null -> errors[key] = service.text(R.string.b26_conn_unread, "Couldn't read the saved instructions, so nothing was changed. Try again.")
+                    seen, text -> return@mayGoOn true
+                    else -> newerInstructions[connectorId] = stored
+                }
+                false
+            },
+        ) {
+            newerInstructions.remove(connectorId)
+            onSaved()
+        }
+    }
 
     /** The computer reads the code, the state and the issuer from the address itself (connectors_oauth_http.rs). */
     fun finishSignIn(address: String, onSaved: () -> Unit) =
-        send(SIGN_IN, "/api/connectors/oauth/complete", JSONObject().put("callbackUrl", address.trim()), onSaved)
+        send(SIGN_IN, "/api/connectors/oauth/complete", JSONObject().put("callbackUrl", address.trim()), onSaved = onSaved)
 
     companion object {
         const val DEFAULT_WRITE = "default-write"
@@ -234,12 +264,22 @@ private fun Accounts(connectorId: String, accounts: List<ConnectorAccount>, cont
 @Composable
 private fun Instructions(connectorId: String, saved: String, controller: ConnectorDetailsController) {
     var open by remember(connectorId) { mutableStateOf(false) }
-    var text by remember(connectorId, saved) { mutableStateOf(saved) }
+    // Null until the person types, so an untouched field follows the computer and a typed text outlives a refresh.
+    var typed by remember(connectorId) { mutableStateOf<String?>(null) }
+    var seen by remember(connectorId) { mutableStateOf(saved) }
+    val text = typed ?: saved
+    val newer = controller.newerInstructions[connectorId].takeIf { typed != null }
     ChannelDisclosure(stringResource(R.string.b25_conn_instructions), open) { open = !open }
     if (!open) return
     OutlinedTextField(
         value = text,
-        onValueChange = { text = it },
+        onValueChange = {
+            if (typed == null) {
+                seen = saved
+                controller.newerInstructions.remove(connectorId)
+            }
+            typed = it
+        },
         label = { Text(stringResource(R.string.b25_conn_instructions)) },
         placeholder = { Text(stringResource(R.string.b25_conn_instructions_placeholder)) },
         enabled = !controller.busy,
@@ -247,9 +287,19 @@ private fun Instructions(connectorId: String, saved: String, controller: Connect
         modifier = Modifier.fillMaxWidth(),
     )
     Refusal(controller.errors["$connectorId.instructions"])
+    if (newer != null) {
+        Column(Modifier.semantics { liveRegion = LiveRegionMode.Polite }, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            ChannelMuted(stringResource(R.string.b26_conn_newer))
+            Text(
+                newer.ifBlank { stringResource(R.string.b26_conn_newer_empty) },
+                style = MaterialTheme.typography.bodyMedium, color = GoatTheme.colors.foreground,
+            )
+            ChannelMuted(stringResource(R.string.b26_conn_newer_hint))
+        }
+    }
     AutomationPillButton(
         stringResource(R.string.b25_conn_instructions_save), primary = true, enabled = !controller.busy && text != saved,
-        onClick = { controller.saveInstructions(connectorId, text) },
+        onClick = { controller.saveInstructions(connectorId, text, newer ?: seen) { typed = null } },
     )
 }
 

@@ -98,7 +98,12 @@ extension LiveGoatCoreClientFrames {
             projectID: projectID, workspaceRoot: effectiveCwd, currentBranch: currentBranch, sideChatOfThreadID: sideChatOf,
             latestAnswerExcerpt: excerpt,
             activeRunStartedAt: Self.parseRFC3339Ms(obj["activeRunStartedAt"] as? String).map { Date(timeIntervalSince1970: Double($0) / 1000.0) },
-            engine: LiveThreadEngineConfig.parse(from: obj)
+            engine: LiveThreadEngineConfig.parse(from: obj),
+            face: BotFaceFacts.Conversation(
+                card: obj, createdAt: createdAtMs, userMessageAt: parsedLife.latestUserMessageAtMs,
+                completedAt: parsedLife.latestRunCompletedAtMs, updatedAt: parsedUpdatedMs
+            ),
+            workerOf: Set([parentTID, Self.cleanStr(launchedObj?["threadId"])].compactMap { $0 }).subtracting([rawID]).sorted()
         )
         return (
             scopedID,

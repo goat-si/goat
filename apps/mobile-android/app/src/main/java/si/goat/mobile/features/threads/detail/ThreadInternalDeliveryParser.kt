@@ -359,6 +359,9 @@ data class ThreadInternalDeliveryPresentation(
     val senderMachine: String? = null,
     val summary: String,
     val body: String,
+    val senderBotId: String? = null,
+    val senderBotName: String? = null,
+    val senderIsBot: Boolean = false,
 )
 
 data class StrippedDeliveryEnvelope(
@@ -742,7 +745,7 @@ object ThreadInternalDeliveryClassifier {
         return StrippedDeliveryEnvelope(firstNonEmptyLine(effectiveBody), effectiveBody, senderLabel, senderThreadId, senderMachine)
     }
 
-    private fun mapRustClassification(rust: RustInternalDeliveryClassification): ThreadInternalDeliveryPresentation =
+    internal fun mapRustClassification(rust: RustInternalDeliveryClassification): ThreadInternalDeliveryPresentation =
         ThreadInternalDeliveryPresentation(
             kind = when (rust.kind) {
                 RustInternalDeliveryKind.REMOTE_REPORTS -> ThreadInternalDeliveryKind.REMOTE_REPORTS
@@ -760,6 +763,9 @@ object ThreadInternalDeliveryClassifier {
             senderMachine = rust.senderMachine,
             summary = rust.summary,
             body = rust.body,
+            senderBotId = rust.senderBotId,
+            senderBotName = rust.senderBotName,
+            senderIsBot = rust.senderIsBot,
         )
 
     private fun extractBotRouteSender(text: String): String? =

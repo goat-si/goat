@@ -96,7 +96,7 @@ struct NewBotPictureActions: View {
                     #endif
                     action(BotL10n.generateWithAI(locale)) { generator = model.makeGenerator() }
                 }
-                if model.isPreparingPicture { ProgressView() }
+                if model.isPreparingPicture, model.imagePath != nil { ProgressView() }
                 if let error = model.pictureError {
                     Text(error)
                         .font(.system(size: 13))

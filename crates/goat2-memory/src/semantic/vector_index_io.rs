@@ -104,6 +104,11 @@ impl VectorIndex {
             chunker_version: existing_meta.chunker_version,
             dimension: dim,
             last_built_at: existing_meta.last_built_at.clone(),
+            // An index without a checksum stays without one: rewriting it proves nothing.
+            vectors_sha256: existing_meta
+                .vectors_sha256
+                .as_ref()
+                .map(|_| vectors_digest(&new_vectors)),
             entries: new_entries,
         };
 
@@ -152,6 +157,11 @@ impl VectorIndex {
             chunker_version: existing_meta.chunker_version,
             dimension: dim,
             last_built_at: existing_meta.last_built_at.clone(),
+            // An index without a checksum stays without one: rewriting it proves nothing.
+            vectors_sha256: existing_meta
+                .vectors_sha256
+                .as_ref()
+                .map(|_| vectors_digest(&new_vectors)),
             entries: new_entries,
         };
 

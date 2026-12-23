@@ -543,6 +543,38 @@ class Beta25BotActiveTurnReentryTest {
         assertFalse(chat.uiState.value.showsStopAction)
     }
 
+    // ---- The bot's face ----
+
+    /** The bot's face says how the last run ended. That can change while the chat runs nothing. */
+    @Test
+    fun theChatFollowsHowItsLastRunEnded() = runTest {
+        val pc = computer()
+        val service = pc.client.goatBotFull(null, ENV)
+        val chat = GoatBotFullViewModel(service)
+        chat.load()
+        pc.pump()
+        fun ended(status: String, at: String) = pc.emit(
+            JSONObject().put("type", "cards_changed").put("subId", "sub-cards").put(
+                "cards",
+                JSONArray().put(
+                    JSONObject().put("id", THREAD).put("title", "Chat").put("status", status).put("kind", "user").put("botId", "goat")
+                        .put("unread", true).put("updatedAt", AT).put("createdAt", AT).put("latestRunCompletedAt", at),
+                ),
+            ),
+        )
+        ended("idle", "2026-12-23T08:00:01Z")
+        val ticks = AtomicInteger()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler), CoroutineStart.UNDISPATCHED) { service.observeUpdates().collect { ticks.incrementAndGet() } }
+        val atFirst = ticks.get()
+        ended("idle", "2026-12-23T08:05:00Z")
+        val later = ticks.get()
+        assertTrue("A later run ended", later > atFirst)
+        assertEquals(java.time.Instant.parse("2026-12-23T08:05:00Z").toEpochMilli(), chat.snapshot().face?.shell?.runCompletedAtMs)
+        ended("failed", "2026-12-23T08:05:00Z")
+        assertTrue("The run failed", ticks.get() > later)
+        assertEquals("failed", chat.snapshot().face?.shell?.status)
+    }
+
     // ---- R20: a tool without a path or a diff ----
 
     @Test

@@ -76,6 +76,8 @@ fun PairingViewCard(
     onEnableNotifications: () -> Unit,
     onDone: (() -> Unit)?,
     modifier: Modifier = Modifier,
+    /** False while a face above says that the phone connects (docs/MOTION.md, no spinner beside a face). */
+    showsSpinner: Boolean = true,
 ) {
     // Keep the verification code out of Android's Recents preview and screenshots (#5667).
     val showsCode = view is PenPairingView.Code ||
@@ -138,6 +140,7 @@ fun PairingViewCard(
                         stringResource(R.string.b23_pair_connecting_machine)
                     },
                     networkNotice = networkNotice,
+                    showsSpinner = showsSpinner,
                     onCancelPairing = onCancelPairing,
                 )
             }
@@ -145,6 +148,7 @@ fun PairingViewCard(
                 PairingProgressContent(
                     message = stringResource(R.string.b23_pair_sending_request),
                     networkNotice = networkNotice,
+                    showsSpinner = showsSpinner,
                     onCancelPairing = onCancelPairing,
                 )
             }
@@ -164,6 +168,7 @@ fun PairingViewCard(
                     lastPairingCode = lastPairingCode,
                     codeVisible = codeVisible,
                     networkNotice = networkNotice,
+                    showsSpinner = showsSpinner,
                     onCancelPairing = onCancelPairing,
                     onScanAgain = onScanAgain,
                 )
@@ -353,6 +358,7 @@ fun PairingViewCard(
 private fun PairingProgressContent(
     message: String,
     networkNotice: String?,
+    showsSpinner: Boolean,
     onCancelPairing: () -> Unit,
 ) {
     val colors = GoatTheme.colors
@@ -361,7 +367,7 @@ private fun PairingProgressContent(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            CircularProgressIndicator(
+            if (showsSpinner) CircularProgressIndicator(
                 strokeWidth = 2.dp,
                 color = colors.foregroundMuted,
                 modifier = Modifier.size(20.dp),

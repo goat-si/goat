@@ -12,6 +12,7 @@ import si.goat.mobile.features.threads.detail.ThreadRemoteReportsParser
  * - Zero `<remote_reports>`, cross-thread relay bubbles (`Sent from another thread`), watchdog wakes,
  *   or turn memory recall bars (`Recalled N memories`)
  * - Strips leaked `<USER_REQUEST>` / `<ADDITIONAL_METADATA>` envelopes and suppresses `NO_REPLY` / `[SILENT]`
+ * - Keeps what another bot wrote into the chat, as that bot's own row (`GoatBotPeerMessages`)
  * - Keeps human-pasted preambles, session-cleared dividers, decision answers, approvals, proposals, and artifacts
  * - Preserves `WorkLog` entries strictly for dedicated Task / Work detail inspection (`taskId != null || isTaskView`)
  */
@@ -36,7 +37,7 @@ internal object GoatBotCleanView {
 
     fun filterEntries(entries: List<GoatBotEntry>, showsTaskSteps: Boolean): List<GoatBotEntry> {
         if (entries.isEmpty()) return emptyList()
-        if (showsTaskSteps) return entries
+        if (showsTaskSteps) return joinGoatBotWorkResults(entries)
         val out = ArrayList<GoatBotEntry>(entries.size)
         for (entry in entries) {
             when (entry) {
@@ -65,14 +66,16 @@ internal object GoatBotCleanView {
                     val cleaned = cleanEventEntry(entry) ?: continue
                     out.add(cleaned)
                 }
+                is GoatBotEntry.WorkResult,
                 is GoatBotEntry.Approval,
                 is GoatBotEntry.Proposal,
                 is GoatBotEntry.Artifact,
                 is GoatBotEntry.HtmlRender,
+                is GoatBotEntry.PeerMessage,
                 -> out.add(entry)
             }
         }
-        return out
+        return GoatBotPeerMessages.group(joinGoatBotWorkResults(out))
     }
 
     internal fun isRemoteReportsEnvelope(text: String): Boolean {
@@ -114,7 +117,7 @@ internal object GoatBotCleanView {
     }
 
     private fun cleanEventEntry(entry: GoatBotEntry.Event): GoatBotEntry.Event? {
-        if (GoatBotSessionCleared.isSessionClearedEntryId(entry.id)) return entry
+        if (entry.isNotice || GoatBotSessionCleared.isSessionClearedEntryId(entry.id)) return entry
         if (isMemoryRecallNotice(entry.id, entry.text)) return null
         if (isRemoteReportsEnvelope(entry.text)) return null
         val trimmed = entry.text.trim()

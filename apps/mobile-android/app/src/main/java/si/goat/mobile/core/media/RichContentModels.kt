@@ -171,6 +171,8 @@ data class MessageAttachmentRef(
     val name: String,
     val mimeType: String,
     val sizeBytes: Long,
+    /** The file on this phone, while its message has not left. The computer does not know [attachmentId] yet. */
+    val localUri: String? = null,
 )
 
 /**

@@ -10,7 +10,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.Icon
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.runtime.Composable
@@ -51,12 +50,9 @@ fun GoatLibraryRow(title: String, detail: String, modifier: Modifier = Modifier,
 /** Library selection chip; RN features/workspace/LibraryTabScreen.tsx:413-448. */
 @Composable
 fun GoatLibraryChip(label: String, modifier: Modifier = Modifier, onClick: (() -> Unit)? = null) {
-    Surface(modifier = modifier.then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier),
-        shape = RoundedCornerShape(50), color = GoatTheme.colors.groupedCard) {
-        Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(label, style = MaterialTheme.typography.labelLarge, color = GoatTheme.colors.foreground)
-            if (onClick != null) Icon(Icons.Rounded.ExpandMore, contentDescription = null, modifier = Modifier.size(16.dp))
-        }
+    GoatPillChip(selected = false, onClick = onClick, modifier = modifier) { colors ->
+        GoatPillLabel(label, colors.content)
+        if (onClick != null) GoatPillIcon(Icons.Rounded.ExpandMore, colors.muted)
     }
 }
 

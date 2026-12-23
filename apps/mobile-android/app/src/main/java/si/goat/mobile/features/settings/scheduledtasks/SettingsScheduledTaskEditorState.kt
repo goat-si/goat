@@ -38,7 +38,8 @@ data class SettingsScheduledTaskEditorUiState(
 ) {
     override fun toString() = "SettingsScheduledTaskEditorUiState(redacted)"
 
-    val canManage: Boolean get() = activeEnvironment?.manageable == true && !taskMissing && !loading
+    val canManage: Boolean
+        get() = activeEnvironment?.manageable == true && !taskMissing && !loading && draft?.task?.readOnlyTrigger == null
     val busy: Boolean get() = saving || acting || rotatingWebhook || webhookSecretOnce != null
     val activeEnvironment: ScheduledTaskEnvironmentCatalog?
         get() = catalog.environments.firstOrNull { it.environmentId == environmentId }

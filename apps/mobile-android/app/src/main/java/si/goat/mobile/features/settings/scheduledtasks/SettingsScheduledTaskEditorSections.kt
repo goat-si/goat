@@ -212,6 +212,41 @@ private fun attachedBotsByThread(environmentId: String?): Map<String, String> {
     }.toMap()
 }
 
+/** The bots of a computer that have a chat a task can run in. */
+@Composable
+internal fun attachedTaskBots(environmentId: String?): List<ScheduledTaskBot> {
+    val roster = AttachedLiveSettings.service?.runtime?.frames?.botRoster ?: return emptyList()
+    val machines by roster.machines.collectAsStateWithLifecycle()
+    return machines[environmentId]?.profiles?.values.orEmpty()
+        .filter { it.session.isNotBlank() }
+        .map { ScheduledTaskBot(it.session, it.entry.name) }
+}
+
+/** Lets a new task answer in a bot's chat (iOS SettingsScheduledTaskDestinationSection.swift). */
+@Composable
+internal fun ScheduledTaskBotSection(
+    bots: List<ScheduledTaskBot>,
+    draft: ScheduledTaskDraft,
+    enabled: Boolean,
+    onSelect: (threadId: String?) -> Unit,
+) {
+    if (draft.task != null || bots.isEmpty()) return
+    val noBot = stringResource(R.string.b26_task_no_bot)
+    val chosen = bots.firstOrNull { it.threadId == draft.botThreadId }
+    TaskSectionCard(
+        title = stringResource(R.string.b26_task_bot),
+        footer = if (chosen == null) stringResource(R.string.b26_task_bot_footer) else stringResource(R.string.b21_routine_note, chosen.name),
+    ) {
+        TaskSelectRow(
+            label = stringResource(R.string.b26_task_bot),
+            value = chosen?.name ?: noBot,
+            enabled = enabled,
+            choices = listOf(TaskMenuChoice("", noBot, chosen == null)) + bots.map { TaskMenuChoice(it.threadId, it.name, it == chosen) },
+            onSelect = { onSelect(it.ifEmpty { null }) },
+        )
+    }
+}
+
 /** RN ScheduledTaskContextSections.tsx:77-279. */
 @Composable
 internal fun ScheduledTaskContextBlocks(
@@ -246,7 +281,12 @@ internal fun ScheduledTaskContextBlocks(
 
     val projects = state.availableProjects
     if (state.fixedRunContext) {
-        ScheduledTaskFixedContext(state, draft, viewModel, locked)
+        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            ScheduledTaskFixedContext(state, draft, viewModel, locked)
+            ScheduledTaskBotSection(attachedTaskBots(state.environmentId), draft, enabled = !locked) { thread ->
+                viewModel.updateDraft { withBot(it, thread) }
+            }
+        }
         return
     }
     val models = state.availableModels

@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b26_terminal_close_row_a11y">关闭终端 %1$s</string>
+    <string name="b26_terminal_close_title">关闭终端“%1$s”？</string>
+    <string name="b26_terminal_close_body">正在运行的进程会停止，历史记录会被清除。</string>
+    <string name="b26_terminal_close_exited">关闭所有已退出的终端 (%1$d)</string>
+    <string name="b26_terminal_close_exited_title">关闭所有已退出的终端 (%1$d)？</string>
+    <string name="b26_terminal_close_exited_body">它们的历史记录会被清除。</string>
+    <string name="b26_terminal_close_exited_body_machines">它们在 %1$s 上的历史记录会被清除。</string>
+    <string name="b26_terminal_close_not_allowed">这部手机只能查看 %1$s 上的终端。要关闭终端，请在那台电脑上允许终端操作。</string>
+    <string name="b26_terminal_close_not_allowed_here">这部手机只能查看这台电脑上的终端。要关闭终端，请在那台电脑上允许终端操作。</string>
+    <string name="b26_terminal_close_failed">无法关闭 %1$s。%2$s</string>
+    <string name="b26_terminal_close_some_failed">未能关闭的终端：%1$d</string>
+    <string name="b26_terminal_link_refused">GOAT 不会打开终端中的配对或批准链接。</string>
+    <string name="b26_that_computer">那台电脑</string>
+    <string name="b26_live_no_tabs">没有打开的标签页</string>
+    <string name="b26_live_no_window">没有打开的窗口</string>
+    <string name="b26_live_no_window_detail">智能体打开窗口后会显示在这里。</string>
+    <string name="b26_live_finished">智能体已完成操作。</string>
+    <string name="b26_live_controls_browser">正在控制浏览器</string>
+    <string name="b26_live_controls_desktop">正在控制屏幕</string>
+    <string name="b26_live_controls_phone">正在控制设备</string>
+    <string name="b26_live_unreachable">现在无法连接到电脑。</string>
+    <string name="b26_device_remove_from_thread">从会话中移除</string>
+    <string name="b26_device_remove_unsupported">这台电脑上的 GOAT 还不能从会话中移除设备。请更新它，或在那台电脑上移除。</string>
+    <string name="b26_device_remove_failed">无法从此会话中移除设备。</string>
+    <string name="b26_task_app_event">应用事件</string>
+    <string name="b26_task_unknown_trigger">此应用无法识别的触发方式</string>
+    <string name="b26_task_read_only">此任务在电脑上设置。在这里只能暂停和恢复。</string>
+    <string name="b26_task_bot">机器人</string>
+    <string name="b26_task_no_bot">不使用机器人</string>
+    <string name="b26_task_bot_footer">交给机器人后，它会在自己的聊天中回复。</string>
+    <string name="b26_live_no_history">此会话中还没有使用电脑的记录。</string>
+    <string name="b26_device_input_needs_stream">现在触摸和按键无法传到此设备。</string>
+    <string name="b26_device_no_picture">尚未收到设备画面。</string>
+    <string name="b26_device_unsupported">这台电脑上的 GOAT 还不支持从手机执行此操作。请更新它，或在那台电脑上使用设备。</string>
+    <string name="b26_device_list_failed">无法加载设备。</string>
+</resources>

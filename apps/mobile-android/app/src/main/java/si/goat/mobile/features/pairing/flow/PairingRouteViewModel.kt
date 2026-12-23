@@ -69,6 +69,7 @@ class PairingRouteViewModel(
     private var autoConnectedIdentity: List<String?>? = null
     private var pendingRemoval: CompletableDeferred<Boolean>? = null
     private var cleared = false
+    private var knowsPenMachines = false
 
     private val penFlow = PairingPenFlow(
         host = host,
@@ -138,7 +139,19 @@ class PairingRouteViewModel(
                 hubError = if (snapshot.attached) snapshot.hubError else PairingHost.NOT_ATTACHED,
             )
         }
+        decideFirstConnection()
         maybeAutoConnect()
+    }
+
+    /** Once for the page: the face of a first connection stays while the machine it greets is being paired. */
+    private fun decideFirstConnection() {
+        if (_state.value.isFirstConnection != null || !connections.loaded || !knowsPenMachines) return
+        _state.update {
+            it.copy(
+                isFirstConnection = params.routeFor == null && connections.environments.isEmpty() &&
+                    it.penMachines.isEmpty() && it.pendingPenNodeIds.isEmpty(),
+            )
+        }
     }
 
     private fun resetForRoute() {
@@ -451,7 +464,11 @@ class PairingRouteViewModel(
 
     private suspend fun cancelRunningPen() = penFlow.cancelRunning()
 
-    private suspend fun refreshPenMachines() = if (connections.attached) penFlow.refreshMachines() else null
+    private suspend fun refreshPenMachines() {
+        if (!connections.attached || penFlow.refreshMachines() == null) return
+        knowsPenMachines = true
+        decideFirstConnection()
+    }
 
     fun onPenCodeInput(value: String) = _state.update { it.copy(penCodeInput = value) }
 

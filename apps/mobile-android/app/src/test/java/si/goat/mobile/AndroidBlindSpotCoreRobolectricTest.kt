@@ -26,7 +26,6 @@ import androidx.compose.ui.unit.dp
 import java.time.Duration
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -136,56 +135,41 @@ class AndroidBlindSpotCoreRobolectricTest {
         }
     }
 
-    @OptIn(ExperimentalComposeUiApi::class)
+    /** On its own frame clock: with the shared one the sheet sometimes never slid in when many classes ran in one JVM. */
     @Test
     fun pairDetentSheetRendersFormAndPrimaryActionButtonInsideVisibleBounds() {
         val presentation = GoatRouteName.Pair.presentation as GoatRoutePresentation.FormSheet
-        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
-        try {
-            val activity = controller.get()
-            activity.setContent {
-                GoatNativeTheme(darkTheme = true) {
-                    Box(Modifier.fillMaxSize()) {
-                        GoatDetentSheet(
-                            presentation = presentation,
-                            title = "Pair a machine",
-                            isTop = true,
-                            backProgress = 0f,
-                            dismissRequests = 0,
-                            onDismissed = {},
-                        ) {
-                            Column(Modifier.fillMaxSize()) {
-                                Text("Invite code")
-                                Spacer(Modifier.weight(1f))
-                                Button(onClick = {}, modifier = Modifier.fillMaxWidth()) {
-                                    Text("Continue pairing")
-                                }
+        val screen = Beta22TestScreen {
+            GoatNativeTheme(darkTheme = true) {
+                Box(Modifier.fillMaxSize()) {
+                    GoatDetentSheet(
+                        presentation = presentation,
+                        title = "Pair a machine",
+                        isTop = true,
+                        backProgress = 0f,
+                        dismissRequests = 0,
+                        onDismissed = {},
+                    ) {
+                        Column(Modifier.fillMaxSize()) {
+                            Text("Invite code")
+                            Spacer(Modifier.weight(1f))
+                            Button(onClick = {}, modifier = Modifier.fillMaxWidth()) {
+                                Text("Continue pairing")
                             }
                         }
                     }
                 }
             }
-            pumpCompose(activity, frames = 80)
-            val nodes = allSemanticsNodes(activity)
-            val inputLabel = nodes.firstOrNull { node ->
-                node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == "Invite code" } == true
-            }
-            val primaryCta = nodes.firstOrNull { node ->
-                node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == "Continue pairing" } == true
-            }
-            assertNotNull("Expected Invite code label inside Pair GoatDetentSheet", inputLabel)
-            assertNotNull("Expected primary CTA inside Pair GoatDetentSheet", primaryCta)
-            val rootHeight = activity.window.decorView.height.toFloat()
-            assertTrue(
-                "Primary CTA bottom ${primaryCta!!.boundsInRoot.bottom} must stay within window $rootHeight",
-                primaryCta.boundsInRoot.bottom <= rootHeight + 2f,
-            )
-            assertTrue(
-                "Primary CTA height must be non-zero (was ${primaryCta.boundsInRoot.height})",
-                primaryCta.boundsInRoot.height > 0f,
-            )
+        }
+        try {
+            repeat(10) { screen.settle() }
+            assertTrue("Expected Invite code label inside Pair GoatDetentSheet", screen.has("Invite code"))
+            assertTrue("Expected primary CTA inside Pair GoatDetentSheet", screen.has("Continue pairing"))
+            val button = screen.boundsOf("Continue pairing")
+            assertTrue("Primary CTA bottom ${button.bottom} must stay within window ${screen.windowHeight}", button.bottom <= screen.windowHeight + 2f)
+            assertTrue("Primary CTA height must be non-zero (was ${button.height})", button.height > 0f)
         } finally {
-            controller.pause().stop().destroy()
+            screen.close()
         }
     }
 

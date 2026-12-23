@@ -48,12 +48,24 @@ internal fun ThreadsCatalogEmptyBody(
     onDismissFeedback: () -> Unit,
     onRetry: () -> Unit,
     modifier: Modifier = Modifier,
+    /** The connected computer, and whether it is the older side when the two speak no common version. */
+    hostName: String? = null,
+    isHostOutdated: Boolean = false,
 ) {
     val colors = GoatTheme.colors
     val navigator = LocalGoatNavigator.current
     val emptyState = deriveThreadsEmptyState(catalogInput, projectCount)
-    val title = localizedCatalogEmptyTitle(emptyState)
-    val detail = localizedCatalogEmptyDetail(emptyState)
+    val updateFor = hostName?.takeIf { it.isNotBlank() && emptyState.kind == ThreadsEmptyStateKind.CLIENT_NOT_SUPPORTED }
+    val title = when {
+        updateFor == null -> localizedCatalogEmptyTitle(emptyState)
+        isHostOutdated -> stringResource(R.string.b26_update_host_title, updateFor)
+        else -> stringResource(R.string.b26_update_app_title)
+    }
+    val detail = when {
+        updateFor == null -> localizedCatalogEmptyDetail(emptyState)
+        isHostOutdated -> stringResource(R.string.b26_update_host_detail, updateFor)
+        else -> stringResource(R.string.b26_update_app_detail, updateFor)
+    }
 
     if (emptyState.showSkeleton) {
         Box(

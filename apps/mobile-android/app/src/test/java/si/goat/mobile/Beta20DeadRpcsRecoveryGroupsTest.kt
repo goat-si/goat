@@ -261,7 +261,7 @@ class Beta20DeadRpcsRecoveryGroupsTest {
     private class FakeThreadExtendedActions : ThreadExtendedActionsClient {
         val calls = mutableListOf<String>()
 
-        override suspend fun rewindThreadBranch(threadId: String, targetRunId: String, newText: String?): CoreActionResult {
+        override suspend fun rewindThreadBranch(threadId: String, targetRunId: String, newText: String?, clientRequestId: String?): CoreActionResult {
             calls += "rewind_branch:$threadId:$targetRunId:$newText"
             return CoreActionResult.Accepted
         }

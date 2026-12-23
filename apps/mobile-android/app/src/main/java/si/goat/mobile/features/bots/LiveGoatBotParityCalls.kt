@@ -71,7 +71,7 @@ internal object LiveGoatBotParityCalls {
     }
 
     /** The fleet the paired computer reports. Its own row can be missing, so the workspace names it. */
-    private fun machines(transport: String, runtime: LiveGoatCoreClientRuntime): List<BotPoolMachine> {
+    fun machines(transport: String, runtime: LiveGoatCoreClientRuntime): List<BotPoolMachine> {
         val hosts = runtime.workspaceFlow.value.hosts
         val fleet = runtime.frames.fleetState.allMachines().filter { it.hubEnvironmentId == transport }
             .map { BotPoolMachine(it.nodeId, it.name, it.isOnline) }

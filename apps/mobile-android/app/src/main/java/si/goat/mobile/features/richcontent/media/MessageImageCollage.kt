@@ -379,7 +379,7 @@ private fun MessageAttachmentImageTile(
             dispatcher = decodeDispatcher,
             bypassCache = retryRevision > 0,
             target = decodeTarget,
-            directDiskFetch = directHost?.let { host ->
+            directDiskFetch = directHost?.takeIf { attachment.localUri == null }?.let { host ->
                 { sink ->
                     host.fetchThreadAttachmentToFile(
                         scope.environmentId,
@@ -389,13 +389,7 @@ private fun MessageAttachmentImageTile(
                     )
                 }
             },
-            load = {
-                scope.host.loadThreadAttachment(
-                    scope.environmentId,
-                    scope.threadId,
-                    attachment.attachmentId,
-                )
-            },
+            load = { scope.loadAttachment(context, attachment) },
         )
         decodedTiles[attachment.attachmentId] = loaded
         loading = false

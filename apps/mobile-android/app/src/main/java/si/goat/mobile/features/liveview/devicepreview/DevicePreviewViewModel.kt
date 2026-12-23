@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import si.goat.mobile.features.liveview.remotebrowser.LiveViewProblemException
 import si.goat.mobile.R
 import si.goat.mobile.features.liveview.RustLiveViewAccessMode
 import si.goat.mobile.features.liveview.RustLiveViewFrameTelemetryInput
@@ -35,8 +36,11 @@ class DevicePreviewUiState(
     val consecutiveErrors: Int = 0,
     val errorMessage: Wave11FText? = null,
     val errorIsActionNotice: Boolean = false,
-    val loadError: String? = null,
+    val loadError: Wave11FText? = null,
     val shuttingDown: Boolean = false,
+    /** False once the computer said that a phone cannot take a device out of a thread. */
+    val canRemoveFromThread: Boolean = true,
+    val removing: Boolean = false,
     val controlsVisible: Boolean = true,
     val screenWidth: Int = 0,
     val screenHeight: Int = 0,
@@ -96,8 +100,10 @@ class DevicePreviewUiState(
         consecutiveErrors: Int = this.consecutiveErrors,
         errorMessage: Wave11FText? = this.errorMessage,
         errorIsActionNotice: Boolean = this.errorIsActionNotice,
-        loadError: String? = this.loadError,
+        loadError: Wave11FText? = this.loadError,
         shuttingDown: Boolean = this.shuttingDown,
+        canRemoveFromThread: Boolean = this.canRemoveFromThread,
+        removing: Boolean = this.removing,
         controlsVisible: Boolean = this.controlsVisible,
         screenWidth: Int = this.screenWidth,
         screenHeight: Int = this.screenHeight,
@@ -121,6 +127,8 @@ class DevicePreviewUiState(
         errorIsActionNotice = errorIsActionNotice,
         loadError = loadError,
         shuttingDown = shuttingDown,
+        canRemoveFromThread = canRemoveFromThread,
+        removing = removing,
         controlsVisible = controlsVisible,
         screenWidth = screenWidth,
         screenHeight = screenHeight,
@@ -155,6 +163,8 @@ class DevicePreviewUiState(
             errorIsActionNotice == other.errorIsActionNotice &&
             loadError == other.loadError &&
             shuttingDown == other.shuttingDown &&
+            canRemoveFromThread == other.canRemoveFromThread &&
+            removing == other.removing &&
             controlsVisible == other.controlsVisible &&
             screenWidth == other.screenWidth &&
             screenHeight == other.screenHeight &&
@@ -180,6 +190,8 @@ class DevicePreviewUiState(
         result = 31 * result + errorIsActionNotice.hashCode()
         result = 31 * result + (loadError?.hashCode() ?: 0)
         result = 31 * result + shuttingDown.hashCode()
+        result = 31 * result + canRemoveFromThread.hashCode()
+        result = 31 * result + removing.hashCode()
         result = 31 * result + controlsVisible.hashCode()
         result = 31 * result + screenWidth
         result = 31 * result + screenHeight
@@ -224,9 +236,7 @@ class DevicePreviewViewModel(
         }
     }
 
-    fun setLoadError(message: String?) {
-        _uiState.update { it.copy(loadError = message?.trim()?.ifEmpty { null }) }
-    }
+    fun setLoadError(message: Wave11FText?) = _uiState.update { it.copy(loadError = message) }
 
     fun setHostState(hostState: DevicePreviewHostState) {
         _uiState.update { it.copy(hostState = hostState) }
@@ -324,14 +334,16 @@ class DevicePreviewViewModel(
 
     fun onStreamError(message: String) = onStreamError(_uiState.value.selectedKey, _uiState.value.streamGeneration, message)
 
-    fun onStreamError(key: DevicePreviewKey?, generation: Long, message: String) {
+    fun onStreamError(key: DevicePreviewKey?, generation: Long, message: String) = onStreamError(key, generation, Wave11FText.Raw(message))
+
+    fun onStreamError(key: DevicePreviewKey?, generation: Long, message: Wave11FText) {
         _uiState.update { state ->
             if (!state.isStreamMounted || key != state.selectedKey || generation != state.streamGeneration) return@update state
             state.copy(
                 inputConnected = false,
                 controlsVisible = true,
                 consecutiveErrors = state.consecutiveErrors + 1,
-                errorMessage = Wave11FText.Raw(message),
+                errorMessage = message,
                 errorIsActionNotice = false,
             )
         }
@@ -339,9 +351,10 @@ class DevicePreviewViewModel(
 
     fun onActionNotice(message: String) {
         val clean = message.trim()
-        if (clean.isEmpty()) return
-        _uiState.update { it.copy(errorMessage = Wave11FText.Raw(clean), errorIsActionNotice = true) }
+        if (clean.isNotEmpty()) onActionNotice(Wave11FText.Raw(clean))
     }
+
+    fun onActionNotice(message: Wave11FText) = _uiState.update { it.copy(errorMessage = message, errorIsActionNotice = true) }
 
     fun clearActionNotice() {
         _uiState.update { state ->
@@ -487,6 +500,29 @@ class DevicePreviewViewModel(
         }
     }
 
+    /** Takes the device out of this thread. It keeps running, and other threads keep it. */
+    fun removeFromThread() {
+        val state = _uiState.value
+        val key = state.selected?.key ?: return
+        if (!state.canRemoveFromThread || state.isViewOnly || state.blockReason != null || state.removing) return
+        _uiState.update { it.copy(removing = true) }
+        viewModelScope.launch {
+            try {
+                if (!client.removeFromThread(key, threadId)) {
+                    val notice = Wave11FText.Res(R.string.b26_device_remove_unsupported)
+                    _uiState.update { it.copy(canRemoveFromThread = false, errorMessage = notice, errorIsActionNotice = true) }
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                val notice = Wave11FText.Res(R.string.b26_device_remove_failed)
+                _uiState.update { it.copy(errorMessage = notice, errorIsActionNotice = true) }
+            } finally {
+                _uiState.update { it.copy(removing = false) }
+            }
+        }
+    }
+
     fun toggleControls() {
         _uiState.update { it.copy(controlsVisible = !it.controlsVisible) }
     }
@@ -520,16 +556,7 @@ class DevicePreviewViewModel(
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
-                val detail = error.message?.trim()?.ifEmpty { null }
-                _uiState.update {
-                    it.copy(
-                        errorMessage = if (detail != null) {
-                            Wave11FText.Raw(detail)
-                        } else {
-                            Wave11FText.Res(R.string.w11f_device_could_not_send_action)
-                        },
-                    )
-                }
+                _uiState.update { it.copy(errorMessage = actionErrorText(error)) }
             }
         }
     }
@@ -543,16 +570,7 @@ class DevicePreviewViewModel(
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
-                val detail = error.message?.trim()?.ifEmpty { null }
-                _uiState.update {
-                    it.copy(
-                        errorMessage = if (detail != null) {
-                            Wave11FText.Raw(detail)
-                        } else {
-                            Wave11FText.Res(R.string.w11f_device_could_not_send_action)
-                        },
-                    )
-                }
+                _uiState.update { it.copy(errorMessage = actionErrorText(error)) }
             }
         }
     }
@@ -566,19 +584,12 @@ class DevicePreviewViewModel(
         _uiState.update { it.copy(showToolVersionsDialog = false) }
     }
 
-    private fun reportActionError(error: Exception) {
-        val detail = error.message?.trim()?.ifEmpty { null }
-        _uiState.update {
-            it.copy(
-                errorMessage = if (detail != null) {
-                    Wave11FText.Raw(detail)
-                } else {
-                    Wave11FText.Res(R.string.w11f_device_could_not_send_action)
-                },
-                errorIsActionNotice = true,
-            )
-        }
-    }
+    private fun actionErrorText(error: Exception): Wave11FText = (error as? LiveViewProblemException)?.text
+        ?: error.message?.trim()?.ifEmpty { null }?.let(Wave11FText::Raw)
+        ?: Wave11FText.Res(R.string.w11f_device_could_not_send_action)
+
+    private fun reportActionError(error: Exception) =
+        _uiState.update { it.copy(errorMessage = actionErrorText(error), errorIsActionNotice = true) }
 
     private fun dispatch(key: DevicePreviewKey, input: DeviceInput) {
         viewModelScope.launch {

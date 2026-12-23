@@ -13,14 +13,25 @@ internal class ThreadDraftHandOver(
     private val store: ThreadDraftStore,
     private val threadId: String,
     private val reservation: ThreadSendReservation,
+    private val onReleased: () -> Unit = {},
 ) : AbstractCoroutineContextElement(Key) {
     @Volatile
     var isAccepted: Boolean = false
         private set
 
-    fun onOutboxAccepted() {
+    /** The composer is empty and free already, while the files of the message still go up. */
+    @Volatile
+    var isReleased: Boolean = false
+        private set
+
+    /** [releasesComposer]: the message waits for its files, which can take minutes. The person writes on meanwhile. */
+    fun onOutboxAccepted(releasesComposer: Boolean = false) {
         isAccepted = true
         store.markHandedOver(threadId, reservation)
+        if (!releasesComposer) return
+        isReleased = true
+        onReleased() // First, so that the next message cannot take anything of this one.
+        store.finishSend(threadId, reservation, clearDraftIfUnchanged = true)
     }
 
     companion object Key : CoroutineContext.Key<ThreadDraftHandOver>

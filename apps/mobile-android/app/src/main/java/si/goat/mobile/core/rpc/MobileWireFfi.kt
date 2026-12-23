@@ -269,6 +269,7 @@ internal object MobileWireFfi {
             remoteProviderFlowsSupported = true, remoteMcpEdit = true, remoteSourceControl = true,
             remoteComputerUse = true, remoteDevices = true, remoteSecrets = true, remoteMemory = true,
             remoteFleetRouting = true, remoteBots = true, remoteSkillsMcp = true, remoteConversationBranching = true,
+            multiAccountSettingsSupported = true,
         )
 
     /**
@@ -323,7 +324,7 @@ internal object MobileWireFfi {
             remoteDevices = flag("remoteDevices"), remoteSecrets = flag("remoteSecrets"),
             remoteMemory = flag("remoteMemory"), remoteFleetRouting = flag("remoteFleetRouting"),
             remoteBots = flag("remoteBots"), remoteSkillsMcp = flag("remoteSkillsMcp"),
-            remoteConversationBranching = flag("remoteConversationBranching"),
+            remoteConversationBranching = flag("remoteConversationBranching"), multiAccountSettingsSupported = flag("multiAccountSettings"),
         )
     }
 

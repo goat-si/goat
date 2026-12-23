@@ -127,6 +127,14 @@ interface GoatBotFullService {
             M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("sendMessageWithAttachments"))
         }
 
+    /** [uploadAttachments] for a message with a [context]: a file is bound to the thread that takes the message. */
+    suspend fun uploadAttachments(attachments: List<GoatBotDraftAttachment>, context: GoatBotSendContext): M4CResult<List<GoatBotDraftAttachment>> =
+        if (context.isRouted) M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("uploadAttachments")) else uploadAttachments(attachments)
+
+    /** Sends a message with its [context]. A service that cannot carry the context refuses, so no recipient is dropped. */
+    suspend fun sendMessageWithContext(text: String, attachments: List<GoatBotDraftAttachment>, context: GoatBotSendContext): M4CResult<GoatBotFullSnapshot> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("sendMessageWithContext"))
+
     /** Wipes bot-scoped memory (`GoatBotScreen.tsx:1358`, `goat2SessionActions.ts:48-70`, `GOAT2_MEMORY_METHODS.resetBotMemory`). */
     suspend fun resetBotMemory(): M4CResult<GoatBotFullSnapshot> =
         M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("resetBotMemory"))
@@ -566,6 +574,12 @@ open class PreviewGoatBotFullService(
         )
         return M4CResult.Success(current)
     }
+
+    /** Another bot's chat is not on this screen, so a message written to it adds nothing here. */
+    override suspend fun sendMessageWithContext(text: String, attachments: List<GoatBotDraftAttachment>, context: GoatBotSendContext): M4CResult<GoatBotFullSnapshot> =
+        if (context.isRouted) M4CResult.Success(current) else sendMessageWithAttachments(context.text ?: text, attachments)
+
+    override suspend fun uploadAttachments(attachments: List<GoatBotDraftAttachment>, context: GoatBotSendContext) = uploadAttachments(attachments)
 
     override suspend fun resetBotMemory(): M4CResult<GoatBotFullSnapshot> {
         current = current.copy(memoryNotes = emptyList())

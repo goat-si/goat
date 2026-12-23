@@ -105,6 +105,7 @@ export function parseSemanticStatus(raw: unknown): MemorySemanticStatus {
   const outcome = readNonEmptyString(pickField(build, "outcome"));
   const items = readNonNegativeNumber(pickField(build, "items"));
   const chunks = readNonNegativeNumber(pickField(build, "chunks"));
+  const reused = readNonNegativeNumber(pickField(build, "reusedChunks", "reused_chunks"));
   const duration = readNonNegativeNumber(pickField(build, "durationMs", "duration_ms"));
   return {
     enabled: readBool(pickField(rec, "enabled"), false),
@@ -122,6 +123,7 @@ export function parseSemanticStatus(raw: unknown): MemorySemanticStatus {
             outcome,
             items,
             chunks,
+            ...(reused === null ? {} : { reusedChunks: reused }),
             ...(duration === null ? {} : { durationMs: duration }),
             ...optionalField("error", readNonEmptyString(pickField(build, "error"))),
           },

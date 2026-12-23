@@ -16,6 +16,8 @@ object ComposerTriggerMenuLogic {
     const val SECRET_COMMAND_ID = "cmd:secret"
 
     private val prefixMap = mapOf(
+        "bot" to MentionKind.BOT,
+        "bots" to MentionKind.BOT,
         "capability" to MentionKind.CAPABILITY,
         "capabilities" to MentionKind.CAPABILITY,
         "skill" to MentionKind.SKILL,

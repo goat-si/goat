@@ -57,6 +57,8 @@ struct PairingScanCard: View {
     @Environment(\.locale) private var locale
     @Bindable var viewModel: PairingViewModel
     let onOpenSettings: () -> Void
+    /// Where the card is on the page, without the paste button below it.
+    var onPlace: (CGRect) -> Void = { _ in }
     @State private var torchOn = false
 
     private static let reticleSize: CGFloat = 148
@@ -157,6 +159,7 @@ struct PairingScanCard: View {
         }
         .modifier(PairingCardBackground())
         .accessibilityElement(children: .contain)
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(AddEnvironmentContent.page)) } action: { onPlace($0) }
     }
 
     private var tapToScan: some View {
@@ -189,6 +192,7 @@ struct PairingScanCard: View {
         }
         .buttonStyle(.plain)
         .disabled(viewModel.actionsDisabled)
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(AddEnvironmentContent.page)) } action: { onPlace($0) }
         .accessibilityLabel(GoatL10n.string(.adaptiveScanQrCode, locale: effectiveLocale))
         .accessibilityHint("Opens the camera to scan a pairing QR code from GOAT Desktop.")
     }

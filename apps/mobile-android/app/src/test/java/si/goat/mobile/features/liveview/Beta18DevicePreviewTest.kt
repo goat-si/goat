@@ -622,9 +622,7 @@ class Beta18DevicePreviewTest {
             runCurrent()
             val key = DevicePreviewKey("local", "sim-1")
             source.client.sendInput(key, DeviceInput.Tap(0.5, 0.5))
-            val notice = (vm.uiState.value.errorMessage as? Wave11FText.Raw)?.text
-            assertNotNull(notice)
-            assertTrue("Must surface honest device-hub notice on local_ui_only", notice!!.contains("device-hub", ignoreCase = true))
+            assertEquals("Must surface an honest notice on local_ui_only", Wave11FText.Res(R.string.b26_device_input_needs_stream), vm.uiState.value.errorMessage)
 
             allowRelay = true
             source.client.sendInput(key, DeviceInput.Tap(0.5, 0.5))
@@ -706,7 +704,7 @@ class Beta18DevicePreviewTest {
             source.client.sendInput(key, DeviceInput.Tap(0.5, 0.5))
             assertTrue(
                 "Action notice must be surfaced immediately",
-                (vm.uiState.value.errorMessage as? Wave11FText.Raw)?.text?.contains("device-hub", ignoreCase = true) == true,
+                vm.uiState.value.errorMessage == Wave11FText.Res(R.string.b26_device_input_needs_stream),
             )
 
             // Advance past multiple 200ms poll cycles -> onFrame() MUST NOT wipe out the action notice.
@@ -715,7 +713,7 @@ class Beta18DevicePreviewTest {
             assertTrue("Multiple frames must have polled ($frameFetches)", frameFetches >= 3)
             assertTrue(
                 "Action notice must persist across healthy polled frames",
-                (vm.uiState.value.errorMessage as? Wave11FText.Raw)?.text?.contains("device-hub", ignoreCase = true) == true,
+                vm.uiState.value.errorMessage == Wave11FText.Res(R.string.b26_device_input_needs_stream),
             )
 
             // Successful input clears the notice and immediately wakes the poll loop for a fresh frame.

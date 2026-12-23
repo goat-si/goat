@@ -59,11 +59,10 @@ private suspend fun LiveSettingsSuiteService.refreshScheduledTasksImpl(envId: St
     val answer = performScopedRpc(envId, "list_scheduled_tasks", JSONObject()) as? CoreValueResult.Success ?: return
     val root = runCatching { JSONObject(answer.value) }.getOrNull()
     cachedTasksByEnv[envId] = (root?.optJSONArray("scheduledTasks") ?: root?.optJSONArray("tasks")).mapObjects { t ->
-        if (LiveSettingsSuiteParsers.isAppEventSchedule(t)) return@mapObjects null
         val parsed = LiveSettingsSuiteParsers.parseScheduledTaskRecord(envId, t)
         SettingsScheduledTask(
             parsed.id, parsed.title.ifBlank { parsed.prompt.take(40) },
-            t.optString("scheduleLabel").ifBlank { describeScheduledTaskSchedule(parsed.schedule) }, parsed.enabled,
+            t.optString("scheduleLabel").ifBlank { if (parsed.readOnlyTrigger == null) describeScheduledTaskSchedule(parsed.schedule) else "" }, parsed.enabled,
         )
     }
 }

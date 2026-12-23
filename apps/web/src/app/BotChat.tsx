@@ -21,6 +21,7 @@ import { useRemoteThreadCommands, useRemoteThreadCommandsFlag } from "../host/re
 import { commandKeepingUncertainKey } from "../host/uncertainWrites.ts";
 import { useDesktopAgentCursor } from "../host/useDesktopAgentCursor.ts";
 import { useComposerDock } from "../requests/useDock.tsx";
+import { signalFace } from "../face/faceStage.ts";
 import { type BotRowData } from "../host/store.ts";
 import { useBotPendingTimeline } from "./useBotPendingTimeline.ts";
 import { remoteThreadContextUnsupportedError, useRemoteThreadContextSupported } from "../host/remoteThreadContextCapability.ts";
@@ -531,6 +532,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
         sentAttachments.length > 0 ? sentAttachments : undefined,
         sentRecords.length > 0 ? sentRecords : undefined,
       );
+      signalFace("send");
       polish.afterSend(sendText !== outgoingText ? quotedReply : null);
       // Text typed while the approval was being declined stays.
       if (expanded) composer.recordSent(expanded, undefined, target === null);
@@ -963,7 +965,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
               isRunning={running && editing === null && dock.active !== "question"}
               largePastes={editing !== null ? [] : composer.largePastes}
               {...(editing === null ? { contextRecords: composer.contextRecords, onContextRecordsChange: composer.setContextRecords, draftChips: composer.draftChips, onDraftChipsChange: composer.setDraftChips } : {})}
-              onChange={editing !== null ? setEditingDraft : (text) => { dock.onInput(text); workspaceCommands.refresh(); }}
+              onChange={editing !== null ? setEditingDraft : (text) => { signalFace("typing"); dock.onInput(text); workspaceCommands.refresh(); }}
               onSubmit={(opts) => void send(opts)}
               onTriggerEvent={triggers.onTriggerEvent}
               onEditorKeyDown={triggers.onEditorKeyDown}

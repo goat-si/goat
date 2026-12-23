@@ -3,15 +3,22 @@ package si.goat.mobile.features.bots.tab
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import si.goat.mobile.R
-import si.goat.mobile.designsystem.components.GoatWorkspaceSearchField
+import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.features.bots.BotRosterEntry
+import si.goat.mobile.features.bots.GoatBotRosterClient
 import si.goat.mobile.features.bots.RosterSections
+import si.goat.mobile.features.threads.list.ThreadsInlineSearchRow
 
 /** A roster this small is read faster than it is searched. */
 internal const val BOT_SEARCH_MIN_BOTS = 2
@@ -26,16 +33,32 @@ internal fun botSearchSections(entries: List<BotRosterEntry>, query: String): Ro
     )
 }
 
+/** What the header's search button does, or null while the roster is too small to search. An open search can always be closed. */
 @Composable
-internal fun BotsSearchField(query: String, onQueryChange: (String) -> Unit, modifier: Modifier = Modifier) {
+internal fun botsSearchToggle(coreClient: GoatCoreClient, state: BotsTabState): (() -> Unit)? {
+    val rosterClient = coreClient as? GoatBotRosterClient ?: return null
+    val isLongEnough by remember(rosterClient) {
+        rosterClient.botRoster.map { it.entries.size >= BOT_SEARCH_MIN_BOTS }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = rosterClient.botRoster.value.entries.size >= BOT_SEARCH_MIN_BOTS)
+    return when {
+        state.searchOpen -> state::cancelSearch
+        isLongEnough -> state::openSearch
+        else -> null
+    }
+}
+
+/** The field under the header, the same one as in Threads. */
+@Composable
+internal fun BotsInlineSearchRow(state: BotsTabState) {
     val label = stringResource(R.string.b25_bots_search)
-    GoatWorkspaceSearchField(
-        query = query,
+    ThreadsInlineSearchRow(
+        query = state.query,
+        onQueryChange = { state.query = it },
+        onClear = { state.query = "" },
+        onCancelSearch = state::cancelSearch,
+        modifier = Modifier.semantics(mergeDescendants = true) { contentDescription = label },
         placeholder = label,
-        clearContentDescription = stringResource(R.string.b25_bots_search_clear),
-        onQueryChange = onQueryChange,
-        onClear = { onQueryChange("") },
-        modifier = modifier.semantics(mergeDescendants = true) { contentDescription = label },
+        clearLabel = stringResource(R.string.b25_bots_search_clear),
     )
 }
 

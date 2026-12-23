@@ -1,5 +1,6 @@
 package si.goat.mobile.features.liveview.overlay
 
+import androidx.annotation.StringRes
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -10,14 +11,18 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
+import si.goat.mobile.features.liveview.remotebrowser.LiveViewProblemException
+import si.goat.mobile.R
 import si.goat.mobile.core.ffi.*
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
+import si.goat.mobile.core.rpc.DEVICE_ROUTE_MISSING
 import si.goat.mobile.core.rpc.rawPenTransport
 import si.goat.mobile.core.rpc.sidePenSocketRequest
 import si.goat.mobile.core.rpc.unwrapLiveCoreClient
@@ -33,9 +38,25 @@ internal fun parsePreviewImageDimensions(bytes: ByteArray): Pair<Int, Int>? =
     DevicePreviewLiveInput.parsePreviewImageDimensions(bytes)
 
 private val DEVICE_ORIENTATION_CYCLE = listOf("portrait", "landscape_left", "portrait_upside_down", "landscape_right")
-private const val SIMULATOR_STREAM_INPUT_NOTICE = "Simulator and emulator touch/button input requires the host device-hub stream."
+private val SIMULATOR_STREAM_INPUT_NOTICE = Wave11FText.Res(R.string.b26_device_input_needs_stream)
 private const val DEVICE_STREAM_SOCKET_PURPOSE = "device-stream"
 private val PERMANENT_STREAM_CLOSE_CODES = setOf(404, 1002, 1003, 4401)
+/** As often as iOS reads it (DevicePreviewViewModel.swift). */
+internal const val DEVICE_LIST_INTERVAL_MS = 5_000L
+/** For a computer whose version has no device previews. */
+private const val DEVICE_LIST_RETRY_MS = 30_000L
+private const val DEVICE_LIST_MIN_GAP_MS = 1_000L
+
+/** Device answers carry a status and no words of the computer, so the app says what is wrong. [otherwise] covers the rest. */
+private fun CoreValueResult.Failure.deviceText(@StringRes otherwise: Int): Wave11FText = Wave11FText.Res(
+    when {
+        errorCode == DEVICE_ROUTE_MISSING -> R.string.b26_device_unsupported
+        isUnavailable -> R.string.b26_live_unreachable
+        else -> otherwise
+    },
+)
+
+private fun CoreValueResult.Failure.asDeviceError() = LiveViewProblemException(deviceText(R.string.w11f_device_could_not_send_action), message)
 
 private fun toDeviceOrientation(wire: String): DeviceOrientation = when (wire) {
     "landscape_left" -> DeviceOrientation.LANDSCAPE_LEFT
@@ -100,9 +121,23 @@ internal class LiveDevicePreviewSource(
         var permanentlyDisabled: Boolean = false,
     )
 
-    // AND-P0-4: Start as null (unloaded) so DevicePreviewDestination never auto-closes on Frame 1.
+    /** What one computer said. Another computer's answer never changes it. */
+    private class MachineDevices {
+        // AND-P0-4: Start as null (unloaded) so DevicePreviewDestination never auto-closes on Frame 1.
+        val devices = MutableStateFlow<List<DevicePreview>?>(null)
+        val loadError = MutableStateFlow<Wave11FText?>(null)
+        val hostState = MutableStateFlow(DevicePreviewHostState())
+        @Volatile var watchers = 0
+        @Volatile var watchJob: Job? = null
+        val refreshNow: Channel<Unit> = Channel(Channel.CONFLATED)
+    }
+
+    private val machines = ConcurrentHashMap<String, MachineDevices>()
+    private fun machine(envId: String?): MachineDevices = machines.computeIfAbsent(envId?.trim().orEmpty()) { MachineDevices() }
+
+    /** The computer whose devices were asked for last. */
     private val _devices = MutableStateFlow<List<DevicePreview>?>(null)
-    private val _loadError = MutableStateFlow<String?>(null)
+    private val _loadError = MutableStateFlow<Wave11FText?>(null)
     private val _hostState = MutableStateFlow(DevicePreviewHostState())
     private val connectionLock = Any()
     private val streamLock = Any()
@@ -118,10 +153,18 @@ internal class LiveDevicePreviewSource(
     @Volatile private var lastConnectedThreadId: String? = null
 
     override val devices: StateFlow<List<DevicePreview>?> = _devices.asStateFlow()
-    override val loadError: StateFlow<String?> = _loadError.asStateFlow()
+    override val loadError: StateFlow<Wave11FText?> = _loadError.asStateFlow()
     override val hostState: StateFlow<DevicePreviewHostState> = _hostState.asStateFlow()
+    override fun devicesOf(threadId: String) = environmentOf(threadId)?.let { machine(it).devices.asStateFlow() } ?: devices
+    override fun loadErrorOf(threadId: String) = environmentOf(threadId)?.let { machine(it).loadError.asStateFlow() } ?: loadError
+    override fun hostStateOf(threadId: String) = environmentOf(threadId)?.let { machine(it).hostState.asStateFlow() } ?: hostState
+    override fun clientOf(threadId: String): DevicePreviewClient = environmentOf(threadId)?.let(::MachineClient) ?: client
 
+    private fun environmentOf(threadId: String): String? = HostScopedThreadId.parse(threadId).environmentId.ifBlank { null }
     private fun resolveEnv(key: DevicePreviewKey): String? = environmentByDeviceKey[key] ?: lastConnectedEnvironmentId
+    private fun viewModelsOf(envId: String?): List<DevicePreviewViewModel> = synchronized(connectionLock) {
+        activeConnections.values.filter { it.environmentId == null || envId.isNullOrBlank() || it.environmentId == envId }.map { it.viewModel }
+    }
     private fun matchingVms(key: DevicePreviewKey): List<DevicePreviewViewModel> =
         activeViewModels.filter { it.uiState.value.selectedKey == key || it.uiState.value.selected?.key == key }
     private fun isPhysicalIos(d: DevicePreview?): Boolean = d?.physical == true && d.platform == DevicePlatform.IOS
@@ -134,21 +177,20 @@ internal class LiveDevicePreviewSource(
         }
     }
 
-    private suspend fun postPhysicalIosAct(key: DevicePreviewKey, cmd: JSONObject) {
+    private suspend fun postPhysicalIosAct(key: DevicePreviewKey, cmd: JSONObject, envId: String?) {
         val path = "/api/device/physical-ios/${urlEncodeSegment(key.deviceId)}/act"
-        val res = liveRpc?.performDeviceHttpPost(resolveEnv(key), path, JSONObject().put("command", cmd).toString())
+        val res = liveRpc?.performDeviceHttpPost(envId, path, JSONObject().put("command", cmd).toString())
             ?: CoreValueResult.Failure("Live view host is unavailable.", isUnavailable = true)
-        if (res is CoreValueResult.Failure) error(res.message)
+        if (res is CoreValueResult.Failure) throw res.asDeviceError()
         triggerFrameRefresh(key)
     }
 
-    private suspend fun postDeviceList(body: JSONObject) {
-        val envId = lastConnectedEnvironmentId
+    private suspend fun postDeviceList(body: JSONObject, envId: String?) {
         val res = liveRpc?.performDeviceHttpPost(envId, "/api/device/list", body.toString())
             ?: CoreValueResult.Failure("Live view host is unavailable.", isUnavailable = true)
         when (res) {
-            is CoreValueResult.Failure -> error(res.message)
-            is CoreValueResult.Success -> applyStateResponse(res.value, activeThreadFallback(), envId)
+            is CoreValueResult.Failure -> throw res.asDeviceError()
+            is CoreValueResult.Success -> applyStateResponse(res.value, activeThreadFallback(envId), envId)
         }
     }
 
@@ -175,7 +217,7 @@ internal class LiveDevicePreviewSource(
                 BinarySendResult.NOT_STREAMING
             } else {
                 if (surfaceNotice) {
-                    val msg = err.message?.trim().takeIf { !it.isNullOrEmpty() } ?: SIMULATOR_STREAM_INPUT_NOTICE
+                    val msg = err.message?.trim()?.ifEmpty { null }?.let(Wave11FText::Raw) ?: SIMULATOR_STREAM_INPUT_NOTICE
                     matchingVms(key).forEach { it.onActionNotice(msg) }
                 }
                 BinarySendResult.FAILED_SURFACE_ONLY
@@ -219,7 +261,7 @@ internal class LiveDevicePreviewSource(
             closeBinaryStream(selected.key, "access_off")
             return null
         }
-        val envId = resolveEnv(selected.key) ?: conn.environmentId ?: return null
+        val envId = conn.environmentId ?: resolveEnv(selected.key) ?: return null
         val optsProvider = streamOpenOptionsProvider(envId) ?: return null
         var existingToSync: ActiveBinaryStream? = null
         val nowMs = clockMs()
@@ -321,15 +363,15 @@ internal class LiveDevicePreviewSource(
         removed?.let { disposeStream(it, reason) }
     }
 
-    private suspend fun dispatchPhoneRelayInput(key: DevicePreviewKey, relayInput: JSONObject, surfaceNotice: Boolean = true): Boolean {
+    private suspend fun dispatchPhoneRelayInput(key: DevicePreviewKey, relayInput: JSONObject, envId: String?, surfaceNotice: Boolean = true): Boolean {
         val res = liveRpc?.performLiveViewRpc(
-            resolveEnv(key), "device_settings", DevicePreviewLiveInput.encodePhoneInputRpcParams(key, relayInput), "crq-${UUID.randomUUID()}",
+            envId, "device_settings", DevicePreviewLiveInput.encodePhoneInputRpcParams(key, relayInput), "crq-${UUID.randomUUID()}",
         ) ?: CoreValueResult.Failure("Live view host is unavailable.", isUnavailable = true)
         return when (res) {
             is CoreValueResult.Success -> { if (surfaceNotice) matchingVms(key).forEach { it.clearActionNotice() }; triggerFrameRefresh(key); true }
             is CoreValueResult.Failure -> {
                 if (surfaceNotice) {
-                    val msg = if (res.isUnavailable || DevicePreviewLiveInput.isStreamRelayUnavailableMessage(res.message)) SIMULATOR_STREAM_INPUT_NOTICE else res.message
+                    val msg = if (res.isUnavailable || DevicePreviewLiveInput.isStreamRelayUnavailableMessage(res.message)) SIMULATOR_STREAM_INPUT_NOTICE else Wave11FText.Raw(res.message)
                     matchingVms(key).forEach { it.onActionNotice(msg) }
                 }
                 false
@@ -337,10 +379,17 @@ internal class LiveDevicePreviewSource(
         }
     }
 
-    override val client: DevicePreviewClient = object : DevicePreviewClient {
+    override val client: DevicePreviewClient = MachineClient(null)
+
+    /** Two computers can each have a device of the same name, so every request goes to [boundEnvironmentId]. */
+    private inner class MachineClient(private val boundEnvironmentId: String?) : DevicePreviewClient {
+        private fun env(key: DevicePreviewKey): String? = boundEnvironmentId ?: resolveEnv(key)
+        private fun deviceOf(key: DevicePreviewKey): DevicePreview? =
+            (if (boundEnvironmentId != null) machine(boundEnvironmentId).devices.value else _devices.value).orEmpty().firstOrNull { it.key == key }
+
         override suspend fun sendInput(key: DevicePreviewKey, input: DeviceInput) {
-            val selected = _devices.value.orEmpty().firstOrNull { it.key == key }
-            if (isPhysicalIos(selected)) { encodePhysicalIosActCommand(input)?.let { postPhysicalIosAct(key, it) }; return }
+            val selected = deviceOf(key)
+            if (isPhysicalIos(selected)) { encodePhysicalIosActCommand(input)?.let { postPhysicalIosAct(key, it, env(key)) }; return }
             if (input is DeviceInput.Button && input.button == DeviceHardwareButton.ROTATE) {
                 val prev = orientationByDeviceKey[key] ?: DEVICE_ORIENTATION_CYCLE[0]
                 val next = DEVICE_ORIENTATION_CYCLE[(DEVICE_ORIENTATION_CYCLE.indexOf(prev) + 1) % DEVICE_ORIENTATION_CYCLE.size]
@@ -351,9 +400,9 @@ internal class LiveDevicePreviewSource(
                     BinarySendResult.NOT_STREAMING -> Unit
                 }
                 val body = JSONObject().put("type", "setOrientation").put("hostId", key.hostId).put("deviceId", key.deviceId).put("value", next).toString()
-                val res = liveRpc?.performDeviceHttpPost(resolveEnv(key), "/api/device/action", body)
+                val res = liveRpc?.performDeviceHttpPost(env(key), "/api/device/action", body)
                     ?: CoreValueResult.Failure("Live view host is unavailable.", isUnavailable = true)
-                if (res is CoreValueResult.Failure) { orientationByDeviceKey.replace(key, next, prev); error(res.message) }
+                if (res is CoreValueResult.Failure) { orientationByDeviceKey.replace(key, next, prev); throw res.asDeviceError() }
                 matchingVms(key).forEach { it.onOrientation(toDeviceOrientation(next)) }
                 triggerFrameRefresh(key)
                 return
@@ -364,56 +413,75 @@ internal class LiveDevicePreviewSource(
             } else input
             val rustInput = DevicePreviewLiveInput.toRustDeviceStreamInput(effective, selected?.platform) ?: return
             if (trySendViaBinaryStream(key, rustInput) != BinarySendResult.NOT_STREAMING) return
-            DevicePreviewLiveInput.encodePhoneRelayInput(effective, selected?.platform)?.let { dispatchPhoneRelayInput(key, it) }
+            DevicePreviewLiveInput.encodePhoneRelayInput(effective, selected?.platform)?.let { dispatchPhoneRelayInput(key, it, env(key)) }
         }
 
         override suspend fun sendKey(key: DevicePreviewKey, domKey: String, isDown: Boolean) {
             if (!isDown) return
-            val selected = _devices.value.orEmpty().firstOrNull { it.key == key }
+            val selected = deviceOf(key)
             val norm = DevicePreviewLiveInput.normalizeRelayKey(domKey) ?: return
-            if (isPhysicalIos(selected)) { postPhysicalIosAct(key, JSONObject().put("type", "keyPress").put("key", norm).put("modifiers", JSONArray())); return }
+            if (isPhysicalIos(selected)) { postPhysicalIosAct(key, JSONObject().put("type", "keyPress").put("key", norm).put("modifiers", JSONArray()), env(key)); return }
             if (trySendViaBinaryStream(key, RustDeviceStreamInput.Key(norm, down = true)) != BinarySendResult.NOT_STREAMING) return
-            DevicePreviewLiveInput.encodePhoneRelayKeyInput(norm, isDown = true)?.let { dispatchPhoneRelayInput(key, it) }
+            DevicePreviewLiveInput.encodePhoneRelayKeyInput(norm, isDown = true)?.let { dispatchPhoneRelayInput(key, it, env(key)) }
         }
 
         override suspend fun sendText(key: DevicePreviewKey, text: String) {
             if (text.isEmpty()) return
             val bounded = text.take(DevicePreviewLiveInput.MAX_ANDROID_TEXT_CHARS)
-            if (isPhysicalIos(_devices.value.orEmpty().firstOrNull { it.key == key })) {
-                postPhysicalIosAct(key, JSONObject().put("type", "typeText").put("text", bounded)); return
+            if (isPhysicalIos(deviceOf(key))) {
+                postPhysicalIosAct(key, JSONObject().put("type", "typeText").put("text", bounded), env(key)); return
             }
             if (trySendViaBinaryStream(key, RustDeviceStreamInput.Text(bounded)) != BinarySendResult.NOT_STREAMING) return
             for (ch in bounded) {
                 val relay = DevicePreviewLiveInput.encodePhoneRelayKeyInput(ch.toString(), isDown = true) ?: continue
-                if (!dispatchPhoneRelayInput(key, relay)) break
+                if (!dispatchPhoneRelayInput(key, relay, env(key))) break
             }
         }
 
         override suspend fun releaseHid(key: DevicePreviewKey) {
             touchSynthesizer.clear(key)
-            if (isPhysicalIos(_devices.value.orEmpty().firstOrNull { it.key == key })) return
+            if (isPhysicalIos(deviceOf(key))) return
             if (trySendViaBinaryStream(key, RustDeviceStreamInput.ReleaseHid, surfaceNotice = false) != BinarySendResult.NOT_STREAMING) return
-            dispatchPhoneRelayInput(key, DevicePreviewLiveInput.encodePhoneRelayReleaseHid(), surfaceNotice = false)
+            dispatchPhoneRelayInput(key, DevicePreviewLiveInput.encodePhoneRelayReleaseHid(), env(key), surfaceNotice = false)
         }
 
         override suspend fun shutdown(key: DevicePreviewKey) {
             closeBinaryStream(key, "shutdown")
             val body = JSONObject().put("hostId", key.hostId).put("deviceId", key.deviceId).apply {
-                _devices.value.orEmpty().firstOrNull { it.key == key }?.platform?.let { put("platform", it.name.lowercase()) }
+                deviceOf(key)?.platform?.let { put("platform", it.name.lowercase()) }
             }.toString()
-            val res = liveRpc?.performDeviceHttpPost(resolveEnv(key), "/api/device/shutdown", body)
+            val res = liveRpc?.performDeviceHttpPost(env(key), "/api/device/shutdown", body)
                 ?: CoreValueResult.Failure("Live view host is unavailable.", isUnavailable = true)
-            if (res is CoreValueResult.Failure) error(res.message)
+            if (res is CoreValueResult.Failure) throw res.asDeviceError()
+            refreshQuietly(env(key))
+        }
+
+        override suspend fun removeFromThread(key: DevicePreviewKey, threadId: String): Boolean {
+            val envId = env(key)
+            val body = JSONObject().put("threadId", HostScopedThreadId.parse(threadId).threadId).put("hostId", key.hostId).put("deviceId", key.deviceId)
+            val res = liveRpc?.performDeviceHttpPost(envId, "/api/device/close", body.toString())
+                ?: CoreValueResult.Failure("Live view host is unavailable.", isUnavailable = true)
+            if (res is CoreValueResult.Failure) {
+                // Computers without this route keep Power off for virtual devices (phone_device_preview.rs).
+                if (res.errorCode == DEVICE_ROUTE_MISSING) return false
+                throw res.asDeviceError()
+            }
+            closeBinaryStream(key, "removed_from_thread")
+            val machine = machine(envId)
+            machine.devices.value?.let { all -> publishDevices(envId, all.filterNot { it.key == key && threadDevicePreviews(listOf(it), threadId).isNotEmpty() }) }
+            refreshQuietly(envId)
+            return true
         }
 
         override suspend fun retryHost(hostId: String) =
-            postDeviceList(JSONObject().apply { hostId.takeIf { it.isNotBlank() }?.let { put("retryHostId", it) } })
+            postDeviceList(JSONObject().apply { hostId.takeIf { it.isNotBlank() }?.let { put("retryHostId", it) } }, boundEnvironmentId ?: lastConnectedEnvironmentId)
 
-        override suspend fun inspectDeviceTools() = postDeviceList(JSONObject().put("inspectOnly", true))
+        override suspend fun inspectDeviceTools() = postDeviceList(JSONObject().put("inspectOnly", true), boundEnvironmentId ?: lastConnectedEnvironmentId)
     }
 
-    private fun activeThreadFallback(): String? =
-        synchronized(connectionLock) { activeConnections.values.firstOrNull { !it.closed }?.threadId } ?: lastConnectedThreadId
+    private fun activeThreadFallback(envId: String?): String? =
+        synchronized(connectionLock) { activeConnections.values.firstOrNull { !it.closed && (envId == null || it.environmentId == envId) }?.threadId }
+            ?: lastConnectedThreadId?.takeIf { envId == null || environmentOf(it) == null || environmentOf(it) == envId }
 
     override fun retryLoad() {
         _loadError.value = null
@@ -423,14 +491,17 @@ internal class LiveDevicePreviewSource(
         activeViewModels.forEach { it.setLoadError(null) }
         val envId = lastConnectedEnvironmentId
         val scope = CoroutineScope(SupervisorJob() + (liveRpc?.liveViewDispatcher ?: Dispatchers.IO))
-        scope.launch { try { refreshDevices(activeThreadFallback(), envId) } finally { scope.cancel() } }
+        scope.launch { try { refreshDevices(activeThreadFallback(envId), envId) } finally { scope.cancel() } }
     }
 
     private fun restartPollJob(conn: ActiveConnection) = synchronized(connectionLock) {
         if (conn.closed) return
         conn.pollJob?.cancel()
         conn.pollJob = conn.connScope.launch {
-            if (!refreshDevices(conn.threadId, conn.environmentId)) return@launch
+            if (!refreshDevices(conn.threadId, conn.environmentId)) {
+                // The error stays with its Retry until [watchDevices] hears from the computer.
+                machine(conn.environmentId ?: return@launch).devices.first { it != null }
+            }
             while (isActive) {
                 val snap = conn.viewModel.uiState.value
                 val selected = snap.selected
@@ -442,7 +513,7 @@ internal class LiveDevicePreviewSource(
                         if (wake != null && wake.isClosed) break
                         continue
                     }
-                    val targetEnv = resolveEnv(selected.key) ?: conn.environmentId
+                    val targetEnv = conn.environmentId ?: resolveEnv(selected.key)
                     val httpRes = liveRpc?.fetchDeviceHttpBytes(targetEnv, screenshotPathFor(selected))
                         ?: CoreValueResult.Failure("Live view host is unavailable.", isUnavailable = true)
                     val resolved = if (httpRes is CoreValueResult.Failure && httpRes.isUnavailable) {
@@ -450,13 +521,15 @@ internal class LiveDevicePreviewSource(
                     } else httpRes
                     val delayMs = when (resolved) {
                         is CoreValueResult.Failure -> {
-                            conn.viewModel.onStreamError(selected.key, gen, resolved.message)
+                            conn.viewModel.onStreamError(selected.key, gen, resolved.deviceText(R.string.b26_device_no_picture))
+                            // The device may be gone. The list knows, the picture does not.
+                            machine(conn.environmentId).refreshNow.trySend(Unit)
                             physicalIosRetryDelayMs(conn.viewModel.uiState.value.consecutiveErrors)
                         }
                         is CoreValueResult.Success -> {
                             val bytes = resolved.value.first
                             if (bytes.isEmpty()) {
-                                conn.viewModel.onStreamError(selected.key, gen, "No device preview frame available.")
+                                conn.viewModel.onStreamError(selected.key, gen, Wave11FText.Res(R.string.b26_device_no_picture))
                                 physicalIosRetryDelayMs(conn.viewModel.uiState.value.consecutiveErrors)
                             } else {
                                 val dims = parsePreviewImageDimensions(bytes)
@@ -503,6 +576,53 @@ internal class LiveDevicePreviewSource(
         }
     }
 
+    /**
+     * Keeps the list of the thread's computer current while the thread is on screen: devices are also opened, closed and
+     * unplugged elsewhere, and no host tells a phone. The last list stays while the computer does not answer.
+     */
+    override fun watchDevices(threadId: String): AutoCloseable {
+        val envId = environmentOf(threadId) ?: return AutoCloseable {}
+        val machine = machine(envId)
+        synchronized(machine) {
+            machine.watchers += 1
+            if (machine.watchJob == null) {
+                val scope = CoroutineScope(SupervisorJob() + (liveRpc?.liveViewDispatcher ?: Dispatchers.IO))
+                machine.watchJob = scope.launch {
+                    var first = true
+                    while (isActive) {
+                        // A device screen that just opened loads the first list itself.
+                        val screenLoads = first && machine.devices.value == null && machine.loadError.value == null &&
+                            synchronized(connectionLock) { activeConnections.values.any { it.environmentId == envId } }
+                        val hasRoute = screenLoads || refreshQuietly(envId)
+                        first = false
+                        withTimeoutOrNull(if (hasRoute) DEVICE_LIST_INTERVAL_MS else DEVICE_LIST_RETRY_MS) { machine.refreshNow.receive() }
+                        // Each failed picture asks for the list. Once a second is enough.
+                        delay(DEVICE_LIST_MIN_GAP_MS)
+                    }
+                }
+            }
+        }
+        var open = true
+        return AutoCloseable {
+            synchronized(machine) {
+                if (!open) return@AutoCloseable
+                open = false
+                machine.watchers -= 1
+                if (machine.watchers == 0) { machine.watchJob?.cancel(); machine.watchJob = null }
+            }
+        }
+    }
+
+    /** A refresh nobody asked for: a failure leaves what is shown, and shows no error. False when the computer cannot answer it at all. */
+    private suspend fun refreshQuietly(envId: String?): Boolean {
+        when (val res = liveRpc?.performDeviceHttpGet(envId, "/api/device/state")) {
+            is CoreValueResult.Success -> applyStateResponse(res.value, activeThreadFallback(envId), envId)
+            is CoreValueResult.Failure -> return res.errorCode != DEVICE_ROUTE_MISSING
+            null -> return false
+        }
+        return true
+    }
+
     private fun normalizeTouchToPictureSpace(key: DevicePreviewKey, selected: DevicePreview?, touch: DeviceInput.Touch): NormalizedDevicePoint {
         val raw = NormalizedDevicePoint(touch.x, touch.y)
         if (selected?.kind != DevicePreviewKind.IOS_SIMULATOR) return raw
@@ -532,13 +652,17 @@ internal class LiveDevicePreviewSource(
             ?: CoreValueResult.Failure("Live view host is unavailable.", isUnavailable = true)
         return when (res) {
             is CoreValueResult.Failure -> {
+                val machine = machine(envId)
+                val problem = res.deviceText(R.string.b26_device_list_failed)
                 if (res.isUnavailable) {
                     val empty = DevicePreviewHostState()
-                    _devices.value = null; _hostState.value = empty; _loadError.value = res.message
-                    activeViewModels.forEach { it.setHostState(empty); it.setLoadError(res.message) }
+                    machine.devices.value = null; machine.hostState.value = empty; machine.loadError.value = problem
+                    _devices.value = null; _hostState.value = empty; _loadError.value = problem
+                    viewModelsOf(envId).forEach { it.setHostState(empty); it.setLoadError(problem) }
                     false
                 } else {
-                    _loadError.value = res.message; activeViewModels.forEach { it.setLoadError(res.message) }; true
+                    machine.loadError.value = problem
+                    _loadError.value = problem; viewModelsOf(envId).forEach { it.setLoadError(problem) }; true
                 }
             }
             is CoreValueResult.Success -> { applyStateResponse(res.value, fallbackThreadId, envId); true }
@@ -551,118 +675,17 @@ internal class LiveDevicePreviewSource(
         val parsedDevices = parseDevicePreviews(payload, fallbackThreadId)
         val parsedHostState = parseDevicePreviewHostState(payload)
         if (!envId.isNullOrBlank()) parsedDevices.forEach { environmentByDeviceKey[it.key] = envId }
-        _loadError.value = null; _devices.value = parsedDevices; _hostState.value = parsedHostState
-        activeViewModels.forEach { it.setHostState(parsedHostState); it.setDevices(parsedDevices) }
+        machine(envId).let { it.loadError.value = null; it.hostState.value = parsedHostState }
+        if (isCurrentMachine(envId)) { _loadError.value = null; _hostState.value = parsedHostState }
+        viewModelsOf(envId).forEach { it.setHostState(parsedHostState) }
+        publishDevices(envId, parsedDevices)
     }
 
-    private fun parseDevicePreviews(payload: JSONObject, fallbackThreadId: String?): List<DevicePreview> {
-        val hostLabels = buildMap {
-            payload.optJSONArray("hosts")?.let { arr ->
-                for (i in 0 until arr.length()) {
-                    val h = arr.optJSONObject(i) ?: continue
-                    val id = h.optString("id", "").trim(); val lbl = h.optString("label", h.optString("name", "")).trim()
-                    if (id.isNotEmpty() && lbl.isNotEmpty()) put(id, lbl)
-                }
-            }
-        }
-        val devicesArr = payload.optJSONArray("devices")
-        val records = buildMap {
-            if (devicesArr != null) for (i in 0 until devicesArr.length()) {
-                val d = devicesArr.optJSONObject(i) ?: continue
-                val id = d.optString("deviceId", d.optString("id", "")).trim().ifEmpty { continue }
-                put(d.optString("hostId", d.optString("environmentId", "local")).trim().ifEmpty { "local" } to id, d)
-            }
-        }
-        val source = payload.optJSONArray("sessions")?.takeIf { it.length() > 0 } ?: devicesArr ?: payload.optJSONArray("previews") ?: return emptyList()
-        return buildList(source.length()) {
-            for (i in 0 until source.length()) {
-                val o = source.optJSONObject(i) ?: continue
-                val devId = o.optString("deviceId", o.optString("id", "")).trim().ifEmpty { continue }
-                val hId = o.optString("hostId", o.optString("environmentId", "local")).trim().ifEmpty { "local" }
-                val rec = records[hId to devId]
-                val rawT = o.optString("threadId", "").trim()
-                val tid = when {
-                    rawT.isEmpty() -> fallbackThreadId.orEmpty()
-                    rawT.contains("::") -> rawT
-                    !fallbackThreadId.isNullOrBlank() && fallbackThreadId.contains("::") -> HostScopedThreadId.parse(fallbackThreadId).let { fb ->
-                        if (fb.threadId == rawT) fallbackThreadId else if (fb.environmentId.isNotBlank()) HostScopedThreadId.format(fb.environmentId, rawT) else rawT
-                    }
-                    else -> rawT
-                }
-                val plat = if (o.optString("platform", rec?.optString("platform", "ios") ?: "ios").trim().equals("android", true)) DevicePlatform.ANDROID else DevicePlatform.IOS
-                val phys = rec?.optBoolean("physical", rec.optBoolean("isPhysical", false)) ?: o.optBoolean("physical", o.optBoolean("isPhysical", false))
-                add(
-                    DevicePreview(
-                        hId, devId, tid, plat, phys,
-                        name = o.optString("name", rec?.optString("name", "") ?: "").trim().ifEmpty { null },
-                        version = o.optString("version", rec?.optString("version", rec.optString("osVersion", "")) ?: "").trim().ifEmpty { null },
-                        hostLabel = o.optString("hostLabel", hostLabels[hId].orEmpty()).trim().ifEmpty { null },
-                        hasDeviceRecord = rec != null || o.optBoolean("hasDeviceRecord", true),
-                    ),
-                )
-            }
-        }
-    }
+    private fun isCurrentMachine(envId: String?) = envId.isNullOrBlank() || lastConnectedEnvironmentId == null || envId == lastConnectedEnvironmentId
 
-    private fun parseDevicePreviewHostState(payload: JSONObject): DevicePreviewHostState {
-        fun parseTool(o: JSONObject?): DeviceToolVersion = if (o == null) DeviceToolVersion("") else DeviceToolVersion(
-            o.optString("requiredVersion", "").trim(),
-            (o.optJSONArray("installedVersions") ?: JSONArray()).let { a -> buildList(a.length()) { for (i in 0 until a.length()) a.optString(i, "").trim().takeIf { it.isNotEmpty() }?.let(::add) } },
-            o.optString("runningVersion", "").trim().ifEmpty { null },
-        )
-        val hosts = (payload.optJSONArray("hosts") ?: JSONArray()).let { arr ->
-            buildList(arr.length()) {
-                for (i in 0 until arr.length()) {
-                    val h = arr.optJSONObject(i) ?: continue
-                    val id = h.optString("id", "").trim().ifEmpty { continue }
-                    val tools = h.optJSONObject("tools")?.let { DeviceToolVersions(parseTool(it.optJSONObject("hub")), parseTool(it.optJSONObject("agent"))) }
-                    add(DeviceHostSummary(id, h.optString("label", h.optString("name", id)).trim().ifEmpty { id }, tools, h.optString("toolInspectionError", "").trim().ifEmpty { null }))
-                }
-            }
-        }
-        val statuses = buildMap {
-            payload.optJSONObject("hostStatuses")?.let { obj ->
-                val keys = obj.keys()
-                while (keys.hasNext()) {
-                    val k = keys.next(); val e = obj.optJSONObject(k) ?: continue
-                    val st = when (e.optString("status", "").trim().lowercase()) {
-                        "disabled" -> DeviceHostStatus.DISABLED; "installing" -> DeviceHostStatus.INSTALLING
-                        "starting" -> DeviceHostStatus.STARTING; "ready" -> DeviceHostStatus.READY
-                        "failed" -> DeviceHostStatus.FAILED; else -> DeviceHostStatus.IDLE
-                    }
-                    put(k, DeviceHostStatusEntry(st, e.optString("detail", "").trim().ifEmpty { null }))
-                }
-            }
-        }
-        return DevicePreviewHostState(payload.optBoolean("supportsHostRetry", false), payload.optBoolean("supportsToolInspection", false), hosts, statuses)
+    private fun publishDevices(envId: String?, devices: List<DevicePreview>) {
+        machine(envId).devices.value = devices
+        if (isCurrentMachine(envId)) _devices.value = devices
+        viewModelsOf(envId).forEach { it.setDevices(devices) }
     }
-}
-
-private val BASE64_DECODE_TABLE = IntArray(128) { -1 }.apply {
-    for (c in 'A'..'Z') this[c.code] = c.code - 'A'.code
-    for (c in 'a'..'z') this[c.code] = c.code - 'a'.code + 26
-    for (c in '0'..'9') this[c.code] = c.code - '0'.code + 52
-    this['+'.code] = 62; this['-'.code] = 62; this['/'.code] = 63; this['_'.code] = 63
-}
-
-/** Pure-Kotlin RFC 4648 Base64 decoder (API 24+ safe without JDK Base64). */
-internal fun decodeBase64Strict(raw: String): ByteArray? {
-    val clean = if (raw.any(Char::isWhitespace)) raw.filterNot(Char::isWhitespace) else raw
-    var n = clean.length
-    while (n > 0 && clean[n - 1] == '=') n--
-    if (n == 0 || n % 4 == 1) return null
-    val t = BASE64_DECODE_TABLE; val out = ByteArray((n * 3) / 4); var o = 0; var i = 0
-    while (i < n) {
-        val v0 = clean[i].code.let { if (it < 128) t[it] else -1 }
-        val v1 = if (i + 1 < n) clean[i + 1].code.let { if (it < 128) t[it] else -1 } else -1
-        val v2 = if (i + 2 < n) clean[i + 2].code.let { if (it < 128) t[it] else -1 } else -2
-        val v3 = if (i + 3 < n) clean[i + 3].code.let { if (it < 128) t[it] else -1 } else -2
-        if (v0 < 0 || v1 < 0 || v2 == -1 || v3 == -1) return null
-        val tri = (v0 shl 18) or (v1 shl 12) or ((if (v2 >= 0) v2 else 0) shl 6) or (if (v3 >= 0) v3 else 0)
-        out[o++] = ((tri ushr 16) and 0xFF).toByte()
-        if (v2 >= 0 && o < out.size) out[o++] = ((tri ushr 8) and 0xFF).toByte()
-        if (v3 >= 0 && o < out.size) out[o++] = (tri and 0xFF).toByte()
-        i += 4
-    }
-    return out
 }
