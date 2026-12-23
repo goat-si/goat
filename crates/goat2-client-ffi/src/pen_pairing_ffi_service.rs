@@ -85,7 +85,14 @@ impl PenPairingService {
         if self.inner.canceled.load(Ordering::Acquire) {
             return Err(shut_down());
         }
-        guard(Some(&self.inner.canceled), f)
+        guard(Some(&self.inner.canceled), f).map_err(|e| {
+            // The shutdown empties the tables and ends the runtime, so what failed after it began failed because of it.
+            if self.inner.canceled.load(Ordering::Acquire) {
+                shut_down()
+            } else {
+                e
+            }
+        })
     }
 
     /// The runtime handle, made on first use; refused after shutdown.
@@ -125,11 +132,17 @@ impl PenPairingService {
             if inner.canceled.load(Ordering::Acquire) {
                 return Err(shut_down());
             }
-            tokio::select! {
+            let ended = tokio::select! {
                 biased;
-                () = &mut stop => Err(shut_down()),
+                () = &mut stop => return Err(shut_down()),
                 r = fut => r,
+            };
+            // The shutdown can begin after this poll looked at stop. The dying runtime then ends the request itself, as a
+            // failure or as a "no", and neither is the service's answer.
+            if inner.canceled.load(Ordering::Acquire) {
+                return Err(shut_down());
             }
+            ended
         })
     }
 
@@ -202,6 +215,8 @@ impl PenPairingService {
 
     /// Release every stream and room and stop the runtime (idempotent). Nothing is called under the lock.
     pub(super) fn close_all(&self) {
+        // First, so that a call which fails because of any step below sees it.
+        self.inner.canceled.store(true, Ordering::Release);
         let (runtime, pairings, rooms) = {
             let mut t = self.inner.tables();
             t.shutdown = true;
@@ -211,7 +226,6 @@ impl PenPairingService {
                 std::mem::take(&mut t.rooms),
             )
         };
-        self.inner.canceled.store(true, Ordering::Release);
         self.inner.cancel.notify_waiters();
         for pair in pairings.into_values() {
             pair.close();
