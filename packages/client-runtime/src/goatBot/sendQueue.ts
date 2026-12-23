@@ -3,9 +3,13 @@ import * as DateTime from "effect/DateTime";
 
 import type { GoatBotRef } from "./availability.ts";
 import { GOAT_BOT_NOT_ACCEPTED } from "./labels.ts";
-import type { GoatBotAttachmentLabel, GoatBotPendingInput } from "./rows.ts";
+import type {
+  GoatBotAttachmentLabel,
+  GoatBotPendingInput,
+  GoatBotSendFailureCategory,
+} from "./rows.ts";
 
-export type GoatBotSendFailureCategory = "connection" | "preparing" | "provider" | "rejected" | "unknown_delivery";
+export type { GoatBotSendFailureCategory };
 
 /** Only locally assigned, closed categories can become visible text. */
 export function goatBotSendFailureReason(error: unknown): GoatBotSendFailureCategory | null {

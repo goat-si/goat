@@ -21,7 +21,7 @@ import {
   resolveThreadPullRequestBadge,
   type ThreadPullRequestBadge,
   visibleThreadPullRequests,
-} from "@goat2/client-runtime/thread-pull-requests";
+} from "@goat2/client/runtime/threadPullRequests";
 import { useRender } from "@base-ui/react/use-render";
 import { type AnimationEvent, type MouseEvent, type ReactElement } from "react";
 import { cn } from "../lib/utils";
@@ -152,7 +152,7 @@ export function linkedPullRequestSnapshotStatus(
 export {
   resolveThreadPullRequestBadge,
   type ThreadPullRequestBadge,
-} from "@goat2/client-runtime/thread-pull-requests";
+} from "@goat2/client/runtime/threadPullRequests";
 
 export interface ThreadPullRequestBadgePresentation {
   readonly Icon: PullRequestGlyphIcon;

@@ -5,7 +5,7 @@ import {
   getCloneDestinationPath,
   getNewProjectPathPreview,
   getNewProjectRepository,
-} from "@goat2/client-runtime/operations/projects";
+} from "@goat2/client/runtime/operations/projects";
 import { type EnvironmentId } from "@goat2/contracts";
 import {
   CheckIcon,

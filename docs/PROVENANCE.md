@@ -75,7 +75,7 @@ GOAT 1 `apps/web/src/components/sidebar/SidebarUpdatePill.tsx:264-298` and `useU
 
 | GOAT 2 | GOAT 1 source @ `916b5ccc1b2` | How |
 | --- | --- | --- |
-| `packages/client-runtime/src/goatBot/visibility.ts` `goatBotObservationThreadKeys` | `packages/client-runtime/src/goatBot/visibility.ts` (`isVisibleWork`, `observedParents`) | adapted: GOAT 1's walk stopped at coding a bot launched and at any non-delegated launch; GOAT 2 hides any bot-dispatched thread (any `botWorkKind`, a bot launch) and walks every launch, as web's `botWorkOwnerOf` does. Deliberate difference: `docs/parity/bot-work-list-visibility.md` |
+| `packages/goat2-client/runtime/goatBot/visibility.ts` `goatBotObservationThreadKeys` | `packages/client-runtime/src/goatBot/visibility.ts` (`isVisibleWork`, `observedParents`) | adapted: GOAT 1's walk stopped at coding a bot launched and at any non-delegated launch; GOAT 2 hides any bot-dispatched thread (any `botWorkKind`, a bot launch) and walks every launch, as web's `botWorkOwnerOf` does. Deliberate difference: `docs/parity/bot-work-list-visibility.md` |
 
 ## P7 bot work rows on the wire (lane goat2_p7_host_events S5, 2026-12-05)
 

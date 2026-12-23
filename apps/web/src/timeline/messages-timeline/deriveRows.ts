@@ -8,7 +8,7 @@ import {
   workSummarySentence,
 } from "~/timeline/webI18n";
 import { waitingOnSubagentsLabel } from "@goat2/client-runtime/state/subagentRuntime";
-import { IDLE_COMPACTING_LABELS, IDLE_COMPACTION_TITLES } from "@goat2/client-runtime/user-message";
+import { IDLE_COMPACTING_LABELS, IDLE_COMPACTION_TITLES } from "@goat2/client/runtime/userMessage";
 import { fileChangeGroupLineCounts } from "@goat2/client/line-counts";
 import {
   contextCompactionTokenCounts,

@@ -42,8 +42,12 @@ export function botRoutineRows(
 ): BotRoutineRow[] {
   return tasks
     .filter((task) => task.threadId === botThreadId)
+    .map((task) => ({
+      task,
+      nextAt: task.nextRunAt === null ? Infinity : Date.parse(task.nextRunAt),
+    }))
     .sort(compareRoutines)
-    .map((task) => {
+    .map(({ task }) => {
       const run = scheduledTaskRunPresentation(task);
       return {
         id: task.id,
@@ -59,12 +63,16 @@ export function botRoutineRows(
     });
 }
 
-function compareRoutines(a: BotRoutineSource, b: BotRoutineSource): number {
-  if (a.enabled !== b.enabled) return a.enabled ? -1 : 1;
-  const aNext = a.nextRunAt === null ? Infinity : Date.parse(a.nextRunAt);
-  const bNext = b.nextRunAt === null ? Infinity : Date.parse(b.nextRunAt);
-  if (aNext !== bNext) return aNext < bNext ? -1 : 1;
-  return a.title.localeCompare(b.title);
+interface TimedRoutine {
+  readonly task: BotRoutineSource;
+  /** The next run in epoch ms; Infinity without one. */
+  readonly nextAt: number;
+}
+
+function compareRoutines(a: TimedRoutine, b: TimedRoutine): number {
+  if (a.task.enabled !== b.task.enabled) return a.task.enabled ? -1 : 1;
+  if (a.nextAt !== b.nextAt) return a.nextAt < b.nextAt ? -1 : 1;
+  return a.task.title.localeCompare(b.task.title);
 }
 
 function nextRunText(task: BotRoutineSource, nowMs: number): string {

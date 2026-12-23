@@ -3,6 +3,7 @@ export { goatBotPreviewText } from "@goat2/shared/goatBotPreviewText";
 export * from "./labels.ts";
 export * from "./readers.ts";
 export * from "./activity.ts";
+export * from "./residentAtom.ts";
 export * from "./activitySteps.ts";
 export * from "./links.ts";
 export * from "./ensure.ts";

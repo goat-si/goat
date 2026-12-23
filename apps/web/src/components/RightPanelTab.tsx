@@ -14,7 +14,7 @@ import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models"
 import { useProject, useServerConfig, useThreadShells } from "~/state/entities";
 import { visibleThreadPullRequests } from "../forge/visibleThreadPullRequests";
 import { isImeComposingEvent, type ImeKeyEventLike } from "../ui-state/ime.ts";
-import { threadPullRequestKeysEqual } from "@goat2/client-runtime/thread-pull-requests";
+import { threadPullRequestKeysEqual } from "@goat2/client/runtime/threadPullRequests";
 import type {
   EnvironmentId,
   PreviewSessionSnapshot,

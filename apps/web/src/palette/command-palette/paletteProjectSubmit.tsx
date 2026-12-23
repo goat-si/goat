@@ -10,7 +10,7 @@ import {
   githubIncompleteOwnerRepositoryMessage,
   normalizePastedCloneUrl,
   addProjectRemoteSourceProvider,
-} from "@goat2/client-runtime/operations/projects";
+} from "@goat2/client/runtime/operations/projects";
 import { canCreateProjectInEnvironment } from "@goat2/client/connection-phase";
 import {
   isAtomCommandInterrupted,

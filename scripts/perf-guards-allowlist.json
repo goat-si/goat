@@ -249,16 +249,6 @@
         "reason": "Pre-existing baseline (Date.parse() inside .sort() comparator (pre-parse timestamps before sorting))"
       },
       {
-        "file": "packages/client-runtime/src/goatBot/botWork.ts",
-        "site": "packages/client-runtime/src/goatBot/botWork.ts#sort:botHomeWork>running:sort#1",
-        "reason": "Pre-existing baseline (Date.parse() inside .sort() comparator (pre-parse timestamps before sorting))"
-      },
-      {
-        "file": "packages/client-runtime/src/goatBot/botWork.ts",
-        "site": "packages/client-runtime/src/goatBot/botWork.ts#sort:botHomeWork>waiting:sort#1",
-        "reason": "Pre-existing baseline (Date.parse() inside .sort() comparator (pre-parse timestamps before sorting))"
-      },
-      {
         "file": "packages/client-runtime/src/state/pullRequestActionCache.ts",
         "site": "packages/client-runtime/src/state/pullRequestActionCache.ts#sort:patchPullRequestListEntries:sort#1",
         "reason": "Pre-existing baseline (Date.parse() inside .sort() comparator (pre-parse timestamps before sorting))"

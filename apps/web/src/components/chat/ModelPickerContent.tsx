@@ -9,7 +9,7 @@ import {
   type ResolvedKeybindingsConfig,
   MODEL_PICKER_JUMP_KEYBINDING_COMMANDS,
 } from "@goat2/contracts";
-import { resolveSelectableModel } from "@goat2/shared/model";
+import { resolveSelectableModel } from "@goat2/client/runtime/shared/model";
 import { useAtomValue } from "@effect/atom-react";
 import {
   formatProviderUpdateRequiredNotice,

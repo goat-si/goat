@@ -2,7 +2,7 @@ import { useGT } from "gt-react";
 import { PlusIcon, XIcon } from "~/components/solar";
 import { useState, type SetStateAction } from "react";
 import type { ProviderDriverKind, ServerProviderModel } from "@goat2/contracts";
-import type { CustomModelDefinition } from "@goat2/shared/model";
+import type { CustomModelDefinition } from "@goat2/client/runtime/shared/model";
 
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";

@@ -1,7 +1,7 @@
 import { isLiveSubagentTurnItem } from "@goat2/client-runtime/state/subagentRuntime";
 import type { RunId } from "@goat2/contracts";
-import { resolveGoatMcpItemCall } from "@goat2/shared/goatMcpToolPresentation";
-import { compactDynamicToolOutput } from "@goat2/shared/toolOutput";
+import { resolveGoatMcpItemCall } from "@goat2/client/runtime/shared/goatMcpToolPresentation";
+import { compactDynamicToolOutput } from "@goat2/client/runtime/shared/toolOutput";
 import { workEntryDisplayIndicatesToolFailure, type TimelineEntry } from "../../session-logic";
 import {
   entriesShownForToolCallVisibility,
