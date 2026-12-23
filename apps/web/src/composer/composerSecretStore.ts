@@ -1,17 +1,19 @@
-// Memory-only store for intercepted composer secret chips and 1-click single/batch vaulting.
-// Security invariant: raw secret strings live ONLY in the private non-exported `rawSecretsById` Map.
-// They are never placed on React snapshot objects, DOM attributes, localStorage, or IndexedDB drafts.
+// React binding for keys pasted into the composer. The values live in the client-runtime pending key store, in memory
+// only: they are never placed on React snapshots, DOM attributes, localStorage, or IndexedDB drafts.
 import { useSyncExternalStore } from "react";
-import type { SecretsStorePort } from "../settings/secrets/types.ts";
+import {
+  createPendingKeyStore,
+  type PendingKey,
+  type PlaceholderChange,
+  type RenameResult,
+} from "@goat2/client/secret-pending-keys";
 import type { WebTranslationKey } from "../i18n/index.ts";
+import type { SecretsStorePort } from "../settings/secrets/types.ts";
 import type { ExtractedComposerSecret } from "./composerSecretIsolation.ts";
 
 export type IsolatedSecretStatus = "isolated" | "vaulting" | "vaulted" | "error";
 
-/**
- * Metadata-only chip snapshot safe for React state and DOM rendering.
- * Structurally omits the raw secret value.
- */
+/** Chip data that is safe to render. It structurally omits the value. */
 export interface IsolatedSecretChip {
   readonly id: string;
   readonly scopeKey: string;
@@ -21,38 +23,51 @@ export interface IsolatedSecretChip {
   readonly maskedPreview: string;
   readonly placeholder: string;
   readonly status: IsolatedSecretStatus;
+  readonly duplicateOfId?: string | undefined;
   readonly vaultRef?: string | undefined;
   readonly errorMessage?: string | undefined;
 }
 
 export type PlaceholderReplacer = (placeholder: string, replacement: string) => void;
 
-const EMPTY_CHIPS: ReadonlyArray<IsolatedSecretChip> = Object.freeze([]);
-const MAX_VAULT_SUFFIX_ATTEMPTS = 4;
-
-// Private RAM-only storage for raw secret bytes, decoupled from React snapshots.
-const rawSecretsById = new Map<string, string>();
-const chipsByScope = new Map<string, ReadonlyArray<IsolatedSecretChip>>();
-const inFlightVaultIds = new Set<string>();
-const listeners = new Set<() => void>();
-
-let chipSeq = 0;
-
-function emit(): void {
-  for (const listener of listeners) listener();
+interface ChipMeta {
+  readonly ruleId: string;
+  readonly categoryKey: WebTranslationKey;
 }
 
-function nextChipId(): string {
-  chipSeq += 1;
-  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
-    return `sec_${crypto.randomUUID().slice(0, 12)}`;
-  }
-  return `sec_${chipSeq}`;
+const STATUS: Readonly<Record<PendingKey["status"], IsolatedSecretStatus>> = {
+  pending: "isolated",
+  saving: "vaulting",
+  saved: "vaulted",
+  error: "error",
+};
+
+const EMPTY_CHIPS: ReadonlyArray<IsolatedSecretChip> = Object.freeze([]);
+
+const keys = createPendingKeyStore<ChipMeta>({ nextId: () => "sec_" + crypto.randomUUID().slice(0, 12) });
+
+// The store returns the same list until something changes, so its chips can be reused for React.
+const chipsByList = new WeakMap<ReadonlyArray<PendingKey<ChipMeta>>, ReadonlyArray<IsolatedSecretChip>>();
+
+function toChip(key: PendingKey<ChipMeta>): IsolatedSecretChip {
+  return {
+    id: key.id,
+    scopeKey: key.scopeKey,
+    ruleId: key.meta.ruleId,
+    categoryKey: key.meta.categoryKey,
+    suggestedName: key.name,
+    maskedPreview: key.maskedPreview,
+    placeholder: key.placeholder,
+    status: STATUS[key.status],
+    ...(key.duplicateOfId ? { duplicateOfId: key.duplicateOfId } : {}),
+    ...(key.savedRef ? { vaultRef: key.savedRef } : {}),
+    ...(key.errorMessage ? { errorMessage: key.errorMessage } : {}),
+  };
 }
 
 /**
  * Normalizes a ComposerPromptEditor `draftIdentity` into the canonical secret scope shared with
- * `useThreadComposerState` (`clearIsolatedSecretsForDraft`).
+ * `useThreadComposerState`.
  * - `"thread:<key>:draft"` / `"side:<key>:draft"` -> `"draft:<key>"`
  * - `"<key>:draft"` -> `"draft:<key>"`
  * - non-draft editing identities -> `"edit:<draftIdentity>"`
@@ -63,169 +78,126 @@ export function normalizeComposerSecretScope(
   instanceId: string,
 ): string {
   if (!draftIdentity) return `instance:${instanceId}`;
-  if (draftIdentity.endsWith(":draft")) {
-    const withoutSuffix = draftIdentity.slice(0, -":draft".length);
-    if (withoutSuffix.startsWith("thread:")) {
-      return `draft:${withoutSuffix.slice("thread:".length)}`;
-    }
-    if (withoutSuffix.startsWith("side:")) {
-      return `draft:${withoutSuffix.slice("side:".length)}`;
-    }
-    return `draft:${withoutSuffix}`;
-  }
-  return `edit:${draftIdentity}`;
+  if (!draftIdentity.endsWith(":draft")) return `edit:${draftIdentity}`;
+  const key = draftIdentity.slice(0, -":draft".length);
+  if (key.startsWith("thread:")) return `draft:${key.slice("thread:".length)}`;
+  if (key.startsWith("side:")) return `draft:${key.slice("side:".length)}`;
+  return `draft:${key}`;
 }
 
 export function secretScopeForRawDraftKey(rawDraftKey: string | null | undefined): string {
   return `draft:${rawDraftKey ?? "new"}`;
 }
 
+/** The thread key a draft scope belongs to, or null for a new thread, a bot or an edit. */
+export function threadKeyForSecretScope(scopeKey: string): string | null {
+  if (!scopeKey.startsWith("draft:")) return null;
+  const key = scopeKey.slice("draft:".length);
+  return key === "new" || key.startsWith("bot:") ? null : key;
+}
+
 export function getIsolatedSecretChips(scopeKey: string): ReadonlyArray<IsolatedSecretChip> {
-  return chipsByScope.get(scopeKey) ?? EMPTY_CHIPS;
+  const list = keys.list(scopeKey);
+  if (list.length === 0) return EMPTY_CHIPS;
+  const cached = chipsByList.get(list);
+  if (cached) return cached;
+  const chips = Object.freeze(list.map(toChip));
+  chipsByList.set(list, chips);
+  return chips;
 }
 
 export function getIsolatedSecretNames(scopeKey: string): ReadonlySet<string> {
-  const chips = chipsByScope.get(scopeKey);
-  if (!chips || chips.length === 0) return new Set();
-  return new Set(chips.map((chip) => chip.suggestedName));
-}
-
-function subscribeIsolatedSecrets(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
+  return new Set(getIsolatedSecretChips(scopeKey).map((chip) => chip.suggestedName));
 }
 
 export function useIsolatedSecretChips(scopeKey: string): ReadonlyArray<IsolatedSecretChip> {
   return useSyncExternalStore(
-    subscribeIsolatedSecrets,
+    keys.subscribe,
     () => getIsolatedSecretChips(scopeKey),
     () => EMPTY_CHIPS,
   );
 }
 
-/**
- * Records extracted secrets into RAM-only storage and appends metadata-only chips to `scopeKey`.
- */
+/** Keeps extracted secrets in memory. A value already held here returns its existing chip. */
 export function isolateSecretsInScope(
   scopeKey: string,
   extracted: ReadonlyArray<ExtractedComposerSecret>,
 ): ReadonlyArray<IsolatedSecretChip> {
   if (extracted.length === 0) return EMPTY_CHIPS;
-  const existing = chipsByScope.get(scopeKey) ?? EMPTY_CHIPS;
-  const created: IsolatedSecretChip[] = [];
-
-  for (const item of extracted) {
-    const id = nextChipId();
-    rawSecretsById.set(id, item.rawValue);
-    created.push({
-      id,
+  return keys
+    .add(
       scopeKey,
-      ruleId: item.ruleId,
-      categoryKey: item.categoryKey,
-      suggestedName: item.suggestedName,
-      maskedPreview: item.maskedPreview,
-      placeholder: item.placeholder,
-      status: "isolated",
-    });
-  }
-
-  chipsByScope.set(scopeKey, Object.freeze([...existing, ...created]));
-  emit();
-  return created;
+      extracted.map((item) => ({
+        name: item.suggestedName,
+        value: item.rawValue,
+        maskedPreview: item.maskedPreview,
+        meta: { ruleId: item.ruleId, categoryKey: item.categoryKey },
+        ...(item.wantedName ? { wantedName: item.wantedName } : {}),
+      })),
+    )
+    .map(toChip);
 }
 
-function updateChipInScope(
-  scopeKey: string,
-  chipId: string,
-  updater: (chip: IsolatedSecretChip) => IsolatedSecretChip,
-): boolean {
-  const existing = chipsByScope.get(scopeKey);
-  if (!existing) return false;
-  const idx = existing.findIndex((chip) => chip.id === chipId);
-  if (idx === -1) return false;
-  const next = existing.slice();
-  const current = next[idx];
-  if (!current) return false;
-  next[idx] = updater(current);
-  chipsByScope.set(scopeKey, Object.freeze(next));
-  emit();
-  return true;
+/** The value for a protected reveal or an explicit fill. Callers must not keep it in component state. */
+export function readIsolatedSecret(chipId: string): string | undefined {
+  return keys.read(chipId);
 }
 
-function removeChipFromScope(scopeKey: string, chipId: string): IsolatedSecretChip | null {
-  const existing = chipsByScope.get(scopeKey);
-  if (!existing) return null;
-  const target = existing.find((chip) => chip.id === chipId) ?? null;
-  if (!target) return null;
-  const remaining = existing.filter((chip) => chip.id !== chipId);
-  if (remaining.length === 0) {
-    chipsByScope.delete(scopeKey);
-  } else {
-    chipsByScope.set(scopeKey, Object.freeze(remaining));
-  }
-  emit();
-  return target;
+export function renameIsolatedSecret(scopeKey: string, chipId: string, name: string): RenameResult {
+  return keys.rename(scopeKey, chipId, name);
 }
 
-/**
- * Discards a chip and immediately scrubs its raw secret bytes from RAM.
- * Returns the chip's placeholder when it was still unvaulted so the caller can remove it from the draft.
- */
+export function replaceOlderIsolatedSecret(scopeKey: string, chipId: string): PlaceholderChange | null {
+  return keys.replaceDuplicate(scopeKey, chipId);
+}
+
+/** Forgets a chip and its value. Returns its placeholder so the caller can remove it from the draft. */
 export function dismissIsolatedSecret(
   scopeKey: string,
   chipId: string,
 ): { readonly placeholder: string; readonly wasVaulted: boolean } | null {
-  rawSecretsById.delete(chipId);
-  inFlightVaultIds.delete(chipId);
-  const removed = removeChipFromScope(scopeKey, chipId);
-  if (!removed) return null;
-  return {
-    placeholder: removed.placeholder,
-    wasVaulted: removed.status === "vaulted",
-  };
+  const removed = keys.remove(scopeKey, chipId);
+  return removed ? { placeholder: removed.placeholder, wasVaulted: removed.status === "saved" } : null;
 }
 
-/**
- * Intentionally unmasks an isolated secret once: removes the chip, scrubs RAM, and returns the raw
- * value + placeholder so the caller can insert it explicitly into the editor.
- */
+/** Hands the value over once, for a confirmed "paste as is", and forgets it. */
 export function consumeRawIsolatedSecret(
   scopeKey: string,
   chipId: string,
 ): { readonly rawValue: string; readonly placeholder: string } | null {
-  if (inFlightVaultIds.has(chipId)) return null;
-  const rawValue = rawSecretsById.get(chipId);
-  if (rawValue === undefined) return null;
-  rawSecretsById.delete(chipId);
-  const removed = removeChipFromScope(scopeKey, chipId);
-  if (!removed) return null;
-  return {
-    rawValue,
-    placeholder: removed.placeholder,
-  };
+  const taken = keys.take(scopeKey, chipId);
+  return taken ? { rawValue: taken.value, placeholder: taken.placeholder } : null;
 }
 
-/**
- * Clears every isolated secret chip and scrubs all associated raw secret bytes for `scopeKey`.
- */
 export function clearIsolatedSecretsForScope(scopeKey: string): void {
-  const existing = chipsByScope.get(scopeKey);
-  if (!existing || existing.length === 0) return;
-  for (const chip of existing) {
-    rawSecretsById.delete(chip.id);
-    inFlightVaultIds.delete(chip.id);
-  }
-  chipsByScope.delete(scopeKey);
-  emit();
+  keys.clearScope(scopeKey);
+}
+
+/** After a send: keys already in the vault leave the strip, undecided ones stay for the agent's request. */
+export function dropVaultedSecretsForDraft(rawDraftKey: string | null | undefined): void {
+  keys.dropSaved(secretScopeForRawDraftKey(rawDraftKey));
+}
+
+/** A new thread's keys follow it to the thread its first message created. */
+export function moveNewThreadSecrets(threadKey: string): void {
+  keys.moveScope(secretScopeForRawDraftKey(null), secretScopeForRawDraftKey(threadKey));
 }
 
 /**
- * Clears isolated secrets for a thread/bot draft scope (called on send, stash, history recall).
+ * Saving an edited message sends only the names of its keys, so the keys move to the thread, where a card can still ask
+ * for them. Other edit surfaces have no thread, and their keys are forgotten.
  */
-export function clearIsolatedSecretsForDraft(rawDraftKey: string | null | undefined): void {
-  clearIsolatedSecretsForScope(secretScopeForRawDraftKey(rawDraftKey));
+export function keepSecretsOfEdit(editScope: string): void {
+  const identity = editScope.startsWith("edit:") ? editScope.slice("edit:".length) : "";
+  const kind = ["thread:", "side:"].find((prefix) => identity.startsWith(prefix));
+  const threadKey = kind ? identity.slice(kind.length, identity.lastIndexOf(":")) : "";
+  if (threadKey === "" || threadKey === "new") keys.clearScope(editScope);
+  else keys.moveScope(editScope, secretScopeForRawDraftKey(threadKey));
+}
+
+/** Call when a card has delivered this value, so the composer stops holding a copy. */
+export function forgetDeliveredSecret(threadKey: string, value: string): void {
+  keys.forgetValue(secretScopeForRawDraftKey(threadKey), value);
 }
 
 export interface VaultChipOutcome {
@@ -234,121 +206,71 @@ export interface VaultChipOutcome {
   readonly errorMessage?: string | undefined;
 }
 
+interface VaultOptions {
+  readonly description: string;
+  /** Shown when the vault already has this name. The person renames the key; a second name is never picked for them. */
+  readonly nameTakenMessage?: ((name: string) => string) | undefined;
+  readonly onReplacePlaceholder: PlaceholderReplacer;
+  readonly isScopeStillActive?: () => boolean;
+}
+
 /**
- * Saves one isolated secret to ManagedSecretsVault via `store.createSecret`.
- * On success: immediately scrubs RAM, marks chip vaulted, and replaces its placeholder with `vault:<name>`.
- * On failure or `already_exists` exhaustion: preserves the raw value in RAM so the user can retry or dismiss.
+ * Saves one key to the vault. On success the value is forgotten and its placeholder becomes `vault:<name>`.
+ * On failure the value stays, so the person can retry, rename or remove it.
  */
 export async function vaultIsolatedSecret(
   scopeKey: string,
   chipId: string,
   store: SecretsStorePort,
-  options: {
-    readonly description: string;
-    readonly onReplacePlaceholder: PlaceholderReplacer;
-    readonly isScopeStillActive?: () => boolean;
-  },
+  options: VaultOptions,
 ): Promise<VaultChipOutcome> {
-  if (inFlightVaultIds.has(chipId)) return { ok: false };
   const chip = getIsolatedSecretChips(scopeKey).find((item) => item.id === chipId);
-  const rawValue = rawSecretsById.get(chipId);
-  if (!chip || chip.status === "vaulted" || rawValue === undefined) {
-    return { ok: false };
-  }
-
-  inFlightVaultIds.add(chipId);
-  updateChipInScope(scopeKey, chipId, (current) => ({
-    ...current,
-    status: "vaulting",
-    errorMessage: undefined,
-  }));
-
+  const value = keys.beginSave(scopeKey, chipId);
+  if (!chip || value === null) return { ok: false };
+  const fail = (errorMessage: string): VaultChipOutcome => {
+    keys.finishSave(scopeKey, chipId, { errorMessage });
+    return { ok: false, errorMessage };
+  };
   try {
-    let lastError = "";
-    for (let attempt = 0; attempt < MAX_VAULT_SUFFIX_ATTEMPTS; attempt += 1) {
-      // Stop immediately if the chip was dismissed or scrubbed while a previous attempt was in flight.
-      if (!rawSecretsById.has(chipId)) {
-        return { ok: false };
-      }
-      const candidateName = attempt === 0 ? chip.suggestedName : `${chip.suggestedName}_${attempt + 1}`;
-      const result = await store.createSecret({
-        name: candidateName,
-        scope: "global",
-        description: options.description,
-        value: rawValue,
-      });
-
-      if (result.ok) {
-        const savedName = result.entry?.name ?? candidateName;
-        const vaultRef = `vault:${savedName}`;
-        // Always scrub RAM immediately once stored in the host vault.
-        rawSecretsById.delete(chipId);
-
-        const stillPresent = getIsolatedSecretChips(scopeKey).some((item) => item.id === chipId);
-        if (stillPresent) {
-          updateChipInScope(scopeKey, chipId, (current) => ({
-            ...current,
-            suggestedName: savedName,
-            status: "vaulted",
-            vaultRef,
-            errorMessage: undefined,
-          }));
-          if (!options.isScopeStillActive || options.isScopeStillActive()) {
-            options.onReplacePlaceholder(chip.placeholder, vaultRef);
-          }
-        }
-        return { ok: true, vaultRef };
-      }
-
-      lastError = result.message;
-      if (result.code !== "already_exists") {
-        break;
-      }
+    const result = await store.createSecret({
+      name: chip.suggestedName,
+      scope: "global",
+      description: options.description,
+      value,
+    });
+    if (!result.ok) {
+      const taken = result.code === "already_exists" ? options.nameTakenMessage?.(chip.suggestedName) : undefined;
+      return fail(taken ?? result.message);
     }
-
-    // Preserve rawValue in RAM on failure so user can retry, dismiss, or unmask intentionally.
-    updateChipInScope(scopeKey, chipId, (current) => ({
-      ...current,
-      status: "error",
-      errorMessage: lastError,
-    }));
-    return { ok: false, errorMessage: lastError };
+    const vaultRef = `vault:${result.entry?.name ?? chip.suggestedName}`;
+    const saved = keys.finishSave(scopeKey, chipId, { savedRef: vaultRef });
+    if (saved && (!options.isScopeStillActive || options.isScopeStillActive())) {
+      options.onReplacePlaceholder(chip.placeholder, vaultRef);
+    }
+    return { ok: true, vaultRef };
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    updateChipInScope(scopeKey, chipId, (current) => ({
-      ...current,
-      status: "error",
-      errorMessage: message,
-    }));
-    return { ok: false, errorMessage: message };
-  } finally {
-    inFlightVaultIds.delete(chipId);
+    return fail(error instanceof Error ? error.message : String(error));
   }
 }
 
-/**
- * Sequentially vaults every unvaulted (`isolated` or `error`) secret chip in `scopeKey`.
- */
+/** Saves every undecided key in the scope, one after the other. */
 export async function vaultAllIsolatedSecrets(
   scopeKey: string,
   store: SecretsStorePort,
-  options: {
-    readonly description: string;
-    readonly onReplacePlaceholder: PlaceholderReplacer;
-    readonly isScopeStillActive?: () => boolean;
-  },
+  options: VaultOptions,
 ): Promise<{ readonly vaultedCount: number; readonly failedCount: number }> {
-  const candidates = getIsolatedSecretChips(scopeKey).filter(
-    (chip) => chip.status === "isolated" || chip.status === "error",
-  );
   let vaultedCount = 0;
   let failedCount = 0;
-
-  for (const chip of candidates) {
+  for (const chip of getIsolatedSecretChips(scopeKey)) {
+    if (chip.status !== "isolated" && chip.status !== "error") continue;
+    // A 1Password reference already points at a vault.
+    if (chip.ruleId === SECRET_REFERENCE_RULE_ID) continue;
     const outcome = await vaultIsolatedSecret(scopeKey, chip.id, store, options);
     if (outcome.ok) vaultedCount += 1;
     else failedCount += 1;
   }
-
   return { vaultedCount, failedCount };
 }
+
+/** Marks a chip that holds an `op://` reference instead of a value. */
+export const SECRET_REFERENCE_RULE_ID = "secret-reference";

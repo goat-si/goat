@@ -86,6 +86,7 @@ extension ThreadDetailViewModel {
             )
             return false
         }
+        guard ComposerSecretState.shared.allowsText(trimmed, in: SecretAnswerText.scope(plan.planID, in: "plan")) else { return false }
         requestKeyboardDismissal()
         sendErrorMessage = nil
         inFlightDecisionIDs.insert(plan.planID)

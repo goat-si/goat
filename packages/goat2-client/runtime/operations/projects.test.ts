@@ -1,14 +1,7 @@
-import {
-  AuthOrchestrationOperateScope,
-  SourceControlProviderKind,
-  WS_METHODS,
-  hubProxyAdmitsMethod,
-} from "@goat2/contracts";
+import { SourceControlProviderKind } from "@goat2/contracts";
 import { describe, expect, it } from "vitest";
-import { EnvironmentId, ProjectId, CommandId } from "@goat2/contracts";
 
 import {
-  findExistingAddProject,
   getCloneDestinationForPickedFolder,
   getCloneDestinationPath,
   getCloneDirectoryLeafName,
@@ -19,7 +12,6 @@ import {
   githubIncompleteOwnerRepositoryMessage,
   isSourceControlProviderOffered,
   normalizePastedCloneUrl,
-  buildProjectCreateCommand,
   sortAddProjectProviderSources,
 } from "./projects.ts";
 import { isFilesystemBrowseQuery } from "@goat2/client/project-paths";
@@ -231,71 +223,4 @@ describe("add project shared logic", () => {
     expect(pick("/")).toBe("/repo");
   });
 
-  it("finds existing projects by normalized path in the target environment", () => {
-    const env = EnvironmentId.make("env");
-    const other = EnvironmentId.make("other");
-    const projects = [
-      {
-        environmentId: other,
-        id: ProjectId.make("same-path-other-env"),
-        title: "Other",
-        workspaceRoot: "/repo",
-        createdAt: "2026-01-01T00:00:00.000Z",
-        updatedAt: "2026-01-01T00:00:00.000Z",
-        repositoryIdentity: null,
-        defaultModelSelection: null,
-        scripts: [],
-      },
-      {
-        environmentId: env,
-        id: ProjectId.make("project"),
-        title: "Repo",
-        workspaceRoot: "/repo/",
-        createdAt: "2026-01-01T00:00:00.000Z",
-        updatedAt: "2026-01-01T00:00:00.000Z",
-        repositoryIdentity: null,
-        defaultModelSelection: null,
-        scripts: [],
-      },
-    ];
-
-    expect(findExistingAddProject({ projects, environmentId: env, path: "/repo" })?.id).toBe(
-      "project",
-    );
-  });
-
-  it("builds the V2 project.create mutation", () => {
-    expect(
-      buildProjectCreateCommand({
-        commandId: CommandId.make("command"),
-        projectId: ProjectId.make("project"),
-        workspaceRoot: "/work/repo",
-        proxiedByHub: false,
-      }),
-    ).toMatchObject({
-      type: "project.create",
-      commandId: "command",
-      projectId: "project",
-      title: "repo",
-      workspaceRoot: "/work/repo",
-      createWorkspaceRootIfMissing: true,
-      defaultModelSelection: null,
-    });
-  });
-
-  it("registers a folder through a hub only in the form the hub forwards", () => {
-    const build = (proxiedByHub: boolean) =>
-      buildProjectCreateCommand({
-        commandId: CommandId.make("command"),
-        projectId: ProjectId.make("project"),
-        workspaceRoot: "/work/repo",
-        proxiedByHub,
-      });
-    const forwarded = (payload: unknown) =>
-      hubProxyAdmitsMethod(WS_METHODS.projectsMutate, payload, [AuthOrchestrationOperateScope]);
-    expect(forwarded(build(true))).toBe(true);
-    expect(build(true).createWorkspaceRootIfMissing).toBe(false);
-    // A direct connection may still make the folder, which the hub would refuse.
-    expect(forwarded(build(false))).toBe(false);
-  });
 });

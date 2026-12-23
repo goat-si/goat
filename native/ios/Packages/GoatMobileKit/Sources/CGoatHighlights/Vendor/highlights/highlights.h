@@ -1,1 +1,1 @@
-../../../../../../../../apps/mobile/modules/goat-highlights/Vendor/highlights/highlights.h
+../../../../../../../goat-highlights/Vendor/highlights/highlights.h

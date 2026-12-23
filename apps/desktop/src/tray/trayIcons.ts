@@ -43,25 +43,12 @@ export function drawActivityDot(base: Bitmap, color: DotColor): Bitmap {
   return { width, height, pixels };
 }
 
-
 // v1 trayIcons.ts:48-107; the native-image factory is supplied by Electron at the boundary.
 import type { NativeImage } from 'electron';
 export interface ImageFactory {
   createEmpty(): NativeImage;
   createFromDataURL(url: string): NativeImage;
   createFromBitmap(buffer: Buffer, options: {width: number; height: number; scaleFactor: number}): NativeImage;
-}
-export function menuIcon(factory: ImageFactory, dataUrl: string): NativeImage | undefined {
-  if (!dataUrl.length) return undefined;
-  try {
-    const source = factory.createFromDataURL(dataUrl);
-    if (source.isEmpty()) return undefined;
-    const image = factory.createEmpty();
-    for (const [pixels, scaleFactor] of [[16, 1], [32, 2]] as const) {
-      image.addRepresentation({scaleFactor, width: pixels, height: pixels, dataURL: source.resize({width: pixels, height: pixels}).toDataURL()});
-    }
-    return image;
-  } catch { return undefined; }
 }
 export function withActivityDot(factory: ImageFactory, image: NativeImage, color: DotColor, template: boolean): NativeImage {
   const result = factory.createEmpty();

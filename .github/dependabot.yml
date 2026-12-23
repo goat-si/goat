@@ -161,9 +161,6 @@ updates:
     commit-message:
       prefix: "chore(deps)"
     groups:
-      # First match wins, so the ABI-coupled mobile set is listed before the dependency-type groups.
-      expo-and-react-native:
-        patterns: ["expo", "expo-*", "@expo/*", "babel-preset-expo", "react-native", "react-native-*", "@react-native/*", "@react-native-*", "react", "react-dom"]
       dev-tooling:
         dependency-type: development
         update-types: [minor, patch]
@@ -174,45 +171,20 @@ updates:
       # Major bumps are deliberate, owner-led migrations.
       - dependency-name: "*"
         update-types: ["version-update:semver-major"]
-      # Expo SDK 58 / React Native 0.88 / React 19.3 move only as one manual SDK bump: pnpm-workspace.yaml pins about 80
-      # of these in overrides and patches several (patchedDependencies keys are exact versions).
-      - dependency-name: "expo"
-      - dependency-name: "expo-*"
-      - dependency-name: "@expo/*"
-      - dependency-name: "babel-preset-expo"
+      # React moves by hand: react, react-dom and their types share one catalog version.
       - dependency-name: "react"
       - dependency-name: "react-dom"
-      - dependency-name: "react-native"
-      - dependency-name: "@react-native/*"
-      - dependency-name: "react-native-*"
-        update-types: ["version-update:semver-major", "version-update:semver-minor"]
       - dependency-name: "@types/react"
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
       - dependency-name: "@types/react-dom"
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
-      # Worklets moves with the patched react-native-reanimated 4.7.1.
-      - dependency-name: "react-native-worklets"
-      # Local tarballs (apps/mobile/deps/*.tgz, file: specifiers).
-      - dependency-name: "react-native-screens"
-      - dependency-name: "react-native-enriched-markdown"
-      # Packages pnpm-workspace.yaml forces (overrides) or patches (patchedDependencies) at an exact version: a bump
-      # would be overridden or would orphan the patch. Update them by hand together with their patch.
-      - dependency-name: "react-native-gesture-handler"
-      - dependency-name: "react-native-reanimated"
-      - dependency-name: "react-native-keyboard-controller"
-      - dependency-name: "react-native-pdf-jsi"
-      - dependency-name: "react-native-webview"
-      - dependency-name: "react-native-svg"
-      - dependency-name: "react-native-image-viewing"
-      - dependency-name: "@react-native-ai/apple"
-      - dependency-name: "@react-native-menu/menu"
-      # Families whose members require each other at exact or tight versions, with one member pinned above.
-      - dependency-name: "@react-navigation/*"
       # effect follows goat-si/goat's catalog (pnpm-workspace.yaml) and @effect/* packages require matching versions.
       - dependency-name: "effect"
       - dependency-name: "@effect/*"
       # Pinned by packageExtensions for @effect/vitest.
       - dependency-name: "vite-plus"
+      # Packages pnpm-workspace.yaml forces (overrides) or patches (patchedDependencies) at an exact version: a bump
+      # would be overridden or would orphan the patch. Update them by hand together with their patch.
       - dependency-name: "@legendapp/list"
       - dependency-name: "@pierre/diffs"
       - dependency-name: "mdast-util-from-markdown"

@@ -21,7 +21,7 @@ import {
 import {
   resolveSettledThreadTimestamp,
   resolveThreadActivityTimestamp,
-} from "@goat2/client-runtime/state/thread-sort";
+} from "@goat2/client/thread-sort";
 import { type EnvironmentThreadSearchMatch } from "@goat2/client-runtime/state/thread-search";
 import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
 import {

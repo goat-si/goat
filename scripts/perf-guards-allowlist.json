@@ -3,11 +3,6 @@
   "guards": {
     "sqlite-wal-missing-pragmas": [
       {
-        "file": "apps/mobile/src/persistence/mobile-database.ts",
-        "site": "apps/mobile/src/persistence/mobile-database.ts#wal:makeAvailable>try:journal_size_limit",
-        "reason": "Pre-existing baseline (SQLite WAL open in makeAvailable>try missing PRAGMA journal_size_limit write)"
-      },
-      {
         "file": "crates/goat2-host-memory/src/memory/bot_notes/index.rs",
         "site": "crates/goat2-host-memory/src/memory/bot_notes/index.rs#wal:open_and_init_db:journal_size_limit",
         "reason": "Pre-existing baseline (SQLite WAL open in fn open_and_init_db missing PRAGMA journal_size_limit write)"
@@ -90,79 +85,7 @@
         "reason": "Pre-existing baseline (Use octet_length(...) instead of LENGTH(CAST(content AS BLOB)))"
       }
     ],
-    "mobile-unbounded-keepalive-atom": [
-      {
-        "file": "apps/mobile/src/features/goat-bot/keptPerComputerStore.ts",
-        "site": "apps/mobile/src/features/goat-bot/keptPerComputerStore.ts#family:epochFamily#1",
-        "reason": "Pre-existing baseline (Unbounded Atom.keepAlive inside Atom.family retains every key for the mobile session)"
-      },
-      {
-        "file": "apps/mobile/src/features/goat-bot/keptPerComputerStore.ts",
-        "site": "apps/mobile/src/features/goat-bot/keptPerComputerStore.ts#family:flagFamily#1",
-        "reason": "Pre-existing baseline (Unbounded Atom.keepAlive inside Atom.family retains every key for the mobile session)"
-      },
-      {
-        "file": "apps/mobile/src/features/goat-bot/keptPerComputerStore.ts",
-        "site": "apps/mobile/src/features/goat-bot/keptPerComputerStore.ts#family:keptBotStampAtom#1",
-        "reason": "Pre-existing baseline (Unbounded Atom.keepAlive inside Atom.family retains every key for the mobile session)"
-      },
-      {
-        "file": "apps/mobile/src/features/goat-bot/keptPerComputerStore.ts",
-        "site": "apps/mobile/src/features/goat-bot/keptPerComputerStore.ts#family:keptFamily#1",
-        "reason": "Pre-existing baseline (Unbounded Atom.keepAlive inside Atom.family retains every key for the mobile session)"
-      },
-      {
-        "file": "apps/mobile/src/features/goat-bot/keptPerComputerStore.ts",
-        "site": "apps/mobile/src/features/goat-bot/keptPerComputerStore.ts#family:restartFamily#1",
-        "reason": "Pre-existing baseline (Unbounded Atom.keepAlive inside Atom.family retains every key for the mobile session)"
-      },
-      {
-        "file": "apps/mobile/src/state/composerDraftSelection.ts",
-        "site": "apps/mobile/src/state/composerDraftSelection.ts#family:composerDraftSelectionAtom#1",
-        "reason": "Pre-existing baseline (Unbounded Atom.keepAlive inside Atom.family retains every key for the mobile session)"
-      },
-      {
-        "file": "apps/mobile/src/state/threads.ts",
-        "site": "apps/mobile/src/state/threads.ts#family:cachedShellSnapshotAtom#1",
-        "reason": "Pre-existing baseline (Unbounded Atom.keepAlive inside Atom.family retains every key for the mobile session)"
-      },
-      {
-        "file": "apps/mobile/src/state/threads.ts",
-        "site": "apps/mobile/src/state/threads.ts#family:shellReadGeneration#1",
-        "reason": "Pre-existing baseline (Unbounded Atom.keepAlive inside Atom.family retains every key for the mobile session)"
-      }
-    ],
     "sort-comparator-date-parse": [
-      {
-        "file": "apps/mobile/src/features/agent-awareness/localAgentActivity.ts",
-        "site": "apps/mobile/src/features/agent-awareness/localAgentActivity.ts#sort:buildLocalAgentActivity:sort#1",
-        "reason": "Pre-existing baseline (Date.parse() inside .sort() comparator (pre-parse timestamps before sorting))"
-      },
-      {
-        "file": "apps/mobile/src/features/board/boardPresentation.ts",
-        "site": "apps/mobile/src/features/board/boardPresentation.ts#sort:mobileChannelTabs:sort#1",
-        "reason": "Pre-existing baseline (Date.parse() inside .sort() comparator (pre-parse timestamps before sorting))"
-      },
-      {
-        "file": "apps/mobile/src/features/pull-requests/pullRequestStack.ts",
-        "site": "apps/mobile/src/features/pull-requests/pullRequestStack.ts#sort:savedPullRequestStack:sort#1",
-        "reason": "Pre-existing baseline (Date.parse() inside .sort() comparator (pre-parse timestamps before sorting))"
-      },
-      {
-        "file": "apps/mobile/src/features/pull-requests/pullRequestStack.ts",
-        "site": "apps/mobile/src/features/pull-requests/pullRequestStack.ts#sort:savedPullRequestStack>layers:sort#1",
-        "reason": "Pre-existing baseline (Date.parse() inside .sort() comparator (pre-parse timestamps before sorting))"
-      },
-      {
-        "file": "apps/mobile/src/features/terminal/NewTerminalSheet.tsx",
-        "site": "apps/mobile/src/features/terminal/NewTerminalSheet.tsx#sort:NewTerminalLauncher>chatsOn:sort#1",
-        "reason": "Pre-existing baseline (Date.parse() inside .sort() comparator (pre-parse timestamps before sorting))"
-      },
-      {
-        "file": "apps/mobile/src/features/threads/threadListV2.ts",
-        "site": "apps/mobile/src/features/threads/threadListV2.ts#sort:buildThreadListV2Items:sort#1",
-        "reason": "Pre-existing baseline (Date.parse() inside .sort() comparator (pre-parse timestamps before sorting))"
-      },
       {
         "file": "apps/web/src/agents/V1AgentsDetailsSection.tsx",
         "site": "apps/web/src/agents/V1AgentsDetailsSection.tsx#sort:V1AgentsDetailsSection:sort#1",
@@ -327,18 +250,6 @@
       }
     ],
     "uniffi-strong-self-listener": [],
-    "rpc-protocol-racefirst-pull": [],
-    "mobile-unpaused-setinterval": [
-      {
-        "file": "apps/mobile/src/components/ui/useSecretReveal.ts",
-        "site": "apps/mobile/src/components/ui/useSecretReveal.ts#interval:useSecretReveal>useEffect[()=>{setNowMs(Date.now());}@1000]#1",
-        "reason": "Pre-existing baseline (Unpaused setInterval in mobile code; use useForegroundInterval/useFocusedForegroundInterval or pause on AppState background)"
-      },
-      {
-        "file": "apps/mobile/src/features/voice-input/VoiceInputProvider.tsx",
-        "site": "apps/mobile/src/features/voice-input/VoiceInputProvider.tsx#interval:useVoiceInputRuntime>useEffect[sampleRecording@VOICE_METER~e58b50e5]#1",
-        "reason": "Pre-existing baseline (Unpaused setInterval in mobile code; use useForegroundInterval/useFocusedForegroundInterval or pause on AppState background)"
-      }
-    ]
+    "rpc-protocol-racefirst-pull": []
   }
 }

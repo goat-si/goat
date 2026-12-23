@@ -243,13 +243,13 @@ NodeTest.test("validateReleaseGates refuses missing or incomplete CI runs", asyn
       REQUIRED_CI_JOBS.map((name) => ({
         name,
         status: "completed",
-        conclusion: name === "Mobile" ? "failure" : "success",
+        conclusion: name === "Web browser" ? "failure" : "success",
       })),
   });
   await NodeAssert.rejects(
     () =>
       validateReleaseGates({ sha: TARGET_SHA, channel: "nightly", dryRun: false }, failedJob.ports),
-    /missing passing required job\(s\): Mobile/,
+    /missing passing required job\(s\): Web browser/,
   );
 
   const missingJob = makePassingPorts({
@@ -721,7 +721,7 @@ NodeTest.test("validateReleaseGates rejects a green fast-only push run and point
     () => validateReleaseGates({ sha: TARGET_SHA, channel: "nightly", dryRun: false }, fastOnly.ports),
     (error: unknown) => {
       const message = error instanceof Error ? error.message : String(error);
-      NodeAssert.match(message, /missing passing required job\(s\): Rust, Cross-platform, Pen \(Go\), Web & Desktop, Web browser, Mobile\./);
+      NodeAssert.match(message, /missing passing required job\(s\): Rust, Cross-platform, Pen \(Go\), Web & Desktop, Web browser\./);
       NodeAssert.ok(message.includes(FULL_CI_HINT), message);
       NodeAssert.match(message, /scripts\/ci-full\.sh/);
       return true;

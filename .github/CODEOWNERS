@@ -7,7 +7,7 @@
 /crates/goat2-secret-redaction/ @lidge-jun
 /crates/goat2-host-ws/src/account_* @lidge-jun
 /apps/web/src/auth/ @lidge-jun
-/apps/mobile/src/features/cloud/ @lidge-jun
+/native/goat-pen-rs/ @lidge-jun
 /.github/ @lidge-jun
 /scripts/goat2-release.ts @lidge-jun
 /scripts/lane-merge.sh @lidge-jun

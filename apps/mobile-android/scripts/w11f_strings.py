@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Wave 11F string resources from RN catalogs.
 
+The React Native sources are archived (tag archive-rn-mobile-legacy-20261223). Unpack them and set RN_SRC first:
+       git archive archive-rn-mobile-legacy-20261223 apps/mobile/src | tar -x -C <dir>; export RN_SRC=<dir>/apps/mobile/src
 Usage: w11f_strings.py <spec.tsv> <android-res-dir> <file-stem>
        w11f_strings.py --english-only <spec.tsv> <android-res-dir> <file-stem>
 --english-only: for RN copy that RN never wraps in gt() and so shows in English in every locale. Each line is
-"<resource_name>\t<RN English exactly>\t<RN file path under apps/mobile/src, or a repo path starting with packages/>"; the tool checks the English text
+"<resource_name>\t<RN English exactly>\t<RN file path under RN_SRC, or a repo path starting with packages/>"; the tool checks the English text
 appears verbatim in that RN file and writes values/<stem>.xml only (Android then falls back to English, as RN does).
 spec.tsv: one line per string, "<resource_name>\t<RN English exactly>".
 Writes <res>/values/<stem>.xml and values-{de,es,fr,ja,ko,pt-rBR,ru,zh}/<stem>.xml with RN's translations.
@@ -34,8 +36,14 @@ def convert(text, order):
         return "%%%d$s" % (order.index(name) + 1)
     return re.sub(r"\{([A-Za-z0-9_]+)\}", sub, out)
 
+def rn_source_dir():
+    path = os.environ.get("RN_SRC", "")
+    if not os.path.isdir(path):
+        sys.exit("w11f_strings.py: set RN_SRC to apps/mobile/src of tag archive-rn-mobile-legacy-20261223 (the comment at the top of this file has the command)")
+    return path
+
 def english_only(spec, res, stem):
-    rn_src = os.path.join(os.getcwd(), "apps/mobile/src")
+    rn_src = rn_source_dir()
     lines, missing = [], []
     for line in open(spec, encoding="utf-8"):
         line = line.rstrip("\n")
@@ -43,7 +51,7 @@ def english_only(spec, res, stem):
             continue
         name, english, rn_file = line.split("\t", 2)
         rel = rn_file.split(":")[0]
-        path = os.path.join(os.getcwd(), rel) if rel.startswith(("packages/", "apps/")) else os.path.join(rn_src, rel)
+        path = os.path.join(os.getcwd(), rel) if rel.startswith("packages/") else os.path.join(rn_src, rel)
         if not os.path.isfile(path) or english not in open(path, encoding="utf-8").read():
             missing.append(f"{name}\t{english}\t{rn_file}")
             continue
@@ -68,7 +76,7 @@ def main():
         english_only(*sys.argv[2:5])
         return
     spec, res, stem = sys.argv[1:4]
-    root = os.environ.get("RN_TRANSLATIONS", os.path.join(os.getcwd(), "apps/mobile/src/i18n/translations"))
+    root = os.path.join(rn_source_dir(), "i18n/translations")
     cats = {loc: json.load(open(os.path.join(root, f"{rn}.json"), encoding="utf-8")) for loc, rn in LOCALES.items()}
     en = json.load(open(os.path.join(root, "en.json"), encoding="utf-8"))
     rev = {}

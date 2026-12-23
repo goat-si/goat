@@ -25,8 +25,8 @@ concurrency:
 jobs:
   ui-screenshot:
     name: UI screenshot
-    # Every base branch: the native rule applies on any base, and assess() keeps the web, desktop and RN mobile rules
-    # to pull requests into goat2. A Dependabot PR skips until a maintainer adds ci:run or ci:full, and always while
+    # Every base branch: the native rule applies on any base, and assess() keeps the web and desktop rules to pull
+    # requests into goat2. A Dependabot PR skips until a maintainer adds ci:run or ci:full, and always while
     # DEPENDABOT_PAUSED is 'true' (dependabot-policy.yml closes it).
     if: ${{ !(github.event.pull_request.user.login == 'dependabot[bot]' && (vars.DEPENDABOT_PAUSED == 'true' || (!contains(github.event.pull_request.labels.*.name, 'ci:run') && !contains(github.event.pull_request.labels.*.name, 'ci:full')))) }}
     # Always runs on hosted ubuntu-latest (never lidge) so self-hosted slots stay reserved for CI lane=full and heavy jobs.
@@ -55,7 +55,7 @@ jobs:
             const files = await github.paginate(github.rest.pulls.listFiles, { ...params, per_page: 100 });
             const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number: pull_number, per_page: 100 });
             const last = (await github.rest.pulls.get(params)).data;
-            // Mobile and native evidence must be a scripts/pr-evidence-upload.sh asset for this head that exists.
+            // Native evidence must be a scripts/pr-evidence-upload.sh asset for this head that exists.
             const headSha = last.head.sha;
             let mobileEvidence = false;
             for (const asset of headEvidenceAssets(last.body, { repo: `${owner}/${repo}`, number: pull_number, headSha })) {
@@ -81,8 +81,7 @@ jobs:
               number: pull_number,
             });
             if (result) {
-              // missing_mobile_simulator_screenshot asks for an iOS Simulator boot past the splash screen;
-              // missing_native_screenshot for Light and Dark captures of the changed native screen.
+              // missing_native_screenshot asks for Light and Dark captures of the changed native screen.
               const { heading, reason } = evidenceMessage(result);
               await core.summary.addHeading(heading).addRaw(reason).write();
               core.setFailed(`${heading}: ${reason}`);

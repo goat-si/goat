@@ -10,6 +10,8 @@ final class GoatBotComposerTriggerState {
     var addressedGeneration: Int = -1
     var unknownHandle: String?
     var unknownHandleDraftText: String = ""
+    /// What the person chose for the last send. The key warning goes on with it.
+    var lastFollowUp: ComposerFollowUpBehavior?
 }
 
 @MainActor
@@ -169,10 +171,13 @@ extension GoatBotFullViewModel {
     /// and hand-typed leading `@handle` validation (refusing unknown handles instead of misrouting).
     public func sendWithComposerTriggers() { sendWithComposerTriggers(followUp: nil) }
 
+    func sendAfterKeyWarning() { sendWithComposerTriggers(followUp: triggerState.lastFollowUp) }
+
     func sendWithComposerTriggers(followUp: ComposerFollowUpBehavior?) {
         let trimmed = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
         let recipient = addressedBotTarget
         let state = triggerState
+        state.lastFollowUp = followUp
         if recipient == nil, interceptsClear(trimmed) {
             composerText = ""
             state.unknownHandle = nil
@@ -218,6 +223,7 @@ extension GoatBotFullViewModel {
 
     /// The host writes a message to another bot into that bot's chat only, so its row leaves this one once it is sent.
     private func sendAddressed(_ text: String, to target: GoatBotComposerTarget) {
+        guard ComposerSecretState.shared.allowsText(composerText.trimmingCharacters(in: .whitespacesAndNewlines), in: secretScope) else { return }
         guard !text.isEmpty || !attachments.isEmpty, enqueueMessage(text, attachments: attachments, to: target) else { return }
         composerText = ""
         attachments = []

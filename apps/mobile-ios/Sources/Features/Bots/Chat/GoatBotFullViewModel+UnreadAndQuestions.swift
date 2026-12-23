@@ -295,11 +295,21 @@ extension GoatBotFullViewModel {
         questionErrors[requestID] = nil
     }
 
+    func questionSecretScope(_ requestID: String) -> String { SecretAnswerText.scope(requestID, in: secretScope) }
+
+    /// The typed answers of a card with each key replaced by its name.
+    func hideKeysInQuestion(_ requestID: String) {
+        questionDrafts[requestID] = questionDrafts[requestID]?.mapValues {
+            ThreadUserInputDraftAnswer(selectedOptionValues: $0.selectedOptionValues, customAnswer: SecretAnswerText.withoutKeys($0.customAnswer))
+        }
+    }
+
     public func submitQuestion(_ request: GoatBotQuestionRequest) async {
         guard canRespond(to: request),
               let answers = resolvedQuestionAnswers(for: request),
               let bot,
-              let chatID else {
+              let chatID,
+              SecretAnswerText.allows(answers, in: questionSecretScope(request.requestID)) else {
             return
         }
         let requestID = request.requestID
