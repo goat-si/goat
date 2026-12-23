@@ -172,6 +172,7 @@ fn sanitize_err(raw: &str, secrets: &[&str]) -> String {
         secrets,
     )
 }
+
 pub async fn refresh_slack_oauth_token(
     client: &reqwest::Client,
     endpoint_url: &str,
