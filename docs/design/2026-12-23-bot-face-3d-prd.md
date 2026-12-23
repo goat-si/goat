@@ -31,7 +31,7 @@ Not in this work: `apps/mobile` (being removed), the app icon and brand mark (st
 - Winking, sad, happy and sleeping eyes never change size.
 
 ### 3.2 Head
-- At rest the face matches today's web art for every state (`goatBotSplitEyeArt` and `apps/web/src/face/faceArt.ts`). iOS and Android move to that art. The sleeping rest picture keeps today's single z mark. Pixel difference against the current art is at most 0.5 percent of the filled area.
+- At rest the face matches today's web art for every state (`goatBotSplitEyeArt` and `apps/web/src/face/faceArt.ts`). iOS and Android move to that art. The one exception is sleeping, see 3.4. Pixel difference against the current art is at most 0.5 percent of the filled area.
 - The eyes lie on a ball. Turned away, they pass the edge and disappear. The engine clips every eye contour to the body outline.
 - GOAT's horns and ears are solid parts. They pass in front of and behind the head. Ears lag and flap when the head moves, jumps or lands.
 - Member shapes are treated as a puffed-up outline with a depth of 0.8 of their width. Turning narrows them, and the back shows the mirrored outline. Shapes without ears get no ear motion.
@@ -60,7 +60,7 @@ Member bots replace headbutt with nod and ear flick with a quick shiver.
 | waiting | Hops once to call, then tilts and nods while it waits |
 | finished | Hops, then spins once if no full turn happened in the last 15 s. Goes to idle after the current 4 s window |
 | failed | Ears droop, head goes down with one slow shake, then still |
-| sleeping | Head low. Breathes twice with rising z marks (about 10 s), then stays still. An ear flick or shiver about once a minute |
+| sleeping | No z marks (owner decision, 2026-12-23). The face itself sleeps: eyelids closed in a downward curve, head tilted 6 degrees and lowered 9, body slightly settled, ears hanging. It breathes twice (about 10 s), then stays still. An ear flick or shiver about once a minute. At 56 px and up a small round mouth opens and closes with the breaths. Captures: `reference/sleep.png`, rows A and B |
 | connecting | Half-closed eyes, still |
 
 - Each state draws moves from a shuffled bag, so the same move never repeats back to back. The bot id seeds the order, so two bots do not move together. The seed is FNV-1a (32 bit) over the UTF-16 units of the id, and 1 when the result is 0.
@@ -131,7 +131,6 @@ interface FaceFrame {                   // units of the 2 2 20 20 box
   transform: [number, number, number, number, number, number];
   layers: { role: "back" | "body" | "eyes" | "front" | "near"; opacity: number; points: Float32Array; ends: Uint16Array }[];
   lift: number;                         // height above the ground, for the shadow
-  sleepMarks: { x: number; y: number; opacity: number }[];
 }
 ```
 
@@ -148,7 +147,6 @@ Painting, the same on every client:
 | near | #30333A in light, #C3C9D4 in dark, with the layer's opacity | White at 12 percent times the layer's opacity | Not used |
 | Lower sheen | Once, clipped to back, body and front joined as one path | Same | As today |
 | Ground shadow (hero) | Ellipse at (12, 21.2). Does not follow the transform, shrinks and fades with `lift` | Same | As today |
-| z marks | The z shape from the rig, stroke 1, at each mark's position and opacity | Same | Same |
 | Needs-you dot | Drawn by the client at today's place. Does not follow the transform | Same | Same |
 
 Up to 20 px stays one flat colour. Paint the sheen and the custom-colour highlight once over the joined outline, after front and near, and never over the eyes.
@@ -176,7 +174,7 @@ Every place that draws a face:
 
 One moving face per screen, chosen by the current arbiter. A face moves only while it is on screen, the app is active and reduced motion is off. Reduced motion shows `rest()`. State changes swap the eyes inside a blink, which replaces the 150 ms fade. No spinner next to a face. No circle behind a face. No CSS filter.
 
-What changes in `docs/MOTION.md`: section 2.1 and 2.2 values, the 3.2 degree head limit, the transform-only rule, which now allows path updates for the one moving face, the single joined outline (now drawn as layers that join without gaps), the 150 ms fade, and the rule that a failed face never moves. The preview exception stays. The web lane rewrites those sections and the same rules in `DESIGN.md` and `.agents/skills/goat2/references/design-system.md`.
+What changes in `docs/MOTION.md`: section 2.1 and 2.2 values, the 3.2 degree head limit, the transform-only rule, which now allows path updates for the one moving face, the single joined outline (now drawn as layers that join without gaps), the 150 ms fade, the sleeping z mark, and the rule that a failed face never moves. The preview exception stays. The web lane rewrites those sections and the same rules in `DESIGN.md` and `.agents/skills/goat2/references/design-system.md`.
 
 ### 4.5 Budgets
 
@@ -205,7 +203,7 @@ Each lane opens one pull request, gets an independent review (two rounds at most
 
 ## 6. Acceptance
 
-1. Rest art: every state of GOAT and all 16 shapes is within 0.5 percent of today's art.
+1. Rest art: every state of GOAT and all 16 shapes is within 0.5 percent of today's art, except sleeping, which matches the new sleeping art.
 2. Golden: Rust and TypeScript replay every scripted case within 0.01 units and 0.1 degrees.
 3. Eyes: at a full look in the inspect move, the leading eye is taller than the other by at least 1.3 times, and the other eye's scale is exactly 1.
 4. Outline: over a full spin and flip of every shape, sampled at 60 frames per second, no eye point lies outside the body contour of the same frame by more than 0.05 units.
