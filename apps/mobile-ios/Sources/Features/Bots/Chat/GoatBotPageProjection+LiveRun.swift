@@ -3,10 +3,7 @@ import Foundation
 /// The run a chat's card says is active. The page of a long turn no longer has the line that started it
 /// (cardActiveRun, apps/web/src/timeline/timelineHelpers.tsx).
 struct GoatBotCardRun: Equatable, Sendable {
-    /// Stands for a run that an older or relaying computer does not name.
-    static let unnamed = "card-active-run"
-
-    let runID: String?
+    let runID: String
     /// The newest line the card knows.
     let appliedSeq: UInt64
 
@@ -17,10 +14,10 @@ struct GoatBotCardRun: Equatable, Sendable {
         if let oldest = seqs.min(), oldest > appliedSeq + 1 { return nil }
         let isOver = entries.contains { entry in
             guard (entry["type"] as? String)?.lowercased() == "run.finished" else { return false }
-            if let runID, let ended = GoatBotPageProjection.nonEmpty(entry["runId"]) { return ended == runID }
+            if let ended = GoatBotPageProjection.nonEmpty(entry["runId"]) { return ended == runID }
             return (LiveGoatCoreClientProjections.uint64Value(entry["seq"]) ?? .max) > appliedSeq
         }
-        return isOver ? nil : runID ?? Self.unnamed
+        return isOver ? nil : runID
     }
 }
 
@@ -40,10 +37,13 @@ extension GoatBotPageProjection {
             guard let item = entry["item"] as? [String: Any], let id = nonEmpty(item["id"]) else { continue }
             // A later run may use an id again.
             let runID = nonEmpty(entry["runId"]) ?? nonEmpty(item["runId"])
-            if runID == nil || runID == activeRunID || activeRunID == GoatBotCardRun.unnamed { completed.insert(id) }
+            if runID == nil || runID == activeRunID { completed.insert(id) }
         }
+        let oldestSeq = entries.compactMap { LiveGoatCoreClientProjections.uint64Value($0["seq"]) }.min() ?? 0
         var isRunning = false
-        for tool in items where [nil, activeRunID].contains(tool.runID) || activeRunID == GoatBotCardRun.unnamed {
+        for tool in items where [nil, activeRunID].contains(tool.runID) {
+            // One that completed before the page starts has its place there, not after the newest step.
+            if let seq = tool.completedSeq, seq < oldestSeq { continue }
             guard !completed.contains(tool.itemID), toolTypes.contains((nonEmpty(tool.item["type"]) ?? "").lowercased()) else { continue }
             let isOpen = tool.completedSeq == nil
             if isOpen { isRunning = true }

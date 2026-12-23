@@ -10,6 +10,10 @@ extension LiveGoatCoreClientBotSettingsStore {
             botChats.noteStream(root, environmentID: environmentID)
             return false
 
+        case "item_started":
+            botChats.messages.note(root, environmentID: environmentID)
+            return false
+
         case "terminal_output":
             guard let termID = Self.nonEmpty(root["terminalId"]) ?? Self.nonEmpty(root["id"]) else { return false }
             let subID = Self.nonEmpty(root["subId"])

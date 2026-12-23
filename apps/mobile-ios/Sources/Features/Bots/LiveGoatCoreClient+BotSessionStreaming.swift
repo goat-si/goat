@@ -20,7 +20,8 @@ extension LiveGoatCoreClient {
             let target: ConfirmedBotTarget
             do { target = try confirmedBotTarget(botID, thread: chatID) }
             catch { continuation.finish(throwing: error); return }
-            let feed = frames.botSettings.botChats.take(botID: botID, chatID: chatID) ?? botChatFeed(target, botID: botID, chatID: chatID)
+            let opened = frames.botSettings.botChats.take(botID: botID, chatID: chatID)
+            let feed = opened ?? botChatFeed(target, botID: botID, chatID: chatID)
             let reloads = GoatBotChatReloads { [weak self, weak feed] in
                 guard let self, let feed else { return true }
                 do {
@@ -34,14 +35,16 @@ extension LiveGoatCoreClient {
                 }
             }
             continuation.onTermination = { _ in feed.end() }
-            // The chat opened with a short page; the messages before it follow.
-            feed.attach(continuation, reloads: reloads, readsAtOnce: holdsShortBotPage(target, chatID: chatID))
+            // The chat opened with a short page; the messages before it follow. A load whose feed went to another load may have
+            // missed a change since its page.
+            let missedChanges = opened == nil && frames.botSettings.botChats.takeOverlap(botID: botID, chatID: chatID)
+            feed.attach(continuation, reloads: reloads, readsAtOnce: missedChanges || holdsShortBotPage(target, chatID: chatID))
         }
     }
 
     private func botChatFeed(_ target: ConfirmedBotTarget, botID: String, chatID: String) -> LiveBotChatFeed {
         LiveBotChatFeed(
-            botID: botID, chatID: chatID, target: target,
+            botID: botID, chatID: chatID, target: target, messages: frames.botSettings.botChats.messages,
             askForWhole: { [weak self] itemID in self?.askForWholeBotReply(botID: botID, chatID: chatID, itemID: itemID) ?? false }
         )
     }
@@ -57,12 +60,14 @@ extension LiveGoatCoreClient {
         return (try? bridge.sendRawText(socketID: socketID, text: frame)) != nil
     }
 
-    /// What the chat's card says about its run. A relayed chat's card comes from the computer that relays it.
+    /// The run that the chat's card names. The card's list status is wider: it is also "working" for a process that a finished
+    /// turn left running, and for a queued message. A computer that stopped writing reads as ready, whatever run it names. A
+    /// relayed chat's card comes from the computer that relays it.
     func botCardRun(_ target: ConfirmedBotTarget, chatID: String) -> GoatBotCardRun? {
         let key = HostScopedThreadID.format(environmentID: target.botEnvironmentID, threadID: chatID)
         guard let card = frames.lock.withLock({ frames.cardsByEnv[target.transportEnvironmentID]?[key] }),
-              card.activeRunID != nil || card.summary.runState == .running else { return nil }
-        return GoatBotCardRun(runID: card.activeRunID, appliedSeq: card.appliedSeq)
+              let runID = card.activeRunID, card.summary.status != .ready else { return nil }
+        return GoatBotCardRun(runID: runID, appliedSeq: card.appliedSeq)
     }
 
     /// The rows to expect after a page: a stand-in row for the reply keeps the id of the message it stands for, so the next

@@ -449,7 +449,7 @@ public struct GoatBotChatSnapshot: Sendable, Equatable {
     public let proposals: [GoatBotProposal]
     /// Whether this phone pairing holds `orchestration:operate` to resolve proposals (`P2-3`).
     public let canResolveProposals: Bool
-    public let liveStatus: GoatBotLivePhase?
+    public internal(set) var liveStatus: GoatBotLivePhase?
     public let turnRunning: Bool
     /// The unread proactive briefing; only the main bot's main chat has one.
     public let briefing: GoatBotBriefing?

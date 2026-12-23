@@ -26,10 +26,31 @@ computer and for one behind a Hub.
 - **Reads:** one at a time. Changes during a read ask for one more after it. After a failed read a change ends the wait early.
 - **Opening:** the chat listens before it asks for the first page and hands what arrived to the stream.
 - **Tools:** the running items that thread details already keep also count for the bot's status, until they complete.
-- **Card:** as on Web (`cardActiveRun`), with one addition: a page that continues without a gap after the card's newest line
+- **Card:** only a run that the card names counts, and not on a card whose computer stopped writing. The list status is wider: it
+  also says working for a process that a finished turn left running, and for a queued message. As on Web
+  (`cardActiveRun`), with one addition: a page that continues without a gap after the card's newest line
   and has no end of the run also counts. Web would show the bot idle until the next card.
+- **Finished replies:** a page that was asked for before a reply ended does not have it, so the chat keeps the reply until a later
+  page arrives. A reply that uses the id of an earlier message (older computers) gets a row of its own.
+- **Paused replies:** on opening a busy chat without text, the chat asks for the message that the computer named last. Nothing else
+  would show that text is missing.
 - **Closing words:** text the agent writes after it gave its answer is hidden on the page, so it is hidden live too.
 - Rust, Core, Navigation and Threads are unchanged.
+
+## Review
+
+Round 1 (independent, on `2bf0481452`): FAIL with one P1, three P2 and three P3. All seven are fixed, each with a test that fails on
+the reviewed sources.
+
+| Finding | Fix |
+| --- | --- |
+| P1: a finished chat stayed on Working for a left-over process or a queued message | the card counts only with a named run |
+| P2: Thinking under a reply that is being written | a page that gets the live reply says Working |
+| P2: a finished reply vanished behind an older page | kept until a page asked for after its end |
+| P2: a reused item id overwrote an earlier answer | the live reply gets its own row |
+| P3: a paused reply stayed cut off after a return | asks for the whole reply on opening |
+| P3: old tools came back as the newest step | tools from before the page are left out |
+| P3: two loads at once mixed up their events | a load takes only a feed whose page was read, or reads once more |
 
 ## Active Branches/SHAs
 

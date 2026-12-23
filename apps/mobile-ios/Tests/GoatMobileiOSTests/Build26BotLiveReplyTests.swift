@@ -162,6 +162,72 @@ final class Build26BotLiveReplyTests: XCTestCase {
         XCTAssertEqual(model.resyncCount, 0)
     }
 
+    /// The page was asked for before the reply ended, so it does not have it yet.
+    func testAnOlderPageKeepsTheFinishedReply() {
+        var reply = GoatBotLiveReply()
+        let model = chat()
+        reply.receive(piece("All done", at: 0), now: Date()).forEach(model.apply)
+        reply.receive(piece("", at: 8, final: true), now: Date()).forEach(model.apply)
+        reply.merge(page([row("old", "Before"), row("streaming-tail", "All", streaming: true)])).forEach(model.apply)
+        XCTAssertEqual(model.rows.map(\.text), ["Before", "All done"])
+        XCTAssertEqual(model.rows.last?.isStreaming, false)
+        reply.receive(piece("Next", at: 0, item: "m2"), now: Date()).forEach(model.apply)
+        reply.merge(page([row("old", "Before")])).forEach(model.apply)
+        XCTAssertEqual(model.rows.map(\.text), ["Before", "All done", "Next"])
+        // A page asked for after the end decides by itself.
+        reply.pageAsked()
+        reply.merge(page([row("old", "Before"), row("m1", "All done.")])).forEach(model.apply)
+        XCTAssertEqual(model.rows.map(\.text), ["Before", "All done.", "Next"])
+        XCTAssertEqual(model.resyncCount, 0)
+    }
+
+    /// The page is faster than the last pieces, which are still on their way through the phone.
+    func testTheLastPiecesAfterTheFinishedMessageAddNothing() {
+        var reply = GoatBotLiveReply()
+        let model = chat()
+        reply.receive(piece("All ", at: 0), now: Date()).forEach(model.apply)
+        reply.merge(page([row("m1", "All done")])).forEach(model.apply)
+        XCTAssertEqual(reply.receive(piece("done", at: 4), now: Date()), [])
+        XCTAssertFalse(reply.isIncomplete)
+        XCTAssertEqual(reply.receive(piece("", at: 8, final: true), now: Date()), [])
+        XCTAssertEqual(model.rows.map(\.text), ["All done"])
+        reply.receive(piece("Next", at: 0, item: "m2"), now: Date()).forEach(model.apply)
+        XCTAssertEqual(model.rows.map(\.text), ["All done", "Next"])
+    }
+
+    /// Older computers use an item id again in a later run. The earlier answer stays as it is.
+    func testAReplyNeverOverwritesAFinishedMessage() {
+        var reply = GoatBotLiveReply()
+        let model = chat()
+        reply.merge(page([row("m1", "First answer")])).forEach(model.apply)
+        reply.receive(piece("Second", at: 0), now: Date()).forEach(model.apply)
+        XCTAssertEqual(model.rows.map(\.text), ["First answer", "Second"])
+        reply.merge(page([row("m1", "First answer")])).forEach(model.apply)
+        reply.receive(piece(" answer", at: 6), now: Date()).forEach(model.apply)
+        XCTAssertEqual(model.rows.map(\.text), ["First answer", "Second answer"])
+        reply.receive(piece("", at: 13, final: true), now: Date()).forEach(model.apply)
+        reply.merge(page([row("m1", "First answer")])).forEach(model.apply)
+        XCTAssertEqual(model.rows.map(\.text), ["First answer", "Second answer"])
+        reply.pageAsked()
+        reply.merge(page([row("m1", "First answer"), row("m1:9", "Second answer")])).forEach(model.apply)
+        XCTAssertEqual(model.rows.map(\.text), ["First answer", "Second answer"])
+        XCTAssertEqual(model.resyncCount, 0)
+    }
+
+    func testAToolThatLeftThePageDoesNotComeBackAsTheNewestStep() {
+        func tool(_ id: String, completed seq: UInt64?) -> LiveRunningToolItem {
+            LiveRunningToolItem(
+                itemID: id, runID: "r", startedAt: nil, order: 1, completedSeq: seq, item: ["id": id, "type": "command_execution", "command": id]
+            )
+        }
+        let snapshot = GoatBotPageProjection.project(
+            pageJSON: #"{"lines":[{"seq":50,"type":"run.started","runId":"r","at":"2026-12-23T03:00:00Z"}]}"#, activeMarkdownOverride: nil,
+            botID: "b", chatID: "c", canOperate: true, runningItems: [tool("gone", completed: 20), tool("fresh", completed: 51), tool("open", completed: nil)]
+        )
+        guard case .steps(let line)? = snapshot.activityPlacement.trailing else { return XCTFail("No steps") }
+        XCTAssertEqual(line.steps.map(\.id), ["fresh", "open"])
+    }
+
     // MARK: - The card's run (B5)
 
     func testTheCardCountsOnlyWhileThePageDoesNotKnowBetter() {
@@ -176,9 +242,6 @@ final class Build26BotLiveReplyTests: XCTestCase {
         XCTAssertNil(card.openRunID(in: [entry(120), entry(204, "run.finished", run: "r2")]))
         XCTAssertEqual(card.openRunID(in: [entry(120, "run.finished", run: "r1"), entry(200)]), "r2")
         XCTAssertNil(card.openRunID(in: [entry(250), entry(300)]), "The end may be in the lines between")
-        let unnamed = GoatBotCardRun(runID: nil, appliedSeq: 200)
-        XCTAssertNotNil(unnamed.openRunID(in: [entry(120, "run.finished", run: "r1"), entry(200)]))
-        XCTAssertNil(unnamed.openRunID(in: [entry(120), entry(201, "run.finished", run: "r2")]))
     }
 
     // MARK: - Reads (B2)

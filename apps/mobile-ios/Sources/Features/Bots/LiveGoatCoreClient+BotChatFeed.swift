@@ -11,6 +11,7 @@ final class LiveBotChatFeed: @unchecked Sendable {
     let chatID: String
     /// Asks the computer for a reply from its start. False when there is no stream to ask on.
     private let askForWhole: @Sendable (_ itemID: String) -> Bool
+    private let messages: LiveBotOpenMessages
     private let lock = NSLock()
     /// The computers whose thread changes belong to this chat: the bot's own and the one that relays it.
     private var environmentIDs: [String]
@@ -25,12 +26,13 @@ final class LiveBotChatFeed: @unchecked Sendable {
     private var reloads: GoatBotChatReloads?
 
     init(
-        botID: String, chatID: String, target: LiveGoatCoreClient.ConfirmedBotTarget,
+        botID: String, chatID: String, target: LiveGoatCoreClient.ConfirmedBotTarget, messages: LiveBotOpenMessages,
         askForWhole: @escaping @Sendable (_ itemID: String) -> Bool
     ) {
         self.botID = botID
         self.chatID = chatID
         self.askForWhole = askForWhole
+        self.messages = messages
         environmentIDs = [target.transportEnvironmentID, target.botEnvironmentID]
         observer = NotificationCenter.default.addObserver(forName: .goatLiveThreadDidChange, object: nil, queue: nil) { [weak self] note in
             self?.receive(note.userInfo)
@@ -48,14 +50,25 @@ final class LiveBotChatFeed: @unchecked Sendable {
 
     // MARK: Pages
 
+    var isOpen: Bool { lock.withLock { hasPage } }
+
+    func pageAsked() { lock.withLock { reply.pageAsked() } }
+
     /// The first page, with the reply as it is now. What arrives from here on waits for the stream.
     func open(_ snapshot: GoatBotChatSnapshot) -> GoatBotChatSnapshot {
-        lock.withLock {
+        let (opened, hasText, environments) = lock.withLock { () -> (GoatBotChatSnapshot, Bool, [String]) in
             hasPage = true
             waiting = []
-            for case .snapshot(let merged) in reply.merge(snapshot) { return merged }
-            return snapshot
+            var opened = snapshot
+            for case .snapshot(let merged) in reply.merge(snapshot) { opened = merged }
+            return (opened, reply.itemID != nil, environmentIDs)
         }
+        // A reply that pauses while the chat is away sends nothing that would show its text is missing.
+        if !hasText, opened.turnRunning, !opened.hidesLiveReply, let itemID = messages.itemID(environmentIDs: environments, threadID: chatID),
+           !opened.rows.contains(where: { $0.id == itemID }), askForWhole(itemID) {
+            lock.withLock { asked = (itemID, .now) }
+        }
+        return opened
     }
 
     func deliver(_ snapshot: GoatBotChatSnapshot) {
@@ -116,6 +129,9 @@ final class LiveBotChatFeed: @unchecked Sendable {
             itemID: itemID?.isEmpty == false ? itemID : nil, offset: Self.number(info?["deltaOffsetUtf16"]).map { Int(clamping: $0) },
             text: text, isFinal: isFinal
         )
+        if let itemID = piece.itemID, !text.isEmpty {
+            messages.note(itemID, environmentID: lock.withLock { environmentIDs[1] }, threadID: chatID)
+        }
         let isMissingText = lock.withLock { () -> Bool in
             guard revision == 0 || revision > lastRevision else { return false }
             lastRevision = max(lastRevision, revision)
@@ -149,18 +165,52 @@ final class LiveBotChatFeed: @unchecked Sendable {
     private static func number(_ value: Any?) -> UInt64? { (value as? UInt64) ?? (value as? NSNumber)?.uint64Value }
 }
 
+/// The message each thread wrote last, as far as the phone heard. It may be finished by now.
+final class LiveBotOpenMessages: @unchecked Sendable {
+    private static let maxThreads = 64
+    private let lock = NSLock()
+    private var itemIDs: [String: String] = [:]
+
+    private static func key(_ environmentID: String, _ threadID: String) -> String { "\(environmentID)|\(threadID)" }
+
+    func note(_ itemID: String, environmentID: String, threadID: String) {
+        lock.withLock {
+            let key = Self.key(environmentID, threadID)
+            if itemIDs[key] == nil, itemIDs.count >= Self.maxThreads { itemIDs = [:] }
+            itemIDs[key] = itemID
+        }
+    }
+
+    /// "item_started": the computer tells about a message before its text, also while its chat is not on screen.
+    func note(_ frame: [String: Any], environmentID: String) {
+        guard let item = frame["item"] as? [String: Any], (item["type"] as? String)?.lowercased() == "assistant_message",
+              let itemID = LiveGoatCoreClientBotSettingsStore.nonEmpty(item["id"]),
+              let threadID = LiveGoatCoreClientBotSettingsStore.nonEmpty(frame["threadId"]) else { return }
+        let nodeID = LiveGoatCoreClientBotSettingsStore.nonEmpty((frame["machine"] as? [String: Any])?["nodeId"])
+        note(itemID, environmentID: nodeID ?? environmentID, threadID: threadID)
+    }
+
+    func itemID(environmentIDs: [String], threadID: String) -> String? {
+        lock.withLock { environmentIDs.reversed().lazy.compactMap { self.itemIDs[Self.key($0, threadID)] }.first }
+    }
+}
+
 /// The bot chats that wait for their stream, and the name the computer gave each open thread stream.
 final class LiveBotChatFeeds: @unchecked Sendable {
     private static let maxWaiting = 4
     private static let maxNames = 64
+    let messages = LiveBotOpenMessages()
     private let lock = NSLock()
     private var waiting: [LiveBotChatFeed] = []
+    /// Chats with a load that lost its feed to a later one.
+    private var overlapped: Set<String> = []
     private var names: [String: [String: String]] = [:]
 
     func hold(_ feed: LiveBotChatFeed) {
         let dropped = lock.withLock { () -> [LiveBotChatFeed] in
             let same = waiting.filter { $0.botID == feed.botID && $0.chatID == feed.chatID }
             waiting.removeAll { old in same.contains { $0 === old } }
+            if !same.isEmpty { overlapped.insert(Self.chatKey(feed.botID, feed.chatID)) }
             waiting.append(feed)
             let extra = waiting.prefix(max(0, waiting.count - Self.maxWaiting))
             waiting.removeFirst(extra.count)
@@ -169,12 +219,20 @@ final class LiveBotChatFeeds: @unchecked Sendable {
         dropped.forEach { $0.end() }
     }
 
+    /// The feed whose page was read. One that still loads belongs to a later load.
     func take(botID: String, chatID: String) -> LiveBotChatFeed? {
         lock.withLock {
-            guard let index = waiting.firstIndex(where: { $0.botID == botID && $0.chatID == chatID }) else { return nil }
+            guard let index = waiting.firstIndex(where: { $0.botID == botID && $0.chatID == chatID && $0.isOpen }) else { return nil }
             return waiting.remove(at: index)
         }
     }
+
+    /// True once after two loads of the chat ran at the same time: one of them has no feed, so it may have missed a change.
+    func takeOverlap(botID: String, chatID: String) -> Bool {
+        lock.withLock { overlapped.remove(Self.chatKey(botID, chatID)) != nil }
+    }
+
+    private static func chatKey(_ botID: String, _ chatID: String) -> String { "\(botID)|\(chatID)" }
 
     func drop(_ feed: LiveBotChatFeed) {
         lock.withLock { waiting.removeAll { $0 === feed } }
