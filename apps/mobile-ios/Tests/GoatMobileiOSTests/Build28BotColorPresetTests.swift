@@ -33,6 +33,16 @@ final class Build28BotColorPresetTests: XCTestCase {
         XCTAssertFalse(SettingsBotColorOption.isSame("clay", "zinc"))
     }
 
+    func testPickingTheSavedColourAgainSendsNothing() {
+        let saved = GoatBotMemberProfile(name: "Helper", color: "zinc")
+        var edited = saved
+        edited.color = SettingsBotColorOption.picked("#B4644A", saved: saved.color)
+        XCTAssertEqual((edited.changes(from: saved)["face"] as? [String: Any])?["color"] as? String, "#B4644A")
+        edited.color = SettingsBotColorOption.picked("#18181B", saved: saved.color)
+        XCTAssertEqual(edited.color, "zinc")
+        XCTAssertTrue(edited.changes(from: saved).isEmpty)
+    }
+
     func testTheThreePickersAskForThePresetAndCompareNoText() throws {
         let features = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Sources/Features")

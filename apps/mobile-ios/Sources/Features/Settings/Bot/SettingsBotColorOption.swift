@@ -27,4 +27,7 @@ struct SettingsBotColorOption {
     static func isSame(_ first: String?, _ second: String?) -> Bool {
         first.map(selection)?.lowercased() == second.map(selection)?.lowercased()
     }
+
+    /// What to save for a picked row. The saved colour picked again keeps its saved text, so it is not sent as a change.
+    static func picked(_ value: String, saved: String) -> String { isSame(value, saved) ? saved : value }
 }

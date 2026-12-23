@@ -128231,13 +128231,13 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Capacidades"
+            "value" : "Funciones"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Capacités"
+            "value" : "Fonctionnalités"
           }
         },
         "ja" : {
@@ -128290,13 +128290,13 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Apps"
+            "value" : "Aplicaciones"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Apps"
+            "value" : "Applications"
           }
         },
         "ja" : {
@@ -128314,7 +128314,7 @@
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Apps"
+            "value" : "Aplicativos"
           }
         },
         "ru" : {

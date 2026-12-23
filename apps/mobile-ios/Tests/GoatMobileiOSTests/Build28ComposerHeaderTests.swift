@@ -20,11 +20,11 @@ final class Build28ComposerHeaderTests: XCTestCase {
         let expected: [String: Set<String>] = [
             "en": ["Capabilities", "Skills", "Apps", "Threads", "Files & folders", "Models"],
             "de": ["Funktionen", "Skills", "Apps", "Threads", "Dateien und Ordner", "Modelle"],
-            "es": ["Capacidades", "Habilidades", "Apps", "Hilos", "Archivos y carpetas", "Modelos"],
-            "fr": ["Capacités", "Compétences", "Apps", "Fils", "Fichiers et dossiers", "Modèles"],
+            "es": ["Funciones", "Habilidades", "Aplicaciones", "Hilos", "Archivos y carpetas", "Modelos"],
+            "fr": ["Fonctionnalités", "Compétences", "Applications", "Fils", "Fichiers et dossiers", "Modèles"],
             "ja": ["機能", "スキル", "アプリ", "スレッド", "ファイルとフォルダー", "モデル"],
             "ko": ["기능", "스킬", "앱", "스레드", "파일 및 폴더", "모델"],
-            "pt-BR": ["Recursos", "Habilidades", "Apps", "Conversas", "Arquivos e pastas", "Modelos"],
+            "pt-BR": ["Recursos", "Habilidades", "Aplicativos", "Conversas", "Arquivos e pastas", "Modelos"],
             "ru": ["Возможности", "Навыки", "Приложения", "Треды", "Файлы и папки", "Модели"],
             "zh": ["功能", "技能", "应用", "线程", "文件和文件夹", "模型"],
         ]
@@ -59,7 +59,7 @@ final class Build28ComposerHeaderTests: XCTestCase {
         XCTAssertNil(ComposerTriggerMenuView.fallbackHeader(for: nil))
     }
 
-    func testTheCatalogKeepsEveryTextAndHasTheNewHeadersInNineLanguages() throws {
+    func testTheCatalogHasTheNewHeadersAndNineLanguagesForEveryText() throws {
         let texts = try Build27LiveStack.catalog()
         XCTAssertGreaterThanOrEqual(texts.count, 2_167, "2,161 of the Build 28 base and 6 headers")
         let languages = Set(GoatSupportedLocale.allCases.map(\.rawValue))

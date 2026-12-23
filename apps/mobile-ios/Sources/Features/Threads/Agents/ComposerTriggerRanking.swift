@@ -6,7 +6,7 @@ private let clearTokenCommands: Set<String> = ["model","status","board","usage-l
 private let mentionPrefixMap: [String: ComposerMentionPrefix] = ["bot":.bot,"bots":.bot,"capability":.capability,"capabilities":.capability,"skill":.skill,"skills":.skill,"app":.app,"apps":.app,"file":.file,"files":.file,"thread":.thread,"threads":.thread]
 private let kindPrior: [ComposerTriggerRowKind: Int] = [.bot:7,.capability:7,.skill:6,.app:4,.thread:3,.file:2,.model:1]
 
-/// The headers of the `@`, `$`, `/` and `#` menus. The ones the bot chat has too (`GoatBotSuggestTray`) use its words.
+/// The headers of the ranked menus. The ones the bot chat has too (`GoatBotSuggestTray`) use its words.
 enum ComposerTriggerHeader: CaseIterable {
     case bots, capabilities, skills, apps, threads, files, models, categories, commands, mentions, pullRequests, suggestions
 

@@ -27,12 +27,11 @@ struct GoatBotMemberEditorSheet: View {
         Binding(get: { editor.profile[keyPath: key] }, set: { value in viewModel.editMember { $0[keyPath: key] = String(value.prefix(limit)) } })
     }
 
-    /// Choosing the saved colour again brings back its saved text, so it is not sent as a change.
     private var colorChoice: Binding<String> {
         let saved = editor.source.profile.color
         return Binding(
             get: { SettingsBotColorOption.selection(editor.profile.color) },
-            set: { value in viewModel.editMember { $0.color = SettingsBotColorOption.isSame(value, saved) ? saved : value } }
+            set: { value in viewModel.editMember { $0.color = SettingsBotColorOption.picked(value, saved: saved) } }
         )
     }
 

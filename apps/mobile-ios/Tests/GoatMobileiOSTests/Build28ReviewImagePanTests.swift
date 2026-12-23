@@ -39,6 +39,33 @@ final class Build28ReviewImagePanTests: XCTestCase {
         XCTAssertEqual(gesture.panOffset.width, 184)
     }
 
+    func testADragThatOutlivesAPinchDoesNotJump() {
+        var gesture = ViewerGestureState()
+        gesture.setZoom(2)
+        gesture.updatePan(CGSize(width: 50, height: 0), viewportSize: page, fittedSize: fitted)
+        gesture.updatePinch(1.5, viewportSize: page, fittedSize: fitted)
+        ReviewCommentImageZoom.endPinch(&gesture)
+        gesture.updatePan(CGSize(width: 60, height: 0), viewportSize: page, fittedSize: fitted)
+        XCTAssertEqual(gesture.panOffset.width, 60, "the finger moved 60 points in all")
+    }
+
+    func testTurningThePhoneBringsTheImageBackInside() {
+        let screenshot = CGSize(width: 1_170, height: 2_532), portrait = CGSize(width: 393, height: 852)
+        var gesture = ViewerGestureState()
+        gesture.setZoom(2.5)
+        gesture.updatePan(
+            CGSize(width: 5_000, height: 5_000), viewportSize: portrait,
+            fittedSize: ReviewCommentImageZoom.fittedSize(image: screenshot, page: portrait)
+        )
+        gesture.endPan()
+        XCTAssertGreaterThan(gesture.panOffset.width, 200)
+        ReviewCommentImageZoom.keepEdges(&gesture, image: screenshot, page: CGSize(width: 852, height: 393))
+        XCTAssertEqual(gesture.zoomScale, 2.5)
+        XCTAssertEqual(gesture.panOffset.width, 0, "454 points of width fit the page")
+        XCTAssertEqual(gesture.panOffset.height, 294.75, accuracy: 0.01)
+        XCTAssertEqual(gesture.basePan, gesture.panOffset)
+    }
+
     func testAtNormalSizeTheDragIsOffAndNothingMoves() {
         var gesture = ViewerGestureState()
         XCTAssertEqual(MediaViewerPan.imagePanMask(isZoomed: gesture.isZoomed), .subviews)

@@ -178,6 +178,10 @@ private struct ReviewCommentZoomableAttachmentPage: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .contentShape(Rectangle())
             .accessibilityLabel(attachment.filename)
+            // Turning the phone or resizing the window moves the edges.
+            .onChange(of: page) { _, page in
+                ReviewCommentImageZoom.keepEdges(&gesture, image: decoded.size, page: page)
+            }
             .gesture(
                 MagnifyGesture()
                     .updating($isPinchActive) { _, active, _ in active = true }
@@ -239,7 +243,18 @@ enum ReviewCommentImageZoom {
     }
 
     static func endPinch(_ gesture: inout ViewerGestureState) {
+        let dragStart = gesture.isPanning ? gesture.basePan : nil
         if gesture.endPinchNeedsReset() || gesture.zoomScale <= smallestZoom { gesture.resetZoom() }
+        // A finger that stays down after the pinch reports its whole way again, so it still counts from where it began.
+        if gesture.isZoomed, let dragStart { gesture.basePan = dragStart }
+    }
+
+    /// Moves a zoomed image back inside a page of another size.
+    static func keepEdges(_ gesture: inout ViewerGestureState, image: CGSize, page: CGSize) {
+        gesture.panOffset = ImageLightboxPhysics.clampedPanOffset(
+            gesture.panOffset, zoomScale: gesture.zoomScale, viewportSize: page, fittedContentSize: fittedSize(image: image, page: page)
+        )
+        gesture.basePan = gesture.panOffset
     }
 }
 
