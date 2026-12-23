@@ -137,29 +137,6 @@
       ],
       "features": "src/features/"
     },
-    "mobile": {
-      "dir": "apps/mobile",
-      "scan": [
-        "src/",
-        "modules/",
-        "index.ts"
-      ],
-      "kit": [
-        "src/lib/",
-        "src/components/",
-        "src/state/",
-        "src/i18n/",
-        "src/native/",
-        "src/connection/",
-        "src/persistence/",
-        "src/types/",
-        "src/perf/",
-        "modules/",
-        "assets/",
-        "generated-uniwind-"
-      ],
-      "features": "src/features/"
-    },
     "desktop": {
       "dir": "apps/desktop",
       "scan": [

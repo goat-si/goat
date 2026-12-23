@@ -1,7 +1,10 @@
 import * as DateTime from "effect/DateTime";
 import { ProviderInstanceId, RunId, ThreadId, TurnItemId, type Handoff } from "@goat2/contracts";
 import { PHONE_HANDOFF_PATH } from "../components/chat/HandoffCard.tsx";
-import type { SecretRequestTurnItem } from "../components/chat/SecretRequestCard.tsx";
+import type { MachineRef } from "@goat2/contracts-rs";
+import { readSecretRequestExtras, type SecretRequestExtras } from "@goat2/client/secret-request-extras";
+import { secretRequestOrigin } from "@goat2/client/secret-request-presentation";
+import type { SecretRequestHostFacts, SecretRequestTurnItem } from "../components/chat/SecretRequestCard.tsx";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import type { Goat2DockHandoffEntry, Goat2DockSecretEntry } from "./requests.ts";
 
@@ -23,6 +26,7 @@ export function toDockSecretItem(
 ): SecretRequestTurnItem {
   const { request, secret } = entry;
   const at = safeDateTime(request.at);
+  const { origin } = secretRequestOrigin(secret);
   const requestKind =
     secret.kind === "login" ? "login" : secret.kind === "card" ? "card" : undefined;
   return {
@@ -46,8 +50,29 @@ export function toDockSecretItem(
     secretStatus: "pending",
     ...(secret.placeholder !== undefined ? { placeholder: secret.placeholder } : {}),
     ...(secret.delivery === "file" ? { delivery: "file" as const } : {}),
-    ...(secret.siteOrigin !== undefined ? { siteOrigin: secret.siteOrigin } : {}),
+    ...(origin !== undefined ? { siteOrigin: origin } : {}),
     ...(requestKind !== undefined ? { requestKind } : {}),
+  };
+}
+
+// A page picture can be large, so each request is read once and not on every render.
+const extrasByRequest = new WeakMap<object, SecretRequestExtras>();
+
+/** The rest of the request, which the turn item has no place for. */
+export function toSecretHostFacts(
+  entry: Goat2DockSecretEntry,
+  machine: MachineRef | undefined,
+): SecretRequestHostFacts {
+  let extras = extrasByRequest.get(entry.secret);
+  if (!extras) {
+    extras = readSecretRequestExtras(entry.secret);
+    extrasByRequest.set(entry.secret, extras);
+  }
+  return {
+    kind: entry.secret.kind,
+    extras,
+    originConflict: secretRequestOrigin(entry.secret).conflict,
+    machine,
   };
 }
 

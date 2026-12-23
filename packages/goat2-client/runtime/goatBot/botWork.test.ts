@@ -2,24 +2,15 @@ import { describe, expect, it } from "vitest";
 import {
   BotRemoteWork,
   BotThreadRow,
-  BotWorkResult,
   ChannelChildWorkGroup,
   ChannelTaskId,
   EnvironmentId,
   type ChannelTaskChip,
 } from "@goat2/contracts";
 import * as Schema from "effect/Schema";
-import { currentRequiredResults } from "./requiredResults.ts";
-import {
-  botTaskAttemptEvidence,
-  botHomeWork,
-  newestBotTaskSummary,
-  goatBotTaskOwnThread,
-  groupBotWork,
-} from "./botWork.ts";
+import { botHomeWork, groupBotWork } from "./botWork.ts";
 
 const row = Schema.decodeUnknownSync(BotThreadRow);
-const decodeWork = Schema.decodeUnknownSync(BotWorkResult);
 const group = Schema.decodeUnknownSync(ChannelChildWorkGroup);
 const at = "2026-11-04T00:00:00.000Z";
 const task = (id: string, doneAt: string | null) =>
@@ -282,85 +273,5 @@ describe("botHomeWork with an approval left open", () => {
     expect(ids(home.finished)).not.toContain(id);
     // Without the chip the row is finished.
     expect(ids(botHomeWork(rows, [], env).finished)).toContain(id);
-  });
-});
-
-it("only presents the matching task and attempt, even while an older lookup is held", () => {
-  const entry = task("release", null);
-  if (entry.kind !== "task") throw new Error("expected a task");
-  const work = decodeWork({
-    task: { state: "known", row: entry },
-    attemptEvidence: { summary: "Build launched" },
-    approvalObservation: {
-      worker: { environmentId: "machine", threadId: "thread", host: "mac" },
-      needsYou: [],
-    },
-    codingRows: [],
-    remoteWork: [],
-    launchesTruncated: false,
-    partial: false,
-  });
-  expect(botTaskAttemptEvidence(work, { ...entry.task, generation: 1 })).toEqual({
-    summary: "Build launched",
-    worker: work.approvalObservation?.worker,
-  });
-  const newerList = { ...entry.task, generation: 2 };
-  expect(newestBotTaskSummary(newerList, work)).toEqual(newerList);
-  expect(botTaskAttemptEvidence(work, newestBotTaskSummary(newerList, work))).toBeNull();
-  const laterList = { ...entry.task, updatedAt: "2026-11-06T00:00:00.000Z" };
-  expect(newestBotTaskSummary(laterList, work)).toEqual(laterList);
-  expect(botTaskAttemptEvidence(work, newestBotTaskSummary(laterList, work))).toBeNull();
-  expect(botTaskAttemptEvidence(work, { ...entry.task, generation: 2 })).toBeNull();
-  expect(botTaskAttemptEvidence(work, { ...entry.task, status: "failed" })).toBeNull();
-  expect(
-    botTaskAttemptEvidence(work, { ...entry.task, taskId: ChannelTaskId.make("other") }),
-  ).toBeNull();
-  expect(
-    botTaskAttemptEvidence(work, { ...entry.task, updatedAt: "2026-11-06T00:00:00.000Z" }),
-  ).toBeNull();
-  const { attemptEvidence: _evidence, ...legacy } = work;
-  expect(botTaskAttemptEvidence(legacy, entry.task)).toBeNull();
-  expect(botTaskAttemptEvidence(undefined, entry.task)).toBeNull();
-});
-
-it("orders task evidence by version when timestamps collide or go backwards", () => {
-  const entry = task("release", null);
-  if (entry.kind !== "task") throw new Error("expected a task");
-  const base = decodeWork({
-    task: { state: "known", row: entry },
-    attemptEvidence: { summary: "New evidence" },
-    requiredDeliverables: [
-      { id: "build", criterion: "Build passes", attempt: 1, state: "accepted" },
-    ],
-    codingRows: [],
-    remoteWork: [],
-    launchesTruncated: false,
-    partial: false,
-  });
-  const found = { ...entry.task, version: 2 };
-  const work = { ...base, task: { state: "known" as const, row: { ...entry, task: found } } };
-  const old = { ...entry.task, version: 1 };
-  expect(newestBotTaskSummary(old, work)).toEqual(found);
-  expect(botTaskAttemptEvidence(work, old)).toBeNull();
-  expect(currentRequiredResults(work, old)).toBeNull();
-  const laterClock = { ...old, updatedAt: "2026-11-06T00:00:00.000Z" };
-  expect(newestBotTaskSummary(laterClock, work)).toEqual(found);
-  const newerList = { ...laterClock, version: 3 };
-  expect(newestBotTaskSummary(newerList, work)).toEqual(newerList);
-  expect(currentRequiredResults(work, newerList)).toBeNull();
-  expect(currentRequiredResults(work, found)?.accepted).toBe(1);
-});
-
-describe("goatBotTaskOwnThread", () => {
-  it("names the thread of a task that is its own thread, and none for a ledger task", () => {
-    const goat2 = row({ ...coding, taskId: "t-fix", threadId: "t-fix" });
-    const rows = [task("a", null), coding, task("t-fix", null), goat2];
-    expect(goatBotTaskOwnThread(rows, ChannelTaskId.make("t-fix"))).toEqual({
-      environmentId: EnvironmentId.make("env"),
-      threadId: "t-fix",
-    });
-    // A ledger task's coding row is a worker thread with its own id.
-    expect(goatBotTaskOwnThread(rows, ChannelTaskId.make("a"))).toBeNull();
-    expect(goatBotTaskOwnThread([], ChannelTaskId.make("t-fix"))).toBeNull();
   });
 });

@@ -6,13 +6,17 @@
       "license": "MPL-2.0",
       "version": "2026-12-03",
       "sourceUrl": "https://publicsuffix.org/list/public_suffix_list.dat",
-      "generatedNotices": [{
-        "licenseId": "MPL-2.0",
-        "preamble": ["Vendored Mozilla Public Suffix List (ICANN and PRIVATE sections, snapshot 2026-12-03) used for WebAuthn RP ID validation in goat2-host, goat2-passkey-helper, and apps/desktop. Regenerate via scripts/update-public-suffix-list.py."]
-      }]
+      "generatedNotices": [
+        {
+          "licenseId": "MPL-2.0",
+          "preamble": [
+            "Vendored Mozilla Public Suffix List (ICANN and PRIVATE sections, snapshot 2026-12-03) used for WebAuthn RP ID validation in goat2-host, goat2-passkey-helper, and apps/desktop. Regenerate via scripts/update-public-suffix-list.py."
+          ]
+        }
+      ]
     },
     {
-      "bundles": ["desktop", "mobile", "web"],
+      "bundles": ["desktop", "web"],
       "license": "MIT",
       "name": "GitHub gemoji alias data",
       "sourceUrl": "https://github.com/github/gemoji/blob/fadaeaf1f1a9be82b321316a6c5502e43138b2f6/db/emoji.json",
@@ -45,7 +49,7 @@
       "noticeFiles": ["apps/web/src/components/files/pdf/SYNARA-LICENSE"]
     },
     {
-      "bundles": ["desktop", "mobile", "web"],
+      "bundles": ["desktop", "web"],
       "license": "MIT",
       "name": "threebot",
       "sourceUrl": "https://github.com/RokaSwK/threebot",
@@ -88,7 +92,7 @@
       "noticeFile": "apps/web/src/components/BOAT-LOGO-NOTICE"
     },
     {
-      "bundles": ["ios", "android", "mobile", "web", "desktop"],
+      "bundles": ["ios", "android", "web", "desktop"],
       "license": "MIT",
       "name": "Devin mark from Lobe Icons",
       "sourceUrl": "https://github.com/lobehub/lobe-icons",
@@ -172,7 +176,7 @@
     },
     {
       "bundles": ["device-tools"],
-      "includeInBundles": ["mobile", "web"],
+      "includeInBundles": ["web"],
       "license": "MIT AND Apache-2.0 AND BSD-3-Clause",
       "name": "expo-device-hub",
       "sourceUrl": "https://github.com/expo/expo-device-hub",
@@ -194,7 +198,7 @@
       ]
     },
     {
-      "bundles": ["android", "assets", "mobile", "web"],
+      "bundles": ["android", "assets", "web"],
       "license": "MIT",
       "name": "libghostty-vt",
       "noticeFile": "native/libghostty-vt/LICENSE",
@@ -208,7 +212,7 @@
       "sourceUrl": "https://github.com/ryanoasis/nerd-fonts"
     },
     {
-      "bundles": ["ios", "mobile"],
+      "bundles": ["ios"],
       "license": "MIT",
       "name": "GhosttyKit",
       "sourceUrl": "https://github.com/Yash-Singh1/ghostty/tree/t3code/custom-io-ordered-feed",
@@ -223,7 +227,7 @@
       ]
     },
     {
-      "bundles": ["android", "assets", "mobile"],
+      "bundles": ["android", "assets"],
       "license": "Apache-2.0",
       "name": "MesloLGS NF",
       "sourceUrl": "https://github.com/romkatv/powerlevel10k-media",
@@ -235,38 +239,30 @@
       ]
     },
     {
-      "bundles": ["mobile"],
-      "license": "MIT",
-      "name": "react-native-uitextview",
-      "noticeFile": "apps/mobile/modules/goat-source-text/LICENSE",
-      "sourceUrl": "https://github.com/bluesky-social/react-native-uitextview",
-      "version": "2.2.0"
-    },
-    {
-      "bundles": ["mobile"],
+      "bundles": ["ios", "android"],
       "license": "MIT",
       "name": "Expo text editor implementation",
-      "noticeFile": "apps/mobile/modules/goat-composer-editor/LICENSE",
+      "noticeFile": "native/licenses/expo-text-editor-MIT.txt",
       "sourceUrl": "https://github.com/expo/expo"
     },
     {
-      "bundles": ["ios", "android", "mobile"],
+      "bundles": ["ios", "android"],
       "license": "Apache-2.0",
       "name": "wasm2c runtime (WABT)",
       "version": "1.0.42",
-      "noticeFile": "apps/mobile/modules/goat-highlights/Vendor/wasm2c/LICENSE",
+      "noticeFile": "native/goat-highlights/Vendor/wasm2c/LICENSE",
       "sourceUrl": "https://github.com/WebAssembly/wabt/tree/1.0.42/wasm2c"
     },
     {
-      "bundles": ["ios", "android", "mobile"],
+      "bundles": ["ios", "android"],
       "license": "MIT",
       "name": "SIMD Everywhere",
       "version": "0.8.2",
-      "noticeFile": "apps/mobile/modules/goat-highlights/Vendor/simde/LICENSE",
+      "noticeFile": "native/goat-highlights/Vendor/simde/LICENSE",
       "sourceUrl": "https://github.com/simd-everywhere/simde/tree/v0.8.2"
     },
     {
-      "bundles": ["ios", "android", "mobile"],
+      "bundles": ["ios", "android"],
       "license": "MIT",
       "name": "RaTeX",
       "version": "0.1.15",
@@ -279,7 +275,7 @@
       ]
     },
     {
-      "bundles": ["ios", "android", "mobile", "web", "desktop"],
+      "bundles": ["ios", "android", "web", "desktop"],
       "license": "MIT",
       "name": "micromark-extension-llm-math",
       "version": "3.1.0",
@@ -292,7 +288,7 @@
       ]
     },
     {
-      "bundles": ["ios", "android", "mobile", "web", "desktop"],
+      "bundles": ["ios", "android", "web", "desktop"],
       "license": "OFL-1.1",
       "name": "KaTeX mathematical fonts",
       "sourceUrl": "https://github.com/KaTeX/KaTeX",
@@ -324,20 +320,6 @@
           ]
         }
       ]
-    },
-    {
-      "bundles": ["mobile"],
-      "license": "Unicode-3.0",
-      "name": "Unicode CLDR data in FormatJS Intl polyfills",
-      "sourceUrl": "https://github.com/unicode-org/cldr-json",
-      "generatedNotices": [
-        {
-          "licenseId": "Unicode-3.0",
-          "preamble": [
-            "The mobile app bundles locale data that FormatJS generates from the Unicode Common Locale Data Repository: likely subtags and aliases (@formatjs/intl-getcanonicallocales), language matching and region containment (@formatjs/intl-localematcher), calendar, hour-cycle, week, numbering-system and time-zone data (@formatjs/intl-locale, @formatjs/intl-enumerator, @formatjs/ecma402-abstract), and English display names (@formatjs/intl-displaynames)."
-          ]
-        }
-      ]
     }
   ],
   "packageOverrides": [
@@ -346,12 +328,6 @@
       "generatedNotice": {
         "licenseId": "MIT",
         "copyrights": ["Copyright (c) 2025 Cua AI, Inc."]
-      }
-    },
-    {
-      "repositoryUrl": "https://github.com/jhugman/uniffi-bindgen-react-native",
-      "generatedNotice": {
-        "licenseId": "MPL-2.0"
       }
     },
     {
@@ -452,7 +428,9 @@
       "version": "0.5.0",
       "license": "Apache-2.0 AND OFL-1.1",
       "generatedNotices": [
-        { "licenseId": "Apache-2.0" },
+        {
+          "licenseId": "Apache-2.0"
+        },
         {
           "licenseId": "OFL-1.1",
           "copyrights": [
@@ -466,7 +444,9 @@
       "version": "0.5.0",
       "license": "Apache-2.0 AND OFL-1.1",
       "generatedNotices": [
-        { "licenseId": "Apache-2.0" },
+        {
+          "licenseId": "Apache-2.0"
+        },
         {
           "licenseId": "OFL-1.1",
           "copyrights": [
@@ -483,33 +463,6 @@
       "generatedNotice": {
         "licenseId": "MIT",
         "copyrights": ["Copyright (c) Junyoung Choi <fluke8259@gmail.com>"]
-      }
-    },
-    {
-      "name": "@react-native-async-storage/async-storage",
-      "version": "3.1.1",
-      "sourceUrl": "https://github.com/react-native-async-storage/async-storage",
-      "generatedNotice": {
-        "licenseId": "MIT",
-        "copyrights": ["Copyright (c) 2025 Krzysztof Borowy"]
-      }
-    },
-    {
-      "name": "deprecated-react-native-prop-types",
-      "version": "2.3.0",
-      "sourceUrl": "https://github.com/facebookarchive/react-native-deprecated-modules",
-      "generatedNotice": {
-        "licenseId": "MIT",
-        "copyrights": ["Copyright (c) Meta Platforms, Inc. and affiliates."]
-      }
-    },
-    {
-      "name": "@react-native/normalize-color",
-      "version": "2.1.0",
-      "sourceUrl": "https://github.com/facebook/react-native",
-      "generatedNotice": {
-        "licenseId": "MIT",
-        "copyrights": ["Copyright (c) Meta Platforms, Inc. and affiliates."]
       }
     },
     {
@@ -583,16 +536,6 @@
       "generatedNotice": {
         "licenseId": "MIT",
         "copyrights": ["Copyright (c) 2017-2021 Luke Childs", "Copyright (c) 2021-2022 Jared Wray"]
-      }
-    },
-    {
-      "license": "MIT",
-      "name": "type-fest",
-      "generatedNotice": {
-        "licenseId": "MIT",
-        "copyrights": [
-          "Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (https://sindresorhus.com)"
-        ]
       }
     },
     {
@@ -741,133 +684,10 @@
       }
     },
     {
-      "repositoryUrl": "https://github.com/facebook/metro",
-      "generatedNotice": {
-        "licenseId": "MIT",
-        "copyrights": ["Copyright (c) Meta Platforms, Inc. and affiliates."]
-      }
-    },
-    {
-      "repositoryUrl": "https://github.com/react/metro",
-      "generatedNotice": {
-        "licenseId": "MIT",
-        "copyrights": ["Copyright (c) Meta Platforms, Inc. and affiliates."]
-      }
-    },
-    {
-      "name": "@react-native-ai/apple",
-      "sourceUrl": "https://github.com/callstackincubator/ai",
-      "generatedNotice": {
-        "licenseId": "MIT",
-        "copyrights": [
-          "Copyright (c) 2024-2025 Szymon Rybczak",
-          "Copyright (c) 2025-present Callstack"
-        ]
-      }
-    },
-    {
       "name": "react-remove-scroll-bar",
       "generatedNotice": {
         "licenseId": "MIT",
         "copyrights": ["Copyright (c) Anton Korzunov <thekashey@gmail.com>"]
-      }
-    },
-    {
-      "name": "standard-navigation",
-      "generatedNotice": {
-        "licenseId": "MIT",
-        "copyrights": ["Copyright (c) 2026 React Navigation Contributors"]
-      }
-    },
-    {
-      "name": "@expo/sdk-runtime-versions",
-      "noticeFile": "apps/mobile/modules/goat-composer-editor/LICENSE"
-    },
-    {
-      "name": "@expo/ws-tunnel",
-      "noticeFile": "apps/mobile/modules/goat-composer-editor/LICENSE"
-    },
-    {
-      "name": "stream-buffers",
-      "generatedNotice": {
-        "licenseId": "Unlicense"
-      }
-    },
-    {
-      "name": "bplist-parser",
-      "generatedNotice": {
-        "licenseId": "MIT",
-        "copyrights": ["Copyright (c) 2012 Near Infinity Corporation"]
-      }
-    },
-    {
-      "name": "@expo/devcert",
-      "generatedNotice": {
-        "licenseId": "MIT",
-        "copyrights": ["Copyright (c) Dave Wasmer"]
-      }
-    },
-    {
-      "name": "jimp-compact",
-      "generatedNotice": {
-        "licenseId": "MIT",
-        "copyrights": ["Copyright (c) 2018 Oliver Moran"]
-      }
-    },
-    {
-      "name": "fb-watchman",
-      "generatedNotice": {
-        "licenseId": "Apache-2.0"
-      }
-    },
-    {
-      "name": "bser",
-      "generatedNotice": {
-        "licenseId": "Apache-2.0"
-      }
-    },
-    {
-      "name": "@expo/xcpretty",
-      "generatedNotice": {
-        "licenseId": "BSD-3-Clause",
-        "copyrights": ["Copyright (c) 2016-present, 650 Industries, Inc. (Expo)"]
-      }
-    },
-    {
-      "license": "MIT",
-      "name": "fb-dotslash",
-      "generatedNotice": {
-        "licenseId": "MIT",
-        "copyrights": ["Copyright (c) Meta Platforms, Inc. and affiliates."]
-      }
-    },
-    {
-      "name": "structured-headers",
-      "generatedNotice": {
-        "licenseId": "MIT",
-        "copyrights": ["Copyright (c) 2018 Evert Pot"]
-      }
-    },
-    {
-      "name": "badgin",
-      "generatedNotice": {
-        "licenseId": "MIT",
-        "copyrights": ["Copyright (c) Julian Hundeloh and Tinycon contributors"],
-        "preamble": ["badgin is a refactored fork of Tinycon."]
-      }
-    },
-    {
-      "name": "react-native-nitro-modules",
-      "generatedNotice": {
-        "licenseId": "MIT",
-        "copyrights": ["Copyright (c) 2024 Marc Rousavy"]
-      }
-    },
-    {
-      "name": "boolbase",
-      "generatedNotice": {
-        "licenseId": "ISC",
-        "copyrights": ["Copyright (c) 2014-2015, Felix Boehm <me@feedic.com>"]
       }
     },
     {
@@ -890,87 +710,6 @@
       "generatedNotice": {
         "licenseId": "MIT",
         "copyrights": ["Copyright (c) 2025 opencode"]
-      }
-    },
-    {
-      "license": "MIT",
-      "name": "noxcturnal",
-      "sourceUrl": "https://github.com/expo/noxcturnal",
-      "generatedNotice": {
-        "licenseId": "MIT",
-        "copyrights": ["Copyright (c) 2015-present 650 Industries, Inc. (aka Expo)"]
-      }
-    },
-    {
-      "license": "MIT",
-      "name": "@noxcturnal/noxcturnal-linux-x64-gnu",
-      "sourceUrl": "https://github.com/expo/noxcturnal",
-      "generatedNotice": {
-        "licenseId": "MIT",
-        "copyrights": ["Copyright (c) 2015-present 650 Industries, Inc. (aka Expo)"]
-      }
-    },
-    {
-      "license": "MIT",
-      "name": "@noxcturnal/noxcturnal-darwin-x64",
-      "sourceUrl": "https://github.com/expo/noxcturnal",
-      "generatedNotice": {
-        "licenseId": "MIT",
-        "copyrights": ["Copyright (c) 2015-present 650 Industries, Inc. (aka Expo)"]
-      }
-    },
-    {
-      "license": "MIT",
-      "name": "@noxcturnal/noxcturnal-linux-arm64-gnu",
-      "sourceUrl": "https://github.com/expo/noxcturnal",
-      "generatedNotice": {
-        "licenseId": "MIT",
-        "copyrights": ["Copyright (c) 2015-present 650 Industries, Inc. (aka Expo)"]
-      }
-    },
-    {
-      "license": "MIT",
-      "name": "@noxcturnal/noxcturnal-darwin-arm64",
-      "sourceUrl": "https://github.com/expo/noxcturnal",
-      "generatedNotice": {
-        "licenseId": "MIT",
-        "copyrights": ["Copyright (c) 2015-present 650 Industries, Inc. (aka Expo)"]
-      }
-    },
-    {
-      "license": "MIT",
-      "name": "@noxcturnal/noxcturnal-linux-arm64-musl",
-      "sourceUrl": "https://github.com/expo/noxcturnal",
-      "generatedNotice": {
-        "licenseId": "MIT",
-        "copyrights": ["Copyright (c) 2015-present 650 Industries, Inc. (aka Expo)"]
-      }
-    },
-    {
-      "license": "MIT",
-      "name": "@noxcturnal/noxcturnal-linux-x64-musl",
-      "sourceUrl": "https://github.com/expo/noxcturnal",
-      "generatedNotice": {
-        "licenseId": "MIT",
-        "copyrights": ["Copyright (c) 2015-present 650 Industries, Inc. (aka Expo)"]
-      }
-    },
-    {
-      "license": "MIT",
-      "name": "@noxcturnal/noxcturnal-win32-arm64-msvc",
-      "sourceUrl": "https://github.com/expo/noxcturnal",
-      "generatedNotice": {
-        "licenseId": "MIT",
-        "copyrights": ["Copyright (c) 2015-present 650 Industries, Inc. (aka Expo)"]
-      }
-    },
-    {
-      "license": "MIT",
-      "name": "@noxcturnal/noxcturnal-win32-x64-msvc",
-      "sourceUrl": "https://github.com/expo/noxcturnal",
-      "generatedNotice": {
-        "licenseId": "MIT",
-        "copyrights": ["Copyright (c) 2015-present 650 Industries, Inc. (aka Expo)"]
       }
     },
     {

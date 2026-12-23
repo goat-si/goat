@@ -306,7 +306,24 @@ public enum InteractiveNotificationActionOutcome: Sendable, Equatable {
 
 /// Interactive notification category catalog and background action dispatcher mirroring Android
 /// `NotificationReplyActionReceiver.kt` (`PAR-14`) with EN/KO localization and bounded timeout.
+final class NotificationKeyRefusals: @unchecked Sendable {
+    private let lock = NSLock()
+    private var ids: Set<String> = []
+    func insert(_ id: String) { lock.withLock { _ = ids.insert(id) } }
+    func remove(_ id: String) -> Bool { lock.withLock { ids.remove(id) != nil } }
+}
+
 public enum InteractiveNotificationActionCoordinator {
+    /// Replies that were refused because they held a key. The follow-up notification says so, since the text is gone.
+    static let keyRefusals = NotificationKeyRefusals()
+
+    static func recoveryID(_ payload: InteractiveNotificationPayload) -> String { payload.requestID ?? payload.threadID ?? "" }
+
+    static func keyRefusalBody(_ locale: Locale) -> String {
+        SecretVaultL10n.pick("답장에 키가 들어 있어 보내지 않았고 저장하지도 않았어요. 탭해서 스레드에서 다시 입력하세요.",
+                             "Your reply contained a key, so it was not sent or kept. Tap to enter it in the thread.", locale)
+    }
+
     public static let replyActionIdentifier = "si.goat.mobile.action.NOTIFICATION_DIRECT_REPLY"
     public static let approveActionIdentifier = "si.goat.mobile.action.NOTIFICATION_QUICK_APPROVE"
     public static let denyActionIdentifier = "si.goat.mobile.action.NOTIFICATION_QUICK_DENY"
@@ -408,14 +425,14 @@ public enum InteractiveNotificationActionCoordinator {
         let copy = GoatNotificationActionCopy.resolved(for: locale)
         let content = UNMutableNotificationContent()
         content.title = copy.failureTitle
-        content.body = copy.failureBody
+        content.body = keyRefusals.remove(recoveryID(payload)) ? keyRefusalBody(locale) : copy.failureBody
         content.sound = .default
         var info: [String: Any] = ["kind": payload.alertKind.isEmpty ? "needs_you" : payload.alertKind]
         if let envID = payload.environmentID { info["environmentId"] = envID }
         if let threadID = payload.threadID { info["threadId"] = threadID }
         if let requestID = payload.requestID { info["requestId"] = requestID }
         content.userInfo = info
-        let id = "goat-action-recovery-\(payload.requestID ?? payload.threadID ?? UUID().uuidString)"
+        let id = "goat-action-recovery-\(payload.requestID == nil && payload.threadID == nil ? UUID().uuidString : recoveryID(payload))"
         let req = UNNotificationRequest(identifier: id, content: content, trigger: nil)
         UNUserNotificationCenter.current().add(req, withCompletionHandler: nil)
     }
@@ -553,6 +570,11 @@ public enum InteractiveNotificationActionCoordinator {
 
         guard let cleanReply = sanitizeReplyText(userText) else {
             return .rejected("Reply text is empty.")
+        }
+        // A notification cannot ask first, so a key is never sent or queued from here.
+        guard !ComposerSecretScanner.containsSecret(cleanReply) else {
+            keyRefusals.insert(recoveryID(payload))
+            return .rejected("The reply contains a key. Open the thread to send it.")
         }
         return await runWithTimeout(seconds: clampedTimeout) { [payload] in
             do {

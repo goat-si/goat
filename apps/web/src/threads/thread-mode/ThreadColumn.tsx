@@ -23,6 +23,8 @@ import { collapseV1CapabilityContextForDraft, cardActiveRun, expandV1CapabilityC
 import { ComposerPrimaryActionButton } from "../../composer/ComposerPrimaryActionButton.tsx";
 import { useComposerLiveAction } from "../../voice/useComposerLiveAction.ts";
 import { pastedTextInlineSendRefusal } from "../../composer/largePaste.ts";
+import { moveNewThreadSecrets } from "../../composer/composerSecretStore.ts";
+import { noteSentSecrets } from "../../composer/composerSecretUi.ts";
 import { pullRequestSearchContext } from "../../composer/pullRequestSearchContext.ts";
 import { hasBlockingOpenRequest } from "../../composer/threadComposerBanners.ts";
 import type { ChatAttachmentInput, ComposerContextRecord, MachineRef } from "@goat2/contracts-rs";
@@ -486,6 +488,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
         inputId: editing,
         text: lineComments.join(text, editingBlocks),
       });
+      if (r.ok) void noteSentSecrets(draftKey, text).catch(() => undefined);
       if (r.ok && mounted.current) { setEditing(null); setEditingBlocks(""); setEditingDraft(""); }
       else if (isQueueRevisionMismatch(r.error) && mounted.current) {
         setError(webT("composer.queued.revisionConflict", undefined, locale));
@@ -555,8 +558,10 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
       recordLastExecutionMachine(newTarget.machine?.nodeId ?? null);
       joinStartedThread(joinSection, threadKey(r.value.threadId, newTarget.machine ?? undefined));
       if (newTarget.generation !== readNewThreadDraft().generation) return;
-      if (text) composer.recordSent(text);
+      const createdKey = threadKey(r.value.threadId, newTarget.machine ?? undefined);
+      if (text) composer.recordSent(text, createdKey);
       composer.clearAfterSend(snapshot.text, snapshot.largePastes);
+      moveNewThreadSecrets(createdKey);
       if (sentAttachments.length > 0 || snapshot.largePastes.length > 0) uploads.clearSent(sentAttachments.map((a) => a.id), snapshot.largePastes.map((p) => p.id));
       if (mounted.current) setNewSelection(null);
       resetNewThreadWorkspace();

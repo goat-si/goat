@@ -5,10 +5,10 @@ plugins {
 
 val bindingsDir =
   (findProperty("goatPenRsBindingsDir") as? String)?.let { file(it) }
-    ?: file("../../../../apps/mobile/modules/goat-pen-rs/android/bindings")
+    ?: file("../../../goat-pen-rs/android/bindings")
 val jniLibsDir =
   (findProperty("goatPenRsJniLibsDir") as? String)?.let { file(it) }
-    ?: file("../../../../apps/mobile/modules/goat-pen-rs/android/src/main/jniLibs")
+    ?: file("../../../goat-pen-rs/android/src/main/jniLibs")
 val requiredAbis =
   ((findProperty("goatPenRsAbis") ?: findProperty("reactNativeArchitectures")) as? String
     ?: "armeabi-v7a,arm64-v8a,x86,x86_64")
@@ -58,7 +58,7 @@ val verifyGoatPenCoreNativeArtifacts = tasks.register("verifyGoatPenCoreNativeAr
     if (missing.isNotEmpty()) {
       throw GradleException(
         "goat-pen-core: missing required native artifacts for packaging: ${missing.joinToString(", ")}. " +
-          "Build them with apps/mobile/modules/goat-pen-rs/scripts/build-goat-pen-rs.sh android (or pass " +
+          "Build them with native/goat-pen-rs/scripts/build-goat-pen-rs.sh android (or pass " +
           "-PgoatPenRsBindingsDir=<dir> -PgoatPenRsJniLibsDir=<dir>). Pure JVM unit tests (:testDebugUnitTest) " +
           "may run without .so artifacts.",
       )

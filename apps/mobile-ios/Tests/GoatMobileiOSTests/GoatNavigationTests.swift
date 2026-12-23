@@ -47,17 +47,13 @@ final class GoatNavigationTests: XCTestCase {
     // MARK: - Route table
 
     func testRouteNamesAreExactlyTheRNRootStackRoutes() throws {
-        let stack = try String(contentsOf: Self.repoRoot.appendingPathComponent("apps/mobile/src/Stack.tsx"), encoding: .utf8)
-        let settings = try String(
-            contentsOf: Self.repoRoot.appendingPathComponent("apps/mobile/src/features/settings/goat-settings-screens.ts"),
-            encoding: .utf8
+        let routes = try String(
+            contentsOf: Self.repoRoot.appendingPathComponent("apps/mobile-ios/Tests/Fixtures/rn-archive/root-stack-routes.txt"), encoding: .utf8
         )
         let regex = try NSRegularExpression(pattern: #"^\s*(\w+): createNativeStackScreen\("#, options: .anchorsMatchLines)
         var rnNames = Set<String>()
-        for source in [stack, settings] {
-            for match in regex.matches(in: source, range: NSRange(source.startIndex..., in: source)) {
-                rnNames.insert(String(source[Range(match.range(at: 1), in: source)!]))
-            }
+        for match in regex.matches(in: routes, range: NSRange(routes.startIndex..., in: routes)) {
+            rnNames.insert(String(routes[Range(match.range(at: 1), in: routes)!]))
         }
         XCTAssertGreaterThan(rnNames.count, 90, "RN route scan found too few routes")
         // Home is the workspace root; ComponentCatalog is dev-only; NotFound is the link fallback.

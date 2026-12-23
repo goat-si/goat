@@ -1,4 +1,0 @@
-{
-  "//": "Reviewed lazy import() of native mobile modules (scripts/lib/ratchet-perf-safety.ts, mobile-unsafe-dynamic-imports). Each entry names the file, the module and how many such imports it may keep, with the reason the code gives. The list only shrinks (scripts/check-frontend-layers.py --changed); every other native import() counts against the ratchet. Empty since P13-1: lazy native loads go through apps/mobile/src/native/lazyNativeModules.ts.",
-  "entries": []
-}

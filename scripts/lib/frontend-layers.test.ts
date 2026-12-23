@@ -392,11 +392,9 @@ test("--changed fails when the layer config loosens against the base; a new pack
 
 test("--changed fails when a frozen exemption list grew, and lets a renamed file keep its entry", () => {
   const lifted = (files: string[]) => JSON.stringify({ files: { "packages/client/": files } });
-  const lazy = (entries: Array<{ file: string; specifier: string; count: number }>) => JSON.stringify({ entries: entries.map((e) => ({ ...e, reason: "fixture" })) });
   const root = fixture({
     "packages/client/src/old.ts": "export const old = 1;\n",
     "scripts/lifted-v1-package-files.json": lifted(["src/index.ts", "src/old.ts"]),
-    "scripts/mobile-lazy-import-allowlist.json": lazy([{ file: "apps/mobile/src/App.tsx", specifier: "expo-haptics", count: 1 }]),
     "apps/web/src/lib/format.ts": 'import { App } from "../App";\nexport const format = App;\n',
   });
   assert.equal(check(root, "--init").status, 0);
@@ -406,26 +404,18 @@ test("--changed fails when a frozen exemption list grew, and lets a renamed file
 
   write(root, {
     "scripts/lifted-v1-package-files.json": lifted(["src/index.ts", "src/old.ts", "src/new.ts"]),
-    "scripts/mobile-lazy-import-allowlist.json": lazy([
-      { file: "apps/mobile/src/App.tsx", specifier: "expo-haptics", count: 2 },
-      { file: "apps/mobile/src/lib/theme.ts", specifier: "expo-sharing", count: 1 },
-    ]),
   });
   const grown = check(root, "--changed", base);
   assert.equal(grown.status, 1, grown.out);
   assert.deepEqual([...grown.out.matchAll(/^GROWN (.*)$/gmu)].map((m) => m[1]), [
     "scripts/lifted-v1-package-files.json: packages/client/src/new.ts",
-    "scripts/mobile-lazy-import-allowlist.json: apps/mobile/src/App.tsx expo-haptics x2 (base allows 1)",
-    "scripts/mobile-lazy-import-allowlist.json: apps/mobile/src/lib/theme.ts expo-sharing x1 (base allows 0)",
   ]);
 
-  // A rename carries the lifted path, the lazy-import entry and the allowlist entry to the new name.
+  // A rename carries the lifted path and the allowlist entry to the new name.
   write(root, {
     "scripts/lifted-v1-package-files.json": lifted(["src/index.ts", "src/renamed.ts"]),
-    "scripts/mobile-lazy-import-allowlist.json": lazy([{ file: "apps/mobile/src/Root.tsx", specifier: "expo-haptics", count: 1 }]),
   });
   git(root, "mv", "packages/client/src/old.ts", "packages/client/src/renamed.ts");
-  git(root, "mv", "apps/mobile/src/App.tsx", "apps/mobile/src/Root.tsx");
   git(root, "mv", "apps/web/src/lib/format.ts", "apps/web/src/lib/formatting.ts");
   allowlist(root, { "layer apps/web/src/lib/formatting.ts -> web:shell": 1 });
   const moved = check(root, "--changed", base);
@@ -586,59 +576,35 @@ test("a specifier with a dollar sign is read", () => {
   assert.match(out, /NEW {3}layer packages\/icons\/src\/index\.ts -> @goat2\/client/u);
 });
 
-test("--changed: android-expoview-layout-allowlist and react-compiler-bailouts only shrink and reject note mutation", () => {
-  const ktFile = "apps/mobile/modules/feed/android/src/main/FeedView.kt";
-  const root = fixture({
-    [ktFile]: "class FeedView\n",
-    "scripts/react-compiler-bailouts.json": JSON.stringify({ bailouts: { "apps/web/src/App.tsx#App": "P2 (try/finally): base" } }),
-  });
+test("--changed: react-compiler-bailouts only shrinks and rejects note mutation", () => {
+  const bailouts = (entries: Record<string, string>) => ({ "scripts/react-compiler-bailouts.json": JSON.stringify({ bailouts: entries }) });
+  const note = "P2 (try/finally): base";
+  const root = fixture(bailouts({ "apps/web/src/App.tsx#App": note }));
   const base = git(root, "rev-parse", "HEAD").trim();
-
-  // Bootstrap allowlist for an unchanged base file passes; adding a new/changed file fails.
-  write(root, {
-    "scripts/android-expoview-layout-allowlist.json": JSON.stringify({
-      entries: [{ file: ktFile, className: "FeedView", reason: "base" }],
-    }),
-  });
   assert.equal(check(root, "--changed", base).status, 0);
 
-  write(root, {
-    "apps/mobile/modules/feed/android/src/main/NewView.kt": "class NewView\n",
-    "scripts/android-expoview-layout-allowlist.json": JSON.stringify({
-      entries: [
-        { file: ktFile, className: "FeedView", reason: "base" },
-        { file: "apps/mobile/modules/feed/android/src/main/NewView.kt", className: "NewView", reason: "new" },
-      ],
-    }),
-  });
-  const bootstrapFail = check(root, "--changed", base);
-  assert.equal(bootstrapFail.status, 1, bootstrapFail.out);
-  assert.match(bootstrapFail.out, /GROWN scripts\/android-expoview-layout-allowlist\.json: .*NewView\.kt#NewView/u);
-
-  // Commit valid allowlist, then verify growing it or mutating a react-compiler-bailouts note fails.
-  write(root, {
-    "apps/mobile/modules/feed/android/src/main/NewView.kt": null,
-    "scripts/android-expoview-layout-allowlist.json": JSON.stringify({
-      entries: [{ file: ktFile, className: "FeedView", reason: "base" }],
-    }),
-  });
-  git(root, "add", "-A");
-  git(root, "commit", "-q", "-m", "add allowlist");
-  const base2 = git(root, "rev-parse", "HEAD").trim();
-
-  write(root, {
-    "scripts/android-expoview-layout-allowlist.json": JSON.stringify({
-      entries: [
-        { file: ktFile, className: "FeedView", reason: "base" },
-        { file: ktFile, className: "SecondView", reason: "added" },
-      ],
-    }),
-    "scripts/react-compiler-bailouts.json": JSON.stringify({
-      bailouts: { "apps/web/src/App.tsx#App": "P2 (try/finally, ref read/write in render): widened" },
-    }),
-  });
-  const grown = check(root, "--changed", base2);
+  write(root, bailouts({ "apps/web/src/App.tsx#App": note, "apps/web/src/App.tsx#Second": note }));
+  const grown = check(root, "--changed", base);
   assert.equal(grown.status, 1, grown.out);
-  assert.match(grown.out, /GROWN scripts\/android-expoview-layout-allowlist\.json: .*#SecondView/u);
-  assert.match(grown.out, /GROWN scripts\/react-compiler-bailouts\.json: apps\/web\/src\/App\.tsx#App \(reason note changed against base\)/u);
+  assert.match(grown.out, /GROWN scripts\/react-compiler-bailouts\.json: apps\/web\/src\/App\.tsx#Second/u);
+
+  write(root, bailouts({ "apps/web/src/App.tsx#App": "P2 (try/finally, ref read/write in render): widened" }));
+  const widened = check(root, "--changed", base);
+  assert.equal(widened.status, 1, widened.out);
+  assert.match(widened.out, /GROWN scripts\/react-compiler-bailouts\.json: apps\/web\/src\/App\.tsx#App \(reason note changed against base\)/u);
+});
+
+test("--changed: an app leaves the lattice only with its last file", () => {
+  const root = fixture();
+  const base = git(root, "rev-parse", "HEAD").trim();
+  const without = structuredClone(CONFIG) as { apps: Record<string, unknown> };
+  delete without.apps.mobile;
+  write(root, { "scripts/frontend-layers.json": JSON.stringify(without) });
+  const hidden = check(root, "--changed", base);
+  assert.equal(hidden.status, 1, hidden.out);
+  assert.match(hidden.out, /app mobile left the lattice/u);
+
+  git(root, "rm", "-r", "-q", "--force", "apps/mobile");
+  const retired = check(root, "--changed", base);
+  assert.equal(retired.status, 0, retired.out);
 });

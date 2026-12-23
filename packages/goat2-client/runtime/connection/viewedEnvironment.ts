@@ -4,12 +4,6 @@ import type { EnvironmentId } from "@goat2/contracts";
 let viewed: EnvironmentId | null = null;
 const listeners = new Set<(id: EnvironmentId | null) => void>();
 
-export function setViewedEnvironment(id: EnvironmentId | null): void {
-  if (id === viewed) return;
-  viewed = id;
-  for (const listener of [...listeners]) listener(id);
-}
-
 export function getViewedEnvironment(): EnvironmentId | null {
   return viewed;
 }
