@@ -322,6 +322,10 @@ internal class ConnectAppsController(
         val connectorId = app.connectorId
         // An app that is still signed in works again the moment it is on, so the yes has to be there before.
         if (connectorId != null) recordAgreement(machine, app, connectorId, agreed[app.id]).let { if (it != ConnectAppsResult.Done || current.value.machineId != machine) return@run it }
+        if (isGoogleShut(app)) {
+            turnAway(app)
+            return@run ConnectAppsResult.NeedsConsent
+        }
         local = local.copy(failed = local.failed - app.id, cancelled = local.cancelled - app.id)
         val result = if (connectorId == null) source.install(machine, app.id) else source.setEnabled(machine, connectorId, true)
         if (result == ConnectAppsResult.Done) {
@@ -386,8 +390,14 @@ internal class ConnectAppsController(
         agreed = agreed - (local.connecting - app.id)
         local = ConnectAppsLocal(connecting = setOf(app.id), failed = local.failed - app.id, cancelled = local.cancelled - app.id)
         show()
-        val result = source.signIn(machine, connectorId, app.signedOutAccountId) { current.value.machineId == machine && app.id in local.connecting }
+        val result = source.signIn(machine, connectorId, app.signedOutAccountId) { current.value.machineId == machine && app.id in local.connecting && !isGoogleShut(app) }
         if (current.value.machineId != machine) return result
+        if (isGoogleShut(app)) {
+            local = local.copy(connecting = local.connecting - app.id)
+            show()
+            turnAway(app)
+            return ConnectAppsResult.NeedsConsent
+        }
         if (result == ConnectAppsResult.Done) {
             current.update { it.copy(setupAppId = null) }
         } else {
