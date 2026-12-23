@@ -11,12 +11,11 @@ pub const MAX_KV_LIST_LIMIT: u32 = 1024;
 pub const MAX_SHELL_CARDS_PER_WRITE: usize = 512;
 pub const MAX_SHELL_CARDS_PAGE: u32 = 256;
 
-/// Ordinary (non-bot) thread baselines retained in `conversations.sqlite` (matches RN
-/// `MAX_PERSISTED_THREAD_BASELINES = 24` in `thread-baseline-retention.ts`).
-pub const MAX_THREAD_BASELINE_ORDINARY_SCOPES: usize = 24;
-/// Total stored payload bytes across all kept thread baselines (ordinary + bots combined),
-/// matching RN `MAX_PERSISTED_THREAD_BASELINE_TOTAL_BYTES = 3 MiB`.
-pub const MAX_THREAD_BASELINE_TOTAL_BYTES: usize = 3 * 1024 * 1024;
+/// Most ordinary (non-bot) threads kept in `conversations.sqlite`. The byte budget below is the limit that matters. This
+/// one only bounds the number of rows when every page is tiny.
+pub const MAX_THREAD_BASELINE_ORDINARY_SCOPES: usize = 256;
+/// Total stored payload bytes across all kept threads (ordinary and bots combined).
+pub const MAX_THREAD_BASELINE_TOTAL_BYTES: usize = 8 * 1024 * 1024;
 
 const BOT_THREAD_PREFIXES: &[&str] = &["goat-bot-session:", "channel-bot:", "channel-member-bot:"];
 
@@ -315,6 +314,20 @@ pub enum CacheWrite {
         seq: u64,
         payload: Vec<u8>,
     },
+    /// Replace a thread's saved page, but only while the row still holds `expected` (its baseline seq and content, or
+    /// `None` for no row). A page joined outside the transaction therefore never overwrites one it was not joined
+    /// with. Refused without change as `CacheError::CursorMismatch`.
+    ReplaceThreadPage {
+        scope: String,
+        expected: Option<(u64, Vec<u8>)>,
+        seq: u64,
+        payload: Vec<u8>,
+    },
+    /// Make a thread the most recently used one, so it is the last to leave a full cache. No change for a scope that
+    /// is not stored.
+    TouchThread {
+        scope: String,
+    },
     /// Append deltas `expected_cursor + 1 ..`; refused without change when the stored cursor differs or a seq skips.
     AppendDeltas {
         scope: String,
@@ -401,6 +414,12 @@ impl CacheWrite {
                 scope,
                 seq,
                 payload,
+            }
+            | CacheWrite::ReplaceThreadPage {
+                scope,
+                seq,
+                payload,
+                ..
             } => {
                 check_scope(scope)?;
                 check_seq(*seq)?;
@@ -424,7 +443,9 @@ impl CacheWrite {
                     *bytes = bytes.saturating_add(d.payload.len());
                 }
             }
-            CacheWrite::RemoveScope { scope } => check_scope(scope)?,
+            CacheWrite::RemoveScope { scope } | CacheWrite::TouchThread { scope } => {
+                check_scope(scope)?
+            }
             CacheWrite::PutKv {
                 key,
                 value,

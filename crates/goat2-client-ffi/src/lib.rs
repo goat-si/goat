@@ -65,6 +65,8 @@ pub mod supervisor_ffi;
 pub mod thread_control_ffi;
 pub use thread_control_ffi::*;
 pub mod thread_session_ffi;
+pub mod thread_window_ffi;
+pub use thread_window_ffi::*;
 mod types;
 pub mod usage_omitted_ffi;
 pub use usage_omitted_ffi::*;

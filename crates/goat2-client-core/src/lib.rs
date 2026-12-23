@@ -19,6 +19,8 @@
 //! child-card indexes in `packages/client-runtime/src/goat2/threadRegistry.ts` kept equal by shared
 //! golden vectors (`tests/fixtures/card-indexes.json`).
 //!
+//! [thread_window] holds the rules for opening a thread: joining a saved page with the host's, and how much to ask for.
+//!
 //! [projection] turns both, plus the caller's structural row list, into revisioned row batches for the native thread
 //! feed (`apps/mobile/modules/goat-thread-feed`): [RowProjector], one per scope.
 
@@ -52,6 +54,7 @@ pub mod steer_order;
 pub mod stream;
 pub mod supervisor;
 pub mod thread_control;
+pub mod thread_window;
 pub mod usage_omitted;
 pub mod workspace;
 

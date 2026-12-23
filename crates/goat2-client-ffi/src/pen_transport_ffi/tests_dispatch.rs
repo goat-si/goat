@@ -42,6 +42,7 @@ fn make_active_slot(
         outbound_write_lock: Mutex::new(()),
         negotiation: Arc::new(Mutex::new(SocketNegotiationState::default())),
         terminal_binary: Mutex::new(TerminalBinaryNegotiation::default()),
+        inbound: Arc::default(),
         relay: Mutex::new(None),
         redial_tx,
         redial_rx,

@@ -645,6 +645,7 @@ impl PenTransportManager {
             negotiation: Arc::new(Mutex::new(
                 goat2_mobile_transport::pen::client::SocketNegotiationState::default(),
             )),
+            inbound: std::sync::Arc::default(),
             terminal_binary: Mutex::new(
                 super::terminal_binary::TerminalBinaryNegotiation::default(),
             ),

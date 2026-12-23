@@ -2,8 +2,11 @@
 //!
 //! File links follow `packages/goat2-client/src/shared/markdownLinks.ts` (`parseMarkdownFileLink`) and
 //! `fileLinks.ts` (`splitFilePathPosition`, `parseFileUrlHref`). Schemes follow web's react-markdown
-//! `defaultUrlTransform` allowlist (http, https, mailto) plus GOAT's thread and file links; every other
+//! `defaultUrlTransform` allowlist (http, https, mailto) plus GOAT's thread, app and file links; every other
 //! scheme is blocked.
+//!
+//! The text of a message can come from an agent or another person, so an app link (`goat2://...`) opens only places in the
+//! app. Links that pair a machine, approve something or sign in are blocked here, whatever the app does with them.
 
 /// Where a link goes.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -12,11 +15,13 @@ pub enum LinkTarget {
     Web { url: String },
     /// `mailto:`.
     Email { address: String },
-    /// `goat-thread://v1/<id>` (or legacy `t3-thread://v1/<id>`).
+    /// `goat-thread://v1/<id>` (or legacy `t3-thread://v1/<id>`), or a sent mention `thread:<id>`. A mention of a thread on
+    /// another machine, `thread:<node>:<id>`, reads as `goat2-remote:<node>:<id>`.
     Thread { thread_id: String },
     /// `goat-citation://v1/...` (or `t3-citation`): a source the agent cited.
     Citation { href: String },
-    /// `goat-context://v1/<kind>/<id>` (or `t3-context`): a context reference from the composer.
+    /// `goat-context://v1/<kind>/<id>` (or `t3-context`): a context reference from the composer. Also an app link
+    /// (`goat2://threads/<env>/<id>`), for the app's own deep link parser.
     Context { href: String },
     /// A local file: `file://` URL, absolute path or workspace-relative path. `line` / `column` /
     /// `end_line` come from `:42`, `:42:7`, `:42-64`, `#L42`, `#L42C7` or `#L42-L64`. `network`: a UNC
@@ -80,6 +85,8 @@ pub fn classify_link(href: &str) -> LinkTarget {
                 address: percent_decode(rest.split(['?', '#']).next().unwrap_or_default()),
             },
             "goat-thread" | "t3-thread" => thread_target(rest),
+            "thread" => mentioned_thread(rest),
+            "goat2" | "goat" if is_place_in_app(rest) => LinkTarget::Context { href: cleaned },
             "goat-citation" | "t3-citation" if rest.starts_with("//v1/") => {
                 LinkTarget::Citation { href: cleaned }
             }
@@ -155,6 +162,94 @@ fn thread_target(rest: &str) -> LinkTarget {
     LinkTarget::Thread {
         thread_id: id.to_string(),
     }
+}
+
+/// `thread:<id>` or `thread:<node>:<id>`, as the composer writes a mention into a sent message
+/// (`context_serializer.rs`, goat2-client-core). Both parts are percent-encoded, a `:` inside them too.
+fn mentioned_thread(rest: &str) -> LinkTarget {
+    let (node, id) = match rest.split_once(':') {
+        Some((node, id)) => (Some(node), id),
+        None => (None, rest),
+    };
+    let is_id = |part: &str| !part.contains(['?', '#', ':']) && is_plain_segment(part);
+    if !is_id(id) || !node.is_none_or(is_id) {
+        return LinkTarget::Blocked {
+            reason: BlockedReason::UnsupportedScheme,
+        };
+    }
+    let id = percent_decode(id);
+    LinkTarget::Thread {
+        thread_id: match node {
+            Some(node) => format!("goat2-remote:{node}:{id}"),
+            None => id,
+        },
+    }
+}
+
+/// First path parts of the app links both phone apps open (`GoatRouteTable`, `links/routes.rs` in goat2-client-core).
+const APP_PLACES: [&str; 20] = [
+    "approvals",
+    "artifact",
+    "artifacts",
+    "bot",
+    "bots",
+    "decisions",
+    "handoff",
+    "handoffs",
+    "inbox",
+    "library",
+    "media",
+    "new",
+    "notes",
+    "pr",
+    "projects",
+    "prs",
+    "pull-requests",
+    "settings",
+    "thread",
+    "threads",
+];
+
+/// Settings pages a message must not lead to: they pair a machine, sign in or delete the account.
+const BLOCKED_SETTINGS: [&str; 4] = ["account/delete", "auth", "environment-new", "waitlist"];
+
+/// Whether `//<path>?<query>` of an app link names a place in the app. Unknown paths do not.
+fn is_place_in_app(rest: &str) -> bool {
+    let Some(rest) = rest.strip_prefix("//") else {
+        return false;
+    };
+    let path = rest.split(['?', '#']).next().unwrap_or_default();
+    let segments: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
+    let is_known = |head: &str| APP_PLACES.contains(&head.to_ascii_lowercase().as_str());
+    let [head, page @ ..] = segments.as_slice() else {
+        return false;
+    };
+    if path.starts_with('/') || !is_known(head) || !page.iter().all(|part| is_link_segment(part)) {
+        return false;
+    }
+    let page: Vec<String> = page
+        .iter()
+        .map(|part| percent_decode(part).to_ascii_lowercase())
+        .collect();
+    !head.eq_ignore_ascii_case("settings") || !BLOCKED_SETTINGS.contains(&page.join("/").as_str())
+}
+
+/// A part of a path that stays one part when it is decoded, also twice, and never leads to its parent.
+fn is_plain_segment(part: &str) -> bool {
+    is_link_segment(part) && !percent_decode(&percent_decode(part)).contains('/')
+}
+
+/// Like [is_plain_segment], but an encoded `/` is allowed: a repository or a note path is one part of an app link.
+fn is_link_segment(part: &str) -> bool {
+    let once = percent_decode(part);
+    let twice = percent_decode(&once);
+    !part.is_empty()
+        && !part.contains(char::is_whitespace)
+        && [part, &once, &twice].iter().all(|text| {
+            !text.contains('\\')
+                && !text.contains(char::is_control)
+                && !text.split('/').any(|step| matches!(step, "." | ".."))
+        })
 }
 
 /// `file:///Users/a/b.rs#L3`, `file://localhost/x`, `file://server/share/x` (UNC), `file:/x`.
@@ -610,6 +705,148 @@ mod tests {
             classify_link("main.rs:12"),
             file("main.rs", Some(12), None, None)
         );
+    }
+
+    #[test]
+    fn a_mentioned_thread_opens_that_thread() {
+        let thread = |id: &str| LinkTarget::Thread {
+            thread_id: id.into(),
+        };
+        // As composer mentions are sent: the id, and the machine before it when it is another one.
+        for (href, id) in [
+            ("thread:thr_a", "thr_a"),
+            ("THREAD:thr_a", "thr_a"),
+            ("thread:thr_%28c%29", "thr_(c)"),
+            ("thread:thr%255Fa", "thr%5Fa"),
+            ("thread:mac-studio:thr_a", "goat2-remote:mac-studio:thr_a"),
+            ("thread:node%3A1:thr_a", "goat2-remote:node%3A1:thr_a"),
+        ] {
+            assert_eq!(classify_link(href), thread(id), "{href:?}");
+        }
+        for bad in [
+            "thread:",
+            "thread::thr_a",
+            "thread:node:",
+            "thread:a:b:c",
+            "thread:..",
+            "thread:%2e%2e",
+            "thread:node:%2e%2e",
+            "thread:a/b",
+            "thread:a%2Fb",
+            "thread:a%252Fb",
+            "thread:a%5Cb",
+            "thread:a b",
+            "thread:a%0Ab",
+            "thread:a?b",
+            "thread:a#b",
+            "thread://thr_a",
+            "thread:goat-thread://v1/thr_a",
+            "thread:javascript:alert(1)//",
+        ] {
+            assert_eq!(classify_link(bad), UNSUPPORTED, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn app_links_open_places_in_the_app() {
+        for path in [
+            "threads",
+            "threads/env-1/thr-9",
+            "threads/env%201/thr-9?message=m1#x",
+            "threads/env-1/thr-9/pull-requests",
+            "thread/env-1/thr-9",
+            "bot",
+            "bots/env-1/bot-1",
+            "inbox?filter=approvals",
+            "library",
+            "decisions",
+            "decisions/env-1/req-1",
+            "approvals",
+            "handoff",
+            "handoffs/env-1/ho-1?threadId=thr-5",
+            "artifact/env-1/a1",
+            "artifacts/env-1/a1",
+            "notes/env-1/folder%2Fnote.md",
+            "media/env-1",
+            "projects/env-1/p1/files",
+            "pr/env-1/7",
+            "prs/env-1/owner/name/7",
+            "pull-requests/env-1/p1/owner%2Fname/7",
+            "settings",
+            "settings/usage?tab=limits",
+            "settings/account",
+            "new?prompt=hello",
+            "new/draft",
+        ] {
+            for scheme in ["goat2", "goat", "GOAT2"] {
+                let href = format!("{scheme}://{path}");
+                let expected = LinkTarget::Context { href: href.clone() };
+                assert_eq!(classify_link(&href), expected, "{href:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn app_links_never_pair_approve_or_sign_in() {
+        for path in [
+            "",
+            "/",
+            "pair",
+            "pair?pen=abc&relay=wss%3A%2F%2Fevil.example",
+            "PAIR?pen=abc",
+            "p%61ir?pen=abc",
+            "/pair?pen=abc",
+            "connect/join?token=t",
+            "connect-onboarding",
+            "connections",
+            "connections/new?pen=abc",
+            "settings/environment-new?pen=abc",
+            "settings//environment-new",
+            "settings/environment%2Dnew",
+            "Settings/Environment-New",
+            "settings/account/delete",
+            "settings/auth",
+            "settings/waitlist",
+            "approve/req-1",
+            "mesh-join/token-1",
+            "web-login/sess-1",
+            "oauth/callback?state=1",
+            "oauth/connector-callback",
+            "share-handoff?id=1",
+            "expo-development-client?url=http://evil.example",
+            "issues",
+            "unknown/route",
+            // Not the route it looks like.
+            "threads@evil.example/env-1/thr-1",
+            "user:pw@threads/env-1/thr-1",
+            "threads:8443/env-1/thr-1",
+            "threads.evil.example/x",
+            "threads/../pair?pen=abc",
+            "threads/%2e%2e/pair",
+            "threads/%252e%252e/pair",
+            "threads/..%2fpair",
+            "threads/env-1/a%5Cb",
+            "threads\\..\\pair",
+        ] {
+            for scheme in ["goat2", "goat"] {
+                let href = format!("{scheme}://{path}");
+                assert_eq!(classify_link(&href), UNSUPPORTED, "{href:?}");
+            }
+        }
+        for href in [
+            "goat2:threads/env-1/thr-1",
+            "goat2:/threads/env-1/thr-1",
+            "goat2-approve://threads/env-1/thr-1",
+            "goat3://threads/env-1/thr-1",
+        ] {
+            assert_eq!(classify_link(href), UNSUPPORTED, "{href:?}");
+        }
+        for href in ["goat2\t:javascript:alert(1)", "java\tscript://threads/a/b"] {
+            assert!(
+                matches!(classify_link(href), LinkTarget::Blocked { .. }),
+                "{href:?}"
+            );
+        }
     }
 
     #[test]
