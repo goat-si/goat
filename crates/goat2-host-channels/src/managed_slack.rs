@@ -1,7 +1,7 @@
 //! Managed Slack uses the socket tools' executor and native Web API without a Socket Mode session.
 //! Only the supervisor acquires leases. Discovery and calls must not resurrect a stale connection.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -17,6 +17,7 @@ use crate::slack_agent::Target;
 use crate::slack_native::{
     self,
     error::{IpcError, SlackError},
+    streams::StreamRegistry,
     token::SecretToken,
     validate::is_slack_id,
     web_api::{ApiCtx, SlackHttp},
@@ -207,15 +208,10 @@ impl UnifiedBotChannelsManager {
             search_ok,
             user_token: user_token.as_ref().map(|t| t.expose()),
         };
-        let http = self
-            .supervisor()
-            .slack_tool_http
-            .get_or_try_init(|| async { SlackHttp::new(&deps.slack_api_base).map(Arc::new) })
-            .await
-            .map_err(|_| SlackToolError::not_connected())?;
+        let http = http(deps).ok_or_else(SlackToolError::not_connected)?;
         let io = ManagedIo::new(
             deps,
-            http.clone(),
+            http,
             cfg.clone(),
             seq,
             grant.bot_token,
@@ -226,8 +222,28 @@ impl UnifiedBotChannelsManager {
     }
 }
 
+/// The Web API client one-click connections share.
+fn http(deps: &RuntimeDeps) -> Option<Arc<SlackHttp>> {
+    if let Some(http) = deps.slack_http.get() {
+        return Some(http.clone());
+    }
+    let http = SlackHttp::new(&deps.slack_api_base).ok().map(Arc::new)?;
+    Some(deps.slack_http.get_or_init(|| http).clone())
+}
+
+/// The way live progress reaches a one-click workspace, with its lease. None while this host may not use it.
+pub(super) fn live_io(
+    deps: &RuntimeDeps,
+    connection_id: &str,
+) -> Option<(Arc<dyn SlackToolIo>, u64)> {
+    let ActiveWorkspace { cfg, grant, seq } = active(deps, connection_id)?;
+    let io = ManagedIo::new(deps, http(deps)?, cfg, seq, grant.bot_token, None, None);
+    Some((Arc::new(io), seq))
+}
+
 struct ManagedIo {
     ctx: ApiCtx,
+    streams: Arc<Mutex<StreamRegistry>>,
     connection_id: String,
     seq: u64,
 }
@@ -254,6 +270,7 @@ impl ManagedIo {
                 .or_default()
                 .clone(),
         );
+        let streams = deps.slack_open_streams.clone();
         let deps = deps.clone();
         // ApiCtx runs this inside the limiter on every attempt, including 429 retries.
         ctx.fence = Some(Arc::new(move || {
@@ -283,6 +300,7 @@ impl ManagedIo {
         }));
         Self {
             ctx,
+            streams,
             connection_id,
             seq,
         }
@@ -309,7 +327,14 @@ impl SlackToolIo for ManagedIo {
         };
         tokio::time::timeout(timeout, async {
             match method {
-                "slack/react" => slack_native::dispatch_reaction(&self.ctx, &params).await,
+                method if slack_native::AGENT_METHODS.contains(&method) => {
+                    slack_native::dispatch_agent(
+                        &|| Ok((self.ctx.clone(), self.streams.clone())),
+                        method,
+                        &params,
+                    )
+                    .await
+                }
                 _ => slack_native::tools::dispatch(&self.ctx, method, params)
                     .await
                     .map_err(IpcError::from),

@@ -176,7 +176,7 @@ internal fun PairingVerificationCodeText(
     style: TextStyle,
 ) {
     val colors = GoatTheme.colors
-    val label = if (codeVisible) "Verification code $formattedCode" else "Verification code"
+    val label = if (codeVisible) stringResource(R.string.b23_pair_code_a11y, formattedCode) else stringResource(R.string.b23_pair_code_label)
     val displayed = if (codeVisible) formattedCode else MASKED_PAIRING_CODE
     if (codeVisible) {
         SelectionContainer {
@@ -213,11 +213,12 @@ internal fun PairingCodeContent(
     val enteredDigits = codeInput.filter { it in '0'..'9' }
     val hasSixDigits = enteredDigits.length == 6
     val codesMatch = hasSixDigits && enteredDigits == expectedDigits
+    val enterCode = stringResource(R.string.b23_pair_enter_code)
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(
-                text = "Verification code",
+                text = stringResource(R.string.b23_pair_code_label),
                 style = PairingText.xsMedium,
                 color = colors.foregroundMuted,
             )
@@ -228,9 +229,9 @@ internal fun PairingCodeContent(
             )
             Text(
                 text = if (!confirmedMachine.isNullOrEmpty()) {
-                    "Confirm this 6-digit code matches machine $confirmedMachine, then approve in GOAT Desktop."
+                    stringResource(R.string.b23_pair_confirm_code_named, confirmedMachine)
                 } else {
-                    "Confirm this 6-digit code matches GOAT Desktop, then approve on your computer."
+                    stringResource(R.string.b23_pair_confirm_code)
                 },
                 style = PairingText.sm,
                 color = colors.foregroundMuted,
@@ -251,7 +252,7 @@ internal fun PairingCodeContent(
                 },
                 placeholder = {
                     Text(
-                        text = "Enter 6-digit code to verify",
+                        text = enterCode,
                         style = PairingText.base,
                         color = colors.foregroundTertiary,
                     )
@@ -272,7 +273,7 @@ internal fun PairingCodeContent(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 54.dp)
-                    .semantics { contentDescription = "Enter 6-digit code to verify" },
+                    .semantics { contentDescription = enterCode },
             )
             if (hasSixDigits) {
                 Column(
@@ -291,9 +292,9 @@ internal fun PairingCodeContent(
                         )
                         Text(
                             text = if (codesMatch) {
-                                "Codes match. Approve on GOAT Desktop."
+                                stringResource(R.string.b23_pair_codes_match)
                             } else {
-                                "Code does not match. Decline on GOAT Desktop."
+                                stringResource(R.string.b23_pair_codes_differ)
                             },
                             style = PairingText.sm,
                             color = if (codesMatch) colors.foreground else colors.danger,
@@ -350,7 +351,7 @@ internal fun PairingCheckingContent(
         if (preservedCode != null) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    text = "Verification code",
+                    text = stringResource(R.string.b23_pair_code_label),
                     style = PairingText.xsMedium,
                     color = colors.foregroundMuted,
                 )
@@ -363,7 +364,7 @@ internal fun PairingCheckingContent(
         }
         Text(
             text = networkNotice?.takeIf { it.isNotEmpty() }
-                ?: "Verifying approval from GOAT Desktop. Keep your machine online while confirmation completes.",
+                ?: stringResource(R.string.b23_pair_verifying_approval),
             style = PairingText.sm,
             color = colors.foregroundMuted,
         )
@@ -376,7 +377,7 @@ internal fun PairingCheckingContent(
                 onClick = onCancelPairing,
             )
             PairingPill(
-                label = "Scan again",
+                label = stringResource(R.string.b23_pair_scan_again),
                 onClick = onScanAgain,
             )
         }
@@ -414,13 +415,13 @@ internal fun PairingPairedContent(
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Text(
-                    text = "Machine paired",
+                    text = stringResource(R.string.b23_pair_machine_paired),
                     style = PairingText.baseMedium,
                     color = colors.foreground,
                 )
                 if (statusCopy != null) {
                     Text(
-                        text = statusCopy,
+                        text = localizedPairingReason(statusCopy),
                         style = PairingText.sm,
                         color = if (identityState == PenIdentityState.REFUSED) {
                             colors.danger
@@ -443,12 +444,12 @@ internal fun PairingPairedContent(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    text = "Notifications are off",
+                    text = stringResource(R.string.b23_pair_notifications_off_title),
                     style = PairingText.smMedium,
                     color = colors.foreground,
                 )
                 Text(
-                    text = "Allow notifications so you know when an agent finishes or needs approval.",
+                    text = stringResource(R.string.b23_pair_notifications_off_body),
                     style = PairingText.sm,
                     color = colors.foregroundMuted,
                 )
@@ -472,7 +473,7 @@ internal fun PairingPairedContent(
                 }
                 if (identityState == PenIdentityState.REFUSED) {
                     PairingPill(
-                        label = "Scan again",
+                        label = stringResource(R.string.b23_pair_scan_again),
                         onClick = onScanAgain,
                     )
                 }

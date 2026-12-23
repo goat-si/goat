@@ -68,14 +68,29 @@ impl Ledger {
         });
     }
 
-    pub(crate) fn remove(&self, row: &Posted) {
+    /// False when the record may still be there.
+    pub(crate) fn remove(&self, row: &Posted) -> bool {
         self.write(|db| {
             db.execute(
                 "DELETE FROM channel_live_messages
                  WHERE platform = ?1 AND connection_id = ?2 AND channel = ?3 AND message = ?4",
                 params![row.platform, row.connection, row.channel, row.message],
             )
-        });
+        })
+    }
+
+    pub(crate) fn has(&self, row: &Posted) -> bool {
+        self.db.as_ref().is_some_and(|db| {
+            db.lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .query_row(
+                    "SELECT 1 FROM channel_live_messages
+                     WHERE platform = ?1 AND connection_id = ?2 AND channel = ?3 AND message = ?4",
+                    params![row.platform, row.connection, row.channel, row.message],
+                    |_| Ok(()),
+                )
+                .is_ok()
+        })
     }
 
     /// The messages of one connection, after dropping rows too old to be worth deleting.
@@ -108,12 +123,14 @@ impl Ledger {
         read().unwrap_or_default()
     }
 
-    fn write(&self, work: impl FnOnce(&Connection) -> rusqlite::Result<usize>) {
+    fn write(&self, work: impl FnOnce(&Connection) -> rusqlite::Result<usize>) -> bool {
         if let Some(db) = &self.db
             && let Err(err) = work(&db.lock().unwrap_or_else(|p| p.into_inner()))
         {
             tracing::debug!(%err, "progress message record not written");
+            return false;
         }
+        true
     }
 }
 

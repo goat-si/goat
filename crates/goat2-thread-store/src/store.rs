@@ -35,6 +35,9 @@ mod lifecycle;
 #[cfg(test)]
 mod rc2_machine_tests;
 mod read;
+mod read_after;
+#[cfg(test)]
+mod read_after_tests;
 mod recovery;
 mod recovery_append;
 mod rows;

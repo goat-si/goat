@@ -25,10 +25,13 @@
 #![forbid(unsafe_code)]
 
 mod block;
+mod codex_directives;
 mod details;
 mod entities;
 mod frontmatter;
+mod html;
 mod inline;
+mod insights;
 pub mod links;
 mod math;
 mod model;
@@ -39,9 +42,18 @@ mod stream;
 mod table;
 
 pub use block::MAX_NESTING;
+pub use codex_directives::{
+    CodexArtifactTemplate, CodexArtifactTemplateGalleryKind, CodexArtifactTemplateKind,
+    CodexDirective, CodexDirectiveKind, CodexFileCitation, CodexMarkdownSegment,
+    find_codex_directives, render_codex_directives_for_copy,
+    render_codex_inline_directives_as_markdown, split_codex_artifact_template_markdown,
+};
 pub use details::MAX_DETAILS_NESTING;
 pub use entities::decode_html_entity;
 pub use frontmatter::{Frontmatter, find_frontmatter, mask_frontmatter, toggle_task_checkbox};
+pub use insights::{
+    AssistantInsights, InsightLine, markdown_with_assistant_insights, rewrite_assistant_insights,
+};
 pub use links::{BlockedReason, LinkTarget, classify_link};
 pub use math::MathRange;
 pub use model::{

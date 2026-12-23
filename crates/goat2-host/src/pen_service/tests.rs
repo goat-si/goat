@@ -486,6 +486,7 @@ async fn dispatch_delivery_routes_client_only_to_phones_and_drops_unlisted() {
     dispatch_delivery(
         delivery,
         &access,
+        None,
         &phones,
         &temp_web,
         &pairings,
@@ -518,6 +519,7 @@ async fn dispatch_delivery_routes_client_only_to_phones_and_drops_unlisted() {
     dispatch_delivery(
         delivery,
         &access,
+        None,
         &phones,
         &temp_web,
         &pairings,
@@ -536,6 +538,7 @@ async fn dispatch_delivery_routes_client_only_to_phones_and_drops_unlisted() {
     dispatch_delivery(
         delivery,
         &access,
+        None,
         &phones,
         &temp_web,
         &pairings,
@@ -556,6 +559,7 @@ async fn dispatch_delivery_routes_client_only_to_phones_and_drops_unlisted() {
     dispatch_delivery(
         delivery,
         &access,
+        None,
         &phones,
         &temp_web,
         &pairings,
@@ -570,6 +574,103 @@ async fn dispatch_delivery_routes_client_only_to_phones_and_drops_unlisted() {
         PhoneDeliveryClient::TemporaryWeb(ref t) if t.session_id == "tws_0123456789abcdef"
     ));
     assert!(peer_rx.try_recv().is_err());
+}
+
+/// A machine that ran no GOAT is probed once a minute. A stream it opens to us resets that, unless the stream is
+/// refused.
+#[tokio::test]
+async fn a_member_s_stream_makes_the_host_probe_that_machine_again() {
+    use crate::pen_links::{Bindings, PeerTransport, PenLinks, TransportFuture};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct NoGoat(AtomicUsize);
+    impl PeerTransport for NoGoat {
+        fn open(&self, _: goat2_mesh::pen::ServiceTarget) -> TransportFuture {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Err(goat2_mesh::link::LinkError::Refused) })
+        }
+    }
+
+    let (self_id, member) = ("bbbbbbbbbbbbbbbbbbbbbbbbbb", "cccccccccccccccccccccccccc");
+    let mesh = "mmmmmmmmmmmmmmmmmmmmmmmmmm";
+    let noise_pub = "iIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIg";
+    let key = ServiceKey::random();
+    let (_pin_tx, pin) = watch::channel(goat2_mesh::pen::DeliveryPin {
+        channel: PenChannel::Release,
+        key: key.clone(),
+        name: SERVICE.into(),
+        mesh: mesh.into(),
+        self_id: self_id.into(),
+    });
+    let mut listener = listen_deliveries(pin).await.unwrap();
+    let mut streams = Vec::new();
+    let mut deliveries = Vec::new();
+    for _ in 0..2 {
+        let caller = serde_json::json!({
+            "nodeId": member, "signPub": noise_pub, "noisePub": noise_pub, "name": "peer",
+        });
+        let line = format!(
+            r#"{{"v":1,"mesh":"{mesh}","self":"{self_id}","caller":{caller},"stream":"{SERVICE}"}}"#
+        );
+        let port = listener.port;
+        streams.push(prove_loopback(port, PenChannel::Release, &key, SERVICE, &line).await);
+        deliveries.push(listener.deliveries.recv().await.unwrap());
+    }
+
+    tokio::time::pause();
+    let bindings = Arc::new(Bindings::in_memory());
+    bindings
+        .check_and_bind("device-c", member, "2026-12-01T00:00:00Z")
+        .unwrap();
+    let probes = Arc::new(NoGoat(AtomicUsize::new(0)));
+    let links = PenLinks::with_transport(
+        probes.clone(),
+        self_id.into(),
+        crate::remote_links::RemoteLinks::new(),
+        bindings,
+        Arc::default(),
+        None,
+    );
+    links.sync(&[goat2_mesh::pen::SnapshotMember {
+        node_id: member.into(),
+        noise_pub: noise_pub.into(),
+        name: "peer".into(),
+        online: true,
+    }]);
+    let _observer = links.acquire_observer();
+    let during = async |secs: u64| {
+        let before = probes.0.load(Ordering::SeqCst);
+        // discipline-allow: test-fixed-sleep paused virtual clock; no real child or wall time
+        tokio::time::sleep(Duration::from_secs(secs)).await;
+        probes.0.load(Ordering::SeqCst) - before
+    };
+    during(600).await;
+
+    let access = PeerAccess::new(self_id);
+    let phones = crate::phones::Phones::in_memory();
+    let temp_web = goat2_host_mesh::temp_web_sessions::TemporaryWebSessions::in_memory();
+    let (pairings, _pairing_rx) = mpsc::channel(4);
+    let (phone_streams, _phone_rx) = mpsc::channel(4);
+    let (peers, mut peer_rx) = mpsc::channel(4);
+    let admitted = [self_id.to_owned(), member.to_owned()];
+    for (delivery, expected) in deliveries.into_iter().zip([0, 1]) {
+        if expected == 1 {
+            access.set_members(admitted.clone().into());
+        }
+        dispatch_delivery(
+            delivery,
+            &access,
+            Some(&links),
+            &phones,
+            &temp_web,
+            &pairings,
+            &phone_streams,
+            &peers,
+        );
+        assert_eq!(peer_rx.try_recv().is_ok(), expected == 1);
+        assert_eq!(during(15).await, expected);
+    }
+    links.stop();
 }
 
 #[test]

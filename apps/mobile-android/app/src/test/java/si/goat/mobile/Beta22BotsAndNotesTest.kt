@@ -340,12 +340,20 @@ class Beta22BotsAndNotesTest {
 
     private fun paragraphTop() = nodes().first { node -> node.labels().any { "Paragraph 1 " in it } }.positionInRoot.y
 
+    /** Beta .23 folds long replies: open this one and go back to its end, where the reader starts. */
+    private fun openLongReply() {
+        tap("Show more")
+        feed().config[SemanticsActions.ScrollToIndex].action!!.invoke(0)
+        idle(24)
+    }
+
     private fun longReply() = (1..160).joinToString("\n\n") { "Paragraph $it of a long reply" }
 
     @Test
     fun ia103_aReaderInsideALongReplyIsNotPulledDownByANewMessage() {
         lines.put(reply(2, longReply()))
         openChat()
+        openLongReply()
         val end = paragraphTop()
         gesture(feed(), dy = 700f)
         idle(80)
@@ -405,6 +413,7 @@ class Beta22BotsAndNotesTest {
     fun ia103_someoneAtTheNewestEndFollowsNewMessages() {
         lines.put(reply(2, longReply()))
         openChat()
+        openLongReply()
         val end = paragraphTop()
         pushLine(reply(3, "A newer message"))
         idle(20)

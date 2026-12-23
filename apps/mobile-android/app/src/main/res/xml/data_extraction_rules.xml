@@ -12,6 +12,7 @@
         <exclude domain="sharedpref" path="si.goat.mobile.approvalSignKey.prefs.v1.xml" />
         <exclude domain="sharedpref" path="si.goat.mobile.crash_capture.xml" />
         <exclude domain="sharedpref" path="goat2_thread_drafts_v1.xml" />
+        <exclude domain="sharedpref" path="goat_incoming_shares.xml" />
         <exclude domain="root" path="no_backup/goat-conversation-cache" />
         <exclude domain="root" path="no_backup/goat-pen-direct-addrs.json" />
         <exclude domain="root" path="no_backup/crash-reports" />
@@ -25,6 +26,7 @@
         <exclude domain="sharedpref" path="si.goat.mobile.approvalSignKey.prefs.v1.xml" />
         <exclude domain="sharedpref" path="si.goat.mobile.crash_capture.xml" />
         <exclude domain="sharedpref" path="goat2_thread_drafts_v1.xml" />
+        <exclude domain="sharedpref" path="goat_incoming_shares.xml" />
         <exclude domain="root" path="no_backup/goat-conversation-cache" />
         <exclude domain="root" path="no_backup/goat-pen-direct-addrs.json" />
         <exclude domain="root" path="no_backup/crash-reports" />

@@ -28,6 +28,8 @@ pub(crate) enum Phase {
     Tidying,
     Writing,
     Waiting,
+    /// [Phase::Waiting] where the request's card is in the chat itself.
+    WaitingHere,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

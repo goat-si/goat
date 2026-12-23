@@ -44,11 +44,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
 import si.goat.mobile.app.CutoverMigrationState
-import si.goat.mobile.features.threads.AttachmentKind
 import si.goat.mobile.features.bots.BotRosterSnapshot
-import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.core.models.CoreConnectionState
 import si.goat.mobile.core.transport.FleetKeyValueStore
 import si.goat.mobile.features.bots.GoatBotRosterClient
@@ -62,6 +61,8 @@ import si.goat.mobile.features.pairing.pairing.ConnectHubIntent
 import si.goat.mobile.features.artifacts.ArtifactNoticeOverlay
 import si.goat.mobile.features.library.projects.IncomingShareIntentInbox
 import si.goat.mobile.features.library.projects.ProvideQrApprovalLauncher
+import si.goat.mobile.features.threads.newtask.addShare
+import si.goat.mobile.features.threads.newtask.isEmpty
 import si.goat.mobile.features.threads.newtask.rememberNewTaskFlow
 import si.goat.mobile.features.voice.GlobalVoiceInputControl
 import si.goat.mobile.features.adaptive.AdaptiveWorkspaceRoot
@@ -172,10 +173,13 @@ private fun WorkspaceContent(
     }
     // Hand off incoming Android ACTION_SEND / ACTION_SEND_MULTIPLE shares into a NewTaskDraft (`S1-03` / `P1-3`).
     val newTaskFlow = rememberNewTaskFlow(coreClient)
+    val context = LocalContext.current
     val pendingShares by IncomingShareIntentInbox.pendingFlow.collectAsStateWithLifecycle()
     val isDraftRouteOpen = navigator.stack.any { (it.route as? GoatRoute.Thread)?.target is GoatThreadTarget.Draft }
     LaunchedEffect(navigator, newTaskFlow, pendingShares.firstOrNull()?.id, isDraftRouteOpen) {
-        val share = pendingShares.firstOrNull() ?: return@LaunchedEffect
+        // Asked again: another window may have taken it meanwhile. Nothing below suspends, so a share is taken once.
+        val share = IncomingShareIntentInbox.pending().firstOrNull() ?: return@LaunchedEffect
+        // The open draft shows what waits (ParkedShareNotice).
         if (isDraftRouteOpen) return@LaunchedEffect
         val targetEnv = fleet.selection.selectedMachineId
             ?: coreClient.workspace.value.hosts.firstOrNull { it.isActive }?.id
@@ -183,32 +187,17 @@ private fun WorkspaceContent(
         val draft = GoatThreadDraft(environmentId = targetEnv)
         val draftRoute = GoatRoute.Thread(GoatThreadTarget.Draft(draft))
         if (navigator.canDraw(draftRoute)) {
-            val mappedAttachments = share.attachments.mapIndexed { idx, att ->
-                val isImg = att.mimeType?.startsWith("image/", ignoreCase = true) == true
-                ComposerAttachment(
-                    id = "share-${share.id}-$idx",
-                    name = att.name,
-                    kind = if (isImg) AttachmentKind.IMAGE else AttachmentKind.FILE,
-                    sizeLabel = formatIncomingShareSize(att.sizeBytes),
-                    uriString = att.uri,
-                    mimeType = att.mimeType,
-                    sizeBytes = att.sizeBytes,
-                )
-            }
-            newTaskFlow.store.update(draft.requestId) { state ->
-                val mergedText = when {
-                    share.text.isBlank() -> state.text
-                    state.text.isBlank() -> share.text
-                    else -> "${state.text}\n${share.text}"
-                }
-                state.copy(
-                    text = mergedText,
-                    attachments = state.attachments + mappedAttachments,
-                )
-            }
+            if (share.warnings.isNotEmpty()) Toast.makeText(context, share.warnings.joinToString(" "), Toast.LENGTH_LONG).show()
+            val hasContent = !share.isEmpty && newTaskFlow.addShare(draft.requestId, share)
+            // The draft is on disk before the share is dropped, so a kill in between loses neither.
+            if (hasContent) newTaskFlow.store.flush()
             IncomingShareIntentInbox.consume(share.id)
-            navigator.navigate(draftRoute)
+            if (hasContent) navigator.navigate(draftRoute)
         }
+    }
+    // A push can name its machine by an id this phone learns only when that machine connects.
+    if (navigator.awaitsMachine) LaunchedEffect(navigator, coreClient) {
+        merge(coreClient.workspace.map { it.hosts }.distinctUntilChanged(), coreClient.newTaskCatalog).collect { navigator.followMachineIds() }
     }
 
     val librarySearch = remember(coreClient) { LibrarySearchState() }
@@ -746,11 +735,4 @@ internal fun TabContentHost(
 
         WorkspaceTab.LIBRARY -> LibraryDestination(coreClient, librarySearch)
     }
-}
-
-private fun formatIncomingShareSize(sizeBytes: Long): String = when {
-    sizeBytes <= 0L -> ""
-    sizeBytes < 1_024L -> "$sizeBytes B"
-    sizeBytes < 1_024L * 1_024L -> "${sizeBytes / 1_024L} KB"
-    else -> "${"%.1f".format(sizeBytes / (1_024.0 * 1_024.0))} MB"
 }

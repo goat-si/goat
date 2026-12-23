@@ -107,7 +107,10 @@ internal class WorkspaceTabViewModelsHolder : ViewModel() {
         }
         navigationClient = client
         previewDemo = demo
-        return GoatNavigator(state, registry).also { activeNavigator = it }
+        return GoatNavigator(state, registry).also {
+            it.machineOf = client::pairedMachineId
+            activeNavigator = it
+        }
     }
 
     var appIsActive: () -> Boolean = { false }

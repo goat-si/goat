@@ -25,7 +25,7 @@ import { lockedProviderReason, matchesProviderLock, type ProviderLock } from "./
 import { useAccountView, useProviderOrder } from "./providerOrder.ts";
 import { ModelCapabilityPills, ProviderLoginBadge, translateTrait } from "./ModelCatalogBadges.tsx";
 import { localizeHostError } from "../i18n/hostErrors";
-import { accountGroupKey, accountsOf, isPaused, usesApiKey } from "./accounts.ts";
+import { accountGroupKey, accountsOf, isPaused, refusesWork, usesApiKey } from "./accounts.ts";
 import { AccountMenu, AccountOverrideBar, AccountSwitcherPill, useAccountName, type AccountScope } from "./AccountSwitcher.tsx";
 import { NoProvidersPanel } from "./ModelPickerNoProviders.tsx";
 import type { PersistenceChoice } from "./PersistenceToggle.tsx";
@@ -198,7 +198,7 @@ export function ModelPicker({ entries, loaded = true, selection, activeSelection
   const onAccount = (entry: ServerProviderEntry): Selection | null => {
     const same = findCatalogModel(entry.probe.models, selection.model);
     const model = same ?? entry.probe.models.find((m) => m.isDefault) ?? entry.probe.models[0];
-    if (!model || needsYou(entry) !== null || isPaused(entry, accountView)) return null;
+    if (!model || needsYou(entry) !== null || refusesWork(entry, accountView)) return null;
     return persisted({ instanceId: entry.instanceId, model: model.slug, ...(same && selection.options?.length ? { options: selection.options } : {}) }, model);
   };
   const activeGroup = !q && active !== "favorites" ? groups.find((g) => g.key === active) : undefined;

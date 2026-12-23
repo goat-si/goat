@@ -7,6 +7,7 @@ import SwiftUI
 public struct ComposerModelPickerSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     public let models: [ComposerModelOption]
     public let onChange: (ComposerConfiguration) -> Void
     private let currentConfig: ComposerConfiguration
@@ -15,6 +16,7 @@ public struct ComposerModelPickerSheet: View {
     private let canUpdateRuntime: Bool
     private let mode: ComposerPickerSheetMode
     @State private var session: ComposerPickerSession
+    @State private var stars: ComposerFavoritesSync?
     @AppStorage("goat.composer.favoriteModelIDs") private var storedFavorites: String = ""
     @AppStorage("goat.composer.hiddenModelIDs") private var storedHidden: String = ""
     @AppStorage("goat.composer.unhiddenModelIDs") private var storedUnhidden: String = ""
@@ -22,6 +24,7 @@ public struct ComposerModelPickerSheet: View {
     /// - Parameters:
     ///   - traits: effort steps for each model. Models without an entry fall back to `ComposerModelTraits.inferred(from:)`.
     ///   - extras: favorite model ids. Speed and Persistent are `ComposerConfiguration.optionSelections`.
+    ///   - favorites: the computer that keeps the stars. Without it they stay on the phone.
     ///   - onChange: called for each setting change, not when the sheet closes.
     public init(
         models: [ComposerModelOption],
@@ -31,6 +34,7 @@ public struct ComposerModelPickerSheet: View {
         initialStage: ComposerPickerStage = .effort,
         canUpdateRuntime: Bool = true,
         mode: ComposerPickerSheetMode = .twoStage,
+        favorites: ComposerFavoritesSource? = nil,
         onChange: @escaping (ComposerConfiguration) -> Void
     ) {
         self.mode = mode
@@ -40,6 +44,7 @@ public struct ComposerModelPickerSheet: View {
         self.traits = traits
         self.extras = extras
         self.canUpdateRuntime = canUpdateRuntime
+        self._stars = State(initialValue: favorites.map { ComposerFavoritesSync(source: $0) })
         self._session = State(
             initialValue: ComposerPickerSession(
                 models: models,
@@ -87,12 +92,26 @@ public struct ComposerModelPickerSheet: View {
             .presentationDragIndicator(.visible)
             .presentationCornerRadius(ComposerPickerLayout.sheetCornerRadius)
             .presentationBackground(palette.sheet.color)
+            .environment(\.composerFavoritesSync, stars)
             .onAppear(perform: restoreFavorites)
+            // Models can arrive after the sheet, and stars kept on the phone are saved only with their provider.
+            .task(id: models.isEmpty) { await stars?.load(models: models) }
+            .onChange(of: stars?.modelIDs) { _, ids in if let ids { showFavorites(ids) } }
+            .alert(
+                starsNotSavedTitle,
+                isPresented: Binding(get: { stars?.errorMessage != nil }, set: { if !$0 { stars?.errorMessage = nil } })
+            ) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(stars?.errorMessage ?? "")
+            }
             .onChange(of: currentConfig) { _, _ in reconcile() }
             .onChange(of: models) { _, _ in reconcile() }
             .onChange(of: traits) { _, _ in reconcile() }
             .onChange(of: extras) { _, _ in reconcile() }
             .onChange(of: session.state.extras.favoriteModelIDs) { _, next in
+                // The computer's stars are saved where they are read, for every computer at once.
+                guard stars?.modelIDs == nil else { return }
                 storedFavorites = next.sorted().joined(separator: "\n")
             }
             .onChange(of: session.state.extras.hiddenModelIDs) { _, next in
@@ -101,6 +120,16 @@ public struct ComposerModelPickerSheet: View {
             .onChange(of: session.state.extras.unhiddenModelIDs) { _, next in
                 storedUnhidden = next.sorted().joined(separator: "\n")
             }
+    }
+
+    private var starsNotSavedTitle: String {
+        GoatL10n.isKoreanLocale(GoatL10n.effectiveTypographyLocale(environmentLocale: locale)) ? "즐겨찾기를 저장하지 못했습니다" : "Favorites not saved"
+    }
+
+    private func showFavorites(_ ids: Set<String>) {
+        var state = session.state
+        for id in state.extras.favoriteModelIDs.symmetricDifference(ids) { state.toggleFavorite(modelID: id) }
+        _ = session.update(state)
     }
 
     private func reconcile() {

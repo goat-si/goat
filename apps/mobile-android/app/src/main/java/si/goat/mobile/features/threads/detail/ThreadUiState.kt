@@ -702,9 +702,9 @@ internal fun parseMarkdownBlocks(raw: String): List<MarkdownBlock> {
                 is RichBlock.Heading -> add(MarkdownBlock.Heading(block.text, block.level))
                 is RichBlock.Paragraph -> add(MarkdownBlock.Paragraph(block.text))
                 is RichBlock.ListBlock -> if (!block.ordered) {
-                    block.items.forEach { add(MarkdownBlock.Bullet(it)) }
+                    block.items.forEach { add(MarkdownBlock.Bullet(it.toMarkdown())) }
                 } else {
-                    block.items.forEachIndexed { i, text -> add(MarkdownBlock.Paragraph("${block.start + i}. $text")) }
+                    block.items.forEachIndexed { i, item -> add(MarkdownBlock.Paragraph("${block.start + i}. ${item.toMarkdown()}")) }
                 }
                 is RichBlock.Fence -> add(MarkdownBlock.CodeBlock(block.info.ifBlank { null }, block.code))
                 else -> {

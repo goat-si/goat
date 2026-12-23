@@ -564,11 +564,11 @@ final class LiveBlindSpot3MediaPreviewConnTests: XCTestCase {
         let approval = try XCTUnwrap(approvals.first)
         XCTAssertEqual(approval.id, "ap-ext-1")
         XCTAssertEqual(approval.connectorID, "linear")
-        if case let .draft(from, to, _, _, subject, body, _) = approval.details {
-            XCTAssertEqual(from, "acct-linear")
-            XCTAssertEqual(to, ["ENG-42"])
-            XCTAssertTrue(subject.contains("create_issue"))
-            XCTAssertTrue(body.contains("Fix wire bug"))
+        if case let .externalAction(action) = approval.details {
+            XCTAssertEqual(action.accountID, "acct-linear")
+            XCTAssertEqual(action.target, "ENG-42")
+            XCTAssertEqual(action.toolName, "create_issue")
+            XCTAssertTrue(action.argumentsPreview.contains("Fix wire bug"))
         } else {
             XCTFail("Expected external_action approval to populate viewable details")
         }

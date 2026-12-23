@@ -692,60 +692,6 @@ public struct GoatLoadingSkeletonView: View {
     }
 }
 
-/// Recoverable error state with explicit Retry and optional secondary action.
-public struct GoatErrorStateView: View {
-    @Environment(\.goatPalette) private var palette
-    public let symbolName: String
-    public let title: String
-    public let message: String
-    public let retryTitle: String
-    public let onRetry: () -> Void
-    public let secondaryTitle: String?
-    public let onSecondary: (() -> Void)?
-
-    public init(
-        symbolName: String = "exclamationmark.triangle",
-        title: String,
-        message: String,
-        retryTitle: String = GoatL10n.string(.actionRetry),
-        onRetry: @escaping () -> Void,
-        secondaryTitle: String? = nil,
-        onSecondary: (() -> Void)? = nil
-    ) {
-        self.symbolName = symbolName
-        self.title = title
-        self.message = message
-        self.retryTitle = retryTitle
-        self.onRetry = onRetry
-        self.secondaryTitle = secondaryTitle
-        self.onSecondary = onSecondary
-    }
-
-    public var body: some View {
-        VStack(spacing: 12) {
-            Image(systemName: symbolName)
-                .font(.system(size: 26, weight: .medium))
-                .foregroundStyle(palette.warning.color)
-            Text(title)
-                .goatFont(.rowTitle)
-                .foregroundStyle(palette.foreground.color)
-            Text(message)
-                .goatFont(.caption)
-                .foregroundStyle(palette.foregroundMuted.color)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 310)
-            HStack(spacing: 10) {
-                GoatPrimaryButton(retryTitle, action: onRetry)
-                if let secondaryTitle, let onSecondary {
-                    GoatSecondaryButton(secondaryTitle, action: onSecondary)
-                }
-            }
-        }
-        .padding(24)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-}
-
 /// Empty state explaining why the surface is empty and offering the next concrete action.
 public struct GoatEmptyStateView: View {
     @Environment(\.goatPalette) private var palette

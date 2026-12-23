@@ -16,9 +16,9 @@ import { useGoatBotPaletteBots } from "../../components/goatBot/goatBotPaletteIt
 import { useGoatBotPaletteNewBot } from "../../components/goatBot/goatBotPaletteNewBot";
 import { useAtomValue } from "@effect/atom-react";
 import { useDesktopLocalBootstraps } from "../../connection/useDesktopLocalBootstraps";
-import { useSshWorkspaceFetchBack } from "../../hooks/useSshWorkspaceFetchBack";
-import { useHandleNewThread } from "../../hooks/useHandleNewThread";
-import { useOpenPanelPullRequestUrl } from "../../hooks/useOpenPanelPullRequestUrl";
+import { useSshWorkspaceFetchBack } from "../useSshWorkspaceFetchBack";
+import { useHandleNewThread } from "../useHandleNewThread";
+import { useOpenPanelPullRequestUrl } from "../useOpenPanelPullRequestUrl";
 import { useClientSettings } from "../../hooks/useSettings";
 import { filesystemEnvironment } from "../../state/filesystem";
 import { projectEnvironment } from "../../state/projects";
@@ -28,7 +28,7 @@ import { sourceControlEnvironment } from "../../state/sourceControl";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { useAtomQueryRunner } from "../../state/use-atom-query-runner";
-import { useScratchProject } from "../../hooks/useScratchProject";
+import { useScratchProject } from "../useScratchProject";
 import {
   useEnvironmentProviders,
   useEnvironments,
@@ -36,7 +36,7 @@ import {
 } from "../../state/environments";
 import { useProjects, useServerConfig } from "../../state/entities";
 import { useCanPromoteThread, usePromoteThread } from "../../components/promoteThread";
-import { useForkPaletteItems } from "../../hooks/useForkPaletteItems";
+import { useForkPaletteItems } from "../useForkPaletteItems";
 import { useSidebarActivityToggle } from "../../components/sidebar/SidebarViewToggles";
 import { PULL_REQUESTS_PANEL_REF } from "../../rightPanelStore";
 import {

@@ -22,6 +22,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.focus.FocusRequester
 import si.goat.mobile.features.adaptive.keyboard.HardwareKeyboardCommand
@@ -213,6 +214,8 @@ fun ThreadsInlineSearchRow(
     }
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
+    val field = remember { ThreadsSearchFieldState(query) }
+    LaunchedEffect(query) { field.queryChanged(query) }
 
     BackHandler(enabled = true) {
         val keyboardOpen = isKeyboardVisible?.invoke() ?: (imeBottomPx > 0)
@@ -237,11 +240,11 @@ fun ThreadsInlineSearchRow(
             .padding(bottom = 8.dp),
     ) {
         GoatWorkspaceSearchField(
-            query = query,
+            query = field.text,
             placeholder = stringResource(R.string.threads_search),
             clearContentDescription = stringResource(R.string.threads_clear_search),
-            onQueryChange = onQueryChange,
-            onClear = onClear,
+            onQueryChange = { field.typed(it); onQueryChange(it) },
+            onClear = { field.cleared(); onClear() },
             autoFocus = true,
             focusRequester = focus,
         )

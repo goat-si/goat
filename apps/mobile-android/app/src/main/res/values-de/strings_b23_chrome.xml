@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Terminal menu, shares that wait behind an open draft, links with no computer to ask -->
+    <string name="b23_terminal_line_wrap">Zeilenumbruch</string>
+    <string name="b23_share_waiting_title">Geteilte Inhalte warten</string>
+    <string name="b23_share_waiting_detail">Sie öffnen sich in einer neuen Aufgabe, sobald du diese verlässt.</string>
+    <string name="b23_share_add_here">Hier hinzufügen</string>
+    <string name="b23_share_discard">Verwerfen</string>
+    <string name="b23_share_files_lost">Einige geteilte Dateien konnten nicht gespeichert werden.</string>
+    <string name="b23_share_no_room">Diese Aufgabe kann keine weiteren Anhänge aufnehmen.</string>
+    <string name="b23_link_no_machine_title">Kein Computer ist verbunden</string>
+    <string name="b23_link_no_machine_detail">Dieser Link öffnet sich, sobald sich einer deiner Computer verbindet.</string>
+</resources>

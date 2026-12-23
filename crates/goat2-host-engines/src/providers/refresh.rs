@@ -926,6 +926,7 @@ pub(super) fn unknown_auth() -> ServerProviderAuth {
 /// even over a timed-out marker (item 3 review r5 P2; settings writer review P2).
 #[doc(hidden)]
 pub fn invalidate_probes(state: &mut State, instance_id: &str) {
+    account_select::keep_kind(state, instance_id);
     *state
         .workspace_epochs
         .entry(instance_id.to_owned())

@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The conversation feed: how a run ended, plans, Code Mode calls, provider subagents and forks. -->
+    <string name="b24f_retry">Retry</string>
+    <string name="b24f_retrying">Retrying…</string>
+    <string name="b24f_continue_without_setup">Continue without setup</string>
+    <string name="b24f_preparation_failed">Workspace preparation failed</string>
+    <string name="b24f_run_failed">The run failed.</string>
+    <string name="b24f_run_interrupted">Run interrupted</string>
+    <string name="b24f_run_stopped">The run was stopped.</string>
+    <string name="b24f_run_no_result">The run ended without a result.</string>
+    <string name="b24f_plan_approved">Plan approved.</string>
+    <string name="b24f_plan_revision_sent">Revision requested.</string>
+    <string name="b24f_plan_rejected">Plan rejected.</string>
+    <string name="b24f_calls_shown">Showing %1$d of %2$d calls</string>
+    <string name="b24f_step_done">Done</string>
+    <string name="b24f_step_running">Running</string>
+    <string name="b24f_step_pending">Pending</string>
+    <string name="b24f_call_failed">Failed</string>
+    <string name="b24f_call_needs_you">Needs you</string>
+    <string name="b24f_call_stopped">Stopped</string>
+    <string name="b24f_subagent_open">Open this agent’s work</string>
+    <string name="b24f_subagent_task">Task</string>
+    <string name="b24f_subagent_work">Work</string>
+    <string name="b24f_subagent_result">Result</string>
+    <string name="b24f_subagent_loading">Loading work…</string>
+    <string name="b24f_subagent_truncated">Earlier steps are not shown.</string>
+    <string name="b24f_subagent_no_steps">The computer has no recorded steps for this agent.</string>
+    <string name="b24f_tool_output">Tool output</string>
+    <string name="b24f_tool_failed">Tool failed</string>
+    <string name="b24f_history_incomplete">Part of the earlier conversation is no longer on the computer.</string>
+    <string name="b24f_draft_first">Send or clear your draft first.</string>
+    <string name="b24f_follow_up_waits">Added to your draft. Answer the open request first.</string>
+</resources>

@@ -3,7 +3,7 @@
 import type { ProviderAccountEdit } from "@goat2/contracts-rs";
 import { NO_ACCOUNT_VIEW, accountRemaining, accountsOf, fullProviderOrder, heldBack, isPaused, leftOut, usesApiKey, type AccountView } from "./accounts.ts";
 import { isStartableProviderEntry } from "./defaultSelection.ts";
-import { moveProvider } from "./view.ts";
+import { isProbeChecking, moveProvider } from "./view.ts";
 import type { ServerProviderEntry } from "./wire.ts";
 
 /** Drivers whose host sign-in offers an API key under the method id "api-key" (goat2-engine-* auth.rs). */
@@ -114,7 +114,7 @@ export function accountCredits(e: ServerProviderEntry) {
 export const accountResetCredits = (e: ServerProviderEntry): number => e.usage?.resetCredits?.availableCount ?? 0;
 
 const canTakeOver = (e: ServerProviderEntry, current: string, model: string, now: number, view: AccountView) =>
-  e.instanceId !== current && isStartableProviderEntry(e) && !isPaused(e, view) && !heldBack(e, now) &&
+  e.instanceId !== current && isStartableProviderEntry(e) && !isPaused(e, view) && !heldBack(e, now) && !isProbeChecking(e.probe) &&
   e.probe.models.some((m) => m.slug === model || m.aliases?.includes(model) === true);
 
 /** The next account a limited thread can move to: ready to run, not known to be out of room, not billed per use, and

@@ -11,7 +11,6 @@ import org.json.JSONObject
 import java.util.Locale
 import java.util.UUID
 import si.goat.mobile.core.rpc.HostLiveFeatureFrameBus
-import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.liveview.LiveViewHostRpc
@@ -31,27 +30,13 @@ data class ThreadGroupsUiState(
     val errorMessage: String? = null,
 )
 
-data class LiveAttentionUiState(
-    val events: List<ChannelAttentionEventRecord> = emptyList(),
-    val dismissedEventIds: Set<String> = emptySet(),
-    /** Events the host sent again from before this phone started to listen (web `coordinator.ts:606-607`). */
-    val replayedEventIds: Set<String> = emptySet(),
-    /** The host still sends what it kept from before (`packages/goat2-client/src/attentionFeed.ts:82-83`). */
-    val isReplaying: Boolean = true,
-    val lastSequence: Long? = null,
-    val gap: AttentionGapNotice? = null,
-    val live: Boolean = false,
-) {
-    val visibleEvents: List<ChannelAttentionEventRecord>
-        get() = events.filterNot { it.eventId in dismissedEventIds }
-}
-
 /**
- * Phase 3A manual thread groups & live attention subscription/mutation controller (`U-P0-13`,
- * mirroring Web `features/orchestration/useThreadGroups.ts` & `useBoardAttention.ts`).
+ * Phase 3A manual thread groups controller (`U-P0-13`, mirroring Web `features/orchestration/useThreadGroups.ts`).
  *
- * [ThreadGroupsHub] keeps one for each connected machine. [stop] ends the subscriptions and keeps the state, and the
- * next [start] continues after the last attention event.
+ * It no longer reads the bots' attention feed, which its name still says: as in React Native and on web the list shows
+ * no row for those events.
+ *
+ * [ThreadGroupsHub] keeps one for each connected machine. [stop] ends the subscription and keeps the groups.
  */
 internal class ThreadGroupsAndAttentionController(
     private val rpc: LiveViewHostRpc?,
@@ -59,16 +44,11 @@ internal class ThreadGroupsAndAttentionController(
     private val scope: CoroutineScope,
     private val localeProvider: () -> Locale = { Locale.getDefault() },
     private val folds: ThreadGroupFolds = ThreadGroupFolds(),
-    private val startedAtEpochMs: Long = System.currentTimeMillis(),
 ) {
     private val _groupsState = MutableStateFlow(ThreadGroupsUiState(collapsedGroupIds = folds.groupIds))
     val groupsState: StateFlow<ThreadGroupsUiState> = _groupsState.asStateFlow()
 
-    private val _attentionState = MutableStateFlow(LiveAttentionUiState())
-    val attentionState: StateFlow<LiveAttentionUiState> = _attentionState.asStateFlow()
-
     private var groupsSubId: String? = null
-    private var attentionSubId: String? = null
     private var unregisterFrameBus: (() -> Unit)? = null
 
     private fun isKo(): Boolean = GoatTokens.isKoreanLocale(localeProvider())
@@ -95,18 +75,6 @@ internal class ThreadGroupsAndAttentionController(
                 _groupsState.update { it.copy(live = true) }
             }
         }
-        if (attentionSubId == null) {
-            val params = ThreadGroupsWireCodec.subscribeAttentionParams(_attentionState.value.lastSequence)
-            attentionSubId = live.subscribeLiveViewTopicWithId(
-                scopeId = "attention:$envTag",
-                environmentId = environmentId,
-                topic = "subscribe_attention",
-                params = params,
-            )
-            if (attentionSubId != null) {
-                _attentionState.update { it.copy(live = true) }
-            }
-        }
     }
 
     fun stop() {
@@ -117,16 +85,11 @@ internal class ThreadGroupsAndAttentionController(
             live.unsubscribeLiveViewTopic(environmentId, id)
             groupsSubId = null
         }
-        attentionSubId?.let { id ->
-            live.unsubscribeLiveViewTopic(environmentId, id)
-            attentionSubId = null
-        }
         _groupsState.update { it.copy(live = false) }
-        _attentionState.update { it.copy(live = false) }
     }
 
     /**
-     * Ingests `HostFrame::ThreadGroups` and `HostFrame::Attention` frames with strict `subId`
+     * Ingests `HostFrame::ThreadGroups` frames with strict `subId`
      * isolation and cursor-aware page merging (`cursor == null` replaces; `cursor != null` merges).
      */
     fun onHostFrame(root: JSONObject): Boolean {
@@ -157,38 +120,6 @@ internal class ThreadGroupsAndAttentionController(
                 }
                 return true
             }
-            "attention" -> {
-                val parsed = ThreadGroupsWireCodec.parseAttentionFrame(root) ?: return false
-                val expectedSub = attentionSubId
-                if (expectedSub != null && parsed.subId != expectedSub) return false
-                _attentionState.update { current ->
-                    // After a reconnect the host may send events again that this phone already had or dropped.
-                    val fresh = parsed.events.filter { event -> current.lastSequence?.let { event.sequence > it } != false }
-                    val replayed = if (current.isReplaying) fresh.filter(::isOldNews).mapTo(HashSet()) { it.eventId } else emptySet()
-                    val mergedById = LinkedHashMap<String, ChannelAttentionEventRecord>()
-                    current.events.forEach { mergedById[it.eventId] = it }
-                    fresh.forEach { mergedById[it.eventId] = it }
-                    val ordered = mergedById.values
-                        .sortedWith(compareByDescending<ChannelAttentionEventRecord> { it.sequence }.thenByDescending { it.occurredAt })
-                        .take(MAX_ATTENTION_EVENTS)
-                    val seqCandidates = listOfNotNull(
-                        current.lastSequence,
-                        ordered.maxOfOrNull { it.sequence },
-                        parsed.gap?.to,
-                    )
-                    val nextSeq = seqCandidates.maxOrNull()
-                    current.copy(
-                        events = ordered,
-                        replayedEventIds = current.replayedEventIds + replayed,
-                        // The history comes in full pages; a shorter one ends it.
-                        isReplaying = current.isReplaying && (root.optJSONArray("events")?.length() ?: 0) >= ATTENTION_PAGE_SIZE,
-                        lastSequence = nextSeq,
-                        gap = parsed.gap ?: current.gap,
-                        live = true,
-                    )
-                }
-                return true
-            }
             else -> return false
         }
     }
@@ -198,23 +129,10 @@ internal class ThreadGroupsAndAttentionController(
         _groupsState.update { it.copy(collapsedGroupIds = folded) }
     }
 
-    private fun isOldNews(event: ChannelAttentionEventRecord): Boolean =
-        (LiveGoatCoreClientProjections.parseRfc3339Ms(event.occurredAt) ?: 0L) < startedAtEpochMs
-
     fun toggleBoard(groupId: String) {
         _groupsState.update { current ->
             current.copy(activeBoardGroupId = if (current.activeBoardGroupId == groupId) null else groupId)
         }
-    }
-
-    /** Dismisses an event and the older ones of its thread, which would otherwise take its place. */
-    fun dismissAttentionThrough(event: ChannelAttentionEventRecord) = _attentionState.update { current ->
-        val ended = current.events.filter { it.threadId == event.threadId && it.sequence <= event.sequence }.map { it.eventId }
-        current.copy(dismissedEventIds = current.dismissedEventIds + ended + event.eventId)
-    }
-
-    fun dismissAttentionGap() {
-        _attentionState.update { it.copy(gap = null) }
     }
 
     fun clearError() = _groupsState.update { it.copy(errorMessage = null) }
@@ -443,12 +361,5 @@ internal class ThreadGroupsAndAttentionController(
                 }
             }
         }
-    }
-
-    companion object {
-        private const val MAX_ATTENTION_EVENTS = 100
-
-        /** `crates/goat2-host-ports/src/bot/alerts.rs:4`. */
-        private const val ATTENTION_PAGE_SIZE = 50
     }
 }

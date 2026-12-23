@@ -7,7 +7,7 @@ import { flushSync } from "react-dom";
 import { useWebT } from "../i18n/index.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { accountStatus } from "./accountHealth.tsx";
-import { accountRemaining, isPaused, usesApiKey, type AccountView } from "./accounts.ts";
+import { accountRemaining, refusesWork, usesApiKey, type AccountView } from "./accounts.ts";
 import { CaretGlyph, CheckGlyph } from "./composerGlyphs.tsx";
 import { moveFocus } from "./composerChoices.tsx";
 import { DotMark } from "./ui.tsx";
@@ -88,11 +88,11 @@ export function AccountMenu({ accounts, view, active, now, onPick, onSetDefault,
         const name = nameOf(e, i + 1);
         const left = accountRemaining(e, now);
         const status = accountStatus(t, e, view, now);
-        const paused = isPaused(e, view);
+        const refused = refusesWork(e, view);
         const on = e.instanceId === active;
         return (
           <div key={e.instanceId} role="none" data-account-menu-row={e.instanceId}>
-            <button type="button" role="menuitemradio" aria-checked={on} data-choice-row={e.instanceId} tabIndex={on ? 0 : -1} disabled={paused}
+            <button type="button" role="menuitemradio" aria-checked={on} data-choice-row={e.instanceId} tabIndex={on ? 0 : -1} disabled={refused}
               onClick={() => onPick(e)}>
               <DotMark dot={status.dot} />
               <span data-account-menu-name="">{name}</span>
@@ -100,7 +100,7 @@ export function AccountMenu({ accounts, view, active, now, onPick, onSetDefault,
               <span data-choice-check="" aria-hidden="true">{on ? <CheckGlyph /> : null}</span>
             </button>
             {i === 0 ? <span data-account-default="">{t("providers.account.default")}</span>
-              : onSetDefault && !paused && !usesApiKey(e) ? (
+              : onSetDefault && !refused && !usesApiKey(e) ? (
                 <button type="button" role="menuitem" data-account-set-default="" tabIndex={on ? 0 : -1} aria-label={t("providers.account.setDefaultAria", { account: name, provider })}
                   onClick={(event) => makeDefault(event, e)}>{t("providers.account.setDefault")}</button>
               ) : null}

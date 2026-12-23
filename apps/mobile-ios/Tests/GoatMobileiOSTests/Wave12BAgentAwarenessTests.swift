@@ -290,8 +290,8 @@ final class Wave12BAgentAwarenessTests: XCTestCase {
         let page = layoutLaunchGroup(Array(0..<30), expanded: true, routeIndex: nil, unsent: 0)
         XCTAssertEqual(page.shown, Array(0..<25))
         XCTAssertEqual(page.hiddenCount, 5)
-        XCTAssertEqual(launchMoreLabel(hidden: 5).text, "+5 more")
-        XCTAssertEqual(launchMoreLabel(hidden: 5).accessibility, "Show 5 more of 5 launched threads")
+        XCTAssertEqual(launchMoreLabel(hidden: 5, locale: Locale(identifier: "en")).text, "+5 more")
+        XCTAssertEqual(launchMoreLabel(hidden: 5, locale: Locale(identifier: "en")).accessibility, "Show 5 more of 5 launched threads")
         let routed = layoutLaunchGroup(Array(0..<30), expanded: true, routeIndex: 27, unsent: 0)
         XCTAssertEqual(routed.shown, Array(0..<25) + [27])
         XCTAssertEqual(routed.hiddenCount, 4)
@@ -304,8 +304,8 @@ final class Wave12BAgentAwarenessTests: XCTestCase {
         let unsentLayout = layoutLaunchGroup([0, 1, 2], expanded: true, unsent: 4)
         XCTAssertEqual(unsentLayout.shown, [0, 1, 2])
         XCTAssertEqual(unsentLayout.hiddenCount, 4)
-        XCTAssertEqual(launchMoreLabel(hidden: 30).text, "+25 more")
-        XCTAssertEqual(launchMoreLabel(hidden: 30).accessibility, "Show 25 more of 30 launched threads")
+        XCTAssertEqual(launchMoreLabel(hidden: 30, locale: Locale(identifier: "en")).text, "+25 more")
+        XCTAssertEqual(launchMoreLabel(hidden: 30, locale: Locale(identifier: "en")).accessibility, "Show 25 more of 30 launched threads")
     }
 
     func testLaunchSummaryAndLayoutWithAuthoritativeTotalAndUnloadedCounts() {
@@ -361,8 +361,8 @@ final class Wave12BAgentAwarenessTests: XCTestCase {
         )
         XCTAssertEqual(partialLayout.shown, Array(0..<25))
         XCTAssertEqual(partialLayout.hiddenCount, 975)
-        XCTAssertEqual(launchMoreLabel(hidden: partialLayout.hiddenCount).text, "+25 more")
-        XCTAssertEqual(launchMoreLabel(hidden: partialLayout.hiddenCount).accessibility, "Show 25 more of 975 launched threads")
+        XCTAssertEqual(launchMoreLabel(hidden: partialLayout.hiddenCount, locale: Locale(identifier: "en")).text, "+25 more")
+        XCTAssertEqual(launchMoreLabel(hidden: partialLayout.hiddenCount, locale: Locale(identifier: "en")).accessibility, "Show 25 more of 975 launched threads")
 
         // More loaded items than page limit still report exact total - shown without double counting.
         let overLimitLayout = layoutLaunchGroup(

@@ -1,53 +1,62 @@
 package si.goat.mobile.features.threads.detail
 
-enum class ThreadConnectionPhase { CONNECTED, CONNECTING, RECONNECTING, DISCONNECTED }
+import si.goat.mobile.features.threads.ThreadDetailSnapshot
+
 enum class ThreadSyncStatus { EMPTY, CACHED, SYNCHRONIZING, READY }
+
+/**
+ * What the body of a thread shows. The connection is a value of its own ([link]) beside it: it changes labels and notices, and
+ * never what is on screen.
+ */
 sealed interface ThreadContentPresentation {
-    data object Ready : ThreadContentPresentation
-    data object Loading : ThreadContentPresentation
-    data class Unavailable(val title: String, val detail: String) : ThreadContentPresentation
+    val link: ThreadLinkPresentation
+
+    /** Messages. [requestsConfirmed] is false while they are saved ones: a request among them may be answered already. */
+    data class Ready(
+        override val link: ThreadLinkPresentation = ThreadLinkPresentation(),
+        val requestsConfirmed: Boolean = true,
+    ) : ThreadContentPresentation
+
+    data class Loading(override val link: ThreadLinkPresentation = ThreadLinkPresentation()) : ThreadContentPresentation
+
+    /** No messages, and none on their way. [detail] is technical and only leaves through Copy details. */
+    data class Unavailable(
+        val problem: ThreadLoadProblem,
+        val detail: String? = null,
+        override val link: ThreadLinkPresentation = ThreadLinkPresentation(),
+    ) : ThreadContentPresentation
 }
 
-private const val UNAVAILABLE_TITLE_EN = "Thread unavailable"
-private const val UNAVAILABLE_TITLE_KO = "스레드를 사용할 수 없음"
+/** False while the requests on screen are saved ones. Nobody answers those: the computer may have closed them since. */
+internal val ThreadContentPresentation.confirmsRequests: Boolean get() = (this as? ThreadContentPresentation.Ready)?.requestsConfirmed != false
 
-/** RN `apps/mobile/src/features/threads/threadContentPresentation.ts:17-58` with EN/KO copy. */
-fun projectThreadContentPresentation(
-    hasDetail: Boolean,
-    detailError: String?,
-    detailDeleted: Boolean,
-    connectionState: ThreadConnectionPhase,
+/** True for anything a load, the cache or the person's own unsent message put into the thread. An empty thread counts too. */
+internal fun ThreadDetailSnapshot?.hasContent(): Boolean =
+    this != null && (hasLoadedHistory || items.isNotEmpty() || outbox.isNotEmpty())
+
+/** Blueprint 4.1. Messages on screen only go away when the computer says the thread is gone. */
+internal fun projectThreadContentPresentation(
+    hasContent: Boolean,
+    loadError: String?,
+    signals: ThreadOpenSignals,
+    link: ThreadLinkPresentation = ThreadLinkPresentation(signals.label),
 ): ThreadContentPresentation {
-    val ko = ComposerCopy.isKorean()
+    val problem = signals.record?.problem
     return when {
-        hasDetail -> ThreadContentPresentation.Ready
-        detailDeleted -> if (ko) {
-            ThreadContentPresentation.Unavailable(UNAVAILABLE_TITLE_KO, "이 스레드가 삭제되었거나 더 이상 사용할 수 없습니다.")
-        } else {
-            ThreadContentPresentation.Unavailable(UNAVAILABLE_TITLE_EN, "This thread was deleted or is no longer available.")
-        }
-        detailError != null -> if (ko) {
-            ThreadContentPresentation.Unavailable("대화를 불러올 수 없음", detailError)
-        } else {
-            ThreadContentPresentation.Unavailable("Could not load conversation", detailError)
-        }
-        connectionState != ThreadConnectionPhase.DISCONNECTED -> ThreadContentPresentation.Loading
-        ko -> ThreadContentPresentation.Unavailable("오프라인 · 캐시된 메시지 없음", "이 환경에 다시 연결되면 대화를 자동으로 불러옵니다.")
-        else -> ThreadContentPresentation.Unavailable("Messages not cached", "Reconnect this environment to load the conversation.")
+        problem == ThreadLoadProblem.DELETED -> ThreadContentPresentation.Unavailable(problem, signals.record.detail, link)
+        hasContent -> ThreadContentPresentation.Ready(link, requestsConfirmed = signals.record?.isUnconfirmed != true)
+        signals.link == ThreadLink.SIGN_IN || problem == ThreadLoadProblem.SIGN_IN ->
+            ThreadContentPresentation.Unavailable(ThreadLoadProblem.SIGN_IN, signals.record?.detail, link)
+        signals.isDownLong -> ThreadContentPresentation.Unavailable(ThreadLoadProblem.NOTHING_SAVED, link = link)
+        signals.load != ThreadLoadAge.NONE || signals.link != ThreadLink.UP -> ThreadContentPresentation.Loading(link)
+        // The connection is back, and with it the next try.
+        problem == ThreadLoadProblem.CONNECTION_LOST -> ThreadContentPresentation.Loading(link)
+        problem != null -> ThreadContentPresentation.Unavailable(problem, signals.record.detail, link)
+        loadError != null -> ThreadContentPresentation.Unavailable(ThreadLoadProblem.HOST_ERROR, loadError, link)
+        else -> ThreadContentPresentation.Loading(link)
     }
 }
 
 fun canRetryThreadContentPresentation(presentation: ThreadContentPresentation) =
     presentation is ThreadContentPresentation.Unavailable &&
-        presentation.title != UNAVAILABLE_TITLE_EN &&
-        presentation.title != UNAVAILABLE_TITLE_KO
-
-fun threadSyncStatusLabel(status: ThreadSyncStatus, presentation: ThreadContentPresentation): String? {
-    if (status == ThreadSyncStatus.READY) return null
-    val ko = ComposerCopy.isKorean()
-    return when (presentation) {
-        ThreadContentPresentation.Ready -> if (ko) "메시지 동기화 중…" else "Syncing messages…"
-        ThreadContentPresentation.Loading -> if (ko) "메시지 불러오는 중…" else "Loading messages…"
-        is ThreadContentPresentation.Unavailable -> null
-    }
-}
+        presentation.problem != ThreadLoadProblem.DELETED && presentation.problem != ThreadLoadProblem.SIGN_IN

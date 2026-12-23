@@ -93,11 +93,13 @@ extension UniFFINativeClientBridge {
                 let classified = UniFFINativeClientBridge.InboundFrameLaneClassifier.classifyEnvelope(rawJSON: frame.rawJson)
                 if classified.lane == .transportControl {
                     if classified.frameType == "transport_negotiated" {
-                        GoatCoreLog.info(UniFFINativeClientBridge.formatTransportNegotiatedLog(
+                        let line = UniFFINativeClientBridge.formatTransportNegotiatedLog(
                             environmentID: frame.environmentId,
                             socketID: frame.socketId,
                             rawJSON: frame.rawJson
-                        ))
+                        )
+                        GoatCoreLog.info(line)
+                        LiveTransportGrants.shared.note(socketID: frame.socketId, negotiationLog: line)
                     }
                     return
                 }

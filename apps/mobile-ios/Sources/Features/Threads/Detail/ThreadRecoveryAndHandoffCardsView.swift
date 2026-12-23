@@ -271,6 +271,8 @@ struct ThreadHumanHandoffCardView: View {
     @Environment(\.locale) private var locale
     let card: ThreadHumanHandoffCard
     let isResponding: Bool
+    /// The request comes from a saved page. Its buttons are off, but no answer is on its way.
+    var isUnconfirmed = false
     var human: InboxHandoffHuman? = nil
     var isOffline: Bool = false
     let onAction: (ThreadHumanHandoffAction) -> Void
@@ -354,7 +356,7 @@ struct ThreadHumanHandoffCardView: View {
                 }
             }
 
-            if isResponding {
+            if isResponding, !isUnconfirmed {
                 Text("Waiting for thread update…")
                     .font(.caption)
                     .foregroundStyle(palette.foregroundMuted.color)

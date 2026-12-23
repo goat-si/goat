@@ -2,10 +2,11 @@
 //! upstream t3code perf invariant of `e1b810e48f` #48089 / `02fe7262e0` #47115 / `ab091dfedd`
 //! #47544: a command reads what it needs, never every completed run of the thread again).
 //!
-//! Two groups of readers use it, each with its own [Selector] (the events it keeps) and its own
+//! Three groups of readers use it, each with its own [Selector] (the events it keeps) and its own
 //! [LogViews]: the person-only approvals of `grants.rs` (terminal.*), `control/gate.rs`
-//! (control-plane writes) and `scheduled_tasks/gate.rs` (schedule writes) through [GateLogs], and
-//! the computer use desk (`cua/desk.rs`, `DeskEvents`). Each used to read and decode the whole
+//! (control-plane writes) and `scheduled_tasks/gate.rs` (schedule writes) through [GateLogs], the
+//! computer use desk (`cua/desk.rs`, `DeskEvents`), and the checks of who started a run
+//! (goat2-host-ports `core/run_origin.rs`). Each used to read and decode the whole
 //! `goat.jsonl` on every call: an agent polling `terminal.read` or driving an app in a long thread
 //! decoded megabytes per call. A view keeps, per thread, only the selected events and the last
 //! line read, so a call reads just that line and the lines written after it.
@@ -20,9 +21,11 @@
 //! Invariant (coordinator decision dec_b88564e6e84b29f6acbd8b7dbf9e66c5, 2026-12-04): a view
 //! widens access only from approvals it read intact from the thread's current log, and every call
 //! reads the lines newer than the view, so a denial, decline or revoke written after the view's
-//! last read always counts. What it never does again is re-read older history: a sealed segment
-//! damaged after its approvals were read does not withdraw them (the old whole read failed closed
-//! there).
+//! last read always counts. What it never does again is re-read older history: every call decodes the
+//! view's last line and the lines after it, and nothing before. So damage to an older line that
+//! happens after the view read it does not withdraw an approval, in a sealed segment or in
+//! `goat.jsonl` itself (a whole read fails closed there). Damage to the view's last line, to a later
+//! line or before the view's first read refuses.
 //!
 //! A view belongs to one incarnation of the thread (`ThreadStore::thread_incarnation`, which
 //! changes on delete, create and restore under the same id): a decision stands only when the
@@ -39,7 +42,9 @@
 //! decide as the whole log does. A view still holding more than [MAX_HELD] entries after a
 //! compaction (thousands of Always allows, apps or unstarted inputs) is dropped after its
 //! decision, so that thread is decided from one whole read per call, as before this view
-//! existed: memory per thread stays bounded and the answer stays the whole log's.
+//! existed: memory per thread stays bounded and the answer stays the whole log's. A selector can ask
+//! to keep the newest such view ([Selector::KEEP_NEWEST_LARGE]): one per [LogViews], besides those
+//! being read at that moment.
 //! Compaction assumes a request is opened only while its run is live (every grant and desk
 //! request id names its run, and the host opens them only for the caller's live run), so a
 //! finished run's request is never opened again after its events were dropped.
@@ -49,7 +54,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, TryLockError};
 
 use goat2_contracts::{InputId, InputSource, LogEvent, LogLine, RequestId, RunId, ThreadId};
 
@@ -72,6 +77,9 @@ const KEPT_THREADS: usize = 256;
 /// `Default`) starts every view and every restart, so state it keeps (such as the inputs seen so
 /// far) always describes exactly the lines folded into the view.
 pub trait Selector: Default + Send + 'static {
+    /// Whether the newest view past its bound stays until another one passes it, for readers that ask
+    /// about one thread twice in a row and must not read its log whole the second time.
+    const KEEP_NEWEST_LARGE: bool = false;
     /// The event as the readers need it, or `None` when no reader looks at it.
     fn keep(&mut self, event: &LogEvent) -> Option<LogEvent>;
     /// Of the kept events a compaction may drop (`retirable`: events of finished runs, and of no
@@ -81,6 +89,13 @@ pub trait Selector: Default + Send + 'static {
     fn witnesses(&self, thread: &ThreadId, events: &[LogEvent], retirable: &[bool]) -> Vec<bool>;
     /// Rebuilds the selector's own state from the events a compaction kept.
     fn rebuild(&mut self, _kept: &[LogEvent]) {}
+    /// Called for every event a compaction drops, for a selector whose readers must know that the
+    /// view no longer holds it ([LogViews::with_events_or_whole]).
+    fn dropped(&mut self, _event: &LogEvent) {}
+    /// Whether the selector's own state is too large to keep between calls.
+    fn outgrown(&self) -> bool {
+        false
+    }
 }
 
 /// A view compacts once it holds this many events (or finished runs); after a compaction the
@@ -415,6 +430,9 @@ impl<S: Selector> View<S> {
             }
             keep
         };
+        for (event, _) in events.iter().zip(&keep).filter(|(_, keep)| !**keep) {
+            self.selector.dropped(event);
+        }
         self.events = events
             .into_iter()
             .zip(keep)
@@ -461,6 +479,9 @@ impl<S: Selector> View<S> {
 pub struct LogViews<S> {
     threads: Mutex<HashMap<ThreadId, Arc<Mutex<View<S>>>>>,
     clock: std::sync::atomic::AtomicU64,
+    /// The view past its bound that is kept ([Selector::KEEP_NEWEST_LARGE]), last, after those that
+    /// were in use when a newer one took their place.
+    large: Mutex<Vec<Arc<Mutex<View<S>>>>>,
 }
 
 impl<S: Selector> Default for LogViews<S> {
@@ -468,6 +489,7 @@ impl<S: Selector> Default for LogViews<S> {
         LogViews {
             threads: Mutex::new(HashMap::new()),
             clock: std::sync::atomic::AtomicU64::new(0),
+            large: Mutex::new(Vec::new()),
         }
     }
 }
@@ -483,8 +505,25 @@ impl<S: Selector> LogViews<S> {
         thread: &ThreadId,
         decide: impl Fn(&[&LogEvent]) -> R,
     ) -> StoreResult<R> {
-        let view = self.view(thread);
-        let mut view = view.lock().unwrap_or_else(|p| p.into_inner());
+        self.with_events_or_whole(store, thread, |_, _| true, decide)
+    }
+
+    /// [Self::with_events] for readers whose answer may need events a compaction dropped: when
+    /// `covers` says the view's events are not enough, `decide` gets those of one whole read.
+    pub fn with_events_or_whole<R>(
+        &self,
+        store: &dyn ThreadStore,
+        thread: &ThreadId,
+        covers: impl Fn(&S, &[&LogEvent]) -> bool,
+        decide: impl Fn(&[&LogEvent]) -> R,
+    ) -> StoreResult<R> {
+        let whole = || -> StoreResult<R> {
+            let mut whole = View::<S>::default();
+            whole.fold(&store.read_after(thread, 0)?);
+            Ok(decide(&whole.events.iter().collect::<Vec<_>>()))
+        };
+        let shared = self.view(thread);
+        let mut view = shared.lock().unwrap_or_else(|p| p.into_inner());
         view.used = self
             .clock
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -493,11 +532,7 @@ impl<S: Selector> LogViews<S> {
                 // No incarnation to bind a view to (a missing thread, or a store that cannot
                 // tell): one whole read, kept for nothing, as before this view existed.
                 view.restart(None);
-                let lines = store.read_after(thread, 0)?;
-                let mut whole = View::<S>::default();
-                whole.fold(&lines);
-                let events: Vec<&LogEvent> = whole.events.iter().collect();
-                return Ok(decide(&events));
+                return whole();
             };
             if view.incarnation != Some(incarnation) {
                 view.restart(Some(incarnation));
@@ -506,14 +541,29 @@ impl<S: Selector> LogViews<S> {
                 view.restart(None);
                 return Err(error);
             }
-            let answer = {
+            let viewed = {
                 let events: Vec<&LogEvent> = view.events.iter().collect();
-                decide(&events)
+                covers(&view.selector, &events).then(|| decide(&events))
+            };
+            let answer = match viewed {
+                Some(answer) => answer,
+                None => match whole() {
+                    Ok(answer) => answer,
+                    Err(error) => {
+                        view.restart(None);
+                        return Err(error);
+                    }
+                },
             };
             if store.thread_incarnation(thread) == Some(incarnation) {
-                if view.held() > MAX_HELD {
+                if view.held() > MAX_HELD || view.selector.outgrown() {
                     // More than a view may keep even compacted: decide from whole reads.
-                    view.restart(None);
+                    if S::KEEP_NEWEST_LARGE {
+                        drop(view);
+                        self.keep_newest_large(&shared);
+                    } else {
+                        view.restart(None);
+                    }
                 }
                 return Ok(answer);
             }
@@ -523,6 +573,26 @@ impl<S: Selector> LogViews<S> {
         Err(StoreError::Io(std::io::Error::other(
             "the thread was replaced while its log was read",
         )))
+    }
+
+    /// Makes `view` the one kept past its bound and empties the others. It never waits for one that is
+    /// in use, because the caller may hold the capability fence: that one stays listed. Its reader
+    /// makes it the newest if it is still past its bound at the end, and the next call here tries
+    /// again otherwise.
+    fn keep_newest_large(&self, view: &Arc<Mutex<View<S>>>) {
+        let mut large = self.large.lock().unwrap_or_else(|p| p.into_inner());
+        large.retain(|other| {
+            if Arc::ptr_eq(other, view) {
+                return false;
+            }
+            match other.try_lock() {
+                Ok(mut other) => other.restart(None),
+                Err(TryLockError::Poisoned(other)) => other.into_inner().restart(None),
+                Err(TryLockError::WouldBlock) => return true,
+            }
+            false
+        });
+        large.push(view.clone());
     }
 
     fn view(&self, thread: &ThreadId) -> Arc<Mutex<View<S>>> {
@@ -548,6 +618,11 @@ impl<S: Selector> LogViews<S> {
 
 #[cfg(any(test, feature = "test-support"))]
 impl<S: Selector> LogViews<S> {
+    /// How many calls these views took so far, one that still runs included.
+    pub fn calls(&self) -> u64 {
+        self.clock.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// What `thread`'s view holds between calls: its entries (events and finished runs) and
     /// the room allocated for them.
     pub fn retained(&self, thread: &ThreadId) -> (usize, usize) {

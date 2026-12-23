@@ -258,7 +258,7 @@ class ThreadViewModelAndParserTest {
             assertNull(uncaught)
             assertFalse(vm.uiState.value.isSending)
             assertEquals("Important unsent message", vm.uiState.value.draftText)
-            assertTrue(vm.uiState.value.feedbackMessage.orEmpty().contains("IOException"))
+            assertEquals("Could not send the message. Your draft is still here.", vm.uiState.value.feedbackMessage)
 
             // Subsequent send succeeds once network recovers
             shouldThrow = false

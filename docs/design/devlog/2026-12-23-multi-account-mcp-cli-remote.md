@@ -33,6 +33,9 @@ Plan audit round 1 (independent, `claude-opus-5-6`, 2026-12-23): FAIL, no P0, si
    selector (driver, and the agent for registry providers) goes only to a peer that advertises the capability, because older peers refuse unknown fields.
 3. **An explicit account is a pin for that thread or task.** It writes no setting and asks for no approval. A paused
    account is refused with `account_paused`. A paid API key account is allowed when named and never chosen when omitted.
+   An account whose sign-in the provider closed (revoked, deactivated, organization disabled) is refused with
+   `account_closed`. A refused bill does not count, since paying it needs no new sign-in. A signed-out account is refused
+   with `provider_unavailable` when a run starts at once. A thread without a first message may still be made on it.
 4. **An omitted account goes through `resolve_driver_account`**, for the driver named or else the caller's driver. This
    replaces decision 8 of PR 1 for launches and tasks, where a child stayed on its parent's account while it was open.
    Paused, signed-out, turned-off and failing accounts are passed over, and so is one without the model asked for. An
@@ -57,6 +60,14 @@ Plan audit round 1 (independent, `claude-opus-5-6`, 2026-12-23): FAIL, no P0, si
     Codex only an account check ends a used-up quota early, since an idle session can repeat old limits. A sign-out never
     moves the default to an account that kept its sign-in in the same folder.
 11. **A removed account takes its default, order and pause entries with it**, so a later account with its id starts clean.
+12. **A failed check does not lift a limit.** A used-up account stays the end of the search when its check fails, so with
+    `automaticAccountSwitching` off the start is still refused.
+13. **The host remembers how each account signs in**, by key or by subscription, in `account-health.json`. The memory
+    survives a new check, a late one and a restart. After a new sign-in or a change of the account's settings, a former
+    subscription counts as unknown until the next check. While a subscription is signed in, an account of unknown kind is
+    not chosen for work that names none, and that includes the built-in slot when nobody chose a default.
+14. **A sign-in check reads again when another entry changed meanwhile.** The default entry signs in without a check of its
+    own, so the check of the added entry has to notice it.
 
 ## Work phases
 
@@ -119,11 +130,27 @@ Observed on 2026-12-23 on Linux. PR 1's head was merged, not rebased, because th
   change and a build of `goat2-sandbox`, the failing suites were run again and pass, except the two headless browser tests
   of `goat2-host-mcp-dispatch`, which fail on `83b874ec9d` on this machine too. Three of the failures did not come back
   (`a_slow_probe_never_holds_other_commands` and two in `goat2-client-ffi`).
-- NOT RUN: code review of the finished branch (the origin runs it on the pull request), live provider accounts, two real
+- NOT RUN: live provider accounts, two real
   machines, macOS and Windows, the packaged app, `ci:full`.
+
+### Review round 1 (independent, `claude-opus-5-6`, head `a1709f82b4`)
+
+REQUEST_CHANGES with two P1 and two P2, all accepted (decisions 3 and 12 to 14).
+
+- Failing first: seven unit tests in `account_start_tests.rs` and `sign_in_check_tests.rs`, and two tests in
+  `remote_dispatch_pen2/start_accounts.rs` that use `thread.launch` and `task.create` on this machine and on a second one.
+- Seven mutations, one for each new rule, are each caught by at least one test.
+- Green after, on Linux with `d90ec538fc` merged: 13 crates with 5,425 tests passed and 2 failed (the two headless browser
+  tests named above), all of `goat2-host` with 2,046 passed, the sign-in check tests 50 times in a row, workspace Clippy
+  with `-D warnings`, the catalog generator, ratchets, layers, discipline, `pnpm -r typecheck`, `goat2-client` (2,768) and
+  `packages/contracts` (1,114).
+- CI on `a1709f82b4` found a test variable that Windows does not need to be mutable. Fixed here.
+- Written after the fix: the test that the kind of an account survives a restart, and its removal with the account.
 
 ## Open Gaps
 
+- A refusal from another machine names the time an account opens again in its message only. `details.retryAt` exists for work
+  on this machine, because peer errors carry no details and older machines refuse unknown fields.
 - No test covers a remote start on a machine without the capability that names no account (the `accountNote` answer), or a
   machine updated between two attempts of one request.
 - `claudeOAuthUsageChecks`, which `goat2 provider policy --passive-only` sets, is read by no code yet.

@@ -64,6 +64,19 @@ internal fun threads(snapshot: SettingsSuiteSnapshot, ui: SettingsPageUi = Setti
                 title = "Thread list",
             ),
         )
+        if (snapshot.environments.any { it.connected }) {
+            add(
+                section(
+                    toggle(
+                        SettingsControlIds.KEYBOARD_PROMPT_SUGGESTIONS,
+                        "Prompt suggestions",
+                        snapshot.keyboard.promptSuggestions,
+                        "After a reply, show a likely next prompt above the empty composer. Tap it to fill the composer; it is never sent for you.",
+                    ),
+                    title = "Composer",
+                ),
+            )
+        }
         if (!projectSelected) {
             add(
                 section(

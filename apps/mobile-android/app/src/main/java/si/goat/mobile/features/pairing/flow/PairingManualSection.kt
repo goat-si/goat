@@ -31,7 +31,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -129,8 +128,8 @@ fun PairingInputRow(
 
 /**
  * Mirrors RN `PairingManualSection` (`apps/mobile/src/features/connection/PairingManualSection.tsx`):
- * Collapsed "Advanced" disclosure row; expanded shows the Pen link field + "Pair with link", then
- * Address + Code fields + "Connect" with disabled, submitting and error states.
+ * Collapsed "Advanced" disclosure row; expanded shows the Pen link field + "Pair with link". RN's Address and Code fields
+ * pair a GOAT 1 hub, which this app cannot do, so they are left out.
  */
 @Composable
 fun PairingManualSection(
@@ -140,16 +139,7 @@ fun PairingManualSection(
     onChangePenLink: (String) -> Unit,
     onSubmitPenLink: () -> Unit,
     penSubmitDisabled: Boolean,
-    hostInput: String,
-    codeInput: String,
-    onChangeHost: (String) -> Unit,
-    onChangeCode: (String) -> Unit,
-    onSubmitHub: () -> Unit,
-    hubSubmitDisabled: Boolean,
-    isSubmitting: Boolean,
-    hasHubError: Boolean,
     onFocusPenInput: (() -> Unit)? = null,
-    onFocusHubInput: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
@@ -223,53 +213,6 @@ fun PairingManualSection(
                 }
                 PairingCaption(
                     text = "Paste a goat2://pair?pen=… link from GOAT Desktop to verify a 6-digit code without using the camera.",
-                )
-
-                PairingSectionLabel(
-                    text = "Enter address manually",
-                    modifier = Modifier.padding(top = 12.dp),
-                )
-                PairingCard(
-                    borderColor = if (hasHubError) colors.danger else Color.Transparent,
-                    contentPadding = PaddingValues(0.dp),
-                    verticalSpacing = 0.dp,
-                ) {
-                    PairingInputRow(
-                        label = stringResource(R.string.w11f_remote_address),
-                        value = hostInput,
-                        onValueChange = onChangeHost,
-                        placeholder = "192.168.1.100:3773",
-                        keyboardType = KeyboardType.Uri,
-                        imeAction = ImeAction.Next,
-                        onFocus = onFocusHubInput,
-                    )
-                    PairingRowDivider()
-                    PairingInputRow(
-                        label = stringResource(R.string.artifacts_kind_code),
-                        value = codeInput,
-                        onValueChange = onChangeCode,
-                        placeholder = stringResource(R.string.pairing_code_label),
-                        keyboardType = KeyboardType.Text,
-                        imeAction = ImeAction.Go,
-                        onSubmit = {
-                            if (!hubSubmitDisabled) onSubmitHub()
-                        },
-                        onFocus = onFocusHubInput,
-                    )
-                }
-                Box(modifier = Modifier.padding(horizontal = 4.dp)) {
-                    PairingPill(
-                        label = stringResource(if (isSubmitting) R.string.fleet_connecting else R.string.action_connect),
-                        tone = PairingPillTone.Primary,
-                        enabled = !hubSubmitDisabled,
-                        onClick = onSubmitHub,
-                    )
-                }
-                PairingCaption(
-                    text = "For machines on your local network or tailnet. The machine keeps its own provider credentials.",
-                )
-                PairingCaption(
-                    text = "Address and code pair a GOAT 1 hub. A GOAT 2 computer pairs with its QR code or pairing link.",
                 )
             }
         }

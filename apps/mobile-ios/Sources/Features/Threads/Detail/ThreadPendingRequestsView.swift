@@ -104,6 +104,7 @@ public struct ThreadPendingRequestsView: View {
                             ThreadHumanHandoffCardView(
                                 card: handoff,
                                 isResponding: viewModel.isDecisionBusy(handoff.decisionID),
+                                isUnconfirmed: !viewModel.opening.requestsConfirmed,
                                 human: viewModel.handoffHuman(decisionID: handoff.decisionID),
                                 isOffline: viewModel.isMachineOffline,
                                 onAction: { action in
@@ -119,6 +120,7 @@ public struct ThreadPendingRequestsView: View {
                         ThreadPendingApprovalCard(
                             approval: approval,
                             isResponding: viewModel.isDecisionBusy(approval.decisionID),
+                            isUnconfirmed: !viewModel.opening.requestsConfirmed,
                             isClosed: viewModel.closedApprovalDecisionIDs.contains(approval.decisionID),
                             onRespond: { action in
                                 Task { await viewModel.resolveInlineApproval(decisionID: approval.decisionID, action: action) }
@@ -267,6 +269,8 @@ struct ThreadPendingApprovalCard: View {
     @Environment(\.goatPalette) private var palette
     let approval: ThreadInlineApprovalCard
     let isResponding: Bool
+    /// The request comes from a saved page. Its buttons are off, but no answer is on its way.
+    var isUnconfirmed = false
     var isClosed: Bool = false
     let onRespond: (InboxDecisionAction) -> Void
 
@@ -323,7 +327,7 @@ struct ThreadPendingApprovalCard: View {
                             decision(option, disabled: disabled)
                         }
                     }
-                    if isResponding {
+                    if isResponding, !isUnconfirmed {
                         Text("Waiting for thread update…").font(.caption).foregroundStyle(palette.foregroundMuted.color)
                     }
                 }
@@ -415,12 +419,15 @@ enum ThreadApprovalPresentation {
                 ThreadApprovalOption(decision: .accept, label: "Check again"), ThreadApprovalOption(decision: .cancel, label: "Not now"),
             ])
         }
+        // A request for one app also takes "Always allow this session", and its text says so (cua_approvals.rs:436-475). The
+        // other computer use cards and a code cell's single call do not.
+        let grantsApp = isCua && !approval.singleCallOnly && matches(#"always\s+allow\s+this\s+session"#)
         if appName.hasPrefix("Computer use") || isCua {
             let target = appName.hasPrefix("Computer use:")
                 ? appName.dropFirst("Computer use:".count).trimmingCharacters(in: .whitespaces)
                 : appName
             return Resolved(badge: "Computer use approval", title: target.isEmpty ? "Computer use" : target,
-                            symbol: "desktopcomputer", fallbackOptions: singleCallOptions)
+                            symbol: "desktopcomputer", fallbackOptions: grantsApp ? defaultOptions : singleCallOptions)
         }
         return Resolved(badge: "Approval needed", title: appName, symbol: "exclamationmark.shield",
                         fallbackOptions: matches(singleCall) ? singleCallOptions : defaultOptions)

@@ -6,12 +6,21 @@
 //! a separate read from the listing: a folder lists without waiting for git (PRD: first tree paint
 //! within 200 ms in a 25,000-file repository), and the colours arrive after.
 
+use std::path::PathBuf;
+use std::sync::LazyLock;
+
 use goat2_contracts::{
     WorkspaceGitStatus, WorkspaceGitStatusEntry, WorkspaceGitStatusList, limits,
 };
+use goat2_host_kit::coalesce::BlockingCoalescer;
 
 use super::ignore_rules::{GIT_OUTPUT_MAX, Repo, read_command, run_git, run_read};
 use super::paths::{FilesError, normalize_root};
+
+/// Several viewers of a folder ask at the same moment (a folder change, a reconnect): they share one
+/// read. Keyed by the normalized folder, because paths are relative to it; `None` is a failed read.
+pub(super) static READS: LazyLock<BlockingCoalescer<PathBuf, Option<WorkspaceGitStatusList>>> =
+    LazyLock::new(Default::default);
 
 /// Git status may run clean/process drivers selected by attributes. Driver names are
 /// arbitrary, so enumerating config and overriding individual names is racy. Give
@@ -116,9 +125,17 @@ fn copy_exclude(repo: &Repo, dir: &std::path::Path) -> Option<()> {
 }
 
 /// The changed paths under `cwd`, relative to it. No entries when `cwd` is not in a git work tree.
-/// Blocking: run on a blocking thread.
+/// Blocking: run on a blocking thread. Calls for one folder at the same time share a read that begins
+/// after them.
 pub fn git_status(cwd: &str) -> Result<WorkspaceGitStatusList, FilesError> {
     let root = normalize_root(cwd)?;
+    READS
+        .run_blocking(root.clone(), || read_list(&root))
+        .ok_or(FilesError::GitStatus)
+}
+
+/// `None` when git could not start, failed or ran past its bounds.
+fn read_list(root: &std::path::Path) -> Option<WorkspaceGitStatusList> {
     let empty = WorkspaceGitStatusList {
         entries: Vec::new(),
         truncated: false,
@@ -126,28 +143,23 @@ pub fn git_status(cwd: &str) -> Result<WorkspaceGitStatusList, FilesError> {
     // Whether `cwd` is in a work tree, and where in it: porcelain paths are relative to the
     // repository root. Inside `.git` or a bare repository git answers "false" (and `status` would
     // fail): nothing to colour there either.
-    let Some((code, out)) = run_git(
-        &root,
+    let (code, out) = run_git(
+        root,
         &["rev-parse", "--is-inside-work-tree", "--show-prefix"],
         None,
-    ) else {
-        return Err(FilesError::GitStatus);
-    };
+    )?;
     if code != 0 {
         // Not in a repository: nothing to colour.
-        return Ok(empty);
+        return Some(empty);
     }
     let out = String::from_utf8_lossy(&out);
     // Line 1 is "true"; the rest is the prefix, which may itself hold a newline (a folder name can).
     let Some(("true", rest)) = out.split_once('\n') else {
-        return Ok(empty);
+        return Some(empty);
     };
     let prefix = rest.trim_end_matches(['\n', '\r']).to_owned();
-    let (code, out) = read_status(&root).ok_or(FilesError::GitStatus)?;
-    if code != 0 {
-        return Err(FilesError::GitStatus);
-    }
-    Ok(parse(&out, &prefix))
+    let (code, out) = read_status(root)?;
+    (code == 0).then(|| parse(&out, &prefix))
 }
 
 /// Porcelain v2 records (git-status(1) "Porcelain Format Version 2"), NUL-separated; a rename or copy

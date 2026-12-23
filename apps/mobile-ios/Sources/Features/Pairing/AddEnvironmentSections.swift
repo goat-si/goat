@@ -66,57 +66,21 @@ struct PairedMachinesSection: View {
     }
 }
 
-/// The three checks a failed address pairing walks through (RN PairingDiagnostics.tsx).
-struct PairingDiagnosticsView: View {
-    @Environment(\.goatPalette) private var palette
-    let diagnosis: PairingDiagnosis
-    let errorMessage: String
-    let onOpenSettings: () -> Void
-
-    var body: some View {
-        VStack(spacing: 0) {
-            ForEach(Array(diagnosis.steps.enumerated()), id: \.element.id) { index, step in
-                if index > 0 {
-                    Rectangle().fill(palette.border.color).frame(height: GoatTokens.Layout.hairlineWidth).padding(.leading, 16)
-                }
-                HStack(alignment: .top, spacing: 12) {
-                    Image(systemName: step.state == .passed ? "checkmark.circle.fill" : step.state == .failed ? "xmark.circle.fill" : "circle")
-                        .font(.title3)
-                        .foregroundStyle(step.state == .failed ? palette.danger.color : palette.iconMuted.color)
-                        .accessibilityLabel(step.state == .passed ? "Passed" : step.state == .failed ? "Failed" : "Not checked")
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(diagnosis.title(step.id)).font(.callout).foregroundStyle(palette.foreground.color)
-                        if step.state == .failed {
-                            Text(diagnosis.copy(errorMessage: errorMessage))
-                                .font(.subheadline)
-                                .foregroundStyle(palette.foregroundMuted.color)
-                                .fixedSize(horizontal: false, vertical: true)
-                            if diagnosis.suggestsLocalNetworkSettings {
-                                PairingPillButton(title: "Open Settings", action: onOpenSettings)
-                            }
-                        }
-                    }
-                    Spacer(minLength: 0)
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
-            }
-        }
-        .background(RoundedRectangle(cornerRadius: 26, style: .continuous).fill(palette.groupedCard.color))
-    }
-}
-
 /// Confirm before an OS-camera invite dials (RN IncomingPenLinkCard.tsx:33-54).
 struct IncomingPenLinkCard: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Bindable var viewModel: PairingViewModel
 
     var body: some View {
         if let state = viewModel.incomingLink {
             VStack(alignment: .leading, spacing: 12) {
-                Text(state == .invalid ? "Invalid pairing link. Scan the QR code again." : "Pair with this machine?")
+                Text(state == .invalid
+                    ? PairingCopy.incomingInvalid(viewModel.incomingLinkProblem, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
+                    : "Pair with this machine?")
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(palette.foreground.color)
+                    .fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.isHeader)
                 if case .ready(let machine) = state {
                     Text("Unverified machine · \(machine)")

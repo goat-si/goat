@@ -28,17 +28,49 @@ private const val MAX_TABLE_CELLS = 2_000
 sealed interface RichBlock {
     val sourceOffset: Int
 
-    data class Heading(val level: Int, val text: String, override val sourceOffset: Int) : RichBlock
-    data class Paragraph(val text: String, override val sourceOffset: Int) : RichBlock
-    data class ListBlock(val ordered: Boolean, val start: Int, val items: List<String>, override val sourceOffset: Int) : RichBlock
-    data class Quote(val text: String, override val sourceOffset: Int) : RichBlock
+    /**
+     * [text] is the Markdown source. [inline] is the same text as the document parse read it and is what gets drawn.
+     * Null for text that reads the same twice, for text with reference links ([resolveReferenceLinks]), and from the JVM
+     * parser. Then [text] is parsed when it is drawn.
+     */
+    data class Heading(
+        val level: Int,
+        val text: String,
+        override val sourceOffset: Int,
+        val inline: RustRichMarkdownText? = null,
+    ) : RichBlock
+
+    /** See [Heading] for [text] and [inline]. */
+    data class Paragraph(
+        val text: String,
+        override val sourceOffset: Int,
+        val inline: RustRichMarkdownText? = null,
+    ) : RichBlock
+    data class ListBlock(
+        val ordered: Boolean,
+        val start: Int,
+        val items: List<RichListItem>,
+        override val sourceOffset: Int,
+    ) : RichBlock
+    data class Quote(
+        val children: List<RichBlock>,
+        override val sourceOffset: Int,
+        val alert: MarkdownAlertKind? = null,
+    ) : RichBlock {
+        /** The quoted Markdown without its `>` markers. */
+        val text: String get() = richBlocksToMarkdown(children)
+    }
     data class Rule(override val sourceOffset: Int) : RichBlock
     data class Table(
         val header: List<String>,
         val rows: List<List<String>>,
         override val sourceOffset: Int,
         val alignments: List<TableColumnAlignment> = emptyList(),
-    ) : RichBlock
+        /** The cells as the document parse read them, header row first. Empty from the JVM parser. */
+        val inlineRows: List<List<RustRichMarkdownText?>> = emptyList(),
+    ) : RichBlock {
+        val columnCount: Int get() = maxOf(header.size, rows.maxOfOrNull { it.size } ?: 0)
+    }
     data class MathDisplay(
         val tex: String,
         val rawSource: String,
@@ -80,6 +112,10 @@ private val TABLE_DIVIDER = MARKDOWN_TABLE_DIVIDER
 internal val DISPLAY_MATH_START = Regex("""^ {0,3}\$\$(.*)$""")
 private val BLANK_LINE_BETWEEN = Regex("""\n[ \t]*\n""")
 
+/** Lists and quotes nested deeper than this stay text in the JVM parser. */
+private const val MAX_CONTAINER_DEPTH = 16
+private val TASK_MARKER = Regex("""^\[([ xX])][ \t]+(?=\S)""")
+
 private data class ParsedRichBlocks(
     val blocks: List<RichBlock>,
     val remainingBudget: GenUiBudget,
@@ -103,15 +139,16 @@ fun parseRichBlocks(
             markdown = markdown,
             baseOffset = 0,
             budgetedGenUiOffsets = budgetedOffsets,
-        )?.let { return it }
+        )?.let { return resolveReferenceLinks(it) }
     }
-    return parseRichBlocksInternal(
+    val blocks = parseRichBlocksInternal(
         markdown = markdown,
         baseOffset = 0,
         detailsDepth = 0,
         streaming = streaming,
         genUiBudget = genUiBudget,
     ).blocks
+    return resolveReferenceLinks(blocks)
 }
 
 private fun parseRichBlocksInternal(
@@ -213,6 +250,15 @@ private fun parseLeafBlocks(
         lines += raw.removeSuffix("\r") to (baseOffset + offset)
         offset += raw.length + 1
     }
+    parseLines(lines, blocks, budgetedGenUiOffsets, depth = 0)
+}
+
+private fun parseLines(
+    lines: List<Pair<String, Int>>,
+    blocks: MutableList<RichBlock>,
+    budgetedGenUiOffsets: Set<Int>,
+    depth: Int,
+) {
     val closings = displayMathClosings(lines)
     var i = 0
     while (i < lines.size) {
@@ -263,32 +309,21 @@ private fun parseLeafBlocks(
             i++
             continue
         }
-        if (QUOTE.matches(line)) {
-            val quoted = mutableListOf<String>()
-            while (i < lines.size && QUOTE.matches(lines[i].first)) {
-                quoted += QUOTE.matchEntire(lines[i].first)!!.groupValues[1]
+        if (depth < MAX_CONTAINER_DEPTH && QUOTE.matches(line)) {
+            val quoted = mutableListOf<Pair<String, Int>>()
+            while (i < lines.size) {
+                val content = QUOTE.matchEntire(lines[i].first)?.groupValues?.get(1) ?: break
+                quoted += content to (lines[i].second + lines[i].first.length - content.length)
                 i++
             }
-            blocks += RichBlock.Quote(quoted.joinToString("\n").trim(), start)
+            val alert = MarkdownAlertKind.fromMarkerLine(quoted.first().first)
+            val children = mutableListOf<RichBlock>()
+            parseLines(if (alert != null) quoted.drop(1) else quoted, children, budgetedGenUiOffsets, depth + 1)
+            blocks += RichBlock.Quote(children, start, alert)
             continue
         }
-        if (BULLET.matches(line) || ORDERED.matches(line)) {
-            val ordered = ORDERED.matches(line)
-            val pattern = if (ordered) ORDERED else BULLET
-            val first = if (ordered) ORDERED.matchEntire(line)!!.groupValues[1].toInt() else 1
-            val items = mutableListOf<String>()
-            while (i < lines.size) {
-                val current = lines[i].first
-                val item = pattern.matchEntire(current)
-                when {
-                    item != null -> items += item.groupValues[2]
-                    current.isNotBlank() && current.startsWith("  ") && items.isNotEmpty() ->
-                        items[items.lastIndex] = items.last() + "\n" + current.trim()
-                    else -> break
-                }
-                i++
-            }
-            blocks += RichBlock.ListBlock(ordered, first, items, start)
+        if (depth < MAX_CONTAINER_DEPTH && listMarker(line) != null) {
+            i = parseList(lines, i, listMarker(line)!!, blocks, budgetedGenUiOffsets, depth)
             continue
         }
         if (line.contains('|') && i + 1 < lines.size && TABLE_DIVIDER.matches(lines[i + 1].first)) {
@@ -329,6 +364,80 @@ private fun parseLeafBlocks(
         blocks += RichBlock.Paragraph(paragraph.joinToString("\n"), start)
     }
 }
+
+/** A line that opens a list item: the marker's kind and number, and the column its text starts at. */
+private data class ListMarker(val ordered: Boolean, val delimiter: Char, val number: Int, val contentColumn: Int)
+
+private fun listMarker(line: String): ListMarker? {
+    val bullet = BULLET.matchEntire(line)
+    if (bullet != null) {
+        return ListMarker(false, bullet.groupValues[1][0], 1, line.length - bullet.groupValues[2].length)
+    }
+    val ordered = ORDERED.matchEntire(line) ?: return null
+    val number = ordered.groupValues[1]
+    val delimiter = line[line.indexOf(number) + number.length]
+    return ListMarker(true, delimiter, number.toInt(), line.length - ordered.groupValues[2].length)
+}
+
+private fun indentOf(line: String): Int = line.indexOfFirst { it != ' ' }.let { if (it < 0) line.length else it }
+
+/**
+ * Reads the list that starts at [startIndex] and returns the index after it. A line indented to an item's text belongs
+ * to that item and is parsed again as blocks of its own, which is what nests lists, code and tables.
+ */
+private fun parseList(
+    lines: List<Pair<String, Int>>,
+    startIndex: Int,
+    first: ListMarker,
+    blocks: MutableList<RichBlock>,
+    budgetedGenUiOffsets: Set<Int>,
+    depth: Int,
+): Int {
+    val items = mutableListOf<RichListItem>()
+    var i = startIndex
+    while (i < lines.size) {
+        val marker = listMarker(lines[i].first)
+        if (marker == null || marker.ordered != first.ordered || marker.delimiter != first.delimiter ||
+            isThematicBreakLine(lines[i].first)
+        ) {
+            break
+        }
+        val content = mutableListOf(dropColumns(lines[i], marker.contentColumn))
+        i++
+        while (i < lines.size) {
+            val (line, _) = lines[i]
+            if (line.isBlank()) {
+                val next = (i until lines.size).firstOrNull { lines[it].first.isNotBlank() } ?: break
+                if (indentOf(lines[next].first) < marker.contentColumn) break
+                while (i < next) content += "" to lines[i++].second
+                continue
+            }
+            if (indentOf(line) >= marker.contentColumn) {
+                content += dropColumns(lines[i], marker.contentColumn)
+            } else if (content.last().first.isBlank() || indentOf(line) < 2 || startsBlock(line)) {
+                break
+            } else {
+                content += dropColumns(lines[i], indentOf(line))
+            }
+            i++
+        }
+        val task = TASK_MARKER.find(content.first().first)
+        if (task != null) content[0] = dropColumns(content[0], task.value.length)
+        val children = mutableListOf<RichBlock>()
+        parseLines(content, children, budgetedGenUiOffsets, depth + 1)
+        items += RichListItem(children, task?.let { it.groupValues[1] != " " })
+        val next = (i until lines.size).firstOrNull { lines[it].first.isNotBlank() } ?: break
+        val following = listMarker(lines[next].first)
+        if (following != null && following.ordered == first.ordered && following.delimiter == first.delimiter) i = next
+    }
+    blocks += RichBlock.ListBlock(first.ordered, first.number, items, lines[startIndex].second)
+    return i
+}
+
+private fun dropColumns(line: Pair<String, Int>, columns: Int): Pair<String, Int> = line.first.drop(columns) to (line.second + columns)
+
+private fun startsBlock(line: String): Boolean = FENCE_OPEN.matches(line) || matchAtxHeading(line) != null ||
+    isThematicBreakLine(line) || QUOTE.matches(line) || listMarker(line) != null
 
 private data class DisplayMathMatch(
     val block: RichBlock.MathDisplay,

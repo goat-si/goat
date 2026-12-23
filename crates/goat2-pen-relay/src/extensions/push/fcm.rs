@@ -35,6 +35,7 @@ use super::provider::{
     PushMessage, PushOutcome, PushProvider, PushProviderError, PushTarget,
 };
 use crate::clock::{Clock, SystemClock};
+use crate::extensions::push::sealed::SealedEnvelope;
 
 #[cfg(test)]
 mod tests;
@@ -512,11 +513,40 @@ struct SendBody<'a> {
     message: Message<'a>,
 }
 
+/// `fcmSealedBody`: data-only, so the app's messaging service always runs and nothing shows before it opened the
+/// envelope. A clear shares its alert's collapse key, so it replaces one that was not delivered yet.
+fn sealed_send_body(token: &str, m: &PushMessage, e: &SealedEnvelope) -> Result<Vec<u8>, ()> {
+    let data = BTreeMap::from([
+        ("goat_seal_v", e.v.to_string()),
+        ("goat_seal_kid", e.kid.clone()),
+        ("goat_seal_ep", e.ep.to_string()),
+        ("goat_seal_seq", e.seq.to_string()),
+        ("goat_seal_op", e.op.clone()),
+        ("goat_seal_c", e.collapse_token.clone()),
+        ("goat_seal_ct", e.ct.clone()),
+    ]);
+    let message = Message {
+        token,
+        notification: None,
+        data,
+        android: Android {
+            priority: if e.is_clear() { "NORMAL" } else { "HIGH" },
+            ttl: format!("{}s", ttl_seconds(m.ttl.min(FCM_MAX_TTL))),
+            collapse_key: e.collapse_token.clone(),
+            notification: None,
+        },
+    };
+    go_json(&SendBody { message }).map_err(|_| ())
+}
+
 /// The send body (`push_fcm.go:404-449`). FCM collapses notification messages by default, so each needs_you gets
 /// its own collapse key and tray tag (its event id): one approval never replaces another (stored offline, FCM keeps
 /// at most 4 distinct collapse keys per device; the app re-syncs pending approvals when it opens). A dismiss is
 /// data-only: nothing shows; the app syncs its badge and clears the thread's notifications.
 fn send_body(token: &str, m: &PushMessage) -> Result<Vec<u8>, ()> {
+    if let Some(e) = &m.sealed {
+        return sealed_send_body(token, m, e);
+    }
     let (collapse, tag) = if m.kind == PUSH_KIND_NEEDS_YOU {
         (m.event_id.as_str(), m.event_id.as_str())
     } else {

@@ -195,6 +195,12 @@ pub(super) fn child_selection(
                 ),
             ));
         }
+        // The published list can be missing or older than the last check.
+        if explicit && !keep_account {
+            host.provider_registry()
+                .check_signed_in(&wanted)
+                .map_err(refused)?;
+        }
     }
     let models: &[goat2_contracts::ServerProviderModel] =
         entry.as_ref().map_or(&[], |e| e.probe.models.as_slice());

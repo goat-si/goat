@@ -67,6 +67,9 @@ public struct NewTaskDraftRecord: Codable, Sendable, Equatable {
     public var revision: Int
     public var pendingSubmission: NewTaskPendingSubmission?
     public var updatedAt: Date
+    /// True while the person has not chosen a workspace, so the project's default decides it. Nil in a draft from an
+    /// earlier build, which keeps the workspace it shows.
+    public var workspaceFollowsProject: Bool?
     public var attachmentItems: [ComposerAttachmentItem] {
         attachments.map { ComposerAttachmentItem(id: $0.id, fileName: $0.fileName, mimeType: $0.mimeType, sizeLabel: $0.sizeLabel, localURI: $0.localURI) }
     }
@@ -167,12 +170,16 @@ public final class NewTaskDraftStore: @unchecked Sendable {
         scheduler(ComposerDraftStore.debounceSeconds) { [weak self] in self?.flush() }
     }
 
-    public func update(_ draftId: String, _ mutate: (inout NewTaskDraftRecord) -> Void) {
+    /// `keepsProjectDefault` is for changes the person did not make: any other new workspace is their own choice.
+    public func update(_ draftId: String, keepsProjectDefault: Bool = false, _ mutate: (inout NewTaskDraftRecord) -> Void) {
         let changed: Bool = lock.withLock {
             guard !failedHydration, quarantine[draftId] == nil, !discarded.contains(draftId) else { return false }
             var value = drafts[draftId] ?? NewTaskDraftRecord(draftId: draftId, text: "", attachments: [], environmentId: nil, projectId: nil, workspace: .init(), configuration: nil, revision: 0, pendingSubmission: nil, updatedAt: now())
             let prev = value; deletedFolders.remove(draftId); attachmentError = nil
+            let isNew = drafts[draftId] == nil
             mutate(&value); value.draftId = draftId
+            if isNew { value.workspaceFollowsProject = value.workspace == .init() }
+            else if !keepsProjectDefault, value.workspace != prev.workspace { value.workspaceFollowsProject = false }
             value.attachments = value.attachmentItems.map { files.durableAttachment($0, key: "draft-task:\(draftId)", previous: prev.attachments) { attachmentError = $0 } }
             let dirty = value.text != prev.text || value.attachments != prev.attachments || value.environmentId != prev.environmentId
                 || value.projectId != prev.projectId || value.workspace != prev.workspace || value.configuration != prev.configuration
@@ -183,7 +190,10 @@ public final class NewTaskDraftStore: @unchecked Sendable {
     }
 
     public func retarget(_ draftId: String, environmentId: String, projectId: String) {
-        update(draftId) { $0.environmentId = environmentId; $0.projectId = projectId; $0.workspace = .init() }
+        update(draftId, keepsProjectDefault: true) {
+            $0.environmentId = environmentId; $0.projectId = projectId
+            $0.workspace = .init(); $0.workspaceFollowsProject = true
+        }
     }
 
     public func beginSubmission(_ draftId: String, threadId: String, commandId: String, messageId: String, createdAt: Date) throws -> NewTaskPendingSubmission {

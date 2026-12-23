@@ -262,6 +262,7 @@ internal class LiveTerminalFrameState(
         }
     }
 
+    internal val subscriptionErrors = HostSubscriptionErrors()
     private val lock = Any()
     private val publishLock = Any()
     private val buffers = LinkedHashMap<String, TerminalBuffer>()
@@ -280,7 +281,6 @@ internal class LiveTerminalFrameState(
     @Volatile
     var connectionTo: (environmentId: String) -> String = { "" }
     private val _accessByHost = MutableStateFlow<Map<String, TerminalAccess>>(emptyMap())
-
     /** What each paired host lets this phone do with terminals, by the id the host names itself with. */
     val accessByHost: StateFlow<Map<String, TerminalAccess>> = _accessByHost.asStateFlow()
 

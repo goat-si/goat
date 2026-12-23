@@ -9,6 +9,7 @@ import si.goat.mobile.features.settings.SettingsSuiteLoadState
 import si.goat.mobile.features.settings.SettingsSuiteService
 import si.goat.mobile.features.settings.SettingsSuiteSnapshot
 import si.goat.mobile.features.settings.SettingsSuiteUiState
+import si.goat.mobile.features.settings.visibleSnapshot
 
 /**
  * Memory forget presentation, queued undo, conflict handling, and interrupted restore recovery.
@@ -253,7 +254,7 @@ internal object MemoryUndoRunner {
         if (startState.memoryUndo?.queued == true) {
             return { latest -> latest.copy(actionErrorMessage = SettingsMemoryPresentation.ALREADY_QUEUED_ERROR) }
         }
-        val snapshot = (startState.loadState as? SettingsSuiteLoadState.Loaded)?.snapshot ?: return { it }
+        val snapshot = startState.visibleSnapshot ?: return { it }
         val item = snapshot.memory.firstOrNull { it.id == memoryId }
         val envId = item?.environmentId.orEmpty()
         return when (val result = service.removeMemoryWithUndo(envId, memoryId)) {
@@ -294,7 +295,7 @@ internal object MemoryUndoRunner {
         startState: SettingsSuiteUiState,
     ): (SettingsSuiteUiState) -> SettingsSuiteUiState {
         val undo = startState.memoryUndo ?: return { it }
-        val snapshot = (startState.loadState as? SettingsSuiteLoadState.Loaded)?.snapshot ?: return { it }
+        val snapshot = startState.visibleSnapshot ?: return { it }
         val env = snapshot.environments.firstOrNull { it.id == undo.environmentId }
         val online = env == null || env.connected
         if (!online) {

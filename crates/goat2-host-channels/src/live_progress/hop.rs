@@ -108,7 +108,7 @@ impl Hop {
 }
 
 /// Keeps what the platform said apart from what the bridge said about this host.
-fn bridge_error(err: BridgeError, platform_code: &str) -> HopError {
+pub(super) fn bridge_error(err: BridgeError, platform_code: &str) -> HopError {
     let BridgeError::HttpStatus {
         status,
         code,

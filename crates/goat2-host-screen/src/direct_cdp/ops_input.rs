@@ -6,7 +6,7 @@
 //! Effect semantics follow the TS: a refusal before anything touched the page, `unknown
 //! lost_channel` once the effect may have started (scrolling an element into view counts).
 
-use super::ops_keys::{key_def, modifier_key, modifier_mask};
+use super::ops_keys::{editing_command, key_def, modifier_key, modifier_mask};
 use super::outcome::{dispatched_ok, lost_channel, refused};
 use super::scripts;
 use super::tab::{OpError, TabHandle};
@@ -43,6 +43,17 @@ pub(crate) enum Target {
     ScreenshotPoint(f64, f64),
 }
 
+/// Whether a point is a pixel of the last screenshot rather than a CSS viewport point.
+fn is_screenshot_point(p: &Value) -> bool {
+    let named = |key: &str| {
+        p.get(key)
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty())
+    };
+    p.get("coordinateSpace").and_then(Value::as_str) == Some("screenshot")
+        || (named("observationId") && named("regionId"))
+}
+
 pub(crate) fn parse_target(raw: Option<&Value>) -> Option<Target> {
     let raw = raw?.as_object()?;
     match raw.get("kind")?.as_str()? {
@@ -56,19 +67,11 @@ pub(crate) fn parse_target(raw: Option<&Value>) -> Option<Target> {
         }
         "point" => {
             let p = raw.get("point")?;
+            let is_screenshot = is_screenshot_point(p);
             let (x, y) = (p.get("x")?.as_f64()?, p.get("y")?.as_f64()?);
             if !(x.is_finite() && y.is_finite()) {
                 return None;
             }
-            let is_screenshot = p.get("coordinateSpace").and_then(Value::as_str)
-                == Some("screenshot")
-                || (p
-                    .get("observationId")
-                    .and_then(Value::as_str)
-                    .is_some_and(|s| !s.is_empty())
-                    && p.get("regionId")
-                        .and_then(Value::as_str)
-                        .is_some_and(|s| !s.is_empty()));
             Some(if is_screenshot {
                 Target::ScreenshotPoint(x, y)
             } else {
@@ -261,10 +264,10 @@ async fn resolve_point(
         Target::Point(x, y) => return Ok((*x, *y)),
         Target::ScreenshotPoint(x, y) => {
             // Input.dispatchMouseEvent expects visual-viewport CSS coords (Chromium applies offsetX/Y internally).
-            let (sx, sy, _, _) = handle
-                .with_tab(|t| t.screenshot_scale)
-                .flatten()
-                .unwrap_or((1.0, 1.0, 0.0, 0.0));
+            // Without a screenshot of the current page its pixels name nothing: a guess would click elsewhere.
+            let Some((sx, sy, _, _)) = handle.with_tab(|t| t.screenshot_scale).flatten() else {
+                return Err(effect.fail("stale_reference"));
+            };
             return Ok(((*x * sx).round(), (*y * sy).round()));
         }
         _ => {}
@@ -377,6 +380,9 @@ async fn key_event(handle: &TabHandle, kind: &str, key: &str, mask: i64) -> Resu
         params["unmodifiedText"] = params["text"].clone();
     } else if kind == "keyDown" {
         params["type"] = json!("rawKeyDown");
+        if let Some(command) = editing_command(key, mask) {
+            params["commands"] = json!([command]);
+        }
     }
     dispatch(handle, "Input.dispatchKeyEvent", params).await
 }
@@ -489,20 +495,25 @@ async fn insert_rich_text(
 }
 
 /// Clears the currently focused editor/input reliably across macOS/Linux/Windows using explicit
-/// CDP editing commands (`selectAll` + `deleteBackward`).
+/// CDP editing commands (`selectAll` + `deleteBackward`). Each key goes up again, also after a key down that
+/// failed, so the page never keeps one held.
 async fn clear_focused_input(handle: &TabHandle) -> Result<(), OpError> {
-    dispatch(
-        handle,
-        "Input.dispatchKeyEvent",
-        json!({"type": "rawKeyDown", "key": "a", "commands": ["selectAll"]}),
-    )
-    .await?;
-    dispatch(
-        handle,
-        "Input.dispatchKeyEvent",
-        json!({"type": "rawKeyDown", "key": "Backspace", "commands": ["deleteBackward"]}),
-    )
-    .await
+    for (key, command) in [("a", "selectAll"), ("Backspace", "deleteBackward")] {
+        let down = dispatch(
+            handle,
+            "Input.dispatchKeyEvent",
+            json!({"type": "rawKeyDown", "key": key, "commands": [command]}),
+        )
+        .await;
+        let up = dispatch(
+            handle,
+            "Input.dispatchKeyEvent",
+            json!({"type": "keyUp", "key": key}),
+        )
+        .await;
+        down.and(up)?;
+    }
+    Ok(())
 }
 
 /// Resolves and clicks a trigger target for `Page.fileChooserOpened` interception.
@@ -544,32 +555,27 @@ async fn viewport_center(handle: &TabHandle) -> (f64, f64) {
 fn parse_points(
     raw: &Value,
     screenshot_scale: Option<(f64, f64, f64, f64)>,
-) -> Option<Vec<(f64, f64)>> {
-    let items = raw.as_array()?;
+) -> Result<Vec<(f64, f64)>, &'static str> {
+    const MALFORMED: &str = "params_not_allowed";
+    let items = raw.as_array().ok_or(MALFORMED)?;
     if items.len() < 2 || items.len() > MAX_DRAG_POINTS {
-        return None;
+        return Err(MALFORMED);
     }
-    let (sx, sy, _, _) = screenshot_scale.unwrap_or((1.0, 1.0, 0.0, 0.0));
     items
         .iter()
         .map(|p| {
-            let (x, y) = (p.get("x")?.as_f64()?, p.get("y")?.as_f64()?);
-            if !(x.is_finite() && y.is_finite()) {
-                return None;
+            let at = |key: &str| {
+                p.get(key)
+                    .and_then(Value::as_f64)
+                    .filter(|n| n.is_finite())
+                    .ok_or(MALFORMED)
+            };
+            let (x, y) = (at("x")?, at("y")?);
+            if !is_screenshot_point(p) {
+                return Ok((x.round(), y.round()));
             }
-            let is_shot = p.get("coordinateSpace").and_then(Value::as_str) == Some("screenshot")
-                || (p
-                    .get("observationId")
-                    .and_then(Value::as_str)
-                    .is_some_and(|s| !s.is_empty())
-                    && p.get("regionId")
-                        .and_then(Value::as_str)
-                        .is_some_and(|s| !s.is_empty()));
-            Some(if is_shot {
-                ((x * sx).round(), (y * sy).round())
-            } else {
-                (x.round(), y.round())
-            })
+            let (sx, sy, _, _) = screenshot_scale.ok_or("stale_reference")?;
+            Ok(((x * sx).round(), (y * sy).round()))
         })
         .collect()
 }
@@ -586,8 +592,8 @@ async fn drag(handle: &TabHandle, request: &Map<String, Value>) -> Value {
     let explicit = match request.get("path") {
         None => None,
         Some(raw) => match parse_points(raw, shot_scale) {
-            Some(points) => Some(points),
-            None => return refused("params_not_allowed"),
+            Ok(points) => Some(points),
+            Err(reason) => return refused(reason),
         },
     };
     let mut effect = Effect::default();
@@ -600,6 +606,14 @@ async fn drag(handle: &TabHandle, request: &Map<String, Value>) -> Value {
             ) else {
                 return refused("params_not_allowed");
             };
+            // Both ends are checked before either is scrolled into view.
+            if shot_scale.is_none()
+                && [&from, &to]
+                    .iter()
+                    .any(|t| matches!(t, Target::ScreenshotPoint(..)))
+            {
+                return refused("stale_reference");
+            }
             let start = match resolve_point(handle, &from, &mut effect).await {
                 Ok(p) => p,
                 Err(o) => return o,

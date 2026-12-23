@@ -390,7 +390,8 @@ class M3IntAndroidRound5Session2FixesTest {
         assertEquals("claudeAgent", changeJson.getJSONObject("modelSelection").getString("instanceId"))
         assertEquals("claude-opus-4", changeJson.getJSONObject("modelSelection").getString("model"))
         assertEquals("high", changeJson.getJSONObject("modelSelection").getJSONArray("options").getJSONObject(0).getString("value"))
-        assertEquals("plan", changeJson.getString("interactionMode"))
+        // The host refuses Plan, and the model with it, unless the provider offers it (Beta .24, FR-10).
+        assertFalse(changeJson.has("interactionMode"))
 
         // Uploaded attachment is preserved in send_input; un-uploaded attachment is rejected rather than silently dropped.
         val uploadedAtt = ComposerAttachment(

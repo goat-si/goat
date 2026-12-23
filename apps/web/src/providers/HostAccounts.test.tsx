@@ -267,6 +267,8 @@ describe("model picker", () => {
     expect(row("codex-2").textContent).toContain("Paused");
     expect($('[data-account-menu-row="codex-2"] [data-account-set-default]')).toBeNull();
     expect(row("codex-3").textContent).toContain("Needs sign-in");
+    // The host refuses new work that names an account whose sign-in the provider closed.
+    expect(row("codex-3").disabled).toBe(true);
   });
 });
 
@@ -420,6 +422,10 @@ describe("account settings state", () => {
     const off = at({ policy: { automaticAccountSwitching: false, excludeApiKeysFromAutoSwitch: false, codexAllowExtraCredits: false, claudeOAuthUsageChecks: false, runningSessionSwitchPolicy: "ask" } });
     expect(accountsOf(keyed, codex, off)[0]?.instanceId).toBe("codex");
     expect(onDefaultAccount(last, keyed, off).instanceId).toBe("codex-2");
+    // While its check runs the list does not say how the built-in account signs in: it may be the key.
+    const checking = personal({ probe: { ...codex.probe, status: "warning", auth: { status: "unknown" }, message: "Checking status…" } });
+    expect(onDefaultAccount(last, checking, at()).instanceId).toBe("codex-2");
+    expect(onDefaultAccount(last, personal({ accountHealth: { status: "closed", closedReason: "org_disabled" } }), at()).instanceId).toBe("codex-2");
     // The host also skips the key when the chosen default is off, and never tries it second.
     const third = { ...codex, instanceId: "codex-3", displayName: "Third" };
     const three = [...keyed, third];

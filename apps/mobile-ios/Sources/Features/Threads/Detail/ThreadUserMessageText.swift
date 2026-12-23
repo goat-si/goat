@@ -7,14 +7,63 @@ enum ThreadUserMessageText {
     /// The message as its bubble draws it: `@Browser` for a capability or an app, and no instruction block. Links to threads
     /// stay links, so that they open.
     static func display(_ text: String) -> String {
-        ComposerMentionText.collapse(draft(text), include: isCapabilityOrApp).text
+        replacingApps(in: ComposerMentionText.collapse(draft(text), include: isCapabilityOrApp).text) { "@" + $0 }
     }
 
     /// The message where nothing draws markdown (a queued row, Copy, Find): every reference as `@label`.
-    static func plain(_ text: String) -> String { ComposerMentionText.collapse(draft(text)).text }
+    static func plain(_ text: String) -> String {
+        replacingApps(in: ComposerMentionText.collapse(draft(text)).text) { "@" + $0 }
+    }
 
-    /// The message as a composer draft: capabilities as links again, so sending it asks for them again.
-    static func draft(_ text: String) -> String { extractCapabilities(text) ?? text }
+    /// The message as a composer draft: capabilities and apps as links again, so sending it asks for them again.
+    static func draft(_ text: String) -> String { appReferences(in: extractCapabilities(text) ?? text) }
+
+    // MARK: - Apps
+
+    /// `[@Safari](app:com.apple.Safari)`. A web message can name one window of an app after a second colon.
+    private static let appLinkRegex = try? NSRegularExpression(pattern: #"(?<!!)\[@((?:\\.|[^\[\]\\\n])+)\]\(app:([^()\s]+)\)"#)
+    /// What new tasks started before Build 24 stored: `[App: Safari; ref=app_com_apple_Safari]`.
+    private static let appMarkerRegex = try? NSRegularExpression(pattern: #"\[App: ([^\[\];\n]+); ref=app[A-Za-z0-9_-]*\]"#)
+
+    private static func appReferences(in text: String) -> String {
+        guard text.contains("](app:") else { return text }
+        return replacing(appLinkRegex, in: text) { source, match in
+            let target = source.substring(with: match.range(at: 2))
+            // The composer has no reference for a single window, so that link stays as it is.
+            guard !target.contains(":"), let id = ComposerContextSerializer.appContextID(forAppID: target.removingPercentEncoding ?? target) else { return nil }
+            // The form `ComposerMentionSource` inserts for an app.
+            return "[\(unescaped(source.substring(with: match.range(at: 1))))](goat-context://v1/capability/\(id))"
+        }
+    }
+
+    /// Puts what `name` makes of an app's name in place of every app link and marker outside code.
+    static func replacingApps(in text: String, _ name: (String) -> String) -> String {
+        var result = text
+        for (hint, regex) in [("](app:", appLinkRegex), ("[App: ", appMarkerRegex)] where result.contains(hint) {
+            result = replacing(regex, in: result) { source, match in name(unescaped(source.substring(with: match.range(at: 1)))) }
+        }
+        return result
+    }
+
+    private static func unescaped(_ label: String) -> String {
+        label.replacingOccurrences(of: #"\\(.)"#, with: "$1", options: .regularExpression)
+    }
+
+    /// Nil from `make` keeps the match. Code stays as written.
+    private static func replacing(
+        _ regex: NSRegularExpression?, in text: String, _ make: (NSString, NSTextCheckingResult) -> String?
+    ) -> String {
+        guard let regex else { return text }
+        let source = text as NSString, code = ComposerContextSerializer.closedCodeRanges(in: text)
+        var result = "", cursor = 0
+        for match in regex.matches(in: text, range: NSRange(location: 0, length: source.length)) {
+            let start = match.range.location, end = NSMaxRange(match.range)
+            guard !code.contains(where: { $0.start < end && start < $0.end }), let made = make(source, match) else { continue }
+            result += source.substring(with: NSRange(location: cursor, length: start - cursor)) + made
+            cursor = end
+        }
+        return result + source.substring(from: cursor)
+    }
 
     private static func isCapabilityOrApp(_ target: String) -> Bool {
         target.hasPrefix("goat-context://v1/capability/") || target.hasPrefix("goat-context://v1/app/")

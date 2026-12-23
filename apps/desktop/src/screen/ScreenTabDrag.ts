@@ -67,7 +67,7 @@ export async function detectHtml5DragSource(
 
 /**
  * Dispatches CDP HTML5 dragEnter -> dragOver -> drop sequence using only allowlisted text/plain
- * items, routing every step through `sendEffect` so unknown or refused outcomes propagate honestly.
+ * items at the drop point (the source is not a drop target), routing every step through `sendEffect` so unknown or refused outcomes propagate honestly.
  */
 export async function dispatchHtml5DragEvents<TOutcome extends { readonly kind: string }>(
   first: DragPoint,
@@ -84,7 +84,7 @@ export async function dispatchHtml5DragEvents<TOutcome extends { readonly kind: 
     dragOperationsMask: 1,
   };
   const steps: ReadonlyArray<readonly [string, DragPoint, string]> = [
-    ["dragEnter", first, "de"],
+    ["dragEnter", last, "de"],
     ["dragOver", last, "do"],
     ["drop", last, "dp"],
   ];
@@ -99,7 +99,8 @@ export async function dispatchHtml5DragEvents<TOutcome extends { readonly kind: 
  * Runs a drag sequence over a CDP lease with Playwright-style `Input.setInterceptDrags` support.
  * When Chromium emits `Input.dragIntercepted` during pointer movement (real HTML5 `dragstart`),
  * switches to `dragEnter -> dragOver -> drop` with the intercepted sanitized DragData.
- * Otherwise preserves pointer drag (`mouseMoved(..., buttons: 1) -> mouseReleased`) untouched,
+ * Chromium starts a drag only from moves that name the held button, so every move carries `button: "left"` and
+ * `buttons: 1`. Otherwise preserves pointer drag (`mouseMoved -> mouseReleased`) untouched,
  * supplementing with `dispatchHtml5DragEvents` only when `html5Drag` was explicitly detected.
  */
 export async function executeDragSequence(input: {
@@ -137,7 +138,7 @@ export async function executeDragSequence(input: {
       if (!wp) continue;
       const mid = await input.sendStep(
         "Input.dispatchMouseEvent",
-        { type: "mouseMoved", x: wp.x, y: wp.y, buttons: 1 },
+        { type: "mouseMoved", x: wp.x, y: wp.y, button: "left", buttons: 1 },
         input.stepId(`i${idx}`),
       );
       if ("kind" in mid) return mid;

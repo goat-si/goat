@@ -121,10 +121,12 @@ internal fun ThreadPendingApprovalCard(
     closed: Boolean,
     onRespond: (ProviderApprovalDecision) -> Unit,
     compact: Boolean = false,
+    /** The request is a saved one, and whether it is still open is being asked. */
+    isChecking: Boolean = false,
 ) {
     val colors = GoatTheme.colors
     val canRespond = approval.responseCapability == RequestResponseCapability.LIVE
-    val disabled = !canRespond || responding || closed || !canOperateThread
+    val disabled = !canRespond || responding || closed || !canOperateThread || isChecking
     val warning = presentation.options.firstNotNullOfOrNull { it.warning }
     GoatCard(radius = PendingCardRadius, modifier = Modifier.fillMaxWidth()) {
         Column(verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 12.dp)) {

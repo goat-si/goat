@@ -241,7 +241,7 @@ extension ThreadsViewModel {
                     || life.isWorking || thread.childCounts.running > 0 {
                     return 1
                 }
-                if thread.unreadCount > 0 || life.isWoke || life.hasQueuedSend {
+                if thread.unreadCount > 0 || life.isWoke || life.isMarkedUnread || life.hasQueuedSend {
                     return 2
                 }
                 return 3

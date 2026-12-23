@@ -6,6 +6,7 @@ import UserNotifications
 extension LiveGoatCoreClient {
     func handlePhoneAlertFrame(environmentID: String, socketID: String, event: HostPhoneAlertEvent) {
         _ = socketID
+        guard PhoneAlertDeviceSwitch.isOn() else { return }
         guard phoneAlertCoordinator.claimAlertEvent(event.eventID) else { return }
         let (privacy, appActiveOverride, testDeliver) = lock.withLock {
             (notificationPrivacy, phoneAlertAppActiveOverrideForTesting, onPhoneAlertDeliveredForTesting)

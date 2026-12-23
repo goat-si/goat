@@ -4,8 +4,12 @@
 //!
 //! Containers deeper than [MAX_NESTING] stop opening: their markers read as text.
 
+use crate::html::HtmlBlock;
 use crate::model::Alignment;
 use crate::table::{delimiter_row, split_row};
+
+mod dialect;
+pub(crate) use dialect::Dialect;
 
 /// Deepest container nesting (block quotes and list items) that still opens new containers.
 pub const MAX_NESTING: usize = 32;
@@ -24,6 +28,12 @@ pub(crate) enum Kind {
     CodeBlock,
     Table,
     ThematicBreak,
+    /// Never in [Dialect::Feed].
+    HtmlBlock,
+    /// Only in [Dialect::Codex].
+    ArtifactDirective,
+    /// A footnote definition. Only in [Dialect::Gfm].
+    Footnote,
 }
 
 /// A slice of one source line that belongs to a leaf, with virtual leading spaces from a split tab.
@@ -71,6 +81,7 @@ pub(crate) struct RawNode {
     pub info: Option<Seg>,
     pub delimiter: Option<Seg>,
     pub aligns: Vec<Alignment>,
+    pub html: Option<HtmlBlock>,
 }
 
 impl RawNode {
@@ -98,6 +109,7 @@ impl RawNode {
             info: None,
             delimiter: None,
             aligns: Vec::new(),
+            html: None,
         }
     }
 
@@ -107,12 +119,15 @@ impl RawNode {
 }
 
 fn accepts_lines(kind: Kind) -> bool {
-    matches!(kind, Kind::Paragraph | Kind::CodeBlock | Kind::Table)
+    matches!(
+        kind,
+        Kind::Paragraph | Kind::CodeBlock | Kind::Table | Kind::HtmlBlock
+    )
 }
 
 fn can_contain(parent: Kind, child: Kind) -> bool {
     match parent {
-        Kind::Document | Kind::BlockQuote | Kind::Item => child != Kind::Item,
+        Kind::Document | Kind::BlockQuote | Kind::Item | Kind::Footnote => child != Kind::Item,
         Kind::List => child == Kind::Item,
         _ => false,
     }
@@ -133,6 +148,7 @@ pub(crate) fn trimmed_len(line: &[u8]) -> usize {
 /// until the caller renders them and calls [BlockParser::compact].
 #[derive(Clone, Debug)]
 pub(crate) struct BlockParser {
+    dialect: Dialect,
     pub nodes: Vec<RawNode>,
     tip: usize,
     line_number: usize,
@@ -151,6 +167,12 @@ pub(crate) struct BlockParser {
     oldtip: usize,
     partial: bool,
     skip_add: bool,
+    /// Where the line's text starts inside its containers, before its own indentation.
+    text_offset: usize,
+    /// The line reached an open paragraph or indented code block (see [Self::parse_list_marker]).
+    interrupts: bool,
+    /// The line on which an indented code block last opened while closing other blocks.
+    closing_code_line: usize,
 }
 
 impl Default for BlockParser {
@@ -161,7 +183,12 @@ impl Default for BlockParser {
 
 impl BlockParser {
     pub(crate) fn new() -> Self {
+        Self::with_dialect(Dialect::Feed)
+    }
+
+    pub(crate) fn with_dialect(dialect: Dialect) -> Self {
         Self {
+            dialect,
             nodes: vec![RawNode::placeholder()],
             tip: ROOT,
             line_number: 0,
@@ -179,6 +206,9 @@ impl BlockParser {
             oldtip: ROOT,
             partial: false,
             skip_add: false,
+            text_offset: 0,
+            interrupts: false,
+            closing_code_line: 0,
         }
     }
 
@@ -191,7 +221,7 @@ impl BlockParser {
         // A heading or thematic break takes no further line: close it now.
         if matches!(
             self.nodes[self.tip].kind,
-            Kind::Heading | Kind::ThematicBreak
+            Kind::Heading | Kind::ThematicBreak | Kind::ArtifactDirective
         ) {
             self.finalize(self.tip);
         }
@@ -292,9 +322,12 @@ impl BlockParser {
         self.last_matched = container;
 
         let kind = self.nodes[container].kind;
+        self.interrupts = self.line_interrupts(container);
         let mut matched_leaf =
             !matches!(kind, Kind::Paragraph | Kind::Table) && accepts_lines(kind);
+        self.text_offset = self.offset;
         while !matched_leaf {
+            self.text_offset = self.offset;
             self.find_next_nonspace(ln);
             let c = ln.get(self.next_nonspace).copied();
             let maybe_special = matches!(
@@ -310,6 +343,8 @@ impl BlockParser {
                         | b'-'
                         | b'|'
                         | b':'
+                        | b'<'
+                        | b'['
                         | b'0'..=b'9'
                 )
             );
@@ -339,6 +374,12 @@ impl BlockParser {
             if accepts_lines(kind) {
                 if !self.skip_add {
                     self.add_line(ln);
+                }
+                if self.nodes[container]
+                    .html
+                    .is_some_and(|html| html.ends_on(&ln[self.offset.min(ln.len())..]))
+                {
+                    self.finalize(container);
                 }
             } else if self.offset < ln.len() && !self.blank {
                 self.add_child(Kind::Paragraph, self.next_nonspace, ln);
@@ -427,7 +468,15 @@ impl BlockParser {
             pad = (4 - (self.column % 4)) as u8;
         }
         let tip = self.tip;
-        let from = self.offset.min(ln.len());
+        let continues_paragraph =
+            self.nodes[tip].kind == Kind::Paragraph && !self.nodes[tip].lines.is_empty();
+        let from = if self.dialect != Dialect::Feed && continues_paragraph {
+            // An attribute value may span lines and keeps their indentation.
+            self.text_offset
+        } else {
+            self.offset
+        };
+        let from = from.min(ln.len());
         let seg = Seg {
             start: self.line_start + from,
             end: self.line_start + ln.len(),
@@ -552,7 +601,9 @@ impl BlockParser {
                     1
                 }
             }
-            Kind::Heading | Kind::ThematicBreak => 1,
+            Kind::Heading | Kind::ThematicBreak | Kind::ArtifactDirective => 1,
+            Kind::Footnote => self.continue_footnote(ln),
+            Kind::HtmlBlock => u8::from(self.blank && node.html == Some(HtmlBlock::BlankLine)),
             Kind::Paragraph | Kind::Table => u8::from(self.blank),
             Kind::CodeBlock if node.fenced => {
                 let (fence_char, fence_len, fence_offset) =
@@ -670,12 +721,21 @@ impl BlockParser {
             }
         }
 
+        if self.dialect != Dialect::Feed && !self.indented {
+            let started = self.start_source_block(src, ln, container);
+            if started != 0 {
+                return started;
+            }
+        }
+
         // Setext heading underline (only under a matched, non-lazy paragraph).
         if !self.indented && container_kind == Kind::Paragraph && matches!(first, Some(b'=' | b'-'))
         {
             let ch = first.unwrap_or(b'=');
             let run = rest.iter().take_while(|&&b| b == ch).count();
-            if rest[run..].iter().all(|&b| b == b' ' || b == b'\t') {
+            if rest[run..].iter().all(|&b| b == b' ' || b == b'\t')
+                && self.can_be_heading(src, container)
+            {
                 self.close_unmatched_blocks();
                 let node = &mut self.nodes[container];
                 node.kind = Kind::Heading;
@@ -721,6 +781,9 @@ impl BlockParser {
         let tip_kind = self.nodes[self.tip].kind;
         if self.indented && tip_kind != Kind::Paragraph && tip_kind != Kind::Table && !self.blank {
             self.advance_offset(ln, CODE_INDENT, true);
+            if !self.all_closed || tip_kind == Kind::List {
+                self.closing_code_line = self.line_number;
+            }
             self.close_unmatched_blocks();
             let at = self.offset;
             self.add_child(Kind::CodeBlock, at, ln);
@@ -729,13 +792,14 @@ impl BlockParser {
 
         // GFM table: the paragraph's last line is the header, this line the delimiter row.
         if !self.indented
+            && self.dialect != Dialect::Codex
             && container_kind == Kind::Paragraph
             && container == self.tip
-            && let Some(aligns) = delimiter_row(rest)
+            && let Some(aligns) = delimiter_row(rest, self.dialect == Dialect::Gfm)
             && let Some(&header) = self.nodes[container].lines.last()
         {
             let header_text = &src.as_bytes()[header.start..header.end];
-            if split_row(header_text).len() == aligns.len() {
+            if split_row(header_text).len() == aligns.len() && self.can_be_header(header_text) {
                 self.start_table(src, ln, container, header, aligns);
                 return 2;
             }
@@ -808,7 +872,10 @@ impl BlockParser {
         }
         let nns = self.next_nonspace.min(ln.len());
         let rest = &ln[nns..];
-        let is_paragraph = self.nodes[container].kind == Kind::Paragraph;
+        // An empty item, or a number other than 1, starts no list where the line would continue a paragraph.
+        // micromark keeps to that for every marker on such a line, and after indented code.
+        let is_paragraph = self.nodes[container].kind == Kind::Paragraph
+            || (self.dialect != Dialect::Feed && self.interrupts);
         let (ordered, marker, start, len) = match rest.first() {
             Some(&b @ (b'*' | b'+' | b'-')) => (false, b, 1u64, 1usize),
             Some(b'0'..=b'9') => {
@@ -818,7 +885,7 @@ impl BlockParser {
                     return None;
                 }
                 let n: u64 = std::str::from_utf8(&rest[..digits]).ok()?.parse().ok()?;
-                if is_paragraph && n != 1 {
+                if is_paragraph && (n != 1 || (self.dialect != Dialect::Feed && digits > 1)) {
                     return None;
                 }
                 (true, delim.unwrap_or(b'.'), n, digits + 1)

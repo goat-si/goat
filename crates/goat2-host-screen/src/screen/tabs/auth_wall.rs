@@ -245,7 +245,9 @@ pub(super) fn may_navigate(method: TabMethod) -> bool {
             | TabMethod::Reload
             | TabMethod::Click
             | TabMethod::RightClick
+            | TabMethod::TypeText
             | TabMethod::PressKey
+            | TabMethod::SetValue
             | TabMethod::Drag
             | TabMethod::Select
             | TabMethod::Upload

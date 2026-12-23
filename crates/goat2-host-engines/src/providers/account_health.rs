@@ -215,6 +215,18 @@ pub struct HealthFile {
     /// The opaque account key (never the email) of each instance that has a cooldown.
     #[serde(default)]
     accounts: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    kinds: BTreeMap<String, AccountKind>,
+}
+
+/// How an instance signs in, as its last finished check read it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountKind {
+    /// With an API key, which bills per use.
+    pub api_key: bool,
+    /// False once the sign-in may have changed since that check.
+    pub current: bool,
 }
 
 /// The cooldowns of every account, fenced by the generation of its sign-in.
@@ -223,6 +235,8 @@ pub struct CooldownBook {
     generations: BTreeMap<String, u64>,
     entries: BTreeMap<CooldownKey, CooldownEntry>,
     accounts: BTreeMap<String, String>,
+    /// Per instance, how it signs in. Kept while its row is checked again, so a paid key stays known as one.
+    kinds: BTreeMap<String, AccountKind>,
     /// Bumped by every change, so a writer knows what it saved.
     revision: u64,
 }
@@ -232,6 +246,7 @@ impl CooldownBook {
         let mut book = Self {
             generations: file.generations,
             accounts: file.accounts,
+            kinds: file.kinds,
             ..Self::default()
         };
         for row in file.cooldowns {
@@ -247,6 +262,7 @@ impl CooldownBook {
     pub fn to_file(&self) -> HealthFile {
         HealthFile {
             generations: self.generations.clone(),
+            kinds: self.kinds.clone(),
             accounts: self
                 .accounts
                 .iter()
@@ -266,6 +282,19 @@ impl CooldownBook {
 
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    pub fn kind(&self, instance_id: &str) -> Option<AccountKind> {
+        self.kinds.get(instance_id).copied()
+    }
+
+    /// What is known about how the instance signs in; None forgets it.
+    pub fn set_kind(&mut self, instance_id: &str, kind: Option<AccountKind>) {
+        let before = match kind {
+            Some(kind) => self.kinds.insert(instance_id.to_owned(), kind),
+            None => self.kinds.remove(instance_id),
+        };
+        self.revision += u64::from(before != kind);
     }
 
     /// The generation of the instance's sign-in, 0 until it first changed.
@@ -736,6 +765,7 @@ impl WalkCuts {
 pub struct AccountCandidate {
     pub instance_id: String,
     pub health: ProviderAccountHealth,
+    /// It bills per use, or it may while its kind is not known.
     pub api_key: bool,
     /// The account has the model the session wants.
     pub offers_model: bool,

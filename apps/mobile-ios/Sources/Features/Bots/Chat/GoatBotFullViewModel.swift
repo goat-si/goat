@@ -206,7 +206,8 @@ public final class GoatBotFullViewModel {
     var awaitingSync = false
     var rosterSyncRetryInFlight = false
     var syncRetryTimeoutNanoseconds: UInt64 = 12_000_000_000
-    var nextClientKey = 0
+    /// Loads the chat again after a load or its live stream failed.
+    @ObservationIgnored let recovery = GoatBotChatRecovery()
     /// The route hands over the app's own outbox; any other model keeps its messages to itself.
     @ObservationIgnored var outbox: GoatBotOutbox
     @ObservationIgnored var outboxObservation: GoatBotOutboxObservation?
@@ -420,6 +421,7 @@ public final class GoatBotFullViewModel {
 
     func switchChat(to id: String?, clearRows: Bool) {
         generation += 1
+        recovery.reset()
         loadTask?.cancel()
         streamTask?.cancel()
         loadTask = nil
@@ -490,6 +492,8 @@ public final class GoatBotFullViewModel {
     /// GoatBotScreen.tsx:1113); reloading a chat there would wait for a bot that never arrives.
     public func retry() {
         banner = nil
+        // The person asked, so a failure is news again.
+        recovery.reset()
         guard bot != nil else {
             clearSyncRecovery()
             startTask?.cancel()

@@ -4,7 +4,7 @@
 // through import() land in their own chunks next to it (dist/<name>-<hash>.js), so every chunk's import.meta.url
 // directory is dist itself, as main.js's is. electron, node: builtins and @goat2/secret-redaction stay external:
 // the last resolves at run time from dist/node_modules (scripts/emit-secret-redaction.ts, preview/secretRedactionDist.test.ts).
-// The three preloads build as single CommonJS files at the paths main.ts and permissions/showPermissionGuide.ts load.
+// The four preloads build as single CommonJS files at the paths main.ts and permissions/showPermissionGuide.ts load.
 //
 // node scripts/bundle-main.ts [--report]   writes dist (and prints the boot chunk's size with --report).
 import { readdir, rm, writeFile } from "node:fs/promises";
@@ -22,6 +22,7 @@ const PRELOADS = [
   { input: "preload.cts", file: "preload.cjs" },
   { input: "mac-permission-preload.cts", file: "mac-permission-preload.cjs" },
   { input: "preview/guestPreload.cts", file: "preview/guestPreload.cjs" },
+  { input: "preview/popupPreload.cts", file: "preview/popupPreload.cjs" },
 ] as const;
 
 const shared = {
@@ -63,7 +64,7 @@ export async function bundleMain(write: boolean): Promise<RolldownOutput> {
   return output;
 }
 
-/** The three sandboxed preloads, each one CommonJS file; returns [dist-relative file, code]. */
+/** The four sandboxed preloads, each one CommonJS file; returns [dist-relative file, code]. */
 export async function bundlePreloads(write: boolean): Promise<Array<readonly [string, string]>> {
   const built: Array<readonly [string, string]> = [];
   for (const preload of PRELOADS) {

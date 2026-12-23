@@ -64,10 +64,7 @@ class SettingsSuiteViewModel(
     val uiState: StateFlow<SettingsSuiteUiState> = state.asStateFlow()
     internal val scheduledList = ScheduledListController(service, viewModelScope)
     val beta16 = SettingsBeta16Controller(service, viewModelScope) { committed ->
-        state.update { current ->
-            val loaded = current.loadState as? SettingsSuiteLoadState.Loaded ?: return@update current
-            current.copy(loadState = SettingsSuiteLoadState.Loaded(loaded.snapshot.copy(server = committed)))
-        }
+        state.update { current -> current.withVisibleSnapshot { it.copy(server = committed) } }
     }
     val modelFavorites = SettingsModelFavoritesController(service, viewModelScope)
     private var cachedProviderAuthController: si.goat.mobile.features.settings.provideraccounts.ProviderAuthController? = null
@@ -92,39 +89,7 @@ class SettingsSuiteViewModel(
 
     fun load(preserveStatus: Boolean = false) {
         val generation = ++loadGeneration
-        state.update { current ->
-            current.copy(
-                loadState = if (current.loadState is SettingsSuiteLoadState.Loaded) current.loadState else SettingsSuiteLoadState.Loading,
-                actionErrorMessage = if (preserveStatus) current.actionErrorMessage else null,
-                statusBannerMessage = if (preserveStatus) current.statusBannerMessage else null,
-            )
-        }
-        viewModelScope.launch {
-            when (val result = service.loadSnapshot()) {
-                is M4CResult.Success -> {
-                    if (generation != loadGeneration) return@launch
-                    val interrupted = MemoryUndoController.takeInterruptedNotice(memoryUndoStore, state.value.memoryUndo)
-                    state.update { current ->
-                        current.copy(
-                            loadState = SettingsSuiteLoadState.Loaded(result.value),
-                            actionErrorMessage = if (preserveStatus) current.actionErrorMessage else null,
-                            interruptedMemoryUndo = interrupted ?: current.interruptedMemoryUndo,
-                        ).withReconciledScope()
-                    }
-                    reconcileQueuedMemoryUndo(result.value)
-                }
-                is M4CResult.Failure -> {
-                    if (generation != loadGeneration) return@launch
-                    state.update { current ->
-                        if (current.loadState is SettingsSuiteLoadState.Loaded) {
-                            current.copy(actionErrorMessage = result.error.message)
-                        } else {
-                            current.copy(loadState = SettingsSuiteLoadState.Failed(result.error.message))
-                        }
-                    }
-                }
-            }
-        }
+        launchSettingsLoadOp(viewModelScope, state, service, memoryUndoStore, preserveStatus, { generation == loadGeneration }, ::reconcileQueuedMemoryUndo)
     }
 
     fun setQuery(query: String) = state.update { it.copy(query = query) }
@@ -246,7 +211,7 @@ class SettingsSuiteViewModel(
         clearLinkPathOnSuccess: Boolean = false,
         operation: suspend () -> M4CResult<SettingsSuiteSnapshot>,
     ) {
-        val env = (state.value.loadState as? SettingsSuiteLoadState.Loaded)?.snapshot?.environments?.firstOrNull { it.id == environmentId }
+        val env = state.value.visibleSnapshot?.environments?.firstOrNull { it.id == environmentId }
         if (env != null && !env.connected) {
             state.update { it.copy(voiceErrorMessage = SettingsMicrophoneModel.NOT_CONNECTED_ERROR) }
             return
@@ -306,14 +271,7 @@ class SettingsSuiteViewModel(
                 }
             }
             state.update { current ->
-                val nextLoadState = (current.loadState as? SettingsSuiteLoadState.Loaded)?.let { loaded ->
-                    SettingsSuiteLoadState.Loaded(
-                        loaded.snapshot.copy(
-                            notifications = loaded.snapshot.notifications.copy(lockScreenHideContent = mutation.value),
-                        ),
-                    )
-                } ?: current.loadState
-                current.copy(loadState = nextLoadState)
+                current.withVisibleSnapshot { it.copy(notifications = it.notifications.copy(lockScreenHideContent = mutation.value)) }
             }
             return
         }
@@ -362,7 +320,7 @@ class SettingsSuiteViewModel(
             return
         }
         if (mutation is SettingsMutation.Toggle && mutation.id == SettingsControlIds.NOTIFICATIONS_BOT_ALERTS && mutation.value) {
-            val loaded = (state.value.loadState as? SettingsSuiteLoadState.Loaded)?.snapshot
+            val loaded = state.value.visibleSnapshot
             if (loaded != null && loaded.notifications.permission != SettingsNotificationPermission.ENABLED) {
                 requestNotificationPermission()
                 return
@@ -378,7 +336,7 @@ class SettingsSuiteViewModel(
         }
         if (mutation is SettingsMutation.Act) {
             SettingsMicrophoneModel.parseScopedModelId(mutation.id, SettingsMicrophoneModel.MODEL_PREFIX)?.let { (envId, modelId) ->
-                val snapshot = (state.value.loadState as? SettingsSuiteLoadState.Loaded)?.snapshot
+                val snapshot = state.value.visibleSnapshot
                 val installed = snapshot?.voiceModelsByEnvironment?.get(envId)?.models?.firstOrNull { it.id == modelId }?.installed == true
                 activateVoiceModel(envId, modelId, installed)
                 return
@@ -418,6 +376,7 @@ class SettingsSuiteViewModel(
                 }
             }
         }
+        if (launchPhoneSettingOp(viewModelScope, state, service, mutation)) return
         val busyAction = when ((mutation as? SettingsMutation.RunConfirmed)?.confirmation) {
             is SettingsConfirmation.SignOut -> SettingsAccountBusyAction.LOGOUT
             is SettingsConfirmation.UnbindMesh -> SettingsAccountBusyAction.UNBIND

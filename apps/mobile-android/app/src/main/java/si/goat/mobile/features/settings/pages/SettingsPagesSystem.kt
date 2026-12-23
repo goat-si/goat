@@ -2,6 +2,7 @@ package si.goat.mobile.features.settings.pages
 
 import si.goat.mobile.BuildConfig
 import si.goat.mobile.features.settings.formatBytes
+import si.goat.mobile.features.settings.SettingsAppCaches
 import si.goat.mobile.features.settings.SettingsConfirmation
 import si.goat.mobile.features.settings.SettingsDefaultPermissions
 import si.goat.mobile.features.settings.SettingsDefaultWorkspace
@@ -247,6 +248,7 @@ internal fun storage(snapshot: SettingsSuiteSnapshot): SettingsPage {
             destructive = true,
             enabled = cache.bytes > 0,
             effect = SettingsActionEffect.Confirm(SettingsConfirmation.ClearEnvironmentCache(cache.id, cache.label)),
+            labelIsName = cache.label.isNotBlank() && cache.label != SettingsAppCaches.SHARED_LABEL,
         )
     }
     val total = snapshot.caches.sumOf { it.bytes }

@@ -4,7 +4,7 @@
 // account pauses by being off. A registry agent is one provider each, never an account of another agent. The first frame
 // loads this file, so what only an open picker, Settings or the limit bar needs is in accountChanges.ts.
 import { resolveProviderLoginState } from "@goat2/client";
-import { isStartableProviderEntry } from "./defaultSelection.ts";
+import { REFUSED_BY_NAME, isStartableProviderEntry } from "./defaultSelection.ts";
 import { addedProviders, isUnserved } from "./view.ts";
 import type { AccountPolicy, AccountPrefs } from "./hostAccounts.ts";
 import type { ServerProviderEntry } from "./wire.ts";
@@ -20,6 +20,13 @@ export const NO_ACCOUNT_VIEW: AccountView = { order: [], accounts: null };
 /** Whether no new work may start on the account. */
 export const isPaused = (e: ServerProviderEntry, view: AccountView): boolean =>
   !e.enabled || (view.accounts ? view.accounts.paused[e.driver]?.includes(e.instanceId) === true : e.accountHealth?.closedReason === "paused");
+
+/** Whether the host would refuse new work that names the account: it is paused, or the provider closed its sign-in. A
+ * resume shows before the host's list says so, which is why the pause is not read from the list here. */
+export const refusesWork = (e: ServerProviderEntry, view: AccountView): boolean => {
+  const reason = e.accountHealth?.closedReason ?? "";
+  return isPaused(e, view) || (reason !== "paused" && REFUSED_BY_NAME.has(reason));
+};
 
 /** The default a person chose. The host stores none for the built-in account, which is the default nobody had to choose. */
 const chosenDefault = (driver: string, view: AccountView): string | undefined => {
@@ -115,6 +122,8 @@ export function onDefaultAccount<S extends { readonly instanceId: string; readon
   if (!first || first === entry || isPaused(first, view) || !isStartableProviderEntry(first)) return selection;
   // Time 0 counts every reported limit: one that has just ended only keeps the thread where it was.
   if (heldBack(first, 0) || first.accountHealth?.status === "credits_active" || accountRemaining(first, 0) === 0) return selection;
-  if (usesApiKey(first) && chosenDefault(first.driver, view) !== first.instanceId) return selection;
+  // While a check runs, the list does not say how an account signs in, so it may bill per use, as the host also assumes.
+  const paid = usesApiKey(first) || first.probe.auth.status !== "authenticated";
+  if (paid && chosenDefault(first.driver, view) !== first.instanceId) return selection;
   return first.probe.models.some((m) => m.slug === selection.model || m.aliases?.includes(selection.model) === true) ? { ...selection, instanceId: first.instanceId } : selection;
 }

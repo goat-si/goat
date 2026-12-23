@@ -28,6 +28,8 @@ enum GoatBotComposerLayoutMode: Equatable, Sendable {
 /// RN GoatBotComposer: "+" menu, message box, Stop or Send, in one floating 27pt capsule (MOBILE_COMPOSER.regular).
 struct GoatBotComposerBar: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
+    private var copyLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
     @Bindable var viewModel: GoatBotFullViewModel
     /// Headless renders draw the placeholder text instead of a live text field.
     let staticLayout: Bool
@@ -258,7 +260,7 @@ struct GoatBotComposerBar: View {
     @ViewBuilder
     private var field: some View {
         if staticLayout {
-            Text(viewModel.composerText.isEmpty ? GoatBotChatCopy.placeholder(title) : viewModel.composerText)
+            Text(viewModel.composerText.isEmpty ? GoatBotChatCopy.placeholder(title, locale: copyLocale) : viewModel.composerText)
                 .font(.body)
                 .foregroundStyle(viewModel.composerText.isEmpty ? palette.foregroundMuted.color : palette.foreground.color)
                 .padding(.vertical, 8)
@@ -267,7 +269,7 @@ struct GoatBotComposerBar: View {
             #if os(iOS)
             GoatBotComposerEditor(
                 viewModel: viewModel,
-                placeholder: GoatBotChatCopy.placeholder(title),
+                placeholder: GoatBotChatCopy.placeholder(title, locale: copyLocale),
                 focusRequest: $focusRequest,
                 blurRequests: blurRequests,
                 takesPaste: !dictationOwnsDraft,
@@ -278,7 +280,7 @@ struct GoatBotComposerBar: View {
                 onSubmit: submit
             )
             #else
-            TextField(GoatBotChatCopy.placeholder(title), text: $viewModel.composerText, axis: .vertical)
+            TextField(GoatBotChatCopy.placeholder(title, locale: copyLocale), text: $viewModel.composerText, axis: .vertical)
                 .font(.body)
                 .lineLimit(1...6)
                 .foregroundStyle(palette.foreground.color)
@@ -309,7 +311,7 @@ struct GoatBotComposerBar: View {
                 Button(role: item.isDestructive ? .destructive : nil) {
                     perform(item)
                 } label: {
-                    Label(item.title, systemImage: item.symbolName)
+                    Label(item == .newRoutine ? GoatBotHomeL10n.newRoutine(locale: copyLocale) : item.title, systemImage: item.symbolName)
                 }
             }
         } label: {
@@ -423,7 +425,7 @@ struct GoatBotComposerBar: View {
                 } catch {
                     viewModel.reportAttachmentFailure(
                         title: GoatBotChatCopy.attachFailed,
-                        message: "Failed to read '\(name)'.",
+                        message: BotL10n.failedToRead(name, copyLocale),
                         expectedGeneration: generation
                     )
                 }
@@ -436,7 +438,7 @@ struct GoatBotComposerBar: View {
     private func modelPillButton(iconOnly: Bool) -> some View {
         let enabled = viewModel.canOpenModelPicker
         let modelText = viewModel.activeModelLabel?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let label = modelText.flatMap { $0.isEmpty ? nil : "Choose model, \($0)" } ?? "Choose model"
+        let label = modelText.flatMap { $0.isEmpty ? nil : BotL10n.chooseModelCurrent($0, copyLocale) } ?? BotL10n.chooseModel(copyLocale)
         return Button {
             viewModel.presentModelPicker()
         } label: {
@@ -468,7 +470,7 @@ struct GoatBotComposerBar: View {
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.45)
         .accessibilityLabel(label)
-        .accessibilityHint("Chooses the model")
+        .accessibilityHint(BotL10n.choosesModel(copyLocale))
     }
 
     @ViewBuilder
@@ -535,7 +537,7 @@ struct GoatBotComposerBar: View {
             }
             .buttonStyle(OpaqueComposerActionButtonStyle())
             .disabled(viewModel.stopState == .stopping)
-            .accessibilityLabel(viewModel.stopState == .stopping ? GoatBotChatCopy.stopping(title) : GoatBotChatCopy.stop(title))
+            .accessibilityLabel(viewModel.stopState == .stopping ? GoatBotChatCopy.stopping(title, locale: copyLocale) : GoatBotChatCopy.stop(title, locale: copyLocale))
         case .stopAndSendDictation:
             Button {
                 Task {
@@ -556,7 +558,7 @@ struct GoatBotComposerBar: View {
                     .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Stop and send")
+            .accessibilityLabel(BotL10n.stopAndSend(copyLocale))
         case .hiddenDuringDictation:
             EmptyView()
         case .liveVoice(_, let enabled):
@@ -576,7 +578,7 @@ struct GoatBotComposerBar: View {
             .buttonStyle(.plain)
             .disabled(!enabled)
             .opacity(enabled ? 1 : 0.35)
-            .accessibilityLabel(isInCall ? "Open live voice" : "Start live voice")
+            .accessibilityLabel(isInCall ? BotL10n.openLiveVoice(copyLocale) : BotL10n.startLiveVoice(copyLocale))
         case .send(let enabled):
             GoatBotSendButton(
                 enabled: enabled, followUp: viewModel.followUp, action: submit, choose: { submit(followUp: $0) }

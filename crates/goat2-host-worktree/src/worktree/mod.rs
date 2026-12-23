@@ -32,6 +32,7 @@ pub mod folder_access;
 /// one per-folder bound.
 pub use goat2_engine_api::fs_gate;
 pub mod git;
+pub(crate) mod git_link_file;
 pub mod handles;
 pub mod handoff_receipt;
 pub mod home_path;
@@ -61,6 +62,7 @@ pub mod space;
 pub mod storage;
 pub mod symlinks;
 pub mod thread_cwd;
+pub mod work_tree_check;
 pub use goat2_engine_api::verbatim;
 
 // The tests drive real git, sh and Unix permissions.

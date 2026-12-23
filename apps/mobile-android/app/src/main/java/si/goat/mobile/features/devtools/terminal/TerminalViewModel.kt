@@ -115,17 +115,7 @@ class TerminalViewModel(
         unsubscribeActiveSubscription(activeClient)
         activeClient = client
         clientEpoch += 1L
-        terminalStore.clear()
-        opQueue.clear()
-        pausedFailedBySession.clear()
-        closedSessionIds.clear()
-        opDrainJob?.cancel(); opDrainJob = null
-        streamObserveJob?.cancel(); streamObserveJob = null
-        observedSessionId = null
-        resizeJob?.cancel(); resizeJob = null
-        exitJob?.cancel(); reattachJob?.cancel(); accessJob?.cancel()
-        held.clear()
-        seenLive.clear()
+        forgetSessions()
         _uiState.update { it.detached(liveInput = client is LiveTerminalStreamClient) }
     }
 
@@ -383,6 +373,14 @@ class TerminalViewModel(
                 return failure
             }
             val output = client.terminalRawOutput(sessionId)
+            launch {
+                val machine = resolvedEnvironmentId(_uiState.value.activeSession)
+                val showRefusal = { reason: String -> _uiState.update { it.withBanner(reason, isError = true) } }
+                client.recoverRelayedTerminal(sessionId, machine, { activeSubscription?.let { it.environmentId to it.subId } }, showRefusal) {
+                    unsubscribeActiveSubscription(client)
+                    subscribe() == null
+                }
+            }
             val failure = if (subscribeOnHost) subscribe() else null
             if (failure != null) {
                 _uiState.update { it.withBanner(failure, isError = true) }
@@ -764,15 +762,14 @@ class TerminalViewModel(
 
     public override fun onCleared() {
         unsubscribeActiveSubscription()
-        terminalStore.clear()
-        opQueue.clear()
-        pausedFailedBySession.clear()
-        opDrainJob?.cancel(); opDrainJob = null
-        streamObserveJob?.cancel(); streamObserveJob = null; observedSessionId = null
-        resizeJob?.cancel(); resizeJob = null
-        exitJob?.cancel(); reattachJob?.cancel(); accessJob?.cancel()
-        held.clear()
+        forgetSessions()
         super.onCleared()
+    }
+
+    private fun forgetSessions() {
+        listOf(opDrainJob, streamObserveJob, resizeJob, exitJob, reattachJob, accessJob).forEach { it?.cancel() }
+        opDrainJob = null; streamObserveJob = null; resizeJob = null; observedSessionId = null
+        terminalStore.clear(); opQueue.clear(); pausedFailedBySession.clear(); closedSessionIds.clear(); held.clear(); seenLive.clear()
     }
 
     private fun replaceSession(updated: TerminalSessionItem) {

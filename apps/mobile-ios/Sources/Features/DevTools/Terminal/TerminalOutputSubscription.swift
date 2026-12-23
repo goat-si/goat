@@ -157,74 +157,78 @@ final class TerminalOutputSubscription {
         }
     }
 
+    /// Waits before the next attach. While the machine reads as online this is a growing backoff, cut short when the machine
+    /// goes away and comes back in the meantime. While it reads as offline only its return ends the wait.
     private static func waitForTargetEnvironmentReconnect(
         attempt: Int,
         isEnvironmentOnline: @escaping @Sendable () -> Bool,
         notificationCenter: NotificationCenter,
         maxBackoffMs: UInt64
     ) async {
-        // When this terminal's host is already online (e.g., transient stream drop on an open socket),
-        // apply bounded exponential backoff instead of spinning immediately.
-        if isEnvironmentOnline() {
-            let shift = min(max(0, attempt - 1), 8)
-            let backoffMs = min(maxBackoffMs, UInt64(100) << shift)
-            try? await Task.sleep(nanoseconds: backoffMs * 1_000_000)
-            return
-        }
-        // Host is offline: register a synchronous NotificationCenter observer BEFORE re-checking
-        // `isEnvironmentOnline()` so a concurrent connect event can never be lost between check and subscribe.
-        final class WaitState: @unchecked Sendable {
-            let lock = NSLock()
-            var observer: (any NSObjectProtocol)?
-            var continuation: CheckedContinuation<Void, Never>?
-            var completed = false
-
-            func finish(center: NotificationCenter) {
-                let (obs, cont): ((any NSObjectProtocol)?, CheckedContinuation<Void, Never>?) = lock.withLock {
-                    guard !completed else { return (nil, nil) }
-                    completed = true
-                    let o = observer
-                    observer = nil
-                    let c = continuation
-                    continuation = nil
-                    return (o, c)
-                }
-                if let obs { center.removeObserver(obs) }
-                cont?.resume()
-            }
-        }
-        let state = WaitState()
+        let backoffMs = min(maxBackoffMs, UInt64(100) << min(max(0, attempt - 1), 8))
+        let wait = ReconnectWait(center: notificationCenter)
         await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                let token = notificationCenter.addObserver(
-                    forName: .goatLiveWorkspaceDidChange,
-                    object: nil,
-                    queue: nil
-                ) { _ in
-                    if isEnvironmentOnline() {
-                        state.finish(center: notificationCenter)
-                    }
+                // The observer is in place before the first look, so a change between the two is not lost.
+                let token = notificationCenter.addObserver(forName: .goatLiveWorkspaceDidChange, object: nil, queue: nil) { _ in
+                    wait.look(online: isEnvironmentOnline())
                 }
-                let shouldFinishImmediately: Bool = state.lock.withLock {
-                    if state.completed {
-                        return true
-                    }
-                    state.observer = token
-                    state.continuation = continuation
-                    return false
+                wait.begin(observer: token, continuation: continuation)
+                wait.look(online: isEnvironmentOnline())
+                DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + .milliseconds(Int(backoffMs))) {
+                    wait.backoffEnded(online: isEnvironmentOnline())
                 }
-                if shouldFinishImmediately {
-                    notificationCenter.removeObserver(token)
-                    continuation.resume()
-                    return
-                }
-                // Re-check strictly AFTER synchronous observer registration (closes TOCTOU lost-wakeup window).
-                if Task.isCancelled || isEnvironmentOnline() {
-                    state.finish(center: notificationCenter)
-                }
+                if Task.isCancelled { wait.finish() }
             }
         } onCancel: {
-            state.finish(center: notificationCenter)
+            wait.finish()
+        }
+    }
+
+    private final class ReconnectWait: @unchecked Sendable {
+        private let center: NotificationCenter
+        private let lock = NSLock()
+        private var observer: (any NSObjectProtocol)?
+        private var continuation: CheckedContinuation<Void, Never>?
+        private var sawOffline = false
+        private var completed = false
+
+        init(center: NotificationCenter) { self.center = center }
+
+        func begin(observer: any NSObjectProtocol, continuation: CheckedContinuation<Void, Never>) {
+            let alreadyDone = lock.withLock { () -> Bool in
+                if completed { return true }
+                self.observer = observer
+                self.continuation = continuation
+                return false
+            }
+            guard alreadyDone else { return }
+            center.removeObserver(observer)
+            continuation.resume()
+        }
+
+        func look(online: Bool) {
+            let returned = lock.withLock { () -> Bool in
+                if !online { sawOffline = true }
+                return online && sawOffline
+            }
+            if returned { finish() }
+        }
+
+        /// An offline machine is not tried on a timer. Its return is announced.
+        func backoffEnded(online: Bool) {
+            if online { finish() } else { look(online: false) }
+        }
+
+        func finish() {
+            let (observer, continuation) = lock.withLock { () -> ((any NSObjectProtocol)?, CheckedContinuation<Void, Never>?) in
+                guard !completed else { return (nil, nil) }
+                completed = true
+                defer { self.observer = nil; self.continuation = nil }
+                return (self.observer, self.continuation)
+            }
+            if let observer { center.removeObserver(observer) }
+            continuation?.resume()
         }
     }
 

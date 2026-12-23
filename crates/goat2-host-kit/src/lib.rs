@@ -17,6 +17,8 @@ pub mod build_info;
 pub mod cancel;
 pub mod channel_ssrf;
 pub mod chromium;
+// One shared computation per key for identical concurrent requests.
+pub mod coalesce;
 pub mod data_dir;
 pub mod delta_ota;
 pub mod durable_fs;

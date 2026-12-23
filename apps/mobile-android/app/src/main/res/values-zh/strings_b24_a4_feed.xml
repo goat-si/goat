@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b24f_retry">重试</string>
+    <string name="b24f_retrying">正在重试…</string>
+    <string name="b24f_continue_without_setup">跳过设置并继续</string>
+    <string name="b24f_preparation_failed">工作区准备失败</string>
+    <string name="b24f_run_failed">运行失败。</string>
+    <string name="b24f_run_interrupted">运行已中断</string>
+    <string name="b24f_run_stopped">运行已停止。</string>
+    <string name="b24f_run_no_result">运行结束但没有结果。</string>
+    <string name="b24f_plan_approved">计划已批准。</string>
+    <string name="b24f_plan_revision_sent">已请求修改。</string>
+    <string name="b24f_plan_rejected">计划已拒绝。</string>
+    <string name="b24f_calls_shown">显示 %2$d 个调用中的 %1$d 个</string>
+    <string name="b24f_step_done">完成</string>
+    <string name="b24f_step_running">运行中</string>
+    <string name="b24f_step_pending">待处理</string>
+    <string name="b24f_call_failed">失败</string>
+    <string name="b24f_call_needs_you">需要你处理</string>
+    <string name="b24f_call_stopped">已停止</string>
+    <string name="b24f_subagent_open">打开此代理的工作</string>
+    <string name="b24f_subagent_task">任务</string>
+    <string name="b24f_subagent_work">工作</string>
+    <string name="b24f_subagent_result">结果</string>
+    <string name="b24f_subagent_loading">正在加载工作…</string>
+    <string name="b24f_subagent_truncated">未显示更早的步骤。</string>
+    <string name="b24f_subagent_no_steps">电脑上没有此代理的步骤记录。</string>
+    <string name="b24f_tool_output">工具输出</string>
+    <string name="b24f_tool_failed">工具失败</string>
+    <string name="b24f_history_incomplete">较早对话的一部分已不在电脑上。</string>
+    <string name="b24f_draft_first">请先发送或清除草稿。</string>
+    <string name="b24f_follow_up_waits">已添加到草稿。请先回复待处理的请求。</string>
+</resources>

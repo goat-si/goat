@@ -300,10 +300,15 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
 
     // Wait for the provider's Plan status before taking the fence; it is re-read under the fence.
     // The account is resolved again below, since it can close meanwhile.
+    let runs = args
+        .message
+        .as_deref()
+        .is_some_and(|m| !m.trim().is_empty())
+        || args.attachments.as_ref().is_some_and(|a| !a.is_empty());
     let mut prewarmed = None;
     if let Some(start) = &start {
         accounts_ready(host, start).await;
-        if let Ok(selection) = resolve_start(host.provider_registry(), start.clone()) {
+        if let Ok(selection) = resolve_start(host.provider_registry(), start.clone(), runs) {
             let _ =
                 crate::core::check_child_plan_support(host, &selection, &child_interaction_mode)
                     .await;
@@ -492,7 +497,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
         .map(|card| card.engine.model_selection);
     let selection = match (started, start) {
         (Some(selection), _) => selection,
-        (None, Some(start)) => match resolve_start(host.provider_registry(), start) {
+        (None, Some(start)) => match resolve_start(host.provider_registry(), start, runs) {
             Ok(selection) => selection,
             Err(refused) => return refused,
         },

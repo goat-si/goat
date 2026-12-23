@@ -246,9 +246,17 @@ export abstract class HostClientFrames extends HostClientConnection {
     if (frame.type === "terminal_output" || frame.type === "terminal_exited" || frame.type === "terminal_resized" || frame.type === "terminal_status" || frame.type === "terminal_resume" || (frame.type === "error" && frame.subId !== undefined && this.terminalSubs.has(frame.subId))) {
       const watch = frame.subId === undefined ? undefined : this.terminalSubs.get(frame.subId);
       if (!watch || ("terminalId" in frame && frame.terminalId !== watch.terminalId)) return;
-      if (frame.type === "terminal_output") watch.after = frame.cursor;
+      if (frame.type === "terminal_output") {
+        // Nothing follows an attach's end. A new shell on the same subscription starts another epoch.
+        if (watch.ended?.epoch === frame.cursor.epoch && (frame.seq ?? 0) > watch.ended.finalSeq) return;
+        if (watch.ended && watch.ended.epoch !== frame.cursor.epoch) watch.ended = null;
+        watch.after = frame.cursor;
+      }
       else if (frame.type === "terminal_exited" || frame.type === "error" || (frame.type === "terminal_status" && !frame.live)) {
         this.terminalSnapshots.delete(watch);
+        if (frame.type === "terminal_exited" && frame.finalSeq !== undefined && watch.after) {
+          watch.ended = { epoch: watch.after.epoch, finalSeq: frame.finalSeq };
+        }
       } else if (frame.type === "terminal_status" || frame.type === "terminal_resized") {
         const previous = this.terminalSnapshots.get(watch);
         const programState = frame.type === "terminal_status" ? frame.programState : previous?.programState;

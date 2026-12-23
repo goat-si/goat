@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ThreadCard } from "@goat2/contracts-rs";
 import { thread_card__example } from "../../../../packages/contracts-rs/test/fixtures.gen.ts";
 import type { PanelLayoutControlsProps } from "../components/chat/PanelLayoutControls";
@@ -30,6 +30,7 @@ vi.mock("../components/chat/PanelLayoutControls", () => ({
 }));
 
 import { V1StartedThreadCanvas, V1StartedThreadDetailsProvider, V1ThreadDetailsPopover, useCloseThreadDetails } from "./V1ThreadDetailsPopover.tsx";
+import { DeferredPreviewSessionStack } from "../preview-sessions/deferredPreviewSessionStack.ts";
 import { NewThreadDetailsToggle } from "../NewThreadDetailsToggle.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -43,6 +44,8 @@ function startedDetails(card: ThreadCard, agents?: React.ReactNode) {
       createElement("div", null, "Started thread body")),
   );
 }
+
+beforeAll(() => DeferredPreviewSessionStack.preload());
 
 beforeEach(() => {
   capturedControls.length = 0;

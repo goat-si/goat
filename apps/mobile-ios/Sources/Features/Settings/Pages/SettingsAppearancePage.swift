@@ -340,3 +340,84 @@ public struct SettingsAppearancePage: View {
         .listRowBackground(palette.card.color)
     }
 }
+
+/// Keep or Undo for a look an agent just applied on the computer (RN HostAppearanceReviewBanner). It leaves by itself at
+/// the deadline, when the computer puts the previous look back.
+struct HostThemeReviewBanner: View {
+    @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    let review: HostLook.Review
+    let isAnswering: Bool
+    let error: String?
+    let onAnswer: (_ keep: Bool) -> Void
+
+    private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
+    private var title: String { SettingsL10n.pair(en: "Keep this look?", ko: "이 모양을 유지할까요?", locale: effectiveLocale) }
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            let seconds = review.secondsLeft(at: context.date)
+            if seconds > 0 { card(seconds: seconds) }
+        }
+        .onAppear {
+            guard review.secondsLeft(at: .now) > 0 else { return }
+            AccessibilityNotification.Announcement(title).post()
+        }
+    }
+
+    private func card(seconds: Int) -> some View {
+        let stacked = dynamicTypeSize.isAccessibilitySize
+        let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12)) : AnyLayout(HStackLayout(spacing: 12))
+        return layout {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .goatFont(.body, emphasized: true)
+                    .foregroundStyle(palette.foreground.color)
+                Text(error ?? detail(seconds: seconds))
+                    .goatFont(.caption, tabularDigits: true)
+                    .foregroundStyle(error == nil ? palette.foregroundMuted.color : palette.danger.color)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: 8) {
+                button(GoatL10n.string(.actionUndo, locale: effectiveLocale), keep: false)
+                button(SettingsL10n.pair(en: "Keep", ko: "유지", locale: effectiveLocale), keep: true)
+            }
+            .disabled(isAnswering)
+        }
+        .padding(12)
+        .background(palette.card.color, in: RoundedRectangle(cornerRadius: GoatTokens.Radius.card, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: GoatTokens.Radius.card, style: .continuous).strokeBorder(palette.border.color, lineWidth: 1)
+        }
+        .frame(maxWidth: 560)
+        .padding(.horizontal, 12)
+        .padding(.top, 8)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("host-appearance-review")
+    }
+
+    private func detail(seconds: Int) -> String {
+        let name = review.themeName ?? SettingsL10n.pair(en: "The layout change", ko: "레이아웃 변경", locale: effectiveLocale)
+        return SettingsL10n.pair(
+            en: "\(name) goes back in \(seconds)s unless you keep it.",
+            ko: "유지하지 않으면 \(seconds)초 후 \(name)이(가) 되돌아갑니다.",
+            locale: effectiveLocale
+        )
+    }
+
+    private func button(_ label: String, keep: Bool) -> some View {
+        Button { onAnswer(keep) } label: {
+            Text(label)
+                .goatFont(.caption, emphasized: true)
+                .foregroundStyle(keep ? palette.primaryForeground.color : palette.foreground.color)
+                .padding(.horizontal, 14)
+                .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                .background(keep ? palette.primary.color : palette.groupedCard.color, in: Capsule())
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(keep ? "host-appearance-keep" : "host-appearance-undo")
+    }
+}

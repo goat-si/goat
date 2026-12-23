@@ -132,6 +132,20 @@ public struct ThreadBoardEntrySummary: Sendable, Equatable, Hashable {
     }
 }
 
+/// The thread this one was forked from or started by, and the computer it is on.
+public struct ThreadParentLink: Sendable, Equatable, Hashable {
+    public let threadID: String
+    public let environmentID: String
+    /// Nil when this phone has no card for the parent.
+    public let title: String?
+
+    public init(threadID: String, environmentID: String, title: String? = nil) {
+        self.threadID = threadID
+        self.environmentID = environmentID
+        self.title = title
+    }
+}
+
 /// How the thread relates to side chats (RN `useSideChatHeader.ts:86-121`).
 public enum ThreadSideChatRole: Sendable, Equatable, Hashable {
     /// A main thread; `canOpen` is RN's `canOpenSideChat && canStartSideChat(thread)`.
@@ -179,6 +193,8 @@ public struct ThreadChromeSnapshot: Sendable, Equatable {
     public var syncLabel: String?
     public var board: ThreadBoardEntrySummary?
     public var sideChat: ThreadSideChatRole
+    /// The parent of a fork or a child thread. A side chat names its main thread in `sideChat`.
+    public var parentThread: ThreadParentLink?
     /// RN `useThreadHistoryMenu` `canRead`.
     public var canReadComputerUseHistory: Bool
     /// RN `useMobileThreadFollowMenu` `available`.
@@ -209,7 +225,8 @@ public struct ThreadChromeSnapshot: Sendable, Equatable {
         board: ThreadBoardEntrySummary? = nil,
         sideChat: ThreadSideChatRole = .mainThread(canOpen: false),
         canReadComputerUseHistory: Bool = false,
-        followAvailable: Bool = false
+        followAvailable: Bool = false,
+        parentThread: ThreadParentLink? = nil
     ) {
         self.threadID = threadID
         self.projectId = projectId
@@ -236,6 +253,7 @@ public struct ThreadChromeSnapshot: Sendable, Equatable {
         self.sideChat = sideChat
         self.canReadComputerUseHistory = canReadComputerUseHistory
         self.followAvailable = followAvailable
+        self.parentThread = parentThread
     }
 
     /// The header before the host answers: RN's state while its queries are still loading

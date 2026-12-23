@@ -10,14 +10,14 @@ use goat2_contracts::terminal::{
 };
 use goat2_contracts::{HostFrame, TerminalCursor as WireCursor, TerminalExitReason};
 use serde_json::{Value, json};
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::broadcast;
 
 use super::super::history::HistoryRead;
 use super::super::service::{
     AttachHandle, GridChange, Subscription, TerminalCursor, TerminalError, TerminalEvent,
     TerminalInfo, TerminalService,
 };
-use super::{REPLAY_CHUNK, RESTART_WAIT, reconnect};
+use super::{REPLAY_CHUNK, RESTART_WAIT, outbox, reconnect};
 
 fn program_snapshot(report: EffectiveProgramState) -> Option<TerminalProgramState> {
     let state = match report.state {
@@ -45,7 +45,12 @@ fn program_snapshot(report: EffectiveProgramState) -> Option<TerminalProgramStat
     })
 }
 
-fn exit_frame(sub_id: &str, terminal_id: &str, reason: &Value) -> HostFrame {
+fn exit_frame(
+    sub_id: &str,
+    terminal_id: &str,
+    reason: &Value,
+    final_seq: Option<u64>,
+) -> HostFrame {
     let word = reason["reason"].as_str().unwrap_or("exited");
     HostFrame::TerminalExited {
         sub_id: sub_id.to_string(),
@@ -58,13 +63,14 @@ fn exit_frame(sub_id: &str, terminal_id: &str, reason: &Value) -> HostFrame {
         signal: reason["signal"]
             .as_i64()
             .and_then(|c| i32::try_from(c).ok()),
+        final_seq,
     }
 }
 
-/// One subscription's frames: through the connection's bounded terminal queue, so a slow client makes
+/// One subscription's frames: through the connection's bounded [outbox], so a slow client makes
 /// the stream wait (and later catch up from the buffer) instead of growing host memory.
 pub(super) struct Out {
-    pub(super) frames: mpsc::Sender<crate::ws::TaggedTerminal>,
+    pub(super) frames: outbox::Sender,
     /// This subscription is still current ([crate::ws::Sub]): it stops sending once it is not.
     pub(super) live: Arc<AtomicBool>,
     pub(super) sub_id: String,
@@ -79,14 +85,14 @@ impl Out {
             return false;
         }
         match serde_json::to_value(frame) {
-            Ok(value) => self
-                .frames
-                .send((
-                    crate::ws::TerminalOutFrame::Json(value),
-                    Some(self.live.clone()),
-                ))
-                .await
-                .is_ok(),
+            Ok(value) => {
+                self.frames
+                    .send((
+                        crate::ws::TerminalOutFrame::Json(value),
+                        Some(self.live.clone()),
+                    ))
+                    .await
+            }
             Err(_) => false,
         }
     }
@@ -103,7 +109,7 @@ impl Out {
             .await;
     }
 
-    async fn output(&self, epoch: u64, read: &HistoryRead, reset: bool) -> bool {
+    async fn output(&self, epoch: u64, seq: u64, read: &HistoryRead, reset: bool) -> bool {
         if !self.live.load(Ordering::SeqCst) {
             return false;
         }
@@ -114,6 +120,7 @@ impl Out {
                     terminal_id: self.terminal_id.clone(),
                     epoch,
                     position: read.position,
+                    seq,
                     gap: read.gap,
                     reset,
                     data: read.data.clone(),
@@ -121,7 +128,6 @@ impl Out {
                 Some(self.live.clone()),
             ))
             .await
-            .is_ok()
     }
 
     /// The terminal's grid, for a client that asked for it, unless a newer one of this attach was
@@ -176,7 +182,7 @@ impl Out {
         .await
     }
 
-    async fn exit_with_status(&self, reason: &Value) -> bool {
+    async fn exit_with_status(&self, reason: &Value, final_seq: Option<u64>) -> bool {
         let code = reason["exit_code"]
             .as_i64()
             .and_then(|c| i32::try_from(c).ok());
@@ -190,7 +196,12 @@ impl Out {
         };
         self.status(status, false, code, signal, None).await
             && self
-                .send(exit_frame(&self.sub_id, &self.terminal_id, reason))
+                .send(exit_frame(
+                    &self.sub_id,
+                    &self.terminal_id,
+                    reason,
+                    final_seq,
+                ))
                 .await
     }
 
@@ -210,22 +221,23 @@ impl Out {
         until: Option<TerminalCursor>,
     ) -> bool {
         loop {
+            let chunk = self.frames.chunk();
             let max = match until {
                 Some(u) if u.epoch == at.epoch => {
                     if at.position >= u.position {
                         return true;
                     }
                     usize::try_from(u.position - at.position)
-                        .unwrap_or(REPLAY_CHUNK)
-                        .min(REPLAY_CHUNK)
+                        .unwrap_or(chunk)
+                        .min(chunk)
                 }
                 // A clear this stream has not read yet (epochs only grow): a reset read from the
                 // new buffer's start (position 0 after a clear), no further than `until`.
-                Some(u) if u.epoch > at.epoch => usize::try_from(u.position)
-                    .unwrap_or(REPLAY_CHUNK)
-                    .min(REPLAY_CHUNK),
+                Some(u) if u.epoch > at.epoch => {
+                    usize::try_from(u.position).unwrap_or(chunk).min(chunk)
+                }
                 Some(_) => return true,
-                None => REPLAY_CHUNK,
+                None => chunk,
             };
             let r = attach.read(Some(*at), max);
             // The buffer moved on to a later clear than `until`'s: those bytes belong after
@@ -234,7 +246,7 @@ impl Out {
                 return true;
             }
             if (!r.read.data.is_empty() || r.read.gap || r.reset)
-                && !self.output(r.epoch, &r.read, r.reset).await
+                && !self.output(r.epoch, r.seq, &r.read, r.reset).await
             {
                 return false;
             }
@@ -282,7 +294,9 @@ async fn wait_for_new_shell(
                         // The core finished it (keep turned off, the person closed it): final now.
                         Ok(TerminalEvent::Finished { reason }) => return Some(reason),
                         // A person took it over while the shell restarted.
-                        Ok(TerminalEvent::Exited { reason }) if reason["reason"] == "not_owned" => {
+                        Ok(TerminalEvent::Exited { reason, .. })
+                            if reason["reason"] == "not_owned" =>
+                        {
                             return Some(reason);
                         }
                         _ => {}
@@ -362,7 +376,9 @@ pub(super) async fn stream(
             // live, or it cannot attach yet): ask the core what became of it.
             match service.record(&out.terminal_id).await {
                 Ok(info) if !info.live => {
-                    let _ = out.exit_with_status(&final_reason(&info)).await;
+                    let _ = out
+                        .exit_with_status(&final_reason(&info), attach.final_seq())
+                        .await;
                     return;
                 }
                 Ok(_) => continue,
@@ -411,7 +427,10 @@ pub(super) async fn stream(
             return;
         }
         let first = sub.read.read;
-        if !out.output(sub.read.epoch, &first, reset).await {
+        if !out
+            .output(sub.read.epoch, sub.read.seq, &first, reset)
+            .await
+        {
             return;
         }
         let mut at = TerminalCursor {
@@ -484,7 +503,7 @@ pub(super) async fn stream(
                                 program = state;
                             }
                         }
-                        Ok(TerminalEvent::Exited { reason }) => break reason,
+                        Ok(TerminalEvent::Exited { reason, .. }) => break reason,
                         Ok(
                             TerminalEvent::Restarted
                             | TerminalEvent::Finished { .. }
@@ -498,7 +517,9 @@ pub(super) async fn stream(
             }
         };
         // The last output (a held-back character is complete now), then one exit frame for this attach.
-        if !out.drain(&attach, &mut at).await || !out.exit_with_status(&reason).await {
+        if !out.drain(&attach, &mut at).await
+            || !out.exit_with_status(&reason, attach.final_seq()).await
+        {
             return;
         }
         reported = Some(attach.id());
@@ -508,7 +529,7 @@ pub(super) async fn stream(
                 match wait_for_new_shell(&service, &out, &attach, &mut events, cols, rows).await {
                     AfterLoss::Follow(sub) => pending = Some(*sub),
                     AfterLoss::Final(reason) => {
-                        let _ = out.exit_with_status(&reason).await;
+                        let _ = out.exit_with_status(&reason, attach.final_seq()).await;
                         return;
                     }
                     AfterLoss::Stop => return,

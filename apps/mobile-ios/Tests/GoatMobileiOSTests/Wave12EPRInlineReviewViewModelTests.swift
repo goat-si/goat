@@ -358,7 +358,7 @@ final class Wave12EPRInlineReviewViewModelTests: XCTestCase, Wave12EFixtures {
         await service.setForcedError(.environmentOffline(environmentID: "mac-studio"))
         let model = PRInlineReviewViewModel(prID: "pr-6472", service: service)
         await model.load()
-        XCTAssertEqual(model.loadState, .failed("Machine mac-studio is offline."))
+        XCTAssertEqual(model.loadState, .failed("This machine is offline."))
         XCTAssertFalse(model.canCommentOnDiff)
         XCTAssertNil(model.context)
     }

@@ -68,7 +68,10 @@ pub fn asked_start(
 }
 
 pub fn account_refused(refusal: AccountRefusal) -> SurfaceResult {
-    let code = ErrorCode::FailedPrecondition;
+    let code = match refusal.reason {
+        "provider_unavailable" => ErrorCode::Unavailable,
+        _ => ErrorCode::FailedPrecondition,
+    };
     let retryable = refusal.retry_at.is_some();
     let answer = SurfaceResult::err(code, refusal.reason, refusal.message, retryable);
     match (answer, refusal.retry_at) {
@@ -95,16 +98,26 @@ impl StartAccount {
     }
 }
 
-/// The selection the start runs with on this machine. Writes no setting.
+/// The selection the start runs with on this machine. runs: a run starts at once, so a named account has to be signed
+/// in; a thread without a first message can wait for that. Writes no setting.
 #[allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP handlers' answer type
 pub fn resolve_start(
     providers: &Providers,
     start: StartAccount,
+    runs: bool,
 ) -> Result<ModelSelection, SurfaceResult> {
     let mut selection = start.selection;
     if start.named {
+        let id = selection.instance_id.as_str();
         providers
-            .check_named_account(selection.instance_id.as_str())
+            .check_named_account(id)
+            .and_then(|()| {
+                if runs {
+                    providers.check_signed_in(id)
+                } else {
+                    Ok(())
+                }
+            })
             .map_err(account_refused)?;
     }
     if let Some(selector) = &start.selector {

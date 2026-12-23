@@ -7,5 +7,7 @@ pub mod doorbell;
 pub mod phone_alerts;
 pub mod preview;
 pub mod ring;
+pub mod seal_store;
+mod send;
 pub mod sign;
 pub mod wake;

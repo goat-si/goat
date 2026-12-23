@@ -12,7 +12,6 @@ import si.goat.mobile.features.richcontent.math.INLINE_MATH_ID_PREFIX
 import si.goat.mobile.features.richcontent.math.isRenderableInlineMath
 import si.goat.mobile.navigation.GoatDeepLink
 
-private val BLOCKQUOTE_LINE_PREFIX = Regex("""^ {0,3}> ?""")
 private val TASK_CHECKBOX_PREFIX = Regex("""^\[[ xX]\][ \t]*""")
 private val SETEXT_UNDERLINE = Regex("""^ {0,3}(?:=+|-+)[ \t]*$""")
 private val DETAILS_SUMMARY_BLOCK = Regex("""^\s*<summary\b[^>]*>[\s\S]*?</summary\s*>""", RegexOption.IGNORE_CASE)
@@ -116,6 +115,18 @@ internal object RustRichMarkdownBridge {
         return builder.toAnnotatedString()
     }
 
+    /** [richText] of the document parse as styled text, with the same links, chips and formulas as [inlineMarkdown]. */
+    fun richTextToAnnotatedString(
+        richText: RustRichMarkdownText,
+        colors: InlineMarkdownColors,
+        allowFileLinks: Boolean,
+        canOpenAppLink: (GoatDeepLink) -> Boolean,
+        canOpenThreadLink: (String) -> Boolean,
+        mathEnabled: Boolean,
+    ): AnnotatedString = AnnotatedString.Builder().apply {
+        appendRustRichText(this, richText, colors, allowFileLinks, canOpenAppLink, canOpenThreadLink, mathEnabled)
+    }.toAnnotatedString()
+
     fun projectToRichBlocks(
         doc: RustRichMarkdownDocument,
         sourceMarkdown: String,
@@ -130,177 +141,112 @@ internal object RustRichMarkdownBridge {
                 childrenByParent.getOrPut(block.nodes[idx].parent) { ArrayList() }.add(idx)
             }
             val roots = childrenByParent[null].orEmpty().ifEmpty { listOf(0) }
-            for (rootIdx in roots) {
-                projectNode(block.nodes, childrenByParent, rootIdx, sourceMarkdown, baseOffset, budgetedGenUiOffsets, out)
-            }
+            val projection = Projection(block.nodes, childrenByParent, sourceMarkdown, baseOffset, budgetedGenUiOffsets)
+            for (rootIdx in roots) projection.project(rootIdx, Container(), out)
         }
         return out
     }
 
-    private fun projectNode(
-        nodes: List<RustRichMarkdownBlockNode>,
-        childrenByParent: Map<Int?, List<Int>>,
-        nodeIndex: Int,
-        sourceMarkdown: String,
-        baseOffset: Int,
-        budgetedGenUiOffsets: Set<Int>,
-        out: MutableList<RichBlock>,
+    /** What surrounds a block: the markers its source lines still carry and that its text must not show. */
+    private data class Container(val quotes: Int = 0, val inList: Boolean = false, val taskItem: Boolean = false)
+
+    /** Turns one top-level Rust block, a flat list of nodes with parents, into a [RichBlock] tree. */
+    private class Projection(
+        private val nodes: List<RustRichMarkdownBlockNode>,
+        private val childrenByParent: Map<Int?, List<Int>>,
+        private val source: String,
+        private val baseOffset: Int,
+        private val budgetedGenUiOffsets: Set<Int>,
     ) {
-        val node = nodes.getOrNull(nodeIndex) ?: return
-        val localStart = node.span.utf16Start.toInt().coerceAtLeast(0)
-        val offset = baseOffset + localStart
-        when (val kind = node.kind) {
-            is RustRichMarkdownNodeKind.Heading -> out += RichBlock.Heading(
-                level = kind.level.coerceIn(1, 6),
-                text = extractHeadingInlineText(kind, node.span, sourceMarkdown),
-                sourceOffset = offset,
-            )
-            is RustRichMarkdownNodeKind.Paragraph -> out += RichBlock.Paragraph(
-                text = extractParagraphInlineText(kind.text, node.span, sourceMarkdown),
-                sourceOffset = offset,
-            )
-            is RustRichMarkdownNodeKind.CodeBlock -> {
-                val lineStart = lineStartOffset(sourceMarkdown, localStart) + baseOffset
-                out += RichBlock.Fence(
-                    info = kind.info.trim(),
-                    code = kind.code,
-                    closed = !kind.fenced || kind.fenceClosed,
-                    sourceOffset = offset,
-                    budgetedGenUi = offset in budgetedGenUiOffsets || lineStart in budgetedGenUiOffsets,
-                )
-            }
-            is RustRichMarkdownNodeKind.BlockQuote -> {
-                val body = collectDescendantProseLines(nodes, childrenByParent, nodeIndex, sourceMarkdown, true)
-                    .joinToString("\n").trim()
-                val text = if (!kind.alert.isNullOrBlank() && body.isNotEmpty()) "[!${kind.alert.uppercase()}]\n$body" else body
-                if (text.isNotEmpty()) out += RichBlock.Quote(text = text, sourceOffset = offset)
-            }
-            is RustRichMarkdownNodeKind.ListBlock -> {
-                val items = ArrayList<String>()
-                for (childIdx in childrenByParent[nodeIndex].orEmpty()) {
-                    val itemKind = nodes.getOrNull(childIdx)?.kind as? RustRichMarkdownNodeKind.ListItem ?: continue
-                    val joined = collectListItemLines(nodes, childrenByParent, childIdx, sourceMarkdown, itemKind.checked != null)
-                        .joinToString("\n").trim()
-                    val prefixed = taskPrefix(itemKind.checked) + joined
-                    if (prefixed.isNotEmpty()) items += prefixed
-                }
-                if (items.isNotEmpty()) {
-                    out += RichBlock.ListBlock(kind.ordered, kind.start.coerceAtLeast(1), items, offset)
-                }
-            }
-            is RustRichMarkdownNodeKind.Table -> out += RichBlock.Table(
-                header = kind.header.map { extractParagraphInlineText(it.text, it.span, sourceMarkdown) },
-                rows = kind.rows.map { row -> row.map { extractParagraphInlineText(it.text, it.span, sourceMarkdown) } },
-                sourceOffset = offset,
-                alignments = kind.alignments,
-            )
-            RustRichMarkdownNodeKind.ThematicBreak -> out += RichBlock.Rule(sourceOffset = offset)
-            is RustRichMarkdownNodeKind.MathBlock -> out += RichBlock.MathDisplay(kind.tex, kind.raw, offset)
-            is RustRichMarkdownNodeKind.Details -> {
-                val childBlocks = mutableListOf<RichBlock>()
-                for (childIdx in childrenByParent[nodeIndex].orEmpty()) {
-                    projectNode(nodes, childrenByParent, childIdx, sourceMarkdown, baseOffset, budgetedGenUiOffsets, childBlocks)
-                }
-                out += RichBlock.Details(
-                    summary = kind.summary ?: kind.summaryText?.text.orEmpty(),
-                    body = extractDetailsInnerBody(sliceSourceUtf16(sourceMarkdown, node.span)),
-                    open = kind.open,
-                    children = childBlocks,
-                    sourceOffset = offset,
-                )
-            }
-            is RustRichMarkdownNodeKind.ListItem -> {
-                for (childIdx in childrenByParent[nodeIndex].orEmpty()) {
-                    projectNode(nodes, childrenByParent, childIdx, sourceMarkdown, baseOffset, budgetedGenUiOffsets, out)
-                }
+        private fun children(index: Int, container: Container): List<RichBlock> = buildList {
+            childrenByParent[index].orEmpty().forEachIndexed { position, child ->
+                project(child, if (position == 0) container else container.copy(taskItem = false), this)
             }
         }
-    }
 
-    private fun taskPrefix(checked: Boolean?): String = when (checked) {
-        true -> "[x] "
-        false -> "[ ] "
-        null -> ""
-    }
-
-    private fun collectDescendantProseLines(
-        nodes: List<RustRichMarkdownBlockNode>,
-        childrenByParent: Map<Int?, List<Int>>,
-        parentIdx: Int,
-        sourceMarkdown: String,
-        inBlockQuote: Boolean,
-    ): List<String> = buildList {
-        for (childIdx in childrenByParent[parentIdx].orEmpty()) {
-            val child = nodes.getOrNull(childIdx) ?: continue
-            when (val kind = child.kind) {
-                is RustRichMarkdownNodeKind.Paragraph -> {
-                    val raw = extractParagraphInlineText(kind.text, child.span, sourceMarkdown)
-                    add(if (inBlockQuote) stripBlockQuotePrefixes(raw) else raw)
+        fun project(nodeIndex: Int, container: Container, out: MutableList<RichBlock>) {
+            val node = nodes.getOrNull(nodeIndex) ?: return
+            val localStart = node.span.utf16Start.toInt().coerceAtLeast(0)
+            val offset = baseOffset + localStart
+            when (val kind = node.kind) {
+                is RustRichMarkdownNodeKind.Heading -> out += RichBlock.Heading(
+                    level = kind.level.coerceIn(1, 6),
+                    text = withoutContainerMarkers(extractHeadingInlineText(kind, node.span, source), container),
+                    sourceOffset = offset,
+                    inline = kind.text.takeIf(::readsDifferentlyTwice),
+                )
+                is RustRichMarkdownNodeKind.Paragraph -> out += RichBlock.Paragraph(
+                    text = withoutContainerMarkers(extractParagraphInlineText(kind.text, node.span, source), container),
+                    sourceOffset = offset,
+                    inline = kind.text.takeIf(::readsDifferentlyTwice),
+                )
+                is RustRichMarkdownNodeKind.CodeBlock -> {
+                    val lineStart = lineStartOffset(source, localStart) + baseOffset
+                    out += RichBlock.Fence(
+                        info = kind.info.trim(),
+                        code = kind.code,
+                        closed = !kind.fenced || kind.fenceClosed,
+                        sourceOffset = offset,
+                        budgetedGenUi = offset in budgetedGenUiOffsets || lineStart in budgetedGenUiOffsets,
+                    )
                 }
-                is RustRichMarkdownNodeKind.Heading -> {
-                    val raw = extractHeadingInlineText(kind, child.span, sourceMarkdown)
-                    add(if (inBlockQuote) stripBlockQuotePrefixes(raw) else raw)
+                is RustRichMarkdownNodeKind.BlockQuote -> {
+                    val quoted = children(nodeIndex, Container(container.quotes + 1, container.inList))
+                    val alert = MarkdownAlertKind.fromName(kind.alert)
+                    if (quoted.isNotEmpty() || alert != null) out += RichBlock.Quote(quoted, offset, alert)
                 }
-                is RustRichMarkdownNodeKind.CodeBlock -> add(formatEmbeddedCodeBlock(kind))
-                is RustRichMarkdownNodeKind.MathBlock -> add(kind.raw.ifBlank { "$$\n${kind.tex}\n$$" })
-                is RustRichMarkdownNodeKind.Table -> add(formatEmbeddedTable(kind))
-                is RustRichMarkdownNodeKind.BlockQuote ->
-                    addAll(collectDescendantProseLines(nodes, childrenByParent, childIdx, sourceMarkdown, true))
-                else ->
-                    addAll(collectDescendantProseLines(nodes, childrenByParent, childIdx, sourceMarkdown, inBlockQuote))
-            }
-        }
-    }
-
-    private fun collectListItemLines(
-        nodes: List<RustRichMarkdownBlockNode>,
-        childrenByParent: Map<Int?, List<Int>>,
-        itemIdx: Int,
-        sourceMarkdown: String,
-        stripLeadingTaskMarker: Boolean,
-    ): List<String> = buildList {
-        var isFirstParagraph = true
-        for (childIdx in childrenByParent[itemIdx].orEmpty()) {
-            val child = nodes.getOrNull(childIdx) ?: continue
-            when (val kind = child.kind) {
-                is RustRichMarkdownNodeKind.Paragraph -> {
-                    var raw = normalizeListItemContinuationLines(extractParagraphInlineText(kind.text, child.span, sourceMarkdown))
-                    if (isFirstParagraph && stripLeadingTaskMarker) raw = raw.replaceFirst(TASK_CHECKBOX_PREFIX, "")
-                    isFirstParagraph = false
-                    add(raw)
-                }
-                is RustRichMarkdownNodeKind.CodeBlock -> add(formatEmbeddedCodeBlock(kind))
-                is RustRichMarkdownNodeKind.MathBlock -> add(kind.raw.ifBlank { "$$\n${kind.tex}\n$$" })
-                is RustRichMarkdownNodeKind.Table -> add(formatEmbeddedTable(kind))
                 is RustRichMarkdownNodeKind.ListBlock -> {
-                    var nestedNum = kind.start.coerceAtLeast(1)
-                    for (nestedIdx in childrenByParent[childIdx].orEmpty()) {
-                        val nestedKind = nodes.getOrNull(nestedIdx)?.kind as? RustRichMarkdownNodeKind.ListItem
-                        val nestedText = collectListItemLines(nodes, childrenByParent, nestedIdx, sourceMarkdown, nestedKind?.checked != null)
-                            .joinToString("\n").trim()
-                        if (nestedText.isNotEmpty()) {
-                            val marker = if (kind.ordered) "${nestedNum++}. " else "- "
-                            add(marker + taskPrefix(nestedKind?.checked) + nestedText)
-                        }
+                    val items = childrenByParent[nodeIndex].orEmpty().mapNotNull { child ->
+                        val item = nodes.getOrNull(child)?.kind as? RustRichMarkdownNodeKind.ListItem ?: return@mapNotNull null
+                        val inItem = Container(container.quotes, inList = true, taskItem = item.checked != null)
+                        RichListItem(children(child, inItem), item.checked)
                     }
+                    if (items.isNotEmpty()) out += RichBlock.ListBlock(kind.ordered, kind.start.coerceAtLeast(0), items, offset)
                 }
-                else -> addAll(
-                    collectDescendantProseLines(nodes, childrenByParent, childIdx, sourceMarkdown, kind is RustRichMarkdownNodeKind.BlockQuote),
+                is RustRichMarkdownNodeKind.Table -> out += RichBlock.Table(
+                    header = kind.header.map { extractParagraphInlineText(it.text, it.span, source) },
+                    rows = kind.rows.map { row -> row.map { extractParagraphInlineText(it.text, it.span, source) } },
+                    sourceOffset = offset,
+                    alignments = kind.alignments,
+                    inlineRows = (listOf(kind.header) + kind.rows).map { row -> row.map { it.text.takeIf(::readsDifferentlyTwice) } },
                 )
+                RustRichMarkdownNodeKind.ThematicBreak -> out += RichBlock.Rule(sourceOffset = offset)
+                is RustRichMarkdownNodeKind.MathBlock -> out += RichBlock.MathDisplay(kind.tex, kind.raw, offset)
+                is RustRichMarkdownNodeKind.Details -> out += RichBlock.Details(
+                    summary = kind.summary ?: kind.summaryText?.text.orEmpty(),
+                    body = extractDetailsInnerBody(sliceSourceUtf16(source, node.span)),
+                    open = kind.open,
+                    children = children(nodeIndex, container.copy(taskItem = false)),
+                    sourceOffset = offset,
+                )
+                is RustRichMarkdownNodeKind.ListItem -> out += children(nodeIndex, container)
             }
         }
     }
 
-    private fun formatEmbeddedCodeBlock(kind: RustRichMarkdownNodeKind.CodeBlock): String =
-        if (kind.fenced) "```${kind.info.trim()}\n${kind.code}\n```" else kind.code
+    /**
+     * A block's source lines inside quotes and lists start with `>` markers and indentation, and a task item's text with
+     * its `[x]`. None of them is part of the text.
+     */
+    private fun withoutContainerMarkers(text: String, container: Container): String {
+        if (container.quotes == 0 && !container.inList) return text
+        val unmarked = text.split('\n').mapIndexed { index, raw ->
+            var line = raw.removeSuffix("\r")
+            repeat(container.quotes) {
+                val marked = line.trimStart()
+                if (marked.startsWith('>')) line = marked.substring(1)
+            }
+            if (index == 0 && container.quotes == 0) line else line.trimStart()
+        }.joinToString("\n")
+        return if (container.taskItem) unmarked.replaceFirst(TASK_CHECKBOX_PREFIX, "") else unmarked
+    }
 
-    private fun formatEmbeddedTable(kind: RustRichMarkdownNodeKind.Table): String = buildList {
-        if (kind.header.isNotEmpty()) {
-            add("| " + kind.header.joinToString(" | ") { it.text.text } + " |")
-            add("| " + kind.header.indices.joinToString(" | ") { "---" } + " |")
-        }
-        for (row in kind.rows) add("| " + row.joinToString(" | ") { it.text.text } + " |")
-    }.joinToString("\n")
+    /**
+     * Whether drawing [richText] from its source again could show something else. Text of letters, digits and single
+     * spaces cannot, so it carries no second copy.
+     */
+    private fun readsDifferentlyTwice(richText: RustRichMarkdownText): Boolean =
+        hasStyledOrLinkedRuns(richText) || richText.text.any { it.code < 0x80 && it != ' ' && !it.isLetterOrDigit() }
 
     private fun hasStyledOrLinkedRuns(richText: RustRichMarkdownText): Boolean = richText.runs.any { run ->
         run.styleMask != 0 || run.linkIndex != null || run.imageIndex != null || run.mathIndex != null ||
@@ -313,7 +259,7 @@ internal object RustRichMarkdownBridge {
         span: RustMarkdownSpan,
         sourceMarkdown: String,
     ): String {
-        if (!hasStyledOrLinkedRuns(kind.text)) return kind.text.text
+        if (!readsDifferentlyTwice(kind.text)) return kind.text.text
         val sliced = sliceSourceUtf16(sourceMarkdown, span)
         if (sliced.isBlank()) return kind.text.text
         if (kind.setext) {
@@ -329,24 +275,9 @@ internal object RustRichMarkdownBridge {
         span: RustMarkdownSpan,
         sourceMarkdown: String,
     ): String {
-        if (!hasStyledOrLinkedRuns(richText)) return richText.text
+        if (!readsDifferentlyTwice(richText)) return richText.text
         val sliced = sliceSourceUtf16(sourceMarkdown, span)
         return if (sliced.isBlank()) richText.text else sliced.trimEnd('\r', '\n')
-    }
-
-    private fun stripBlockQuotePrefixes(text: String): String =
-        text.split('\n').joinToString("\n") { it.removeSuffix("\r").replaceFirst(BLOCKQUOTE_LINE_PREFIX, "") }
-
-    private fun normalizeListItemContinuationLines(text: String): String {
-        val lines = text.split('\n')
-        if (lines.size <= 1) return text
-        return buildString(text.length) {
-            lines.forEachIndexed { idx, raw ->
-                val clean = raw.removeSuffix("\r")
-                if (idx > 0) append('\n')
-                append(if (idx == 0) clean else clean.trimStart())
-            }
-        }
     }
 
     private fun extractDetailsInnerBody(fullSlice: String): String {

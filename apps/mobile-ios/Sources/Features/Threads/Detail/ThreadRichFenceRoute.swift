@@ -1,16 +1,22 @@
 import SwiftUI
 
 /// Where a fenced block renders (RN `AssistantMarkdownBlocks.tsx:189-241`, `native/EnrichedMarkdownText.tsx:62-80`):
-/// `chart-json` draws the chart card, `live-html` the live visual, a closed `mermaid` fence the diagram. `html`,
-/// `svg` and everything else stay code blocks, and an open mermaid fence stays code until it closes.
+/// `chart-json` draws the chart card, `live-html` the live visual, a closed `mermaid` fence the diagram and, with Render
+/// math on, a closed `math` fence the formula. `html`, `svg` and everything else stay code blocks, and an open mermaid or
+/// math fence stays code until it closes.
 public enum ThreadRichFenceRoute: Equatable, Sendable {
     case chart
     case liveHtml
     case mermaid
+    case math
     case code
 
-    public static func route(language: String?, isClosed: Bool) -> ThreadRichFenceRoute {
-        guard let language = fenceLanguage(language), let kind = RichBlockDetector.classifyFenceLanguage(language) else { return .code }
+    public static func route(
+        language: String?, isClosed: Bool, rendersMath: Bool = GoatReadingPreferences.shared.rendersMath
+    ) -> ThreadRichFenceRoute {
+        guard let language = fenceLanguage(language) else { return .code }
+        if language.lowercased() == "math" { return isClosed && rendersMath ? .math : .code }
+        guard let kind = RichBlockDetector.classifyFenceLanguage(language) else { return .code }
         switch kind {
         case .chartJson: return .chart
         case .liveHtml: return .liveHtml
@@ -99,11 +105,12 @@ struct ThreadFencedBlockView: View {
     let code: String
     let isClosed: Bool
     let insideBorderedSurface: Bool
+    var isMuted = false
 
     var body: some View {
         switch ThreadRichFenceRoute.route(language: language, isClosed: isClosed) {
         case .chart:
-            NativeChartCardView(rawJSON: code, isFinal: isClosed)
+            Self.chartCard(info: language, code: code, isClosed: isClosed)
         case .liveHtml:
             LiveHtmlWebView(
                 fragment: code,
@@ -113,6 +120,12 @@ struct ThreadFencedBlockView: View {
             )
         case .mermaid:
             MermaidDiagramView(source: code)
+        case .math:
+            NativeMathBlockView(
+                latex: code.trimmingCharacters(in: .whitespacesAndNewlines),
+                isMuted: isMuted,
+                insideBorderedSurface: insideBorderedSurface
+            )
         case .code:
             ThreadCodeBlockView(
                 language: ThreadRichFenceRoute.fenceLanguage(language),
@@ -121,6 +134,10 @@ struct ThreadFencedBlockView: View {
                 isFinal: isClosed
             )
         }
+    }
+
+    static func chartCard(info: String?, code: String, isClosed: Bool) -> NativeChartCardView {
+        NativeChartCardView(rawJSON: code, title: ThreadRichFenceRoute.fenceTitle(info), isFinal: isClosed)
     }
 
     /// Nil outside a conversation that takes messages, so the visual's prompt goes nowhere.

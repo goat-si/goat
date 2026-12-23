@@ -24,6 +24,7 @@ internal fun GoatBotEntryBody(
     onQuoteMessage: ((String) -> Unit)? = null,
     onCopyFeedback: ((String) -> Unit)? = null,
     onActionError: ((String) -> Unit)? = null,
+    replyFold: GoatBotReplyFold? = null,
 ) {
     when (entry) {
         is GoatBotEntry.User -> GoatBotUserBubble(
@@ -59,6 +60,7 @@ internal fun GoatBotEntryBody(
                     loadAvatarImage = loadAvatarImage,
                     visualScopeId = "goat-bot:${entry.id}",
                     entryId = entry.id,
+                    fold = replyFold,
                     canQuote = canAnswer,
                     onQuote = onQuoteMessage,
                     onCopyFeedback = onCopyFeedback,

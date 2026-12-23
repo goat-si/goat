@@ -9,9 +9,37 @@ public protocol ThreadChildRequestsClient: Sendable {
     func childThreadMessages(threadID: String, machineID: String?) async throws -> [ThreadMessageItem]
 }
 
+/// The waiting children of one thread and the state of the cards they were read from.
+struct ThreadWaitingChildren: Sendable, Equatable {
+    var threads: [ThreadSummary]
+    /// Nil when the client cannot tell whether its cards changed.
+    var cardsRevision: UInt64?
+}
+
+/// Finds a thread's waiting children without handing every machine's cards to the caller. A workspace change names no
+/// machine, and the thread on screen asks after each one.
+protocol ThreadWaitingChildrenClient: Sendable {
+    /// Nil when no card changed since `revision`.
+    func waitingChildren(of parentThreadID: String, machines: Set<String>, since revision: UInt64?) async throws -> ThreadWaitingChildren?
+}
+
 /// RN `childThreadInputsAtom` (`packages/client-runtime/src/state/threadShell.ts:355-399`): every subagent below a thread
 /// that waits on a person, on that thread's machine. Provider-native subagents ask on their parent and have no card.
 enum ThreadChildRequestSelection {
+    /// For a client that only lists its cards. Not isolated, so the walk stays off the main actor.
+    static func waitingChildren(
+        of parentThreadID: String, machines: Set<String>, client: any GoatCoreClientProtocol
+    ) async throws -> ThreadWaitingChildren {
+        let cards = if let source = client as? any ThreadChildRequestsClient {
+            try await source.threadCards()
+        } else {
+            try await client.loadWorkspaceSnapshot().threads
+        }
+        return ThreadWaitingChildren(
+            threads: waitingDescendants(parentThreadID: parentThreadID, environmentIDs: machines, in: cards), cardsRevision: nil
+        )
+    }
+
     static func waitingDescendants(parentThreadID: String, environmentIDs: Set<String>, in threads: [ThreadSummary]) -> [ThreadSummary] {
         func inner(_ id: String) -> String {
             let raw = HostScopedThreadID.rawThreadID(from: id)
@@ -57,13 +85,22 @@ final class ThreadChildRequestsModel {
     }
 
     private struct Loaded {
-        let signature: String
         let approvals: [Approval]
         let questions: [Question]
     }
 
+    /// The last complete look at the cards. While it still holds, a workspace change is over after one number compare.
+    private struct Seen: Equatable {
+        let scope: String
+        let machines: Set<String>
+        let cardsRevision: UInt64
+    }
+
     private var order: [String] = []
     private var loadedByChild: [String: Loaded] = [:]
+    /// The status and time of the card each child was read at.
+    @ObservationIgnored private var signatures: [String: String] = [:]
+    @ObservationIgnored private var seen: Seen?
     @ObservationIgnored private var staleChildIDs: Set<String> = []
     @ObservationIgnored private var scopeKey: String?
     @ObservationIgnored private var isRefreshing = false
@@ -97,29 +134,34 @@ final class ThreadChildRequestsModel {
         let scope = viewModel.loadTaskKey
         if scope != scopeKey {
             scopeKey = scope
+            seen = nil
             keep([])
         }
-        let cards: [ThreadSummary]
         let source = viewModel.client as? any ThreadChildRequestsClient
+        let remote = LiveGoatCoreClient.parseRemoteThreadPrefix(HostScopedThreadID.rawThreadID(from: viewModel.threadID))
+        let machines = Set([detail.summary.machineID, remote?.nodeID].compactMap { $0 })
+        // A child still to be read again has to be looked at even when no card changed.
+        let since = staleChildIDs.isEmpty && seen?.scope == scope && seen?.machines == machines ? seen?.cardsRevision : nil
+        let found: ThreadWaitingChildren
         do {
-            if let source {
-                cards = try await source.threadCards()
+            if let finder = viewModel.client as? any ThreadWaitingChildrenClient {
+                guard let changed = try await finder.waitingChildren(of: viewModel.threadID, machines: machines, since: since) else { return }
+                found = changed
             } else {
-                cards = try await viewModel.client.loadWorkspaceSnapshot().threads
+                found = try await ThreadChildRequestSelection.waitingChildren(
+                    of: viewModel.threadID, machines: machines, client: viewModel.client
+                )
             }
         } catch {
             GoatCoreLog.info("Child requests could not be listed: \(error.localizedDescription)")
             return
         }
-        let remote = LiveGoatCoreClient.parseRemoteThreadPrefix(HostScopedThreadID.rawThreadID(from: viewModel.threadID))
-        let environments = Set([detail.summary.machineID, remote?.nodeID].compactMap { $0 })
-        let waiting = ThreadChildRequestSelection.waitingDescendants(
-            parentThreadID: viewModel.threadID, environmentIDs: environments, in: cards
-        )
+        guard scope == viewModel.loadTaskKey else { return }
+        let waiting = found.threads
         for child in waiting {
             let signature = "\(child.status.rawValue)|\(child.updatedAt?.timeIntervalSince1970 ?? 0)"
             let stale = staleChildIDs.remove(child.id) != nil
-            if !stale, loadedByChild[child.id]?.signature == signature { continue }
+            if !stale, loadedByChild[child.id] != nil, signatures[child.id] == signature { continue }
             do {
                 let messages: [ThreadMessageItem]
                 if let source {
@@ -127,9 +169,12 @@ final class ThreadChildRequestsModel {
                 } else {
                     messages = try await viewModel.client.loadThreadDetail(threadID: child.id, machineID: child.machineID).messages
                 }
-                guard scope == viewModel.loadTaskKey else { return }
+                guard scope == viewModel.loadTaskKey else {
+                    if stale { staleChildIDs.insert(child.id) }
+                    return
+                }
+                signatures[child.id] = signature
                 loadedByChild[child.id] = Loaded(
-                    signature: signature,
                     approvals: ThreadPendingRequests.approvals(in: messages).map {
                         Approval(childThreadID: child.id, machineID: child.machineID, title: child.title, card: $0, child: child)
                     },
@@ -145,16 +190,24 @@ final class ThreadChildRequestsModel {
         }
         guard scope == viewModel.loadTaskKey else { return }
         keep(waiting.map(\.id))
+        seen = found.cardsRevision.map { Seen(scope: scope, machines: machines, cardsRevision: $0) }
     }
 
+    /// Drops what belongs to children that no longer wait. Each value is written only when it changes, because every write
+    /// redraws the cards.
     private func keep(_ childIDs: [String]) {
-        order = childIDs
-        loadedByChild = loadedByChild.filter { childIDs.contains($0.key) }
+        let kept = Set(childIDs)
+        staleChildIDs.formIntersection(kept)
+        signatures = signatures.filter { kept.contains($0.key) }
+        if order != childIDs { order = childIDs }
+        if loadedByChild.keys.contains(where: { !kept.contains($0) }) {
+            loadedByChild = loadedByChild.filter { kept.contains($0.key) }
+        }
         let open = Set(approvals.map(\.id) + questions.map(\.id))
-        busyIDs.formIntersection(open)
-        closedIDs.formIntersection(open)
-        errorsByID = errorsByID.filter { open.contains($0.key) }
-        drafts = drafts.filter { open.contains($0.key) }
+        if !busyIDs.isSubset(of: open) { busyIDs.formIntersection(open) }
+        if !closedIDs.isSubset(of: open) { closedIDs.formIntersection(open) }
+        if errorsByID.keys.contains(where: { !open.contains($0) }) { errorsByID = errorsByID.filter { open.contains($0.key) } }
+        if drafts.keys.contains(where: { !open.contains($0) }) { drafts = drafts.filter { open.contains($0.key) } }
     }
 
     func respond(_ approval: Approval, action: InboxDecisionAction, for viewModel: ThreadDetailViewModel) async {
@@ -239,6 +292,35 @@ extension LiveGoatCoreClient: ThreadChildRequestsClient {
     }
 }
 
+extension LiveGoatCoreClientFrames {
+    /// The cards of these machines, each thread once, in no order. `liveThreads` would copy and sort the whole fleet, and any
+    /// card change on any machine empties its cache.
+    func threadCards(onMachines machines: Set<String>) -> [ThreadSummary] {
+        lock.withLock {
+            var best: [String: CardEntry] = [:]
+            for cards in cardsByEnv.values {
+                for entry in cards.values where machines.contains(entry.summary.machineID) {
+                    if let current = best[entry.summary.id], !Self.shouldPreferCard(entry, over: current) { continue }
+                    best[entry.summary.id] = entry
+                }
+            }
+            return best.values.map(\.summary)
+        }
+    }
+}
+
+extension LiveGoatCoreClient: ThreadWaitingChildrenClient {
+    func waitingChildren(of parentThreadID: String, machines: Set<String>, since revision: UInt64?) async throws -> ThreadWaitingChildren? {
+        // Read before the cards: a card that changes in between only makes the next look read them again.
+        let current = frames.cardsRevisionSnapshot
+        guard current != revision else { return nil }
+        let waiting = ThreadChildRequestSelection.waitingDescendants(
+            parentThreadID: parentThreadID, environmentIDs: machines, in: frames.threadCards(onMachines: machines)
+        )
+        return ThreadWaitingChildren(threads: waiting, cardsRevision: current)
+    }
+}
+
 extension CutoverGatedGoatCoreClient: ThreadChildRequestsClient {
     public func threadCards() async throws -> [ThreadSummary] {
         try await ensureCutoverAllowed(operation: "listing child threads")
@@ -257,6 +339,16 @@ extension CutoverGatedGoatCoreClient: ThreadChildRequestsClient {
     }
 }
 
+extension CutoverGatedGoatCoreClient: ThreadWaitingChildrenClient {
+    func waitingChildren(of parentThreadID: String, machines: Set<String>, since revision: UInt64?) async throws -> ThreadWaitingChildren? {
+        try await ensureCutoverAllowed(operation: "listing child threads")
+        guard let source = underlying as? any ThreadWaitingChildrenClient else {
+            return try await ThreadChildRequestSelection.waitingChildren(of: parentThreadID, machines: machines, client: underlying)
+        }
+        return try await source.waitingChildren(of: parentThreadID, machines: machines, since: revision)
+    }
+}
+
 extension DeferredLiveGoatCoreClient: ThreadChildRequestsClient {
     public func threadCards() async throws -> [ThreadSummary] {
         let resolved = resolveForPenPairing()
@@ -272,5 +364,15 @@ extension DeferredLiveGoatCoreClient: ThreadChildRequestsClient {
             return try await resolved.loadThreadDetail(threadID: threadID, machineID: machineID).messages
         }
         return try await source.childThreadMessages(threadID: threadID, machineID: machineID)
+    }
+}
+
+extension DeferredLiveGoatCoreClient: ThreadWaitingChildrenClient {
+    func waitingChildren(of parentThreadID: String, machines: Set<String>, since revision: UInt64?) async throws -> ThreadWaitingChildren? {
+        let resolved = resolveForPenPairing()
+        guard let source = resolved as? any ThreadWaitingChildrenClient else {
+            return try await ThreadChildRequestSelection.waitingChildren(of: parentThreadID, machines: machines, client: resolved)
+        }
+        return try await source.waitingChildren(of: parentThreadID, machines: machines, since: revision)
     }
 }

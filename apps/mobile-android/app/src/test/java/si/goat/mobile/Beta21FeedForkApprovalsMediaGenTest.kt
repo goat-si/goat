@@ -573,7 +573,7 @@ class Beta21FeedForkApprovalsMediaGenTest {
 
     @Composable
     private fun Feed(rows: List<ThreadFeedRow>, actions: ThreadFeedActions) = ThreadFeedList(
-        rows = rows, presentation = ThreadContentPresentation.Ready, listState = rememberLazyListState(),
+        rows = rows, presentation = ThreadContentPresentation.Ready(), listState = rememberLazyListState(),
         streamingState = mutableStateOf(""), actions = actions, hasFloatingChips = false,
     )
 

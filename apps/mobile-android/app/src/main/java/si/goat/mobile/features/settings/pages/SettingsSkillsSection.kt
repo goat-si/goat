@@ -15,7 +15,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -32,6 +31,7 @@ import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatRadius
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.features.settings.SettingsBeta16Controller
+import si.goat.mobile.features.settings.localizedSettingsText
 
 /**
  * `P1` Built-in & Global Skills viewer and toggle UI (iOS Build 17 `SettingsSkillsSection.swift`
@@ -64,7 +64,7 @@ internal fun SettingsSkillsSection(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "Built-in & global skills",
+                text = localizedSettingsText("Built-in & global skills"),
                 style = MaterialTheme.typography.labelLarge,
                 color = colors.foregroundMuted,
             )
@@ -72,7 +72,7 @@ internal fun SettingsSkillsSection(
                 onClick = { controller.loadSkills(environmentId) },
                 enabled = !state.skillsLoading,
             ) {
-                Text(if (state.skillsLoading) "Scanning\u2026" else "Rescan", color = colors.foreground)
+                Text(localizedSettingsText(if (state.skillsLoading) "Scanning\u2026" else "Rescan"), color = colors.foreground)
             }
         }
 
@@ -92,7 +92,7 @@ internal fun SettingsSkillsSection(
                             FilterChip(
                                 selected = state.skillsScopeFilter == filter,
                                 onClick = { controller.setSkillsScopeFilter(filter) },
-                                label = { Text("${filter.label} ($count)") },
+                                label = { Text("${localizedSettingsText(filter.label)} ($count)") },
                             )
                         }
                     }
@@ -100,7 +100,7 @@ internal fun SettingsSkillsSection(
                     OutlinedTextField(
                         value = state.skillsSearchQuery,
                         onValueChange = controller::setSkillsSearchQuery,
-                        placeholder = { Text("Filter skills on $environmentLabel") },
+                        placeholder = { Text(localizedSettingsText("Filter skills on $environmentLabel")) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -109,7 +109,7 @@ internal fun SettingsSkillsSection(
                 if (state.globalSkillsDir.isNotBlank()) {
                     HorizontalDivider(thickness = GoatLayout.HairlineWidth, color = colors.divider)
                     Text(
-                        text = "Directory: ${state.globalSkillsDir}",
+                        text = localizedSettingsText("Directory: ${state.globalSkillsDir}"),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.foregroundMuted,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
@@ -119,7 +119,9 @@ internal fun SettingsSkillsSection(
                 if (filtered.isEmpty()) {
                     HorizontalDivider(thickness = GoatLayout.HairlineWidth, color = colors.divider)
                     Text(
-                        text = if (state.skillsLoading) "Loading skills\u2026" else "No matching skills on $environmentLabel.",
+                        text = localizedSettingsText(
+                            if (state.skillsLoading) "Loading skills\u2026" else "No matching skills on $environmentLabel.",
+                        ),
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.foregroundMuted,
                         modifier = Modifier.padding(16.dp),
@@ -137,7 +139,7 @@ internal fun SettingsSkillsSection(
                         ) {
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(skill.displayName, style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
-                                val scopeTag = if (skill.isBuiltIn) "Built-in" else "Global"
+                                val scopeTag = localizedSettingsText(if (skill.isBuiltIn) "Built-in" else "Global")
                                 val subtitle = if (skill.description.isNotBlank()) {
                                     "$scopeTag \u00b7 ${skill.description}"
                                 } else {
@@ -145,7 +147,7 @@ internal fun SettingsSkillsSection(
                                 }
                                 Text(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
                             }
-                            Switch(
+                            SettingsSwitch(
                                 checked = skill.enabled,
                                 onCheckedChange = null,
                                 enabled = false,
@@ -158,7 +160,7 @@ internal fun SettingsSkillsSection(
 
         state.skillsError?.let { err ->
             Text(
-                text = err,
+                text = localizedSettingsText(err),
                 color = colors.danger,
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.padding(horizontal = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },
@@ -173,7 +175,13 @@ internal fun SettingsSkillsSection(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = if (inspected.isBuiltIn) "Scope: Built-in (\u0024${inspected.name})" else "Scope: Global (\u0024${inspected.name})",
+                        text = localizedSettingsText(
+                            if (inspected.isBuiltIn) {
+                                "Scope: Built-in (\u0024${inspected.name})"
+                            } else {
+                                "Scope: Global (\u0024${inspected.name})"
+                            },
+                        ),
                         style = MaterialTheme.typography.labelMedium,
                         color = colors.foregroundMuted,
                     )
@@ -181,17 +189,17 @@ internal fun SettingsSkillsSection(
                         Text(inspected.description, style = MaterialTheme.typography.bodyMedium, color = colors.foreground)
                     }
                     inspected.path?.let { p ->
-                        Text("Path: $p", style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+                        Text("${localizedSettingsText("Path")}: $p", style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
                     }
                     Text(
-                        text = if (inspected.enabled) "Status: Enabled" else "Status: Disabled",
+                        text = localizedSettingsText(if (inspected.enabled) "Status: Enabled" else "Status: Disabled"),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.foregroundMuted,
                     )
                 }
             },
             confirmButton = {
-                TextButton(onClick = { controller.inspectSkill(null) }) { Text("Close") }
+                TextButton(onClick = { controller.inspectSkill(null) }) { Text(localizedSettingsText("Close")) }
             },
             containerColor = colors.card,
         )

@@ -28,6 +28,7 @@ struct GoatBotChoiceBadgeView: View {
 /// text input, answer submission, and optional dismissal.
 public struct GoatBotQuestionCardView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @State private var expandedCustomQuestions: Set<String> = []
     @FocusState private var focusedCustomQuestionID: String?
 
@@ -66,6 +67,8 @@ public struct GoatBotQuestionCardView: View {
         self.onDismiss = onDismiss
     }
 
+    private var copyLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
+
     private var controlsDisabled: Bool {
         !request.canRespond || !request.canOperate || isResponding || isClosed
     }
@@ -98,14 +101,14 @@ public struct GoatBotQuestionCardView: View {
                 Image(systemName: request.kind == .decision ? "checklist" : "questionmark.bubble")
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(palette.foregroundMuted.color)
-                Text(request.kind == .decision ? GoatBotQuestionCopy.badgeDecision : GoatBotQuestionCopy.badgeQuestion)
+                Text(request.kind == .decision ? BotL10n.decisionBadge(copyLocale) : BotL10n.questionBadge(copyLocale))
                     .font(.footnote.weight(.medium))
                     .foregroundStyle(palette.foregroundMuted.color)
                     .accessibilityAddTraits(.isHeader)
             }
 
             if !request.canRespond {
-                Text(GoatBotQuestionCopy.notResumable)
+                Text(BotL10n.notResumable(copyLocale))
                     .font(.subheadline)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .fixedSize(horizontal: false, vertical: true)
@@ -228,7 +231,7 @@ public struct GoatBotQuestionCardView: View {
         .disabled(controlsDisabled)
         .opacity(controlsDisabled ? 0.5 : 1)
         .accessibilityLabel("\(letter). \(option.label)")
-        .accessibilityValue(question.multiSelect ? (selected ? "checked" : "unchecked") : "")
+        .accessibilityValue(question.multiSelect ? (selected ? BotL10n.checked(copyLocale) : BotL10n.unchecked(copyLocale)) : "")
         .accessibilityAddTraits(selected ? [.isSelected] : [])
     }
 
@@ -245,7 +248,7 @@ public struct GoatBotQuestionCardView: View {
         } label: {
             HStack(spacing: 10) {
                 GoatBotChoiceBadgeView(letter: letter, isSelected: hasCustomText)
-                Text(GoatBotQuestionCopy.somethingElse)
+                Text(BotL10n.somethingElse(copyLocale))
                     .font(.subheadline.weight(hasCustomText ? .semibold : .regular))
                     .foregroundStyle(hasCustomText ? palette.foreground.color : palette.foregroundMuted.color)
                 Spacer(minLength: 0)
@@ -278,19 +281,19 @@ public struct GoatBotQuestionCardView: View {
         .buttonStyle(.plain)
         .disabled(controlsDisabled)
         .opacity(controlsDisabled ? 0.5 : 1)
-        .accessibilityLabel(GoatBotQuestionCopy.somethingElse)
-        .accessibilityHint(GoatBotQuestionCopy.somethingElseHint)
+        .accessibilityLabel(BotL10n.somethingElse(copyLocale))
+        .accessibilityHint(BotL10n.somethingElseHint(copyLocale))
     }
 
     private func customAnswerField(question: ThreadUserInputQuestion, typed: String) -> some View {
         Group {
             if staticLayout {
-                Text(typed.isEmpty ? GoatBotQuestionCopy.customAnswerPlaceholder : typed)
+                Text(typed.isEmpty ? BotL10n.customAnswerPlaceholder(copyLocale) : typed)
                     .foregroundStyle(typed.isEmpty ? palette.foregroundMuted.color : palette.foreground.color)
                     .frame(maxWidth: .infinity, alignment: .leading)
             } else {
                 TextField(
-                    GoatBotQuestionCopy.customAnswerPlaceholder,
+                    BotL10n.customAnswerPlaceholder(copyLocale),
                     text: Binding(
                         get: { drafts[question.id]?.customAnswer ?? "" },
                         set: { onChangeCustomAnswer(question.id, $0) }
@@ -320,10 +323,10 @@ public struct GoatBotQuestionCardView: View {
     private var footerActions: some View {
         if isClosed {
             VStack(alignment: .leading, spacing: 4) {
-                Text(GoatBotQuestionCopy.closedTitle)
+                Text(BotL10n.requestClosedTitle(copyLocale))
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(palette.foreground.color)
-                Text(GoatBotQuestionCopy.closedDetail)
+                Text(BotL10n.requestClosedDetail(copyLocale))
                     .font(.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .fixedSize(horizontal: false, vertical: true)
@@ -332,14 +335,14 @@ public struct GoatBotQuestionCardView: View {
             VStack(alignment: .leading, spacing: 8) {
                 GoatBotPillButton(
                     label: request.questions.count == 1
-                        ? GoatBotQuestionCopy.submitSingle
-                        : GoatBotQuestionCopy.submitMultiple,
+                        ? BotL10n.submitAnswer(copyLocale)
+                        : BotL10n.submitAnswers(copyLocale),
                     isPrimary: true,
                     isDisabled: !canSubmit,
                     action: onSubmit
                 )
                 if request.dismissible {
-                    Button(GoatBotQuestionCopy.dismissWithoutAnswering, action: onDismiss)
+                    Button(BotL10n.dismissWithoutAnswering(copyLocale), action: onDismiss)
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(palette.foregroundMuted.color)
                         .frame(maxWidth: .infinity, minHeight: 36)
@@ -347,12 +350,12 @@ public struct GoatBotQuestionCardView: View {
                         .disabled(isResponding || !request.canOperate)
                 }
                 if isResponding {
-                    Text(GoatBotQuestionCopy.waiting)
+                    Text(BotL10n.sendingAnswer(copyLocale))
                         .font(.caption)
                         .foregroundStyle(palette.foregroundMuted.color)
                 }
                 if !request.canOperate {
-                    Text(GoatBotQuestionCopy.cannotOperate)
+                    Text(BotL10n.cannotAnswer(copyLocale))
                         .font(.caption)
                         .foregroundStyle(palette.foregroundMuted.color)
                 }
@@ -406,10 +409,13 @@ struct GoatBotQuestionCardsStack: View {
 /// carries quick-choice `options` (RN `GoatBotQuestionCard`, `GoatBotMessageParts.tsx:478-561`).
 struct GoatBotInlineQuestionOptionsView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let options: [String]
     let canAnswer: Bool
     let onPick: (String) -> Void
     let onSomethingElse: () -> Void
+
+    private var copyLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -442,7 +448,7 @@ struct GoatBotInlineQuestionOptionsView: View {
                         letter: GoatBotQuestionChoiceLetter.letter(for: options.count),
                         isSelected: false
                     )
-                    Text(GoatBotQuestionCopy.somethingElse)
+                    Text(BotL10n.somethingElse(copyLocale))
                         .font(.subheadline)
                         .foregroundStyle(palette.foregroundMuted.color)
                     Spacer(minLength: 0)
@@ -455,8 +461,8 @@ struct GoatBotInlineQuestionOptionsView: View {
             .buttonStyle(.plain)
             .disabled(!canAnswer)
             .opacity(canAnswer ? 1 : 0.5)
-            .accessibilityLabel(GoatBotQuestionCopy.somethingElse)
-            .accessibilityHint("Type your own answer in the message field")
+            .accessibilityLabel(BotL10n.somethingElse(copyLocale))
+            .accessibilityHint(BotL10n.typeAnswerInMessageField(copyLocale))
         }
         .padding(.top, 6)
     }

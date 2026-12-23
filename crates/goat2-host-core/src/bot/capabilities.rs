@@ -5,7 +5,7 @@ pub use goat2_host_ports::core::cross_thread::{
     EscalationRequest, EscalationVerdict, effective_bot_capabilities, evaluate_message_escalation,
 };
 use goat2_host_ports::core::cross_thread::{
-    is_external_channel_source, is_full_access_remote_launch_user_card, is_person_driven_run_in_log,
+    is_external_channel_source, is_full_access_remote_launch_user_card,
 };
 
 use crate::core::Host;
@@ -106,12 +106,12 @@ pub fn owner_interactive_remote_launch_cross_thread_sync(
         && host
             .runtime_of(thread_id)
             .is_none_or(|rt| rt.agent_answered_run.as_ref() != Some(run_id))
-        && host
-            .inner
-            .store
-            .read_after(thread_id, 0)
-            .ok()
-            .is_some_and(|lines| is_person_driven_run_in_log(&lines, run_id))
+        // [eligible_and_not_scheduled] read the log already: this reads the lines written since.
+        && goat2_thread_store::off_async_workers(|| {
+            let (origins, store) = (host.inner.bot.run_origins(), host.inner.store.as_ref());
+            origins.driven_by_person(store, thread_id, run_id)
+        })
+        .unwrap_or(false)
 }
 
 pub(crate) async fn eligible_and_not_scheduled(
@@ -119,14 +119,27 @@ pub(crate) async fn eligible_and_not_scheduled(
     thread_id: &ThreadId,
     run_id: &RunId,
 ) -> bool {
-    remote_launch_user_eligible(host, thread_id)
-        && !host
+    if !remote_launch_user_eligible(host, thread_id)
+        || host
             .inner
             .bot
             .scheduled_tasks()
             .is_scheduled_task_origin(host, thread_id, run_id)
             .await
             .unwrap_or(true)
+    {
+        return false;
+    }
+    // The check that follows runs under the capability fence, in the actor too: read the log for it
+    // here, on a blocking thread. The answer is taken there, from a read that sees every later line.
+    let (reader, thread, run) = (host.clone(), thread_id.clone(), run_id.clone());
+    let _ = tokio::task::spawn_blocking(move || {
+        let store = reader.inner.store.as_ref();
+        let origins = reader.inner.bot.run_origins();
+        origins.driven_by_person(store, &thread, &run).is_ok()
+    })
+    .await;
+    true
 }
 
 pub async fn owner_interactive_remote_launch_cross_thread(

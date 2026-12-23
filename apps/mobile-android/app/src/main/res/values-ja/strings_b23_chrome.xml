@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Terminal menu, shares that wait behind an open draft, links with no computer to ask -->
+    <string name="b23_terminal_line_wrap">行の折り返し</string>
+    <string name="b23_share_waiting_title">共有した内容が待機中です</string>
+    <string name="b23_share_waiting_detail">このタスクを閉じると、新しいタスクで開きます。</string>
+    <string name="b23_share_add_here">ここに追加</string>
+    <string name="b23_share_discard">破棄</string>
+    <string name="b23_share_files_lost">共有したファイルの一部を保存できませんでした。</string>
+    <string name="b23_share_no_room">このタスクにはこれ以上ファイルを添付できません。</string>
+    <string name="b23_link_no_machine_title">接続中のコンピューターがありません</string>
+    <string name="b23_link_no_machine_detail">コンピューターが接続されると、このリンクが開きます。</string>
+</resources>

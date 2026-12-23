@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b24_voice_needs_webrtc">이 컴퓨터의 라이브 음성은 ChatGPT 로그인이나 OpenAI 키를 써요. 이 통화에는 WebRTC가 필요한데 이 앱은 아직 지원하지 않아요. 이 휴대폰에서 통화하려면 컴퓨터에서 Gemini, Grok 또는 로컬 음성을 설정하세요.</string>
+    <string name="b24_notes_unavailable_title">노트를 사용할 수 없어요</string>
+    <string name="b24_notes_unavailable_message">노트를 제공하는 컴퓨터가 없어요. 이 휴대폰에 저장한 노트는 그대로 있어요.</string>
+</resources>

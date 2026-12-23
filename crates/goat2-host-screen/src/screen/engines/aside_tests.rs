@@ -776,11 +776,16 @@ globalThis.__goatTabs = {{
         title = serde_json::to_string(page_title).unwrap(),
         text = serde_json::to_string(page_text).unwrap(),
     );
-    let output = std::process::Command::new("node")
-        .arg("-e")
-        .arg(&harness)
-        .output()
+    // From stdin: the page text alone is longer than a Windows command line may be.
+    let mut node = std::process::Command::new("node")
+        .arg("-")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
         .expect("node must run Aside REPL script");
+    std::io::Write::write_all(&mut node.stdin.take().unwrap(), harness.as_bytes()).unwrap();
+    let output = node.wait_with_output().unwrap();
     assert!(
         output.status.success(),
         "node script failed: {}",

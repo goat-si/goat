@@ -123,12 +123,13 @@ internal fun arrangeThreadsRows(
     access: ThreadHostAccessSnapshot,
     bots: List<BotSummary>,
     nowEpochMs: Long,
+    showBotThreads: Boolean = false,
 ): ArrangeThreadsRows {
-    val hidden = threadsHiddenUnderBots(threads, metadataByThreadId, bots)
+    val hidden = threadsHiddenUnderBots(threads, metadataByThreadId, bots, showBotThreads)
     val listed = threads.filter { thread ->
         val metadata = metadataByThreadId[thread.id]
         !thread.isArchived && thread.id !in hidden && metadata?.isRemoteMachine != true && metadata?.isSideChat != true &&
-            metadata?.isBotSession != true && !isSubagentExcludedFromThreadsList(metadata) &&
+            (showBotThreads || metadata?.isBotSession != true) && !isSubagentExcludedFromThreadsList(metadata) &&
             !isThreadSnoozed(thread, metadata, nowEpochMs) && !isThreadSettled(thread, metadata)
     }
     fun canOperate(thread: ThreadSummary) =

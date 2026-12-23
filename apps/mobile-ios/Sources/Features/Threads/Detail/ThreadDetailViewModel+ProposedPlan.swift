@@ -53,7 +53,7 @@ extension ThreadDetailViewModel {
 
         do {
             let result = try await client.dispatchMessage(
-                threadID: threadID,
+                threadID: actionThreadID,
                 text: "Proceed with the proposed plan.",
                 attachments: [],
                 configuration: nextConfig,
@@ -93,7 +93,7 @@ extension ThreadDetailViewModel {
 
         do {
             let result = try await client.dispatchMessage(
-                threadID: threadID,
+                threadID: actionThreadID,
                 text: "Please revise the proposed plan:\n\n\(trimmed)",
                 attachments: [],
                 configuration: composerConfig,

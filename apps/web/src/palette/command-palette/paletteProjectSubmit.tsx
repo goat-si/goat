@@ -23,7 +23,7 @@ import {
   type EnvironmentId,
 } from "@goat2/contracts";
 import { readEnvironmentProxiedByHub, readEnvironmentScope } from "../../state/session";
-import { reportProjectFailure } from "../../hooks/useProjectGroupUpdate";
+import { reportProjectFailure } from "../useProjectGroupUpdate";
 import {
   findProjectByPath,
   inferProjectTitleFromPath,

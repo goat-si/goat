@@ -95,7 +95,8 @@ public struct ThreadFeedTurnThreadCard: Identifiable, Sendable, Equatable, Hasha
     public func enriched(with live: ThreadSummary?) -> ThreadFeedTurnThreadCard {
         guard let live else { return self }
         let liveTitle = live.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let liveExcerpt = live.previewText.trimmingCharacters(in: .whitespacesAndNewlines)
+        // A worker told to stay silent answers with a marker such as NO_REPLY; the card then says what it said before.
+        let liveExcerpt = (ThreadRowView.previewLine(live) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let liveKind = ThreadChildKind.classify(live)
         let resolvedKind: ThreadChildKind = (liveKind == .subagent || childKind == .subagent) ? .subagent : childKind
         return ThreadFeedTurnThreadCard(
@@ -496,7 +497,11 @@ public enum TurnThreadCardsExtractor {
             let byHost = candidates.filter { $0.machineName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == host }
             if byHost.count == 1 { return byHost[0] }
         }
-        return candidates.count == 1 ? candidates[0] : nil
+        if candidates.count == 1 { return candidates[0] }
+        // One machine listed directly and through a relay is still one thread; two machines leave it open.
+        let machines = Set(candidates.map { $0.machineName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
+        guard machines.count == 1, machines.first?.isEmpty == false else { return nil }
+        return candidates.max { ($0.updatedAt ?? .distantPast, $1.id) < ($1.updatedAt ?? .distantPast, $0.id) }
     }
 
     private static func unwrapResultObject(_ raw: Any?, depth: Int = 0) -> Any? {
@@ -536,6 +541,7 @@ public struct TurnThreadCardsStackView: View {
     @Environment(\.locale) private var locale
     public let cards: [ThreadFeedTurnThreadCard]
     public let onOpenThread: ((String) -> Void)?
+    public let context: TurnThreadCardsContext?
     public let resolveLiveThread: ((ThreadFeedTurnThreadCard) -> ThreadSummary?)?
     public let resolveKeptOutput: (@Sendable (String) async -> String?)?
     @State private var showAll = false
@@ -543,11 +549,13 @@ public struct TurnThreadCardsStackView: View {
     public init(
         cards: [ThreadFeedTurnThreadCard],
         onOpenThread: ((String) -> Void)?,
+        context: TurnThreadCardsContext? = nil,
         resolveLiveThread: ((ThreadFeedTurnThreadCard) -> ThreadSummary?)? = nil,
         resolveKeptOutput: (@Sendable (String) async -> String?)? = nil
     ) {
         self.cards = cards
         self.onOpenThread = onOpenThread
+        self.context = context
         self.resolveLiveThread = resolveLiveThread
         self.resolveKeptOutput = resolveKeptOutput
     }
@@ -565,6 +573,7 @@ public struct TurnThreadCardsStackView: View {
                 TurnThreadCardView(
                     card: card,
                     onOpenThread: onOpenThread,
+                    context: context,
                     resolveLiveThread: resolveLiveThread,
                     resolveKeptOutput: resolveKeptOutput
                 )
@@ -593,6 +602,7 @@ public struct TurnThreadCardView: View {
     @Environment(\.locale) private var locale
     public let card: ThreadFeedTurnThreadCard
     public let onOpenThread: ((String) -> Void)?
+    public let context: TurnThreadCardsContext?
     public let resolveLiveThread: ((ThreadFeedTurnThreadCard) -> ThreadSummary?)?
     public let resolveKeptOutput: (@Sendable (String) async -> String?)?
     @State private var recoveredPlacement: (hostLabel: String?, nodeID: String?)?
@@ -600,11 +610,13 @@ public struct TurnThreadCardView: View {
     public init(
         card: ThreadFeedTurnThreadCard,
         onOpenThread: ((String) -> Void)?,
+        context: TurnThreadCardsContext? = nil,
         resolveLiveThread: ((ThreadFeedTurnThreadCard) -> ThreadSummary?)? = nil,
         resolveKeptOutput: (@Sendable (String) async -> String?)? = nil
     ) {
         self.card = card
         self.onOpenThread = onOpenThread
+        self.context = context
         self.resolveLiveThread = resolveLiveThread
         self.resolveKeptOutput = resolveKeptOutput
     }
@@ -734,7 +746,7 @@ public struct TurnThreadCardView: View {
         Group {
             if let onOpenThread {
                 Button {
-                    onOpenThread(resolved.resolvedOpenThreadID)
+                    onOpenThread(resolved.openThreadID(in: context))
                 } label: {
                     rowContent
                 }

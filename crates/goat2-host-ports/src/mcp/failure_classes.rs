@@ -121,6 +121,8 @@ pub fn class_of(reason: &str) -> Option<FailureClass> {
         "ambiguous_account" => before(InvalidRequest),
         // No account of the driver takes work now. Nothing was started, so the same key may start it later.
         "no_open_account" => fixable(FailedPrecondition),
+        // The provider closed the named account's sign-in. The same key may start the work after a new one.
+        "account_closed" => fixable(FailedPrecondition),
         // The provider had accepted the sign-in, and the entry may have been signed out again.
         "duplicate_account" => c(Conflict),
         // The discard kept ownership and skips an absent file, so repeating it is safe.
@@ -474,6 +476,7 @@ mod tests {
         assert_eq!(facts("ambiguous_account"), ambiguous);
         let none_open = Some((ErrorCode::FailedPrecondition, true, true));
         assert_eq!(facts("no_open_account"), none_open);
+        assert_eq!(facts("account_closed"), none_open);
         let duplicate = Some((ErrorCode::Conflict, false, false));
         assert_eq!(facts("duplicate_account"), duplicate);
     }

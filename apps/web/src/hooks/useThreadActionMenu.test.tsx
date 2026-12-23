@@ -13,7 +13,7 @@ import { memoryStorage } from "../host/outbox.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { V1I18n } from "../i18n.tsx";
 import { RenameThreadDialogHost } from "../RenameThreadDialog.tsx";
-import { useThreadActionMenu, type ThreadActionMenuResult } from "./useThreadActionMenu.ts";
+import { useThreadActionMenu, type ThreadActionMenuResult } from "../threads/useThreadActionMenu.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 

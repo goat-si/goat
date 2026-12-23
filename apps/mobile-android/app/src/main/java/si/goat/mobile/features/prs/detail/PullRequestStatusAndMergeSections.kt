@@ -51,6 +51,7 @@ import si.goat.mobile.features.prs.data.PullRequestAction
 import si.goat.mobile.features.prs.data.PullRequestActivity
 import si.goat.mobile.features.prs.data.PullRequestBaseComparison
 import si.goat.mobile.features.prs.data.PullRequestDetail
+import si.goat.mobile.features.prs.data.PullRequestForgeActionKind
 import si.goat.mobile.features.prs.data.PullRequestMergeability
 import si.goat.mobile.features.prs.data.PullRequestState
 import si.goat.mobile.features.prs.data.PullRequestStatus
@@ -168,6 +169,8 @@ internal fun PullRequestChecksRow(
     onSelectAgentEvent: (String) -> Unit,
     onApproveWorkflows: () -> Unit,
     onOpenUrl: (String) -> Unit,
+    forgeActions: Set<PullRequestForgeActionKind> = emptySet(),
+    onForgeAction: (PullRequestForgeActionKind) -> Unit = {},
 ) {
     var expanded by remember { mutableStateOf(false) }
     val summary = PullRequestStatus.checksSummary(pr.checks)
@@ -206,6 +209,7 @@ internal fun PullRequestChecksRow(
                         onClick = onApproveWorkflows,
                     )
                 }
+                PullRequestRerunRows(forgeActions, state.actionBusy, onForgeAction)
                 sortedChecks.forEach { check ->
                     val checkLabel = PullRequestStatus.check(check)
                     PullRequestCardRow(

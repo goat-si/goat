@@ -1328,3 +1328,45 @@ pub(crate) async fn rebind_during_prune(owner: &Host) {
         "evicted after rebind"
     );
 }
+
+/// A whole pass of an idle leader sends no heartbeat of its own. Each one a voter answers shows in
+/// the leader's metrics, and the regular ones come only every 3 s.
+pub(crate) async fn idle_passes_send_no_heartbeats(hosts: &BTreeMap<String, Host>) {
+    let (_locks, _peers) = full_mesh_voters_default(hosts).await;
+    let owner = &hosts["first"];
+    let n = node(owner).unwrap();
+    let acks = async || {
+        // The core publishes an answer right after it hands it on.
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let metrics = n.raft().wait(None).metrics(|_| true, "acks").await.unwrap();
+        (metrics.heartbeat.unwrap(), metrics.last_log_index)
+    };
+    let mut previous = None;
+    // The first passes may still write.
+    tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            let (_, before) = acks().await;
+            if super::tick(owner, &mut previous).await.is_ok() && acks().await.1 == before {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("the Hub settles");
+    let mut answered = 0;
+    let began = tokio::time::Instant::now();
+    for _ in 0..10 {
+        assert!(n.metrics_view().leading && n.metrics_view().quorum_fresh);
+        let before = acks().await;
+        super::tick(owner, &mut previous).await.unwrap();
+        let after = acks().await;
+        assert_eq!(after.1, before.1, "an idle pass writes nothing");
+        answered += u64::from(after.0 != before.0);
+    }
+    let regular = began.elapsed().as_secs() / 3 + 1;
+    println!("HUB_PASSES_WITH_A_HEARTBEAT {answered} of 10, {regular} regular");
+    assert!(
+        answered <= regular,
+        "{answered} passes sent one, {regular} were due"
+    );
+}

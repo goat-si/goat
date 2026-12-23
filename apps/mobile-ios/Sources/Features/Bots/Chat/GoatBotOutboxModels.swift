@@ -170,7 +170,18 @@ final class GoatBotOutboxFileBackend: GoatBotOutboxBackend, @unchecked Sendable 
                 let known = Set(entries.map(\.record.clientKey))
                 entries.insert(contentsOf: records.filter { !known.contains($0.clientKey) }.map(Self.entry), at: 0)
             }
-            if entries != before { try store(entries, environmentID) }
+            if entries != before {
+                do {
+                    try store(entries, environmentID)
+                } catch {
+                    // What became of an attempt has already happened, so it counts without being saved (the core's rule too).
+                    // The file still holds the message as failed, so a restart offers Retry.
+                    switch event {
+                    case .accepted, .rejected, .failed: GoatCoreLog.error("Bot outbox could not save a result: \(error)")
+                    default: throw error
+                    }
+                }
+            }
             entriesByEnvironment[environmentID] = entries
             return GoatBotOutboxView(send: send, entries: entries)
         }

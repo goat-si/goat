@@ -1018,6 +1018,9 @@ impl UnifiedBotChannelsManager {
         match platform {
             ChannelPlatform::Sidecar => return Err(sidecar_connection_op_error()),
             ChannelPlatform::Slack => {
+                if enabled == Some(false) {
+                    self.supervisor.leave_live(platform, &connection_id).await;
+                }
                 let upd = self
                     .slack
                     .update_routing(

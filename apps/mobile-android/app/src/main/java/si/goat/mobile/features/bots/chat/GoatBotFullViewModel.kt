@@ -29,7 +29,7 @@ import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.M4CServiceError
 
 class GoatBotFullViewModel(
-    private val service: GoatBotFullService = UnconfiguredGoatBotFullService(),
+    internal val service: GoatBotFullService = UnconfiguredGoatBotFullService(),
     private val biometricAuthorizer: M4CBiometricAuthorizer = FailClosedM4CBiometricAuthorizer(),
     private val clock: () -> Long = System::currentTimeMillis,
     private val zone: ZoneId = ZoneId.systemDefault(),

@@ -113,7 +113,8 @@ fun deriveProjectEmptyState(catalog: NewTaskCatalog): ProjectEmptyState {
         )
     }
     val connecting = NewTaskConnectionPhase.CONNECTING in phases || NewTaskConnectionPhase.RECONNECTING in phases
-    if (connecting && !catalog.hasLoadedProjects && catalog.connectionError == null) {
+    val projectsOnTheirWay = catalog.projects.isEmpty() && (connecting || catalog.pendingProjectEnvironmentIds.isNotEmpty())
+    if ((projectsOnTheirWay || (connecting && !catalog.hasLoadedProjects)) && catalog.connectionError == null) {
         return ProjectEmptyState("Connecting to environment", "Loading projects from the saved environment.", loading = true)
     }
     return ProjectEmptyState("No projects found", "The connected environment did not report any projects.", loading = false)

@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b24f_retry">Повторить</string>
+    <string name="b24f_retrying">Повторная попытка…</string>
+    <string name="b24f_continue_without_setup">Продолжить без настройки</string>
+    <string name="b24f_preparation_failed">Не удалось подготовить рабочую область</string>
+    <string name="b24f_run_failed">Запуск завершился ошибкой.</string>
+    <string name="b24f_run_interrupted">Запуск прерван</string>
+    <string name="b24f_run_stopped">Запуск остановлен.</string>
+    <string name="b24f_run_no_result">Запуск завершился без результата.</string>
+    <string name="b24f_plan_approved">План одобрен.</string>
+    <string name="b24f_plan_revision_sent">Запрошены правки.</string>
+    <string name="b24f_plan_rejected">План отклонён.</string>
+    <string name="b24f_calls_shown">Показано вызовов: %1$d из %2$d</string>
+    <string name="b24f_step_done">Готово</string>
+    <string name="b24f_step_running">Выполняется</string>
+    <string name="b24f_step_pending">Ожидает</string>
+    <string name="b24f_call_failed">Ошибка</string>
+    <string name="b24f_call_needs_you">Ждёт вас</string>
+    <string name="b24f_call_stopped">Остановлено</string>
+    <string name="b24f_subagent_open">Открыть работу этого агента</string>
+    <string name="b24f_subagent_task">Задача</string>
+    <string name="b24f_subagent_work">Работа</string>
+    <string name="b24f_subagent_result">Результат</string>
+    <string name="b24f_subagent_loading">Загрузка работы…</string>
+    <string name="b24f_subagent_truncated">Более ранние шаги не показаны.</string>
+    <string name="b24f_subagent_no_steps">На компьютере нет записанных шагов этого агента.</string>
+    <string name="b24f_tool_output">Вывод инструмента</string>
+    <string name="b24f_tool_failed">Ошибка инструмента</string>
+    <string name="b24f_history_incomplete">Часть прежней беседы больше не хранится на компьютере.</string>
+    <string name="b24f_draft_first">Сначала отправьте или удалите черновик.</string>
+    <string name="b24f_follow_up_waits">Добавлено в черновик. Сначала ответьте на открытый запрос.</string>
+</resources>

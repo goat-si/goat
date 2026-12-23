@@ -8,6 +8,10 @@ mod pen_links_s4c_tests;
 
 #[path = "pen_links_join_tests.rs"]
 mod pen_links_join_tests;
+#[path = "pen_links_memory_sync_tests.rs"]
+mod pen_links_memory_sync_tests;
+#[path = "pen_links_probe_wait_tests.rs"]
+mod pen_links_probe_wait_tests;
 
 const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
 const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -4436,7 +4440,9 @@ async fn sync_memory_all_records_offline_and_dial_errors_without_swallowing() {
     online_member.online = true;
     pen.sync(&[offline_member, online_member]);
 
-    let outcomes = pen.sync_memory_all(&memory, None).await;
+    let outcomes = pen
+        .sync_memory_all(&memory, &crate::memory::sync::SyncRound::automatic())
+        .await;
     assert_eq!(outcomes.len(), 2);
 
     let status = memory.refresh_status_now().await.unwrap();
@@ -4530,7 +4536,9 @@ async fn sync_memory_peer_distinguishes_remote_disabled_from_unauthorized_403() 
     forbidden_member.online = true;
     pen.sync(&[disabled_member, forbidden_member]);
 
-    let outcomes = pen.sync_memory_all(&memory, None).await;
+    let outcomes = pen
+        .sync_memory_all(&memory, &crate::memory::sync::SyncRound::automatic())
+        .await;
     assert_eq!(outcomes.len(), 2);
 
     let status = memory.refresh_status_now().await.unwrap();

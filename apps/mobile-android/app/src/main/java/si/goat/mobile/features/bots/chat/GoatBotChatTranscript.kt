@@ -25,6 +25,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -36,6 +37,7 @@ import kotlinx.coroutines.launch
 import si.goat.mobile.R
 import si.goat.mobile.designsystem.components.dismissKeyboardOnChatTouch
 import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.features.threads.detail.dismissKeyboardOnTouch
 import si.goat.mobile.features.threads.find.ConversationFindMatch
 
 private sealed interface TranscriptRenderSlot {
@@ -199,6 +201,12 @@ internal fun GoatBotTranscript(
         replyIndex = if (replySlot < 0) -1 else replySlot + trailingOffset,
         jumpHeld = focusedEntryId != null,
     )
+    val longReplies = rememberGoatBotLongReplies(conversationKey)
+    longReplies.followStream(
+        streaming = transcript.streamingId,
+        newestReplyId = ((reversedSlots.getOrNull(replySlot) as? TranscriptRenderSlot.RowSlot)?.row as? GoatBotChatRow.Item)?.entry?.id,
+        readsNewestEnd = Snapshot.withoutReadObservation { anchor.followsNewest },
+    )
     val bodyState = remember(transcript, botName) { transcript.toEntryBodyState(botName) }
     val placement = if (transcript.showsTaskSteps) transcript.activityPlacement else GoatBotActivityPlacement.EMPTY
 
@@ -267,6 +275,7 @@ internal fun GoatBotTranscript(
                         slot.row.entry.id == effectiveFocusedId
                 }
                 if (matchIdx >= 0) {
+                    longReplies.setOpen(effectiveFocusedId, true)
                     anchor.jumpTo(matchIdx + trailingOffset)
                 }
             }
@@ -287,7 +296,7 @@ internal fun GoatBotTranscript(
             LazyColumn(
             state = listState,
             reverseLayout = true,
-            modifier = Modifier.fillMaxSize().dismissKeyboardOnChatTouch(),
+            modifier = Modifier.fillMaxSize().dismissKeyboardOnTouch().dismissKeyboardOnChatTouch(),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
         ) {
             if (placement.trailing != null) {
@@ -322,6 +331,13 @@ internal fun GoatBotTranscript(
                             is GoatBotChatRow.Item -> {
                                 val top = if (row.position == GoatBotGroupPosition.FIRST || row.position == GoatBotGroupPosition.SINGLE) 16.dp else 4.dp
                                 val stepsMark = placement.beforeRow[row.entry.id]
+                                val isOpen = longReplies.isOpen(row.entry.id)
+                                val replyFold = remember(longReplies, anchor, row.entry.id, isOpen) {
+                                    GoatBotReplyFold(isOpen) { grownPx ->
+                                        if (isOpen) longReplies.setOpen(row.entry.id, false)
+                                        else anchor.openKeepingTop(grownPx) { longReplies.setOpen(row.entry.id, true) }
+                                    }
+                                }
                                 Column(modifier = Modifier.fillMaxWidth().padding(top = top)) {
                                     if (stepsMark != null) {
                                         GoatBotStepsAbove(
@@ -338,6 +354,7 @@ internal fun GoatBotTranscript(
                                         onRespond = onRespond, onResolve = onResolve,
                                         onRetryMessage = onRetryMessage, onEditMessage = onEditMessage, onDiscardMessage = onDiscardMessage,
                                         onQuoteMessage = onQuoteMessage, onCopyFeedback = onCopyFeedback, onActionError = onActionError,
+                                        replyFold = replyFold,
                                     )
                                 }
                             }

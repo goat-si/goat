@@ -2,6 +2,7 @@ package si.goat.mobile.core.rpc
 
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
@@ -191,6 +192,7 @@ internal class LiveGoatCoreClientRpc(
         params: JSONObject, clientRequestId: String?, timeoutMs: Long,
     ): CoreValueResult<String> {
         val key = ReadFlightKey(attached.environmentId, attached.socketId, attached.attachmentEpoch, canonicalMethod, canonicalJsonString(params))
+        val patience = currentCoroutineContext()[RpcPatience]
         var isLeader = false
         val flight = synchronized(lock) {
             val existing = inFlightReads[key]
@@ -202,7 +204,8 @@ internal class LiveGoatCoreClientRpc(
             }
         }
         if (isLeader) {
-            val (reqId, sendErr) = sendBridgeRequest(attached, canonicalMethod, params, clientRequestId, timeoutMs)
+            // The native client drops an answer that comes after its own limit, so it gets the longest one.
+            val (reqId, sendErr) = sendBridgeRequest(attached, canonicalMethod, params, clientRequestId, maxOf(timeoutMs, patience?.maxMs ?: 0L))
             if (sendErr != null || reqId == null) {
                 finishFlight(flight, sendErr ?: CoreValueResult.Failure("The host request could not be confirmed.", isUnavailable = true))
                 return sendErr ?: CoreValueResult.Failure("The host request could not be confirmed.", isUnavailable = true)
@@ -221,6 +224,7 @@ internal class LiveGoatCoreClientRpc(
         }
         return try {
             withTimeoutOrNull(timeoutMs) { flight.deferred.await() }
+                ?: patience?.awaitLonger(timeoutMs) { flight.deferred.await() }
                 ?: CoreValueResult.Failure("Request '$canonicalMethod' timed out.", isUnavailable = true)
         } finally {
             val cancelledReqId = synchronized(lock) {

@@ -1,0 +1,14 @@
+{
+  "terminalPaste.cancel": "取消",
+  "terminalPaste.clean": "去除控制字符后粘贴",
+  "terminalPaste.hazard.bracketed_paste_escape": "其中包含会提前结束粘贴的代码,其余内容可能会作为命令输入。",
+  "terminalPaste.hazard.dangerous_control": "其中包含终端会执行的控制字符。",
+  "terminalPaste.hazard.large_payload": "内容较大。",
+  "terminalPaste.hazard.multiline_unbracketed": "此程序会把每一行都当作按下了 Enter,命令可能会立即运行。",
+  "terminalPaste.hazard.nul_byte": "其中包含 NUL 字节。",
+  "terminalPaste.paste": "仍然粘贴",
+  "terminalPaste.preview": "要粘贴的内容",
+  "terminalPaste.previewCut": "仅显示开头部分。",
+  "terminalPaste.summary": "行数:{lines} · 大小:{size}",
+  "terminalPaste.title": "粘贴到终端前请先检查"
+}

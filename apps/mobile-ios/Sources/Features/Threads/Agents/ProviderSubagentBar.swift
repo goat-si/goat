@@ -27,8 +27,8 @@ struct ProviderSubagentBar: View {
     var body: some View {
         let isKorean = GoatL10n.isKoreanLocale(GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
         HStack(spacing: 14) {
-            TimelineView(.periodic(from: .now, by: run?.status == .running ? 1 : 3_600)) { context in
-                let status = Self.status(run, now: context.date, isKorean: isKorean)
+            ThreadSecondTicker(isRunning: run?.status == .running) { now in
+                let status = Self.status(run, now: now, isKorean: isKorean)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(modelLabel)
                         .font(.system(size: 14, weight: .semibold))

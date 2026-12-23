@@ -352,6 +352,24 @@ public final class ThreadFeedState {
         disclosure.expandedRunIDs.insert(runID)
     }
 
+    /// Shows a message a search opened: in Zen, and inside a folded turn.
+    func reveal(_ messageID: String) {
+        if revealedMessageID != messageID { revealedMessageID = messageID }
+        guard let source = (cachedInput?.0 ?? cachedResolved)?.source, let runID = Self.foldRunID(hiding: messageID, in: source),
+              !disclosure.expandedRunIDs.contains(runID) else { return }
+        expandRun(runID)
+    }
+
+    /// The fold that hides this entry when it is closed. Folds are derived as `ThreadFeedPresenter` derives them.
+    static func foldRunID(hiding entryID: String, in source: ThreadFeedSource) -> String? {
+        let feed = ThreadFeedGrouping.groupAdjacentActivities(source.entries)
+        let isWorking = source.activeWorkStartedAt != nil && source.latestRun?.status != .preparing
+        return ThreadFeedRunFolds.derive(
+            feed, latestRun: source.latestRun, runlessWorkActive: isWorking && source.runlessWorkActive,
+            failedRunIDs: ThreadFeedRunFolds.failedRunIDs(feed, latestRun: source.latestRun), timingKnown: false
+        ).values.first { $0.hiddenEntryIDs.contains(entryID) }?.runID
+    }
+
     // MARK: - Inline File Diff Cache
 
     public func inlineFileDiffState(for itemID: String) -> ThreadInlineFileDiffState? {

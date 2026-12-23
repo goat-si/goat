@@ -791,10 +791,6 @@
       "types": "./src/goat2/notificationsMethods.ts",
       "default": "./src/goat2/notificationsMethods.ts"
     },
-    "./goat2/shell-live": {
-      "types": "./src/goat2/shellLive.ts",
-      "default": "./src/goat2/shellLive.ts"
-    },
     "./goat2/prompt-suggestions": {
       "types": "./src/goat2/promptSuggestions.ts",
       "default": "./src/goat2/promptSuggestions.ts"

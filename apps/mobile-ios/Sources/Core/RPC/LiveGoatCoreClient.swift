@@ -14,6 +14,8 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     let historyPages = ThreadHistoryPageStore()
     let fileTreeCache = LiveFileTreeCache()
     let presenceAndPush = LivePresenceAndPushState()
+    /// Replaced by tests only, before the client connects.
+    var sealedPush: SealedPushProvisioner
     let phoneAlertCoordinator = PhoneAlertCoordinator()
     let hotShellStore: NativeHotShellSnapshotStore
     var cachedHotShellSnapshot: NativeHotShellSnapshot?
@@ -145,6 +147,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     ) {
         self.bridge = bridge
         self.identity = identity
+        self.sealedPush = .live(identity: identity)
         self.machineStore = machineStore ?? NativePairedMachineStore(accessGroup: identity.keychainAccessGroup)
         self.hotShellStore = hotShellStore ?? (enableNetworkMonitor ? .liveDefault(bundleIdentifier: identity.bundleIdentifier) : .inMemory())
         let cursorStore = cardCursorStore ?? (enableNetworkMonitor ? .liveDefault(bundleIdentifier: identity.bundleIdentifier) : .inMemory())
@@ -186,6 +189,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         frames.onPhoneHello = { [weak self] envID, socketID in
             self?.handlePhoneHelloConnected(environmentID: envID, socketID: socketID)
             self?.scheduleOutboxDrainOnReconnect(environmentID: envID, socketID: socketID)
+            if self?.frames.supportsPushSeal(for: envID) == true { self?.syncPendingPushRegistrations() }
         }
         frames.onPushCapabilityAdvertised = { [weak self] envID, socketID in self?.sendPushCoalesceIfSupported(environmentID: envID, socketID: socketID) }
         frames.onInboundActivity = { [weak self] envID in self?.socketGovernor.touchDirectActivity(environmentID: envID) }
@@ -210,6 +214,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
             self?.notifyTerminalsChanged()
         }
         frames.onPushTargetUpdated = { [weak self] envID, target in self?.handlePushTargetAdvertised(environmentID: envID, target: target) }
+        frames.onPushSealKey = { [weak self] envID, sockID, answer in self?.handlePushSealKeyAnswer(environmentID: envID, socketID: sockID, answer: answer) }
         frames.onNotificationDismissed = { [weak self] envID, sockID, ev in self?.handleNotificationDismissedFrame(environmentID: envID, socketID: sockID, event: ev) }
         frames.onPhoneAlert = { [weak self] envID, sockID, ev in self?.handlePhoneAlertFrame(environmentID: envID, socketID: sockID, event: ev) }
         frames.onTemporaryWebSessionAlert = { [weak self] envID, alert in self?.handleTemporaryWebSessionAlertFrame(environmentID: envID, alert: alert) }

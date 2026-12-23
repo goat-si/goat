@@ -262,7 +262,7 @@ public enum ThreadRowActionResolver {
         // RN leads every row's menu with Copy thread, remote rows included (`thread-list-v2-items.tsx:1373-1374`).
         let copyThread = ThreadRowMenuEntry("Copy thread", .copyThread, image: "doc.on.doc")
         let copyID = ThreadRowMenuEntry("Copy thread ID", .copyThreadID, image: "doc.on.doc")
-        if ctx.life.isRemote { return [copyThread] + remoteMenu(ctx) + [copyID] }
+        if ctx.life.isRemote { return [copyThread] + remoteMenu(ctx) + [copyID] + remoteRemoval(ctx) }
         var entries: [ThreadRowMenuEntry] = [copyThread]
         if ctx.life.branch != nil && ctx.canStartThreadOnBranch {
             entries.append(ThreadRowMenuEntry(ThreadOrganizeCopy.newThreadOnBranch(ctx.locale), .newThreadOnBranch, image: "square.and.pencil"))
@@ -401,6 +401,17 @@ public enum ThreadRowActionResolver {
         if ctx.calls.contains(.rename) {
             entries.append(ThreadRowMenuEntry("Rename", .rename, image: "square.and.pencil"))
         }
+        if ctx.life.canMarkUnread && ctx.calls.contains(.markUnread) {
+            entries.append(ThreadRowMenuEntry("Mark unread", .markUnread, image: "envelope.badge"))
+        }
         return entries + parentEntries(ctx) + groupEntries(ctx) + autoSettleEntries(ctx)
+    }
+
+    /// Web keeps Archive and Delete on another machine's rows (`threadMenu.ts:72-76`), under their own host capability.
+    private static func remoteRemoval(_ ctx: ThreadRowActionContext) -> [ThreadRowMenuEntry] {
+        guard ctx.life.canOperate && ctx.capabilities.contains(.remoteDeleteArchive) else { return [] }
+        let archive = ThreadRowMenuEntry("Archive", .archive, image: "archivebox")
+        return ctx.calls.contains(.delete)
+            ? [archive, ThreadRowMenuEntry("Delete", .delete, image: "trash", destructive: true)] : [archive]
     }
 }

@@ -23,6 +23,8 @@ import si.goat.mobile.features.settings.SettingsSuiteLoadState
 import si.goat.mobile.features.settings.SettingsSuiteService
 import si.goat.mobile.features.settings.SettingsSuiteUiState
 import si.goat.mobile.features.settings.pages.notifications
+import si.goat.mobile.features.settings.visibleSnapshot
+import si.goat.mobile.features.settings.withVisibleSnapshot
 
 /**
  * This device's lock-screen preview choice, the app's [AppPreferences.notificationPrivacy]. Whatever posts local alerts
@@ -191,15 +193,11 @@ internal class SettingsNotificationPrivacyController(
 
     /** The app preference write; the page then shows what the preference holds, with the reason when it was refused. */
     private fun setLockScreenPreview(mode: NotificationPrivacyMode) {
-        fun SettingsSuiteLoadState.withLockScreen(hide: Boolean): SettingsSuiteLoadState =
-            (this as? SettingsSuiteLoadState.Loaded)?.let { loaded ->
-                SettingsSuiteLoadState.Loaded(
-                    loaded.snapshot.copy(notifications = loaded.snapshot.notifications.copy(lockScreenHideContent = hide)),
-                )
-            } ?: this
+        fun SettingsSuiteUiState.withLockScreen(hide: Boolean): SettingsSuiteUiState =
+            withVisibleSnapshot { it.copy(notifications = it.notifications.copy(lockScreenHideContent = hide)) }
 
         val hide = mode != NotificationPrivacyMode.FULL
-        state.update { it.copy(lockScreenPreview = mode, loadState = it.loadState.withLockScreen(hide)) }
+        state.update { it.copy(lockScreenPreview = mode).withLockScreen(hide) }
         scope.launch {
             val error = when (val result = store.setPreview(mode)) {
                 CoreActionResult.Accepted, is CoreActionResult.QueuedOffline -> null
@@ -210,16 +208,15 @@ internal class SettingsNotificationPrivacyController(
                 val actualHide = store.current != NotificationPrivacyMode.FULL
                 current.copy(
                     lockScreenPreview = store.current,
-                    loadState = current.loadState.withLockScreen(actualHide),
                     actionErrorMessage = error ?: current.actionErrorMessage,
-                )
+                ).withLockScreen(actualHide)
             }
         }
     }
 
     private fun saveAgentScope(next: SettingsAgentAlertScope) {
         val current = state.value
-        val notifications = (current.loadState as? SettingsSuiteLoadState.Loaded)?.snapshot?.notifications ?: return
+        val notifications = current.visibleSnapshot?.notifications ?: return
         val shown = current.agentScopePending ?: notifications.agentScope ?: return
         if (!notifications.canWriteNotifications || current.agentScopeSaving || next == shown) return
         state.update {

@@ -234,13 +234,6 @@ internal object ThreadOperationalCopy {
         if (ko) "중지하지 못했습니다: ${names.joinToString()}" else "Could not stop ${names.joinToString()}"
     fun thisThread(ko: Boolean = ComposerCopy.isKorean()) = if (ko) "이 스레드" else "this thread"
 
-    fun stopUnresponsive(forceStopAdvertised: Boolean, ko: Boolean = ComposerCopy.isKorean()) = when {
-        forceStopAdvertised && ko -> "실행이 중지 요청에 응답하지 않습니다. 강제 중지를 눌러 종료하세요."
-        forceStopAdvertised -> "Run is not responding to Stop. Tap Force stop to terminate."
-        ko -> "실행이 중지 요청에 응답하지 않습니다."
-        else -> "Run is not responding to Stop."
-    }
-
     fun providerWait(
         wait: ThreadProviderWait?,
         itemRunning: Boolean,

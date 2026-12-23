@@ -9,6 +9,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import si.goat.mobile.core.models.GoatCoreClient
@@ -41,6 +42,8 @@ class LiveVoiceCallEntry(
     internal val store: LiveVoiceCallStore = LiveVoiceCallStore.Default,
     internal val isDictating: () -> Boolean = { false },
     private val privacy: LiveVoicePrivacyRecord? = null,
+    /** Whether the call's computer is still on this phone, online or not. Null when nobody can tell. */
+    internal val isPaired: Flow<Boolean>? = null,
     internal val createController: (CoroutineScope) -> LiveVoiceSessionController,
 ) {
     /**
@@ -86,6 +89,7 @@ internal fun rememberLiveVoiceCallEntry(
         LiveVoiceCallEntry(
             LiveVoiceCallTarget(environmentId, targetRef, title, computer), store, isDictating,
             PreferencesLiveVoicePrivacyRecord(appContext),
+            coreClient.workspace.map { it.hosts.any { host -> host.id == environmentId } },
         ) { scope -> hostLiveVoiceController(appContext, coreClient, environmentId, targetRef, scope) }
     }
     DisposableEffect(entry) {

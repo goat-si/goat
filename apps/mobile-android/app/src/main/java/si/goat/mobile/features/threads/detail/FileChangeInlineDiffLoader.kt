@@ -90,10 +90,9 @@ internal class FileChangeInlineDiffLoader(
                 updateStates { putBoundedDiffState(it, itemId, nextState) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (error: Throwable) {
-                val category = error::class.simpleName ?: "Error"
+            } catch (_: Throwable) {
                 updateStates {
-                    putBoundedDiffState(it, itemId, FileChangeInlineDiffState.Error("Could not load diff ($category)."))
+                    putBoundedDiffState(it, itemId, FileChangeInlineDiffState.Error("Could not load diff."))
                 }
             } finally {
                 synchronized(inFlightLock) { inFlight.remove(itemId) }

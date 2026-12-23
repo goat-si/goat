@@ -290,8 +290,10 @@ enum ThreadMarkdownProseGroupBuilder {
     ///
     /// A paragraph with parsed spans is known to be text: its images are already in blocks of their own, and its text has
     /// lost the backticks that mark code, so image syntax in it must not be drawn.
+    ///
+    /// A quote in `containerIDs` holds more than text, so it is a view of its own.
     nonisolated static func group(
-        blocks: [MarkdownBlock], inlineSpansByBlockID: [Int: [MarkdownInlineSpan]] = [:]
+        blocks: [MarkdownBlock], inlineSpansByBlockID: [Int: [MarkdownInlineSpan]] = [:], containerIDs: Set<Int> = []
     ) -> [ThreadMarkdownRenderSegment] {
         guard !blocks.isEmpty else { return [] }
         var segments: [ThreadMarkdownRenderSegment] = []
@@ -326,6 +328,10 @@ enum ThreadMarkdownProseGroupBuilder {
 
         for block in blocks {
             switch block {
+            case .blockquote(let id, _) where containerIDs.contains(id):
+                flushProse()
+                segments.append(.block(block))
+
             case .heading, .bulletList, .nestedBulletList, .orderedList, .nestedOrderedList, .blockquote:
                 proseBuffer.append(.block(block))
 
@@ -398,6 +404,9 @@ enum ThreadMarkdownProseGroupBuilder {
             if let markers = rustDoc.listItemMarkersByBlockID[id] {
                 hasher.combine(markers)
             }
+            hasher.combine(rustDoc.listItemColumnMarkersByBlockID[id])
+            hasher.combine(rustDoc.inlineStylesByBlockID[id])
+            hasher.combine(rustDoc.listItemStylesByBlockID[id])
             if let alert = rustDoc.blockquoteAlertByBlockID[id] {
                 hasher.combine(alert.label)
             }

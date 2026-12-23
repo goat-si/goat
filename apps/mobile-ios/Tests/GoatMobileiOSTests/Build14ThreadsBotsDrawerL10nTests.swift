@@ -224,7 +224,7 @@ final class Build14ThreadsBotsDrawerL10nTests: XCTestCase {
         // Running bot coding thread populates RN's collapsible `> Bots · N running` section!
         XCTAssertEqual(layout.runningBotThreads.map(\.id), [botCodingRunning.id])
         XCTAssertEqual(ThreadListBotsFold.headerTitle(count: 2, locale: Locale(identifier: "en")), "Bots · 2 running")
-        XCTAssertEqual(ThreadListBotsFold.headerTitle(count: 2, locale: Locale(identifier: "ko")), "봇 · 2개 실행 중")
+        XCTAssertEqual(ThreadListBotsFold.headerTitle(count: 2, locale: Locale(identifier: "ko")), "봇 · 실행 중 2개")
 
         // Even when `hidesGoatBotThreads == false` (Show GOAT Bot threads ON), threads inside `> Bots · N running`
         // stay out of Priority/Threads so a thread is never shown in both sections (RN goatBotThreadVisibility.ts:13).

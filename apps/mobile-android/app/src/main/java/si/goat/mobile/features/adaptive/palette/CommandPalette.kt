@@ -55,6 +55,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import si.goat.mobile.R
 import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.features.notes.rememberNotesComputers
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.PaletteProject
 import si.goat.mobile.navigation.GoatNavigator
@@ -123,6 +124,7 @@ fun CommandPalette(
         onCopyThreadReference = onCopyThreadReference,
         // RN memoryPaletteAvailable: the open thread's machine, or any machine when no thread is open.
         memoryAvailable = activeThread?.let { it.environmentId in memoryHosts } ?: memoryHosts.isNotEmpty(),
+        notesAvailable = rememberNotesComputers(coreClient)?.isNotEmpty() == true,
     )
     val search = rememberPaletteMessageSearch(coreClient, snapshot.hosts.filter { it.isOnline }.map { it.id }, query)
     var shownOrder by remember { mutableStateOf<ShownOrder?>(null) }

@@ -169,7 +169,7 @@ public struct DecisionsRouteScreen: View {
                 muted("Checking this decision before you answer.", size: 14)
             }
             muted(decisionsCountLine(isPartial: !gaps.isEmpty, queueCount: items.count), size: 14)
-            Text(item.threadTitle ?? item.threadID)
+            Text(GoatThreadTitle.display(item.threadTitle))
                 .font(.system(size: 14, weight: .bold))
                 .foregroundStyle(palette.foreground.color)
             if let parent = item.parentTitle, !parent.isEmpty {

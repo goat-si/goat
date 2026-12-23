@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b23_branch_edit">Modifier le message</string>
+    <string name="b23_branch_switch">Changer de branche</string>
+    <string name="b23_branch_fork">Dupliquer</string>
+    <string name="b23_branch_fork_first">Indisponible pour le premier message</string>
+    <string name="b23_branch_fork_not_loaded">Chargez les messages précédents pour dupliquer ici</string>
+    <string name="b23_branch_fork_failed">Impossible de dupliquer la conversation</string>
+    <string name="b23_branch_placeholder">Modifier votre message…</string>
+    <string name="b23_branch_previous">Branche précédente</string>
+    <string name="b23_branch_next">Branche suivante</string>
+    <string name="b23_branch_position">Branche %1$d sur %2$d</string>
+    <string name="b23_branch_rewound">Revenu à un point antérieur. Envoyez un message pour démarrer une nouvelle branche.</string>
+    <string name="b23_branch_not_loaded">La branche sélectionnée est plus ancienne et n\'est pas chargée. Ces messages viennent d\'une autre branche.</string>
+    <string name="b23_branch_return">Revenir</string>
+    <string name="b23_branch_notice">Une nouvelle branche démarre ici. La branche actuelle est conservée. Les fichiers et les actions externes (git push, pull requests, e-mails, appels API distants) ne sont pas annulés.</string>
+    <string name="b23_branch_notice_files">Une nouvelle branche démarre ici. La branche actuelle est conservée. Les actions externes (git push, pull requests, e-mails, appels API distants) ne sont pas annulées.</string>
+    <string name="b23_branch_resend">Renvoyer</string>
+    <string name="b23_branch_restore_and_resend">Restaurer les fichiers et renvoyer</string>
+    <string name="b23_branch_sending">Retour en arrière…</string>
+    <string name="b23_branch_cancel">Annuler</string>
+    <string name="b23_branch_turn_running">Arrêtez le tour en cours avant de renvoyer.</string>
+    <string name="b23_branch_unavailable">Cet ordinateur ne peut pas créer de branche pour le moment. Votre texte reste ici.</string>
+    <string name="b23_branch_restore_files">Rétablir aussi les fichiers modifiés dans leur état à ce stade</string>
+    <string name="b23_branch_plan_loading">Préparation d\'un aperçu des modifications de fichiers…</string>
+    <string name="b23_branch_plan_none">Aucun fichier ne change : l\'espace de travail correspond déjà à ce point de contrôle.</string>
+    <string name="b23_branch_plan_summary">%1$d nouveaux · %2$d modifiés · %3$d supprimés</string>
+    <string name="b23_branch_plan_overwrites">Fichiers modifiés en dehors de GOAT qui seront écrasés : %1$d</string>
+    <string name="b23_branch_plan_renewed">Des fichiers ont changé depuis l\'aperçu. Voici le plan mis à jour.</string>
+    <string name="b23_branch_plan_refused">Les fichiers ne peuvent pas être restaurés : %1$s Vous pouvez quand même renvoyer sans eux.</string>
+    <string name="b23_branch_plan_failed">Impossible de préparer l\'aperçu.</string>
+    <string name="b23_branch_rewind_failed">Impossible de revenir en arrière</string>
+    <string name="b23_branch_switch_failed">Impossible de changer de branche</string>
+    <string name="b23_branch_already_replaced">Ce message a déjà une version plus récente et ne peut pas être renvoyé d\'ici. Copiez votre texte ou fermez cette fenêtre.</string>
+</resources>

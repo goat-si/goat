@@ -139,6 +139,7 @@ public struct ThreadDetailView: View {
                     onOpenDetails: { worktreeSetup.isSheetPresented = true },
                     onCancel: { Task { await worktreeSetup.cancelSetup(viewModel: viewModel) } }
                 )
+                .workingLocally(viewModel, cancelling: worktreeSetup, openThread: resolvedDestinations.openThread)
             }
             // Pending approvals, questions, secret requests, human handoffs, usage-limit recovery, and queue/revert strips.
             ThreadTurnNoticesView(viewModel: viewModel)
@@ -147,6 +148,7 @@ public struct ThreadDetailView: View {
             ThreadHeldTurnStopBannerView(viewModel: viewModel)
             ThreadQueueStripView(viewModel: viewModel)
             ThreadDetailResendCardsContainerView(viewModel: viewModel)
+            ThreadRequestCheckNotice(viewModel: viewModel)
             ThreadPendingRequestsView(viewModel: viewModel).opensChildThreads(sideChatOpener)
             if let tasks = ThreadTasksProgressSnapshot.latest(
                 in: currentLoadedDetail?.feed, isBusy: viewModel.isStreamingActive, keepsListAcrossRuns: viewModel.resolvedThreadProviderDriver == "claudeAgent"
@@ -178,6 +180,7 @@ public struct ThreadDetailView: View {
                     }
                 }
             }
+            .environment(\.threadOpenModel, viewModel)
             .threadComposerSlotHidden(viewModel.isComposerSlotHidden)
             .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(Self.columnSpace)).minY } action: { composerTop = $0 }
             // A question that arrives while the composer is focused takes its keyboard away with it.
@@ -254,7 +257,7 @@ public struct ThreadDetailView: View {
         .sheet(isPresented: localModelPickerPresented) {
             ComposerModelPickerSheet(
                 models: viewModel.availableModels,
-                currentConfig: viewModel.composerConfig
+                currentConfig: viewModel.composerConfig, favorites: .thread(viewModel)
             ) { updated in
                 Task { await viewModel.updateComposerConfiguration(updated) }
             }
@@ -272,6 +275,7 @@ public struct ThreadDetailView: View {
             }
         }
         .modifier(ThreadDetailLiveStateModifier(viewModel: viewModel))
+        .stopsReadingAloud(leaving: viewModel.threadID)
         .sheet(isPresented: $worktreeSetup.isSheetPresented) {
             if let snapshot = worktreeSetup.heldSnapshot {
                 ThreadWorktreeSetupSheetView(
@@ -327,12 +331,16 @@ public struct ThreadDetailView: View {
         .task(id: viewModel.loadTaskKey) {
             // Uncovering this screen (Back from Files, a file, a sheet's push) runs the task again. A loaded thread is not
             // loaded again: RN keeps the thread screen mounted under the pushed page and loads it once. The focus effects
-            // refresh it in place on the return, so the feed keeps its rows and scroll position.
-            if viewModel.isDetailLoaded { return }
-            await viewModel.load()
-            scrolledMessageID = viewModel.branchVisibleMessages.last?.id
-            viewModel.markJumpedToBottom()
+            // refresh it in place on the return, so the feed keeps its rows and scroll position. Saved messages that no page
+            // confirmed yet ask for that page again.
+            if viewModel.isDetailLoaded, !viewModel.needsFirstPage { return }
+            // Only the first messages jump to the end: the newest page may arrive while the reader is already scrolling.
+            await viewModel.load {
+                scrolledMessageID = viewModel.branchVisibleMessages.last?.id
+                viewModel.markJumpedToBottom()
+            }
         }
+        .modifier(ThreadOpenEffects(viewModel: viewModel))
         // Shell hook (S1): visit, Pen active scope and return landing while the screen is focused (P14B-01, P14B-08).
         .threadScreenFocusEffects(viewModel: viewModel, isDraft: chrome.snapshot.isDraft)
         .modifier(ThreadChromeLoader(chrome: chrome, viewModel: viewModel, thread: gitActionThread))
@@ -624,27 +632,21 @@ public struct ThreadDetailView: View {
     }
 
     private var navigationTitle: String {
-        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
-        if case .loaded(let detail) = viewModel.loadState {
-            return ThreadHeaderLogic.title(
-                snapshot: chrome.snapshot,
-                threadTitle: detail.summary.title,
-                threadID: viewModel.threadID,
-                firstPrompt: ThreadHeaderLogic.firstPrompt(in: viewModel.branchVisibleMessages),
-                locale: effectiveLocale
-            )
-        }
-        return "Thread"
+        ThreadOpenPresentation.title(
+            chrome: chrome.snapshot, detail: currentLoadedDetail, seed: viewModel.titleSeed, threadID: viewModel.threadID,
+            firstPrompt: ThreadHeaderLogic.firstPrompt(in: viewModel.branchVisibleMessages),
+            locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+        )
     }
 
     private var navigationSubtitle: String? {
         var snapshot = chrome.snapshot
         snapshot.syncLabel = viewModel.syncLabel(locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
-        guard case .loaded(let detail) = viewModel.loadState else { return snapshot.syncLabel }
+        let summary = currentLoadedDetail?.summary, seed = summary == nil ? viewModel.titleSeed : nil
         return ThreadHeaderLogic.subtitle(
             snapshot: snapshot,
-            projectLabel: detail.summary.projectLabel,
-            machineName: detail.summary.machineName
+            projectLabel: summary?.projectLabel ?? seed?.projectName,
+            machineName: summary?.machineName ?? seed?.machineName ?? ""
         )
     }
 
@@ -737,37 +739,31 @@ public struct ThreadDetailView: View {
 
     @ViewBuilder
     private var feedBody: some View {
-        switch viewModel.loadState {
-        case .idle, .loading:
-            // RN ThreadFeed.tsx:737-753.
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+        switch viewModel.openPresentation(locale: effectiveLocale).body {
+        case .skeleton(let caption):
             ThreadFeedNonScrollingContent {
-                ThreadFeedPlaceholderView(title: ThreadFeedPlaceholderView.syncing.title, detail: ThreadFeedPlaceholderView.syncing.detail, loading: true)
-            }
-        case .failed(let message):
-            ThreadFeedNonScrollingContent {
-                GoatErrorStateView(
-                    title: "Could not load thread",
-                    message: message,
-                    onRetry: { Task { await viewModel.refreshFromPull() } }
+                ThreadOpenSkeletonView(
+                    caption: caption, label: ThreadOpenCopy(machine: nil, locale: effectiveLocale).announceLoading,
+                    isImmediate: viewModel.opening.hasFailed
                 )
             }
-        case .loaded(let loaded):
-            // Queued outbox messages end the thread inside the feed (RN renderMessageEntry.tsx:550-585).
-            let detail = viewModel.branchVisibleDetail(viewModel.feedDetail ?? loaded)
-            let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
-            // RN ThreadFeed.tsx:965-984 + B20 seq 920: show offline-uncached Retry state or empty placeholder.
-            if let placeholder = ThreadFeedPlaceholderView.loadedContent(for: detail, locale: effectiveLocale) {
-                ThreadFeedNonScrollingContent {
-                    ThreadFeedPlaceholderView(
-                        title: placeholder.title, detail: placeholder.detail,
-                        icon: placeholder.showsRetry ? "wifi.slash" : nil,
-                        retryLabel: placeholder.showsRetry ? ThreadFeedPlaceholderView.retryLabel(locale: effectiveLocale) : nil,
-                        onRetry: placeholder.showsRetry ? { Task { await viewModel.refreshFromPull() } } : nil
-                    )
+        case .failure(let failure):
+            ThreadFeedNonScrollingContent {
+                ThreadOpenFailureView(failure: failure, copy: ThreadOpenCopy(machine: viewModel.openMachineName, locale: effectiveLocale)) {
+                    Task { await viewModel.refreshFromPull() }
                 }
-            } else {
-                // Feed hook (lane s7 owns ThreadFeedScrollView).
-                ThreadFeedScrollView(viewModel: viewModel, detail: detail, scrolledRowID: $scrolledMessageID)
+            }
+        case .messages:
+            if let loaded = currentLoadedDetail {
+                // Queued outbox messages end the thread inside the feed (RN renderMessageEntry.tsx:550-585).
+                let detail = viewModel.branchVisibleDetail(viewModel.feedDetail ?? loaded)
+                if let placeholder = ThreadFeedPlaceholderView.loadedContent(for: detail) {
+                    ThreadFeedNonScrollingContent { ThreadFeedPlaceholderView(title: placeholder.title, detail: placeholder.detail) }
+                } else {
+                    // Feed hook (lane s7 owns ThreadFeedScrollView).
+                    ThreadFeedScrollView(viewModel: viewModel, detail: detail, scrolledRowID: $scrolledMessageID)
+                }
             }
         }
     }

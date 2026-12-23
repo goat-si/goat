@@ -43,15 +43,19 @@ internal class ThreadRefresher(
         coreClient.workspace.value.hosts.firstOrNull { it.id == hostId }?.isOnline == true
 
     /**
-     * Any answer, a refusal too, proves the connection works. Silence and a send that cannot leave do not. A full request
-     * queue counts as silence: on a dead connection nothing leaves it. The question names no other machine, because one that
-     * is slow must not cost the working connection to the computer in between.
+     * Any answer, a refusal too, proves the connection works. So does any other frame since the question: on a slow link the
+     * answer waits behind them, and closing the connection would throw them all away. Silence and a send that cannot leave do
+     * not. A full request queue counts as silence: on a dead connection nothing leaves it. The question names no other machine,
+     * because one that is slow must not cost the working connection to the computer in between.
      */
     private suspend fun answers(hostId: String, rawThreadId: String): Boolean {
         val rpc = coreClient as? LiveViewHostRpc ?: return true
         val params = JSONObject().put("threadId", rawThreadId).put("before", MAX_WIRE_INTEGER).put("limit", 1)
-        val result = withTimeoutOrNull(answerTimeoutMs) { rpc.performLiveViewRpc(hostId, "read_page", params, null) } ?: return false
-        return !(result is CoreValueResult.Failure && result.isUnavailable)
+        val runtime = resolveLiveThreadRuntime(coreClient)
+        val lastFrame = runtime?.lastInboundFrameMsByEnv?.get(hostId)
+        val result = withTimeoutOrNull(answerTimeoutMs) { rpc.performLiveViewRpc(hostId, "read_page", params, null) }
+        if (result != null && !(result is CoreValueResult.Failure && result.isUnavailable)) return true
+        return runtime != null && runtime.lastInboundFrameMsByEnv[hostId] != lastFrame && runtime.isDirectlyConnected(hostId)
     }
 
     private suspend fun reconnect(hostId: String): CoreActionResult? {

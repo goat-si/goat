@@ -1676,8 +1676,10 @@ dependencies = [
 name = "goat2-client-core"
 version = "0.0.0"
 dependencies = [
+ "base64 0.22.1",
  "goat2-client-markdown",
  "goat2-contracts",
+ "ring",
  "serde",
  "serde_json",
  "thiserror",
@@ -2188,6 +2190,7 @@ dependencies = [
  "chrono",
  "goat2-contracts",
  "goat2-engine-api",
+ "goat2-host-kit",
  "goat2-host-testkit",
  "goat2-thread-store",
  "ignore",
@@ -2604,6 +2607,7 @@ dependencies = [
  "url",
  "uuid",
  "windows-sys 0.61.2",
+ "zeroize",
 ]
 
 [[package]]
@@ -2874,6 +2878,7 @@ dependencies = [
  "chrono",
  "futures-util",
  "goat2-board",
+ "goat2-client-core",
  "goat2-contracts",
  "goat2-engine-api",
  "goat2-fleet",
@@ -2922,6 +2927,7 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]

@@ -20,7 +20,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -45,7 +44,9 @@ import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.features.settings.bot.AutomationPillButton
 import si.goat.mobile.features.settings.SettingsActions
 import si.goat.mobile.features.settings.SettingsHubDevice
-import si.goat.mobile.features.settings.SettingsSuiteLoadState
+import si.goat.mobile.features.settings.SettingsRoute
+import si.goat.mobile.features.settings.localizedSettingsText
+import si.goat.mobile.features.settings.snapshotFor
 import si.goat.mobile.features.settings.SettingsSuiteSnapshot
 import si.goat.mobile.features.settings.SettingsSuiteViewModel
 import si.goat.mobile.features.settings.SettingsTarget
@@ -53,6 +54,7 @@ import si.goat.mobile.features.settings.account.hubDevices
 import si.goat.mobile.features.settings.account.machines
 import si.goat.mobile.features.settings.routeFor
 import si.goat.mobile.features.settings.pages.selected
+import si.goat.mobile.features.settings.pages.SettingsSwitch
 
 /**
  * Pure presentation model for Settings > Hub devices (RN SettingsHubNodes--default.png &
@@ -123,7 +125,7 @@ internal fun SettingsHubNodesScreen(
     actions: SettingsActions,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    val snapshot = (state.loadState as? SettingsSuiteLoadState.Loaded)?.snapshot ?: return
+    val snapshot = state.snapshotFor(SettingsRoute.HUB_DEVICES) ?: return
     val colors = GoatTheme.colors
 
     val hubCandidates = remember(snapshot.machines) { snapshot.machines.filter { it.isHub } }
@@ -144,7 +146,7 @@ internal fun SettingsHubNodesScreen(
         if (model.hubLabel == null) {
             item {
                 Text(
-                    text = "Choose a hub to see its devices.",
+                    text = localizedSettingsText("Choose a hub to see its devices."),
                     style = MaterialTheme.typography.bodyLarge,
                     color = colors.foregroundMuted,
                 )
@@ -156,7 +158,7 @@ internal fun SettingsHubNodesScreen(
             item(key = "hub-selector") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "Choose a hub",
+                        text = localizedSettingsText("Choose a hub"),
                         style = MaterialTheme.typography.labelLarge,
                         color = colors.foregroundMuted,
                     )
@@ -186,7 +188,7 @@ internal fun SettingsHubNodesScreen(
 
         item(key = "hub-label") {
             Text(
-                text = "Hub: ${model.hubLabel}",
+                text = "${localizedSettingsText("Hub")}: ${model.hubLabel}",
                 style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
                 color = colors.foreground,
             )
@@ -195,7 +197,7 @@ internal fun SettingsHubNodesScreen(
         if (!model.hubConnected) {
             item(key = "hub-disconnected") {
                 Text(
-                    text = "${model.hubLabel} is disconnected. Reconnect to manage its devices.",
+                    text = localizedSettingsText("${model.hubLabel} is disconnected. Reconnect to manage its devices."),
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.foregroundMuted,
                 )
@@ -216,18 +218,18 @@ internal fun SettingsHubNodesScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
-                            text = "Update GOAT on the hub",
+                            text = localizedSettingsText("Update GOAT on the hub"),
                             style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
                             color = colors.foreground,
                         )
                         Text(
-                            text = SettingsHubNodesLogic.updateHubBody(model.hubLabel),
+                            text = localizedSettingsText(SettingsHubNodesLogic.updateHubBody(model.hubLabel)),
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.foregroundMuted,
                         )
                         if (actions.canOpen(scanTarget)) {
                             AutomationPillButton(
-                                label = "Scan new QR",
+                                label = localizedSettingsText("Scan new QR"),
                                 onClick = { actions.open(scanTarget) },
                             )
                         }
@@ -238,7 +240,7 @@ internal fun SettingsHubNodesScreen(
 
         item(key = "add-devices-helper") {
             Text(
-                text = SettingsHubNodesLogic.ADD_DEVICES_HELPER,
+                text = localizedSettingsText(SettingsHubNodesLogic.ADD_DEVICES_HELPER),
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.foregroundMuted,
             )
@@ -268,19 +270,19 @@ internal fun SettingsHubNodesScreen(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Text(
-                            text = SettingsHubNodesLogic.JOIN_CLOUD_TITLE,
+                            text = localizedSettingsText(SettingsHubNodesLogic.JOIN_CLOUD_TITLE),
                             style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
                             color = colors.foreground,
                             modifier = Modifier.weight(1f),
                         )
-                        Switch(
+                        SettingsSwitch(
                             checked = joinNewCloudMachines,
                             onCheckedChange = null,
                             enabled = model.supportsHubAccess,
                         )
                     }
                     Text(
-                        text = SettingsHubNodesLogic.JOIN_CLOUD_BODY,
+                        text = localizedSettingsText(SettingsHubNodesLogic.JOIN_CLOUD_BODY),
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.foregroundMuted,
                     )
@@ -300,12 +302,12 @@ internal fun SettingsHubNodesScreen(
                 ) {
                     if (!model.supportsDisposableAttach) {
                         Text(
-                            text = SettingsHubNodesLogic.ATTACH_DISPOSABLE_TITLE,
+                            text = localizedSettingsText(SettingsHubNodesLogic.ATTACH_DISPOSABLE_TITLE),
                             style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
                             color = colors.foreground,
                         )
                         Text(
-                            text = SettingsHubNodesLogic.ATTACH_DISPOSABLE_UNSUPPORTED,
+                            text = localizedSettingsText(SettingsHubNodesLogic.ATTACH_DISPOSABLE_UNSUPPORTED),
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.foregroundMuted,
                         )
@@ -322,21 +324,21 @@ internal fun SettingsHubNodesScreen(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             Text(
-                                text = SettingsHubNodesLogic.ATTACH_DISPOSABLE_TITLE,
+                                text = localizedSettingsText(SettingsHubNodesLogic.ATTACH_DISPOSABLE_TITLE),
                                 style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
                                 color = colors.foreground,
                                 modifier = Modifier.weight(1f),
                             )
-                            Switch(checked = attachDisposableEnabled, onCheckedChange = null)
+                            SettingsSwitch(checked = attachDisposableEnabled, onCheckedChange = null)
                         }
                         Text(
-                            text = "Allow disposable cloud machines started from this hub to join automatically with standing 30-day consent.",
+                            text = localizedSettingsText("Allow disposable cloud machines started from this hub to join automatically with standing 30-day consent."),
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.foregroundMuted,
                         )
                         if (attachDisposableEnabled) {
                             AutomationPillButton(
-                                label = "Refresh machines",
+                                label = localizedSettingsText("Refresh machines"),
                                 onClick = { viewModel.load(preserveStatus = true) },
                             )
                         }
@@ -370,19 +372,19 @@ internal fun SettingsHubNodesScreen(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             Text(
-                                text = "Allow GOAT Connect devices to reach hub devices",
+                                text = localizedSettingsText("Allow GOAT Connect devices to reach hub devices"),
                                 style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
                                 color = colors.foreground,
                                 modifier = Modifier.weight(1f),
                             )
-                            Switch(
+                            SettingsSwitch(
                                 checked = connectDevicesProxy,
                                 onCheckedChange = null,
                                 enabled = model.supportsHubAccess,
                             )
                         }
                         Text(
-                            text = "Allows paired GOAT Connect clients to reach hub-managed devices through this hub.",
+                            text = localizedSettingsText("Allows paired GOAT Connect clients to reach hub-managed devices through this hub."),
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.foregroundMuted,
                         )
@@ -394,7 +396,7 @@ internal fun SettingsHubNodesScreen(
         if (!model.supportsDeviceList) {
             item(key = "older-hub-notice") {
                 Text(
-                    text = SettingsHubNodesLogic.OLDER_HUB_NOTICE,
+                    text = localizedSettingsText(SettingsHubNodesLogic.OLDER_HUB_NOTICE),
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.foregroundMuted,
                 )
@@ -402,7 +404,7 @@ internal fun SettingsHubNodesScreen(
         } else {
             item(key = "check-all") {
                 AutomationPillButton(
-                    label = if (checkingAll) "Checking\u2026" else "Check all",
+                    label = localizedSettingsText(if (checkingAll) "Checking\u2026" else "Check all"),
                     enabled = !checkingAll,
                     onClick = {
                         checkingAll = true
@@ -417,7 +419,7 @@ internal fun SettingsHubNodesScreen(
             item(key = "link-state-error") {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(
-                        text = linkErr,
+                        text = localizedSettingsText(linkErr),
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.foregroundMuted,
                     )
@@ -444,7 +446,7 @@ internal fun SettingsHubNodesScreen(
                         }
                     }
                     retryMessage?.let { msg ->
-                        Text(msg, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+                        Text(localizedSettingsText(msg), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
                     }
                 }
             }
@@ -453,7 +455,7 @@ internal fun SettingsHubNodesScreen(
         if (model.devices.isEmpty()) {
             item(key = "no-devices") {
                 Text(
-                    text = SettingsHubNodesLogic.NO_DEVICES_LABEL,
+                    text = localizedSettingsText(SettingsHubNodesLogic.NO_DEVICES_LABEL),
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.foregroundMuted,
                 )
@@ -489,7 +491,7 @@ internal fun SettingsHubNodesScreen(
                                     modifier = Modifier.weight(1f),
                                 )
                                 Text(
-                                    text = if (device.connected) "Connected" else "Offline",
+                                    text = localizedSettingsText(if (device.connected) "Connected" else "Offline"),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = colors.foregroundMuted,
                                 )
@@ -506,16 +508,16 @@ internal fun SettingsHubNodesScreen(
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
                                 Text(
-                                    text = "Join as OpenCodex Child after each SSH setup",
+                                    text = localizedSettingsText("Join as OpenCodex Child after each SSH setup"),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = colors.foregroundMuted,
                                     modifier = Modifier.weight(1f),
                                 )
-                                Switch(checked = joinAsChild, onCheckedChange = null)
+                                SettingsSwitch(checked = joinAsChild, onCheckedChange = null)
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 AutomationPillButton(
-                                    label = "Check",
+                                    label = localizedSettingsText("Check"),
                                     onClick = { viewModel.load(preserveStatus = true) },
                                 )
                             }

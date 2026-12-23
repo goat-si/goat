@@ -21,6 +21,8 @@ public final class ThreadDetailViewModel {
     public let feedState = ThreadFeedState()
     /// Coalesces live thread notifications targeting this view model without cancelling in-flight refreshes.
     @ObservationIgnored private let liveRefreshCoalescer = LiveRefreshCoalescer()
+    /// Where the messages came from and how the connection does (`ThreadDetailViewModel+Open.swift`).
+    public let opening = ThreadOpenStatus()
 
     /// The stored draft. The editor shows `composerText`, where a picked reference reads as a mention.
     public var draftText: String = "" {
@@ -315,6 +317,7 @@ public final class ThreadDetailViewModel {
     /// Loads omitted intermediate items for a deferred folded turn (`foldedTurns` `fromSeq..=toSeq`) via `read_page`.
     @discardableResult
     public func loadDeferredTurnWork(runID: String) async -> Bool {
+        _ = await opening.filling?.value
         guard !isLoadingOlderHistory,
               case .loaded(let current) = loadState,
               let paginator = ThreadHistoryPaginationClientResolver.resolve(client) else {
@@ -340,7 +343,7 @@ public final class ThreadDetailViewModel {
         } catch {
             guard explicitGen == explicitLoadGeneration else { return false }
             if Self.isCancellation(error) { return false }
-            olderHistoryError = error.localizedDescription
+            olderHistoryError = olderHistoryMessage(error)
             return false
         }
     }
@@ -349,6 +352,8 @@ public final class ThreadDetailViewModel {
     /// them into `loadState` without resetting `feedState.disclosure`. Returns `true` when older lines loaded.
     @discardableResult
     public func loadOlderHistory(limit: Int = ThreadHistoryPageMerger.defaultPageLimit) async -> Bool {
+        // The lines behind the first page may already be on their way.
+        if let filling = opening.filling, await filling.value { return true }
         guard !isLoadingOlderHistory else { return false }
         guard case .loaded(let current) = loadState,
               current.hasMoreHistory,
@@ -376,7 +381,7 @@ public final class ThreadDetailViewModel {
         } catch {
             guard explicitGen == explicitLoadGeneration else { return false }
             if Self.isCancellation(error) { return false }
-            olderHistoryError = error.localizedDescription
+            olderHistoryError = olderHistoryMessage(error)
             return false
         }
     }
@@ -387,6 +392,7 @@ public final class ThreadDetailViewModel {
 
     public var canSendDraft: Bool {
         isDetailLoaded
+            && opensForSending
             && !awaitingQuestionAnswer
             && (!draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !composerAttachments.isEmpty)
             && !isSelectedModelUnavailable
@@ -394,7 +400,8 @@ public final class ThreadDetailViewModel {
             && !isStagingAttachments
     }
 
-    public func load() async {
+    /// Shows what this device saved, then the newest page. `onFirstContent` runs once, when messages first appear.
+    public func load(onFirstContent: (@MainActor () -> Void)? = nil) async {
         let nowMs = UInt64(max(0, (Date().timeIntervalSince1970 * 1000.0).rounded()))
         if sessionOpenedFlag.claimOpen() {
             _ = try? threadSessionBridge.openThreadSession(
@@ -408,23 +415,53 @@ public final class ThreadDetailViewModel {
         )
         explicitLoadGeneration &+= 1
         silentRefreshGeneration &+= 1
-        let gen = explicitLoadGeneration
-        let shown = loadState
-        loadState = .loading
+        let gen = explicitLoadGeneration, started = ContinuousClock.now
+        let shown = loadState, hadMessages = isDetailLoaded
+        if !hadMessages { loadState = .loading }
+        let hold = opening.beginHold(), request = opening.beginRequest(announcesSync: true)
+        defer { opening.endRequest(request) }
+        // Before anything waits: the screen's other feeds ask for the same subscription right away.
+        var release = (opening.client ?? Self.readyLiveClient(client))?.holdSubscription(threadID: threadID, machineID: machineID)
+        defer { release?() }
         let requested = beginSnapshotRequest()
+        var cachedPaint: Duration?
+        func log(_ outcome: String, firstPage: Duration? = nil) {
+            opening.client?.logThreadOpen(
+                threadID: threadID, machineID: machineID, cachedPaint: cachedPaint, firstPage: firstPage, outcome: outcome
+            )
+        }
         do {
-            let detail = try await client.loadThreadDetail(threadID: threadID, machineID: machineID)
-            guard gen == explicitLoadGeneration else { return }
-            applyLoadedDetail(detail, requestedAt: requested)
+            try await resolveOpenClient()
+            if release == nil { release = opening.client?.holdSubscription(threadID: threadID, machineID: machineID) }
+            if !hadMessages, let saved = try? await opening.client?.savedThread(threadID: threadID, machineID: machineID),
+               gen == explicitLoadGeneration {
+                show(saved, requestedAt: requested)
+                cachedPaint = ContinuousClock.now - started
+                onFirstContent?()
+            }
+            // Without messages on screen the short page shows at once and the window behind it fills afterwards.
+            let page = try await readOpenPage(over: hadMessages ? heldMessages : .nothing)
+            guard gen == explicitLoadGeneration else {
+                _ = opening.endHold(hold)
+                return
+            }
+            show(page, requestedAt: requested)
+            if !hadMessages, cachedPaint == nil { onFirstContent?() }
+            settleOpening(hold, page: page)
+            log(page.isFromHost ? "live" : "offline", firstPage: page.isFromHost ? ContinuousClock.now - started : nil)
         } catch {
+            let refreshWaits = opening.endHold(hold) == true
             guard gen == explicitLoadGeneration else { return }
             // A cancelled request (a newer load, the stream, the view going away) is not a failure.
             if Self.isCancellation(error) {
                 // Back to what was shown; a first load that was cancelled returns to idle, so the next appear loads.
-                if case .loading = shown { loadState = .idle } else { loadState = shown }
+                if !isDetailLoaded { if case .loading = shown { loadState = .idle } else { loadState = shown } }
                 return
             }
-            loadState = .failed(error.localizedDescription)
+            noteOpenFailure(error)
+            log("failed")
+            // The socket went away under the request and may be back already.
+            if refreshWaits, opening.failure?.kind == .offline { requestLiveRefresh(debounceMs: 150) }
         }
     }
 
@@ -433,32 +470,46 @@ public final class ThreadDetailViewModel {
     /// `afterSave` false is a plain refresh (a host update, a return to the screen): nothing was saved, and RN shows a
     /// loaded thread whatever its resync reports (`threadContentPresentation.ts:23-25`), so a failure is only logged.
     public func refreshSilently(afterSave: Bool = true) async {
+        await refreshInPlace(afterSave: afterSave, isAsked: false)
+    }
+
+    /// `isAsked`: the person waits for this refresh (a pull, Retry, a return to the screen), so it says when it takes long.
+    func refreshInPlace(afterSave: Bool, isAsked: Bool) async {
+        // The first page is still on its way and will bring what this refresh would.
+        if !afterSave, opening.isFirstPagePending {
+            opening.heldRefresh = true
+            return
+        }
+        if !afterSave, !isAsked, case .failed = loadState, !retriesFailedLoad { return }
         silentRefreshGeneration &+= 1
         let explicitGen = explicitLoadGeneration
         let silentGen = silentRefreshGeneration
         let requested = beginSnapshotRequest()
+        let request = opening.beginRequest(announcesSync: isAsked)
+        defer { opening.endRequest(request) }
         do {
-            let detail = try await client.loadThreadDetail(threadID: threadID, machineID: machineID)
+            let page = try await readOpenPage(over: heldMessages)
             guard explicitGen == explicitLoadGeneration, silentGen == silentRefreshGeneration else { return }
-            applyLoadedDetail(detail, requestedAt: requested)
+            show(page, requestedAt: requested)
         } catch {
             guard explicitGen == explicitLoadGeneration, silentGen == silentRefreshGeneration else { return }
             // A cancelled refresh is replaced by whatever cancelled it; it is never shown (L9 live run).
             if Self.isCancellation(error) { return }
-            if case .loaded = loadState {
-                if afterSave {
-                    sendErrorMessage = "Saved, but failed to refresh thread: \(error.localizedDescription)"
-                } else {
-                    GoatCoreLog.info("Thread refresh failed; the loaded thread stays: \(error.localizedDescription)")
-                }
-            } else {
-                loadState = .failed(error.localizedDescription)
+            // The row above the composer names a failed refresh; a client without one says it here.
+            if afterSave, isDetailLoaded, opening.client == nil {
+                sendErrorMessage = "Saved, but failed to refresh thread: \(error.localizedDescription)"
             }
+            noteOpenFailure(error)
         }
     }
 
     /// Schedules a coalesced silent refresh when live thread events arrive for this thread.
     public func requestLiveRefresh(debounceMs: UInt64 = 100) {
+        // One page reads everything that arrives while the thread opens, so its events wait for one refresh together.
+        if opening.isHolding {
+            opening.heldRefresh = true
+            return
+        }
         liveRefreshCoalescer.schedule(debounceMs: debounceMs) { [weak self] in
             await self?.refreshSilently(afterSave: false)
         }
@@ -466,6 +517,7 @@ public final class ThreadDetailViewModel {
 
     /// Awaits any scheduled live refresh (used by deterministic tests).
     public func waitForLiveRefreshIdle() async {
+        await opening.settling?.value
         await liveRefreshCoalescer.waitForIdle()
     }
 
@@ -496,6 +548,11 @@ public final class ThreadDetailViewModel {
     /// (or exact `(itemID, offsetUTF16, text, isFinal)` tuple when `revision == 0`) so multiple
     /// observers (`GoatAppRootView` + `ThreadScreenFocusEffects`) never double-append.
     public func handleLiveThreadNotification(_ userInfo: [AnyHashable: Any]?) {
+        if case .failed = loadState, opening.client != nil, matchesLiveThreadNotification(userInfo) {
+            opening.heardSinceFailure = true
+            requestLiveRefresh(debounceMs: 250)
+            return
+        }
         guard isDetailLoaded, matchesLiveThreadNotification(userInfo) else { return }
         if let deltaText = userInfo?["deltaText"] as? String,
            let deltaIsFinal = userInfo?["deltaIsFinal"] as? Bool

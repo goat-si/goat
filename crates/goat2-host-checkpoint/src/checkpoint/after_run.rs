@@ -57,6 +57,13 @@ impl CheckpointService {
                 if registered.await.is_err() {
                     return None;
                 }
+                // Viewers look for this seal by the folder's resolved path, whatever path names it.
+                if let Some(key) = folder_key(&cwd).await {
+                    let mut pending = this.pending.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(seal) = pending.get_mut(&thread).filter(|p| p.run_id == run_id) {
+                        seal.folder = key;
+                    }
+                }
                 let thread_lock = this.thread_lock(&thread);
                 let _thread_guard = thread_lock.lock().await;
                 let lock = this.lock_for(&cwd).await;
@@ -74,6 +81,7 @@ impl CheckpointService {
                 thread.clone(),
                 Pending {
                     run_id: run_id.clone(),
+                    folder: cwd.clone(),
                     sealed: sealed_tx,
                     abort: seal_abort.clone(),
                 },

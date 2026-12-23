@@ -380,7 +380,7 @@ extension ThreadListPartition {
                 || (life.isWaiting && thread.status == .ready) || life.isWorking {
                 return .working
             }
-            if canFold && !snoozed && (thread.unreadCount > 0 || life.isWoke) {
+            if canFold && !snoozed && (thread.unreadCount > 0 || life.isWoke || life.isMarkedUnread) {
                 return .unseen
             }
             return nil

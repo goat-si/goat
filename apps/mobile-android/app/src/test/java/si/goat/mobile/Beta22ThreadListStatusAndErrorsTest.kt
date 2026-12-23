@@ -49,14 +49,12 @@ import si.goat.mobile.features.threads.list.ArrangeThreadsModel
 import si.goat.mobile.features.threads.list.ArrangeThreadsRows
 import si.goat.mobile.features.threads.list.ArrangeThreadsUiState
 import si.goat.mobile.features.threads.list.ComposeTestScreen
-import si.goat.mobile.features.threads.list.ThreadGroupsAndAttentionController
 import si.goat.mobile.features.threads.list.ThreadHostAccessSnapshot
 import si.goat.mobile.features.threads.list.ThreadsLiveStatusReconciler
 import si.goat.mobile.features.threads.list.ThreadsLiveWorkingGuard
 import si.goat.mobile.features.threads.list.ThreadsScreen
 import si.goat.mobile.features.threads.list.ThreadsViewModel
 import si.goat.mobile.features.threads.list.threadGroupCards
-import si.goat.mobile.features.threads.list.threadsAttentionRows
 import si.goat.mobile.features.threads.detail.ThreadDraftStore
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
@@ -142,23 +140,6 @@ class Beta22ThreadListStatusAndErrorsTest {
         assertEquals(ThreadListStatus.WAITING, pass(waiting.copy(updatedEpochMs = NOW), waitingMetadata, NOW))
         assertEquals("An older snapshot", ThreadListStatus.WAITING, pass(idle.copy(updatedEpochMs = NOW - 5), idleMetadata, NOW + 1))
         assertEquals("A newer one", ThreadListStatus.READY, pass(idle.copy(updatedEpochMs = NOW + 5), idleMetadata, NOW + 2))
-    }
-
-    private fun event(id: String, sequence: Long, at: String) = JSONObject()
-        .put("eventId", id).put("botId", "bot_1").put("botName", "Scout").put("threadId", "thr_$id")
-        .put("kind", "failed").put("sequence", sequence).put("generation", 1).put("occurredAt", at)
-
-    @Test
-    fun laterPagesOfOldAttentionAreOldNewsToo() {
-        val controller = ThreadGroupsAndAttentionController(null, "env_1", CoroutineScope(Dispatchers.Unconfined))
-        fun page(vararg events: JSONObject) = controller.onHostFrame(
-            JSONObject().put("type", "attention").put("subId", "s").put("events", JSONArray().apply { events.forEach(::put) }),
-        )
-        page(*(1L..50L).map { event("a$it", it, OLD) }.toTypedArray())
-        page(event("b", 51, OLD), event("c", 52, LATER))
-        page(event("d", 53, OLD))
-        val rows = threadsAttentionRows(mapOf("env_1" to controller.attentionState.value), emptyList(), emptyMap())
-        assertEquals("After the history an event is news, also from a machine whose clock is behind", listOf("c", "d"), rows.map { it.event.eventId })
     }
 
     @Test
@@ -304,6 +285,5 @@ class Beta22ThreadListStatusAndErrorsTest {
     private companion object {
         const val NOW = 1_800_000_000_000L
         const val OLD = "2020-01-01T00:00:00Z"
-        const val LATER = "2199-01-01T00:00:00Z"
     }
 }

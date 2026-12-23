@@ -841,6 +841,38 @@ async fn a_sibling_that_never_answers_does_not_stop_a_sign_in() {
 }
 
 #[tokio::test]
+async fn a_default_entry_that_signs_in_during_a_check_is_compared_too() {
+    let f = fixture(CODEX);
+    // Known as signed out when work's check looks around.
+    f.refresh(CODEX).await;
+    f.next("work", ANA);
+    f.start("work").await;
+    let personal = f.driver.hold("personal");
+    f.finish("work");
+    eventually("work's check asked personal", || {
+        f.driver.probes_of("personal") == 1
+    })
+    .await;
+    // The default entry is never checked itself, and its row does not say yet who signed in.
+    let default = f.driver.hold(CODEX);
+    let end = f.sign_in(CODEX, ANA).await;
+    assert_eq!(end.phase, ProviderAuthPhase::Succeeded);
+    eventually("the default entry's row is being read", || {
+        f.driver.probes_of(CODEX) == 2
+    })
+    .await;
+    personal.add_permits(100);
+    eventually("work's check asked the default entry or ended", || {
+        f.driver.probes_of(CODEX) == 3 || auth_terminal(&f.flow("work").phase)
+    })
+    .await;
+    default.add_permits(100);
+    assert_refused(&f.ended("work").await, CODEX);
+    assert_eq!(f.logouts(), ["work"]);
+    assert_eq!(f.account(CODEX).as_deref(), Some(ANA));
+}
+
+#[tokio::test]
 async fn an_account_just_accepted_is_known_before_its_row_is() {
     let f = fixture(CODEX);
     f.next("personal", ANA);
@@ -870,12 +902,16 @@ async fn claude_accounts_that_share_a_folder_are_never_signed_out() {
         let f = fixture(CLAUDE);
         let shared = f.dir.path().join("shared-home");
         std::fs::create_dir(&shared).unwrap();
-        let mut second = shared.clone();
         #[cfg(unix)]
-        if linked {
-            second = f.dir.path().join("same-home-by-a-link");
-            std::os::unix::fs::symlink(&shared, &second).unwrap();
-        }
+        let second = if linked {
+            let link = f.dir.path().join("same-home-by-a-link");
+            std::os::unix::fs::symlink(&shared, &link).unwrap();
+            link
+        } else {
+            shared.clone()
+        };
+        #[cfg(not(unix))]
+        let second = shared.clone();
         for (id, home) in [("personal", &shared), ("work", &second)] {
             let home = home.to_string_lossy().into_owned();
             f.instance(id, |i| {
@@ -1017,7 +1053,11 @@ async fn a_removed_account_takes_its_settings_with_it() {
             s.paused_accounts.insert(CLAUDE.into(), vec!["work".into()]);
         })
         .unwrap();
+    f.signed_in("work", ANA).await;
+    let kind = || f.providers().state.lock().unwrap().health.kind("work");
+    assert!(kind().is_some());
     f.providers().delete_instance(&f.host, "work").unwrap();
+    assert_eq!(kind(), None, "a later account with this id is another one");
     let s = f.settings.get();
     assert_eq!(s.driver_default_accounts.get(CODEX), None);
     assert_eq!(s.provider_account_order[CODEX], ["personal"]);

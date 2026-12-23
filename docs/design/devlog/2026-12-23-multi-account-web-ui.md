@@ -35,7 +35,8 @@ PR 2 was merged into this branch, because pushed branches are not rebased here (
   every one that is not the chosen default while keys are left out, and the built-in one too once a subscription is signed in. Moving an account into the first place makes it the
   default. A paused account and an API key account cannot get there.
 - **Rules:** the notes say what the host does today. Automatic switching covers only work that names no account. With extra
-  credits off, a thread already on the account can still spend them, because the host refuses only a paused account by name.
+  credits off, a thread already on the account can still spend them, because the host refuses an account by name only when it
+  is paused or the provider closed its sign-in. The picker does not offer those (PR 2 `9578ffb01b`).
   `runningSessionSwitchPolicy` is saved and has no effect yet, and its note says so. `claudeOAuthUsageChecks` has no row: the
   Claude check asks Claude Code for the limits (`get_usage` in `goat2-engine-claude/src/probe.rs`) whatever the setting says, so
   a "passive only" switch would be untrue. The row can come back once the host reads the setting.
@@ -45,7 +46,7 @@ PR 2 was merged into this branch, because pushed branches are not rebased here (
 - **Limit bar:** an API key account is offered as "Continue with paid API", never as the next account.
 - **New chats** on this machine start on the default account. The last-used model also remembered an account picked for one
   thread, which moved the next new chat too. A chat never moves to an account that is limited, spends credits, or is billed
-  per use without being the chosen default. The default model chosen at setup keeps its account.
+  per use without being the chosen default. An account whose check still runs may be such a one. The default model chosen at setup keeps its account.
 - No command redeems a reset credit yet, so the bar has no button for it. Cards show how many are left.
 
 - **Review of `4e27e88607`** (independent): no P0, four P1, four P2, three P3. The two that could spend money came from the new
@@ -61,6 +62,8 @@ PR 2 was merged into this branch, because pushed branches are not rebased here (
   gates listed above, so run it too.
 - `ci.yml` runs only for pull requests into `goat2` or `main`. A stacked one gets no web jobs from `ci:web`, so they were
   started with `gh workflow run ci.yml --ref <branch> -f lane=web`.
+- That lane also found that the limit bar's render function changed with every render, so the banners rendered again for each
+  streamed word and typed letter (`timelineStreamingRenders.browser.test.tsx`). It now takes one computed value.
 
 ## Known limits
 

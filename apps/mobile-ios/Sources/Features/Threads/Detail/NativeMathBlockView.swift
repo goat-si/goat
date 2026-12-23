@@ -42,7 +42,7 @@ struct NativeMathBlockView: View {
         }
     }
 
-    static func label(_ source: String, locale: Locale) -> String {
+    nonisolated static func label(_ source: String, locale: Locale) -> String {
         GoatL10n.sourceText("Math expression: \(source)", ko: "수식: \(source)", locale: locale)
     }
 
@@ -119,7 +119,7 @@ struct NativeMathCanvas: View {
     }
 
     /// Draws a box with its baseline at the origin of a context whose y grows downwards.
-    static func draw(_ box: NativeMathBox, in context: CGContext, color: CGColor) {
+    nonisolated static func draw(_ box: NativeMathBox, in context: CGContext, color: CGColor) {
         context.setStrokeColor(color)
         context.setFillColor(color)
         context.setLineCap(.round)
@@ -140,11 +140,22 @@ struct NativeMathCanvas: View {
                 context.setLineWidth(stroke)
                 context.addPath(delimiter(kind, in: rect))
                 context.strokePath()
+            case .brace(let rect, let isOver, let stroke):
+                context.setLineWidth(stroke)
+                context.addPath(brace(isOver: isOver, in: rect))
+                context.strokePath()
             }
         }
     }
 
-    private static func radical(in rect: CGRect, hook: CGFloat, stroke: CGFloat) -> CGPath {
+    /// The upright brace turned on its side: a left one opens downwards over its body, a right one upwards under it.
+    private nonisolated static func brace(isOver: Bool, in rect: CGRect) -> CGPath {
+        let upright = delimiter(isOver ? .leftBrace : .rightBrace, in: CGRect(x: rect.minY, y: rect.minX, width: rect.height, height: rect.width))
+        var turn = CGAffineTransform(a: 0, b: 1, c: 1, d: 0, tx: 0, ty: 0)
+        return upright.copy(using: &turn) ?? upright
+    }
+
+    private nonisolated static func radical(in rect: CGRect, hook: CGFloat, stroke: CGFloat) -> CGPath {
         let path = CGMutablePath()
         let top = rect.minY + stroke / 2
         path.move(to: CGPoint(x: rect.minX, y: rect.minY + rect.height * 0.62))
@@ -155,7 +166,7 @@ struct NativeMathCanvas: View {
         return path
     }
 
-    static func delimiter(_ kind: NativeMathDelimiter, in rect: CGRect) -> CGPath {
+    nonisolated static func delimiter(_ kind: NativeMathDelimiter, in rect: CGRect) -> CGPath {
         let path = CGMutablePath()
         /// A point at fractions of the width and height.
         func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: rect.minX + rect.width * x, y: rect.minY + rect.height * y) }

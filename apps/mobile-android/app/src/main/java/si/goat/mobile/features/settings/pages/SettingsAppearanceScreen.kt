@@ -33,8 +33,10 @@ import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatRadius
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.features.settings.SettingsColorScheme
-import si.goat.mobile.features.settings.SettingsSuiteLoadState
+import si.goat.mobile.features.settings.SettingsRoute
+import si.goat.mobile.features.settings.snapshotFor
 import si.goat.mobile.features.settings.SettingsSuiteViewModel
+import si.goat.mobile.features.settings.localizedSettingsText
 
 /**
  * Dedicated Appearance screen matching RN SettingsAppearanceRouteScreen.tsx and
@@ -45,7 +47,7 @@ internal fun SettingsAppearanceScreen(
     viewModel: SettingsSuiteViewModel,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    val snapshot = (state.loadState as? SettingsSuiteLoadState.Loaded)?.snapshot?.withAppTheme(state.appTheme) ?: return
+    val snapshot = state.snapshotFor(SettingsRoute.APPEARANCE)?.withAppTheme(state.appTheme) ?: return
     val prefs = snapshot.appearance
     val colors = GoatTheme.colors
     val themeOptions = SettingsAppearanceModel.availableThemeOptions(snapshot.dynamicColorAvailable)
@@ -140,12 +142,12 @@ internal fun SettingsAppearanceScreen(
                     ) {
                         Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
-                                SettingsAppearanceModel.AGENT_RESET_LABEL,
+                                localizedSettingsText(SettingsAppearanceModel.AGENT_RESET_LABEL),
                                 style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
                                 color = colors.foreground,
                             )
                             Text(
-                                SettingsAppearanceModel.AGENT_RESET_SUBTITLE,
+                                localizedSettingsText(SettingsAppearanceModel.AGENT_RESET_SUBTITLE),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.foregroundMuted,
                             )
@@ -166,12 +168,12 @@ internal fun SettingsAppearanceScreen(
                     Column {
                         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
-                                text = "The quick brown fox jumps over the lazy dog.",
+                                text = localizedSettingsText("The quick brown fox jumps over the lazy dog."),
                                 style = MaterialTheme.typography.bodyLarge.copy(fontSize = textPt.sp, lineHeight = (textPt * 1.35f).sp),
                                 color = colors.foreground,
                             )
                             Text(
-                                text = "Messages, labels, and headings scale with this size.",
+                                text = localizedSettingsText("Messages, labels, and headings scale with this size."),
                                 style = MaterialTheme.typography.bodySmall.copy(fontSize = (textPt - 2).coerceAtLeast(12).sp),
                                 color = colors.foregroundMuted,
                             )

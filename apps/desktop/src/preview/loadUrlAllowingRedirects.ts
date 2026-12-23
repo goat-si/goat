@@ -187,6 +187,8 @@ export function loadUrlAllowingRedirects(
 }
 
 const HISTORY_NAV_WAIT_MS = 5_000;
+/** How long a page's refusal to leave is held before it is reported (onPreventUnload below). */
+const UNLOAD_REFUSAL_SETTLE_MS = 100;
 
 /**
  * Reloads the guest itself (`wc.reload()` / `wc.reloadIgnoringCache()`) and waits for the reload's commit
@@ -241,8 +243,9 @@ export function reloadAndWait(
 
 /**
  * Triggers Chromium history navigation (`goBack` / `goForward`) and waits for the navigation commit
- * (`did-navigate`, `did-navigate-in-page`, or main-frame `did-fail-load`) within the bounded deadline.
- * A timeout or premature destruction rejects with a regular Error (never `DispatchExpiredError`) so
+ * (`did-navigate`, `did-navigate-in-page`, or main-frame `did-fail-load`) within the bounded deadline. The listeners
+ * are on before the navigation starts, so a commit in the same turn is not missed.
+ * A page that keeps its document (`will-prevent-unload` nobody overrode), a timeout or premature destruction rejects with a regular Error (never `DispatchExpiredError`) so
  * callers record an honest `unknown` / `unverifiable` outcome after dispatch.
  */
 export function navigateHistoryAndWait(
@@ -273,11 +276,22 @@ export function navigateHistoryAndWait(
       if (isMainFrame === false || code === ERR_ABORTED) return;
       finish(resolve);
     };
+    // Electron emits it while the page's beforeunload handler asks to stay. Another listener may leave anyway
+    // with preventDefault() (BrowserJavaScriptDialogs.ts), so the answer is read once every listener ran. It is held
+    // until the renderer's own "stay" has reached Chromium, which no event reports: that reply cancels whatever
+    // navigation is pending by then, so a retry started sooner is lost (Electron 45 probe under load).
+    const onPreventUnload = (event?: { readonly defaultPrevented?: boolean }) => {
+      setTimeout(() => {
+        if (event?.defaultPrevented === true) return;
+        finish(() => reject(new Error(`history ${direction} blocked: the page's beforeunload kept it open`)));
+      }, UNLOAD_REFUSAL_SETTLE_MS);
+    };
     const onDestroyed = () => finish(() => reject(new Error(`history ${direction} aborted: webContents destroyed`)));
     const detach = () => {
       try {
         wc.off("did-navigate", onNavigate);
         wc.off("did-navigate-in-page", onInPage as never);
+        wc.off("will-prevent-unload", onPreventUnload);
         wc.off("did-fail-load", onFail as never);
         wc.off("destroyed", onDestroyed);
       } catch {
@@ -286,6 +300,7 @@ export function navigateHistoryAndWait(
     };
     wc.on("did-navigate", onNavigate);
     wc.on("did-navigate-in-page", onInPage as never);
+    wc.on("will-prevent-unload", onPreventUnload);
     wc.on("did-fail-load", onFail as never);
     wc.on("destroyed", onDestroyed);
     const timer = setTimeout(

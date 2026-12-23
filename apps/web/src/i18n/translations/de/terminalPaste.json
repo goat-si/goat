@@ -1,0 +1,14 @@
+{
+  "terminalPaste.cancel": "Abbrechen",
+  "terminalPaste.clean": "Ohne Steuerzeichen einfügen",
+  "terminalPaste.hazard.bracketed_paste_escape": "Er enthält einen Code, der das Einfügen vorzeitig beenden kann. Der Rest würde dann als Befehl eingegeben.",
+  "terminalPaste.hazard.dangerous_control": "Er enthält Steuerzeichen, auf die das Terminal reagieren kann.",
+  "terminalPaste.hazard.large_payload": "Er ist groß.",
+  "terminalPaste.hazard.multiline_unbracketed": "Dieses Programm behandelt jede Zeile so, als hättest du Enter gedrückt. Befehle können sofort ausgeführt werden.",
+  "terminalPaste.hazard.nul_byte": "Er enthält NUL-Bytes.",
+  "terminalPaste.paste": "Trotzdem einfügen",
+  "terminalPaste.preview": "Einzufügender Text",
+  "terminalPaste.previewCut": "Nur der Anfang wird angezeigt.",
+  "terminalPaste.summary": "Zeilen: {lines} · Größe: {size}",
+  "terminalPaste.title": "Einfügen vor dem Senden prüfen"
+}

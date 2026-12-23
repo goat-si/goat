@@ -261,7 +261,8 @@ final class Build23SchedMemSettingsTests: XCTestCase {
 
         let machine = MachineSummary(id: envID, name: "Mac Studio", transportLabel: "", status: .online, activeThreadCount: 0)
         let summary = InboxFeedGapsSummary(gaps: [gaps], machines: [machine], threads: [])
-        XCTAssertEqual(summary.threads.map(\.title), ["thr-8", "thr-9"])
+        XCTAssertEqual(summary.threads.map(\.threadID), ["thr-8", "thr-9"].map { "\(envID)::\($0)" })
+        XCTAssertEqual(summary.threads.map(\.title), ["Untitled thread", "Untitled thread"])
         XCTAssertEqual(summary.moreLine(locale: Locale(identifier: "en")), "3 more threads could not be read.")
         XCTAssertEqual(summary.unlisted, 2)
 

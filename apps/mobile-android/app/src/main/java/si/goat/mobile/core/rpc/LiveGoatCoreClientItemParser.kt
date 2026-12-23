@@ -161,6 +161,10 @@ internal object LiveGoatCoreClientItemParser {
                 val log = item.optNonNullString("log").trim()
                 val reason = item.optNonNullString("reason").trim()
                 val failed = error.isNotEmpty() || item.optNonNullString("status").lowercase() in setOf("failed", "error")
+                if (failed) {
+                    FeedRowFactsStore.record(FeedRowFacts(id, preparation = FeedRowFactsParser.preparation(item, runId)))
+                    TurnItemRichMetadataStore.recordErrorMeta(ErrorRowMeta(id, "Workspace preparation failed", error.ifEmpty { null }, log.ifEmpty { null }, timestampLabel.ifBlank { null }, false))
+                }
                 ThreadFeedItem(
                     id = id, kind = ThreadMessageKind.TOOL, authorLabel = "Workspace", body = "", timestampLabel = timestampLabel,
                     toolCall = ToolCallPayload(
@@ -291,30 +295,35 @@ internal object LiveGoatCoreClientItemParser {
         durationLabel: String,
         runId: String?,
         tsMs: Long?,
-    ): ThreadFeedItem = ThreadFeedItem(
-        id = id,
-        revision = item.optNonNullString("revision").takeIf(String::isNotEmpty),
-        kind = ThreadMessageKind.TOOL,
-        authorLabel = "todo_list",
-        body = "",
-        timestampLabel = timestampLabel,
-        toolCall = ToolCallPayload(
-            toolName = "todo_list",
-            commandOrPath = item.optNonNullString("pattern"),
-            summary = item.optNonNullString("explanation").ifBlank { "Updated plan" },
-            outputPreview = "",
-            status = when (item.optNonNullString("status").lowercase()) {
-                "running", "pending" -> ToolCallStatus.RUNNING
-                "failed", "error" -> ToolCallStatus.FAILED
-                else -> ToolCallStatus.SUCCEEDED
-            },
-            durationLabel = durationLabel,
-            itemType = "todo_list",
-        ),
-        runId = runId,
-        createdAtEpochMs = tsMs,
-        threadCardTargets = parseTurnThreadCardTargets(item, "todo_list"),
-    )
+    ): ThreadFeedItem {
+        val steps = FeedRowFactsParser.planSteps(item.optJSONArray("steps"))
+        FeedRowFactsStore.record(FeedRowFacts(id, planSteps = steps))
+        return ThreadFeedItem(
+            id = id,
+            revision = item.optNonNullString("revision").takeIf(String::isNotEmpty),
+            kind = ThreadMessageKind.TOOL,
+            authorLabel = "todo_list",
+            body = "",
+            timestampLabel = timestampLabel,
+            toolCall = ToolCallPayload(
+                toolName = "todo_list",
+                commandOrPath = item.optNonNullString("pattern"),
+                summary = item.optNonNullString("explanation").ifBlank { "Updated plan" },
+                // The steps as text, for the clipboard. The row draws them with their state.
+                outputPreview = steps.joinToString("\n") { "${if (it.status == FeedPlanStepStatus.COMPLETED) "[x]" else "[ ]"} ${it.text}" },
+                status = when (item.optNonNullString("status").lowercase()) {
+                    "running", "pending" -> ToolCallStatus.RUNNING
+                    "failed", "error" -> ToolCallStatus.FAILED
+                    else -> ToolCallStatus.SUCCEEDED
+                },
+                durationLabel = durationLabel,
+                itemType = "todo_list",
+            ),
+            runId = runId,
+            createdAtEpochMs = tsMs,
+            threadCardTargets = parseTurnThreadCardTargets(item, "todo_list"),
+        )
+    }
 
     private fun parseSubagentItem(
         item: JSONObject,
@@ -348,6 +357,7 @@ internal object LiveGoatCoreClientItemParser {
             else -> ""
         }
         val remoteObj = item.optJSONObject("remote")
+        FeedRowFactsStore.recordSubagent(subagentId, FeedSubagentFacts(id, runId, item.optNonNullString("prompt").trim(), item.optNonNullString("result").trim()))
         return ThreadFeedItem(
             id = id, kind = ThreadMessageKind.SUBAGENT, authorLabel = title, body = "", timestampLabel = timestampLabel,
             subagent = SubagentCallPayload(
@@ -382,8 +392,11 @@ internal object LiveGoatCoreClientItemParser {
         val isUsageLimit = failureClass == "usage_limit" || errorCode == "chatgpt_usage_limit" || errorCode == "chatgpt_workspace_usage_limit"
         val isFailed = item.optNonNullString("status").lowercase() in setOf("", "failed", "error")
         if (message.isEmpty() && log == null && !isUsageLimit) return null
-        val summary = if (isUsageLimit) "Usage limit reached." else message.lineSequence().firstOrNull().orEmpty().ifEmpty { "Error" }
+        val retry = ProviderRetryWording.of(item, message, isUsageLimit)
+        val summary = retry?.label ?: if (isUsageLimit) "Usage limit reached." else message.lineSequence().firstOrNull().orEmpty().ifEmpty { "Error" }
+        FeedRowFactsStore.record(FeedRowFacts(id, isRetrying = retry?.isRunning == true))
         val detailMessage = when {
+            retry != null -> retry.detail.ifEmpty { null }
             isUsageLimit -> message.takeIf { it.isNotEmpty() && it != summary }
             message.isNotEmpty() && message != summary -> message.lineSequence().drop(1).joinToString("\n").trim().ifEmpty { null }
             else -> null
@@ -392,8 +405,8 @@ internal object LiveGoatCoreClientItemParser {
         return ThreadFeedItem(
             id = id, kind = ThreadMessageKind.TOOL, authorLabel = "Error", body = "", timestampLabel = timestampLabel,
             toolCall = ToolCallPayload(
-                toolName = "error", commandOrPath = "", summary = summary, outputPreview = message,
-                status = ToolCallStatus.FAILED, durationLabel = durationLabel, itemType = "error",
+                toolName = "error", commandOrPath = "", summary = summary, outputPreview = retry?.detail ?: message,
+                status = if (isFailed || retry == null) ToolCallStatus.FAILED else ToolCallStatus.SUCCEEDED, durationLabel = durationLabel, itemType = "error",
                 isSevereError = isFailed, isUsageLimit = isUsageLimit, errorLog = log,
             ),
             runId = runId, createdAtEpochMs = tsMs,

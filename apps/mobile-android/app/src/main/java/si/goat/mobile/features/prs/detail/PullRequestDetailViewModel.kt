@@ -38,6 +38,9 @@ import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.features.threads.detail.ThreadDraftStore
 import si.goat.mobile.features.threads.newtask.NewTaskFlowStore
 
+/** The computer accepts the head this phone saw only for these and refuses any other action with one (pr_writes_authorization.rs). */
+private val HEAD_BOUND_ACTIONS = setOf(PullRequestAction.MERGE, PullRequestAction.ENABLE_AUTO_MERGE)
+
 /**
  * State holder for the PullRequest detail route (RN `PullRequestRouteScreen.tsx:1-790`,
  * `usePullRequestAction.ts`, `usePullRequestDescription.ts`, `usePullRequestMaintainerEdits.ts`,
@@ -58,6 +61,7 @@ class PullRequestDetailViewModel(
     val state: StateFlow<PullRequestDetailUiState> = _state.asStateFlow()
     private val activeTarget: PullRequestTarget get() = _state.value.target
 
+    internal val forgeActions = PullRequestForgeActionRunner(_state, coreClient, scope, dispatcher)
     private var draftStore: ThreadDraftStore = draftStore
     private val previousPrompts = mutableMapOf<String, String>()
     private var liveChecksJob: Job? = null
@@ -184,7 +188,7 @@ class PullRequestDetailViewModel(
     fun requestConfirmApproveWorkflows() = _state.value.detail?.let { pr -> _state.update { it.copy(pendingConfirmation = PullRequestConfirmations.approveWorkflows(pr)) } }
     fun requestConfirmMerge(action: PullRequestAction, method: PullRequestMergeMethod?) =
         PullRequestConfirmations.merge(_state.value, action, method)?.let { c -> _state.update { it.copy(pendingConfirmation = c) } }
-    fun dismissConfirmation() = _state.update { it.copy(pendingConfirmation = null) }
+    fun dismissConfirmation() = _state.update { it.copy(pendingConfirmation = null, pendingForgeAction = null) }
     fun dismissAlert() = _state.update { it.copy(alert = null) }
 
     fun confirmPendingAction() {
@@ -209,10 +213,7 @@ class PullRequestDetailViewModel(
                 val curTarget = activeTarget
                 val result = coreClient.runPullRequestAction(
                     PullRequestActionInput(
-                        ref = curTarget.ref,
-                        action = action,
-                        headSha = pr.headSha,
-                        updateMethod = updateMethod,
+                        curTarget.ref, action, headSha = pr.headSha.takeIf { action in HEAD_BOUND_ACTIONS }, updateMethod = updateMethod,
                     ),
                 )
                 _state.update { it.copy(actionBusy = false) }
@@ -245,7 +246,7 @@ class PullRequestDetailViewModel(
                     PullRequestActionInput(
                         ref = curTarget.ref,
                         action = action,
-                        headSha = pr.headSha,
+                        headSha = pr.headSha.takeIf { action in HEAD_BOUND_ACTIONS },
                         mergeMethod = if (action == PullRequestAction.DISABLE_AUTO_MERGE) null else method,
                     ),
                 )

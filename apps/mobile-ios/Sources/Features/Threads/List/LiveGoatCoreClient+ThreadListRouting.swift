@@ -15,10 +15,21 @@ protocol ThreadListRoutingClient: Sendable {
     /// A subscription lives only as long as the socket it was sent on. Nil for a machine without one, like a relayed peer.
     func liveSocketID(environmentID: String) -> String?
     func groupRoute(threadID: String) -> ThreadGroupRoute?
+    /// What the list reads from host answers; nil before the live client is up.
+    var listFacts: LiveThreadListFacts? { get }
+    func contextUsage(threadID: String) -> ThreadCardUsage?
+    func hasActiveRun(threadID: String) -> Bool
 }
 
 extension LiveGoatCoreClient: ThreadListRoutingClient {
     func liveSocketID(environmentID: String) -> String? { lock.withLock { socketIDByEnv[environmentID] } }
+    var listFacts: LiveThreadListFacts? { frames.threadList.facts }
+    func contextUsage(threadID: String) -> ThreadCardUsage? {
+        frames.threadList.lifecycleRecord(forScopedID: threadID)?.contextUsage
+    }
+    func hasActiveRun(threadID: String) -> Bool {
+        frames.threadList.lifecycleRecord(forScopedID: threadID)?.hasActiveRun ?? false
+    }
 
     func groupRoute(threadID: String) -> ThreadGroupRoute? {
         frames.threadList.lifecycleRecord(forScopedID: threadID).map { record in
@@ -33,13 +44,19 @@ extension LiveGoatCoreClient: ThreadListRoutingClient {
 
 extension CutoverGatedGoatCoreClient: ThreadListRoutingClient {
     private var routing: (any ThreadListRoutingClient)? { readyForwardingTarget as? any ThreadListRoutingClient }
+    func hasActiveRun(threadID: String) -> Bool { routing?.hasActiveRun(threadID: threadID) ?? false }
     func liveSocketID(environmentID: String) -> String? { routing?.liveSocketID(environmentID: environmentID) }
     func groupRoute(threadID: String) -> ThreadGroupRoute? { routing?.groupRoute(threadID: threadID) }
+    var listFacts: LiveThreadListFacts? { routing?.listFacts }
+    func contextUsage(threadID: String) -> ThreadCardUsage? { routing?.contextUsage(threadID: threadID) }
 }
 
 extension DeferredLiveGoatCoreClient: ThreadListRoutingClient {
     /// Drawing a row must not start the live client.
     private var routing: (any ThreadListRoutingClient)? { resolvedClientIfReady() as? any ThreadListRoutingClient }
+    func hasActiveRun(threadID: String) -> Bool { routing?.hasActiveRun(threadID: threadID) ?? false }
     func liveSocketID(environmentID: String) -> String? { routing?.liveSocketID(environmentID: environmentID) }
     func groupRoute(threadID: String) -> ThreadGroupRoute? { routing?.groupRoute(threadID: threadID) }
+    var listFacts: LiveThreadListFacts? { routing?.listFacts }
+    func contextUsage(threadID: String) -> ThreadCardUsage? { routing?.contextUsage(threadID: threadID) }
 }

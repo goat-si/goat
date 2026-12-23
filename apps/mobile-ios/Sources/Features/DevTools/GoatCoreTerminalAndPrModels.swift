@@ -93,6 +93,31 @@ public struct TerminalOutputLine: Identifiable, Sendable, Equatable, Hashable {
     }
 }
 
+/// What the program in a terminal reports about itself (`TerminalProgramState`, `crates/goat2-contracts/src/terminal.rs`).
+public struct TerminalProgramState: Sendable, Equatable, Hashable {
+    public enum Kind: String, Sendable, Equatable, Hashable { case idle, working, done, blocked, error }
+
+    public let kind: Kind
+    public let title: String?
+    public let message: String?
+
+    public init(kind: Kind, title: String? = nil, message: String? = nil) {
+        self.kind = kind
+        self.title = title
+        self.message = message
+    }
+
+    /// Nil for a state this build does not know.
+    init?(wire: [String: Any]) {
+        guard let kind = (wire["state"] as? String).flatMap(Kind.init(rawValue:)) else { return nil }
+        func text(_ key: String) -> String? {
+            let value = (wire[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return value.isEmpty ? nil : value
+        }
+        self.init(kind: kind, title: text("title"), message: text("message"))
+    }
+}
+
 public struct TerminalSessionItem: Identifiable, Sendable, Equatable, Hashable {
     public var id: String { sessionID }
     public let sessionID: String
@@ -107,6 +132,9 @@ public struct TerminalSessionItem: Identifiable, Sendable, Equatable, Hashable {
     public let reconnectGeneration: UInt64
     public let cursor: TerminalCursor
     public let outputLines: [TerminalOutputLine]
+    /// Set by the Terminals list. The host sends it only to a terminal's subscribers, so it is nil for a terminal this
+    /// phone has not opened.
+    public var programState: TerminalProgramState?
 
     public init(
         sessionID: String,

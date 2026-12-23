@@ -749,6 +749,7 @@ async fn p3d_fcm_includes_opaque_routing_in_data() {
         thread_id: "thr_456".into(),
         bot_id: "main".into(),
         environment_id: "node_xyz".into(),
+        ..PushMessage::default()
     };
     assert_eq!(fx.send(&m).await, Delivery::Delivered);
     let data = fx.sends()[0].json()["message"]["data"].clone();
@@ -779,6 +780,47 @@ async fn p3d_fcm_dismiss_is_data_only() {
             "android": {"priority": "NORMAL", "ttl": "3600s", "collapse_key": "goat-dismiss:thread-1"},
         }})
     );
+}
+
+fn sealed(op: &str, badge: Option<i64>) -> PushMessage {
+    PushMessage {
+        event_id: "evt-1".into(),
+        badge,
+        ttl: Duration::from_secs(3600),
+        collapse_id: "0123456789abcdef0123456789abcdef".into(),
+        sealed: Some(crate::extensions::push::sealed::SealedEnvelope {
+            device_id: "dev-1".into(),
+            v: 1,
+            kid: "AAECAwQFBgcICQoLDA0ODw".into(),
+            ep: 1,
+            seq: 42,
+            op: op.into(),
+            collapse_token: "0123456789abcdef0123456789abcdef".into(),
+            ct: "A".repeat(2752),
+        }),
+        ..PushMessage::default()
+    }
+}
+
+#[tokio::test]
+async fn sealed_push_fcm_is_data_only() {
+    let fx = Fixture::ok().await;
+    for (op, priority) in [("alert", "HIGH"), ("clear", "NORMAL")] {
+        // A clear's badge is for iOS; Android reads it from the sealed payload.
+        let m = sealed(op, (op == "clear").then_some(2));
+        assert_eq!(fx.send(&m).await, Delivery::Delivered);
+        let sent = fx.sends().last().unwrap().json();
+        assert_eq!(
+            sent,
+            json!({"message": {
+                "token": TOKEN,
+                "data": {"goat_seal_v": "1", "goat_seal_kid": "AAECAwQFBgcICQoLDA0ODw", "goat_seal_ep": "1",
+                    "goat_seal_seq": "42", "goat_seal_op": op, "goat_seal_c": "0123456789abcdef0123456789abcdef",
+                    "goat_seal_ct": "A".repeat(2752)},
+                "android": {"priority": priority, "ttl": "3600s", "collapse_key": "0123456789abcdef0123456789abcdef"},
+            }})
+        );
+    }
 }
 
 mod setup;

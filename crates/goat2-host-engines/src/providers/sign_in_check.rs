@@ -98,6 +98,8 @@ struct Reading {
     epoch: u64,
     account: Account,
     siblings: HashMap<String, (u64, Account)>,
+    /// The usage epoch of every sibling when the host looked for the ones to ask.
+    sibling_epochs: HashMap<String, u64>,
 }
 
 fn is_open(state: &State, instance_id: &str, flow_id: Option<&str>) -> bool {
@@ -164,6 +166,19 @@ fn duplicate_of<'a>(
         });
         theirs.is_some_and(|theirs| same_account(&own.driver, account.sign_in(), theirs))
     })
+}
+
+/// Whether a sibling nobody can name now may have signed in since the reading. The default entry does so without a check
+/// of its own; one that is being checked compares with this one.
+fn sibling_moved(state: &State, own: &ProviderInstance, reading: &Reading) -> bool {
+    let account = reading.account.sign_in();
+    same_account(&own.driver, account, account)
+        && siblings(state, own).any(|sibling| {
+            let id = sibling.instance_id.as_str();
+            known_account(state, sibling).is_none()
+                && !state.sign_in_checks.running.contains_key(id)
+                && reading.sibling_epochs.get(id) != Some(&epoch_of(state, id))
+        })
 }
 
 fn ended_state(
@@ -519,6 +534,7 @@ impl Providers {
             epoch,
             account,
             siblings: HashMap::new(),
+            sibling_epochs: HashMap::new(),
         };
         // An account without a name, or without the id it needs, compares with nothing, itself included.
         let account = &reading.account;
@@ -530,6 +546,9 @@ impl Providers {
             if duplicate_of(&state, &own, &reading.account, &reading.siblings).is_some() {
                 return Some(reading);
             }
+            reading.sibling_epochs = siblings(&state, &own)
+                .map(|s| (s.instance_id.clone(), epoch_of(&state, &s.instance_id)))
+                .collect();
             siblings(&state, &own)
                 .filter(|s| known_account(&state, s).is_none())
                 .filter(|s| !state.sign_in_checks.running.contains_key(&s.instance_id))
@@ -554,8 +573,8 @@ impl Providers {
         Some(reading)
     }
 
-    /// Stores how the flow ends, with both gates held. False when the entry changed since the reading, so who is signed
-    /// in has to be read again; on the last reading that is accepted as an account nobody named.
+    /// Stores how the flow ends, with both gates held. False when the entry or a sibling changed since the reading, so
+    /// who is signed in has to be read again; on the last reading that is accepted as an account nobody named.
     async fn end_checked(
         &self,
         host: &dyn ProvidersHost,
@@ -578,6 +597,9 @@ impl Providers {
             let sibling = current
                 .then(|| duplicate_of(s, &own, &reading.account, &reading.siblings).cloned())
                 .flatten();
+            if sibling.is_none() && !last && sibling_moved(s, &own, &reading) {
+                return false;
+            }
             match sibling {
                 Some(sibling) => {
                     if let Some(check) = s.sign_in_checks.running.get_mut(id) {

@@ -55,6 +55,7 @@ import si.goat.mobile.features.settings.SettingsActions
 import si.goat.mobile.features.settings.SettingsDeletionStep
 import si.goat.mobile.features.settings.SettingsRoute
 import si.goat.mobile.features.settings.SettingsTarget
+import si.goat.mobile.features.settings.localizedSettingsText
 
 internal enum class AccountDeletionStepTone { DONE, IN_PROGRESS, FAILED, SKIPPED, PENDING }
 
@@ -297,7 +298,7 @@ internal fun AccountPendingDeletionRecoveryCard(
                     modifier = Modifier.size(18.dp),
                 )
                 Text(
-                    text = AccountRecoveryLogic.pendingTitle(inFlight, locale),
+                    text = localizedSettingsText(AccountRecoveryLogic.pendingTitle(inFlight, locale)),
                     style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
                     color = colors.danger,
                     modifier = Modifier.weight(1f),
@@ -319,7 +320,7 @@ internal fun AccountPendingDeletionRecoveryCard(
                                 .background(colors.danger),
                         )
                         Text(
-                            text = AccountRecoveryLogic.pendingBadge(inFlight, locale),
+                            text = localizedSettingsText(AccountRecoveryLogic.pendingBadge(inFlight, locale)),
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                             color = colors.danger,
                         )
@@ -328,7 +329,7 @@ internal fun AccountPendingDeletionRecoveryCard(
             }
 
             Text(
-                text = AccountRecoveryLogic.pendingDetail(inFlight, locale),
+                text = localizedSettingsText(AccountRecoveryLogic.pendingDetail(inFlight, locale)),
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.foregroundMuted,
             )
@@ -371,7 +372,7 @@ internal fun AccountPendingDeletionRecoveryCard(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        text = AccountRecoveryLogic.recoveryStepsTitle(locale),
+                        text = localizedSettingsText(AccountRecoveryLogic.recoveryStepsTitle(locale)),
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = colors.foreground,
                     )
@@ -392,7 +393,7 @@ internal fun AccountPendingDeletionRecoveryCard(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
-                        text = errorText,
+                        text = localizedSettingsText(errorText),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.danger,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -403,7 +404,7 @@ internal fun AccountPendingDeletionRecoveryCard(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (actions.canOpen(deleteTarget)) {
                     val retryEnabled = !inFlight
-                    val retryLabel = AccountRecoveryLogic.retryActionLabel(inFlight, locale)
+                    val retryLabel = localizedSettingsText(AccountRecoveryLogic.retryActionLabel(inFlight, locale))
                     Surface(
                         color = colors.dangerSurface,
                         shape = boxShape,
@@ -453,7 +454,7 @@ internal fun AccountPendingDeletionRecoveryCard(
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        text = AccountRecoveryLogic.refreshActionLabel(locale),
+                        text = localizedSettingsText(AccountRecoveryLogic.refreshActionLabel(locale)),
                         color = colors.foreground,
                     )
                 }
@@ -508,15 +509,20 @@ private fun RecoveryStepRow(step: SettingsDeletionStep, locale: Locale) {
             )
         }
         Text(
-            text = AccountRecoveryLogic.stepLabel(step.step, locale),
+            text = localizedSettingsText(AccountRecoveryLogic.stepLabel(step.step, locale)),
             style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium),
             color = colors.foreground,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
+        // "Status · detail": only the status word is ours, the detail comes from the computer.
+        val statusText = AccountRecoveryLogic.stepStatusText(step, locale)
+        val detail = step.detail?.trim().orEmpty()
+        val status = if (detail.isEmpty()) statusText else statusText.removeSuffix(" \u00b7 $detail")
+        val suffix = statusText.removePrefix(status)
         Text(
-            text = AccountRecoveryLogic.stepStatusText(step, locale),
+            text = localizedSettingsText(status) + suffix,
             style = MaterialTheme.typography.bodySmall.copy(
                 fontSize = 12.sp,
                 fontWeight = if (tone == AccountDeletionStepTone.FAILED) FontWeight.SemiBold else FontWeight.Normal,
@@ -540,7 +546,7 @@ internal fun AccountPlanBillingCard(account: SettingsAccountState) {
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
-            text = summary.sectionTitle,
+            text = localizedSettingsText(summary.sectionTitle),
             style = MaterialTheme.typography.labelLarge,
             color = colors.foregroundMuted,
             modifier = Modifier.padding(horizontal = 8.dp),
@@ -564,7 +570,7 @@ internal fun AccountPlanBillingCard(account: SettingsAccountState) {
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
-                        text = summary.tierHeadline,
+                        text = localizedSettingsText(summary.tierHeadline),
                         style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
                         color = colors.foreground,
                         modifier = Modifier.weight(1f),
@@ -575,7 +581,7 @@ internal fun AccountPlanBillingCard(account: SettingsAccountState) {
                         border = BorderStroke(GoatLayout.HairlineWidth, colors.border),
                     ) {
                         Text(
-                            text = summary.tierBadge,
+                            text = localizedSettingsText(summary.tierBadge),
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                             color = colors.foreground,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
@@ -589,32 +595,32 @@ internal fun AccountPlanBillingCard(account: SettingsAccountState) {
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
-                        text = summary.relayStatusLabel,
+                        text = localizedSettingsText(summary.relayStatusLabel),
                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
                         color = colors.foregroundMuted,
                     )
                     Text(
-                        text = summary.relayStatusValue,
+                        text = localizedSettingsText(summary.relayStatusValue),
                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium),
                         color = colors.foreground,
                     )
                 }
                 summary.activeRunsNote?.let { note ->
                     Text(
-                        text = note,
+                        text = localizedSettingsText(note),
                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
                         color = colors.foregroundMuted,
                     )
                 }
                 summary.deletionHoldNote?.let { hold ->
                     Text(
-                        text = hold,
+                        text = localizedSettingsText(hold),
                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
                         color = colors.danger,
                     )
                 }
                 Text(
-                    text = summary.billingNote,
+                    text = localizedSettingsText(summary.billingNote),
                     style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
                     color = colors.foregroundMuted,
                 )

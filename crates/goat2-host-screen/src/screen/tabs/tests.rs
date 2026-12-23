@@ -341,6 +341,8 @@ async fn golden_single_cell_e2e_open_observe_type_press_wait_screenshot() {
             "open",
             "observe",
             "type_text",
+            // Typing may have submitted something: the press asks where the tab is first.
+            "status",
             "press_key",
             "wait_for",
             "screenshot"
@@ -516,6 +518,8 @@ async fn all_remaining_wired_tab_ops_reach_desktop_with_expected_shapes() {
             "scroll",
             "status",
             "set_value",
+            // The field may submit itself, so the next call that acts asks where the tab is.
+            "status",
             "drag",
             "select_text",
             "verify_state",

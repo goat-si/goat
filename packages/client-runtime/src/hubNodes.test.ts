@@ -1,9 +1,8 @@
-import { EnvironmentId, ThreadId } from "@goat2/contracts";
+import { ThreadId } from "@goat2/contracts";
 import * as Cause from "effect/Cause";
 import { RpcClientError } from "effect/rpc";
 import { describe, expect, it } from "vite-plus/test";
 import {
-  disposableRouteRefusal,
   hubDeviceAccess,
   hubNodeClassView,
   isHubNodesUnsupportedError,
@@ -46,28 +45,6 @@ describe("hubNodeClassView", () => {
         "Attached by a person · left Pen for 2h · Conflict: another record has the same SSH host key; the hub reaches it by another route than its Pen alias",
     });
     expect(hubNodeClassView(undefined, now)).toBeUndefined();
-  });
-});
-
-describe("disposableRouteRefusal", () => {
-  it("refuses another route to a saved environment the hub reaches as a disposable machine, and leaves a kept one alone", () => {
-    const machineClass = {
-      class: "disposable",
-      attachId: "a-1",
-      state: "linked",
-      stateSince: "2026-11-14T10:00:00.000Z",
-      provisioner: { kind: "person" as const },
-      penMember: true,
-      conflicts: [],
-    };
-    const nodes = [
-      { environmentId: EnvironmentId.make("env-cc"), label: "cc-07", machineClass },
-      { environmentId: EnvironmentId.make("env-box"), label: "box" },
-    ];
-    expect(disposableRouteRefusal(nodes, EnvironmentId.make("env-cc"))).toContain(
-      "cc-07 is a disposable machine",
-    );
-    expect(disposableRouteRefusal(nodes, EnvironmentId.make("env-box"))).toBeUndefined();
   });
 });
 

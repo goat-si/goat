@@ -5,7 +5,11 @@ import java.util.Locale
 import kotlin.math.pow
 import si.goat.mobile.features.settings.notifications.SettingsAgentAlertScope
 import si.goat.mobile.features.settings.bot.SettingsChannelStatus
+import si.goat.mobile.features.settings.bot.SettingsActionClass
+import si.goat.mobile.features.settings.bot.SettingsApprovalScope
+import si.goat.mobile.features.settings.bot.SettingsBotAlerts
 import si.goat.mobile.features.settings.bot.SettingsConnectorApprovalKind
+import si.goat.mobile.features.settings.bot.SettingsConnectorGrant
 import si.goat.mobile.features.settings.notifications.SettingsKeyboardPrefs
 import si.goat.mobile.features.settings.bot.SettingsModelChoice
 import si.goat.mobile.features.settings.pages.SettingsVoiceEnvironmentState
@@ -265,7 +269,9 @@ data class SettingsGoatBotPrefs(
     val channelsHome: ChannelsHomeComputer? = null,
     val modelProvider: String = "",
     val modelChoices: List<SettingsModelChoice> = emptyList(),
-    val sessionRouting: Boolean = true,
+    /** Null while the computer has not said. */
+    val fastReplies: Boolean? = null,
+    val alerts: SettingsBotAlerts? = null,
     val backupModelsSupported: Boolean = true,
     val canEditProfile: Boolean = true,
     val canManageMembers: Boolean = true,
@@ -293,6 +299,14 @@ enum class SettingsConnectorStatus(val label: String) {
     CONNECTED("Connected"),
     ACTIVE("Active"),
     DISABLED("Disabled"),
+    INSTALLING("Installing"),
+    FAILED("Failed"),
+    EXPIRED("Expired"),
+    REFUSED("Refused"),
+    UNREACHABLE("Unreachable"),
+    DEGRADED("Degraded"),
+    STOPPED("Stopped"),
+    UNKNOWN("Unknown"),
 }
 
 enum class SettingsConnectorAccess(val label: String) { OFF("Off"), READ("Read"), READ_WRITE("Read & Write") }
@@ -305,6 +319,9 @@ data class SettingsConnector(
     val enabled: Boolean = status != SettingsConnectorStatus.DISABLED,
     val healthDetail: String? = null,
     val oauthSupported: Boolean = false,
+    val signedIn: Boolean = false,
+    /** False when the computer did not say what the selected bot may do, so no level is shown as chosen. */
+    val accessKnown: Boolean = true,
 )
 
 data class SettingsConnectorApproval(
@@ -330,6 +347,13 @@ data class SettingsConnectorApproval(
     val readToolCount: Int = 0,
     val writeToolCount: Int = 0,
     val externalSendToolCount: Int = 0,
+    val accountId: String = "",
+    val target: String? = null,
+    val actionClass: SettingsActionClass? = null,
+    /** Why the computer held the action, as its wire value. */
+    val heldReason: String = "",
+    val allowedScopes: Set<SettingsApprovalScope> = emptySet(),
+    val expiresAtMs: Long? = null,
 )
 
 data class SettingsScheduledTask(val id: String, val title: String, val scheduleLabel: String, val enabled: Boolean)
@@ -633,6 +657,11 @@ data class SettingsSuiteSnapshot(
     val channels: List<SettingsChannel> = emptyList(),
     val connectors: List<SettingsConnector> = emptyList(),
     val connectorApprovals: List<SettingsConnectorApproval> = emptyList(),
+    val connectorGrants: List<SettingsConnectorGrant> = emptyList(),
+    /** The bot whose access the connectors show. */
+    val connectorBotId: String? = null,
+    /** False for a computer behind another one: connector requests would reach that other computer instead. */
+    val connectorsReachable: Boolean = true,
     val scheduledTasks: List<SettingsScheduledTask> = emptyList(),
     val providers: List<SettingsProviderAccount> = emptyList(),
     val server: SettingsServerControls = SettingsServerControls(),

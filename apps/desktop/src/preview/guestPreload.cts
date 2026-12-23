@@ -1,7 +1,7 @@
 // Sandboxed preload injected into every embedded browser <webview> guest (enforced in main.ts via
 // will-attach-webview). Channel names are inlined because a sandboxed preload may require only
-// electron; preview/guestPreload.test.ts verifies they match GuestProtocol.ts.
-const { contextBridge, ipcRenderer, webFrame } = require("electron") as typeof import("electron");
+// electron (its own modules are bundled in); preview/guestPreload.test.ts verifies they match GuestProtocol.ts.
+const { contextBridge, ipcRenderer } = require("electron") as typeof import("electron");
 
 const HUMAN_INPUT_CHANNEL = "preview:human-input";
 const POINTER_DOWN_HOST_CHANNEL = "preview:pointer-down";
@@ -17,45 +17,9 @@ const ELEMENT_PICKED_CHANNEL = "preview:element-picked";
 const ANNOTATION_CAPTURED_CHANNEL = "preview:annotation-captured";
 const ANNOTATION_THEME_CHANNEL = "preview:annotation-theme";
 const ANNOTATION_SEND_ENABLED_CHANNEL = "preview:annotation-send-enabled";
-const PREVIEW_SYNC_PROMPT_CHANNEL = "preview:sync-prompt";
 
-// Restore synchronous window.prompt() in guest <webview> (Electron overwrites it to throw).
-const installSyncPromptBridge = (): void => {
-  if (typeof contextBridge?.exposeInMainWorld !== "function" || typeof ipcRenderer?.sendSync !== "function") return;
-  const promptBridge = (message?: unknown, defaultText?: unknown): string | null => {
-    const res: unknown = ipcRenderer.sendSync(PREVIEW_SYNC_PROMPT_CHANNEL, {
-      message: message === undefined ? "" : String(message),
-      defaultPromptText: defaultText === undefined ? "" : String(defaultText),
-    });
-    return typeof res === "string" ? res : null;
-  };
-  const expose = (): void => {
-    try {
-      contextBridge.exposeInMainWorld("prompt", promptBridge);
-    } catch {
-      // Ignore if contextIsolation is disabled or prompt cannot be bound.
-    }
-  };
-  if (typeof webFrame?.executeJavaScript === "function") {
-    try {
-      const deleted = webFrame.executeJavaScript("try { delete window.prompt; } catch {}");
-      try {
-        contextBridge.exposeInMainWorld("prompt", promptBridge);
-        return;
-      } catch {
-        // Retry once executeJavaScript completes if delete ran asynchronously.
-      }
-      if (deleted && typeof (deleted as Promise<unknown>).then === "function") {
-        void (deleted as Promise<unknown>).then(expose, expose);
-      }
-      return;
-    } catch {
-      // Fall through to direct expose.
-    }
-  }
-  expose();
-};
-installSyncPromptBridge();
+// Restore synchronous window.prompt() in the guest <webview> (Electron makes it throw).
+(require("./syncPromptBridge.ts") as typeof import("./syncPromptBridge.ts")).installSyncPromptBridge({ contextBridge, ipcRenderer });
 
 const COMPOSITION_KEEPALIVE_MS = 250;
 const WHEEL_KEEPALIVE_MS = 150;

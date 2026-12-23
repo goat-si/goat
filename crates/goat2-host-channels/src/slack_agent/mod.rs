@@ -9,6 +9,7 @@
 //!   with the GOAT icon, or `<name>: ` before the text without `chat:write.customize`.
 
 pub mod cards;
+pub mod live;
 pub mod ops;
 
 use std::collections::{HashMap, HashSet};
@@ -28,10 +29,6 @@ pub const COALESCE: Duration = Duration::from_millis(400);
 pub const WATCH_IDLE: Duration = Duration::from_secs(120);
 /// How long a finished stream waits for the line of its run that repeats it.
 pub const STREAMED_KEEP_MS: u64 = 24 * 60 * 60 * 1000;
-/// Slack drops an Assistant status after two minutes: it is set again before that.
-pub const STATUS_REFRESH: Duration = Duration::from_secs(90);
-/// The Assistant thread status line and its rotating loading messages.
-pub const LOADING_MESSAGES: [&str; 3] = ["Thinking…", "Working on it…", "Wrapping up…"];
 /// v1 SlackChannelAdapter.ts:295 SLACK_GOAT_ICON (verbatim).
 pub const GOAT_ICON: &str = "https://raw.githubusercontent.com/goat-si/goat/3afb4afcc06deb0e7702ac843187f6e6cafec975/apps/web/public/icon-192x192.png";
 /// Button action ids of a request card. Option buttons are numbered (`goat_request_option_1`,
@@ -84,6 +81,20 @@ pub struct Target {
 }
 
 impl Target {
+    /// A channel alone, for calls about a message in it.
+    pub(crate) fn channel(connection_id: &str, channel_id: &str) -> Self {
+        Self {
+            connection_id: connection_id.to_owned(),
+            team_id: String::new(),
+            channel_id: channel_id.to_owned(),
+            user_id: String::new(),
+            message_ts: String::new(),
+            inbound_thread_ts: None,
+            is_dm: false,
+            conversation_thread_ts: None,
+        }
+    }
+
     /// The thread a status, stream or card goes to: the conversation's root in a channel, the
     /// message's own thread in a DM (an agent or Assistant thread). None = a plain DM message,
     /// which Slack cannot stream into.
@@ -120,13 +131,8 @@ pub struct ThreadState {
     pub target: Option<Target>,
     /// A bound bot's name (none for the main bot): the replies' `username`.
     pub bot_name: Option<String>,
-    /// The bot works on the conversation (a run started and has not finished).
-    pub want_busy: bool,
-    pub shown: Shown,
-    /// Counts the statuses shown, so a refresh loop ends when its status is not the one shown.
-    pub shown_epoch: u64,
-    /// One status change at a time per conversation.
-    pub ops: Arc<tokio::sync::Mutex<()>>,
+    /// Whom the progress of a run nobody asked for in Slack is written for.
+    pub(crate) reader: Option<live::Reader>,
     /// A Slack stream of this conversation is open or being stopped: the outbox scan waits.
     pub stream_active: bool,
     pub watching: bool,
@@ -167,8 +173,6 @@ impl From<&Card> for SlackPostedCard {
 #[derive(Default)]
 pub struct AgentInner {
     pub threads: HashMap<String, ThreadState>,
-    /// The live progress message of each conversation ([crate::slack::progress]).
-    pub progress: crate::slack::progress::ProgressBook,
     /// Connections whose workspace cannot stream (not_allowed, missing_scope, ...).
     pub no_stream: HashSet<String>,
     /// Connections without chat:write.customize: a bound bot's name goes before the text.
@@ -327,6 +331,29 @@ pub fn plan(records: &[SlackStreamedText], lines: &[ReplyLine]) -> Vec<Option<(i
         .collect()
 }
 
+/// What the outbox still has to post: each line (by its index) without what a stream already shows, and the stream
+/// records that covered one.
+pub fn unshown(
+    records: &[SlackStreamedText],
+    lines: &[ReplyLine],
+) -> (Vec<(usize, String)>, Vec<i64>) {
+    let (mut queue, mut consumed) = (Vec::new(), Vec::new());
+    for (index, (line, cover)) in lines.iter().zip(plan(records, lines)).enumerate() {
+        let left = match cover {
+            Some((record, how)) => {
+                consumed.push(record);
+                match how {
+                    Covered::All => None,
+                    Covered::Rest(rest) => Some(rest),
+                }
+            }
+            None => Some(line.text.clone()),
+        };
+        queue.extend(left.map(|text| (index, text)));
+    }
+    (queue, consumed)
+}
+
 impl AgentState {
     pub fn lock(&self) -> std::sync::MutexGuard<'_, AgentInner> {
         self.inner.lock().unwrap_or_else(|p| p.into_inner())
@@ -367,6 +394,13 @@ impl AgentState {
         self.lock().no_customize.insert(connection_id.to_owned());
     }
 
+    /// The connection was set up again, perhaps with more scopes: Slack is asked anew.
+    pub fn forget_refusals(&self, connection_id: &str) {
+        let mut inner = self.lock();
+        inner.no_stream.remove(connection_id);
+        inner.no_customize.remove(connection_id);
+    }
+
     pub fn stream_ok(&self, connection_id: &str) -> bool {
         !self.lock().no_stream.contains(connection_id)
     }
@@ -394,14 +428,6 @@ impl AgentState {
             .threads
             .get(thread_id)
             .and_then(|t| t.target.clone())
-    }
-
-    pub fn shown(&self, thread_id: &str) -> Shown {
-        self.lock()
-            .threads
-            .get(thread_id)
-            .map(|t| t.shown.clone())
-            .unwrap_or_default()
     }
 
     pub fn card(&self, request_id: &str) -> Option<Card> {

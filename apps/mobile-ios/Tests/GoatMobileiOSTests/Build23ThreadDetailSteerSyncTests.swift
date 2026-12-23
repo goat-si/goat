@@ -381,7 +381,7 @@ extension Build23ThreadDetailSteerSyncTests {
         XCTAssertEqual(vm.syncLabel(locale: Self.en), "Loading messages…")
         await vm.load()
         XCTAssertNil(vm.syncLabel(locale: Self.en))
-        vm.turnControl.isSyncing = true
+        vm.opening.link = .syncing
         XCTAssertEqual(vm.syncLabel(locale: Self.en), "Syncing messages…")
         XCTAssertEqual(vm.syncLabel(locale: Self.ko), "메시지 동기화 중…")
     }
@@ -416,7 +416,7 @@ extension Build23ThreadDetailSteerSyncTests {
         XCTAssertGreaterThan(host.bridge.openedSockets.count, dials, "A pull dials now and does not wait for the retry timer")
         XCTAssertGreaterThan(calls.named("read_page").count, reads)
         XCTAssertFalse(vm.isMachineOffline)
-        XCTAssertFalse(vm.turnControl.isSyncing)
+        XCTAssertFalse(vm.opening.isRequesting)
     }
 
     func testPullToRefreshReplacesASocketThatStoppedAnswering() async throws {

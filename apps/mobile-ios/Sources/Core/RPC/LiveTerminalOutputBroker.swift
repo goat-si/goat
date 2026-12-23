@@ -206,12 +206,19 @@ final class LiveTerminalOutputBroker: @unchecked Sendable {
 
     func cancelSubscriptionWithoutClearingCursor(subID: String) { lock.withLock { subscriptionsBySubID.removeValue(forKey: subID) }?.sink.finish() }
 
-    func failSubscription(subID: String, environmentID: String, message: String) {
-        let removed = lock.withLock { () -> SubscriptionRecord? in
-            guard let ex = subscriptionsBySubID[subID], ex.environmentID == environmentID else { return nil }
-            subscriptionsBySubID.removeValue(forKey: subID); cursorByCompositeKey.removeValue(forKey: ex.compositeKey); return ex
+    /// A hub that lost the machine behind it ends the subscription with `remote_unreachable`. The terminal still runs there, so
+    /// the stream ends as a lost connection and keeps its cursor for the next attach. Every other error is final.
+    func failSubscription(subID: String, environmentID: String, message: String, code: String? = nil) {
+        let (removed, isOutage) = lock.withLock { () -> (SubscriptionRecord?, Bool) in
+            guard let ex = subscriptionsBySubID[subID], ex.environmentID == environmentID else { return (nil, false) }
+            // A caller that does not pass the code leaves the host's fixed sentence for it (goat2-host-ws panel_stream.rs).
+            let isOutage = code.map { $0 == "remote_unreachable" }
+                ?? (ex.remoteNodeID != nil && message.hasSuffix("is offline or unreachable"))
+            subscriptionsBySubID.removeValue(forKey: subID)
+            if !isOutage { cursorByCompositeKey.removeValue(forKey: ex.compositeKey) }
+            return (ex, isOutage)
         }
-        removed?.sink.finish(throwing: GoatCoreError.rpcFailure(message: message))
+        removed?.sink.finish(throwing: isOutage ? LiveTerminalStreamDisconnectError.transportDisconnected : GoatCoreError.rpcFailure(message: message))
     }
 
     func finishSession(subID: String? = nil, environmentID: String, sessionID: String) {

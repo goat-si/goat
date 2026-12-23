@@ -28,17 +28,24 @@ internal fun threadsHiddenUnderBots(
     threads: List<ThreadSummary>,
     metadataByThreadId: Map<String, ThreadListItemMetadata>,
     bots: List<BotSummary>,
-): Set<String> =
-    ThreadsBotVisibility.computeHiddenBotThreadIds(threads, metadataByThreadId, ThreadsBotVisibility.knownBotSessionKeys(bots))
+    showBotThreads: Boolean = false,
+): Set<String> = ThreadsBotVisibility.unlistedThreadIds(
+    threads = threads,
+    metaMap = metadataByThreadId,
+    knownBotSessions = ThreadsBotVisibility.knownBotSessionKeys(bots),
+    folded = ThreadsBotVisibility.collectRunningBotCodingThreads(threads, metadataByThreadId, null, null, emptyMap()),
+    showBotThreads = showBotThreads,
+)
 
 /** Finds the threads that a thread can move under. Built once per picker, because it indexes the whole list. */
 internal class ThreadParentRules(
     private val threads: List<ThreadSummary>,
     private val metadataByThreadId: Map<String, ThreadListItemMetadata>,
     bots: List<BotSummary> = emptyList(),
+    showBotThreads: Boolean = false,
 ) {
-    // The list hides a bot's conversations with everything under them, so a thread moved there would disappear.
-    private val hiddenThreadIds = threadsHiddenUnderBots(threads, metadataByThreadId, bots)
+    // A thread moved under one that the list does not show would disappear.
+    private val hiddenThreadIds = threadsHiddenUnderBots(threads, metadataByThreadId, bots, showBotThreads)
     private val byMachineAndId = threads.associateBy { it.environmentId to rawThreadIdOf(it.id) }
 
     fun candidatesFor(source: ThreadSummary): List<ThreadSummary> =
@@ -119,12 +126,13 @@ internal fun ThreadParentPicker(
     threads: List<ThreadSummary>,
     metadataByThreadId: Map<String, ThreadListItemMetadata>,
     bots: () -> List<BotSummary>,
+    showBotThreads: Boolean,
     onDismiss: () -> Unit,
     onPick: (source: ThreadListV2Entry.ThreadRow, parentThreadId: String) -> Unit,
 ) {
     if (source == null) return
-    val options = remember(source.thread, threads, metadataByThreadId) {
-        ThreadParentRules(threads, metadataByThreadId, bots()).candidatesFor(source.thread)
+    val options = remember(source.thread, threads, metadataByThreadId, showBotThreads) {
+        ThreadParentRules(threads, metadataByThreadId, bots(), showBotThreads).candidatesFor(source.thread)
             .map { ThreadPickerOption(id = it.id, title = it.title, subtitle = it.projectName) }
     }
     val ko = rememberGroupsKorean()

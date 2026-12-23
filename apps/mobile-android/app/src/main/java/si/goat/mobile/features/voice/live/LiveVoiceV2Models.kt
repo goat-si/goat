@@ -579,6 +579,8 @@ class LiveVoiceV2Error(
     val httpStatus: Int? = null,
     val retryAfterMs: Long? = null,
     val detail: String = defaultErrorDetail(code),
+    /** The computer only offers calls over WebRTC (ChatGPT sign-in or an OpenAI key), which this app cannot make yet. */
+    val needsWebRtc: Boolean = false,
 ) : Exception(detail) {
     override fun toString(): String =
         "LiveVoiceV2Error(code=${code.wireValue}, recoverable=$recoverable, httpStatus=$httpStatus)"

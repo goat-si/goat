@@ -16,7 +16,7 @@ internal data class RustMarkdownSpan(
     val utf16End: Long = 0L,
 )
 
-internal enum class RustRichMarkdownRunKind {
+enum class RustRichMarkdownRunKind {
     TEXT,
     CODE,
     SOFT_BREAK,
@@ -26,13 +26,13 @@ internal enum class RustRichMarkdownRunKind {
     DISPLAY_MATH,
 }
 
-internal enum class RustMarkdownLinkKind {
+enum class RustMarkdownLinkKind {
     INLINE,
     AUTOLINK,
     IMAGE,
 }
 
-internal data class RustRichMarkdownInlineRun(
+data class RustRichMarkdownInlineRun(
     val kind: RustRichMarkdownRunKind,
     val styleMask: Int = 0,
     val linkIndex: Int? = null,
@@ -42,7 +42,7 @@ internal data class RustRichMarkdownInlineRun(
     val displayUtf16End: Int = 0,
 )
 
-internal data class RustMarkdownLink(
+data class RustMarkdownLink(
     val kind: RustMarkdownLinkKind,
     val href: String,
     val title: String? = null,
@@ -51,12 +51,13 @@ internal data class RustMarkdownLink(
     val isBlocked: Boolean get() = blockedReason != null
 }
 
-internal data class RustRichMarkdownMathRange(
+data class RustRichMarkdownMathRange(
     val displayMode: Boolean,
     val tex: String,
 )
 
-internal data class RustRichMarkdownText(
+/** Inline text as the document parse read it: escapes resolved, links and styles in [runs]. */
+data class RustRichMarkdownText(
     val text: String,
     val runs: List<RustRichMarkdownInlineRun> = emptyList(),
     val links: List<RustMarkdownLink> = emptyList(),

@@ -57,6 +57,7 @@ pub async fn serve_peer_memory_connection(
         return;
     }
 
+    service.note_peer_session(&peer.node_id);
     if let Some(ref bound_dev) = expected_device_id {
         service.register_trusted_peer(bound_dev);
     }
@@ -189,6 +190,7 @@ pub async fn serve_peer_memory_connection(
                             break;
                         }
                     }
+                    Ok(SyncTrigger::PeerSession { .. }) => {}
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                         let actions = session.notify_local_write();
                         if !execute_actions(&mut socket, &service, &mut session, &peer, &mut batch_counter, actions).await {

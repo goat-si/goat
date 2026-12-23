@@ -142,18 +142,20 @@ impl PenLinks {
     /// Waiting on the local shared `DialGate` is bounded separately from the remote dial timeout
     /// so local gate saturation skips the probe cleanly without falsely marking a healthy peer
     /// `MachineState::GoatOff`.
+    ///
+    /// Returns whether the machine answered with its status, or None when this host never asked it.
     pub(super) async fn probe_unlinked_host_status(
         self: &Arc<Self>,
         pen_node_id: &str,
         device_id: &str,
-    ) {
+    ) -> Option<bool> {
         if self.stopped.load(Ordering::SeqCst)
             || self.bindings.node_of(device_id).as_deref() != Some(pen_node_id)
             || self.machine_enabled(device_id) != Some(true)
             || self.alerts.claimed(pen_node_id).is_some()
             || self.links.has_link(device_id)
         {
-            return;
+            return None;
         }
         let Ok(slot) = tokio::time::timeout(
             HOST_STATUS_RPC_TIMEOUT,
@@ -163,7 +165,7 @@ impl PenLinks {
         )
         .await
         else {
-            return;
+            return None;
         };
         if self.stopped.load(Ordering::SeqCst)
             || self.bindings.node_of(device_id).as_deref() != Some(pen_node_id)
@@ -171,15 +173,13 @@ impl PenLinks {
             || self.alerts.claimed(pen_node_id).is_some()
             || self.links.has_link(device_id)
         {
-            return;
+            return None;
         }
         let (target, member_gen, link_gen) = {
             let held = self.members.lock().unwrap_or_else(|p| p.into_inner());
-            let Some(m) = held.get(pen_node_id) else {
-                return;
-            };
+            let m = held.get(pen_node_id)?;
             if m.connected {
-                return;
+                return None;
             }
             (
                 ServiceTarget {
@@ -240,6 +240,11 @@ impl PenLinks {
                     .then_some(goat2_contracts::MachineLinkReason::Unreachable),
             },
         );
+        match result {
+            Ok(_) => Some(true),
+            Err(PeerStatusError::NotFound) => None,
+            Err(_) => Some(false),
+        }
     }
 
     pub(super) fn set_probe_link_status(

@@ -133,6 +133,8 @@ class WebGLRenderer {
       previous.snapshot.rows !== snapshot.rows ||
       previous.snapshot.cols !== snapshot.cols ||
       previous.selectionBackground !== paint.selectionBackground ||
+      // Selected text can take the theme's text color; the row hash only sees the cells.
+      !ghosttyColorsEqual(previous.snapshot.foreground, snapshot.foreground) ||
       !ghosttyColorsEqual(previous.snapshot.background, snapshot.background);
     if (resized || !previous) {
       canvas.width = width;

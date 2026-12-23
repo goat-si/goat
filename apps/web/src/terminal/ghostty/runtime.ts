@@ -19,25 +19,51 @@ type TypeLayouts = Readonly<Record<string, TypeLayout>>;
 
 const textDecoder = new TextDecoder();
 
-async function instantiateWasm(
-  response: Response,
-  imports: WebAssembly.Imports,
-): Promise<WebAssembly.WebAssemblyInstantiatedSource> {
+async function compileWasm(url: string, name: string): Promise<WebAssembly.Module> {
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`Unable to load ${name} (${response.status})`);
   const rawContentType = response.headers?.get("content-type")?.trim().toLowerCase() ?? "";
   if (
-    typeof WebAssembly.instantiateStreaming === "function" &&
+    typeof WebAssembly.compileStreaming === "function" &&
     rawContentType === "application/wasm"
   ) {
     const fallback = response.clone();
     try {
-      return await WebAssembly.instantiateStreaming(response, imports);
+      return await WebAssembly.compileStreaming(response);
     } catch {
-      return WebAssembly.instantiate(await fallback.arrayBuffer(), imports);
+      return WebAssembly.compile(await fallback.arrayBuffer());
     }
   }
-  return WebAssembly.instantiate(await response.arrayBuffer(), imports);
+  return WebAssembly.compile(await response.arrayBuffer());
 }
 
+interface GhosttyModules {
+  readonly main: WebAssembly.Module;
+  readonly writePty: WebAssembly.Module;
+}
+
+let modulesPromise: Promise<GhosttyModules> | null = null;
+
+/** Fetched and compiled once per page; every terminal gets its own instance of them. */
+function loadModules(): Promise<GhosttyModules> {
+  modulesPromise ??= Promise.all([
+    compileWasm(ghosttyWasmUrl, "libghostty-vt"),
+    compileWasm(ghosttyWritePtyWasmUrl, "the libghostty-vt PTY trampoline"),
+  ]).then(
+    ([main, writePty]) => ({ main, writePty }),
+    (error: unknown) => {
+      modulesPromise = null;
+      throw error;
+    },
+  );
+  return modulesPromise;
+}
+
+/**
+ * One instance of libghostty-vt, for one terminal. Its memory cannot grow above 64 MiB (the maximum is part of the
+ * binary, native/libghostty-vt/patches), so a hostile program exhausts or traps only its own terminal, and closing a
+ * terminal gives all of its memory back.
+ */
 export class GhosttyRuntime {
   readonly memory: WebAssembly.Memory;
   readonly layouts: TypeLayouts;
@@ -65,13 +91,7 @@ export class GhosttyRuntime {
   }
 
   static async load(): Promise<GhosttyRuntime> {
-    const [response, writePtyResponse] = await Promise.all([
-      fetch(ghosttyWasmUrl),
-      fetch(ghosttyWritePtyWasmUrl),
-    ]);
-    if (!response.ok) {
-      throw new Error(`Unable to load libghostty-vt (${response.status})`);
-    }
+    const modules = await loadModules();
     let runtime: GhosttyRuntime | undefined;
     let instance: WebAssembly.Instance | undefined;
     const imports = {
@@ -92,10 +112,9 @@ export class GhosttyRuntime {
         },
       },
     };
-    const result = await instantiateWasm(response, imports);
-    instance = result.instance;
-    runtime = new GhosttyRuntime(result.instance);
-    await runtime.installWritePtyTrampoline(writePtyResponse);
+    instance = await WebAssembly.instantiate(modules.main, imports);
+    runtime = new GhosttyRuntime(instance);
+    await runtime.installWritePtyTrampoline(modules.writePty);
     return runtime;
   }
 
@@ -243,12 +262,8 @@ export class GhosttyRuntime {
     }
   }
 
-  private async installWritePtyTrampoline(prefetched?: Response): Promise<void> {
-    const response = prefetched ?? (await fetch(ghosttyWritePtyWasmUrl));
-    if (!response.ok) {
-      throw new Error(`Unable to load the libghostty-vt PTY trampoline (${response.status})`);
-    }
-    const result = await instantiateWasm(response, {
+  private async installWritePtyTrampoline(module: WebAssembly.Module): Promise<void> {
+    const instance = await WebAssembly.instantiate(module, {
       env: {
         t3_write_pty: (_terminal: number, userdata: number, pointer: number, length: number) => {
           const writer = this.ptyWriters.get(userdata);
@@ -257,7 +272,7 @@ export class GhosttyRuntime {
         },
       },
     });
-    const trampoline = result.instance.exports.ghostty_write_pty;
+    const trampoline = instance.exports.ghostty_write_pty;
     const table = this.exports.__indirect_function_table;
     if (typeof trampoline !== "function" || !(table instanceof WebAssembly.Table)) {
       throw new Error("libghostty-vt did not expose its callback table");
@@ -268,14 +283,4 @@ export class GhosttyRuntime {
     table.set(index, trampoline);
     this.writePtyFunctionIndex = index;
   }
-}
-
-let runtimePromise: Promise<GhosttyRuntime> | null = null;
-
-export function loadGhosttyRuntime(): Promise<GhosttyRuntime> {
-  runtimePromise ??= GhosttyRuntime.load().catch((error) => {
-    runtimePromise = null;
-    throw error;
-  });
-  return runtimePromise;
 }

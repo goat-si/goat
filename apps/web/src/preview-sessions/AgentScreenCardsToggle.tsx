@@ -24,6 +24,7 @@ import {
 import { HintTooltip } from "../HintTooltip.tsx";
 import { threadKeyParts } from "../host/threadIdentity.ts";
 import { preloadStageMode } from "./stageModeSurfaces.ts";
+import { preloadPreviewSessionStack } from "./deferredPreviewSessionStack.ts";
 
 // One ref function per thread, so the stage button's availability flag is set once per mount (a new ref function each
 // render would clear and set it again on every commit). Counted, so a thread shown in two panes stays available until
@@ -156,7 +157,7 @@ export function AgentScreenCardsToggle({ threadId }: { readonly threadId: string
   const trackStageAvailable = stageAvailabilityRef(threadId);
   return <span className="flex shrink-0 items-center gap-1" data-agent-screen-controls="">
     {canStop && <HintTooltip label={stopHint} describe><button type="button" data-agent-screen-stop-all="" className="flex size-7 items-center justify-center rounded-lg text-destructive hover:bg-accent" aria-label={stopLabel} onClick={handleStopAll}><SquareIcon className="size-3.5 fill-current" /></button></HintTooltip>}
-    {(own.length > 0 || hasDevice) && <HintTooltip label={t(pressed ? "previewSessions.hide" : "previewSessions.show")}><button type="button" data-agent-screen-toggle="" className="flex size-7 items-center justify-center rounded-lg hover:bg-accent" aria-label={t("previewSessions.title")} aria-pressed={pressed} onClick={() => setShown(threadId, !pressed)}><ListIcon className="size-4" /></button></HintTooltip>}
+    {(own.length > 0 || hasDevice) && <HintTooltip label={t(pressed ? "previewSessions.hide" : "previewSessions.show")}><button type="button" data-agent-screen-toggle="" className="flex size-7 items-center justify-center rounded-lg hover:bg-accent" aria-label={t("previewSessions.title")} aria-pressed={pressed} onPointerEnter={preloadPreviewSessionStack} onFocus={preloadPreviewSessionStack} onClick={() => setShown(threadId, !pressed)}><ListIcon className="size-4" /></button></HintTooltip>}
     {(own.length > 0 || hasDevice) && <HintTooltip label={t(stageOpen ? "stage.exit" : "stage.enter")}><button type="button" data-stage-toggle="" ref={trackStageAvailable} className="flex size-7 items-center justify-center rounded-lg hover:bg-accent" aria-label={t("stage.enter")} aria-pressed={stageOpen} onPointerEnter={preloadStageMode} onFocus={preloadStageMode} onClick={() => setStage(threadId, !stageOpen)}><PresentationIcon className="size-4" /></button></HintTooltip>}
   </span>;
 }

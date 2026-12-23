@@ -7,7 +7,7 @@
     <string name="b22t_working">Working…</string>
     <string name="b22t_steer_refused">Couldn\'t steer now: %1$s</string>
     <string name="b22t_cut_off_by_steer">Cut off by a steer</string>
-    <string name="b22t_unconfirmed">The connection dropped before this computer confirmed the message.</string>
+    <string name="b22t_unconfirmed">The connection dropped before the computer confirmed the message.</string>
     <string name="b22t_unconfirmed_checking">Checking whether it arrived…</string>
     <string name="b22t_unconfirmed_not_found">This message isn\'t in the thread. Resend or discard it.</string>
     <string name="b22t_unconfirmed_check_failed">Couldn\'t reach the computer to check.</string>

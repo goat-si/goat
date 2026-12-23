@@ -52,6 +52,10 @@ pub fn filler(n: usize) -> Vec<LogEvent> {
 pub struct Counting {
     pub inner: LaneAStore,
     pub lines_read: AtomicUsize,
+    /// How often the whole card set was copied out.
+    pub card_copies: AtomicUsize,
+    /// The most lines one `read_after` handed out on each thread.
+    largest_reads: std::sync::Mutex<std::collections::HashMap<std::thread::ThreadId, usize>>,
     pub fail_fallback_appends: AtomicUsize,
     /// Runs once, right after the next `read_after` returned: a thread replaced between a
     /// reader's read and its decision.
@@ -61,9 +65,15 @@ pub struct Counting {
 
 impl Counting {
     pub fn open(dir: &std::path::Path) -> Self {
+        Self::over(LaneAStore::open(dir).unwrap().0)
+    }
+
+    pub fn over(inner: LaneAStore) -> Self {
         Counting {
-            inner: LaneAStore::open(dir).unwrap().0,
+            inner,
             lines_read: AtomicUsize::new(0),
+            card_copies: AtomicUsize::new(0),
+            largest_reads: Default::default(),
             fail_fallback_appends: AtomicUsize::new(0),
             after_read: std::sync::Mutex::new(None),
         }
@@ -72,6 +82,20 @@ impl Counting {
     /// Lines read since the last call.
     pub fn take_read(&self) -> usize {
         self.lines_read.swap(0, Ordering::SeqCst)
+    }
+
+    /// The most lines one `read_after` handed out on the calling thread since the last call.
+    pub fn take_largest_read_here(&self) -> usize {
+        self.largest_reads
+            .lock()
+            .unwrap()
+            .remove(&std::thread::current().id())
+            .unwrap_or(0)
+    }
+
+    /// Whole card set copies since the last call.
+    pub fn take_card_copies(&self) -> usize {
+        self.card_copies.swap(0, Ordering::SeqCst)
     }
 
     fn count(&self, n: usize) {
@@ -116,9 +140,19 @@ impl ThreadStore for Counting {
         self.inner.fold(id)
     }
     fn cards(&self) -> Vec<ThreadCard> {
+        self.card_copies.fetch_add(1, Ordering::SeqCst);
         self.inner.cards()
     }
+    fn any_card(&self, pred: &mut dyn FnMut(&ThreadCard) -> bool) -> bool {
+        self.inner.any_card(pred)
+    }
+    fn cards_where(&self, pred: &mut dyn FnMut(&ThreadCard) -> bool) -> Vec<ThreadCard> {
+        self.inner.cards_where(pred)
+    }
     fn cards_after(&self, after: Option<&CardCursor>) -> CardsAfter {
+        if after.is_none() {
+            self.card_copies.fetch_add(1, Ordering::SeqCst);
+        }
         self.inner.cards_after(after)
     }
     fn subscribe_cards(
@@ -159,6 +193,12 @@ impl ThreadStore for Counting {
     fn read_after(&self, id: &ThreadId, after: u64) -> StoreResult<Vec<LogLine>> {
         let lines = self.inner.read_after(id, after)?;
         self.count(lines.len());
+        self.largest_reads
+            .lock()
+            .unwrap()
+            .entry(std::thread::current().id())
+            .and_modify(|largest| *largest = lines.len().max(*largest))
+            .or_insert(lines.len());
         let hook = self.after_read.lock().unwrap().take();
         if let Some(hook) = hook {
             hook(&self.inner);

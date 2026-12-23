@@ -66,10 +66,7 @@ import si.goat.mobile.features.threads.WorktreeRemoveTarget
 import si.goat.mobile.features.threads.detail.ThreadExtendedControlsCodec
 import si.goat.mobile.features.threads.detail.ThreadExtendedControlsController
 import si.goat.mobile.features.threads.detail.ThreadExtendedControlsUi
-import si.goat.mobile.features.threads.list.ChannelAttentionKind
 import si.goat.mobile.features.threads.ThreadListStatus
-import si.goat.mobile.features.threads.list.LiveAttentionStrip
-import si.goat.mobile.features.threads.list.ThreadsAttentionRow
 import si.goat.mobile.features.threads.list.ThreadGroupCardInfo
 import si.goat.mobile.features.threads.list.ThreadGroupMemberInputSpec
 import si.goat.mobile.features.threads.list.ThreadGroupRole
@@ -532,49 +529,10 @@ class Beta20DeadRpcsRecoveryGroupsTest {
         assertEquals(1, parsedGroups!!.groups.size)
         assertEquals("tg_1", parsedGroups.groups.first().groupId)
         assertEquals(ThreadGroupRole.CHILD, parsedGroups.groups.first().members.first().role)
-
-        val attentionFrame = JSONObject()
-            .put("type", "attention")
-            .put("subId", "sub_2")
-            .put("gap", JSONObject().put("from", 5).put("to", 10))
-            .put(
-                "events",
-                JSONArray().put(
-                    JSONObject()
-                        .put("botId", "bot_1")
-                        .put("threadId", "thr_bot")
-                        .put("eventId", "evt_11")
-                        .put("sequence", 11)
-                        .put("kind", "approval")
-                        .put("generation", 2)
-                        .put("occurredAt", "2026-12-22T00:10:00Z")
-                        .put("botName", "Deploy Bot"),
-                ),
-            )
-        val parsedAttention = ThreadGroupsWireCodec.parseAttentionFrame(attentionFrame)
-        assertNotNull(parsedAttention)
-        assertEquals(5L, parsedAttention!!.gap?.from)
-        assertEquals(10L, parsedAttention.gap?.to)
-        assertEquals(ChannelAttentionKind.APPROVAL, parsedAttention.events.first().kind)
-        assertEquals("Deploy Bot", parsedAttention.events.first().botName)
-
-        // Invalid AttentionGap (from > to, missing to, or non-object) must fail closed.
-        val badGap = JSONObject()
-            .put("type", "attention")
-            .put("subId", "sub_2")
-            .put("gap", JSONObject().put("from", 12).put("to", 10))
-            .put("events", JSONArray())
-        assertNull(ThreadGroupsWireCodec.parseAttentionFrame(badGap))
-        val missingToGap = JSONObject()
-            .put("type", "attention")
-            .put("subId", "sub_2")
-            .put("gap", JSONObject().put("from", 1))
-            .put("events", JSONArray())
-        assertNull(ThreadGroupsWireCodec.parseAttentionFrame(missingToGap))
     }
 
     @Test
-    fun threadGroupsAndAttentionControllerSubscribesMutatesAndForceStops() = runTest {
+    fun threadGroupsControllerSubscribesMutatesAndForceStops() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val rpc = RecordingLiveViewRpc(dispatcher) { _, method, params, _ ->
             if (method == "orchestration_change") {
@@ -633,7 +591,7 @@ class Beta20DeadRpcsRecoveryGroupsTest {
 
         val controller = ThreadGroupsAndAttentionController(rpc, "env_local", this)
         controller.start()
-        assertEquals(listOf("subscribe_thread_groups", "subscribe_attention"), rpc.subscriptions.map { it.topic })
+        assertEquals(listOf("subscribe_thread_groups"), rpc.subscriptions.map { it.topic })
 
         controller.createGroup(title = "Backend", projectId = "proj_1")
         advanceUntilIdle()
@@ -656,7 +614,6 @@ class Beta20DeadRpcsRecoveryGroupsTest {
 
         // Verify subId isolation & multi-page cursor merge on HostFrame::ThreadGroups.
         val groupsSubId = rpc.subscriptions[0].subId
-        val attentionSubId = rpc.subscriptions[1].subId
         assertFalse(
             controller.onHostFrame(
                 JSONObject()
@@ -717,59 +674,12 @@ class Beta20DeadRpcsRecoveryGroupsTest {
         )
         assertEquals(listOf("tg_p1", "tg_p2"), controller.groupsState.value.groups.map { it.groupId })
 
-        // Gap-only attention frame must advance lastSequence past gap.to and reject foreign subId.
-        assertFalse(
-            controller.onHostFrame(
-                JSONObject()
-                    .put("type", "attention")
-                    .put("subId", "foreign_att")
-                    .put("events", JSONArray()),
-            ),
-        )
-        assertTrue(
-            controller.onHostFrame(
-                JSONObject()
-                    .put("type", "attention")
-                    .put("subId", attentionSubId)
-                    .put("gap", JSONObject().put("from", 1).put("to", 5))
-                    .put("events", JSONArray()),
-            ),
-        )
-        assertEquals(5L, controller.attentionState.value.lastSequence)
-        assertNotNull(controller.attentionState.value.gap)
-        controller.dismissAttentionGap()
-        assertNull(controller.attentionState.value.gap)
-
-        assertTrue(
-            controller.onHostFrame(
-                JSONObject()
-                    .put("type", "attention")
-                    .put("subId", attentionSubId)
-                    .put(
-                        "events",
-                        JSONArray().put(
-                            JSONObject()
-                                .put("botId", "bot_qa")
-                                .put("threadId", "thr_qa")
-                                .put("eventId", "evt_1")
-                                .put("sequence", 7)
-                                .put("kind", "question")
-                                .put("generation", 1)
-                                .put("occurredAt", "2026-12-22T01:00:00Z")
-                                .put("botName", "QA Bot"),
-                        ),
-                    ),
-            ),
-        )
-        assertEquals(1, controller.attentionState.value.events.size)
-        assertEquals(7L, controller.attentionState.value.lastSequence)
-
         controller.stop()
-        assertEquals(2, rpc.unsubscriptions.size)
+        assertEquals(1, rpc.unsubscriptions.size)
     }
 
     @Test
-    fun threadGroupsAndLiveAttentionComposeRenderEnAndKo() = runTest {
+    fun threadGroupsComposeRenderEnAndKo() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val rpc = RecordingLiveViewRpc(dispatcher) { _, _, _, _ -> CoreValueResult.Success("{}") }
         val controller = ThreadGroupsAndAttentionController(rpc, "env_1", this)
@@ -802,37 +712,15 @@ class Beta20DeadRpcsRecoveryGroupsTest {
                     ),
                 ),
         )
-        controller.onHostFrame(
-            JSONObject()
-                .put("type", "attention")
-                .put("subId", "s2")
-                .put(
-                    "events",
-                    JSONArray().put(
-                        JSONObject()
-                            .put("botId", "bot_1")
-                            .put("threadId", "thr_live")
-                            .put("eventId", "evt_live")
-                            .put("sequence", 1)
-                            .put("kind", "approval")
-                            .put("generation", 1)
-                            .put("occurredAt", "2026-12-22T00:00:00Z")
-                            .put("botName", "Release Bot"),
-                    ),
-                ),
-        )
         val cards = listOf(ThreadGroupCardInfo("thr_live", "node_1", "Ship Beta .20", ThreadListStatus.WORKING, needsYou = true, openPrCount = 2))
 
-        val attention = controller.attentionState.value.visibleEvents.map { ThreadsAttentionRow("env_1", it.threadId, "env_1", "Ship Beta .20", it) }
         val enTexts = composeAndCollectTexts {
-            LiveAttentionStrip(rows = attention, gap = null, onOpenRow = {}, onDismissRow = {})
             ThreadGroupsSection(
                 state = controller.groupsState.value,
                 cards = cards,
                 onOpenThread = {},
                 onToggleCollapse = {},
                 onToggleBoard = {},
-                onCreateGroup = { _ -> },
                 onRenameGroup = { _, _, _ -> },
                 onMoveGroup = { _, _ -> },
                 onDeleteGroup = { _, _ -> },
@@ -840,18 +728,15 @@ class Beta20DeadRpcsRecoveryGroupsTest {
             )
         }
         assertTrue("Expected EN Thread groups in $enTexts", enTexts.any { it.contains("Thread groups") })
-        assertTrue("Expected EN Release Bot in $enTexts", enTexts.any { it.contains("Release Bot") })
 
         Locale.setDefault(Locale.KOREA)
         val koTexts = composeAndCollectTexts {
-            LiveAttentionStrip(rows = attention, gap = null, onOpenRow = {}, onDismissRow = {})
             ThreadGroupsSection(
                 state = controller.groupsState.value,
                 cards = cards,
                 onOpenThread = {},
                 onToggleCollapse = {},
                 onToggleBoard = {},
-                onCreateGroup = { _ -> },
                 onRenameGroup = { _, _, _ -> },
                 onMoveGroup = { _, _ -> },
                 onDeleteGroup = { _, _ -> },

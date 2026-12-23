@@ -45,9 +45,12 @@ struct BotDrawnFace: View {
                     still
                 }
                 #else
-                still
+                // No motion on a Mac, but the same way with touches.
+                still.allowsHitTesting(claim == nil || arbiter.owner != id)
                 #endif
             }
+            // The moving layer lets touches through, so the face says here where it is. The button around it needs that.
+            .contentShape(Rectangle())
             .onScrollVisibilityChange(threshold: 0.2) { isScrolledAway = !$0 }
             .onAppear { arbiter.claim(claim, for: id) }
             .onChange(of: claim) { _, next in arbiter.claim(next, for: id) }

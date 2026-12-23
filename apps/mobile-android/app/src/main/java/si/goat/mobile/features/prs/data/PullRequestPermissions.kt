@@ -19,7 +19,14 @@ data class PullRequestPermissions(
     val verdicts: List<PullRequestReviewVerdict>,
     private val detail: PullRequestDetail?,
     private val writable: Boolean,
+    /** Which review can be dismissed is up to [canDismissReview]. */
+    private val canDismissReviews: Boolean = false,
 ) {
+    /** Only a verdict can be dismissed (WEB PullRequestTimelineTab.tsx). */
+    fun canDismissReview(comment: PullRequestComment): Boolean =
+        canDismissReviews && comment.kind == PullRequestCommentKind.REVIEW &&
+            PullRequestStatus.normalizedReviewState(comment.reviewState?.trim()) in setOf("APPROVED", "CHANGES_REQUESTED")
+
     fun canEditComment(author: PullRequestActor?, canEdit: Boolean?, kind: PullRequestCommentKind): Boolean =
         writable && detail != null && canEditComment(detail, author, canEdit, kind)
 
@@ -51,6 +58,9 @@ data class PullRequestPermissions(
                 },
                 detail = pr,
                 writable = writable,
+                canDismissReviews = writable && allowed?.requestReviewers == true &&
+                    PullRequestForgeActionKind.DISMISS_REVIEW in pr.capabilities.forgeActions &&
+                    PullRequestForgeActionKind.DISMISS_REVIEW in allowed.forgeActions,
             )
         }
 

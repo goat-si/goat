@@ -100,8 +100,11 @@ public struct ThreadBoardOutcome: Identifiable, Sendable, Equatable, Hashable {
 /// Active or departed agent member on the board.
 public struct ThreadBoardMember: Identifiable, Sendable, Equatable, Hashable {
     public let id: String
+    /// The member's name on the board, empty when it has none.
     public let alias: String
     public let threadTitle: String?
+    /// The thread the member is.
+    public let threadKey: String?
     public let hostName: String?
     public let status: ThreadBoardMemberStatus
     public let isActive: Bool
@@ -114,11 +117,13 @@ public struct ThreadBoardMember: Identifiable, Sendable, Equatable, Hashable {
         hostName: String? = nil,
         status: ThreadBoardMemberStatus = .waiting,
         isActive: Bool = true,
-        lastReadSeq: Int = 0
+        lastReadSeq: Int = 0,
+        threadKey: String? = nil
     ) {
         self.id = id
         self.alias = alias
         self.threadTitle = threadTitle
+        self.threadKey = threadKey
         self.hostName = hostName
         self.status = status
         self.isActive = isActive
@@ -135,7 +140,15 @@ public struct ThreadBoardMember: Identifiable, Sendable, Equatable, Hashable {
         if !cleanedAlias.isEmpty {
             return "@\(cleanedAlias)"
         }
-        return ThreadBoardFormatting.shortBoardID(id)
+        return ThreadBoardFormatting.shortBoardID(threadKey.map(HostScopedThreadID.rawThreadID(from:)) ?? id)
+    }
+
+    /// The same member under another thread title.
+    func titled(_ title: String?) -> ThreadBoardMember {
+        ThreadBoardMember(
+            id: id, alias: alias, threadTitle: title, hostName: hostName, status: status, isActive: isActive,
+            lastReadSeq: lastReadSeq, threadKey: threadKey
+        )
     }
 }
 
@@ -144,7 +157,7 @@ public struct ThreadBoardPost: Identifiable, Sendable, Equatable, Hashable {
     public let id: String
     public let seq: Int
     public let authorID: String
-    public let authorName: String
+    public internal(set) var authorName: String
     public let kind: ThreadBoardPostKind
     public let body: String
     public let channel: String
@@ -284,6 +297,25 @@ public struct ThreadBoardSnapshot: Sendable, Equatable {
             canResolve: canResolve,
             highWaterSeq: highWaterSeq ?? self.highWaterSeq
         )
+    }
+
+    /// Members and their posts under the titles of their threads, by raw thread id. The host sends no titles.
+    func named(_ titles: [String: String]) -> ThreadBoardSnapshot {
+        guard !titles.isEmpty else { return self }
+        var names: [String: String] = [:]
+        let members = members.map { member in
+            guard let key = member.threadKey, let title = titles[HostScopedThreadID.rawThreadID(from: key)],
+                  title != member.threadTitle else { return member }
+            names[member.id] = title
+            return member.titled(title)
+        }
+        guard !names.isEmpty else { return self }
+        return with(members: members, posts: posts.map { post in
+            guard let name = names[post.authorID] else { return post }
+            var post = post
+            post.authorName = name
+            return post
+        })
     }
 }
 

@@ -230,11 +230,10 @@ public enum GoatBotLivePhase: Sendable, Equatable, Hashable {
     }
 
     public func localizedLabel(locale: Locale) -> String {
-        let ko = GoatSupportedLocale.resolve(from: locale) == .ko
         switch self {
-        case .thinking: return ko ? "생각 중" : "Thinking"
-        case .working: return ko ? "작업 중" : "Working"
-        case .wrappingUp: return ko ? "마무리 중" : "Wrapping up"
+        case .thinking: BotL10n.thinking(locale)
+        case .working: BotL10n.working(locale)
+        case .wrappingUp: BotL10n.wrappingUp(locale)
         }
     }
 }

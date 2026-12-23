@@ -83,6 +83,9 @@ class SharedPreferencesNewTaskDraftPersistence(private val prefs: SharedPreferen
         putOpt("selectedBranch", draft.selectedBranch)
         putOpt("worktreePath", draft.worktreePath)
         put("startFromOrigin", draft.startFromOrigin)
+        put("workspaceChosen", draft.workspaceChosen)
+        put("startFromOriginChosen", draft.startFromOriginChosen)
+        put("selectionChosen", draft.selectionChosen)
         putOpt("pullRequestReference", draft.pullRequestReference)
         draft.selection?.let {
             put("selection", JSONObject().put("modelId", it.modelId).put("modelLabel", it.modelLabel).put("effort", it.effort).put("mode", it.mode).putOpt("providerInstanceId", it.providerInstanceId))
@@ -141,6 +144,10 @@ class SharedPreferencesNewTaskDraftPersistence(private val prefs: SharedPreferen
             selectedBranch = json.optText("selectedBranch"),
             worktreePath = json.optText("worktreePath"),
             startFromOrigin = json.getBoolean("startFromOrigin"),
+            // A draft of an earlier version was Local without anyone choosing it; what differs from that, or was sent, was chosen.
+            workspaceChosen = json.optBoolean("workspaceChosen", json.getString("workspaceMode") != NewTaskWorkspaceMode.LOCAL.name || json.has("queued") || json.has("sent")),
+            startFromOriginChosen = json.optBoolean("startFromOriginChosen", json.getBoolean("startFromOrigin") || json.has("queued") || json.has("sent")),
+            selectionChosen = json.optBoolean("selectionChosen", true),
             pullRequestReference = json.optText("pullRequestReference"),
             selection = json.optJSONObject("selection")?.let {
                 ComposerSelection(it.getString("modelId"), it.getString("modelLabel"), it.getString("effort"), it.getString("mode"), providerInstanceId = it.optText("providerInstanceId"))

@@ -9,6 +9,7 @@
 // other exactly as they did on the ref's semaphore. Screencast.ts (slice 2) builds on this module.
 import { mediaFeaturesFor } from "./EmulatedMedia.ts";
 import { AsyncLock } from "./asyncLock.ts";
+import { autoAttachCoordinatorFor, type AutoAttachCoordinator, type AutoAttachDebuggee } from "./AutoAttachCoordinator.ts";
 import { deadlineClock } from "./automation/AutomationPort.ts";
 import {
   attempt,
@@ -27,6 +28,8 @@ export interface BrowserControlSession {
   // Retain the attached Debugger to prevent GC crashes (electron/electron#53376); wc.debugger throws after destruction.
   readonly debugger: Electron.Debugger;
   readonly navigation: ReturnType<typeof PreviewNavigation.makeNavigationProbe>;
+  /** Who may turn Target.setAutoAttach on and off for this debugger: observation, screenshots and recordings share it. */
+  readonly autoAttach: AutoAttachCoordinator;
   readonly onMessage: (
     event: Electron.Event,
     method: string,
@@ -52,6 +55,33 @@ export const createControlSessions = (deps: {
   const sessions = new Map<number, BrowserControlSession>();
   const lifecycle = new Map<number, { hidden: boolean; frozen: boolean; pending: boolean }>();
   const lock = new AsyncLock();
+  /** Guests whose renderer process died and is not back yet: a debugger attached now would never answer. */
+  const goneRenderers = new Set<number>();
+  const assertRendererAlive = (webContentsId: number): void => {
+    if (!goneRenderers.has(webContentsId)) return;
+    throw new PreviewOperationError({ operation: "ensureControlSession", webContentsId, cause: new Error("the renderer process is gone") });
+  };
+
+  /**
+   * The guest's renderer died (RendererCrashRecovery.ts). Its session is dropped in this turn, outside the lock: a
+   * command that waits for the dead renderer may hold the lock, and only the detach makes it answer.
+   */
+  const rendererGone = (wc: Electron.WebContents): void => {
+    goneRenderers.add(wc.id);
+    const control = sessions.get(wc.id);
+    sessions.delete(wc.id);
+    lifecycle.delete(wc.id);
+    control?.close();
+    try {
+      // A session that was still being opened.
+      if (!wc.isDestroyed() && wc.debugger.isAttached()) wc.debugger.detach();
+    } catch {
+      // The guest went away with its renderer.
+    }
+  };
+  const rendererBack = (webContentsId: number): void => {
+    goneRenderers.delete(webContentsId);
+  };
 
   const resumeLocked = async (wc: Electron.WebContents): Promise<void> => {
     const state = lifecycle.get(wc.id);
@@ -99,6 +129,7 @@ export const createControlSessions = (deps: {
           cause: new Error("WebContents was destroyed"),
         });
       }
+      assertRendererAlive(wc.id);
       if (wc.isDevToolsOpened()) {
         throw new PreviewAutomationDevToolsOpenError({ webContentsId: wc.id });
       }
@@ -133,6 +164,7 @@ export const createControlSessions = (deps: {
         })();
       };
       const navigation = PreviewNavigation.makeNavigationProbe(wcDebugger);
+      const autoAttach = autoAttachCoordinatorFor(wcDebugger as unknown as AutoAttachDebuggee);
       const onMessage: BrowserControlSession["onMessage"] = (_event, method) => {
         navigation.observe(method);
         if (method === "Runtime.consoleAPICalled" || method === "Runtime.exceptionThrown") {
@@ -145,6 +177,7 @@ export const createControlSessions = (deps: {
       let dropped = false;
       const onDetach = () => {
         navigation.close();
+        autoAttach.reset();
         dropped = true;
         void recoverDetachedControlSession(wc, control);
       };
@@ -156,6 +189,7 @@ export const createControlSessions = (deps: {
         closed = true;
         try {
           navigation.close();
+          autoAttach.reset();
           wcDebugger.off("message", onMessage);
           wcDebugger.off("detach", onDetach);
           if (!dropped && wcDebugger.isAttached()) wcDebugger.detach();
@@ -167,6 +201,7 @@ export const createControlSessions = (deps: {
         webContentsId,
         debugger: wcDebugger,
         navigation,
+        autoAttach,
         onMessage,
         close,
       };
@@ -183,6 +218,7 @@ export const createControlSessions = (deps: {
             color: { r: 255, g: 255, b: 255, a: 1 },
           }),
         );
+        assertRendererAlive(webContentsId);
       } catch (error) {
         close();
         throw error;
@@ -392,6 +428,8 @@ export const createControlSessions = (deps: {
     attachGuestLifecycle,
     resumeIfFrozen,
     wake,
+    rendererGone,
+    rendererBack,
     /** Test and Screencast (slice 2) access: the live session of a guest, if any. */
     get: (webContentsId: number) => sessions.get(webContentsId),
   };

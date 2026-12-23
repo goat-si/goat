@@ -16,10 +16,6 @@ struct GoatBotHomeFilesView: View {
         GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
     }
 
-    private var isKorean: Bool {
-        GoatBotHomeL10n.isKorean(effectiveLocale)
-    }
-
     private var botName: String {
         viewModel.bot?.name ?? "GOAT Bot"
     }
@@ -27,16 +23,12 @@ struct GoatBotHomeFilesView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if viewModel.bot?.isConnected != true {
-                Text(isKorean
-                    ? "\(botName)이(가) 오프라인이라 파일을 볼 수 없습니다."
-                    : "Files are unavailable while \(botName) is offline.")
+                Text(BotL10n.chatFilesOffline(botName, effectiveLocale))
                     .font(.subheadline)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .padding(.vertical, 8)
             } else if !viewModel.botFilesSupported {
-                Text(isKorean
-                    ? "파일 기능은 최신 GOAT 서버가 필요합니다."
-                    : "Files need a newer GOAT server.")
+                Text(BotL10n.chatFilesNeedNewerServer(effectiveLocale))
                     .font(.subheadline)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .padding(.vertical, 8)
@@ -46,14 +38,14 @@ struct GoatBotHomeFilesView: View {
                     HStack(spacing: 8) {
                         ProgressView()
                             .controlSize(.small)
-                        Text(isKorean ? "파일 불러오는 중…" : "Loading files…")
+                        Text(BotL10n.chatFilesLoading(effectiveLocale))
                             .font(.subheadline)
                             .foregroundStyle(palette.foregroundMuted.color)
                     }
                     .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget, alignment: .leading)
                 case .failed:
                     VStack(alignment: .leading, spacing: 8) {
-                        Text(viewModel.botFilesError ?? (isKorean ? "파일을 불러오지 못했습니다." : "Couldn't load files."))
+                        Text(viewModel.botFilesError ?? BotL10n.chatFilesLoadFailed(effectiveLocale))
                             .font(.subheadline)
                             .foregroundStyle(palette.danger.color)
                         Button {
@@ -81,12 +73,10 @@ struct GoatBotHomeFilesView: View {
     private var loadedBody: some View {
         if viewModel.botFiles.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
-                Text(isKorean ? "아직 파일이 없습니다" : "No files yet")
+                Text(BotL10n.chatFilesEmpty(effectiveLocale))
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(palette.foreground.color)
-                Text(isKorean
-                    ? "\(botName)이(가) 저장한 파일이 여기에 표시됩니다."
-                    : "Files \(botName) saves will appear here.")
+                Text(BotL10n.chatFilesEmptyHint(botName, effectiveLocale))
                     .font(.subheadline)
                     .foregroundStyle(palette.foregroundMuted.color)
                 Text(scopeCopy)
@@ -104,9 +94,7 @@ struct GoatBotHomeFilesView: View {
                 .font(.caption)
                 .foregroundStyle(palette.foregroundMuted.color)
             if viewModel.botFilesTruncated {
-                Text(isKorean
-                    ? "최신 파일 \(viewModel.botFiles.count)개만 표시됩니다."
-                    : "Showing the newest \(viewModel.botFiles.count) files only. Older files aren't listed.")
+                Text(BotL10n.chatFilesTruncated(viewModel.botFiles.count, effectiveLocale))
                     .font(.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
             }
@@ -114,8 +102,8 @@ struct GoatBotHomeFilesView: View {
             if matching.isEmpty {
                 let query = viewModel.botFilesSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
                 Text(query.isEmpty
-                    ? (isKorean ? "이 유형의 파일이 아직 없습니다." : "No files of this kind yet.")
-                    : (isKorean ? "“\(query)”와 일치하는 파일이 없습니다." : "No files match “\(query)”."))
+                    ? BotL10n.chatFilesNoneOfKind(effectiveLocale)
+                    : BotL10n.chatFilesNoMatch(query, effectiveLocale))
                     .font(.subheadline)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .padding(.vertical, 8)
@@ -150,7 +138,7 @@ struct GoatBotHomeFilesView: View {
                         Button {
                             limit += GoatBotFilesFormatting.pageSize
                         } label: {
-                            Text(isKorean ? "더 보기 (\(grouped.hiddenCount))" : "Show more (\(grouped.hiddenCount))")
+                            Text(BotL10n.chatFilesShowMore(grouped.hiddenCount, effectiveLocale))
                                 .font(.subheadline.weight(.medium))
                                 .foregroundStyle(palette.foreground.color)
                                 .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget)
@@ -168,9 +156,7 @@ struct GoatBotHomeFilesView: View {
     }
 
     private var scopeCopy: String {
-        isKorean
-            ? "이 컴퓨터의 모든 봇이 저장한 파일입니다."
-            : "Files every bot saved on this computer. They aren't kept apart per bot."
+        BotL10n.chatFilesScope(effectiveLocale)
     }
 
     private var searchBar: some View {
@@ -180,7 +166,7 @@ struct GoatBotHomeFilesView: View {
                 .foregroundStyle(palette.iconMuted.color)
                 .accessibilityHidden(true)
             TextField(
-                isKorean ? "파일 검색" : "Search files",
+                BotL10n.chatFilesSearch(effectiveLocale),
                 text: Binding(
                     get: { viewModel.botFilesSearchQuery },
                     set: {
@@ -202,7 +188,7 @@ struct GoatBotHomeFilesView: View {
                         .foregroundStyle(palette.iconMuted.color)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(isKorean ? "검색 지우기" : "Clear search")
+                .accessibilityLabel(BotL10n.chatFilesClearSearch(effectiveLocale))
             }
         }
         .padding(.horizontal, 12)
@@ -249,7 +235,8 @@ struct GoatBotHomeFilesView: View {
         let meta = [file.folderName, file.kind.label(locale: effectiveLocale), file.sizeLabel ?? ""]
             .filter { !$0.isEmpty }
             .joined(separator: " · ")
-        let accessibilitySummary = file.sizeLabel.map { "Open \(file.fileName), \($0)" } ?? "Open \(file.fileName)"
+        let spokenName = file.sizeLabel.map { "\(file.fileName), \($0)" } ?? file.fileName
+        let accessibilitySummary = BotL10n.openItem(spokenName, effectiveLocale)
         return Button {
             Task { await viewModel.openBotFilePreview(file) }
         } label: {
@@ -297,10 +284,6 @@ struct GoatBotFilePreviewSheet: View {
         GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
     }
 
-    private var isKorean: Bool {
-        GoatBotHomeL10n.isKorean(effectiveLocale)
-    }
-
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -318,7 +301,7 @@ struct GoatBotFilePreviewSheet: View {
                         Spacer(minLength: 0)
                         if let onOpenArtifactViewer {
                             Button(action: onOpenArtifactViewer) {
-                                Text(isKorean ? "아티팩트 열기" : "Open Artifact")
+                                Text(BotL10n.chatFileOpenArtifact(effectiveLocale))
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(palette.foreground.color)
                                     .padding(.horizontal, 12)
@@ -335,7 +318,7 @@ struct GoatBotFilePreviewSheet: View {
                         HStack(spacing: 8) {
                             ProgressView()
                                 .controlSize(.small)
-                            Text(isKorean ? "미리보기 불러오는 중…" : "Loading preview…")
+                            Text(BotL10n.chatFilePreviewLoading(effectiveLocale))
                                 .font(.subheadline)
                                 .foregroundStyle(palette.foregroundMuted.color)
                         }
@@ -366,7 +349,7 @@ struct GoatBotFilePreviewSheet: View {
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(isKorean ? "닫기" : "Close", action: onClose)
+                    Button(BotL10n.chatFilePreviewClose(effectiveLocale), action: onClose)
                         .tint(palette.foreground.color)
                 }
             }
@@ -392,7 +375,7 @@ struct GoatBotFilePreviewSheet: View {
                             .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.hairlineWidth)
                     )
                 if truncated {
-                    Text(isKorean ? "일부 내용만 미리보기로 표시됩니다." : "Preview truncated.")
+                    Text(BotL10n.chatFilePreviewTruncated(effectiveLocale))
                         .font(.caption)
                         .foregroundStyle(palette.foregroundMuted.color)
                 }
@@ -405,12 +388,12 @@ struct GoatBotFilePreviewSheet: View {
                     .scaledToFit()
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             } else {
-                Text(isKorean ? "이미지를 디코딩할 수 없습니다." : "Could not decode image preview.")
+                Text(BotL10n.chatFileImageDecodeFailed(effectiveLocale))
                     .font(.subheadline)
                     .foregroundStyle(palette.foregroundMuted.color)
             }
             #else
-            Text(isKorean ? "이미지 미리보기 (\(data.count) bytes)" : "Image preview (\(data.count) bytes)")
+            Text(BotL10n.chatFileImagePreview(data.count, effectiveLocale))
                 .font(.subheadline)
                 .foregroundStyle(palette.foregroundMuted.color)
             #endif

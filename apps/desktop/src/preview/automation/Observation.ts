@@ -22,7 +22,9 @@
 // (percent escapes in either case) and digit runs of numeric secrets. Geometry numbers are page-controlled.
 import type { AgentTabRef } from "./AutomationPort.ts";
 import { MIN_SECRET_LENGTH } from "./cookieValues.ts";
+import { elementSubtree, frameOfNode } from "./observationSubtree.ts";
 import { dottedPattern, maskSecrets, type Cookies } from "./pageSecrets.ts";
+import { isSensitiveOriginHost } from "../sensitiveOriginHosts.ts";
 
 export const OBSERVATION_VERSION = 1 as const;
 
@@ -702,19 +704,6 @@ export const OOPIF_MIN_EDGE = 10;
 export const OOPIF_MAX_IFRAMES = 100;
 export const OOPIF_MAX_DEPTH = 5;
 
-const SENSITIVE_OOPIF_HOST_SUFFIXES: ReadonlyArray<string> = [
-  "accounts.google.com", "login.microsoftonline.com", "login.live.com", "appleid.apple.com", "idmsa.apple.com",
-  "auth0.com", "okta.com", "oktapreview.com", "onelogin.com", "duo.com", "duosecurity.com",
-  "nid.naver.com", "accounts.kakao.com", "kauth.kakao.com",
-  "stripe.com", "paypal.com", "braintreegateway.com", "adyen.com", "square.com", "squareup.com",
-  "tosspayments.com", "inicis.com", "kginicis.com", "nicepay.co.kr", "kcp.co.kr", "danal.co.kr",
-  "kakaopay.com", "pay.naver.com", "payco.com", "iamport.kr", "portone.io",
-  "1password.com", "bitwarden.com", "lastpass.com", "dashlane.com", "keepersecurity.com",
-  "nordpass.com", "roboform.com", "enpass.io",
-  "recaptcha.net", "hcaptcha.com", "challenges.cloudflare.com", "arkoselabs.com", "funcaptcha.com",
-  "niceid.co.kr", "kmcert.com", "sci.co.kr", "passauth.co.kr",
-];
-
 const SENSITIVE_OOPIF_HOST_LABEL_RE =
   /^(?:auth|oauth|login|signin|sso|idp|identity|passkey|pay|payment|payments|checkout|billing|pg|card|vault|cert)\./i;
 
@@ -737,9 +726,7 @@ export function isSensitiveOopifOrigin(
   const host = parsed.hostname.toLowerCase().replace(/\.+$/, "");
   if (!host) return true;
   if (SENSITIVE_OOPIF_HOST_LABEL_RE.test(host)) return true;
-  for (const suffix of SENSITIVE_OOPIF_HOST_SUFFIXES) {
-    if (host === suffix || host.endsWith(`.${suffix}`)) return true;
-  }
+  if (isSensitiveOriginHost(host)) return true;
   if (options?.fencedOrigins?.has(parsed.origin)) return true;
   if (options?.isFencedOrigin) {
     try {
@@ -766,19 +753,31 @@ export interface OopifTargetDescriptor {
   readonly depth: number;
   readonly name?: string;
   readonly id?: string;
+  /** Its content box in the viewport of the tab (DOM.getBoxModel). */
   readonly bounds?: Rect;
 }
 
+export interface ScrollOffset {
+  readonly x: number;
+  readonly y: number;
+}
+
+/**
+ * Reads the safe cross-origin frames into the draft. Element bounds are DOMSnapshot's: relative to the document, not
+ * to what is scrolled into view. A frame's box is in the tab's viewport, so an element of the frame lands in the tab's
+ * document at box + the tab's scroll + element - the frame's own scroll.
+ */
 export async function collectSafeOopifObservations(input: {
   readonly baseDraft: ObservationDraft;
   readonly send: (method: string, params?: Record<string, unknown>) => Promise<unknown>;
   readonly attachedTargets: ReadonlyArray<OopifTargetDescriptor>;
   readonly readFrame: (
     target: OopifTargetDescriptor & { readonly origin: string; readonly frameAlias: string },
-  ) => Promise<ReadonlyArray<ObservedElement & { readonly sensitive?: boolean }> | { readonly elements: ReadonlyArray<ObservedElement & { readonly sensitive?: boolean }>; readonly frames?: ReadonlyArray<ObservedFrame> }>;
+  ) => Promise<ReadonlyArray<ObservedElement & { readonly sensitive?: boolean }> | { readonly elements: ReadonlyArray<ObservedElement & { readonly sensitive?: boolean }>; readonly frames?: ReadonlyArray<ObservedFrame>; readonly scroll?: ScrollOffset }>;
   readonly fencedOrigins?: ReadonlySet<string>;
   readonly isFencedOrigin?: (origin: string) => boolean;
   readonly keepAutoAttach?: boolean;
+  readonly rootScroll?: ScrollOffset;
 }): Promise<ObservationDraft> {
   await input.send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: false, flatten: true });
   try {
@@ -795,7 +794,8 @@ export async function collectSafeOopifObservations(input: {
       if (target.type !== "iframe") continue;
       if (!FRAME_ID.test(target.frameId)) continue;
       const origin = safeFrameOrigin(target.url);
-      const bounds = validRect(target.bounds);
+      const box = validRect(target.bounds);
+      const bounds = box ? { ...box, x: box.x + (input.rootScroll?.x ?? 0), y: box.y + (input.rootScroll?.y ?? 0) } : undefined;
       const tooSmall = bounds !== undefined && (bounds.width < OOPIF_MIN_EDGE || bounds.height < OOPIF_MIN_EDGE);
       const overCap = target.depth > OOPIF_MAX_DEPTH || observedCount >= OOPIF_MAX_IFRAMES;
       const excluded =
@@ -831,6 +831,7 @@ export async function collectSafeOopifObservations(input: {
         const readResult = await input.readFrame({ ...target, origin, frameAlias });
         const childElements = "elements" in readResult ? readResult.elements : readResult;
         const extraFrames = "elements" in readResult ? readResult.frames : undefined;
+        const scroll = "elements" in readResult ? readResult.scroll : undefined;
         observedCount += 1;
         if (!framesById.has(target.frameId)) frameOrder.push(target.frameId);
         framesById.set(target.frameId, {
@@ -846,16 +847,14 @@ export async function collectSafeOopifObservations(input: {
             if (sub.omitted === undefined) nestedSafeFrames.add(sub.frameId);
           }
         }
-        const offsetX = bounds?.x ?? 0;
-        const offsetY = bounds?.y ?? 0;
+        const offsetX = (bounds?.x ?? 0) - (scroll?.x ?? 0);
+        const offsetY = (bounds?.y ?? 0) - (scroll?.y ?? 0);
+        const translate = (rect: Rect): Rect => ({ ...rect, x: rect.x + offsetX, y: rect.y + offsetY });
         for (const child of childElements) {
-          const translatedBounds = child.bounds
-            ? { x: child.bounds.x + offsetX, y: child.bounds.y + offsetY, width: child.bounds.width, height: child.bounds.height }
-            : undefined;
           const preservedFrameId = nestedSafeFrames.has(child.frameId) ? child.frameId : target.frameId;
           elements.push({
             ...child, frameId: preservedFrameId,
-            ...(translatedBounds ? { bounds: translatedBounds } : {}),
+            ...(child.bounds ? { bounds: translate(child.bounds) } : {}), ...(child.clip ? { clip: translate(child.clip) } : {}),
             ...(child.backendNodeId > 0 ? { stitchedRef: formatStitchedRef(frameIndex, child.backendNodeId) } : {}),
           });
         }
@@ -883,27 +882,8 @@ export function scopeObservation(
     kept = kept.filter((el) => el.frameId === options.frameId);
   }
   if (options.rootBackendNodeId !== undefined) {
-    const childrenByParent = new Map<number, number[]>();
-    for (const el of kept) {
-      if (el.parentBackendNodeId !== null) {
-        const list = childrenByParent.get(el.parentBackendNodeId);
-        if (list) list.push(el.backendNodeId);
-        else childrenByParent.set(el.parentBackendNodeId, [el.backendNodeId]);
-      }
-    }
-    const allowed = new Set<number>([options.rootBackendNodeId]);
-    const stack = [options.rootBackendNodeId];
-    while (stack.length > 0) {
-      const current = stack.pop();
-      if (current === undefined) continue;
-      for (const child of childrenByParent.get(current) ?? []) {
-        if (!allowed.has(child)) {
-          allowed.add(child);
-          stack.push(child);
-        }
-      }
-    }
-    kept = kept.filter((el) => allowed.has(el.backendNodeId));
+    const root = options.rootBackendNodeId;
+    kept = elementSubtree(kept, root, options.frameId ?? frameOfNode(kept, root));
   }
   const usedFrames = new Set(kept.map((el) => el.frameId));
   const frames = observation.frames.filter((frame) => frame.parentFrameId === null || usedFrames.has(frame.frameId));

@@ -25,6 +25,8 @@ data class SettingsSuiteUiState(
     /** The app's per-app locale when bound to [SettingsAppLocaleStore] (N8-205); it wins over the host snapshot. */
     val appLocale: SettingsLocale? = null,
     val loadState: SettingsSuiteLoadState = SettingsSuiteLoadState.Idle,
+    /** What the first load brought so far; null once it finished. */
+    val partial: SettingsPartialSnapshot? = null,
     val query: String = "",
     val pendingConfirmation: SettingsConfirmation? = null,
     val deletionForm: SettingsDeletionForm = SettingsDeletionForm(),
@@ -85,14 +87,14 @@ data class SettingsSuiteUiState(
      */
     val effectiveScope: SettingsScope
         get() {
-            val snapshot = (loadState as? SettingsSuiteLoadState.Loaded)?.snapshot ?: return scope
+            val snapshot = visibleSnapshot ?: return scope
             val project = scope.selectedProjectKey ?: return scope
             return if (snapshot.projectGroups.any { it.key == project }) scope else scope.copy(selectedProjectKey = null)
         }
 
     val hubSections: List<SettingsHubSectionRows>
         get() {
-            val snapshot = (loadState as? SettingsSuiteLoadState.Loaded)?.snapshot ?: return emptyList()
+            val snapshot = visibleSnapshot ?: return emptyList()
             val visibility = SettingsSurface.resolve(
                 snapshot.environments,
                 effectiveScope,
@@ -117,11 +119,11 @@ data class SettingsSuiteUiState(
         val envId = environmentId?.trim().orEmpty()
         if (envId.isEmpty()) return memoryV2Config
         memoryV2ConfigOverrides[envId]?.let { return it }
-        val loaded = (loadState as? SettingsSuiteLoadState.Loaded)?.snapshot
+        val loaded = visibleSnapshot
         return loaded?.memoryConfigByEnvironment?.get(envId) ?: memoryV2Config
     }
 
-    /** The model of one Settings page, or null before the snapshot loads. */
+    /** The model of one Settings page, or null while a section it needs is still loading. */
     fun page(route: SettingsRoute): SettingsPage? = page(route, environmentId = null)
 
     /**
@@ -133,7 +135,7 @@ data class SettingsSuiteUiState(
         environmentId: String?,
         notificationsCopy: SettingsNotificationsCopy = SettingsNotificationsCopy.ENGLISH,
     ): SettingsPage? {
-        val snapshot = (loadState as? SettingsSuiteLoadState.Loaded)?.snapshot
+        val snapshot = snapshotFor(route)
             ?.withAppTheme(appTheme)
             ?.withAppLocale(appLocale)
             ?: return null

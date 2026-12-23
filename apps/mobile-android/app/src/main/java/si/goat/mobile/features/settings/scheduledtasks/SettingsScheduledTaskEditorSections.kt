@@ -25,7 +25,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import si.goat.mobile.core.models.HostScopedThreadId
@@ -54,6 +53,8 @@ import si.goat.mobile.features.settings.SettingsActions
 import si.goat.mobile.features.settings.SettingsTarget
 import si.goat.mobile.features.settings.pages.choice
 import si.goat.mobile.features.settings.pages.selected
+import si.goat.mobile.features.settings.pages.SettingsSwitch
+import si.goat.mobile.features.settings.localizedSettingsText
 
 /**
  * Form primitives and sections for SettingsScheduledTaskEditorScreen
@@ -89,17 +90,19 @@ internal fun TaskFormField(
     onValueChange: (String) -> Unit,
 ) {
     val colors = GoatTheme.colors
+    val shownLabel = localizedSettingsText(label)
+    val shownPlaceholder = localizedSettingsText(placeholder)
     Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(label, style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
+        Text(shownLabel, style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
         OutlinedTextField(
             value = value,
             onValueChange = onValueChange,
             enabled = enabled,
             singleLine = singleLine,
             minLines = minLines,
-            placeholder = { Text(placeholder) },
+            placeholder = { Text(shownPlaceholder) },
             keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
-            modifier = Modifier.fillMaxWidth().semantics { contentDescription = label },
+            modifier = Modifier.fillMaxWidth().semantics { contentDescription = shownLabel },
         )
     }
 }
@@ -132,7 +135,7 @@ internal fun TaskSelectRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(label, style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
+            Text(localizedSettingsText(label), style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
             Text(
                 value,
                 modifier = Modifier.weight(1f),
@@ -177,7 +180,7 @@ internal fun TaskPickerRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text(label, style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
+        Text(localizedSettingsText(label), style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
         Text(
             value,
             modifier = Modifier.weight(1f),
@@ -248,13 +251,14 @@ internal fun ScheduledTaskContextBlocks(
     }
     val models = state.availableModels
     val selectedProjectLabel = projects.firstOrNull { it.id == draft.projectId }?.title
-        ?: if (projects.isNotEmpty()) "Choose project" else "No projects available"
+        ?: localizedSettingsText(if (projects.isNotEmpty()) "Choose project" else "No projects available")
     val selectedModelLabel = models.firstOrNull {
         it.selection.instanceId == draft.modelSelection?.instanceId &&
             it.selection.model == draft.modelSelection.model
-    }?.label ?: draft.modelSelection?.model ?: if (models.isNotEmpty()) "Choose model" else "No models available"
+    }?.label ?: draft.modelSelection?.model
+        ?: localizedSettingsText(if (models.isNotEmpty()) "Choose model" else "No models available")
 
-    TaskSectionCard("Context") {
+    TaskSectionCard(localizedSettingsText("Context")) {
         TaskSelectRow(
             label = "Project",
             value = selectedProjectLabel,
@@ -285,13 +289,13 @@ internal fun ScheduledTaskContextBlocks(
             else ->
                 "Runs share one thread, each in a fresh session without earlier runs' context. The first run starts the thread. Deleting it also deletes this task."
         }
-        TaskSectionCard(title = "Destination", footer = footer) {
+        TaskSectionCard(title = localizedSettingsText("Destination"), footer = localizedSettingsText(footer)) {
             TaskSelectRow(
                 label = "Runs go to",
-                value = draft.threadMode.label,
+                value = localizedSettingsText(draft.threadMode.label),
                 enabled = !locked,
                 choices = ScheduledTaskThreadMode.entries.map {
-                    TaskMenuChoice(it.id, it.label, it == draft.threadMode)
+                    TaskMenuChoice(it.id, localizedSettingsText(it.label), it == draft.threadMode)
                 },
                 onSelect = { id ->
                     val mode = ScheduledTaskThreadMode.entries.firstOrNull { it.id == id } ?: return@TaskSelectRow
@@ -301,13 +305,13 @@ internal fun ScheduledTaskContextBlocks(
         }
     }
 
-    TaskSectionCard("Workspace") {
+    TaskSectionCard(localizedSettingsText("Workspace")) {
         TaskSelectRow(
             label = "Run in",
-            value = draft.workspace.label,
+            value = localizedSettingsText(draft.workspace.label),
             enabled = !locked,
             choices = ScheduledTaskWorkspace.entries.map {
-                TaskMenuChoice(it.id, it.label, it == draft.workspace)
+                TaskMenuChoice(it.id, localizedSettingsText(it.label), it == draft.workspace)
             },
             onSelect = { id ->
                 val ws = ScheduledTaskWorkspace.entries.firstOrNull { it.id == id } ?: return@TaskSelectRow
@@ -356,14 +360,14 @@ internal fun ScheduledTaskWebhookFields(
     HorizontalDivider(color = colors.divider)
     Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
-            "The prompt can use {{body.a.b}}, {{headers.name}}, {{query.name}}, {{body}}, {{request}}. The filled-in prompt is all the agent sees.",
+            localizedSettingsText("The prompt can use {{body.a.b}}, {{headers.name}}, {{query.name}}, {{body}}, {{request}}. The filled-in prompt is all the agent sees."),
             style = MaterialTheme.typography.bodySmall,
             color = colors.foregroundMuted,
         )
         val webhookUrl = task?.webhookUrl
         if (task == null || webhookUrl.isNullOrBlank()) {
             Text(
-                "Save the task to get its webhook URL.",
+                localizedSettingsText("Save the task to get its webhook URL."),
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.foregroundMuted,
             )
@@ -374,7 +378,7 @@ internal fun ScheduledTaskWebhookFields(
                     .clickable(role = Role.Button) { clipboard.setText(AnnotatedString(webhookUrl)) }
                     .padding(vertical = 4.dp),
             ) {
-                Text("Webhook URL", style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
+                Text(localizedSettingsText("Webhook URL"), style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
                 Text(webhookUrl, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted, maxLines = 2)
             }
             // RN canRotate: a GOAT 2 host rotates only a signed routine's signing secret (R14-B12).
@@ -387,9 +391,9 @@ internal fun ScheduledTaskWebhookFields(
                 ) {
                     Text(
                         when {
-                            state.rotatingWebhook -> "Rotating\u2026"
+                            state.rotatingWebhook -> localizedSettingsText("Rotating\u2026")
                             state.fixedRunContext -> stringResource(R.string.scheduled_tasks_rotate_signing_secret)
-                            else -> "Rotate URL"
+                            else -> localizedSettingsText("Rotate URL")
                         },
                     )
                 }
@@ -404,7 +408,7 @@ internal fun ScheduledTaskWebhookFields(
         }
         if (schedule.signature != null) {
             Text(
-                "Signature check configured on desktop/web.",
+                localizedSettingsText("Signature check configured on desktop/web."),
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.foregroundMuted,
             )
@@ -430,7 +434,7 @@ internal fun ScheduledTaskWebhookFields(
             Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("Filter ${index + 1}", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+            Text(localizedSettingsText("Filter ${index + 1}"), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
             IconButton(
                 enabled = !state.saving,
                 onClick = {
@@ -439,7 +443,7 @@ internal fun ScheduledTaskWebhookFields(
                     }
                 },
             ) {
-                Icon(Icons.Rounded.Delete, contentDescription = "Remove filter ${index + 1}", tint = colors.danger)
+                Icon(Icons.Rounded.Delete, contentDescription = localizedSettingsText("Remove filter ${index + 1}"), tint = colors.danger)
             }
         }
         TaskFormField(
@@ -456,9 +460,9 @@ internal fun ScheduledTaskWebhookFields(
         )
         TaskSelectRow(
             label = "Test",
-            value = filter.op.label,
+            value = localizedSettingsText(filter.op.label),
             enabled = !state.saving,
-            choices = WebhookFilterOp.entries.map { TaskMenuChoice(it.id, it.label, it == filter.op) },
+            choices = WebhookFilterOp.entries.map { TaskMenuChoice(it.id, localizedSettingsText(it.label), it == filter.op) },
             onSelect = { opId ->
                 val op = WebhookFilterOp.entries.firstOrNull { it.id == opId } ?: return@TaskSelectRow
                 viewModel.updateDraft { cur ->
@@ -497,7 +501,7 @@ internal fun ScheduledTaskWebhookFields(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("Add filter", Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
+            Text(localizedSettingsText("Add filter"), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
             Icon(Icons.Rounded.Add, contentDescription = null, tint = colors.foregroundMuted)
         }
     }
@@ -513,7 +517,7 @@ internal fun ScheduledTaskWebhookFields(
         },
     )
     Text(
-        "Requests with the same key run only once within 7 days.",
+        localizedSettingsText("Requests with the same key run only once within 7 days."),
         modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
         style = MaterialTheme.typography.bodySmall,
         color = colors.foregroundMuted,
@@ -540,7 +544,7 @@ internal fun ScheduledTaskWebhookFields(
         },
     )
     Text(
-        "Coalescing runs the latest payload when the window from the first delivery closes. Empty keys run normally.",
+        localizedSettingsText("Coalescing runs the latest payload when the window from the first delivery closes. Empty keys run normally."),
         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
         style = MaterialTheme.typography.bodySmall,
         color = colors.foregroundMuted,
@@ -568,16 +572,18 @@ internal fun ScheduledTaskNotificationAndEnabledRows(
     HorizontalDivider(color = colors.divider)
     TaskSelectRow(
         label = "Notifications",
-        value = label ?: "Unsupported policy (kept)",
+        value = localizedSettingsText(label ?: "Unsupported policy (kept)"),
         enabled = !saving,
-        choices = allowedChoices.map { (id, title) -> TaskMenuChoice(id, title, id == draft.notificationPolicy) },
+        choices = allowedChoices.map { (id, title) ->
+            TaskMenuChoice(id, localizedSettingsText(title), id == draft.notificationPolicy)
+        },
         onSelect = { id ->
             viewModel.updateDraft { it.copy(notificationPolicy = id, notificationPolicyReset = false) }
         },
     )
     if (draft.notificationPolicyReset) {
         Text(
-            "Notifications changed to All runs because Important updates requires an existing thread.",
+            localizedSettingsText("Notifications changed to All runs because Important updates requires an existing thread."),
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
             style = MaterialTheme.typography.bodySmall,
             color = colors.foregroundMuted,
@@ -585,25 +591,26 @@ internal fun ScheduledTaskNotificationAndEnabledRows(
     }
     if (label == null) {
         Text(
-            "This environment uses a newer policy. It stays saved unless you choose another option.",
+            localizedSettingsText("This environment uses a newer policy. It stays saved unless you choose another option."),
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
             style = MaterialTheme.typography.bodySmall,
             color = colors.foregroundMuted,
         )
     }
     HorizontalDivider(color = colors.divider)
+    val enabledDescription = localizedSettingsText("Task enabled")
     Row(
         Modifier
             .fillMaxWidth()
             .heightIn(min = GoatTokens.MinTouchTarget)
-            .semantics(mergeDescendants = true) { contentDescription = "Task enabled" }
+            .semantics(mergeDescendants = true) { contentDescription = enabledDescription }
             .toggleable(value = draft.enabled, enabled = !saving, role = Role.Switch) { enabled ->
                 viewModel.updateDraft { it.copy(enabled = enabled) }
             }
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text("Enabled", Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
-        Switch(checked = draft.enabled, onCheckedChange = null, enabled = !saving)
+        Text(localizedSettingsText("Enabled"), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
+        SettingsSwitch(checked = draft.enabled, onCheckedChange = null, enabled = !saving)
     }
 }

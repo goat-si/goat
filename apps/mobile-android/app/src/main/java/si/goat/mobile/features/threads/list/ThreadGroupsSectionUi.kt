@@ -1,6 +1,5 @@
 package si.goat.mobile.features.threads.list
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -9,15 +8,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.MoreVert
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -25,7 +19,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -35,15 +28,19 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.util.Locale
+import si.goat.mobile.designsystem.components.GoatListSectionHeader
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.R
@@ -64,15 +61,6 @@ private fun localizeRole(role: ThreadGroupRole, ko: Boolean): String = when (rol
     ThreadGroupRole.UNKNOWN -> if (ko) "스레드" else "Thread"
 }
 
-private fun localizeAttentionKind(kind: ChannelAttentionKind, ko: Boolean): String = when (kind) {
-    ChannelAttentionKind.QUESTION -> if (ko) "질문" else "Question"
-    ChannelAttentionKind.APPROVAL -> if (ko) "승인 필요" else "Approval"
-    ChannelAttentionKind.SIGN_IN -> if (ko) "로그인 필요" else "Sign in"
-    ChannelAttentionKind.FAILED -> if (ko) "실패" else "Failed"
-    ChannelAttentionKind.FINISHED -> if (ko) "완료" else "Finished"
-    ChannelAttentionKind.UNKNOWN -> if (ko) "알림" else "Notice"
-}
-
 private fun ThreadListStatus.groupLabel(): Int = when (this) {
     ThreadListStatus.APPROVAL -> R.string.b22_list_status_approval
     ThreadListStatus.INPUT -> R.string.b22_list_status_input
@@ -84,6 +72,9 @@ private fun ThreadListStatus.groupLabel(): Int = when (this) {
     ThreadListStatus.READY -> R.string.b22_list_status_ready
 }
 
+/** Under the group's title: the 20 dp gutter, the chevron and its gap. */
+private const val GROUP_MEMBER_START_DP = 44
+
 private data class ForceStopTarget(
     val threadId: String,
     val title: String,
@@ -92,119 +83,11 @@ private data class ForceStopTarget(
 )
 
 /**
- * The newest thing each bot thread asks for or finished, at most [THREADS_ATTENTION_MAX_ROWS] rows. The count in the
- * title says how many wait.
- */
-@Composable
-internal fun LiveAttentionStrip(
-    rows: List<ThreadsAttentionRow>,
-    gap: AttentionGapNotice?,
-    onOpenRow: (ThreadsAttentionRow) -> Unit,
-    onDismissRow: (ThreadsAttentionRow) -> Unit,
-    onDismissGap: (() -> Unit)? = null,
-    modifier: Modifier = Modifier,
-) {
-    if (rows.isEmpty() && gap == null) return
-    val colors = GoatTheme.colors
-    val ko = rememberGroupsKorean()
-
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(GoatTokens.CardRadius),
-        color = colors.card,
-        border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-        tonalElevation = 0.dp,
-        shadowElevation = 0.dp,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(
-                text = if (ko) "확인이 필요해요 (${rows.size})" else "Needs attention (${rows.size})",
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = GoatTokens.emphasisWeight(FontWeight.SemiBold),
-                color = colors.foregroundMuted,
-                modifier = Modifier.semantics { heading() },
-            )
-            if (gap != null) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().heightIn(min = GoatTokens.MinTouchTarget),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        text = if (ko) {
-                            "이전 알림 일부가 생략되었습니다 (#${gap.from}–#${gap.to})."
-                        } else {
-                            "Earlier attention events were dropped (#${gap.from}–#${gap.to})."
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.warning,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (onDismissGap != null) {
-                        IconButton(onClick = onDismissGap) {
-                            Icon(
-                                imageVector = Icons.Outlined.Close,
-                                contentDescription = if (ko) "누락 안내 닫기" else "Dismiss gap notice",
-                                tint = colors.foregroundMuted,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                    }
-                }
-            }
-            rows.take(THREADS_ATTENTION_MAX_ROWS).forEachIndexed { index, row ->
-                val event = row.event
-                if (index > 0) HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = GoatTokens.MinTouchTarget)
-                        .clickable(role = Role.Button) { onOpenRow(row) },
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = "${event.botName} \u00b7 ${localizeAttentionKind(event.kind, ko)}",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = GoatTokens.emphasisWeight(FontWeight.Medium),
-                            color = colors.foreground,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (row.title != null) {
-                            Text(
-                                text = row.title,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.foregroundMuted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                    IconButton(onClick = { onDismissRow(row) }) {
-                        Icon(
-                            imageVector = Icons.Outlined.Close,
-                            contentDescription = if (ko) "알림 닫기" else "Dismiss attention",
-                            tint = colors.foregroundMuted,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-/**
  * Phase 3A Manual Thread Groups section with collapsible sections, folded urgent rows,
- * inline Orchestration Board with confirmed Force Stop, and Create / Rename / Move / Delete actions
+ * inline Orchestration Board with confirmed Force Stop, and Rename / Move / Delete actions
  * (`U-P0-13`, mirroring Web `ThreadGroupSections.tsx` & RN `MobileThreadGroupsSection.tsx`).
+ *
+ * Draws nothing without a group. A new group starts from a thread's menu, as on web (`sectionMenu.ts:26-41`).
  *
  * [shownGroups] are the ones the list's filters leave; a move still names a place among all of [state]'s groups.
  */
@@ -215,7 +98,6 @@ internal fun ThreadGroupsSection(
     onOpenThread: (threadId: String) -> Unit,
     onToggleCollapse: (groupId: String) -> Unit,
     onToggleBoard: (groupId: String) -> Unit,
-    onCreateGroup: (title: String) -> Unit,
     onRenameGroup: (groupId: String, newTitle: String, expectedRevision: Long) -> Unit,
     onMoveGroup: (groupId: String, targetPosition: Int) -> Unit,
     onDeleteGroup: (groupId: String, expectedRevision: Long) -> Unit,
@@ -227,9 +109,9 @@ internal fun ThreadGroupsSection(
     /** Names the machine when several have groups. */
     machineLabel: String? = null,
 ) {
+    if (shownGroups.isEmpty()) return
     val colors = GoatTheme.colors
     val ko = rememberGroupsKorean()
-    var showCreateDialog by remember { mutableStateOf(false) }
     var renamingGroup by remember { mutableStateOf<ThreadGroupRecord?>(null) }
     var deletingGroup by remember { mutableStateOf<ThreadGroupRecord?>(null) }
     var confirmForceStop by remember { mutableStateOf<ForceStopTarget?>(null) }
@@ -238,96 +120,52 @@ internal fun ThreadGroupsSection(
 
     val cardLookup = remember(cards) { threadGroupCardLookup(cards) }
 
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                text = when {
-                    machineLabel != null -> stringResource(R.string.b22_list_groups_on_machine, machineLabel)
-                    ko -> "스레드 그룹"
-                    else -> "Thread groups"
-                },
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = GoatTokens.emphasisWeight(FontWeight.SemiBold),
-                color = colors.foreground,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false).semantics { heading() },
-            )
-            TextButton(
-                onClick = { showCreateDialog = true },
-                enabled = !state.creatingGroup,
-                modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
-            ) {
-                Icon(Icons.Outlined.Add, contentDescription = null, tint = colors.foreground, modifier = Modifier.size(16.dp))
-                Text(
-                    text = if (ko) "새 그룹" else "New group",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = colors.foreground,
-                    modifier = Modifier.padding(start = 4.dp),
-                )
-            }
-        }
+    Column(modifier = modifier.fillMaxWidth()) {
+        GoatListSectionHeader(
+            label = when {
+                machineLabel != null -> stringResource(R.string.b22_list_groups_on_machine, machineLabel)
+                ko -> "스레드 그룹"
+                else -> "Thread groups"
+            },
+            modifier = Modifier.semantics { heading() },
+        )
 
         if (state.errorMessage != null) {
             Text(
                 text = state.errorMessage,
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.danger,
+                modifier = Modifier.padding(horizontal = 20.dp),
             )
         }
 
-        if (state.groups.isEmpty()) {
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(GoatTokens.CardRadius),
-                color = colors.card,
-                border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-                tonalElevation = 0.dp,
-                shadowElevation = 0.dp,
-            ) {
-                Text(
-                    text = if (ko) "아직 만든 스레드 그룹이 없습니다." else "No thread groups yet.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.foregroundMuted,
-                    modifier = Modifier.padding(16.dp),
-                )
-            }
-        } else {
-            shownGroups.forEachIndexed { index, group ->
-                ThreadGroupCardSection(
-                    group = group,
-                    index = index,
-                    totalGroups = shownGroups.size,
-                    collapsed = group.groupId in state.collapsedGroupIds,
-                    boardOpen = state.activeBoardGroupId == group.groupId,
-                    busy = group.groupId in state.busyGroupIds,
-                    stoppingThreadIds = state.stoppingThreadIds,
-                    cardLookup = cardLookup,
-                    ko = ko,
-                    onToggleCollapse = { onToggleCollapse(group.groupId) },
-                    onToggleBoard = { onToggleBoard(group.groupId) },
-                    onOpenThread = onOpenThread,
-                    onRequestRename = { renamingGroup = group },
-                    onMoveUp = { shownGroups.getOrNull(index - 1)?.let { onMoveGroup(group.groupId, state.groups.indexOf(it)) } },
-                    onMoveDown = { shownGroups.getOrNull(index + 1)?.let { onMoveGroup(group.groupId, state.groups.indexOf(it)) } },
-                    onRequestDelete = { deletingGroup = group },
-                    onRequestMemberEdit = if (onAddMember != null && onRemoveMember != null) {
-                        { edit -> editingMembers = ThreadGroupMemberEditTarget(group.groupId, edit) }
-                    } else {
-                        null
-                    },
-                    onRequestForceStop = { tid, title, mid ->
-                        confirmForceStop = ForceStopTarget(tid, title, mid, group.ownerMachine)
-                    },
-                )
-            }
+        shownGroups.forEachIndexed { index, group ->
+            ThreadGroupCardSection(
+                group = group,
+                index = index,
+                totalGroups = shownGroups.size,
+                collapsed = group.groupId in state.collapsedGroupIds,
+                boardOpen = state.activeBoardGroupId == group.groupId,
+                busy = group.groupId in state.busyGroupIds,
+                stoppingThreadIds = state.stoppingThreadIds,
+                cardLookup = cardLookup,
+                ko = ko,
+                onToggleCollapse = { onToggleCollapse(group.groupId) },
+                onToggleBoard = { onToggleBoard(group.groupId) },
+                onOpenThread = onOpenThread,
+                onRequestRename = { renamingGroup = group },
+                onMoveUp = { shownGroups.getOrNull(index - 1)?.let { onMoveGroup(group.groupId, state.groups.indexOf(it)) } },
+                onMoveDown = { shownGroups.getOrNull(index + 1)?.let { onMoveGroup(group.groupId, state.groups.indexOf(it)) } },
+                onRequestDelete = { deletingGroup = group },
+                onRequestMemberEdit = if (onAddMember != null && onRemoveMember != null) {
+                    { edit -> editingMembers = ThreadGroupMemberEditTarget(group.groupId, edit) }
+                } else {
+                    null
+                },
+                onRequestForceStop = { tid, title, mid ->
+                    confirmForceStop = ForceStopTarget(tid, title, mid, group.ownerMachine)
+                },
+            )
         }
     }
 
@@ -340,21 +178,6 @@ internal fun ThreadGroupsSection(
             onDismiss = { editingMembers = null },
             onAddMember = onAddMember,
             onRemoveMember = onRemoveMember,
-        )
-    }
-
-    if (showCreateDialog) {
-        GroupTitleInputDialog(
-            title = if (ko) "새 스레드 그룹" else "New thread group",
-            initialValue = "",
-            confirmLabel = if (ko) "만들기" else "Create",
-            cancelLabel = if (ko) "취소" else "Cancel",
-            placeholder = if (ko) "그룹 이름" else "Group title",
-            onDismiss = { showCreateDialog = false },
-            onConfirm = { name ->
-                showCreateDialog = false
-                onCreateGroup(name)
-            },
         )
     }
 
@@ -476,170 +299,149 @@ private fun ThreadGroupCardSection(
         if (openPrCount > 0) add("PR $openPrCount")
     }
 
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(GoatTokens.CardRadius),
-        color = colors.card,
-        border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-        tonalElevation = 0.dp,
-        shadowElevation = 0.dp,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = GoatTokens.MinTouchTarget)
-                        .clickable(role = Role.Button, onClick = onToggleCollapse),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Icon(
-                        imageVector = if (collapsed) Icons.AutoMirrored.Rounded.KeyboardArrowRight else Icons.Rounded.KeyboardArrowDown,
-                        contentDescription = null,
-                        tint = colors.foregroundMuted,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = label,
-                            style = MaterialTheme.typography.bodyLarge,
-                            fontWeight = GoatTokens.emphasisWeight(FontWeight.SemiBold),
-                            color = colors.foreground,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = subtitleParts.joinToString(" \u00b7 "),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.foregroundMuted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-                AutomationPillButton(
-                    label = if (ko) "보드" else "Board",
-                    modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
-                    primary = boardOpen,
-                    enabled = !busy,
-                    selectedState = boardOpen,
-                    onClick = onToggleBoard,
-                )
-                Box {
-                    IconButton(onClick = { menuOpen = true }, enabled = !busy) {
-                        Icon(
-                            imageVector = Icons.Outlined.MoreVert,
-                            contentDescription = if (ko) "그룹 메뉴" else "Group actions",
-                            tint = colors.foregroundMuted,
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = menuOpen,
-                        onDismissRequest = { menuOpen = false },
-                        containerColor = colors.card,
-                        tonalElevation = 0.dp,
-                        shadowElevation = 0.dp,
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text(if (ko) "이름 변경" else "Rename") },
-                            onClick = { menuOpen = false; onRequestRename() },
-                        )
-                        DropdownMenuItem(
-                            text = { Text(if (ko) "위로 이동" else "Move up") },
-                            enabled = index > 0,
-                            onClick = { menuOpen = false; onMoveUp() },
-                        )
-                        DropdownMenuItem(
-                            text = { Text(if (ko) "아래로 이동" else "Move down") },
-                            enabled = index < totalGroups - 1,
-                            onClick = { menuOpen = false; onMoveDown() },
-                        )
-                        if (onRequestMemberEdit != null) {
-                            DropdownMenuItem(
-                                text = { Text(if (ko) "스레드 추가…" else "Add thread…") },
-                                onClick = { menuOpen = false; onRequestMemberEdit(ThreadGroupMemberEdit.ADD) },
-                            )
-                            DropdownMenuItem(
-                                text = { Text(if (ko) "스레드 제거…" else "Remove thread…") },
-                                enabled = group.members.isNotEmpty(),
-                                onClick = { menuOpen = false; onRequestMemberEdit(ThreadGroupMemberEdit.REMOVE) },
-                            )
-                        }
-                        HorizontalDivider(color = colors.divider)
-                        DropdownMenuItem(
-                            text = { Text(if (ko) "삭제" else "Delete", color = colors.danger) },
-                            onClick = { menuOpen = false; onRequestDelete() },
-                        )
-                    }
-                }
-            }
+    val foldState = stringResource(if (collapsed) R.string.settings_suite_collapsed else R.string.settings_suite_expanded)
 
-            val rowsToShow = if (collapsed) urgentMembers else resolvedMembers
-            if (rowsToShow.isNotEmpty()) {
-                HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
-                rowsToShow.forEach { (member, card) ->
-                    val memberTitle = card?.title?.takeIf { it.isNotBlank() } ?: if (ko) "제목 없는 스레드" else "Untitled thread"
-                    val stopping = member.threadId in stoppingThreadIds
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = GoatTokens.MinTouchTarget),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clickable(role = Role.Button) { onOpenThread(card?.threadId ?: member.threadId) },
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Text(
-                                text = memberTitle,
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = GoatTokens.emphasisWeight(FontWeight.Medium),
-                                color = colors.foreground,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = "${localizeRole(member.role, ko)} \u00b7 ${stringResource((card?.status ?: ThreadListStatus.READY).groupLabel())}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.foregroundMuted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        if (boardOpen && card?.canForceStop == true) {
-                            AutomationPillButton(
-                                label = when {
-                                    stopping -> if (ko) "중지 중…" else "Stopping…"
-                                    else -> if (ko) "강제 중지" else "Force stop"
-                                },
-                                modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
-                                destructive = true,
-                                enabled = !stopping,
-                                onClick = { onRequestForceStop(member.threadId, memberTitle, member.machineId) },
-                            )
-                        }
-                    }
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(modifier = Modifier.fillMaxWidth().padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = GoatTokens.MinTouchTarget)
+                    .clickable(role = Role.Button, onClick = onToggleCollapse)
+                    .semantics(mergeDescendants = true) { stateDescription = foldState }
+                    .padding(start = 20.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                ThreadsFoldChevron(expanded = !collapsed)
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = GoatTokens.emphasisWeight(FontWeight.Medium),
+                        color = colors.foreground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = subtitleParts.joinToString(" · "),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.foregroundMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
-            } else if (!collapsed) {
-                Text(
-                    text = if (ko) "이 그룹에 스레드가 없습니다." else "No threads in this group.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.foregroundMuted,
-                )
             }
+            TextButton(
+                onClick = onToggleBoard,
+                enabled = !busy,
+                colors = ButtonDefaults.textButtonColors(
+                    containerColor = if (boardOpen) colors.foreground else Color.Transparent,
+                    contentColor = if (boardOpen) colors.screen else colors.foreground,
+                ),
+                modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget).semantics { selected = boardOpen },
+            ) {
+                Text(if (ko) "보드" else "Board", style = MaterialTheme.typography.labelMedium)
+            }
+            Box {
+                IconButton(onClick = { menuOpen = true }, enabled = !busy) {
+                    Icon(
+                        imageVector = Icons.Outlined.MoreVert,
+                        contentDescription = if (ko) "그룹 메뉴" else "Group actions",
+                        tint = colors.foregroundMuted,
+                    )
+                }
+                DropdownMenu(
+                    expanded = menuOpen,
+                    onDismissRequest = { menuOpen = false },
+                    containerColor = colors.card,
+                    tonalElevation = 0.dp,
+                    shadowElevation = 0.dp,
+                ) {
+                    DropdownMenuItem(
+                        text = { Text(if (ko) "이름 변경" else "Rename") },
+                        onClick = { menuOpen = false; onRequestRename() },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(if (ko) "위로 이동" else "Move up") },
+                        enabled = index > 0,
+                        onClick = { menuOpen = false; onMoveUp() },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(if (ko) "아래로 이동" else "Move down") },
+                        enabled = index < totalGroups - 1,
+                        onClick = { menuOpen = false; onMoveDown() },
+                    )
+                    if (onRequestMemberEdit != null) {
+                        DropdownMenuItem(
+                            text = { Text(if (ko) "스레드 추가…" else "Add thread…") },
+                            onClick = { menuOpen = false; onRequestMemberEdit(ThreadGroupMemberEdit.ADD) },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(if (ko) "스레드 제거…" else "Remove thread…") },
+                            enabled = group.members.isNotEmpty(),
+                            onClick = { menuOpen = false; onRequestMemberEdit(ThreadGroupMemberEdit.REMOVE) },
+                        )
+                    }
+                    HorizontalDivider(color = colors.divider)
+                    DropdownMenuItem(
+                        text = { Text(if (ko) "삭제" else "Delete", color = colors.danger) },
+                        onClick = { menuOpen = false; onRequestDelete() },
+                    )
+                }
+            }
+        }
+
+        val rowsToShow = if (collapsed) urgentMembers else resolvedMembers
+        rowsToShow.forEach { (member, card) ->
+            val memberTitle = card?.title?.takeIf { it.isNotBlank() } ?: if (ko) "제목 없는 스레드" else "Untitled thread"
+            val stopping = member.threadId in stoppingThreadIds
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = GoatTokens.MinTouchTarget)
+                    .clickable(role = Role.Button) { onOpenThread(card?.threadId ?: member.threadId) }
+                    .padding(start = GROUP_MEMBER_START_DP.dp, end = 20.dp, top = 4.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = memberTitle,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.foreground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "${localizeRole(member.role, ko)} · ${stringResource((card?.status ?: ThreadListStatus.READY).groupLabel())}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.foregroundMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (boardOpen && card?.canForceStop == true) {
+                    AutomationPillButton(
+                        label = when {
+                            stopping -> if (ko) "중지 중…" else "Stopping…"
+                            else -> if (ko) "강제 중지" else "Force stop"
+                        },
+                        modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
+                        destructive = true,
+                        enabled = !stopping,
+                        onClick = { onRequestForceStop(member.threadId, memberTitle, member.machineId) },
+                    )
+                }
+            }
+        }
+        if (!collapsed && resolvedMembers.isEmpty()) {
+            Text(
+                text = if (ko) "이 그룹에 스레드가 없습니다." else "No threads in this group.",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.foregroundMuted,
+                modifier = Modifier.padding(start = GROUP_MEMBER_START_DP.dp, end = 20.dp, bottom = 8.dp),
+            )
         }
     }
 }

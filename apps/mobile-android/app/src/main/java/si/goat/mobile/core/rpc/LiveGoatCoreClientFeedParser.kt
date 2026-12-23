@@ -220,8 +220,8 @@ internal object LiveGoatCoreClientFeedParser {
             }
             insertOrDeduplicateDecisionItem(item, working, prepend = false)
         }
-        val indexed = working.withIndex().toList()
-        if (indexed.none { (it.value.seq ?: 0L) > 0L }) return working.asReversed()
+        val indexed = RunEndRows.withoutRepeatedErrors(working).withIndex().toList()
+        if (indexed.none { (it.value.seq ?: 0L) > 0L }) return indexed.map { it.value }.asReversed()
         val anchoredSeq = LongArray(indexed.size)
         var lastKnown = 0L
         for (i in indexed.indices) {
@@ -367,7 +367,7 @@ internal object LiveGoatCoreClientFeedParser {
         readAtMsByInputId: Map<String, Long> = emptyMap(),
     ): ThreadFeedItem? {
         val lineType = obj.optNonNullString("type").lowercase()
-        if (lineType in IGNORED_LOG_LINE_TYPES || lineType == "run.started" || lineType == "run.finished") return null
+        if (lineType in IGNORED_LOG_LINE_TYPES || lineType == "run.started") return null
         val seq = obj.optLong("seq", 0L)
         val itemSeq = seq.takeIf { it > 0L }
         val tsMs = extractTimestampMs(obj)
@@ -376,6 +376,7 @@ internal object LiveGoatCoreClientFeedParser {
             if (tsMs != null && tsMs > 0L) LiveGoatCoreClientProjections.formatRelativeTime(tsMs) else "now"
         }
         return when (lineType) {
+            "run.finished" -> RunEndRows.of(obj, itemSeq, timestampLabel, tsMs)
             "session.cleared" -> {
                 val explicitId = obj.optNonNullString("id").trim()
                 val clearedId = when {

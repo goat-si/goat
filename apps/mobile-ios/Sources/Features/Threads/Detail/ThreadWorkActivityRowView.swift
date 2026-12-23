@@ -211,6 +211,8 @@ public struct ThreadWorkActivityRowView: View {
     public var body: some View {
         if activity.isSevereProviderError {
             errorRow
+        } else if activity.kind == .runInterruptResult {
+            ThreadRunEndRowView(activity: activity, onCopy: copy)
         } else if ThreadRunningToolRowView.handles(activity) {
             ThreadRunningToolRowView(row: row, isExpanded: isExpanded, isCopied: isCopied, onToggle: onToggle, onCopied: onCopied)
         } else {
@@ -251,6 +253,14 @@ public struct ThreadWorkActivityRowView: View {
                 }
                 if let meta = effectiveScreenCell?.inlineMeta, !isCopied {
                     Text(meta)
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(tertiaryInk)
+                        .lineLimit(1)
+                        .padding(.trailing, 4)
+                }
+                if let calls = activity.extras?.codeCalls, !isCopied {
+                    Text(calls.summary(GoatL10n.activeLocale))
                         .font(.caption)
                         .monospacedDigit()
                         .foregroundStyle(tertiaryInk)
@@ -321,6 +331,7 @@ public struct ThreadWorkActivityRowView: View {
             value += ", \(counts.additions) \(counts.additions == 1 ? "line" : "lines") added, \(counts.deletions) removed"
         }
         if activity.outcome == .failure { value += ", tool call failed" }
+        if let calls = activity.extras?.codeCalls { value += ", " + calls.summary(GoatL10n.activeLocale) }
         return value
     }
 
@@ -449,6 +460,7 @@ public struct ThreadWorkActivityRowView: View {
         let links = fetchedDetail?.links ?? []
         let images = toolImages(kept)
 
+        if let calls = activity.extras?.codeCalls { ThreadCodeModeCallsView(calls: calls) }
         if !images.isEmpty {
             outputImagesStrip(images)
         }

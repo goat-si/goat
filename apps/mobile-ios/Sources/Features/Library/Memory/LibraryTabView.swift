@@ -68,8 +68,10 @@ public struct LibraryTabView: View {
         return { addEnvironment() }
     }
 
-    private var openNotesAction: (() -> Void)? {
-        guard navigator.canOpen(.notes) else { return nil }
+    /// Nil hides Open Notes: no computer has a Notes service, or no screen draws it.
+    static func openNotesAction(workspace: WorkspaceViewModel) -> (() -> Void)? {
+        let navigator = workspace.navigator
+        guard workspace.client.offersNotes, navigator.canOpen(.notes) else { return nil }
         return { navigator.navigate(.notes) }
     }
 
@@ -138,7 +140,7 @@ public struct LibraryTabView: View {
                 onOpenProject: projectAction,
                 onOpenArtifact: artifactAction,
                 onAddEnvironment: addEnvironmentAction,
-                onOpenNotes: openNotesAction
+                onOpenNotes: Self.openNotesAction(workspace: workspace)
             )
         }
         .frame(maxHeight: .infinity, alignment: .top)

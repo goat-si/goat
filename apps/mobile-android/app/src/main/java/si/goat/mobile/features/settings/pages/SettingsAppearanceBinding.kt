@@ -14,7 +14,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.colorspace.ColorSpaces
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
@@ -271,13 +270,7 @@ private fun customThemeTokens(colors: JSONObject, darkTheme: Boolean): GoatColor
     )
 }
 
-private const val MIN_TEXT_CONTRAST = 4.5f
 private val APPEARANCE_RETRY_MS = listOf(0L, 2_000L, 10_000L)
-
-private fun contrast(a: Color, b: Color): Float {
-    val (x, y) = a.luminance() to b.luminance()
-    return (maxOf(x, y) + 0.05f) / (minOf(x, y) + 0.05f)
-}
 
 /** [wanted] when it is readable on every surface, else the most readable of the stock ink, black and white. */
 private fun readableOn(wanted: Color, surfaces: List<Color>, stock: Color): Color {

@@ -62,6 +62,8 @@ export interface DesktopSubsystemInstallDeps {
   readonly reclaimRenderersOnPressure: (severity: "warning" | "critical") => Promise<number>;
   readonly getAvailableEditors: () => Promise<unknown>;
   readonly dataDir: string;
+  /** The managed popups' preload (preview/popupPreload.cts), beside the guests' own. */
+  readonly popupPreload: string;
 }
 
 export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsystemInstallDeps) {
@@ -110,13 +112,14 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
     },
     {
       backgroundThrottling,
+      popupPreload: deps.popupPreload,
       onGuestPromptReset: (webContentsId) => getPromptBridge().cancelForWebContents(webContentsId),
       // Browser 4.1: agent profile tabs read their guest's partition back; download waits read the agent tab's records.
       browserPartitions: {
         partitionOf: (guestSession) => getBrowserSessions()?.partitionOfSession(guestSession),
         has: (partition) => getBrowserSessions()?.listPartitions().includes(partition) === true,
       },
-      downloads: () => getBrowserDownloads()?.listDownloads() ?? [],
+      downloads: () => [...(getBrowserDownloads()?.listDownloads() ?? []), ...(getBrowserDownloads()?.listRefusedDownloads() ?? [])],
       onPersonDialog: ({ webContentsId, tabId, dialog: info, answer }) => {
         if (info.type === "prompt") {
           // B-P0-2: Route user-owned window.prompt() to the renderer input dialog bridge;
@@ -467,6 +470,7 @@ export function buildLateDesktopSubsystems(
           await (owner ? dialog.showMessageBox(owner, options) : dialog.showMessageBox(options));
         },
         isAgentControlledWebContents: previewManager.isAgentControlledWebContents,
+        isAgentControlledOrigin: previewManager.isAgentControlledOrigin,
         log,
       });
       // BD-202: strip app & Electron/ tokens globally (incl. Workers) while keeping Google Sign-In exception.

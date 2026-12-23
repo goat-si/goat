@@ -120,7 +120,7 @@ struct InboxFeedGapsSummary: Equatable {
                 let scoped = HostScopedThreadID.format(environmentID: gap.environmentID, threadID: threadID)
                 named.append(InboxUnreadableThread(
                     machineID: gap.environmentID, threadID: scoped,
-                    title: summaries.first { $0.id == scoped }?.title ?? threadID, machineName: machine.name
+                    title: summaries.first { $0.id == scoped }.map { GoatThreadTitle.display($0.title) } ?? GoatThreadTitle.untitled, machineName: machine.name
                 ))
             }
             moreUnreadable += gap.unreadableTotal - gap.unreadableThreadIDs.count

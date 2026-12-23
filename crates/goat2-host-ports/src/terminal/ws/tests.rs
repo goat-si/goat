@@ -16,11 +16,20 @@ fn unconnected() -> Arc<TerminalService> {
     }))
 }
 
+/// One subscription's queue with room for `n` frames.
+fn frames(n: usize) -> (outbox::Sender, outbox::Receiver) {
+    let (outbox, frames) = outbox::outbox(outbox::Limits {
+        subscription: (4 << 20, n),
+        ..Default::default()
+    });
+    (outbox.subscription(), frames)
+}
+
 /// One error frame per overflow episode, naming the terminal; nothing more until a new view.
 #[tokio::test]
 async fn an_input_overflow_sends_one_error_per_episode() {
     let service = unconnected();
-    let (frames, _) = mpsc::channel(1);
+    let (frames, _frames) = outbox::outbox(outbox::Limits::default());
     let mut conn = Conn::new(frames);
     // A core that takes nothing: the connection's queue stays full.
     let (sender, mut held) = mpsc::channel(INPUT_QUEUE);
@@ -73,7 +82,7 @@ async fn an_input_overflow_sends_one_error_per_episode() {
 #[tokio::test]
 async fn a_sustained_stall_sends_one_notice_however_often_the_view_resubscribes() {
     let service = unconnected();
-    let (frames, _) = mpsc::channel(1);
+    let (frames, _frames) = outbox::outbox(outbox::Limits::default());
     let mut conn = Conn::new(frames);
     let (sender, mut held) = mpsc::channel(INPUT_QUEUE);
     conn.input = Some(sender);
@@ -121,7 +130,7 @@ async fn a_sustained_stall_sends_one_notice_however_often_the_view_resubscribes(
 #[tokio::test]
 async fn a_resize_on_a_full_queue_is_kept_and_reaches_the_core_in_order() {
     let service = unconnected();
-    let (frames, _) = mpsc::channel(1);
+    let (frames, _frames) = outbox::outbox(outbox::Limits::default());
     let mut conn = Conn::new(frames);
     let (sender, mut held) = mpsc::channel(INPUT_QUEUE);
     conn.input = Some(sender);
@@ -169,7 +178,7 @@ async fn a_resize_on_a_full_queue_is_kept_and_reaches_the_core_in_order() {
 #[tokio::test]
 async fn a_resize_while_typing_is_stopped_still_reaches_the_core() {
     let service = unconnected();
-    let (frames, _) = mpsc::channel(1);
+    let (frames, _frames) = outbox::outbox(outbox::Limits::default());
     let mut conn = Conn::new(frames);
     let (sender, mut held) = mpsc::channel(INPUT_QUEUE);
     conn.input = Some(sender);
@@ -252,7 +261,7 @@ async fn applied(seen: &mut mpsc::UnboundedReceiver<String>, n: usize) -> Vec<St
 #[tokio::test]
 async fn a_parked_resize_reaches_the_core_with_no_further_input() {
     let service = unconnected();
-    let (frames, _) = mpsc::channel(1);
+    let (frames, _frames) = outbox::outbox(outbox::Limits::default());
     let mut conn = Conn::new(frames);
     let (gate, mut seen) = gated_core(&mut conn, 2);
     let (tx, mut notices) = mpsc::unbounded_channel();
@@ -290,7 +299,7 @@ async fn a_parked_resize_reaches_the_core_with_no_further_input() {
 #[tokio::test]
 async fn a_parked_resize_waits_for_the_input_queued_before_it() {
     let service = unconnected();
-    let (frames, _) = mpsc::channel(1);
+    let (frames, _frames) = outbox::outbox(outbox::Limits::default());
     let mut conn = Conn::new(frames);
     let (gate, mut seen) = gated_core(&mut conn, 8);
     gate.add_permits(16);
@@ -337,7 +346,7 @@ async fn a_slow_client_holds_two_frames_and_catches_up_from_the_buffer_with_a_ga
         .open("thr_1", "/work", vec![], 80, 24)
         .await
         .unwrap();
-    let (frames, mut slow) = mpsc::channel::<crate::ws::TaggedTerminal>(2);
+    let (frames, mut slow) = frames(2);
     tokio::spawn(stream(
         service.clone(),
         Out {
@@ -378,12 +387,12 @@ async fn a_slow_client_holds_two_frames_and_catches_up_from_the_buffer_with_a_ga
     // Only now does the slow client read: it gets bounded frames, a gap, and the end.
     // The attach opens with its lifecycle frames, ahead of any output.
     for expected in ["terminal_status", "terminal_resume"] {
-        let frame = tokio::time::timeout(Duration::from_secs(5), slow.recv())
+        let frame = tokio::time::timeout(Duration::from_secs(5), slow.recv(usize::MAX))
             .await
             .unwrap()
             .unwrap()
             .0
-            .into_json_value();
+            .into_json_value(true);
         assert_eq!(frame["type"], expected, "{frame}");
         if expected == "terminal_status" {
             assert_eq!(frame["status"], "running", "{frame}");
@@ -393,12 +402,12 @@ async fn a_slow_client_holds_two_frames_and_catches_up_from_the_buffer_with_a_ga
     let mut delivered = 0usize;
     let mut gap = false;
     loop {
-        let frame = tokio::time::timeout(Duration::from_secs(5), slow.recv())
+        let frame = tokio::time::timeout(Duration::from_secs(5), slow.recv(usize::MAX))
             .await
             .unwrap()
             .unwrap()
             .0
-            .into_json_value();
+            .into_json_value(true);
         assert_eq!(frame["type"], "terminal_output");
         delivered += frame["data"].as_str().unwrap().len();
         gap |= frame["gap"] == true;
@@ -432,7 +441,7 @@ async fn lifecycle_frames(
     terminal_id: &str,
     after: Option<TerminalCursor>,
 ) -> (Value, Value) {
-    let (frames, mut rx) = mpsc::channel::<crate::ws::TaggedTerminal>(64);
+    let (frames, mut rx) = frames(64);
     tokio::spawn(stream(
         service.clone(),
         Out {
@@ -447,12 +456,12 @@ async fn lifecycle_frames(
         24,
     ));
     let mut next = async || {
-        tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        tokio::time::timeout(Duration::from_secs(5), rx.recv(usize::MAX))
             .await
             .unwrap()
             .unwrap()
             .0
-            .into_json_value()
+            .into_json_value(true)
     };
     let status = next().await;
     let resume = next().await;
@@ -501,8 +510,8 @@ async fn viewer(
     sub_id: &str,
     resizes: bool,
     grid: (u16, u16),
-) -> mpsc::Receiver<crate::ws::TaggedTerminal> {
-    let (frames, mut rx) = mpsc::channel::<crate::ws::TaggedTerminal>(64);
+) -> outbox::Receiver {
+    let (frames, mut rx) = frames(64);
     tokio::spawn(stream(
         service.clone(),
         Out {
@@ -517,12 +526,12 @@ async fn viewer(
         24,
     ));
     loop {
-        let f = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        let f = tokio::time::timeout(Duration::from_secs(5), rx.recv(usize::MAX))
             .await
             .expect("first paint")
             .unwrap()
             .0
-            .into_json_value();
+            .into_json_value(true);
         if f["data"].as_str().is_some_and(|d| d.contains("PAINT")) {
             break;
         }
@@ -540,13 +549,10 @@ async fn viewer(
 }
 
 /// The next `terminal_resized` frame, or None when none comes within `wait`.
-async fn next_resized(
-    rx: &mut mpsc::Receiver<crate::ws::TaggedTerminal>,
-    wait: Duration,
-) -> Option<Value> {
+async fn next_resized(rx: &mut outbox::Receiver, wait: Duration) -> Option<Value> {
     tokio::time::timeout(wait, async {
         loop {
-            let f = rx.recv().await?.0.into_json_value();
+            let f = rx.recv(usize::MAX).await?.0.into_json_value(true);
             if f["type"] == "terminal_resized" {
                 return Some(f);
             }
@@ -572,7 +578,7 @@ async fn a_resize_by_one_viewer_reaches_the_other_viewers() {
     let mut b = viewer(&service, &info.address, "view-b", true, (80, 24)).await;
     let mut old = viewer(&service, &info.address, "view-old", false, (80, 24)).await;
 
-    let (frames, _) = mpsc::channel(1);
+    let (frames, _frames) = outbox::outbox(outbox::Limits::default());
     let mut conn_a = Conn::new(frames);
     let (tx, mut errors) = mpsc::unbounded_channel();
     queue(
@@ -671,7 +677,7 @@ async fn output_after_a_resize_follows_the_resize_frame_for_a_slow_viewer() {
         .await
         .unwrap();
     // One frame of room and nobody reading: the stream blocks on its first frames.
-    let (frames, mut rx) = mpsc::channel::<crate::ws::TaggedTerminal>(1);
+    let (frames, mut rx) = frames(1);
     tokio::spawn(stream(
         service.clone(),
         Out {
@@ -694,12 +700,12 @@ async fn output_after_a_resize_follows_the_resize_frame_for_a_slow_viewer() {
     let mut shown = String::new();
     let mut shown_at_resize = None;
     while !shown.contains("AFTER") {
-        let f = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        let f = tokio::time::timeout(Duration::from_secs(5), rx.recv(usize::MAX))
             .await
             .expect("the stream goes on")
             .unwrap()
             .0
-            .into_json_value();
+            .into_json_value(true);
         if f["type"] == "terminal_resized" && f["cols"] == 132 {
             shown_at_resize = Some(shown.clone());
         }
@@ -720,7 +726,7 @@ async fn a_clear_then_a_resize_keep_their_order_for_a_slow_viewer() {
         .open("thr_1", "/work", vec![], 80, 24)
         .await
         .unwrap();
-    let (frames, mut rx) = mpsc::channel::<crate::ws::TaggedTerminal>(1);
+    let (frames, mut rx) = frames(1);
     tokio::spawn(stream(
         service.clone(),
         Out {
@@ -744,12 +750,12 @@ async fn a_clear_then_a_resize_keep_their_order_for_a_slow_viewer() {
 
     let mut order = Vec::new();
     loop {
-        let f = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        let f = tokio::time::timeout(Duration::from_secs(5), rx.recv(usize::MAX))
             .await
             .expect("the stream goes on")
             .unwrap()
             .0
-            .into_json_value();
+            .into_json_value(true);
         let data = f["data"].as_str().unwrap_or_default().to_owned();
         if f["reset"] == true {
             order.push("reset".to_owned());
@@ -789,7 +795,7 @@ async fn a_clear_resets_every_open_view_then_output_continues() {
         .open("thr_1", "/work", vec![], 80, 24)
         .await
         .unwrap();
-    let (frames, mut rx) = mpsc::channel::<crate::ws::TaggedTerminal>(64);
+    let (frames, mut rx) = frames(64);
     tokio::spawn(stream(
         service.clone(),
         Out {
@@ -804,34 +810,34 @@ async fn a_clear_resets_every_open_view_then_output_continues() {
         24,
     ));
     let first = loop {
-        let f = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        let f = tokio::time::timeout(Duration::from_secs(5), rx.recv(usize::MAX))
             .await
             .unwrap()
             .unwrap()
             .0
-            .into_json_value();
+            .into_json_value(true);
         if f["data"].as_str().is_some_and(|d| d.contains("PAINT")) {
             break f;
         }
     };
     service.clear(&info.address).await.unwrap();
-    let reset = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+    let reset = tokio::time::timeout(Duration::from_secs(5), rx.recv(usize::MAX))
         .await
         .unwrap()
         .unwrap()
         .0
-        .into_json_value();
+        .into_json_value(true);
     assert_eq!(reset["reset"], true, "{reset}");
     assert_eq!(reset["data"], "");
     assert_eq!(reset["cursor"]["position"], 0);
     assert_ne!(reset["cursor"]["epoch"], first["cursor"]["epoch"]);
     core.emit(&info.address, b"after");
-    let next = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+    let next = tokio::time::timeout(Duration::from_secs(5), rx.recv(usize::MAX))
         .await
         .unwrap()
         .unwrap()
         .0
-        .into_json_value();
+        .into_json_value(true);
     assert_eq!(next["data"], "after");
     assert_eq!(next["cursor"]["epoch"], reset["cursor"]["epoch"]);
     assert!(next.get("reset").is_none());
@@ -855,7 +861,7 @@ async fn streams_raw_pty_bytes_preserving_split_korean_and_emoji_utf8_across_chu
 
     let mut received = Vec::new();
     while received.len() < expected.len() {
-        let frame = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        let frame = tokio::time::timeout(Duration::from_secs(5), rx.recv(usize::MAX))
             .await
             .expect("utf8 output frame")
             .expect("stream open")
@@ -887,7 +893,7 @@ async fn a_restart_the_core_cannot_attach_yet_is_not_retried_in_a_spin() {
         .open("thr_1", "/work", vec![], 80, 24)
         .await
         .unwrap();
-    let (frames, mut rx) = mpsc::channel::<crate::ws::TaggedTerminal>(64);
+    let (frames, mut rx) = frames(64);
     tokio::spawn(stream(
         service.clone(),
         Out {
@@ -902,7 +908,7 @@ async fn a_restart_the_core_cannot_attach_yet_is_not_retried_in_a_spin() {
         24,
     ));
     loop {
-        let f = rx.recv().await.unwrap().0.into_json_value();
+        let f = rx.recv(usize::MAX).await.unwrap().0.into_json_value(true);
         if f["data"].as_str().is_some_and(|d| d.contains("PAINT")) {
             break;
         }
@@ -910,7 +916,7 @@ async fn a_restart_the_core_cannot_attach_yet_is_not_retried_in_a_spin() {
     core.refuse_attach(true);
     core.close_streams(&info.address, json!({"reason": "signaled", "signal": 9}));
     loop {
-        if rx.recv().await.unwrap().0.into_json_value()["type"] == "terminal_exited" {
+        if rx.recv(usize::MAX).await.unwrap().0.into_json_value(true)["type"] == "terminal_exited" {
             break;
         }
     }
@@ -926,7 +932,7 @@ async fn a_restart_the_core_cannot_attach_yet_is_not_retried_in_a_spin() {
         refused <= 6,
         "{refused} refused attaches in 1 s (RESTART_WAIT is 300 ms in tests)"
     );
-    assert!(rx.try_recv().is_err(), "nothing more is sent while waiting");
+    assert!(rx.is_empty(), "nothing more is sent while waiting");
 }
 
 mod protocol;

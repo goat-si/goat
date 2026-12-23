@@ -55,6 +55,8 @@ public struct LiveVoiceV2Capabilities: Sendable, Equatable {
     }
 
     public var isUsable: Bool { unavailableReason == nil && !transports.isEmpty }
+    /// Every connection this computer offers is WebRTC (ChatGPT sign-in or an OpenAI key), which this app cannot make yet.
+    public var needsWebRTC: Bool { isUsable && transports.allSatisfy { $0 == .codexWebrtc || $0 == .openaiWebrtc } }
     public func supportsTransport(_ transport: LiveVoiceV2Transport) -> Bool { unavailableReason == nil && transports.contains(transport) }
 }
 
@@ -327,6 +329,7 @@ public enum LiveVoiceV2SessionPhase: String, Sendable, Equatable, Hashable, Case
 public enum LiveVoiceErrorCause: String, Sendable, Equatable, Hashable {
     case micDenied = "mic_denied", micBusy = "mic_busy", hostOffline = "host_offline", disconnected, limit
     case hostOutdated = "host_outdated", notAllowed = "not_allowed", setupNeeded = "setup_needed", startFailed = "start_failed"
+    case connectionUnsupported = "connection_unsupported"
 
     public enum RecoveryAction: String, Sendable, Equatable { case retry, reconnect, openSettings, configureProvider, close }
 
@@ -341,6 +344,7 @@ public enum LiveVoiceErrorCause: String, Sendable, Equatable, Hashable {
         case .notAllowed: return "This device isn't allowed to use voice on that computer."
         case .setupNeeded: return "No Live Voice provider is configured on this computer. Add an API key (ElevenLabs, OpenAI, Gemini, or Grok) or install a local speech model."
         case .startFailed: return "Couldn't start the live voice session."
+        case .connectionUnsupported: return BotL10n.callNeedsOtherProvider(Locale(identifier: "en"))
         }
     }
 
@@ -349,7 +353,7 @@ public enum LiveVoiceErrorCause: String, Sendable, Equatable, Hashable {
         case .micDenied: return .openSettings
         case .micBusy, .hostOffline, .limit, .startFailed: return .retry
         case .disconnected: return .reconnect
-        case .setupNeeded: return .configureProvider
+        case .setupNeeded, .connectionUnsupported: return .configureProvider
         case .hostOutdated, .notAllowed: return .close
         }
     }

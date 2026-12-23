@@ -5,9 +5,10 @@ const DRAG_PROBE_WORLD_NAME = "goat2-drag-probe";
 /**
  * Runs in an isolated world: the HTML5 drag source under (x, y), walking into open shadow roots and back up
  * through shadow hosts to the nearest draggable="true" element. Its text is blanked when it is or holds a
- * password or card field. Only a boolean and at most 256 characters come back.
+ * sensitive field, as goatHoldsSensitiveField(el) says; the caller passes the source that declares it (this package
+ * does not depend on the redaction rules). Only a boolean and at most 256 characters come back.
  */
-export const DRAGGABLE_AT_POINT_SCRIPT = `function(x, y) {
+export const draggableAtPointScript = (sensitiveFieldSource: string): string => `function(x, y) {${sensitiveFieldSource}
   var el = document.elementFromPoint(x, y);
   for (var depth = 0; el && el.shadowRoot && depth < 32; depth++) {
     var inner = el.shadowRoot.elementFromPoint(x, y);
@@ -20,17 +21,16 @@ export const DRAGGABLE_AT_POINT_SCRIPT = `function(x, y) {
     node = node.nodeType === 11 ? node.host : node.parentNode;
   }
   if (!source) return { draggable: false, text: "" };
-  var sel = 'input[type="password"],input[autocomplete*="password"],input[autocomplete*="cc-"]';
-  var sensitive = !!(source.matches(sel) || source.querySelector(sel));
-  return { draggable: true, text: sensitive ? "" : String(source.textContent || "").trim().slice(0, 256) };
+  return { draggable: true, text: goatHoldsSensitiveField(source) ? "" : String(source.textContent || "").trim().slice(0, 256) };
 }`;
 
-/** Probes the drag source at (x, y); answers "unavailable" when the frame, the world or the script fails. */
+/** Probes the drag source at (x, y) with a draggableAtPointScript; answers "unavailable" when the frame, the world or the script fails. */
 export async function probeDraggableInIsolatedWorld(
   send: (method: string, params: Record<string, unknown>) => Promise<unknown>,
   x: number,
   y: number,
   timeoutMs: number,
+  script: string,
 ): Promise<{ readonly draggable: boolean; readonly text: string } | "unavailable"> {
   // An isolated world shares the DOM but none of the page's JavaScript: getters or methods the page
   // redefined on its own prototypes never run here. A page-world evaluate with throwOnSideEffect refuses
@@ -44,7 +44,7 @@ export async function probeDraggableInIsolatedWorld(
   if (typeof world?.executionContextId !== "number") return "unavailable";
   const response = (await send("Runtime.evaluate", {
     contextId: world.executionContextId,
-    expression: `(${DRAGGABLE_AT_POINT_SCRIPT})(${Math.round(x)}, ${Math.round(y)})`,
+    expression: `(${script})(${Math.round(x)}, ${Math.round(y)})`,
     returnByValue: true,
     awaitPromise: false,
     silent: true,

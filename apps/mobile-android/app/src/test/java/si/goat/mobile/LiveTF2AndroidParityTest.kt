@@ -662,7 +662,10 @@ class LiveTF2AndroidParityTest {
         connectEnv(bridge, "env-mbp", 1L)
         val requestedBefores = mutableListOf<Long>()
         bridge.rpcResponder = { req ->
-            if (req.method == "read_page") {
+            // Beta .24 fills in 70 older lines by itself. When that fails, scrolling up must still load them.
+            if (req.method == "read_page" && JSONObject(req.paramsJson).getInt("limit") == 70) {
+                false to "busy"
+            } else if (req.method == "read_page") {
                 val before = JSONObject(req.paramsJson).getLong("before")
                 requestedBefores += before
                 if (requestedBefores.size == 1) {

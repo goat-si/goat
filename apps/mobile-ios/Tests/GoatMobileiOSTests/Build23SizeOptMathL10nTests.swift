@@ -85,7 +85,7 @@ final class Build23SizeOptMathL10nTests: XCTestCase {
     func testAnythingElseShowsItsSource() {
         for tex in [
             "", "  \n ", #"\unknown{x}"#, #"\frac{a}"#, "{a", "a}", "a & b", "^2", "x^2^3", #"\left( x"#, #"x \right)"#, "\\",
-            #"\begin{pmatrix} a"#, #"\begin{pmatrix} a \end{bmatrix}"#, #"\begin{tabular} a \end{tabular}"#, #"\sqrt[3"#, "한글",
+            #"\begin{pmatrix} a"#, #"\begin{pmatrix} a \end{bmatrix}"#, #"\begin{tabular} a \end{tabular}"#, #"\sqrt[3"#,
             String(repeating: "x", count: 4_097), String(repeating: "x", count: 600), String(repeating: "{", count: 5_000),
             String(repeating: "{", count: 40) + "x" + String(repeating: "}", count: 40),
             #"\begin{matrix}"# + String(repeating: "a & ", count: 12) + #"a \end{matrix}"#,

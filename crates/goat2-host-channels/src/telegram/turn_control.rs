@@ -45,6 +45,10 @@ pub fn empty_reply_markup() -> InlineKeyboardMarkup {
 /// What the Stop handler needs from the task that owns the turn's message, and the callback answer.
 #[async_trait]
 pub trait TelegramStopControl: Send + Sync {
+    /// Written to the thread's log with the interruption.
+    fn reason(&self) -> &'static str {
+        "Stopped in Telegram"
+    }
     /// Stop is being resolved: the message is not written until [Self::stopped] or [Self::refused].
     fn stopping(&self, turn_id: u64);
     fn refused(&self, turn_id: u64);
@@ -368,7 +372,7 @@ impl TelegramTurnTracker {
             ),
             Press::Stop(turn_id, thread_id) => {
                 control.stopping(turn_id);
-                let reason = "Stopped in Telegram".to_owned();
+                let reason = control.reason().to_owned();
                 match interrupt_fn(thread_id.clone(), req.stop_ceiling, reason).await {
                     Ok(interrupted) => {
                         self.remove(turn_id);

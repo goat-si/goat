@@ -1,24 +1,22 @@
 package si.goat.mobile.features.threads.list
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Drafts
 import androidx.compose.material.icons.outlined.MoreHoriz
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -34,7 +32,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import java.util.Locale
@@ -45,19 +44,34 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import si.goat.mobile.R
 import si.goat.mobile.designsystem.components.GoatDashedFooterButton
 import si.goat.mobile.designsystem.components.GoatListSectionHeader
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.features.bots.chat.GoatBotFaceMark
 
 private const val LAUNCH_GROUP_INDENT_DP = 16
+private const val LAUNCH_LINE_HEIGHT_DP = 30
 
-/**
- * Collapsible `> Bots · N running` section header rendered above Priority matching RN
- * `ThreadListBotsFold.tsx:38-58`.
- */
+/** The icon's own margin leaves a chevron of about RN's 10. */
+private const val FOLD_CHEVRON_DP = 14
+
+/** RN's fold chevron: it points right and turns down when the fold opens (`ThreadListBotsFold.tsx:49-51`). */
+@Composable
+internal fun ThreadsFoldChevron(expanded: Boolean, modifier: Modifier = Modifier) {
+    Icon(
+        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+        contentDescription = null,
+        tint = GoatTheme.colors.foregroundMuted,
+        modifier = modifier.size(FOLD_CHEVRON_DP.dp).rotate(if (expanded) 90f else 0f),
+    )
+}
+
+@Composable
+private fun FoldDot(color: Color) = Box(Modifier.size(6.dp).background(color, CircleShape))
+
+/** The `Bots · N running` line above Priority, with a dot per run (RN `ThreadListBotsFold.tsx:38-57`). */
 @Composable
 internal fun ThreadListV2BotsFoldHeader(
     entry: ThreadListV2Entry.BotsFoldHeader,
@@ -65,7 +79,6 @@ internal fun ThreadListV2BotsFoldHeader(
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
-    val label = stringResource(R.string.threads_bots_running, entry.count)
     val a11y = stringResource(R.string.threads_bots_running_a11y, entry.count)
     val stateDesc = stringResource(if (entry.expanded) R.string.settings_suite_expanded else R.string.settings_suite_collapsed)
     Row(
@@ -77,59 +90,33 @@ internal fun ThreadListV2BotsFoldHeader(
                 contentDescription = a11y
                 stateDescription = stateDesc
             }
-            .padding(horizontal = 20.dp, vertical = 6.dp),
+            .padding(horizontal = 20.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Icon(
-            imageVector = if (entry.expanded) Icons.Rounded.KeyboardArrowDown else Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-            contentDescription = null,
-            tint = colors.foregroundMuted,
-            modifier = Modifier.size(14.dp),
-        )
+        ThreadsFoldChevron(entry.expanded)
         Text(
-            text = label,
+            text = stringResource(R.string.threads_bots_running, entry.count),
             style = MaterialTheme.typography.labelMedium,
             color = colors.foregroundTertiary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
-        if (entry.runningThreadKeys.isNotEmpty()) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                entry.runningThreadKeys.take(8).forEach { _ ->
-                    Box(
-                        modifier = Modifier
-                            .size(6.dp)
-                            .clip(CircleShape)
-                            .background(colors.foregroundTertiary),
-                    )
-                }
-            }
-        }
+        entry.runningThreadKeys.forEach { _ -> FoldDot(colors.statusOnline) }
     }
 }
 
-/** Expanded row inside `> Bots · N running` matching RN `BotsFoldRows` (`ThreadListBotsFold.tsx:64-93`). */
+/** A row of the open bots fold: the bot's face, the thread, and the bot and machine (RN `ThreadListBotsFold.tsx:62-96`). */
 @Composable
 internal fun ThreadListV2BotsFoldRow(
     entry: ThreadListV2Entry.BotsFoldRow,
     onOpenThread: () -> Unit,
     modifier: Modifier = Modifier,
-    liveTickNowMs: Long? = null,
+    loadAvatarImage: (suspend (String) -> ByteArray?)? = null,
 ) {
     val colors = GoatTheme.colors
-    val subtitle = if (!entry.machineLabel.isNullOrBlank()) {
-        "${entry.botName} · ${entry.machineLabel}"
-    } else {
-        entry.botName
-    }
-    val elapsed = liveTickNowMs?.let { now ->
-        entry.thread.activeRunStartedAtMs?.let { started -> formatVisibleElapsedDuration(started, now) }
-    } ?: entry.thread.workingDurationLabel
+    val bot = entry.bot
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -139,11 +126,16 @@ internal fun ThreadListV2BotsFoldRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .size(8.dp)
-                .clip(CircleShape)
-                .background(colors.foregroundTertiary),
+        GoatBotFaceMark(
+            size = 20.dp,
+            botName = entry.botName,
+            isMember = bot?.isMain == false,
+            botId = bot?.id,
+            avatar = bot?.avatar.orEmpty(),
+            avatarColor = bot?.avatarColor,
+            avatarImageUrl = bot?.avatarImageUrl,
+            avatarCrop = bot?.avatarCrop,
+            loadAvatarImage = loadAvatarImage,
         )
         Column(modifier = Modifier.weight(1f)) {
             Text(
@@ -154,19 +146,11 @@ internal fun ThreadListV2BotsFoldRow(
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                text = subtitle,
+                text = listOfNotNull(entry.botName, entry.machineLabel?.takeIf { it.isNotBlank() }).joinToString(" · "),
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.foregroundTertiary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-            )
-        }
-        if (!elapsed.isNullOrBlank()) {
-            Text(
-                text = elapsed,
-                style = GoatTokens.TabularNumericStyle.copy(fontSize = 12.sp),
-                color = colors.foregroundMuted,
-                maxLines = 1,
             )
         }
     }
@@ -195,10 +179,11 @@ internal fun ThreadListV2PriorityHeader(
         modifier = modifier,
         trailing = if (entry.hasPrioritySeam) {
             {
-                Box {
+                // The button keeps its touch size without making the header taller than its text (RN `-my-2.5`).
+                Box(Modifier.height(18.dp), contentAlignment = Alignment.Center) {
                     IconButton(
                         onClick = { menuExpanded = true },
-                        modifier = Modifier.size(GoatTokens.MinTouchTarget),
+                        modifier = Modifier.requiredSize(GoatTokens.MinTouchTarget),
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.MoreHoriz,
@@ -268,6 +253,7 @@ internal fun ThreadListV2ShelfHeader(
         ThreadListV2ShelfKind.SNOOZED -> stringResource(R.string.threads_section_snoozed)
         ThreadListV2ShelfKind.SETTLED -> stringResource(R.string.threads_section_settled)
     }
+    val ko = rememberGroupsKorean()
     val kindName = entry.kind.label.lowercase()
     val noun = if (entry.count == 1) "thread" else "threads"
     GoatListSectionHeader(
@@ -276,19 +262,20 @@ internal fun ThreadListV2ShelfHeader(
         snoozedTone = entry.kind == ThreadListV2ShelfKind.SNOOZED,
         expanded = entry.expanded,
         disabled = entry.disabled,
-        accessibilityLabel = "${entry.count} $kindName $noun",
-        accessibilityHint = if (entry.expanded) {
-            "Collapses the $kindName threads."
-        } else {
-            "Expands the $kindName threads."
+        accessibilityLabel = if (ko) "$localizedKind 스레드 ${entry.count}개" else "${entry.count} $kindName $noun",
+        accessibilityHint = when {
+            ko -> if (entry.expanded) "$localizedKind 스레드 접기" else "$localizedKind 스레드 펼치기"
+            entry.expanded -> "Collapses the $kindName threads."
+            else -> "Expands the $kindName threads."
         },
         onToggle = onToggle,
     )
 }
 
 /**
- * Folded launched-threads summary row nested under its launcher row matching RN
- * `ThreadListV2LaunchGroupRow` (`features/threads/thread-list-v2-group-rows.tsx:46-90`).
+ * The threads a row launched, folded to one thin line under it: their count, how many run and need you, and a dot per
+ * thread at the right edge (RN `thread-list-v2-group-rows.tsx:46-90`, web `Goat2SidebarLaunchGroup.tsx:158-207`). Open, they
+ * list in place as ordinary rows one step deeper. The line is 30 dp tall as in RN, less than the 48 dp of other rows.
  */
 @Composable
 internal fun ThreadListV2LaunchGroupRow(
@@ -303,11 +290,10 @@ internal fun ThreadListV2LaunchGroupRow(
         if (entry.kindCounts.totalCount > 0) formatLaunchGroupSummary(entry.kindCounts, activeLocale) else entry.label
     }
     val stateDesc = stringResource(if (entry.expanded) R.string.settings_suite_expanded else R.string.settings_suite_collapsed)
-    val startPad = ((entry.depth + 1) * LAUNCH_GROUP_INDENT_DP + 4).dp
-    Box(
+    Row(
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = GoatTokens.MinTouchTarget)
+            .heightIn(min = LAUNCH_LINE_HEIGHT_DP.dp)
             .alpha(if (entry.disabled) 0.5f else 1f)
             .clickable(
                 enabled = !entry.disabled,
@@ -318,83 +304,57 @@ internal fun ThreadListV2LaunchGroupRow(
                 contentDescription = displayLabel
                 stateDescription = stateDesc
             }
-            .padding(start = startPad, end = 20.dp, top = 4.dp, bottom = 4.dp),
-        contentAlignment = Alignment.CenterStart,
+            .padding(start = ((entry.depth + 1) * LAUNCH_GROUP_INDENT_DP + 4).dp, end = 20.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Row(
-            modifier = Modifier
-                .clip(CircleShape)
-                .background(colors.groupedCard)
-                .border(BorderStroke(GoatTokens.BorderWidth, colors.border), CircleShape)
-                .padding(horizontal = 10.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Icon(
-                imageVector = if (entry.expanded) Icons.Rounded.KeyboardArrowDown else Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                contentDescription = null,
-                tint = colors.foregroundMuted,
-                modifier = Modifier.size(14.dp),
-            )
-            Text(
-                text = displayLabel,
-                style = GoatTokens.TabularNumericStyle.copy(fontSize = 12.sp),
-                color = colors.foregroundMuted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (entry.states.isNotEmpty()) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    entry.states.take(8).forEach { state ->
-                        val dotColor = when (state) {
-                            ThreadListV2LaunchChildState.WORKING -> colors.foregroundMuted
-                            ThreadListV2LaunchChildState.ATTENTION -> colors.focus
-                            ThreadListV2LaunchChildState.FINISHED -> colors.statusOnline
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(dotColor),
-                        )
-                    }
-                }
+        ThreadsFoldChevron(entry.expanded)
+        Text(
+            text = displayLabel,
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.foregroundMuted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+            entry.states.forEach { state ->
+                FoldDot(
+                    when (state) {
+                        ThreadListV2LaunchChildState.WORKING -> colors.foregroundMuted
+                        ThreadListV2LaunchChildState.ATTENTION -> colors.focus
+                        ThreadListV2LaunchChildState.FINISHED -> colors.statusOnline
+                    },
+                )
             }
         }
     }
 }
 
-/**
- * Pagination row inside an expanded launch group matching RN `ThreadListV2LaunchMoreRow`
- * (`features/threads/thread-list-v2-group-rows.tsx:92-115`).
- */
+/** Adds the next page of an open child-thread fold (RN `thread-list-v2-group-rows.tsx:92-115`). */
 @Composable
 internal fun ThreadListV2LaunchMoreRow(
     entry: ThreadListV2Entry.LaunchMoreRow,
     onShowMore: (parentKey: String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val colors = GoatTheme.colors
+    val ko = rememberGroupsKorean()
     val next = minOf(THREAD_LIST_V2_LAUNCH_PAGE, entry.hidden)
-    val startPad = ((entry.depth + 1) * LAUNCH_GROUP_INDENT_DP + 18).dp
+    val spoken = if (ko) "시작된 스레드 ${entry.hidden}개 중 ${next}개 더 보기" else "Show $next more of ${entry.hidden} launched threads"
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = 36.dp)
+            .heightIn(min = LAUNCH_LINE_HEIGHT_DP.dp)
             .clickable(role = Role.Button, onClick = { onShowMore(entry.parentKey) })
-            .semantics(mergeDescendants = true) {
-                contentDescription = "Show $next more of ${entry.hidden} launched threads"
-            }
-            .padding(start = startPad, end = 20.dp, top = 4.dp, bottom = 4.dp),
+            .semantics(mergeDescendants = true) { contentDescription = spoken }
+            .padding(start = ((entry.depth + 1) * LAUNCH_GROUP_INDENT_DP + 18).dp, end = 20.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            text = "+$next more",
+            // The words of web's `sidebar.launch.more`.
+            text = if (ko) "${next}개 더 보기" else "+$next more",
             style = MaterialTheme.typography.bodySmall,
-            color = colors.foregroundMuted,
+            color = GoatTheme.colors.foregroundMuted,
             maxLines = 1,
         )
     }

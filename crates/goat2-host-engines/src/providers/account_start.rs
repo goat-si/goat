@@ -1,6 +1,6 @@
 //! The account of new work: a named one is checked, an omitted one is chosen.
 
-use goat2_contracts::AccountSelector;
+use goat2_contracts::{AccountClosedReason, AccountSelector};
 #[cfg(test)]
 use goat2_engine_api::AccountSignal;
 
@@ -19,25 +19,72 @@ pub struct AccountRefusal {
 }
 
 impl Providers {
-    /// Whether new work may name this account. Only a pause refuses it: a limit may have ended meanwhile, and
-    /// a person who names a paid key means it. Read from the settings, because the health of a paused account
-    /// can show another reason first.
+    /// Whether new work may name this account. A pause refuses it, and so does a sign-in the provider closed for
+    /// good. A limit does not, since it may have ended meanwhile, nor an unpaid bill, which needs no new sign-in, and
+    /// a person who names a paid key means it. The pause is read from the settings, because the health of a paused
+    /// account can show another reason first.
     pub fn check_named_account(&self, instance_id: &str) -> Result<(), AccountRefusal> {
         let Some(instance) = self.instance(instance_id) else {
             return Ok(());
         };
-        let paused = self
-            .listing_settings()
+        let settings = self.listing_settings();
+        let paused = settings
             .paused_accounts
             .get(&instance.driver)
             .is_some_and(|ids| ids.iter().any(|id| id == instance_id));
-        if !paused {
+        if paused {
+            return Err(AccountRefusal {
+                reason: "account_paused",
+                message: format!(
+                    "Account {instance_id} is paused, so no new work starts on it. Resume it with provider.update (paused: false) or name another account."
+                ),
+                retry_at: None,
+            });
+        }
+        let health = {
+            let state = self.state.lock().expect("providers");
+            let auth =
+                (state.probes.get(instance_id)).map_or_else(unknown_auth, |row| row.auth.clone());
+            self.health_in(&state, &settings, &instance, &auth, None)
+        };
+        if !matches!(
+            health.closed_reason,
+            Some(
+                AccountClosedReason::NeedsReauth
+                    | AccountClosedReason::AccountDeactivated
+                    | AccountClosedReason::OrgDisabled
+            )
+        ) {
+            return Ok(());
+        }
+        let why = health.diagnostic_reason.unwrap_or_default();
+        let appeal = health
+            .appeal_url
+            .map(|url| format!(" The provider names {url} for this."))
+            .unwrap_or_default();
+        Err(AccountRefusal {
+            reason: "account_closed",
+            message: format!(
+                "Account {instance_id} cannot take new work. {why}{appeal} Use provider.login to sign it in again, or name another account."
+            ),
+            retry_at: None,
+        })
+    }
+
+    /// Whether a run may start on this account now: not while its last check found it signed out.
+    pub fn check_signed_in(&self, instance_id: &str) -> Result<(), AccountRefusal> {
+        let state = self.state.lock().expect("providers");
+        let signed_out = state
+            .probes
+            .get(instance_id)
+            .is_some_and(|row| row.auth.status == ServerProviderAuthStatus::Unauthenticated);
+        if !signed_out {
             return Ok(());
         }
         Err(AccountRefusal {
-            reason: "account_paused",
+            reason: "provider_unavailable",
             message: format!(
-                "Account {instance_id} is paused, so no new work starts on it. Resume it with provider.update (paused: false) or name another account."
+                "Account {instance_id} is signed out, so nothing can run on it. Use provider.login to sign it in, or name another account."
             ),
             retry_at: None,
         })

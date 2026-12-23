@@ -1,0 +1,70 @@
+package si.goat.mobile.features.settings.bot
+
+import java.net.URI
+import java.net.URLDecoder
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+internal enum class ConnectorOAuthOutcome(val wire: String, val notice: String) {
+    OK("ok", "Sign-in finished."),
+    CANCELLED("cancelled", "Sign-in was cancelled."),
+    ERROR("error", "Sign-in did not finish. Try again, or complete it with the manual callback below."),
+}
+
+internal data class ConnectorOAuthReturn(val state: String, val outcome: ConnectorOAuthOutcome)
+
+/** The URL schemes the computer may send a finished connector sign-in to (goat2-contracts connector.rs CONNECTOR_MOBILE_SCHEMES). */
+internal val CONNECTOR_MOBILE_SCHEMES = setOf("goat2", "goat2-dev", "goat2-preview", "goat2-native", "goat2-native-dev")
+
+private fun connectorCallbackUri(url: String): URI? = runCatching { URI(url) }.getOrNull()?.takeIf {
+    it.scheme?.lowercase() in CONNECTOR_MOBILE_SCHEMES && it.host?.lowercase() == "oauth" && it.path == "/connector-callback"
+}
+
+/** The parameters of an authorization or callback URL, in order. */
+private fun queryOf(uri: URI): List<Pair<String, String>> = uri.rawQuery.orEmpty().split('&').filter { it.isNotEmpty() }.map { part ->
+    URLDecoder.decode(part.substringBefore('='), "UTF-8") to URLDecoder.decode(part.substringAfter('=', ""), "UTF-8")
+}
+
+/** Null for anything but the one shape the computer sends: a state and a result, never a code or a token (mcp_oauth_http.rs). */
+internal fun parseConnectorOAuthReturn(url: String): ConnectorOAuthReturn? {
+    val uri = connectorCallbackUri(url) ?: return null
+    if (uri.rawUserInfo != null || uri.port != -1 || uri.rawFragment != null) return null
+    val query = runCatching { queryOf(uri) }.getOrNull() ?: return null
+    if (query.any { it.first !in setOf("state", "result") }) return null
+    val state = query.filter { it.first == "state" }.singleOrNull()?.second?.takeIf { it.isNotBlank() } ?: return null
+    val results = query.filter { it.first == "result" }.map { it.second.lowercase() }
+    if (results.size > 1) return null
+    val wire = results.firstOrNull() ?: ConnectorOAuthOutcome.OK.wire
+    return ConnectorOAuthOutcome.entries.firstOrNull { it.wire == wire }?.let { ConnectorOAuthReturn(state, it) }
+}
+
+/** Matches the browser's return to the sign-in this phone started. The Connectors page reads [result] and shows it once. */
+internal object ConnectorOAuthReturns {
+    private val started = ConcurrentHashMap.newKeySet<String>()
+    private val latest = MutableStateFlow<ConnectorOAuthReturn?>(null)
+    val result: StateFlow<ConnectorOAuthReturn?> = latest.asStateFlow()
+
+    /** Remembers the state of a sign-in that is about to open in the browser. */
+    fun expect(authorizationUrl: String) {
+        val uri = runCatching { URI(authorizationUrl) }.getOrNull() ?: return
+        runCatching { queryOf(uri) }.getOrNull()?.filter { it.first == "state" }?.singleOrNull()?.second?.takeIf { it.isNotBlank() }?.let(started::add)
+    }
+
+    /** True when [url] is a connector callback, which no other part of the app handles. A state this phone did not start is ignored. */
+    fun offer(url: String): Boolean {
+        if (connectorCallbackUri(url) == null) return false
+        parseConnectorOAuthReturn(url)?.takeIf { started.remove(it.state) }?.let { latest.value = it }
+        return true
+    }
+
+    fun consume(shown: ConnectorOAuthReturn) {
+        latest.compareAndSet(shown, null)
+    }
+
+    fun resetForTests() {
+        started.clear()
+        latest.value = null
+    }
+}

@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b23_branch_edit">Изменить сообщение</string>
+    <string name="b23_branch_switch">Переключить ветку</string>
+    <string name="b23_branch_fork">Ответвить</string>
+    <string name="b23_branch_fork_first">Недоступно для первого сообщения</string>
+    <string name="b23_branch_fork_not_loaded">Загрузите более ранние сообщения, чтобы создать ответвление здесь</string>
+    <string name="b23_branch_fork_failed">Не удалось создать ответвление диалога</string>
+    <string name="b23_branch_placeholder">Измените сообщение…</string>
+    <string name="b23_branch_previous">Предыдущая ветка</string>
+    <string name="b23_branch_next">Следующая ветка</string>
+    <string name="b23_branch_position">Ветка %1$d из %2$d</string>
+    <string name="b23_branch_rewound">Откат к более ранней точке. Отправьте сообщение, чтобы начать новую ветку.</string>
+    <string name="b23_branch_not_loaded">Выбранная ветка находится раньше и не загружена. Эти сообщения из другой ветки.</string>
+    <string name="b23_branch_return">Вернуться</string>
+    <string name="b23_branch_notice">Отсюда начнётся новая ветка. Текущая сохранится. Файлы и внешние действия (git push, pull requests, письма, удалённые вызовы API) не отменяются.</string>
+    <string name="b23_branch_notice_files">Отсюда начнётся новая ветка. Текущая сохранится. Внешние действия (git push, pull requests, письма, удалённые вызовы API) не отменяются.</string>
+    <string name="b23_branch_resend">Отправить снова</string>
+    <string name="b23_branch_restore_and_resend">Восстановить файлы и отправить снова</string>
+    <string name="b23_branch_sending">Откат…</string>
+    <string name="b23_branch_cancel">Отмена</string>
+    <string name="b23_branch_turn_running">Остановите текущий ход перед повторной отправкой.</string>
+    <string name="b23_branch_unavailable">Этот компьютер сейчас не может создать ветку. Ваш текст останется здесь.</string>
+    <string name="b23_branch_restore_files">Также вернуть изменённые файлы к состоянию на этот момент</string>
+    <string name="b23_branch_plan_loading">Готовим предпросмотр изменений файлов…</string>
+    <string name="b23_branch_plan_none">Файлы не изменятся: рабочая область уже совпадает с этой контрольной точкой.</string>
+    <string name="b23_branch_plan_summary">новых %1$d · изменённых %2$d · удалённых %3$d</string>
+    <string name="b23_branch_plan_overwrites">Будут перезаписаны файлы, изменённые вне GOAT: %1$d</string>
+    <string name="b23_branch_plan_renewed">Файлы изменились после предпросмотра. Это обновлённый план.</string>
+    <string name="b23_branch_plan_refused">Не удаётся восстановить файлы: %1$s Можно отправить снова без них.</string>
+    <string name="b23_branch_plan_failed">Не удалось подготовить предпросмотр.</string>
+    <string name="b23_branch_rewind_failed">Не удалось откатить диалог</string>
+    <string name="b23_branch_switch_failed">Не удалось переключить ветку</string>
+    <string name="b23_branch_already_replaced">У этого сообщения уже есть более новая версия, отправить его отсюда снова нельзя. Скопируйте текст или закройте окно.</string>
+</resources>

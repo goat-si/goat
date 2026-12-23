@@ -1,5 +1,6 @@
 package si.goat.mobile.core.rpc
 
+import android.app.Application
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -12,6 +13,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import si.goat.mobile.app.GoatNativeApplication
 import si.goat.mobile.core.auth.CloudAuthHttpTransport
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.auth.LiveCloudAuthAndQrController
@@ -21,6 +23,7 @@ import si.goat.mobile.core.ffi.NativeClientBridge
 import si.goat.mobile.core.models.CoreConnectionState
 import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.push.LiveFcmPushController
+import si.goat.mobile.core.push.SealedPushProvisioner
 import si.goat.mobile.core.push.LivePushGateway
 import si.goat.mobile.core.push.PenRelayPushGateway
 import si.goat.mobile.core.storage.HostStorageFailure
@@ -32,8 +35,10 @@ import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.core.transport.PersistedPairedHost
 import si.goat.mobile.core.transport.markPhoneKeyMissing
 import si.goat.mobile.core.transport.projectConnectedActiveHost
+import si.goat.mobile.features.bots.BotRosterPersistence
 import si.goat.mobile.features.bots.LiveBotAvatarCache
 import si.goat.mobile.features.devtools.LiveThreadsTerminalsStore
+import si.goat.mobile.features.media.studio.UnifiedMediaCache
 import si.goat.mobile.features.pairing.pairing.LivePairingHost
 import si.goat.mobile.features.pairing.pairing.PairingHost
 import java.lang.ref.WeakReference
@@ -57,11 +62,18 @@ internal class LiveGoatCoreClientHostConnector(
     private val isVisible: () -> Boolean,
     private val onPushStateSynced: (Boolean) -> Unit,
     private val clockMs: () -> Long,
+    private val sealedPush: SealedPushProvisioner? = null,
 ) {
     /** Machines restored from the RN app whose migrated key is unusable, with the message to show. */
     private val phoneKeyProblems = ConcurrentHashMap<String, String>()
     private val savedHostsLock = Any()
     private var savedHostsRead = false
+    private val cleanup = LiveGoatCoreClientMachineCleanup(
+        runtime, application = ::application,
+    )
+
+    private fun application(): Application? =
+        synchronized(connectorByRuntimeLock) { applicationByWorkspace[workspaceFlow] }?.applicationContext as? Application
 
     init {
         synchronized(connectorByRuntimeLock) {
@@ -107,6 +119,8 @@ internal class LiveGoatCoreClientHostConnector(
             workspaceFlow.update {
                 if (it.connectionState is CoreConnectionState.Error) it.copy(connectionState = CoreConnectionState.Disconnected) else it
             }
+            // Says that there is no computer, so nothing waits for one.
+            runtime.rebuildHostList()
             return true
         }
         val hosts = loaded.sortedByDescending { it.environmentId == saved }
@@ -247,7 +261,9 @@ internal class LiveGoatCoreClientHostConnector(
 
     suspend fun removeHost(hostId: String): CoreActionResult {
         disconnectHost(hostId)
+        val nodeIds = runtime.frames.localNodeIdToEnvironmentIdSnapshot() // Without the computer its node id has no meaning any more.
         pushController.clearEnvironment(hostId)
+        sealedPush?.forget(hostId)
         onPushStateSynced(pushController.pushRegistrationState.value.registered)
         val pairing = pairingControllerProvider()
         try {
@@ -256,14 +272,40 @@ internal class LiveGoatCoreClientHostConnector(
             return CoreActionResult.Unavailable(failure.message.orEmpty())
         }
         phoneKeyProblems.remove(hostId)
-        botAvatarCache.clearEnvironment(hostId)
-        runtime.frames.clearEnvironment(hostId)
-        terminalsStore.clearEnvironment(hostId)
+        clearLocalCopies(hostId, nodeIds)
         if (runtime.activeEnvironmentId == hostId) {
             runtime.activeEnvironmentId = pairing.allHosts().firstOrNull()?.environmentId
         }
         runtime.rebuildHostList()
         return CoreActionResult.Accepted
+    }
+
+    /** Everything this phone keeps of a computer besides the pairing itself. */
+    private suspend fun clearLocalCopies(hostId: String, nodeIds: Map<String, String>) {
+        botAvatarCache.clearEnvironment(hostId)
+        runtime.frames.clearEnvironment(hostId)
+        terminalsStore.clearEnvironment(hostId)
+        withContext(runtime.ioDispatcher) {
+            cleanup.clear(hostId, nodeIds)
+            BotRosterPersistence.shared.clear(hostId)
+            UnifiedMediaCache.purgeEnvironment(hostId)
+        }
+    }
+
+    /**
+     * The computer removed this phone, so its copies go as if the person had removed the computer, unsent messages and
+     * drafts too (PL-02). RN connection/revocation-wipe.ts keeps those two. The pairing row stays and says why.
+     */
+    private suspend fun clearRevokedHost(hostId: String) {
+        if (!runtime.reconnect.isRevoked(hostId)) return // Paired again in the meantime.
+        val nodeIds = runtime.frames.localNodeIdToEnvironmentIdSnapshot()
+        pushController.clearEnvironment(hostId)
+        sealedPush?.forget(hostId)
+        onPushStateSynced(pushController.pushRegistrationState.value.registered)
+        clearLocalCopies(hostId, nodeIds)
+        // The list shown at the next launch is saved for all computers together. The computers that are left fill it again.
+        (application() as? GoatNativeApplication)?.hotShellCoordinator?.clearAsync(runtime.scope, runtime.ioDispatcher)
+        runtime.rebuildHostList()
     }
 
     suspend fun setHostEnabled(hostId: String, enabled: Boolean): CoreActionResult {
@@ -437,6 +479,9 @@ internal class LiveGoatCoreClientHostConnector(
         private val connectorByRuntimeLock = Any()
         private val connectorByRuntime = WeakHashMap<LiveGoatCoreClientRuntime, WeakReference<LiveGoatCoreClientHostConnector>>()
 
+        /** The app of each client, by its workspace: drafts of new tasks are kept per app. */
+        private val applicationByWorkspace = WeakHashMap<MutableStateFlow<WorkspaceSnapshot>, Context>()
+
         suspend fun setHostEnabledForRuntime(
             runtime: LiveGoatCoreClientRuntime,
             hostId: String,
@@ -445,6 +490,10 @@ internal class LiveGoatCoreClientHostConnector(
             val connector = synchronized(connectorByRuntimeLock) { connectorByRuntime[runtime]?.get() }
                 ?: return CoreActionResult.Unavailable("Host lifecycle connector is not attached.")
             return connector.setHostEnabled(hostId, enabled)
+        }
+
+        suspend fun clearRevokedHostForRuntime(runtime: LiveGoatCoreClientRuntime, hostId: String) {
+            synchronized(connectorByRuntimeLock) { connectorByRuntime[runtime]?.get() }?.clearRevokedHost(hostId)
         }
 
         fun createPenHttp(
@@ -488,7 +537,7 @@ internal class LiveGoatCoreClientHostConnector(
             ioDispatcher: CoroutineDispatcher,
             clockMs: () -> Long,
         ): LiveCloudAuthAndQrController = LiveCloudAuthAndQrController(
-            bridge = bridge,
+            bridge = bridge.also { if (applicationContext != null) synchronized(connectorByRuntimeLock) { applicationByWorkspace[workspaceFlow] = applicationContext } },
             penChannel = penChannel,
             secretStore = secretStore,
             pairingControllerProvider = pairingProvider,
@@ -513,6 +562,21 @@ internal class LiveGoatCoreClientHostConnector(
             clockMs = clockMs,
         )
 
+        private fun requestPushSealKey(
+            runtime: LiveGoatCoreClientRuntime, sealedPush: SealedPushProvisioner?, envId: String, accountId: String, deviceId: String,
+        ) {
+            if (sealedPush == null || !runtime.frames.hostSupportsCapability(envId, SealedPushProvisioner.CAPABILITY)) return
+            val socketId = runtime.attachedSockets[envId]?.socketId ?: return
+            val frame = sealedPush.begin(socketId, envId, accountId, deviceId) ?: return
+            runCatching { runtime.bridge.sendRawTextFrame(socketId, frame) }.onFailure { sealedPush.retract(envId) }
+        }
+
+        /** Answers a push_seal_key frame with the confirmation it needs. */
+        fun onPushSealKey(runtime: LiveGoatCoreClientRuntime, sealedPush: SealedPushProvisioner, envId: String, socketId: String, raw: String) {
+            val confirmation = sealedPush.receive(socketId, envId, raw) ?: return
+            runCatching { runtime.bridge.sendRawTextFrame(socketId, confirmation) }.onFailure { sealedPush.retract(envId) }
+        }
+
         fun createPushController(
             bridge: NativeClientBridge,
             runtime: LiveGoatCoreClientRuntime,
@@ -520,6 +584,7 @@ internal class LiveGoatCoreClientHostConnector(
             cloudAuthController: LiveCloudAuthAndQrController,
             pushGatewayOverride: LivePushGateway?,
             ioDispatcher: CoroutineDispatcher,
+            sealedPush: SealedPushProvisioner?,
             onPushRegisteredChanged: (Boolean) -> Unit,
         ): LiveFcmPushController = LiveFcmPushController(
             gateway = pushGatewayOverride ?: PenRelayPushGateway(bridge, ioDispatcher),
@@ -544,6 +609,7 @@ internal class LiveGoatCoreClientHostConnector(
                 onPushRegisteredChanged(nextState.registered)
                 runtime.reportPresenceForAll()
             },
+            onRegistered = { envId, accountId, deviceId -> requestPushSealKey(runtime, sealedPush, envId, accountId, deviceId) },
         )
     }
 }

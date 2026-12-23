@@ -125,11 +125,14 @@ fun GoatErrorState(
     icon: ImageVector = Icons.Rounded.WarningAmber,
     secondaryLabel: String? = null,
     onSecondary: (() -> Unit)? = null,
+    iconTint: androidx.compose.ui.graphics.Color = GoatTheme.colors.warning,
+    /** What a screen reader says for Retry when the bare word does not say what is tried again. */
+    retryDescription: String? = null,
 ) {
     GoatCenteredState(
         icon = icon,
         iconSize = 26.dp,
-        iconTint = GoatTheme.colors.warning,
+        iconTint = iconTint,
         title = title,
         message = message,
         messageMaxWidth = 310.dp,
@@ -141,7 +144,10 @@ fun GoatErrorState(
             horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            GoatPrimaryButton(text = retryLabel, onClick = onRetry)
+            GoatPrimaryButton(
+                text = retryLabel, onClick = onRetry,
+                modifier = if (retryDescription == null) Modifier else Modifier.semantics { contentDescription = retryDescription },
+            )
             if (secondaryLabel != null && onSecondary != null) {
                 GoatSecondaryButton(text = secondaryLabel, onClick = onSecondary)
             }

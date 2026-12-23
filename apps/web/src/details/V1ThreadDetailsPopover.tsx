@@ -1,6 +1,6 @@
 import { useWebT } from "../i18n/index.ts";
 import { effectiveThreadCwd, effectiveWritableThreadCwd } from "../host/threadCwd.ts";
-import { PreviewSessionStack } from "../preview-sessions/PreviewSessionStack.tsx";
+import { DeferredPreviewSessionStack } from "../preview-sessions/deferredPreviewSessionStack.ts";
 import { AgentScreenCardsToggle } from "../preview-sessions/AgentScreenCardsToggle.tsx";
 import { usePreviewSessionStack } from "../preview-sessions/previewSessionStackStore.ts";
 import { StageModeRail, StageModeSurface } from "../preview-sessions/stageModeSurfaces.ts";
@@ -317,7 +317,7 @@ export function V1StartedThreadCanvas({ threadId, card, agents, children, stamp 
     <div data-stage-transcript-column="" style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minHeight: 0, minWidth: 0 }}>
     {stage ? <StageModeRail threadId={threadId} /> : null}
     <ChatCanvas composerOverlayElement={null}>
-      {card && !stage ? <PreviewSessionStack threadId={threadId} onOpenThread={(id) => window.dispatchEvent(new CustomEvent("goat2-open-find-thread", { detail: id }))} /> : null}
+      {card && !stage ? <DeferredPreviewSessionStack threadId={threadId} onOpenThread={(id) => window.dispatchEvent(new CustomEvent("goat2-open-find-thread", { detail: id }))} /> : null}
       {children}
       <ThreadDetailsCard threadRef={startedThreadRef(threadId)} anchor={anchor} handle={handle} onPresentationChange={onPresentationChange}>
         {(density) => card ? <ThreadDetailsCloseContext value={() => closeStartedThreadPopover(threadId)}>

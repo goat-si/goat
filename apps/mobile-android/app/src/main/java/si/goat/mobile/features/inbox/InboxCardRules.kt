@@ -22,6 +22,13 @@ internal fun InboxQueueItem.allowsHandoff(action: InboxHandoffAction): Boolean {
     }
 }
 
+/**
+ * A person may dismiss any question this phone can answer, without answering it (web `inbox/feed.ts:360-376`). The
+ * thread's own card asks the request for `dismissible`, which the Inbox does not receive.
+ */
+internal fun InboxQueueItem.isDismissibleQuestion(): Boolean =
+    kind == InboxQueueKind.QUESTION && requestRef() != null && InboxFleetFanInDedup.isQuestionResumable(this)
+
 /** RN secretRequest.ts:80-141 and contracts/src/secretReference.ts. */
 private const val PART = "[A-Za-z0-9._-](?:[A-Za-z0-9 ._-]*[A-Za-z0-9._-])?"
 private val referencePath = Regex("op://$PART(?:/$PART){2,3}(?:[?][a-z-]+=[A-Za-z0-9_-]+)?")

@@ -1,6 +1,6 @@
 //! The driver under a paused clock, and the events the other test files share.
 
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicUsize};
 
 use goat2_contracts::{LogLine, TurnItem};
 use serde_json::{Value, json};
@@ -121,6 +121,11 @@ struct Chat {
     typing: Mutex<Option<Outcome>>,
     /// How long a post takes.
     slow: Duration,
+    /// So many deletes are asked to wait.
+    refuse_deletes: AtomicUsize,
+    inactive: AtomicBool,
+    deletes: Mutex<Vec<String>>,
+    answered: AtomicBool,
 }
 
 impl Chat {
@@ -148,6 +153,12 @@ impl LiveTransport for Chat {
             edit: Duration::from_millis(1500),
         }
     }
+    fn set_active(&self, active: bool) {
+        self.inactive.store(!active, Ordering::SeqCst);
+    }
+    fn shows_progress(&self, _: &LiveHandle) -> bool {
+        !self.answered.load(Ordering::SeqCst)
+    }
     async fn send_typing(&self) -> Outcome {
         self.log("typing".into());
         self.typing
@@ -162,6 +173,16 @@ impl LiveTransport for Chat {
         Outcome::Done(LiveHandle("7".into()))
     }
     async fn edit_or_delete(&self, handle: &LiveHandle, change: LiveChange) -> Outcome {
+        if change == LiveChange::Delete {
+            let active = !self.inactive.load(Ordering::SeqCst);
+            let delete = format!("delete {} active: {active}", handle.0);
+            self.deletes.lock().unwrap().push(delete);
+            let left = self.refuse_deletes.load(Ordering::SeqCst);
+            if left > 0 {
+                self.refuse_deletes.store(left - 1, Ordering::SeqCst);
+                return Outcome::RetryAfter(Duration::from_secs(1));
+            }
+        }
         self.log(match change {
             LiveChange::Edit(text) => format!("edit {} {text}", handle.0),
             LiveChange::Close(text) => format!("close {} {text}", handle.0),
@@ -194,7 +215,7 @@ fn live() -> Arc<LiveProgress> {
     Arc::new(LiveProgress::with(Ledger::default(), true))
 }
 
-async fn pass(ms: u64) {
+pub(super) async fn pass(ms: u64) {
     tokio::time::sleep(Duration::from_millis(ms)).await;
 }
 
@@ -450,11 +471,54 @@ async fn the_switch_keeps_typing_and_the_fixed_message() {
     assert_eq!(chat.writes()[1..], ["delete 7"]);
 }
 
+/// What a message was when it was told to leave does not change while its delete is retried.
+#[tokio::test(start_paused = true)]
+async fn a_retried_delete_keeps_the_end_of_the_run() {
+    let (live, host) = (live(), Host::new(true));
+    let chat = Arc::new(Chat {
+        refuse_deletes: AtomicUsize::new(2),
+        ..Chat::default()
+    });
+    follow(&live, "thr_1", &host, &chat);
+    pass(1100).await;
+    host.set_busy(false);
+    pass(30_000).await;
+    let deletes = ["delete 7 active: false"; 3];
+    assert_eq!(chat.deletes.lock().unwrap()[..], deletes);
+
+    // Superseded while the run goes on.
+    let host = Host::new(true);
+    let chat = Arc::new(Chat {
+        refuse_deletes: AtomicUsize::new(1),
+        ..Chat::default()
+    });
+    follow(&live, "thr_2", &host, &chat);
+    pass(1100).await;
+    live.leave_connection("c1").await;
+    pass(30_000).await;
+    let deletes = ["delete 7 active: true"; 2];
+    assert_eq!(chat.deletes.lock().unwrap()[..], deletes);
+}
+
+/// An answer can take the message between its post and its record.
+#[tokio::test(start_paused = true)]
+async fn a_message_an_answer_took_is_not_recorded() {
+    let dir = tempfile::tempdir().unwrap();
+    let live = Arc::new(LiveProgress::open(dir.path()));
+    let (host, chat) = (Host::new(true), Arc::new(Chat::default()));
+    chat.answered.store(true, Ordering::SeqCst);
+    follow(&live, "thr_1", &host, &chat);
+    pass(1100).await;
+    assert_eq!(chat.writes(), ["post Working…"]);
+    let now = crate::unified_manager::now_ms();
+    assert!(live.ledger.of("test", "c1", now).is_empty());
+}
+
 /// Both connection modes share everything but the hop.
 #[test]
-fn only_the_hop_knows_the_connection_mode() {
+fn only_the_hops_know_the_connection_mode() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/live_progress");
-    let mut seen = 0;
+    let (mut seen, mut hops) = (0, 0);
     for entry in std::fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
         let name = path.file_name().unwrap().to_str().unwrap().to_owned();
@@ -463,9 +527,12 @@ fn only_the_hop_knows_the_connection_mode() {
         }
         let source = std::fs::read_to_string(&path).unwrap();
         seen += 1;
-        if name == "hop.rs" {
+        // The hop, and one file per platform with a hop of its own (`hop_<platform>.rs`).
+        if name == "hop.rs" || name.starts_with("hop_") {
             let lines = source.lines().count();
-            assert!(lines <= 150, "hop.rs has {lines} lines");
+            let most = if name == "hop.rs" { 150 } else { 120 };
+            assert!(lines <= most, "{name} has {lines} lines");
+            hops += 1;
             continue;
         }
         for word in [
@@ -477,5 +544,5 @@ fn only_the_hop_knows_the_connection_mode() {
             assert!(!source.contains(word), "{name} names {word}");
         }
     }
-    assert!(seen >= 8, "{seen}");
+    assert!(seen >= 8 && hops >= 2, "{seen} files, {hops} hops");
 }

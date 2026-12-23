@@ -23,13 +23,16 @@ enum SettingsNotificationPrivacySync {
 
     /// App start: sends a saved "full" once the client accepts it. A locked phone refuses calls until its data is
     /// readable, so a refusal waits for the next workspace change. Safe generic is already the client's start value.
+    /// The app's document is still loading when the pages are built, so the saved choice is read once it has loaded.
     @discardableResult
     static func restore(
         _ preferences: SettingsPreferences, center: NotificationCenter = .default, update: @escaping Update
     ) -> Task<Void, Never>? {
-        guard mode(preferences) == .fullPreview else { return nil }
-        RustPreferencesStore.shared.applyPatch(["notificationPrivacy": NotificationPrivacyMode.fullPreview.rawValue])
+        guard !preferences.isHydrated || mode(preferences) == .fullPreview else { return nil }
         return Task {
+            await preferences.waitUntilHydrated()
+            guard mode(preferences) == .fullPreview else { return }
+            RustPreferencesStore.shared.applyPatch(["notificationPrivacy": NotificationPrivacyMode.fullPreview.rawValue])
             let (changes, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
             let observer = center.addObserver(forName: .goatLiveWorkspaceDidChange, object: nil, queue: nil) { _ in
                 continuation.yield()

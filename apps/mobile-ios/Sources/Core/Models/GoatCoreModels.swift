@@ -22,9 +22,17 @@ public enum GoatCoreError: Error, Sendable, Equatable, LocalizedError {
         case .coreBindingNotAttached(let operation):
             return "GOAT native core bridge is not attached for \(operation). Link M1-INT UniFFI + M2-A GoatMobileKit to connect."
         case .environmentOffline(let environmentID):
-            return "Machine \(environmentID) is offline."
+            let name = GoatMachineNameDirectory.shared.name(for: environmentID)
+            if GoatTypography.isKoreanLocale(GoatL10n.activeLocale) {
+                return name.map { "\($0) 기기가 오프라인 상태입니다." } ?? "기기가 오프라인 상태입니다."
+            }
+            return name.map { "\($0) is offline." } ?? "This machine is offline."
         case .authExpired(let environmentID):
-            return "Session for \(environmentID) expired. Re-pair or sign in again to reconnect."
+            let name = GoatMachineNameDirectory.shared.name(for: environmentID)
+            if GoatTypography.isKoreanLocale(GoatL10n.activeLocale) {
+                return (name.map { "\($0) 세션이" } ?? "이 기기의 세션이") + " 만료되었습니다. 다시 페어링하거나 로그인해 주세요."
+            }
+            return "Your session with \(name ?? "this machine") expired. Pair again or sign in to reconnect."
         case .invalidPairingInput(let reason):
             return reason
         case .rpcFailure(let message):
@@ -126,6 +134,42 @@ public enum GoatCoreError: Error, Sendable, Equatable, LocalizedError {
         return combined.contains("outbound queue full")
             || combined.contains("backpressure")
             || combined.contains("connection is busy")
+    }
+}
+
+/// The names of the machines the app shows, for text made where only an id is at hand. An id never reaches the screen.
+public final class GoatMachineNameDirectory: @unchecked Sendable {
+    public static let shared = GoatMachineNameDirectory()
+    private let lock = NSLock()
+    private var namesByID: [String: String] = [:]
+
+    public init() {}
+
+    public func update(_ machines: [MachineSummary]) {
+        let names = machines.compactMap { machine -> (String, String)? in
+            let name = machine.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            return name.isEmpty || name == machine.id ? nil : (machine.id, name)
+        }
+        lock.withLock { namesByID = Dictionary(names, uniquingKeysWith: { first, _ in first }) }
+    }
+
+    /// The machine's name, or nil when it is unknown. Some callers pass a name they already looked up: it is a known one, or
+    /// it has a space, which no machine id has.
+    public func name(for machine: String) -> String? {
+        let known = lock.withLock { namesByID[machine] ?? (namesByID.values.contains(machine) ? machine : nil) }
+        return known ?? (machine.trimmingCharacters(in: .whitespacesAndNewlines).contains(" ") ? machine : nil)
+    }
+}
+
+/// What a thread without a title is called. Its id means nothing to a person.
+public enum GoatThreadTitle {
+    public static var untitled: String {
+        GoatTypography.isKoreanLocale(GoatL10n.activeLocale) ? "제목 없는 스레드" : "Untitled thread"
+    }
+
+    public static func display(_ title: String?) -> String {
+        guard let title = title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty else { return untitled }
+        return title
     }
 }
 

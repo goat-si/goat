@@ -31,6 +31,8 @@ private final class Wave7DControlledCoreClient: GoatCoreClientProtocol, @uncheck
     private var loadPausedWaiter: CheckedContinuation<Void, Never>?
     private var isLoadPaused = false
     private var resumeLoadEarly = false
+    /// A message that only the paused load returns.
+    var pausedLoadMessageID: String?
 
     init(messagesByThreadID: [String: [ThreadMessageItem]]? = nil) {
         if let custom = messagesByThreadID {
@@ -187,7 +189,16 @@ private final class Wave7DControlledCoreClient: GoatCoreClientProtocol, @uncheck
         if shouldFail {
             throw GoatCoreError.rpcFailure(message: "Transient post-mutation refresh failure")
         }
-        return try await inner.loadThreadDetail(threadID: threadID, machineID: machineID)
+        let detail = try await inner.loadThreadDetail(threadID: threadID, machineID: machineID)
+        guard shouldPause, let id = lock.withLock({ pausedLoadMessageID }) else { return detail }
+        let only = ThreadMessageItem(
+            id: id, role: .assistant, authorLabel: "", body: "Only in the paused load", timestampLabel: "Now", isStreaming: false
+        )
+        return ThreadDetailSnapshot(
+            summary: detail.summary, messages: detail.messages + [only], activeModelLabel: detail.activeModelLabel,
+            composerConfig: detail.composerConfig, availableModels: detail.availableModels, autocompleteItems: detail.autocompleteItems,
+            outboxEntries: detail.outboxEntries, isStreamingActive: detail.isStreamingActive, isMachineOffline: detail.isMachineOffline
+        )
     }
 
     func sendMessage(
@@ -1011,10 +1022,11 @@ final class Wave7DThreadFeedQualityTests: XCTestCase {
         let sendTask = Task { @MainActor in await vm.sendDraft() }
         await client.waitUntilPaused()
 
+        client.pausedLoadMessageID = "msg-r2-loaded"
         client.armPauseOnNextLoad()
         let loadTask = Task { @MainActor in await vm.load() }
         await client.waitUntilLoadPaused()
-        XCTAssertEqual(vm.loadState, .loading)
+        XCTAssertTrue(vm.isDetailLoaded, "A load over messages keeps them on screen")
 
         // Confirm send while explicit load is still suspended
         client.resumePausedCall()
@@ -1027,6 +1039,7 @@ final class Wave7DThreadFeedQualityTests: XCTestCase {
         XCTAssertTrue(vm.isDetailLoaded, "Explicit load must NEVER remain stranded in .loading after send confirmation")
         XCTAssertFalse(vm.messages.isEmpty)
         XCTAssertTrue(vm.messages.contains(where: { $0.id == "msg-r2-confirmed" }))
+        XCTAssertTrue(vm.messages.contains(where: { $0.id == "msg-r2-loaded" }), "The load's own result is not thrown away")
     }
 
     @MainActor

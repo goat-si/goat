@@ -36,6 +36,7 @@ import si.goat.mobile.features.bots.chat.GoatBotSessionCleared
 import si.goat.mobile.features.bots.chat.GoatBotSuggestionId
 import si.goat.mobile.features.bots.chat.GoatBotTaskPeek
 import si.goat.mobile.features.bots.chat.GoatBotTaskSearchResult
+import si.goat.mobile.features.bots.chat.GoatBotUserText
 import si.goat.mobile.features.bots.work.LiveBotWorkTasks
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.M4CServiceError
@@ -197,12 +198,7 @@ internal class LiveGoatBotFullService(
         val transport = route.transportEnvId ?: return
         if (!runtime.isDirectlyConnected(transport)) return
         val socketId = runtime.resolveAttachedSocket(transport)?.socketId ?: return
-        if (!route.isRemoteHub) {
-            runtime.subscribeForScreen(HostScopedThreadId(transport, rawTid), loadInitialPage = false)
-        } else if (subscribedRemoteThreadSockets.put(scopedKey, socketId) != socketId) {
-            val subParams = JSONObject().put("threadId", rawTid).withRoute(route, runtime, includeExpectedPoolOwner = false)
-            runtime.subscribeOnHost("bot-thread:$scopedKey", transport, LiveGoatCoreClient.TOPIC_SUBSCRIBE_THREAD, subParams)
-        }
+        LiveGoatBotRelay.follow(route, rawTid, socketId, subscribedRemoteThreadSockets, runtime)
         if (forceReadPage || loadedPageThreadSockets.put(scopedKey, socketId) != socketId) {
             if (!fetchReadPageIntoFlow(route, rawTid, scopedKey, before = MAX_SAFE_WIRE_INTEGER, prependOlder = false)) {
                 loadedPageThreadSockets.remove(scopedKey, socketId)
@@ -293,6 +289,7 @@ internal class LiveGoatBotFullService(
     override suspend fun refreshFromLocalState(): M4CResult<GoatBotFullSnapshot> {
         val route = resolveRoute()
         val profile = if (route.isRemoteHub) cachedRemoteProfile(route) else directProfile(route)
+        activeRawThreadId(route, profile)?.let { LiveGoatBotRelay.followOnScreen(route, it, subscribedRemoteThreadSockets, runtime) }
         return M4CResult.Success(buildSnapshot(route, profile))
     }
 
@@ -744,7 +741,7 @@ internal class LiveGoatBotFullService(
             val ref = task.threads.firstOrNull()
             val scopedKey = ref?.let { HostScopedThreadId.format(it.environmentId.ifBlank { lastSnapshot?.environmentId }, it.threadId) }
             scopedKey?.let { runtime.threadFlows[it]?.value?.items }.orEmpty().take(6).asReversed().mapNotNull { item ->
-                item.body.takeIf { it.isNotBlank() }?.let { GoatBotPeekActivityItem.Message(item.id, it) }
+                item.body.takeIf { it.isNotBlank() }?.let { GoatBotPeekActivityItem.Message(item.id, GoatBotUserText.shown(it)) }
             }
         }
         return M4CResult.Success(GoatBotTaskPeek(task.taskId, activity, task.threads))

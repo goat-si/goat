@@ -217,10 +217,13 @@ extension GoatBotFullViewModel {
     }
 
     static func classifySendFailure(_ error: any Error) -> (GoatBotRejection?, GoatBotFailureReason?) {
-        if case GoatCoreError.environmentOffline = error {
-            return (nil, .connection)
+        switch error {
+        // The busy connection says so in the app's language.
+        case GoatCoreError.environmentOffline, GoatCoreError.transportBackpressure: return (nil, .connection)
+        default: break
         }
-        let lowered = Self.message(for: error).lowercased()
+        // The error's own words, before any translation.
+        let lowered = ((error as? GoatBotServiceError)?.message ?? error.localizedDescription).lowercased()
         if lowered.contains("larger than 64 kb") || lowered.contains("payload_too_large") {
             return (.tooLarge, nil)
         }
@@ -242,7 +245,8 @@ extension GoatBotFullViewModel {
     /// What tells a message's own row and the host's copy of it apart from other messages: its words, or its file names
     /// when it has none. Extensions are left out because the upload turns a HEIC photo into a JPEG.
     static func matchKey(_ row: GoatBotChatRow) -> String {
-        guard !row.showsText else { return row.text.trimmingCharacters(in: .whitespacesAndNewlines) }
+        // The host stores a picked capability in another form than the composer sends it.
+        guard !row.showsText else { return row.plainText.trimmingCharacters(in: .whitespacesAndNewlines) }
         return "files:" + row.attachments.map { ($0.name as NSString).deletingPathExtension }.joined(separator: "/")
     }
 
@@ -312,7 +316,7 @@ extension GoatBotFullViewModel {
                 let data = try Data(contentsOf: url)
                 stageData(data, fileName: url.lastPathComponent, mimeType: Self.mimeType(for: url), failureTitle: GoatBotChatCopy.attachFailed)
             } catch {
-                attachmentAlert = GoatBotAlertMessage(title: GoatBotChatCopy.attachFailed, message: "Failed to read '\(url.lastPathComponent)'.")
+                attachmentAlert = GoatBotAlertMessage(title: GoatBotChatCopy.attachFailed, message: BotL10n.failedToRead(url.lastPathComponent, GoatL10n.activeLocale))
             }
         }
     }
@@ -330,25 +334,26 @@ extension GoatBotFullViewModel {
         guard attachments.count < GoatBotAttachmentLimits.maxCount else {
             attachmentAlert = GoatBotAlertMessage(
                 title: failureTitle,
-                message: "You can attach up to \(GoatBotAttachmentLimits.maxCount) files per message."
+                message: BotL10n.chatAttachmentLimit(GoatBotAttachmentLimits.maxCount, GoatL10n.activeLocale)
             )
             return
         }
         let name = fileName.trimmingCharacters(in: .whitespaces).isEmpty ? "file" : fileName
         if mimeType.hasPrefix("image/") && data.count > GoatBotAttachmentLimits.maxImageBytes {
-            attachmentAlert = GoatBotAlertMessage(title: failureTitle, message: "'\(name)' exceeds the 10 MB attachment limit.")
+            attachmentAlert = GoatBotAlertMessage(title: failureTitle, message: BotL10n.chatImageTooLarge(name, GoatL10n.activeLocale))
             return
         }
         do {
             let folder = attachmentStagingDirectory
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            nextClientKey += 1
+            // Every bot chat stages into this folder, so a name counted per chat would overwrite another chat's file.
+            let key = UUID().uuidString
             let safeName = name.replacingOccurrences(of: "/", with: "_")
-            let staged = folder.appendingPathComponent("\(nextClientKey)-\(safeName)")
+            let staged = folder.appendingPathComponent(GoatBotOutbox.fileName(id: key, original: safeName))
             try data.write(to: staged, options: .atomic)
             attachments.append(
                 ComposerAttachmentItem(
-                    id: "att-\(nextClientKey)",
+                    id: "att-\(key)",
                     fileName: safeName,
                     mimeType: mimeType,
                     sizeLabel: ByteCountFormatter.string(fromByteCount: Int64(data.count), countStyle: .file),

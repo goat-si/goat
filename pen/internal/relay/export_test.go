@@ -32,3 +32,10 @@ func SetRelayDial(dial func(ctx context.Context, network, addr string) (net.Conn
 	tunnelDial = dial
 	return func() { relayHTTP, tunnelDial = old, oldTunnel }
 }
+
+// RelaysWithHandshakes is how many relays a dial holds or awaits a handshake place at (tests).
+func RelaysWithHandshakes() int {
+	relayHandshakes.mu.Lock()
+	defer relayHandshakes.mu.Unlock()
+	return len(relayHandshakes.relays)
+}

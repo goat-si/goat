@@ -38,10 +38,9 @@ internal class ThreadGroupFolds(private val preferences: SharedPreferences? = nu
 }
 
 /**
- * The thread groups and bot attention of every connected machine (iOS `ThreadsGroupsAndAttentionStore`).
+ * The thread groups of every connected machine.
  *
- * The view model keeps it, so what each machine sent, its read position and what the person dismissed outlive a
- * search, the Terminals filter, a machine switch and a visit to another tab. Used on the main thread.
+ * The view model keeps it, so what each machine sent outlives a search, the Terminals filter, a machine switch and a visit to another tab. Used on the main thread.
  */
 internal class ThreadGroupsHub(private val rpc: LiveViewHostRpc, private val scope: CoroutineScope) {
     private val controllers = LinkedHashMap<String, ThreadGroupsAndAttentionController>()
@@ -58,7 +57,7 @@ internal class ThreadGroupsHub(private val rpc: LiveViewHostRpc, private val sco
         if (folds == null) folds = ThreadGroupFolds.of(context)
     }
 
-    /** The machines to follow. One that dropped keeps its state and continues from its last event when it returns. */
+    /** The machines to follow. One that dropped keeps its groups until it returns. */
     fun follow(environmentIds: List<String>) {
         wanted = environmentIds
         reconcile()
@@ -82,7 +81,7 @@ internal class ThreadGroupsHub(private val rpc: LiveViewHostRpc, private val sco
 }
 
 /**
- * The machines that can keep groups and send attention: the ones this phone is connected to. A machine that only
+ * The machines that can keep groups: the ones this phone is connected to. A machine that only
  * comes through another one has no connection of its own to subscribe on.
  */
 internal fun threadGroupMachineIds(machines: List<FleetMachine>, isOffline: Boolean, access: ThreadHostAccessSnapshot): List<String> =
