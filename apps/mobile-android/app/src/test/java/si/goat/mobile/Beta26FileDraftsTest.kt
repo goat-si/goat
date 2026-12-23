@@ -1,5 +1,6 @@
 package si.goat.mobile
 
+import si.goat.mobile.core.models.GoatCoreLog
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -127,6 +128,53 @@ class Beta26FileDraftsTest {
         restart()
         assertNull(editor().apply { resume(opened) }.state.value)
         assertNotNull(editor(machine = "env-other").apply { resume(opened) }.state.value)
+    }
+
+    private fun relayed(name: String) = FileEditor(
+        scope = { CoroutineScope(Dispatchers.Unconfined) }, rpc = { computer },
+        target = { LiveFilesTarget("node-1", "env-hub", JSONObject().put("nodeId", "node-1").put("name", name), "/work", "t1") }, onSaved = {},
+    )
+
+    @Test
+    fun aDraftStaysWithItsComputerWhenItsNameOrTheWayToItChanges() {
+        relayed("Mac").apply { open(opened); update("typed") }
+        restart()
+        assertEquals("typed", relayed("Studio").apply { resume(opened) }.state.value?.draft)
+        assertEquals("Connected directly", "typed", editor(machine = "node-1").apply { resume(opened) }.state.value?.draft)
+        FileEditDrafts.forgetMachine("env-direct", mapOf("node-2" to "env-direct"))
+        restart()
+        assertNotNull("Another computer was removed", relayed("Mac").apply { resume(opened) }.state.value)
+        FileEditDrafts.forgetMachine("env-direct", mapOf("node-1" to "env-direct"))
+        restart()
+        assertNull("Known here by its node id only", relayed("Mac").apply { resume(opened) }.state.value)
+    }
+
+    @Test
+    fun aFileWithKeysIsNeverWrittenToThePhone() {
+        val key = "sk-" + "a1B2".repeat(10)
+        editor().apply { open(opened); update("harmless"); update("KEY=$key") }
+        val env = opened.copy(path = "config/.env.local", text = "NAME=x")
+        editor(thread = "t2").apply { open(env); update("NAME=y") }
+        assertEquals("Still there while the app runs", "KEY=$key", editor().apply { resume(opened) }.state.value?.draft)
+        FileEditDrafts.restartForTests()
+        assertEquals(emptyList<String>(), java.io.File(app.noBackupFilesDir, "file-edits").listFiles().orEmpty().map { it.name })
+    }
+
+    @Test
+    fun aDamagedDraftIsNotRepeatedInTheLog() {
+        editor().apply { open(opened); update("private words") }
+        FileEditDrafts.restartForTests()
+        java.io.File(app.noBackupFilesDir, "file-edits").listFiles().orEmpty().forEach { it.writeText("private words {") }
+        val logged = mutableListOf<String>()
+        GoatCoreLog.testSink = { _, message -> logged += message }
+        try {
+            FileEditDrafts.attach(app)
+            assertNull(editor().apply { resume(opened) }.state.value)
+        } finally {
+            GoatCoreLog.testSink = null
+        }
+        assertEquals(1, logged.size)
+        assertTrue("$logged", logged.none { "private words" in it })
     }
 
     /** The app started again, and nobody opened Files before the computer was removed. */

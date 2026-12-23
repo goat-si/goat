@@ -34,7 +34,7 @@ internal class LiveGoatCoreClientMachineCleanup(
         step("drafts") { clearDrafts(environmentId) }
         step("file edits") {
             application()?.let(FileEditDrafts::attach) // Nobody may have opened Files since the app started.
-            FileEditDrafts.forgetMachine(environmentId)
+            FileEditDrafts.forgetMachine(environmentId, nodeIds)
         }
         step("new tasks") { clearNewTasks(environmentId) }
         step("threads") { clearThreads(environmentId) }

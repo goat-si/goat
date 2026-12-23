@@ -11,8 +11,10 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.core.models.GoatCoreLog
+import si.goat.mobile.features.secrets.ComposerSecretScanner
 
 /**
  * Unsaved text of edited files, newest last, with the version of the file it was written on. It is also in the app's own storage, which
@@ -20,6 +22,9 @@ import si.goat.mobile.core.models.GoatCoreLog
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 internal object FileEditDrafts {
+    /** Files that hold keys by their name. */
+    private val SECRET_FILE = Regex("""(?:^|/)(?:\.env(?:\..*)?|\.netrc|\.npmrc|\.pgpass|id_[a-z0-9]+|credentials|[^/]*\.(?:pem|key|p12|pfx|jks|keystore))$""", RegexOption.IGNORE_CASE)
+
     private const val MAX = 20
     private const val FOLDER = "file-edits"
     private const val MAX_AGE_MS = 30L * 24L * 60L * 60L * 1000L
@@ -29,6 +34,9 @@ internal object FileEditDrafts {
 
     private val disk = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
     private val drafts = LinkedHashMap<String, FileEditState>()
+
+    /** The computers a draft goes with: the one that has the file, and the one the calls go through. */
+    private val machines = HashMap<String, Set<String>>()
 
     /** What the disk does not have yet. Null stands for a draft to delete. */
     private val waiting = HashMap<String, FileEditState?>()
@@ -48,13 +56,19 @@ internal object FileEditDrafts {
     private fun find(key: String): FileEditState? {
         drafts[key]?.let { return it }
         if (key in waiting) return waiting[key]
-        return folder?.let { read(file(it, key), key) }?.also { drafts[key] = it }
+        val (saved, owners) = folder?.let { read(file(it, key), key) } ?: return null
+        drafts[key] = saved
+        machines[key] = owners
+        return saved
     }
 
     @Synchronized
-    fun put(key: String, editing: FileEditState?) {
+    fun put(key: String, editing: FileEditState?, owners: Set<String> = emptySet()) {
         drafts.remove(key)
-        if (editing != null) drafts[key] = editing
+        if (editing != null) {
+            drafts[key] = editing
+            machines[key] = owners
+        }
         if (drafts.size > MAX) drafts.remove(drafts.keys.first())
         if (folder == null) return
         val isFirst = key !in waiting
@@ -65,44 +79,54 @@ internal object FileEditDrafts {
         }
     }
 
-    /** Deletes the drafts of a computer that was removed from this phone. */
+    /** Deletes the drafts of a computer that was removed from this phone. [nodeIds] are the environments by node id. */
     @Synchronized
-    fun forgetMachine(environmentId: String) {
+    fun forgetMachine(environmentId: String, nodeIds: Map<String, String> = emptyMap()) {
         val opened = folder ?: return
-        drafts.keys.filter { isOf(it, environmentId) }.forEach { put(it, null) }
+        fun isOwner(id: String) = id == environmentId || nodeIds[id] == environmentId
+        drafts.keys.filter { key -> machines[key].orEmpty().any(::isOwner) }.forEach { put(it, null) }
         disk.launch {
             opened.listFiles().orEmpty().forEach { saved ->
-                val key = runCatching { JSONObject(saved.readText()).getString("key") }.getOrNull()
-                if (key != null && isOf(key, environmentId)) saved.delete()
+                val owners = runCatching { ownersIn(JSONObject(saved.readText())) }.getOrNull().orEmpty()
+                if (owners.any(::isOwner)) saved.delete()
             }
         }
     }
 
-    /** A key begins with the computer the calls go to and the one that has the file. */
-    private fun isOf(key: String, environmentId: String): Boolean =
-        key.split('\u0000').let { it[0] == environmentId || environmentId in it.getOrElse(1) { "" } }
+    private fun ownersIn(saved: JSONObject): Set<String> =
+        saved.getJSONArray("machines").let { list -> (0 until list.length()).mapTo(LinkedHashSet()) { list.getString(it) } }
+
+    /** Keys stay in memory only, as in the rest of the app. */
+    private fun holdsSecret(editing: FileEditState): Boolean = SECRET_FILE.containsMatchIn(editing.original.path) ||
+        ComposerSecretScanner.detect(editing.draft).isNotEmpty() || ComposerSecretScanner.detect(editing.original.text).isNotEmpty()
 
     private fun flush(key: String) {
-        val (target, editing) = synchronized(this) {
+        val (target, editing, owners) = synchronized(this) {
             if (key !in waiting) return
-            file(folder ?: return, key) to waiting[key]
+            Triple(file(folder ?: return, key), waiting[key], machines[key].orEmpty())
         }
-        runCatching { if (editing == null) AtomicFile(target).delete() else write(target, key, editing) }
-            .onFailure { GoatCoreLog.w("Unsaved file text could not be kept", it) }
+        runCatching { if (editing == null || holdsSecret(editing)) AtomicFile(target).delete() else write(target, key, editing, owners) }
+            .onFailure { logFailure("kept", it) }
         synchronized(this) {
             // Something newer was typed meanwhile, and goes out next.
-            if (waiting[key] === editing) waiting.remove(key) else disk.launch { flush(key) }
+            if (waiting[key] === editing) {
+                waiting.remove(key)
+                if (key !in drafts) machines.remove(key)
+            } else {
+                disk.launch { flush(key) }
+            }
         }
     }
 
     private fun file(folder: File, key: String): File =
         File(folder, MessageDigest.getInstance("SHA-256").digest(key.toByteArray()).joinToString("") { "%02x".format(it) } + ".json")
 
-    private fun write(target: File, key: String, editing: FileEditState) {
+    private fun write(target: File, key: String, editing: FileEditState, owners: Set<String>) {
         target.parentFile?.mkdirs()
         val file = editing.original
         val saved = JSONObject().put("key", key).put("path", file.path).put("text", file.text).put("version", file.version)
             .put("encoding", file.encoding).put("bom", file.bom).put("lineEnding", file.lineEnding).put("draft", editing.draft)
+            .put("machines", JSONArray(owners))
         val atomic = AtomicFile(target)
         val stream = atomic.startWrite()
         try {
@@ -114,7 +138,7 @@ internal object FileEditDrafts {
         }
     }
 
-    private fun read(target: File, key: String): FileEditState? = runCatching {
+    private fun read(target: File, key: String): Pair<FileEditState, Set<String>>? = runCatching {
         if (!target.exists()) return null
         val saved = JSONObject(String(AtomicFile(target).readFully()))
         if (saved.getString("key") != key) return null
@@ -122,8 +146,11 @@ internal object FileEditDrafts {
             path = saved.getString("path"), text = saved.getString("text"), version = saved.getString("version"),
             encoding = saved.getString("encoding"), bom = saved.getBoolean("bom"), lineEnding = saved.getString("lineEnding"),
         )
-        FileEditState(original, saved.getString("draft"))
-    }.onFailure { GoatCoreLog.w("Unsaved file text could not be read", it) }.getOrNull()
+        FileEditState(original, saved.getString("draft")) to ownersIn(saved)
+    }.onFailure { logFailure("read", it) }.getOrNull()
+
+    /** Without the message: the one of a JSON error repeats the text. */
+    private fun logFailure(what: String, error: Throwable) = GoatCoreLog.w("Unsaved file text could not be $what (${error::class.java.simpleName})")
 
     private fun trim(folder: File) {
         val saved = folder.listFiles().orEmpty().sortedByDescending(File::lastModified)
@@ -138,6 +165,7 @@ internal object FileEditDrafts {
         runBlocking { disk.launch {}.join() } // One after the other: everything asked for before this is done now.
         synchronized(this) {
             drafts.clear()
+            machines.clear()
             folder = null
         }
     }

@@ -1,5 +1,9 @@
 package si.goat.mobile.features.secrets
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import kotlinx.coroutines.CompletableDeferred
@@ -414,6 +418,34 @@ class SecretWiringTest {
             viewModel.sendMessage()
             assertEquals(listOf("With a photo [secret:API_KEY]", "The next one [secret:OTHER_KEY]"), texts)
             uploaded.complete(Unit)
+            assertTrue(shared.unsentNames(threadKey).isEmpty())
+        } finally {
+            shared.clearThread(threadKey)
+        }
+    }
+
+    /** The message is in the outbox when the screen goes away before the answer. */
+    @Test
+    fun aCancelledSendThatIsAlreadySavedTakesItsKeysAlong() = runTest(UnconfinedTestDispatcher()) {
+        val base = PreviewGoatCoreClient()
+        val client = object : GoatCoreClient by base {
+            override suspend fun sendMessageWithOptions(
+                threadId: String, text: String, selection: ComposerSelection, attachments: List<ComposerAttachment>,
+            ): CoreActionResult {
+                currentCoroutineContext()[ThreadDraftHandOver]!!.onOutboxAccepted()
+                awaitCancellation()
+            }
+        }
+        val threadKey = secretThreadKey(base.workspace.value.threads.first { it.id == "thread-m3b" }.environmentId, "thread-m3b")
+        val shared = PendingComposerSecretsStore.shared
+        val screen = CoroutineScope(UnconfinedTestDispatcher(testScheduler) + Job())
+        try {
+            shared.add(threadKey, "API_KEY", key)
+            val viewModel = ThreadViewModel(threadId = "thread-m3b", coreClient = client, scope = screen)
+            viewModel.updateDraftText("Deploy it")
+            viewModel.sendMessage()
+            assertEquals(listOf("API_KEY"), shared.unsentNames(threadKey))
+            screen.cancel()
             assertTrue(shared.unsentNames(threadKey).isEmpty())
         } finally {
             shared.clearThread(threadKey)

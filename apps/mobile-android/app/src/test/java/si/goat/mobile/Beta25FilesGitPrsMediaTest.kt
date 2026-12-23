@@ -1,5 +1,6 @@
 package si.goat.mobile
 
+import si.goat.mobile.features.prs.data.PullRequestLiveSubscriptionStore
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
@@ -195,6 +196,42 @@ class Beta25FilesGitPrsMediaTest {
             click("OK")
             confirmMerge("Squash and merge")
             assertEquals(1, merges().size)
+        }
+    }
+
+    /** The computer tells the open page about a push. */
+    private fun pushLive() = PullRequestLiveSubscriptionStore.acceptFrame(
+        ENV,
+        JSONObject(
+            """{"type":"pull_request_changed","subId":"live","detail":{"summary":{"host":"github.com","repository":"goat-si/goat","number":700,"title":"배선",
+                "state":"open","baseBranch":"goat2","headBranch":"feat"},"headSha":"ffff99"}}""",
+        ),
+    )
+
+    @Test
+    fun p3i2_aPushWhileTheQuestionIsOpenIsNotMerged() {
+        try {
+            answerPullRequest(headMethods = listOf("squash"))
+            onPullRequest {
+                confirmMerge("Squash and merge") { pushCommit(); assertTrue(pushLive()); settle() }
+                assertEquals("The commit the person saw, which the computer refuses now", HEAD, merges().single().getString("headSha"))
+            }
+        } finally {
+            PullRequestLiveSubscriptionStore.resetForTesting()
+        }
+    }
+
+    @Test
+    fun p3i2_aPushWhileTheQuestionIsOpenStopsAMergeWithoutAHead() {
+        try {
+            answerPullRequest(headMethods = listOf("rebase"))
+            onPullRequest {
+                confirmMerge("Squash and merge") { pushCommit(); assertTrue(pushLive()); settle() }
+                assertEquals(emptyList<JSONObject>(), merges())
+                assertNotNull("${texts()}", find("New commits arrived"))
+            }
+        } finally {
+            PullRequestLiveSubscriptionStore.resetForTesting()
         }
     }
 
@@ -879,8 +916,9 @@ class Beta25FilesGitPrsMediaTest {
         }
 
         /** The merge button, then the same words in the question it asks. */
-        fun confirmMerge(label: String) {
+        fun confirmMerge(label: String, whileAsked: () -> Unit = {}) {
             click(label)
+            whileAsked()
             val front = roots(windows().last()).toSet()
             press(label, nodes().last { label in labels(it) && it.root in front })
         }

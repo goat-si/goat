@@ -558,6 +558,7 @@ class ThreadViewModel(
                 if (!isUploading) showSendResult(result, actionResultFeedback(result))
             } catch (cancelled: CancellationException) {
                 shouldClearDraft = handOver.isAccepted
+                if (shouldClearDraft && !handOver.isReleased) onTaken()
                 throw cancelled
             } catch (error: Throwable) {
                 showFeedback(say(ThreadNotice.SEND_FAILED))

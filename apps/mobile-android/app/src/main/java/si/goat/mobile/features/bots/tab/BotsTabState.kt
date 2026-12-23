@@ -80,6 +80,7 @@ internal class BotsTabState(
     }
     suspend fun observeFleet() {
         fleet.stateFlow.collect {
+            if (it.selectedMachineId != fleetState.selectedMachineId) cancelSearch()
             fleetState = it
             synchronizeSelection(client.workspace.value)
         }

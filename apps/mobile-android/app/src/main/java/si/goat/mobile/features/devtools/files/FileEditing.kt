@@ -100,9 +100,11 @@ internal class FileEditor(
         if (editing == null || editing.isSaving) editing else editing.copy(draft = draft, error = null).also(::keep)
     }
 
-    private fun key(path: String): String = target().let { listOf(it.transportEnvId, it.machineRef?.toString(), it.rawThreadId, path).joinToString("\u0000") }
+    /** The way to the computer and its name are not part of it: both can change while text is unsaved. */
+    private fun key(path: String): String = target().let { listOf(it.owner, it.rawThreadId, path).joinToString("\u0000") }
 
-    private fun keep(editing: FileEditState) = FileEditDrafts.put(key(editing.original.path), editing.takeIf { it.isDirty })
+    private fun keep(editing: FileEditState) =
+        FileEditDrafts.put(key(editing.original.path), editing.takeIf { it.isDirty }, target().let { setOfNotNull(it.owner, it.environmentId, it.transportEnvId) })
 
     /** Closes the editor, after a question when there is unsaved text. */
     fun requestClose() = _state.update {
@@ -221,6 +223,9 @@ internal class FileEditor(
             failure.errorCode == "deleted_on_disk" || DELETED.containsMatchIn(failure.message)
     }
 }
+
+/** The computer that has the files. */
+private val LiveFilesTarget.owner: String? get() = machineRef?.optString("nodeId")?.takeIf { it.isNotBlank() } ?: environmentId
 
 /** The folder, thread and machine every workspace call names. */
 internal fun LiveFilesTarget.params(): JSONObject = JSONObject().put("cwd", cwd).also { params ->

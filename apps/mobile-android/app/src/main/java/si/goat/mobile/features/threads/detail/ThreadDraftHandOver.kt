@@ -30,8 +30,8 @@ internal class ThreadDraftHandOver(
         store.markHandedOver(threadId, reservation)
         if (!releasesComposer) return
         isReleased = true
+        onReleased() // First, so that the next message cannot take anything of this one.
         store.finishSend(threadId, reservation, clearDraftIfUnchanged = true)
-        onReleased()
     }
 
     companion object Key : CoroutineContext.Key<ThreadDraftHandOver>
