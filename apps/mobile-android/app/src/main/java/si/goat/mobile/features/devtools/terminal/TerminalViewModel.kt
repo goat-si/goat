@@ -559,7 +559,6 @@ class TerminalViewModel(
         val gen = ++loadGeneration
         val epoch = clientEpoch
         val client = activeClient
-        val closing = _uiState.value.sessions.firstOrNull { it.sessionId == targetId }
         closingSessionId = targetId
         _uiState.update { it.copy(pendingKillSessionId = null, bannerMessage = null, bannerIsError = false) }
         activeScope.launch {
@@ -578,7 +577,7 @@ class TerminalViewModel(
                     terminalStore.removeSession(targetId)
                     opQueue.removeAll { it.sessionId == targetId }
                     pausedFailedBySession.remove(targetId)
-                    val synced = syncStoreFromSnapshot(res.value.remainingAfter(closing))
+                    val synced = syncStoreFromSnapshot(res.value.remainingAfter(targetId, _uiState.value.sessions))
                     val nextActiveId = synced.activeSessionId
                     _uiState.update { it.withClosedSession(targetId, synced).copy(exitNavigationPending = !synced.hasOpenTerminal) }
                     nextActiveId?.let { observeLiveSession(client, it, epoch, subscribeOnHost = true) }
