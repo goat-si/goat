@@ -4,6 +4,7 @@
   "browser.annotationOther": "{count} annotations",
   "browser.annotationsToSend": "Preview annotations to send",
   "browser.ask": "Ask",
+  "browser.bridge.uninstallConfirm": "Uninstall the bridge? GOAT needs its registration to use your browser tabs. This removes it for {browsers}. Registrations from other GOAT installs stay.",
   "browser.captureFailed": "Unable to capture screenshot",
   "browser.clipboardUnavailable": "Clipboard API unavailable.",
   "browser.copied": "Copied!",

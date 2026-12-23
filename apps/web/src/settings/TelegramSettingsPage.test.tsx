@@ -213,6 +213,66 @@ describe("TelegramSettingsPage", () => {
     expect(onUpsert).toHaveBeenCalledWith(expect.objectContaining({ connectionId: "tg-byob-1", mode: "byob" }));
   });
 
+  it("shows a link code's expiry in the reader's language, and copy results that belong to that code", async () => {
+    setWebLocaleForTest("en");
+    const issueLinkCode = vi.fn<BotChannelHostPort["issueLinkCode"]>()
+      .mockResolvedValueOnce({ code: "TG-1", expiresAt: "2026-12-12T12:00:00Z" })
+      .mockResolvedValueOnce({ code: "TG-2", expiresAt: "in ten minutes" })
+      .mockResolvedValue({ code: "TG-3", expiresAt: "2026-12-12T12:00:00Z" });
+    const host = await mount(createElement(TelegramSettingsPage, {
+      port: makePort({ issueLinkCode }), connections: [telegramConn()], onUpsertConnection: vi.fn(), onRemoveConnection: vi.fn(),
+    }));
+    const click = (selector: string) => act(async () => host.querySelector<HTMLButtonElement>(selector)?.click());
+    const box = () => host.querySelector("[data-channel-link-code]");
+    const failed = () => host.querySelector("[data-channel-link-copy-failed]");
+    const expiry = (locale: string) =>
+      new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }).format(new Date("2026-12-12T12:00:00Z"));
+    await click('[data-channel-action="routing"]');
+    await click("[data-channel-generate-link-code]");
+    expect(box()?.textContent).toContain("Expires " + expiry("en"));
+    expect(box()?.textContent).not.toContain("2026-12-12T12:00:00Z");
+    await act(async () => setWebLocaleForTest("ko"));
+    expect(box()?.textContent).toContain(expiry("ko"));
+    await act(async () => setWebLocaleForTest("en"));
+
+    Reflect.deleteProperty(navigator, "clipboard");
+    await click("[data-channel-link-code] button");
+    expect(failed()?.getAttribute("role")).toBe("alert");
+    expect(failed()?.textContent).toBe("Couldn't copy to clipboard.");
+
+    // A new try takes the last failure down at once, so a second failure is announced again.
+    let refuse: (reason: Error) => void = () => {};
+    const slow = () => new Promise<void>((_, reject) => { refuse = reject; });
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: slow } });
+    await click("[data-channel-link-code] button");
+    expect(failed()).toBeNull();
+    await act(async () => { refuse(new Error("denied")); });
+    expect(failed()).not.toBeNull();
+
+    await click("[data-channel-generate-link-code]");
+    expect(failed(), "a new code starts clean").toBeNull();
+    expect(box()?.textContent).toContain("Expires in ten minutes");
+
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      await click("[data-channel-link-code] button");
+      expect(writeText).toHaveBeenLastCalledWith("/start TG-2");
+      expect(box()?.textContent).toContain("Command copied.");
+      await act(async () => { vi.advanceTimersByTime(2_000); });
+      expect(box()?.textContent).not.toContain("Command copied.");
+      await click("[data-channel-link-code] button");
+      expect(box()?.textContent).toContain("Command copied.");
+      await click("[data-channel-generate-link-code]");
+      expect(box()?.textContent).toContain("/start TG-3");
+      expect(box()?.textContent).not.toContain("Command copied.");
+    } finally {
+      vi.useRealTimers();
+      Reflect.deleteProperty(navigator, "clipboard");
+    }
+  });
+
   it("supports multiple BYOB Telegram bots via Add another bot and renders Bot API 9.6 Managed Bots section", async () => {
     setWebLocaleForTest("en");
     const port = makePort({

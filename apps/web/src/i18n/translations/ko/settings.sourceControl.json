@@ -9,6 +9,7 @@
   "settings.sourceControl.githubApp.codeExpires": "코드는 {time}에 만료됩니다.",
   "settings.sourceControl.githubApp.copied": "복사됨",
   "settings.sourceControl.githubApp.copyCode": "코드 복사",
+  "settings.sourceControl.githubApp.copyFailed": "복사하지 못했어요. 코드를 선택해 직접 복사하세요.",
   "settings.sourceControl.githubApp.enterCode": "{host}에서 이 코드를 입력하세요:",
   "settings.sourceControl.githubApp.install": "앱 설치",
   "settings.sourceControl.githubApp.installHint": "앱은 설치된 저장소만 읽을 수 있습니다.",

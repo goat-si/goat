@@ -34,7 +34,7 @@
 
 ## 2. The 3D Face and How It Moves
 
-One engine turns a bot's state and the person's touch into a 3D face, for GOAT and all 16 member shapes. Its data is `packages/bot-face/rig/face-rig.json`, the TypeScript engine is `packages/bot-face/src/engine/`, and the contract is [the PRD](design/2026-12-23-bot-face-3d-prd.md). Web and desktop use it. The native apps keep their own motion until their engine lands.
+One engine turns a bot's state and the person's touch into a 3D face, for GOAT and all 16 member shapes. Its data is `packages/bot-face/rig/face-rig.json`, the TypeScript engine is `packages/bot-face/src/engine/`, and the contract is [the PRD](design/2026-12-23-bot-face-3d-prd.md). Web and desktop use it. The iOS and Android apps draw the same faces with the Rust engine `crates/goat2-bot-face`, which reads the same data.
 
 ### 2.1 Head and Eyes
 
@@ -59,8 +59,8 @@ State timings (`FACE_HOLD_MS = 1.2s`, `FINISHED_MS = 4s`, `SLEEP_AFTER_MS = 2h`)
 | `idle` | Otherwise | Glances, looks up, inspects, flicks an ear. Completely still between moves |
 | `sleeping` | Inactive for 2 hours | Closed lids that curve down, head tilted and lowered, ears hanging. It breathes twice, then rests and stirs about once a minute. No z mark |
 
-- Moves come from a shuffled bag seeded by the bot id, so no move repeats back to back and two bots do not move together.
-- By itself a face makes at most one full turn in 15 s. After 60 s in one state pauses get three times longer, in `working` eight times.
+- Moves come from a shuffled bag, so no move repeats back to back. The native apps seed it with the bot id. On web a face starts anew when the page wakes, when it wins the slot back and when it scrolls into view, so every start takes another seed (`apps/web/src/face/startSeeds.ts`), one that brings a working bot no full turn in the first 8 s.
+- By itself a face makes at most one full turn in 15 s. A new engine does not know of a turn before its start. After 60 s in one state pauses get three times longer, in `working` eight times.
 - A state change swaps the eyes inside a blink. There is no fade.
 
 | Rendered size | Behaviour | Frames per second |

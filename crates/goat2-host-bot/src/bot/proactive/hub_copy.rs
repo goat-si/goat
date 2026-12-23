@@ -80,7 +80,12 @@ pub(crate) fn capture(
 ) -> Result<String, String> {
     let settings_only = HubCopy {
         version: VERSION,
-        settings: host.settings_store().get().proactive_bot,
+        settings: {
+            // The rules stay on the machine where the person made them, like the channel list.
+            let mut settings = host.settings_store().get().proactive_bot;
+            settings.sources.watches.clear();
+            settings
+        },
         watermarks: Vec::new(),
         briefings: Vec::new(),
         drafts: Vec::new(),
@@ -211,6 +216,10 @@ mod tests {
         old.settings(|s| {
             *s = Default::default();
             s.muted_repos = vec!["acme/noisy".into()];
+            s.sources.watches = vec![
+                serde_json::from_value(serde_json::json!({ "id": "watch_a", "terms": ["zebra"] }))
+                    .unwrap(),
+            ];
         });
         old.found(&[item("One", Some(RUN))]);
         let now = super::super::engine::now_ms();
@@ -220,6 +229,7 @@ mod tests {
             ProactiveAuditOutcome::Surfaced
         );
         let sent = capture(&old.host, |c| Ok(c.clone())).unwrap();
+        assert!(!sent.contains("zebra"), "rules stay on their machine");
 
         let new = bench("codex").await;
         new.settings(|s| *s = Default::default());

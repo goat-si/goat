@@ -80,15 +80,7 @@ impl CuaAppEngine {
                 "Request foreground approval with computer_use.request({ foreground: true }) first.",
             ));
         }
-        let settle_opts = WindowSettleOptions::from_args(args_map).or_else(|| {
-            (tool == "bring_to_front"
-                && args_map.get("settle") != Some(&Value::Bool(false))
-                && args_map.get("fast") != Some(&Value::Bool(true)))
-            .then_some(WindowSettleOptions {
-                quiet_ms: crate::cua::desktop::settle::DEFAULT_SETTLE_QUIET_MS,
-                timeout_ms: crate::cua::desktop::settle::DEFAULT_SETTLE_TIMEOUT_MS,
-            })
-        });
+        let settle = SettleRequest::from_args(tool, args_map);
         let tracker_key = (ctx.thread.clone(), ctx.cell_id.clone());
         let driver_version = inner
             .driver
@@ -739,43 +731,9 @@ impl CuaAppEngine {
                 inner.cell_trackers.remove(&tracker_key);
             }
         }
-        if let Some(opts) = settle_opts
-            && !self.is_emergency_stopped()
-            && !self.pause().is_paused()
-            && let Some(driver) = inner.driver.as_ref()
-            && !driver.is_connection_lost()
-        {
-            let settle_json = match wait_for_window_settle(
-                &SettleVia {
-                    engine: self,
-                    driver,
-                },
-                bound_pid,
-                bound_window_id,
-                opts,
-                deadline_ms(ctx.deadline),
-            )
-            .await
-            {
-                Ok(settled) => settled.to_json(),
-                Err(err) if err.code == "stopped_by_person" => {
-                    return Err(AppError::new(
-                        "stopped_by_person",
-                        "A person stopped computer use.",
-                        Effect::Unknown,
-                    ));
-                }
-                Err(err) => json!({
-                    "settled": false,
-                    "outcome": "pending",
-                    "reason": err.code,
-                    "observed_quiet_ms": 0,
-                    "samples": 0,
-                }),
-            };
-            if let Some(map) = out.value.as_object_mut() {
-                map.insert("settle".into(), settle_json);
-            }
+        if let Some(settle) = settle {
+            self.settle_after_input(inner, ctx, &key, settle, &mut out)
+                .await?;
         }
         Ok(out)
     }

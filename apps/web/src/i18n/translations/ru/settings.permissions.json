@@ -3,6 +3,7 @@
   "settings.permissions.computerUseLink.description": "Состояние общего доступа помощника, шаги по устранению неполадок и разрешения приложений для каждого треда.",
   "settings.permissions.computerUseLink.open": "Открыть «Управление компьютером»",
   "settings.permissions.computerUseLink.title": "Помощник управления компьютером и разрешённые приложения",
+  "settings.permissions.copyFailed": "Не удалось скопировать. Выделите текст и скопируйте его вручную.",
   "settings.permissions.disabled": "Управление компьютером на этом хосте отключено. Включите его снова в разделе «Настройки › Управление компьютером».",
   "settings.permissions.grant.granted": "Предоставлено",
   "settings.permissions.grant.missing": "Не предоставлено",

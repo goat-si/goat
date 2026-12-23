@@ -147,6 +147,9 @@ private final class SystemWindowAX: WindowAXFunctions {
     guard let value else { return .failure }
     if CFGetTypeID(value) == AXUIElementGetTypeID() { return .element(WindowAXElement(value)) }
     if let string = value as? String { return .string(string) }
+    if CFGetTypeID(value) == CFBooleanGetTypeID() {
+      return .flag(CFBooleanGetValue(unsafeBitCast(value, to: CFBoolean.self)))
+    }
     if CFGetTypeID(value) == CFArrayGetTypeID(), let values = value as? [CFTypeRef] {
       guard values.allSatisfy({ CFGetTypeID($0) == AXUIElementGetTypeID() }) else { return .failure }
       return .elements(values.map(WindowAXElement.init))

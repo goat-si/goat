@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Values from DESIGN.md section 2, Stock palette, dark. -->
+<resources>
+    <color name="bridge_screen">#0B0B0D</color>
+    <color name="bridge_card">#24262C</color>
+    <color name="bridge_grouped">#2B2E35</color>
+    <color name="bridge_border">#2D3038</color>
+    <color name="bridge_ink">#F1F2F5</color>
+    <color name="bridge_ink_muted">#BCC2CF</color>
+    <color name="bridge_ink_tertiary">#9BA3B3</color>
+    <color name="bridge_on_ink">#15171B</color>
+    <color name="bridge_focus">#3DA2FF</color>
+    <color name="bridge_danger">#F87171</color>
+    <color name="bridge_danger_surface">#381D20</color>
+    <color name="bridge_warning">#FBBF24</color>
+    <color name="bridge_warning_surface">#332914</color>
+</resources>
+
