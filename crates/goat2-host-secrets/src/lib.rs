@@ -36,6 +36,7 @@ pub mod read_options;
 /// The single redaction ruleset (crates/goat2-secret-redaction over packages/secret-redaction).
 pub mod redact;
 pub mod requests;
+pub mod secret_fetch;
 pub mod store;
 mod value_cache;
 pub mod vault;
@@ -93,6 +94,10 @@ pub use requests::{
     ReferenceReader, SECRET_REF_TTL_MS, SecretRef, SecretRequestError, SecretRequestLedger,
     SecretRequests, SecretValue, UseError, ZeroizingString, normalize_secret_origin,
     read_reference, system_clock,
+};
+pub use secret_fetch::{
+    HostResolver, ManagedSecretsVaultAdapter, SecretBinding, SecretFetchError, SecretFetchRequest,
+    SecretFetchResponse, SecretFetchVault, SystemHostResolver, fetch_secret,
 };
 pub use store::{FileSecretStore, SecretStore, StoreError};
 pub use vault::{CreateManagedSecretInput, MAX_MANAGED_SECRETS, ManagedSecretsVault, VaultError};
