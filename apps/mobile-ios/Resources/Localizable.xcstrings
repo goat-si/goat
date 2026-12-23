@@ -85007,7 +85007,7 @@
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "バックグラウンド: %lld"
+            "value" : "タスク: %lld"
           }
         },
         "ko" : {

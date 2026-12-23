@@ -33,10 +33,15 @@ struct ThreadStatusLineView: View {
             .accessibilityHint(copy.opens)
             if let stop = line.stop {
                 Button(action: onStop) {
-                    Text(line.isStopping ? copy.stopping : copy.stop)
+                    Group {
+                        // The word would leave no room for the agents. VoiceOver reads it either way.
+                        if typeSize.isAccessibilitySize {
+                            Image(systemName: "stop.fill").opacity(line.isStopping ? 0.4 : 1)
+                        } else {
+                            Text(line.isStopping ? copy.stopping : copy.stop).lineLimit(1).fixedSize()
+                        }
+                    }
                         .font(.caption.weight(.semibold))
-                        .lineLimit(1)
-                        .fixedSize()
                         .padding(.horizontal, 10)
                         .frame(minWidth: Self.height, minHeight: Self.height)
                 }
@@ -55,6 +60,8 @@ struct ThreadStatusLineView: View {
             .buttonStyle(.plain)
             .accessibilityHidden(true)
         }
+        // The sheet has it all at every size. Larger than this, two lines cannot hold the state and the agents.
+        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
         .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(ThreadRNFeedStyle.cardAlt(for: palette).color))
         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth))
         .padding(.horizontal, 16)
@@ -66,7 +73,7 @@ struct ThreadStatusLineView: View {
     @ViewBuilder
     private var words: some View {
         if typeSize.isAccessibilitySize {
-            label(ThreadStatusLine.steps).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+            label(ThreadStatusLine.steps).lineLimit(2).minimumScaleFactor(0.75).fixedSize(horizontal: false, vertical: true)
         } else {
             ViewThatFits(in: .horizontal) {
                 ForEach(0...ThreadStatusLine.steps, id: \.self) { label($0).lineLimit(1) }
