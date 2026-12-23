@@ -391,8 +391,7 @@ class Beta17DetailP0WorktreeAutoTest {
 
     @Test
     fun b18_dtl_01_secretHandoffAndUsageLimitCardsRenderAndInteract() {
-        var submittedKind: String? = null
-        var submittedSecret: String? = null
+        var declined = 0
         val secretReq = ThreadPendingSecretRequest(
             requestId = "req-sec-ui",
             threadId = "thr-1",
@@ -408,20 +407,16 @@ class Beta17DetailP0WorktreeAutoTest {
                 request = secretReq,
                 canOperateThread = true,
                 responding = false,
-                onSubmit = { reply ->
-                    submittedKind = reply.kind
-                    submittedSecret = reply.fields["secret"]
-                },
-                onDecline = {},
+                onSubmit = {},
+                onDecline = { declined++ },
             )
         }) {
+            // The value is typed in a sheet, which is a window of its own (SecretVaultGalleryTest); the card itself takes no text.
             assertNotNull(findByText("Deploy Token"))
-            val saveBefore = findByText("Save securely")!!
-            assertTrue(SemanticsProperties.Disabled in saveBefore.config || SemanticsProperties.Disabled in (saveBefore.parent?.config ?: saveBefore.config))
-            setTextByDescription("Deploy Token", "super-secret-token")
-            clickText("Save securely")
-            assertEquals("save", submittedKind)
-            assertEquals("super-secret-token", submittedSecret)
+            assertNotNull(findByText("Enter securely"))
+            assertTrue(allNodes().none { it.config.getOrNull(SemanticsActions.SetText) != null })
+            clickText("Decline")
+            assertEquals(1, declined)
         }
 
         val handoffActions = mutableListOf<String>()

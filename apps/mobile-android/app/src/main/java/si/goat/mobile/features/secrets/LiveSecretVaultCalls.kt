@@ -5,6 +5,7 @@ import kotlinx.coroutines.CancellationException
 import org.json.JSONObject
 import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
 import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.features.liveview.LiveViewHostRpc
 
 interface SecretVaultCalls {
     suspend fun openIntake(requestId: String): SecretIntakeResult
@@ -20,12 +21,18 @@ sealed interface SecretSaveResult {
 internal class LiveSecretVaultCalls(
     private val call: suspend (String, JSONObject, String) -> CoreValueResult<String>,
     private val threadId: String,
-    private val machine: JSONObject?,
-    private val intakeAdvertised: () -> Boolean,
+    /** Set when a hub passes the call on. Read for every call, because a phone can switch between a hub and a direct connection. */
+    private val machine: () -> JSONObject?,
+    /** Null while the host has not said whether it takes part. */
+    private val intakeAdvertised: suspend () -> Boolean?,
 ) : SecretVaultCalls {
     override suspend fun openIntake(requestId: String): SecretIntakeResult {
-        if (!intakeAdvertised()) return SecretIntakeResult.Unsupported
         return try {
+            when (intakeAdvertised()) {
+                true -> Unit
+                false -> return SecretIntakeResult.Unsupported
+                null -> return SecretIntakeResult.Failed
+            }
             val params = JSONObject().put("threadId", threadId).put("requestId", requestId).withMachine()
             val result = call("open_secret_intake", params, "crq-${UUID.randomUUID()}")
             val root = (result as? CoreValueResult.Success)?.value?.let(::JSONObject)
@@ -48,13 +55,20 @@ internal class LiveSecretVaultCalls(
         }
     } catch (e: CancellationException) { throw e } catch (_: Exception) { SecretSaveResult.Failed }
 
-    private fun JSONObject.withMachine(): JSONObject = apply { if (machine != null) put("machine", machine) }
+    private fun JSONObject.withMachine(): JSONObject = apply { machine()?.let { put("machine", it) } }
 }
 
-internal fun liveSecretVaultCalls(runtime: LiveGoatCoreClientRuntime, environmentId: String, threadId: String, intakeAdvertised: () -> Boolean): SecretVaultCalls {
-    val (transport, machine) = runtime.resolveTransportAndMachine(environmentId)
+internal fun liveSecretVaultCalls(
+    runtime: LiveGoatCoreClientRuntime,
+    environmentId: String,
+    threadId: String,
+    statusRpc: LiveViewHostRpc?,
+): SecretVaultCalls {
+    fun route() = runtime.resolveTransportAndMachine(environmentId)
     return LiveSecretVaultCalls(
-        call = { method, params, id -> runtime.performCanonicalRpc(transport ?: environmentId, method, params, id) },
-        threadId = threadId, machine = machine, intakeAdvertised = intakeAdvertised,
+        call = { method, params, id -> runtime.performCanonicalRpc(route().first ?: environmentId, method, params, id) },
+        threadId = threadId,
+        machine = { route().second },
+        intakeAdvertised = { SecretIntakeHosts.advertises(statusRpc, route().first ?: environmentId) },
     )
 }

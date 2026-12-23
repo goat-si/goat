@@ -20,7 +20,9 @@ import si.goat.mobile.R
 import si.goat.mobile.features.inbox.InboxHandoffAction
 import si.goat.mobile.features.threads.ComposerAttachHostCalls
 import si.goat.mobile.features.threads.attach.QuestionAttachments
+import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.features.adaptive.goatChatColumn
+import si.goat.mobile.features.secrets.rememberSecretCardConnections
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.navigation.LocalGoatNavigator
 
@@ -167,6 +169,7 @@ internal fun ThreadPendingRequestSlot(
                     onSubmit = { reply -> controller.submitSecret(secret.requestId, reply) },
                     onDecline = { controller.declineSecret(secret.requestId) },
                     onMarkOpened = { controller.markSecretOpened(secret.requestId) },
+                    connections = rememberSecretCardConnections(secret, hostCalls as? GoatCoreClient),
                 )
             }
         }

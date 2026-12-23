@@ -65,7 +65,7 @@ class SecretAnswerFlowTest {
     private fun connections(calls: SecretVaultCalls?, throughHub: Boolean = false, sender: SecretEnvelopeSender? = null, sas: DirectSasVerificationState? = null) =
         SecretCardConnections(
             context = SecretVaultContext(canonicalOrigin = "https://a.com"),
-            calls = calls, hostTrust = trust, binding = binding, throughHub = throughHub, envelopeSender = sender, sas = sas,
+            calls = calls, hostTrust = trust, binding = binding, throughHub = { throughHub }, envelopeSender = sender, sas = sas,
         )
 
     @Test
@@ -155,6 +155,33 @@ class SecretAnswerFlowTest {
         assertEquals(1, sent.size)
         // The trust was for that card only.
         assertTrue(flow(connections(Calls(SecretIntakeResult.Unsupported), throughHub = true)).also { it.check() }.context.inputLocked)
+    }
+
+    @Test
+    fun aSealedHubRouteIsNotClaimedWhileThisPhoneCannotSeal() = runTest {
+        val calls = Calls(reported(SecretRouteTrustTier.HUB_FORWARDED_SEALED, offer = offer()))
+        val plain = flow(connections(calls, throughHub = true)).also { it.check() }
+        assertEquals(SecretRouteTrustTier.HUB_NOT_SEALED, plain.context.route.tier)
+        plain.submitDraft()
+        assertTrue(sent.isEmpty() && plain.context.inputLocked)
+        val sealing = flow(connections(calls, throughHub = true, sender = { _, _, _ -> true })).also { it.check() }
+        assertEquals(SecretRouteTrustTier.HUB_FORWARDED_SEALED, sealing.context.route.tier)
+    }
+
+    @Test
+    fun anOfferForAnotherAddressLocksTheInput() = runTest {
+        val other = SecretIntakeOffer("host", "thr", "req", "secret", null, "https://b.com", Long.MAX_VALUE, "{}")
+        val flow = flow(connections(Calls(reported(SecretRouteTrustTier.LOCAL, offer = other)))).also { it.check() }
+        assertTrue(flow.context.inputLocked)
+        flow.submitDraft()
+        assertTrue(sent.isEmpty())
+    }
+
+    @Test
+    fun aOneTimeCodeIsNeverSaved() = runTest {
+        val connections = connections(Calls(reported(SecretRouteTrustTier.LOCAL, vault = true)))
+        assertTrue(flow(connections).also { it.check() }.canSaveToVault)
+        assertFalse(flow(connections.copy(context = connections.context.copy(oneTimeCode = true))).also { it.check() }.canSaveToVault)
     }
 
     @Test

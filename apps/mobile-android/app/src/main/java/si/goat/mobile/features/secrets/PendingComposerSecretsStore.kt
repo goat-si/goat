@@ -144,7 +144,9 @@ internal class VaultSave(val name: String, val domain: String?, val value: CharA
 
 sealed interface ComposerPasteRoute {
     /** The key went into the open request. It still waits for the person to send it. */
-    data class FilledRequest(val requestId: String) : ComposerPasteRoute
+    data class FilledRequest(val requestId: String, val remainingText: String) : ComposerPasteRoute {
+        override fun toString() = "FilledRequest($requestId)"
+    }
 
     /** The keys became chips. Only [remainingText] belongs in the message. */
     data class HeldAsChips(val remainingText: String, val names: List<String>) : ComposerPasteRoute
@@ -276,7 +278,7 @@ class PendingComposerSecretsStore internal constructor(
 
     fun nameProblem(threadKey: String, name: String, value: CharSequence?, exceptId: String? = null): SecretNameProblem? = when {
         !ComposerSecretScanner.isValidSecretName(name, value) -> SecretNameProblem.INVALID
-        threads[threadKey]?.chips?.value.orEmpty().any { it.name == name && it.id != exceptId } -> SecretNameProblem.TAKEN
+        threads[threadKey]?.chips?.value.orEmpty().any { it.name == name && it.id != exceptId && !it.sent } -> SecretNameProblem.TAKEN
         else -> null
     }
 
@@ -314,12 +316,29 @@ class PendingComposerSecretsStore internal constructor(
             SecretNameProblem.INVALID -> return problem
             SecretNameProblem.TAKEN -> {
                 if (!replace) return problem
-                threads[threadKey]?.chips?.value?.firstOrNull { it.name == name && it.id != id }?.let { remove(threadKey, it.id) }
             }
             null -> Unit
         }
+        threads[threadKey]?.chips?.value?.firstOrNull { it.name == name && it.id != id }?.let { remove(threadKey, it.id) }
         updateChips(threadKey) { if (it.id == id) it.copy(name = name) else it }
         return null
+    }
+
+    /** The names the next message carries. */
+    fun unsentNames(threadKey: String): List<String> {
+        expire()
+        return threads[threadKey]?.chips?.value.orEmpty().filterNot { it.sent }.map { it.name }
+    }
+
+    fun markSent(threadKey: String, names: Collection<String>) =
+        updateChips(threadKey) { if (it.name in names) it.copy(sent = true, secured = true) else it }
+
+    /** Puts a key back into the composer. False when this phone no longer has it. */
+    fun restore(threadKey: String, name: String): Boolean {
+        expire()
+        if (threads[threadKey]?.chips?.value.orEmpty().none { it.name == name }) return false
+        updateChips(threadKey) { if (it.name == name) it.copy(sent = false) else it }
+        return true
     }
 
     fun secureAll(threadKey: String) = updateChips(threadKey) { it.copy(secured = true) }
@@ -353,11 +372,12 @@ class PendingComposerSecretsStore internal constructor(
         val open = if (found.size == 1) openRequestFor(threadKey) else null
         if (open != null) {
             open.fill(SecretRequestDraft.FIELD_SECRET, found.single().value)
-            return ComposerPasteRoute.FilledRequest(open.key.requestId)
+            return ComposerPasteRoute.FilledRequest(open.key.requestId, withoutSecrets(text, found))
         }
         val secrets = thread(threadKey)
         val names = found.map { secret ->
             val known = secrets.values.entries.firstOrNull { (_, value) -> value.contentEquals(secret.value.toCharArray()) }?.key
+            if (known != null) updateChips(threadKey) { if (it.id == known) it.copy(sent = false) else it }
             secrets.chips.value.firstOrNull { it.id == known }?.name ?: run {
                 val taken = secrets.chips.value.mapTo(HashSet()) { it.name }
                 // A name that is refused must not send the key back into the message.
@@ -392,7 +412,12 @@ class PendingComposerSecretsStore internal constructor(
 
     companion object {
         /** The app's store. The first use, on the main thread, starts following the app's visibility. */
-        val shared: PendingComposerSecretsStore by lazy(LazyThreadSafetyMode.NONE) {
+        val shared: PendingComposerSecretsStore get() = sharedStore.value
+
+        /** Null while no secret surface has been on screen, so nothing can be waiting. */
+        val sharedIfUsed: PendingComposerSecretsStore? get() = if (sharedStore.isInitialized()) sharedStore.value else null
+
+        private val sharedStore = lazy {
             val handler = Handler(Looper.getMainLooper())
             PendingComposerSecretsStore(SystemClock::elapsedRealtime) { delay, action -> handler.postDelayed(action, delay) }.also { store ->
                 ProcessLifecycleOwner.get().lifecycle.addObserver(

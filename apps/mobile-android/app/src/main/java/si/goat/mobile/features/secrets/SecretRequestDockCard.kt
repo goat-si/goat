@@ -44,8 +44,8 @@ data class SecretCardConnections(
     val hostTrust: SecretHostTrust? = null,
     /** The target host and the request in the terms of a sealing offer. */
     val binding: SecretOfferBinding? = null,
-    /** True when a connected hub passes the answer on to another machine. */
-    val throughHub: Boolean = false,
+    /** Whether a connected hub passes the answer on to another machine right now. Asked again for every check. */
+    val throughHub: () -> Boolean = { false },
     val hubName: String? = null,
     /** Present once this phone has a registered device key. From then on nothing goes out unsealed to a host that offers sealing. */
     val envelopeSender: SecretEnvelopeSender? = null,
@@ -90,7 +90,7 @@ internal fun SecretRequestDockCard(
         )
     }
     val enabled = canOperateThread && canRespond && !responding
-    val acceptsPaste by rememberUpdatedState(enabled && !flow.context.inputLocked)
+    val acceptsPaste by rememberUpdatedState(enabled && !flow.context.inputLocked && !flow.context.oneTimeCode)
     var sheetOpen by rememberSaveable(key.threadKey, key.requestId) { mutableStateOf(false) }
     var comparing by remember(key) { mutableStateOf(false) }
     val phoneSecrets by remember(store, key.threadKey) { store.chips(key.threadKey) }.collectAsState()

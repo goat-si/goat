@@ -48,7 +48,7 @@ internal class SecretAnswerFlow(
     /** Only a single value can be saved, and only when the host says that it takes saves from a phone. */
     val canSaveToVault: Boolean
         get() = calls != null && context.phoneVaultCreate && draft.kind == InboxSecretKind.SECRET && draft.providerId.isEmpty() &&
-            context.skip != SecretVaultSkipReason.SANDBOX_BYPASS
+            !context.oneTimeCode && context.skip != SecretVaultSkipReason.SANDBOX_BYPASS
     val vaultName: String get() = vaultSecretName(label, draft.values()[SecretRequestDraft.FIELD_SECRET].orEmpty())
 
     suspend fun check() {
@@ -61,16 +61,26 @@ internal class SecretAnswerFlow(
         val result = calls.openIntake(draft.key.requestId)
         val hostId = connections.binding?.hostId
         offer = (result as? SecretIntakeResult.Reported)?.offer
-        val asked = base.withIntake(result)
+        val asked = base.withIntake(result).let {
+            val offered = offer?.origin
+            // The offer is what an answer is sealed for, so it has to name the address on screen.
+            if (offered == null || canonicalSecretOrigin(offered) == it.canonicalOrigin) it else it.copy(originRejected = true)
+        }
         context = when (result) {
             is SecretIntakeResult.Reported -> {
                 if (hostId != null) hostTrust?.rememberSealing(hostId)
                 val sealingImpossible = connections.envelopeSender != null && offerForThisRequest() == null
-                if (sealingImpossible) asked.at(SecretRouteTrustTier.UNVERIFIED) else resolve(asked)
+                when {
+                    sealingImpossible -> asked.at(SecretRouteTrustTier.UNVERIFIED)
+                    // Without a sender the answer is not sealed, so the hub could read it, whatever the host is able to do.
+                    connections.envelopeSender == null && asked.route.tier == SecretRouteTrustTier.HUB_FORWARDED_SEALED ->
+                        resolve(asked.at(SecretRouteTrustTier.HUB_NOT_SEALED))
+                    else -> resolve(asked)
+                }
             }
             SecretIntakeResult.Unsupported -> when {
                 hostId != null && hostTrust?.hasOfferedSealing(hostId) == true -> asked.at(SecretRouteTrustTier.UNVERIFIED)
-                connections.throughHub -> resolve(asked.at(SecretRouteTrustTier.HUB_NOT_SEALED))
+                connections.throughHub() -> resolve(asked.at(SecretRouteTrustTier.HUB_NOT_SEALED))
                 else -> asked
             }
             SecretIntakeResult.Failed -> asked

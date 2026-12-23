@@ -12,6 +12,7 @@ import si.goat.mobile.features.inbox.InboxQueueItem
 import si.goat.mobile.features.inbox.InboxQueueKind
 import si.goat.mobile.features.inbox.InboxResponseCapability
 import si.goat.mobile.features.inbox.InboxSecretKind
+import si.goat.mobile.features.secrets.SecretRequestFactsStore
 import si.goat.mobile.features.liveview.LiveViewHostRpc
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.RequestResponseCapability
@@ -299,14 +300,15 @@ object ThreadRequestWireParser {
     fun fromInboxSecret(item: InboxQueueItem): ThreadPendingSecretRequest? {
         if (item.kind != InboxQueueKind.SECRET) return null
         val reqId = item.requestId?.takeIf { it.isNotBlank() } ?: item.id
+        val facts = SecretRequestFactsStore.of(reqId) // An inbox item does not say what kind of secret it asks for.
         return ThreadPendingSecretRequest(
             requestId = reqId,
             threadId = item.threadId,
             environmentId = item.environmentId.orEmpty(),
             label = item.title.ifBlank { "Secret requested" },
             reason = item.detail.orEmpty(),
-            kind = item.secretKind,
-            placeholder = item.secretPlaceholder,
+            kind = facts?.kind ?: item.secretKind,
+            placeholder = facts?.placeholder ?: item.secretPlaceholder,
             pendingHandoff = item.secretPendingHandoff,
             providers = item.secretProviders,
             privacyNote = item.secretPrivacyNote ?: DEFAULT_SECRET_PRIVACY_NOTE,

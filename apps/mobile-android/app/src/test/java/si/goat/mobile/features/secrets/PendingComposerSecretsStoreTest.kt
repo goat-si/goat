@@ -103,7 +103,7 @@ class PendingComposerSecretsStoreTest {
     fun aPastedKeyFillsTheOpenRequestAndIsNotSent() {
         val draft = store.draft(request, InboxSecretKind.SECRET)
         val card = store.openRequest(draft) { true }
-        assertEquals(ComposerPasteRoute.FilledRequest("req"), store.routePaste("env::thr", "  $key\n"))
+        assertEquals(ComposerPasteRoute.FilledRequest("req", ""), store.routePaste("env::thr", "  $key\n"))
         assertEquals(key, draft.secret())
         assertEquals(SecretSubmission.IDLE, draft.submission)
         assertTrue(store.chips("env::thr").value.isEmpty())

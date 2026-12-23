@@ -19,7 +19,7 @@ object ComposerSecretScanner {
 
     /** The first characters of every rule. Most text is skipped on this check alone. */
     private const val FIRST_CHARS = "-ABbeghlnprsxy"
-    
+
     /** Which characters besides letters and digits may not stand right before a key. */
     private enum class Boundary { ALNUM, UNDERSCORE, UNDERSCORE_HYPHEN }
     private enum class Alphabet { ALNUM, UPPER_ALNUM, ALNUM_UNDERSCORE, ALNUM_UNDERSCORE_HYPHEN }

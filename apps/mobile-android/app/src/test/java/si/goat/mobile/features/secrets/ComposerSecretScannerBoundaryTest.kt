@@ -83,7 +83,10 @@ class ComposerSecretScannerBoundaryTest {
         val fixtures = JSONObject(File(folder, "fixtures.json").readText()).getJSONArray("texts")
         val matched = HashMap<String, Int>()
         for (index in 0 until fixtures.length()) {
-            val input = fixtures.getJSONObject(index).optString("input")
+            val fixture = fixtures.getJSONObject(index)
+            // Fixtures that look like a live key are stored in parts, so a repository scanner does not report them.
+            val parts = fixture.optJSONArray("inputParts")
+            val input = if (parts == null) fixture.getString("input") else (0 until parts.length()).joinToString("") { parts.getString(it) }
             val found = ComposerSecretScanner.detect(input)
             for ((id, pattern) in patterns) {
                 for (match in pattern.findAll(input)) {

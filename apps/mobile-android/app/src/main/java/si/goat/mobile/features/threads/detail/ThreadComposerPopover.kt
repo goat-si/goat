@@ -324,6 +324,7 @@ private fun buildSlashPopoverState(
         offersUsageLimits = true,
         hasThread = true,
         providerDriver = providerDriver,
+        offersSecret = true,
     )
     val seenTitles = HashSet<String>()
     val allRows = ArrayList<ComposerPopoverRow>()

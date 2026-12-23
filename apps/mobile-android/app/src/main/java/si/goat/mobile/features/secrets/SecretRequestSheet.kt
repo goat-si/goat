@@ -12,10 +12,16 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -26,6 +32,7 @@ import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -36,6 +43,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -52,18 +60,21 @@ import androidx.compose.ui.window.SecureFlagPolicy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import si.goat.mobile.designsystem.components.GoatChip
-import si.goat.mobile.designsystem.components.GoatModalSheet
 import si.goat.mobile.designsystem.components.GoatPrimaryButton
 import si.goat.mobile.designsystem.components.GoatSecondaryButton
+import si.goat.mobile.designsystem.components.GoatSheetGrabber
+import si.goat.mobile.designsystem.components.GoatSheetHeader
 import si.goat.mobile.designsystem.components.GoatSegmentedControl
 import si.goat.mobile.designsystem.components.GoatSwitchRow
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatRadius
 import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.sheet
 import si.goat.mobile.features.inbox.InboxSecretKind
 import si.goat.mobile.features.inbox.InboxSecretProvider
 
 private val SecretSheetRadius = 28.dp
+private const val SCRIM_ALPHA = 0.32f
 
 /**
  * The bottom sheet every secret surface uses. A sheet is a window of its own, so it needs its own secure flag besides the one on
@@ -73,14 +84,23 @@ private val SecretSheetRadius = 28.dp
 @Composable
 internal fun SecretModalSheet(title: String, onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
     SecureWindowEffect()
-    GoatModalSheet(
+    val colors = GoatTheme.colors
+    // GoatModalSheet with rounder corners: it takes no shape, and a clip around it cuts off the bottom of the sheet.
+    ModalBottomSheet(
         onDismissRequest = onDismiss,
-        modifier = Modifier.clip(RoundedCornerShape(topStart = SecretSheetRadius, topEnd = SecretSheetRadius)),
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        title = title,
+        shape = RoundedCornerShape(topStart = SecretSheetRadius, topEnd = SecretSheetRadius),
+        containerColor = colors.sheet,
+        contentColor = colors.foreground,
+        tonalElevation = 0.dp,
+        scrimColor = Color.Black.copy(alpha = SCRIM_ALPHA),
+        dragHandle = { GoatSheetGrabber() },
+        contentWindowInsets = { WindowInsets.navigationBars.union(WindowInsets.ime).only(WindowInsetsSides.Bottom) },
         properties = ModalBottomSheetProperties(securePolicy = SecureFlagPolicy.SecureOn, shouldDismissOnBackPress = true),
-        content = content,
-    )
+    ) {
+        GoatSheetHeader(title = title)
+        content()
+    }
 }
 
 /** What the request asks for, in the words of the agent. Everything here is untrusted text. */
@@ -212,6 +232,7 @@ internal fun SecretRequestSheetContent(
                 onCheckedChange = { draft.saveToVault = it },
                 subtitle = text.saveToVaultDetail(flow.vaultName),
                 enabled = fieldsEnabled,
+                modifier = Modifier.clip(RoundedCornerShape(GoatRadius.SegmentedTrack)).background(colors.groupedCard),
             )
         }
 
@@ -265,6 +286,7 @@ private fun SecretFields(request: SecretRequestDescription, flow: SecretAnswerFl
                 placeholder = if (reference) text.referencePlaceholder else displayLabel(request.placeholder).orEmpty(),
                 enabled = enabled,
                 sensitive = !reference,
+                autofill = if (flow.context.oneTimeCode) SecretAutofillMode.ONE_TIME_CODE else SecretAutofillMode.OFF,
                 showPaste = true,
                 errorMessage = if (reference && draft.hasValue && !flow.replyValid) text.referenceInvalid else null,
                 onFocused = onFocused,
@@ -407,7 +429,7 @@ private fun SecretOriginRow(context: SecretVaultContext) {
 }
 
 @Composable
-internal fun SecretLineIcon(icon: ImageVector, tint: androidx.compose.ui.graphics.Color) {
+internal fun SecretLineIcon(icon: ImageVector, tint: Color) {
     Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.padding(top = 1.dp).size(16.dp))
 }
 

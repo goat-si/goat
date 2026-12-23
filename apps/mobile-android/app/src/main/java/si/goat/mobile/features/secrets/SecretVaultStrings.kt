@@ -64,7 +64,7 @@ class SecretVaultText internal constructor(private val ko: Boolean) {
     val referencePlaceholder = "op://vault/item/field"
     val referenceInvalid = t("op://보관함/항목/필드 형식으로 입력해 주세요.", "Use the form op://vault/item/field.")
     val saveToVault = t("호스트 금고에도 저장", "Also save to the host vault")
-    fun saveToVaultDetail(name: String) = t("$name 이름으로 저장해요", "Saved as $name")
+    fun saveToVaultDetail(name: String) = t("$name 이름으로 저장해요", "Uses the name $name")
     fun vaultRefused(machine: String?) = t(
         "${machine(machine)}의 금고가 폰에서 저장하는 것을 허용하지 않아요. 값은 그대로 있으니 한 번만 보낼 수 있어요.",
         "The vault on ${machine(machine)} does not accept saves from a phone. Your entry is still here, so you can send it once.",
@@ -128,9 +128,9 @@ class SecretVaultText internal constructor(private val ko: Boolean) {
             "Connected to ${machine(route.targetMachine)} directly and encrypted, with no relay server.",
         )
         SecretRouteTrustTier.PEN_RELAY_SEALED -> t(
-            "GOAT 중계 서버를 지나지만 일회용 봉투로 잠겨 ${machine(route.targetMachine)}만 열 수 있어요. 서버는 연결 시각, IP, 패딩된 크기만 볼 수 있어요.",
-            "It passes the GOAT relay in a one-time envelope that only ${machine(route.targetMachine)} can open. " +
-                "The relay sees the time, the IP address and a padded size.",
+            "GOAT 중계 서버를 지나지만 암호화돼 있어 ${machine(route.targetMachine)}만 열 수 있어요. 서버는 연결 시각, IP, 데이터 크기를 볼 수 있어요.",
+            "It passes the GOAT relay encrypted, and only ${machine(route.targetMachine)} can open it. " +
+                "The relay sees the time, the IP address and the size.",
         )
         SecretRouteTrustTier.HUB_FORWARDED_SEALED -> t(
             "${hub(route.hubName)}는 암호화된 봉투를 전달할 뿐 내용을 열 수 없어요.",
@@ -185,8 +185,8 @@ class SecretVaultText internal constructor(private val ko: Boolean) {
             "This login is saved on another machine. Enter once or save to ${machine(machine)}.",
         )
         SecretVaultSkipReason.SANDBOX_BYPASS -> t(
-            "커널 보호가 해제된 상태라 장기 저장이 잠겨 있어요. 1회 입력만 가능해요.",
-            "Long-term vault save is locked while sandbox bypass is active. One-time entry only.",
+            "샌드박스 보호가 꺼져 있어 저장 항목을 사용할 수 없어요. 1회 입력만 가능해요.",
+            "Saved Vault items are unavailable while sandbox protection is off. One-time entry only.",
         )
         SecretVaultSkipReason.NO_SECRET -> t(
             "이 사이트에 저장된 비밀번호가 없어요. 새로 입력하거나 직접 로그인해 주세요.",
@@ -263,6 +263,8 @@ class SecretVaultText internal constructor(private val ko: Boolean) {
     )
     val pasteAsTextConfirm = t("그래도 텍스트로", "Paste it anyway")
     val composerNote = t("값은 이 폰의 메모리에만 있어요. 에이전트는 이름만 봐요.", "The value stays in this phone's memory. The agent sees only the name.")
+    fun keysGone(names: String) = t("$names 값은 이 폰에 더 없어요. 다시 추가해 주세요.", "$names is no longer on this phone. Add it again.")
+    val filledRequest = t("키를 열려 있는 요청에 넣었어요. 아직 보내지 않았어요.", "The key went into the open request. It has not been sent.")
     fun chipDescription(name: String, masked: String) = t("비밀 값 $name, $masked", "Secret $name, $masked")
 
     // 6-digit comparison

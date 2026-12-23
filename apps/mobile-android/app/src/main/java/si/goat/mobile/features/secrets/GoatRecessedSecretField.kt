@@ -53,9 +53,11 @@ import androidx.compose.ui.platform.LocalAutofillTree
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.editableText
 import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -155,39 +157,44 @@ fun GoatRecessedSecretField(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             val fieldModifier = Modifier
-                .weight(1f)
+                .fillMaxWidth()
                 .padding(vertical = 12.dp)
                 .secretAutofill(if (enabled) autofill else SecretAutofillMode.OFF) { state.setTextAndPlaceCursorAtEnd(it) }
                 .semantics {
                     contentDescription = if (enabled) label else text.lockedField(label)
                     if (sensitive) stateDescription = if (revealed) text.shownState else text.hiddenState
                     if (errorMessage != null) error(errorMessage)
+                    // BasicSecureTextField hides the characters on screen only: accessibility services would read the value itself.
+                    if (sensitive && !revealed) editableText = AnnotatedString("•".repeat(state.text.length))
                 }
             val keyboard = KeyboardOptions(keyboardType = keyboardType, autoCorrectEnabled = false, imeAction = imeAction)
-            if (sensitive) {
-                BasicSecureTextField(
-                    state = state,
-                    modifier = fieldModifier,
-                    enabled = enabled,
-                    textStyle = textStyle,
-                    keyboardOptions = keyboard,
-                    interactionSource = interactionSource,
-                    cursorBrush = SolidColor(colors.focus),
-                    decorator = decorator,
-                    textObfuscationMode = if (revealed) TextObfuscationMode.Visible else TextObfuscationMode.Hidden,
-                )
-            } else {
-                BasicTextField(
-                    state = state,
-                    modifier = fieldModifier,
-                    enabled = enabled,
-                    textStyle = textStyle,
-                    keyboardOptions = keyboard,
-                    lineLimits = TextFieldLineLimits.SingleLine,
-                    interactionSource = interactionSource,
-                    cursorBrush = SolidColor(colors.focus),
-                    decorator = decorator,
-                )
+            // BasicSecureTextField puts its modifier on an inner layout, where a weight for this row is lost.
+            Box(Modifier.weight(1f)) {
+                if (sensitive) {
+                    BasicSecureTextField(
+                        state = state,
+                        modifier = fieldModifier,
+                        enabled = enabled,
+                        textStyle = textStyle,
+                        keyboardOptions = keyboard,
+                        interactionSource = interactionSource,
+                        cursorBrush = SolidColor(colors.focus),
+                        decorator = decorator,
+                        textObfuscationMode = if (revealed) TextObfuscationMode.Visible else TextObfuscationMode.Hidden,
+                    )
+                } else {
+                    BasicTextField(
+                        state = state,
+                        modifier = fieldModifier,
+                        enabled = enabled,
+                        textStyle = textStyle,
+                        keyboardOptions = keyboard,
+                        lineLimits = TextFieldLineLimits.SingleLine,
+                        interactionSource = interactionSource,
+                        cursorBrush = SolidColor(colors.focus),
+                        decorator = decorator,
+                    )
+                }
             }
             if (showPaste) {
                 FieldButton(Icons.Outlined.ContentPaste, "${text.paste}, $label", enabled) {

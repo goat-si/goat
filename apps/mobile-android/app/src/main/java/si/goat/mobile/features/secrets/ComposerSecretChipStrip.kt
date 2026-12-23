@@ -51,14 +51,14 @@ import si.goat.mobile.designsystem.theme.GoatTheme
  * A secret by name only. The composer and sent messages both use it, so the reference behind it never shows as text.
  */
 @Composable
-fun SecretNameChip(name: String, modifier: Modifier = Modifier, secured: Boolean = true) {
+fun SecretNameChip(name: String, modifier: Modifier = Modifier, secured: Boolean = true, onCard: Boolean = false) {
     val colors = GoatTheme.colors
     val shape = RoundedCornerShape(GoatRadius.Chip)
     Row(
         modifier = modifier
             .heightIn(min = GoatLayout.ChipMinHeight)
             .clip(shape)
-            .background(if (secured) colors.groupedCard else colors.card, shape)
+            .background(if (secured && !onCard) colors.groupedCard else colors.card, shape)
             .border(GoatLayout.HairlineWidth, if (secured) colors.border else colors.foregroundMuted, shape)
             .padding(horizontal = 10.dp, vertical = 5.dp),
         horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -78,7 +78,8 @@ fun SecretNameChip(name: String, modifier: Modifier = Modifier, secured: Boolean
 fun ComposerSecretChipStrip(threadKey: String, onPasteAsText: (String) -> Unit, modifier: Modifier = Modifier) {
     val store = LocalPendingSecretsStore.current
     val text = rememberSecretVaultText()
-    val chips by remember(store, threadKey) { store.chips(threadKey) }.collectAsState()
+    val all by remember(store, threadKey) { store.chips(threadKey) }.collectAsState()
+    val chips = all.filterNot { it.sent }
     DisposableEffect(store, threadKey) {
         val held = store.holdThread(threadKey)
         onDispose { held.close() }

@@ -15,9 +15,11 @@ class LiveSecretVaultCallsTest {
     @Test fun framesAndOutcomes() = runTest {
         var calls = 0; var method = ""; var frame = JSONObject(); var cid = ""
         var response: CoreValueResult<String> = CoreValueResult.Success("{\"value\":{\"secretIntake\":{\"routeTrust\":{\"kind\":\"local\"}}}}")
-        var advertised = false
-        val subject = LiveSecretVaultCalls({ m, p, id -> calls++; method = m; frame = p; cid = id; response }, "thread", JSONObject().put("id", "machine")) { advertised }
+        var advertised: Boolean? = false
+        val subject = LiveSecretVaultCalls({ m, p, id -> calls++; method = m; frame = p; cid = id; response }, "thread", { JSONObject().put("id", "machine") }) { advertised }
         assertEquals(SecretIntakeResult.Unsupported, subject.openIntake("request")); assertEquals(0, calls)
+        advertised = null
+        assertEquals(SecretIntakeResult.Failed, subject.openIntake("request")); assertEquals(0, calls)
         advertised = true
         assertTrue(subject.openIntake("request") is SecretIntakeResult.Reported)
         assertEquals("open_secret_intake", method); assertEquals("thread", frame.getString("threadId")); assertEquals("request", frame.getString("requestId")); assertEquals("machine", frame.getJSONObject("machine").getString("id"))

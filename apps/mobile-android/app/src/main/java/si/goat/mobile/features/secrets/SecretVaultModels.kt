@@ -99,6 +99,8 @@ data class SecretVaultContext(
     val skip: SecretVaultSkipReason? = null,
     val previewImageDataUrl: String? = null,
     val phoneVaultCreate: Boolean = false,
+    /** A code from a text message or email: worth filling in, never worth keeping. */
+    val oneTimeCode: Boolean = false,
 ) {
     val inputLocked: Boolean get() = route.tier.inputLocked || originRejected
 }
@@ -109,14 +111,19 @@ private const val MAX_ID_CHARS = 1024
 
 /** Reads the optional vault fields stored with a secret request. A missing field never fails the request. */
 fun parseSecretVaultContext(secret: JSONObject): SecretVaultContext {
-    val rawOrigin = secret.opt("origin").takeUnless { it == null || it == JSONObject.NULL }
-    val origin = canonicalSecretOrigin(rawOrigin as? String)
+    // Hosts call it `siteOrigin`, the vault contract calls it `origin`. Two different addresses are as bad as an unreadable one.
+    val rawOrigins = listOf("origin", "siteOrigin").map(secret::opt).filterNot { it == null || it == JSONObject.NULL }
+    val origins = rawOrigins.map { canonicalSecretOrigin(it as? String) }.distinct()
+    val origin = origins.singleOrNull()
+    val skip = SecretVaultSkipReason.fromWire(secret.opt("vaultSkip") as? String)
     return SecretVaultContext(
         canonicalOrigin = origin,
-        originRejected = rawOrigin != null && origin == null,
-        choices = parseVaultChoices(secret.optJSONArray("vaultChoices")),
-        skip = SecretVaultSkipReason.fromWire(secret.opt("vaultSkip") as? String),
+        originRejected = rawOrigins.isNotEmpty() && origin == null,
+        // Without its sandbox the host refuses every saved item, also one the person picks.
+        choices = if (skip == SecretVaultSkipReason.SANDBOX_BYPASS) emptyList() else parseVaultChoices(secret.optJSONArray("vaultChoices")),
+        skip = skip,
         previewImageDataUrl = (secret.opt("previewImageDataUrl") as? String)?.takeIf { it.startsWith("data:image/") },
+        oneTimeCode = secret.opt("kind") == "code",
     )
 }
 
@@ -317,7 +324,7 @@ fun SecretVaultContext.answerTarget(requestId: String, kind: InboxSecretKind) =
 /**
  * A key held for a message: its name and a masked preview. The value stays in [PendingComposerSecretsStore]. A pasted key is not
  * [secured] until the person agrees to keep it private; it is out of the text either way. With a [providerId], the value is a
- * reference that provider reads.
+ * reference that provider reads. Once its message is [sent], a key leaves the composer and can still answer a request.
  */
 data class PendingComposerSecretChip(
     val id: String,
@@ -325,6 +332,7 @@ data class PendingComposerSecretChip(
     val masked: String,
     val secured: Boolean = true,
     val providerId: String = "",
+    val sent: Boolean = false,
 )
 
 /** Keeps secret references out of editable text. A message carries `[secret:NAME]` only from the moment it is sent. */
