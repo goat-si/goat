@@ -69,8 +69,12 @@ On d17974418d, JDK 17, one Gradle worker:
 - `node scripts/check-native-mobile-ratchets.ts`: all four 0 / 0. The longest changed production file has fewer than 800 lines.
 - `node scripts/check-discipline.ts`: 0 findings.
 
-Five older test classes changed. Two needed the navigator that every real screen has (`Beta16BotsThreadsListTest`, `Wave12GDecisionHistoryTest`). Three
-expected the behaviour this lane changes (`Beta22BotsAndNotesTest`, `Wave12FGoatBotFullTest`, `InboxQueueActionsTest`).
+Eight older test classes changed, without dropping a check on behaviour that still holds:
+
+- The navigator that every real screen has: `Beta16BotsThreadsListTest`, `Wave12GDecisionHistoryTest`.
+- A bot profile as the computer sends it: `Beta9SettingsKoDesignFixesTest`, `LiveTF2AndroidUnwiredSweepTest`.
+- Expectations this lane changes: `Beta21BotsFullParityTest` (a snoozed or muted item leaves the briefing), `Beta22BotsAndNotesTest` (a
+  message the computer holds can be edited), `Wave12FGoatBotFullTest` and `InboxQueueActionsTest` (the session grant of GP-11).
 
 NOT RUN: an emulator or a phone, screenshots in Light and Dark, a real computer, and a Release build. The lane machine has no Android device. The
 PR needs head-tied screenshots of the changed screens before it merges.
