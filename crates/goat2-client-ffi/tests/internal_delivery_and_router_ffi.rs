@@ -216,6 +216,8 @@ diff found\n\
         creation_source: None,
         scheduled_task_id: Some("task-1".into()),
         has_guest: false,
+        sender_bot_id: None,
+        sender_bot_name: None,
     })
     .expect("automation");
     assert_eq!(auto.kind, FfiInternalDeliveryKind::Automation);
@@ -258,6 +260,8 @@ diff found\n\
         creation_source: None,
         scheduled_task_id: None,
         has_guest: false,
+        sender_bot_id: None,
+        sender_bot_name: None,
     }));
 
     let mem_hidden = evaluate_bot_chat_clean_view(FfiBotChatCleanViewInput {
@@ -273,10 +277,35 @@ diff found\n\
         creation_source: None,
         scheduled_task_id: None,
         has_guest: false,
+        sender_bot_id: None,
+        sender_bot_name: None,
     });
     assert!(mem_hidden.hidden);
     assert_eq!(
         mem_hidden.reason,
         Some(FfiBotChatSuppressionReason::BotChatRecalledMemoryHidden)
     );
+}
+
+#[test]
+fn ffi_deliveries_name_the_sending_bot_without_the_note() {
+    let delivery = classify_internal_delivery(FfiInternalDeliveryInput {
+        text: "[GOAT: the agent in GOAT thread \"thr_goat\" sent this message, not the user.]\n\n배포 확인해줘".into(),
+        message_id: None,
+        created_by: Some("agent".into()),
+        sender_thread_id: Some("thr_goat".into()),
+        creation_source: Some("mcp".into()),
+        scheduled_task_id: None,
+        has_guest: false,
+        sender_bot_id: Some("bot_goat".into()),
+        sender_bot_name: Some("GOAT".into()),
+    })
+    .expect("delivery");
+    assert_eq!(delivery.kind, FfiInternalDeliveryKind::CrossThread);
+    assert_eq!(delivery.summary, "배포 확인해줘");
+    assert_eq!(delivery.body, "배포 확인해줘");
+    assert_eq!(delivery.sender_thread_id.as_deref(), Some("thr_goat"));
+    assert_eq!(delivery.sender_bot_id.as_deref(), Some("bot_goat"));
+    assert_eq!(delivery.sender_bot_name.as_deref(), Some("GOAT"));
+    assert!(delivery.sender_is_bot);
 }

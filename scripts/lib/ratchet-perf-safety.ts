@@ -551,7 +551,7 @@ export function perfSafetyFindings(
 
 /**
  * The lifted v1 package files sit outside the code budget (scripts/lifted-v1-package-files.json), not outside these
- * scanners: client-runtime runs on Hermes too. Every listed file not already scanned is read here.
+ * scanners. Every listed file not already scanned is read here.
  */
 export function liftedPerfSafetyFindings(
   listed: Iterable<string>,

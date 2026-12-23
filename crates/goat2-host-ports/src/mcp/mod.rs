@@ -35,6 +35,7 @@ pub mod repo_map;
 pub mod repo_map_policy;
 pub mod schedule;
 pub mod secret_fetch;
+pub mod start_account;
 pub mod workspace_path;
 
 /// The call signature of a registry entry, `(path :required :optional?)`.

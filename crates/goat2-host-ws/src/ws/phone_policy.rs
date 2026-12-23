@@ -22,6 +22,9 @@ pub enum PhoneFramePolicy {
 #[path = "phone_policy_routines.rs"]
 mod routines;
 pub use routines::ROUTINE_WRITE_SCOPES;
+#[path = "phone_policy_bot_ops.rs"]
+mod bot_ops;
+pub use bot_ops::{bot_api_policy, slack_channel_policy};
 
 #[path = "phone_policy_bot_channel.rs"]
 mod bot_channel;
@@ -379,6 +382,8 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::CreateAttachmentUploadUrl { .. }
         | ClientFrame::DeleteAttachmentUpload { .. }
         | ClientFrame::AnswerSecretRequest { .. }
+        | ClientFrame::OpenSecretIntake { .. }
+        | ClientFrame::AnswerSecretEnvelope { .. }
         | ClientFrame::UpdateProject { .. }
         | ClientFrame::DeleteProject { .. }
         | ClientFrame::RemoveWorktree { .. }
@@ -604,6 +609,14 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
             notifications,
             proactive_bot,
             allowed_model_providers,
+            driver_default_accounts,
+            provider_account_order,
+            paused_accounts,
+            automatic_account_switching,
+            exclude_api_keys_from_auto_switch,
+            codex_allow_extra_credits,
+            running_session_switch_policy,
+            claude_oauth_usage_checks,
             storage_cleanup,
             worktree_cleanup,
             snooze_presets,
@@ -726,7 +739,15 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
                 && provider_order.is_none()
                 && remote_live_access.is_none()
                 && pull_request_watch_policy.is_none()
-                && allowed_model_providers.is_none();
+                && allowed_model_providers.is_none()
+                && driver_default_accounts.is_none()
+                && provider_account_order.is_none()
+                && paused_accounts.is_none()
+                && automatic_account_switching.is_none()
+                && exclude_api_keys_from_auto_switch.is_none()
+                && codex_allow_extra_credits.is_none()
+                && running_session_switch_policy.is_none()
+                && claude_oauth_usage_checks.is_none();
             if has_phone_patch && only_phone_fields {
                 PhoneFramePolicy::Scope("settings:write")
             } else {
@@ -782,6 +803,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::PrepareAcpRegistryAgent { .. }
         | ClientFrame::ListAcpRegistrySessions { .. }
         | ClientFrame::SetProviderInstance { .. }
+        | ClientFrame::PatchProviderAccounts { .. }
         | ClientFrame::DeleteProviderInstance { .. }
         // - Storage cleanup, machine trust/admin, CUA app revocation & resume (StopComputerUse is allowed above)
         | ClientFrame::RunStorageCleanup { .. }
@@ -874,43 +896,6 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         ClientFrame::SlackChannel { request, .. } => slack_channel_policy(request),
         ClientFrame::BotChannel { request, .. } => bot_channel_policy(request),
         ClientFrame::BotApi { request, .. } => bot_api_policy(request),
-    }
-}
-
-/// B-08: a paired phone may read a bot's API status and call audit; turning the API on or off,
-/// minting or replacing a key and the owner grant stay on this computer (a key is shown once, and
-/// the owner grant widens what an outside caller can do). No wildcard arm.
-pub fn bot_api_policy(op: &goat2_contracts::bot_api::BotApiOp) -> PhoneFramePolicy {
-    use goat2_contracts::bot_api::BotApiOp as Op;
-    match op {
-        Op::Status { .. } | Op::ListAttempts { .. } => {
-            PhoneFramePolicy::Scope("orchestration:read")
-        }
-        Op::Enable { .. }
-        | Op::RotateKey { .. }
-        | Op::Disable { .. }
-        | Op::SetActsAsOwner { .. } => PhoneFramePolicy::LocalUiOnly,
-    }
-}
-
-/// The `slack_channel` ops a paired phone may run: none that carries or changes a Slack token.
-/// Reads take `orchestration:read` (v1 RpcAuthorization.ts:88 `slackChannel.getSettings`); the
-/// ops that act on the connection or its linked people take `settings:write`. `configure` (which
-/// carries the write-only `xapp-`/`xoxb-` tokens) and `disconnect` stay on this computer, as v1
-/// kept `slackChannel.configure`/`disconnect` off its phone table. No wildcard arm: a new op
-/// needs its own decision before it compiles.
-pub fn slack_channel_policy(op: &goat2_contracts::SlackChannelOp) -> PhoneFramePolicy {
-    use goat2_contracts::SlackChannelOp as Op;
-    match op {
-        Op::GetSettings | Op::ListChannels { .. } => PhoneFramePolicy::Scope("orchestration:read"),
-        Op::TestPing { .. }
-        | Op::Reconnect { .. }
-        | Op::IssueLinkCode { .. }
-        | Op::UnlinkUser { .. }
-        | Op::SetToolOptIns { .. } => PhoneFramePolicy::Scope("settings:write"),
-        Op::Configure { .. } | Op::SetSearchToken { .. } | Op::Disconnect { .. } => {
-            PhoneFramePolicy::LocalUiOnly
-        }
     }
 }
 

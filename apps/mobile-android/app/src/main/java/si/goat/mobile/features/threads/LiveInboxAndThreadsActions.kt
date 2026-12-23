@@ -28,12 +28,15 @@ import si.goat.mobile.features.inbox.InboxQueueItem
 import si.goat.mobile.features.inbox.InboxQueueKind
 import si.goat.mobile.features.inbox.InboxQueueSnapshot
 import si.goat.mobile.features.inbox.InboxRequestRef
+import si.goat.mobile.features.inbox.InboxRequestState
 import si.goat.mobile.features.inbox.InboxResponseCapability
 import si.goat.mobile.features.inbox.InboxRouting
 import si.goat.mobile.features.inbox.InboxSecretKind
 import si.goat.mobile.features.inbox.InboxSecretProvider
 import si.goat.mobile.features.inbox.InboxSecretReply
 import si.goat.mobile.features.inbox.parseHandoffHumanFromJson
+import si.goat.mobile.features.threads.list.ThreadHostAccessSnapshot
+import si.goat.mobile.features.threads.list.ThreadHostAccessStore
 
 /**
  * Live [InboxQueueClient], [ThreadsListActionsClient], and [ThreadControlOperationsClient]
@@ -46,14 +49,26 @@ internal class LiveInboxAndThreadsActions(
     private val actions: LiveGoatCoreClientActions,
 ) : ThreadControlOperationsBase(), InboxQueueClient, ThreadsListActionsClient {
 
+    init {
+        runtime.frames.threadFrames.live.onGap = { environmentId, subId, itemId ->
+            ThreadControlWireCodec.resyncItemFrame(subId, itemId)?.let { runtime.sendFireAndForgetFrame(environmentId, it) }
+        }
+    }
+
     private val openedSecretIds = MutableStateFlow<Set<String>>(emptySet())
-    private val openedHandoffsById = MutableStateFlow<Map<String, InboxHandoffHuman>>(emptyMap())
+    /** By item id. The next request of the same thread and kind can come under the same item id, so each names its request. */
+    private val openedHandoffsById = MutableStateFlow<Map<String, OpenedHandoff>>(emptyMap())
+
+    private class OpenedHandoff(val requestId: String, val human: InboxHandoffHuman)
     private val handoffOpenGenById = ConcurrentHashMap<String, Long>()
+    private val requestLoader = LiveInboxRequestLoader(runtime)
 
     private fun buildInboxQueueSnapshot(
         snap: si.goat.mobile.core.models.WorkspaceSnapshot,
         openedSecrets: Set<String>,
-        openedHandoffs: Map<String, InboxHandoffHuman>,
+        openedHandoffs: Map<String, OpenedHandoff>,
+        loads: Map<String, InboxRequestLoad>,
+        access: ThreadHostAccessSnapshot,
     ): InboxQueueSnapshot {
         if (snap.inboxItems.isEmpty()) return InboxQueueSnapshot(items = emptyList(), isLoading = snap.isLoading)
         val hostsById = snap.hosts.associateBy { it.id }
@@ -72,8 +87,15 @@ internal class LiveInboxAndThreadsActions(
                 }
             }
         }
-        val items = snap.inboxItems.map { item ->
+        // A computer the phone is paired with sends the request itself, so what another one says about it is a second card.
+        val ownRequests = snap.inboxItems.mapNotNullTo(HashSet()) { item ->
+            runtime.inboxResolutionMeta(item.id)?.takeIf { it.remoteMachineNodeId == null }?.let { item.threadId to it.rawKind }
+        }
+        val items = snap.inboxItems.mapNotNull { item ->
             val meta = runtime.inboxResolutionMeta(item.id)
+            if (meta?.remoteMachineNodeId != null && meta.responseCapability == InboxResponseCapability.OTHER && item.threadId to meta.rawKind in ownRequests) {
+                return@mapNotNull null
+            }
             val parsed = HostScopedThreadId.parse(item.threadId, meta?.environmentId.orEmpty())
             val transportEnvId = meta?.environmentId?.ifBlank { null } ?: parsed.environmentId.ifBlank { null }
             val targetEnvId = meta?.remoteMachineNodeId?.ifBlank { null } ?: transportEnvId
@@ -130,6 +152,12 @@ internal class LiveInboxAndThreadsActions(
             } else {
                 null
             }
+            val load = loads[item.id]
+            val requestState = when {
+                LiveInboxThreadRequests.isOwnerOnly(meta?.requestId) -> InboxRequestState.OWNER_ONLY
+                meta?.responseCapability != InboxResponseCapability.OTHER -> InboxRequestState.READY
+                else -> load?.state ?: InboxRequestState.NEEDS_LOADING
+            }
             val resolvedRequestId = if (meta != null) meta.requestId.takeIf { it.isNotBlank() } else item.id
             InboxQueueItem(
                 id = item.id,
@@ -148,14 +176,14 @@ internal class LiveInboxAndThreadsActions(
                 approvalRequestKind = meta?.approvalRequestKind,
                 questions = meta?.questions.orEmpty(),
                 routedToAgent = meta?.routedToAgent == true,
-                canOperate = true,
-                responseCapability = meta?.responseCapability ?: InboxResponseCapability.LIVE,
+                // The computer that takes the answer decides what this phone may do: the one that asks when it is connected, else the one between.
+                canOperate = (targetEnvId?.takeIf(runtime::isDirectlyConnected) ?: transportEnvId)?.let { access.byEnvironment[it] }?.canOperate == true,
+                responseCapability = if (requestState == InboxRequestState.READY) meta?.responseCapability ?: InboxResponseCapability.LIVE else InboxResponseCapability.OTHER,
+                requestState = requestState,
                 decisionOptions = decisionOptions,
                 decisionRecommended = meta?.recommended,
                 handoffActions = handoffActions,
-                handoffOpened = item.id in openedHandoffs,
-                handoffLocation = openedHandoffs[item.id]?.location ?: meta?.handoffLocation,
-                handoffHuman = openedHandoffs[item.id],
+                handoffLocation = meta?.handoffLocation,
                 handoffKind = meta?.handoffKind ?: InboxHandoffKind.STEP,
                 handoffCanTarget = true,
                 secretKind = meta?.secretKind ?: InboxSecretKind.SECRET,
@@ -164,7 +192,10 @@ internal class LiveInboxAndThreadsActions(
                 secretPlaceholder = meta?.secretPlaceholder,
                 secretCanAnswer = kind == InboxQueueKind.SECRET,
                 secretPrivacyNote = secretPrivacyNote,
-            )
+            ).let { summary -> load?.request?.takeIf { requestState == InboxRequestState.READY }?.fill(summary) ?: summary }.let { shown ->
+                val human = openedHandoffs[item.id]?.takeIf { it.requestId == shown.requestId }?.human
+                if (human == null) shown else shown.copy(handoffOpened = true, handoffHuman = human, handoffLocation = human.location)
+            }
         }
         return InboxQueueSnapshot(items = items, isLoading = snap.isLoading)
     }
@@ -173,15 +204,23 @@ internal class LiveInboxAndThreadsActions(
         runtime.workspaceFlow,
         openedSecretIds,
         openedHandoffsById,
-    ) { snap, openedSecrets, openedHandoffs ->
+        requestLoader.loads,
+        ThreadHostAccessStore.snapshot,
+    ) { snap, openedSecrets, openedHandoffs, loads, access ->
         val liveIds = snap.inboxItems.mapTo(HashSet(snap.inboxItems.size * 2)) { it.id }
         if (openedHandoffs.keys.any { it !in liveIds }) {
             openedHandoffsById.update { it.filterKeys { id -> id in liveIds } }
         }
-        buildInboxQueueSnapshot(snap, openedSecrets, openedHandoffs.filterKeys { it in liveIds })
+        buildInboxQueueSnapshot(snap, openedSecrets, openedHandoffs.filterKeys { it in liveIds }, loads, access)
     }.stateInWhileSubscribedOnDemand(runtime.scope, InboxQueueSnapshot()) {
-        buildInboxQueueSnapshot(runtime.workspaceFlow.value, openedSecretIds.value, openedHandoffsById.value)
+        buildInboxQueueSnapshot(
+            runtime.workspaceFlow.value, openedSecretIds.value, openedHandoffsById.value, requestLoader.loads.value, ThreadHostAccessStore.snapshot.value,
+        )
     }
+
+    override fun openInboxRequest(itemId: String) = requestLoader.open(itemId)
+    override fun closeInboxRequest(itemId: String) = requestLoader.close(itemId)
+    override fun retryInboxRequest(itemId: String) = requestLoader.retry(itemId)
 
     init {
         ThreadControlOperationsRegistry.register(inboxQueue, this)
@@ -276,15 +315,16 @@ internal class LiveInboxAndThreadsActions(
         val (transportEnv, machineRef) = resolveRefTransportAndMachine(ref)
         val meta = runtime.inboxResolutionMeta(ref.itemId) ?: runtime.inboxResolutionMeta(ref.requestId)
         val rawKind = meta?.rawKind?.lowercase().orEmpty()
+        val location = requestLoader.loads.value[ref.itemId]?.request?.takeIf { it.requestId == ref.requestId }?.handoffLocation ?: meta?.handoffLocation
         val gen = handoffOpenGenById.compute(ref.itemId) { _, prev -> (prev ?: 0L) + 1L } ?: 1L
         // Host `handoff_take_over` strictly validates `RequestKind::Handoff` and refuses
         // `RequestKind::Signin`, so opening a signin card only marks it locally.
         if (rawKind == "signin") {
-            val human = InboxHandoffHuman(location = meta?.handoffLocation ?: InboxHandoffHuman.DEFAULT_LOCATION)
+            val human = InboxHandoffHuman(location = location ?: InboxHandoffHuman.DEFAULT_LOCATION)
             if (handoffOpenGenById[ref.itemId] == gen &&
                 runtime.workspaceFlow.value.inboxItems.any { it.id == ref.itemId }
             ) {
-                openedHandoffsById.update { it + (ref.itemId to human) }
+                openedHandoffsById.update { it + (ref.itemId to OpenedHandoff(ref.requestId, human)) }
             }
             return CoreValueResult.Success(human)
         }
@@ -298,11 +338,11 @@ internal class LiveInboxAndThreadsActions(
         ) {
             is CoreValueResult.Failure -> res
             is CoreValueResult.Success -> {
-                val human = parseHandoffHumanFromJson(res.value, meta?.handoffLocation)
+                val human = parseHandoffHumanFromJson(res.value, location)
                 if (handoffOpenGenById[ref.itemId] == gen &&
                     runtime.workspaceFlow.value.inboxItems.any { it.id == ref.itemId }
                 ) {
-                    openedHandoffsById.update { it + (ref.itemId to human) }
+                    openedHandoffsById.update { it + (ref.itemId to OpenedHandoff(ref.requestId, human)) }
                 }
                 CoreValueResult.Success(human)
             }

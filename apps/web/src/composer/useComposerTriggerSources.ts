@@ -47,7 +47,9 @@ export {
   type WorkspaceSearchEntriesFn,
 };
 import { scopedThreadKey } from "@goat2/client/scoped-refs";
+import { reachableBots } from "../host/botIdentity.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
+import type { HostState } from "../host/store.ts";
 import { threadKeyParts } from "../host/threadIdentity.ts";
 import { resolveModelShortName } from "./modelShortName";
 import type { ProviderSkillSourceKind } from "../lib/providerSkills.ts";
@@ -173,6 +175,20 @@ function useOptionalHostCards(
     shouldSubscribe ? (client.getSnapshot()?.state?.cards ?? EMPTY_CARDS) : EMPTY_CARDS;
   const live = useSyncExternalStore(subscribe, getSnapshot, GET_EMPTY_CARDS);
   return override ?? live;
+}
+
+const EMPTY_BOTS: HostState["bots"] = {};
+const GET_EMPTY_BOTS = () => EMPTY_BOTS;
+
+/** This machine's bots, read (like the cards above) only while an `@` menu is open. */
+function useOptionalHostBots(enabled: boolean): HostState["bots"] {
+  const client = useOptionalHostClient();
+  const live = enabled && client !== null && typeof client.subscribe === "function" && typeof client.getSnapshot === "function" ? client : null;
+  return useSyncExternalStore(
+    live ? live.subscribe : NOOP_SUBSCRIBE,
+    live ? () => live.getSnapshot()?.state?.bots ?? EMPTY_BOTS : GET_EMPTY_BOTS,
+    GET_EMPTY_BOTS,
+  );
 }
 
 export interface UseComposerTriggerSourcesInput {
@@ -307,6 +323,7 @@ export function useComposerTriggerSources(
   const client = useOptionalHostClient();
   const locale = useWebLocale();
   const cards = useOptionalHostCards(cardsOverride, trigger?.kind === "path");
+  const bots = useOptionalHostBots(trigger?.kind === "path");
   const threadMachine = useRemoteThreadMachine(threadId);
   const draft = useNewThreadDraft();
   const resolvedThreadMachine = threadMachine ?? (threadId ? findThreadCard(cards, threadId)?.machine : null) ?? null;
@@ -480,6 +497,8 @@ export function useComposerTriggerSources(
           pathSearchTarget: pathResult.target,
           browserTabs,
           cards,
+          // The roster is this machine's: a message on another machine could not reach these bots.
+          bots: machine ? [] : reachableBots(bots, threadId),
           searchedThreads: threadSearch.matches,
           providers,
           catalogSkills: effectiveCatalogSkills,

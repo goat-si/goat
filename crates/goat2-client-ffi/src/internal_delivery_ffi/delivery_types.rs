@@ -46,6 +46,11 @@ pub struct FfiInternalDeliveryInput {
     pub creation_source: Option<String>,
     pub scheduled_task_id: Option<String>,
     pub has_guest: bool,
+    /// The bot whose own chat the sender thread is, looked up from the client's cards.
+    #[uniffi(default = None)]
+    pub sender_bot_id: Option<String>,
+    #[uniffi(default = None)]
+    pub sender_bot_name: Option<String>,
 }
 
 impl From<FfiInternalDeliveryInput> for InternalDeliveryInput {
@@ -58,6 +63,8 @@ impl From<FfiInternalDeliveryInput> for InternalDeliveryInput {
             creation_source: value.creation_source,
             scheduled_task_id: value.scheduled_task_id,
             has_guest: value.has_guest,
+            sender_bot_id: value.sender_bot_id,
+            sender_bot_name: value.sender_bot_name,
         }
     }
 }
@@ -307,6 +314,13 @@ pub struct FfiInternalDeliveryClassification {
     pub remote_reports: Option<FfiRemoteReportsMessage>,
     pub pr_watch: Option<FfiPrWatchWake>,
     pub board_wake: Option<FfiBoardWakeInfo>,
+    /// The bot that sent it, as the caller named it in the input.
+    #[uniffi(default = None)]
+    pub sender_bot_id: Option<String>,
+    #[uniffi(default = None)]
+    pub sender_bot_name: Option<String>,
+    #[uniffi(default = false)]
+    pub sender_is_bot: bool,
 }
 
 impl From<InternalDeliveryClassification> for FfiInternalDeliveryClassification {
@@ -324,6 +338,9 @@ impl From<InternalDeliveryClassification> for FfiInternalDeliveryClassification 
             remote_reports: value.remote_reports.map(Into::into),
             pr_watch: value.pr_watch.map(Into::into),
             board_wake: value.board_wake.map(Into::into),
+            sender_bot_id: value.sender_bot_id,
+            sender_bot_name: value.sender_bot_name,
+            sender_is_bot: value.sender_is_bot,
         }
     }
 }
@@ -388,6 +405,11 @@ pub struct FfiBotChatCleanViewInput {
     pub creation_source: Option<String>,
     pub scheduled_task_id: Option<String>,
     pub has_guest: bool,
+    /// The bot whose own chat the sender thread is, looked up from the client's cards.
+    #[uniffi(default = None)]
+    pub sender_bot_id: Option<String>,
+    #[uniffi(default = None)]
+    pub sender_bot_name: Option<String>,
 }
 
 impl From<FfiBotChatCleanViewInput> for BotChatCleanViewInput {
@@ -405,6 +427,8 @@ impl From<FfiBotChatCleanViewInput> for BotChatCleanViewInput {
             creation_source: value.creation_source,
             scheduled_task_id: value.scheduled_task_id,
             has_guest: value.has_guest,
+            sender_bot_id: value.sender_bot_id,
+            sender_bot_name: value.sender_bot_name,
         }
     }
 }

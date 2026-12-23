@@ -91,6 +91,14 @@ export const SETTINGS_ACCESS = {
   allowedModelProviders: person(
     "It restricts which model providers agents and threads may run on; a person sets the allowlist.",
   ),
+  driverDefaultAccounts: person("A person chooses which account a provider uses. An agent changes one with provider.use, which has its own approval."),
+  providerAccountOrder: person("A person chooses the order of their accounts. An agent changes it with provider.update, which has its own approval."),
+  pausedAccounts: person("A person decides which of their accounts are paused. An agent pauses one with provider.update, which has its own approval."),
+  automaticAccountSwitching: person("A person decides whether work may move between their accounts."),
+  excludeApiKeysFromAutoSwitch: person("It decides whether work may bill an API key. A person chooses it."),
+  codexAllowExtraCredits: person("It spends paid credits. A person chooses it."),
+  runningSessionSwitchPolicy: person("A person decides what happens to running sessions."),
+  claudeOAuthUsageChecks: person("It uses the person's Claude sign-in. A person allows it."),
   projectAgentBrowserAccessOverrides: person(GRANTS_AGENTS),
   defaultAutoPull: agent,
   defaultProjectScripts: person(

@@ -25,6 +25,8 @@ struct LiveProjectRecord: Sendable {
 struct LiveThreadCardMetadata: Sendable, Equatable {
     let projectID: String?, workspaceRoot: String?, currentBranch: String?, sideChatOfThreadID: String?
     let latestAnswerExcerpt: String?, activeRunStartedAt: Date?, engine: LiveThreadEngineConfig?
+    /// What the card says to a bot's face, and the threads this one works for.
+    var face: BotFaceFacts.Conversation?, workerOf: [String] = []
 }
 
 /// Decodes real `goat2-contracts` `HostFrame` subscription frames arriving over the live Pen
@@ -71,6 +73,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
     private var cardsRevision: UInt64 = 0, _workspaceDataRevision: UInt64 = 0
     private var cachedAllLiveThreads: (revision: UInt64, threads: [ThreadSummary])?
     private var cachedLiveThreadsByEnv: [String: (revision: UInt64, threads: [ThreadSummary])] = [:]
+    private var cachedWorkers: (revision: UInt64, byEnvAndRaw: [String: [String: [BotFaceFacts.Conversation]]])?
     private var cachedLiveThreadsIndex: (
         revision: UInt64,
         byMachineAndRaw: [String: [String: ThreadSummary]],
@@ -156,6 +159,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
         cachedAllLiveThreads = nil
         cachedLiveThreadsByEnv.removeAll(keepingCapacity: true)
         cachedLiveThreadsIndex = nil
+        cachedWorkers = nil
     }
 
     var workspaceDataRevision: UInt64 { lock.withLock { _workspaceDataRevision } }
@@ -491,8 +495,32 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
         return parsed
     }
 
-    func liveThreadsAndMetadataForBots(rawIDsByEnv: [String: Set<String>]) -> (byMachineAndRaw: [String: [String: ThreadSummary]], metadataByEnvAndRaw: [String: [String: LiveThreadCardMetadata]]) {
-        guard rawIDsByEnv.values.contains(where: { !$0.isEmpty }) else { return ([:], [:]) }
+    /// The workers of every thread, by computer and thread. Read again only when a card changed.
+    private func workersLocked() -> [String: [String: [BotFaceFacts.Conversation]]] {
+        if let cached = cachedWorkers, cached.revision == cardsRevision { return cached.byEnvAndRaw }
+        // Two computers can send the same worker, and the one that is away sends an old card.
+        var newest: [String: (card: CardEntry, envs: Set<String>)] = [:]
+        for (env, cards) in cardsByEnv {
+            for (id, card) in cards where !card.metadata.workerOf.isEmpty {
+                let known = newest[id], machine = card.summary.machineID.isEmpty ? env : card.summary.machineID
+                let best = known.map { Self.shouldPreferCard($0.card, over: card) ? $0.card : card } ?? card
+                newest[id] = (best, (known?.envs ?? []).union([env, machine]))
+            }
+        }
+        var found: [String: [String: [BotFaceFacts.Conversation]]] = [:]
+        for (card, envs) in newest.values where !card.summary.isArchived {
+            guard let face = card.metadata.face else { continue }
+            for owner in card.metadata.workerOf { for env in envs { found[env, default: [:]][owner, default: []].append(face) } }
+        }
+        cachedWorkers = (cardsRevision, found)
+        return found
+    }
+
+    func liveThreadsAndMetadataForBots(rawIDsByEnv: [String: Set<String>]) -> (
+        byMachineAndRaw: [String: [String: ThreadSummary]], metadataByEnvAndRaw: [String: [String: LiveThreadCardMetadata]],
+        workersByEnvAndRaw: [String: [String: [BotFaceFacts.Conversation]]]
+    ) {
+        guard rawIDsByEnv.values.contains(where: { !$0.isEmpty }) else { return ([:], [:], [:]) }
         return lock.withLock {
             var byMachine: [String: [String: ThreadSummary]] = [:], bestByMachine: [String: [String: CardEntry]] = [:]
             var metaByEnv: [String: [String: LiveThreadCardMetadata]] = [:]
@@ -516,7 +544,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
                     }
                 }
             }
-            return (byMachine, metaByEnv)
+            return (byMachine, metaByEnv, workersLocked())
         }
     }
 

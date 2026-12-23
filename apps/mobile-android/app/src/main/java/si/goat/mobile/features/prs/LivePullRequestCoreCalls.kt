@@ -1,5 +1,6 @@
 package si.goat.mobile.features.prs
 
+import si.goat.mobile.features.prs.data.ForgeLinks
 import java.net.URLDecoder
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
@@ -128,7 +129,7 @@ internal class LivePullRequestCoreCalls(
         require(ref.number > 0) { "Pull request number must be positive." }
         require(isValidRepositorySlug(ref.repository)) { "Pull request repository is invalid." }
         return JSONObject()
-            .put("host", ref.host?.trim()?.takeIf { it.isNotEmpty() } ?: "github.com")
+            .put("host", ForgeLinks.hostOf(ref, runtime.newTaskCatalogFlow.value.projects))
             .put("repository", ref.repository.trim())
             .put("number", ref.number)
     }
@@ -288,6 +289,8 @@ internal class LivePullRequestCoreCalls(
                 is CoreValueResult.Failure -> {
                     if (firstFailure == null) firstFailure = res
                     errors.add(PullRequestListProjectError(target.id, target.title, res.message))
+                    // "Load more" asks this project for the same page again.
+                    input.cursors?.get(target.id)?.let { nextCursors[target.id] = it }
                 }
                 is CoreValueResult.Success -> {
                     succeeded += 1

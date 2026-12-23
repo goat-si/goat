@@ -1,0 +1,14 @@
+{
+  "providers.sidebar.addCustomProvider": "사용자 지정 프로바이더 추가",
+  "providers.sidebar.addPill": "+ 추가",
+  "providers.sidebar.addQuery": "“{query}” 추가",
+  "providers.sidebar.availableToAdd": "추가할 수 있음",
+  "providers.sidebar.checkAll": "모든 프로바이더 다시 확인",
+  "providers.sidebar.checkFailed": "확인 실패",
+  "providers.sidebar.checkedAgo": "{ago} 확인함",
+  "providers.sidebar.clearSearch": "검색 지우기",
+  "providers.sidebar.customProvider": "사용자 지정 프로바이더",
+  "providers.sidebar.noMatch": "일치하는 프로바이더가 없어요.",
+  "providers.sidebar.search": "프로바이더 검색",
+  "providers.sidebar.title": "프로바이더"
+}

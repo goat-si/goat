@@ -1,6 +1,7 @@
 package si.goat.mobile.features.devtools.files
 
 import si.goat.mobile.core.models.HostScopedThreadId
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.platform.LocalDensity
@@ -183,7 +184,7 @@ fun FilesBrowserScreen(
                 coreClient.workspace.value.hosts.firstOrNull { it.isActive }?.id.orEmpty()
             },
             threadId = scoped?.threadId?.takeIf { it.isNotBlank() },
-            path = state.selectedFilePath,
+            path = state.selectedFilePath?.takeUnless(WorkspaceFilePaths::isAbsolute),
             loadAsset = viewModel::loadAsset,
             onOpenMarkdownFileLink = { path, line -> openLink(path, line) },
         )
@@ -212,6 +213,22 @@ fun FilesBrowserScreen(
         null
     }
 
+    val filesContext = LocalContext.current
+    remember(filesContext) { FileEditDrafts.attach(filesContext) }
+    val editing by viewModel.editor.state.collectAsStateWithLifecycle()
+    LaunchedEffect(state.fileRevision) { viewModel.editor.resume(state.fileRevision) }
+    editing?.let {
+        FileEditorPane(it, viewModel.editor, modifier)
+        return
+    }
+    var goToLineOpen by remember { mutableStateOf(false) }
+    if (goToLineOpen) {
+        GoToLineDialog(onGo = { line -> goToLineOpen = false; viewModel.showLine(line) }, onDismiss = { goToLineOpen = false })
+    }
+
+    val gitStatus = rememberFileGitStatus(coreClient, viewModel::resolveLiveFilesTarget, revision = state.snapshot?.visibleEntries)
+    val lineComments = rememberFileLineComments(coreClient, threadId, viewModel::resolveLiveFilesTarget)
+    CompositionLocalProvider(LocalFileGitStatus provides gitStatus, LocalFileLineComments provides lineComments) {
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -257,6 +274,10 @@ fun FilesBrowserScreen(
                 onDismiss = viewModel::dismissError,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
             )
+        }
+
+        state.find?.takeIf { !state.isSearchActive }?.let { find ->
+            FileFindBar(find, onQuery = viewModel::find, onMove = viewModel::moveFind, onClose = viewModel::closeFind)
         }
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -449,6 +470,12 @@ fun FilesBrowserScreen(
                                             richMediaState = state.richMediaState,
                                             fileText = state.fileText,
                                             onRetryRichMedia = viewModel::retryFilePreview,
+                                            tools = if (state.fileText == null && state.fileRevision == null) null else FilePreviewTools(
+                                                onEdit = state.fileRevision?.let { revision -> { viewModel.editor.open(revision) } },
+                                                onFind = viewModel::openFind,
+                                                onGoToLine = { goToLineOpen = true },
+                                                find = state.find,
+                                            ),
                                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                                         )
                                     }
@@ -513,6 +540,7 @@ fun FilesBrowserScreen(
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
         }
+    }
     }
 
     if (newFolderDialogOpen && effectiveCreateFolder != null) {

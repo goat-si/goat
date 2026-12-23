@@ -33,7 +33,7 @@ ZERO_SHA = "0" * 40
 # `crates/goat2-parity/README.md` are intentionally NOT matched because Rust tests
 # embed them via `include_str!`.
 RUST_FREE_RE = re.compile(
-    r"^(apps/web/|apps/mobile-ios/|apps/mobile-android/|apps/desktop/src/|packages/(?:contracts|shared|client-runtime|pen-protocol)/|packages/goat2-client/|docs/|assets/|LICENSES/|"
+    r"^(apps/web/|apps/mobile-ios/|apps/mobile-android/|apps/desktop/src/|packages/(?:contracts|shared|pen-protocol)/|packages/goat2-client/|docs/|assets/|LICENSES/|"
     r"\.github/PULL_REQUEST_TEMPLATE\.md$|[^/]+\.md$|LICENSE$|NOTICE$)"
 )
 
@@ -73,6 +73,9 @@ PEN_PROTO, PEN_STORE, PEN_NET, PEN_DISCOVERY, PEN_NODE, PEN_RELAY, PEN_CLI = (
 )
 CROSS_BOUNDARY_PATH_CRATES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("packages/contracts-rs/", ("goat2-contracts",)),
+    # goat2-bot-face embeds the rig and replays the golden files, and the phone library carries both.
+    ("packages/bot-face/rig/", ("goat2-bot-face", "goat2-client-ffi")),
+    ("packages/bot-face/fixtures/", ("goat2-bot-face", "goat2-client-ffi")),
     ("packages/secret-redaction/", ("goat2-secret-redaction",)),
     ("apps/server/", ("goat2-host-device",)),
     ("pen/conformance-vectors/host/", (PEN_PROTO, PEN_STORE, PEN_NET, PEN_DISCOVERY)),

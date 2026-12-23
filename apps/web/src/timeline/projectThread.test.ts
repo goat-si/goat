@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 // Lane F seam tests (devlog 070 wp6): GOAT 2 log lines -> v1 projected items -> v1's own timeline logic.
 import { blankCard, line, item } from "../host/fakeHost.ts";
 import type { LogLine } from "../host/wire.ts";
-import { HANDOFF_NO_PROVIDER_THREAD, composeGoat2History, createDecodeCache, projectGoat2Lines, projectGoat2Thread, withStreaming } from "./projectThread.ts";
+import { HANDOFF_NO_PROVIDER_THREAD, composeGoat2History, createDecodeCache, projectGoat2Lines, withStreaming } from "./projectThread.ts";
+import { projectGoat2Thread } from "./testing/projectGoat2Thread.ts";
 import { createForkHistoryProjection } from "./forkHistoryProjection.ts";
 import { deriveTimelineEntriesFromVisibleTurnItems, deriveTimelineEntriesFromVisibleTurnItemsWithState } from "../session-logic.ts";
 import { deriveMessagesTimelineRows, deriveMessagesTimelineRowsWithState } from "../components/chat/MessagesTimeline.logic.ts";

@@ -436,6 +436,9 @@ fn rfc3339_ms(ms: u64) -> String {
     goat2_engine_api::rfc3339_ms(i64::try_from(ms).unwrap_or(i64::MAX))
 }
 
+/// Called with the ids of the listed phones, or None while the list says nothing about removed ones.
+pub type ListChange = Box<dyn Fn(Option<&std::collections::BTreeSet<String>>) + Send + Sync>;
+
 /// This machine's phones: the store, the feed the local UI subscribes to, and the current Pen registration.
 pub struct Phones {
     store: Store,
@@ -468,6 +471,8 @@ pub struct Phones {
     /// phone the list does not name that it is no longer listed (GOAT 1 #3472/#3473). An unreadable or moved-aside
     /// phones.json is not (the phones it named were never removed), until this host saves a list itself.
     own_list: std::sync::atomic::AtomicBool,
+    /// Told after every change of the list ([Self::on_list_change]).
+    list_change: std::sync::OnceLock<ListChange>,
     /// Guards mesh/phones.room-revocations.json (phones_room_revocations.rs).
     room_revocations: Mutex<()>,
     /// Revocations the journal file could not hold, retried like the journal until Pen takes them.
@@ -663,6 +668,7 @@ impl Phones {
             last_gen: Mutex::new(last_gen),
             feed,
             list_rev,
+            list_change: std::sync::OnceLock::new(),
             registration: Mutex::new(None),
             change: tokio::sync::Mutex::new(()),
             node: Mutex::new(None),
@@ -910,6 +916,33 @@ impl Phones {
         });
     }
 
+    /// Installs the one listener for changes of the list, and calls it once with the list as it is now. It runs before
+    /// the change is reported as done, so a removed phone's secrets are blocked by then.
+    pub fn on_list_change(&self, listener: ListChange) {
+        if self.list_change.set(listener).is_ok() {
+            self.tell_list_change();
+        }
+    }
+
+    fn tell_list_change(&self) {
+        let Some(listener) = self.list_change.get() else {
+            return;
+        };
+        if !self.own_list.load(std::sync::atomic::Ordering::SeqCst) {
+            return listener(None);
+        }
+        let ids = {
+            let list = self.list.lock().unwrap_or_else(|p| p.into_inner());
+            list.iter().map(|phone| phone.id.clone()).collect()
+        };
+        listener(Some(&ids));
+    }
+
+    fn list_changed(&self) {
+        self.list_rev.send_modify(|n| *n = n.wrapping_add(1));
+        self.tell_list_change();
+    }
+
     /// Returns the live trust level and host-authoritative scopes for `(id, noise_pub)`, or `None`
     /// if the device is not currently listed (unpaired or revoked).
     pub fn session_grant(
@@ -958,7 +991,7 @@ impl Phones {
             newer_fields: serde_json::Map::new(),
         });
         drop(list);
-        self.list_rev.send_modify(|n| *n = n.wrapping_add(1));
+        self.list_changed();
         self.feed.send_replace(self.rows());
     }
 
@@ -1019,7 +1052,7 @@ impl Phones {
                 Ok(())
             };
         }
-        self.list_rev.send_modify(|n| *n = n.wrapping_add(1));
+        self.list_changed();
         self.feed.send_replace(self.rows());
         let at_node = self.send().await;
         let saved = self.save().map_err(|e| {
@@ -1788,7 +1821,7 @@ impl Phones {
                 }
                 // Fail toward revoking (matching Phones::remove): keep memory & Pen revoked even
                 // if persisting phones.json fails.
-                self.list_rev.send_modify(|n| *n = n.wrapping_add(1));
+                self.list_changed();
                 self.feed.send_replace(self.rows());
                 if !self.send().await {
                     self.resend_later();
@@ -1954,7 +1987,7 @@ impl Phones {
                 .is_some_and(|i| i.id == view.invite_id)
         };
         let used = self.expire_invite_inner(&view.invite_id, PhoneInviteEndReason::Used);
-        self.list_rev.send_modify(|n| *n = n.wrapping_add(1));
+        self.list_changed();
         self.feed.send_replace(self.rows());
         if !self.send().await {
             self.resend_later();
@@ -2055,7 +2088,7 @@ impl Phones {
             tracing::warn!(%e, "approved OAuth phone could not be saved; not added");
             return Err(AccountAdmitError::NotSaved);
         }
-        self.list_rev.send_modify(|n| *n = n.wrapping_add(1));
+        self.list_changed();
         self.feed.send_replace(self.rows());
         if !self.send().await {
             self.resend_later();
@@ -2100,8 +2133,12 @@ impl Phones {
         let bytes = serde_json::to_vec_pretty(&file).map_err(std::io::Error::other)?;
         write_atomic(path, &bytes)?;
         // saved by this host: its own list from now on, also after a restart (phones.json exists again)
-        self.own_list
-            .store(true, std::sync::atomic::Ordering::SeqCst);
+        if !self
+            .own_list
+            .swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            self.tell_list_change();
+        }
         Ok(())
     }
 }

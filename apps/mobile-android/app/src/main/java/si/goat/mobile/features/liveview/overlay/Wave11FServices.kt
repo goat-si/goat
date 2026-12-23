@@ -10,6 +10,7 @@ import si.goat.mobile.features.liveview.devicepreview.DevicePreviewSource
 import si.goat.mobile.features.liveview.remotebrowser.AutomationFeedEntry
 import si.goat.mobile.features.liveview.remotebrowser.ComputerUseStopClient
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserSource
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserTabOwner
 import si.goat.mobile.features.threads.board.BoardRescueClient
 import si.goat.mobile.features.threads.board.ThreadBoardClient
 import si.goat.mobile.features.threads.board.ThreadBoardViewModel
@@ -17,7 +18,11 @@ import si.goat.mobile.features.voice.VoiceTranscriber
 import si.goat.mobile.preview.liveview.previewWave11FServices
 
 /** A browser tab a thread's agent has open (RN `useThreadServerBrowserTabs`, `ThreadBrowserFloat.tsx:68-73`). */
-data class Wave11FBrowserTab(val tabId: String, val machine: String? = null)
+data class Wave11FBrowserTab(
+    val tabId: String,
+    val machine: String? = null,
+    val owner: RemoteBrowserTabOwner = RemoteBrowserTabOwner.AGENT,
+)
 
 /** The Thread actions menu's Board subtitle counts (RN `lib/threadBoardEntry.ts:54-64`). */
 data class Wave11FBoardSummary(val needsYou: Int = 0, val active: Int = 0)

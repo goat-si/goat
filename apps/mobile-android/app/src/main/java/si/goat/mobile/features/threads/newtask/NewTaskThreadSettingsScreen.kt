@@ -32,6 +32,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import si.goat.mobile.core.models.NewTaskProjectRef
 import si.goat.mobile.core.models.NewTaskRuntimeMode
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.LocalGoatNavigator
@@ -62,10 +63,13 @@ private fun settingsDraft(flow: NewTaskFlow): NewTaskDraftState? {
     val drafts by flow.store.all.collectAsStateWithLifecycle()
     val draft = navigator.draftBelowTop()
     val state = draft?.let { drafts[it.requestId] ?: flow.store.get(it.requestId) }
-        ?.takeIf { it.resolveEffectiveSelection(draft.projectRef()) != null }
+        ?.takeIf { it.shownSelection(draft.projectRef()) != null }
     LaunchedEffect(state == null) { if (state == null) navigator.goBack() }
     return state
 }
+
+/** The model the settings start from, also while the computer does not list it. */
+private fun NewTaskDraftState.shownSelection(project: NewTaskProjectRef?) = resolveEffectiveSelection(project) ?: missingSelection(project)
 
 /**
  * RN NewTaskThreadSettingsRouteScreen (ThreadSettingsSheet.tsx:96-141, ThreadSettingsTraits.tsx): the draft's model
@@ -77,7 +81,7 @@ fun NewTaskThreadSettingsScreen(flow: NewTaskFlow) {
     val navigator = LocalGoatNavigator.current
     val colors = GoatTheme.colors
     val state = settingsDraft(flow) ?: return
-    val baseSelection = state.resolveEffectiveSelection(state.project) ?: return
+    val baseSelection = state.shownSelection(state.project) ?: return
     val selection = baseSelection.copy(runtimeMode = state.runtimeMode.label)
     val model = si.goat.mobile.features.threads.ComposerModelOption.resolve(
         models = state.availableModels,
@@ -89,15 +93,16 @@ fun NewTaskThreadSettingsScreen(flow: NewTaskFlow) {
     Column(Modifier.fillMaxWidth().background(colors.card).navigationBarsPadding()) {
         PickerEffortStage(
             model = model,
-            draft = selection,
+            picker = picker.forDisplay(model),
             onOpenModels = { navigator.navigate(GoatRoute.NewTaskModelPicker) },
-            onEffort = { apply(picker.chooseEffort(it, model)) },
-            onMode = { apply(picker.chooseMode(it)) },
+            onEffort = { apply(picker.withoutImpliedSpeed(picker.chooseEffort(it, model), model)) },
+            onMode = { apply(picker.chooseSpeedMode(it)) },
             onRuntimeMode = { modeLabel ->
                 apply(picker.chooseRuntimeMode(modeLabel))
                 flow.controller.setRuntimeMode(state.requestId, pickerRuntimeModeToNewTaskRuntimeMode(modeLabel))
             },
-            onTogglePersistent = { apply(picker.togglePersistent(model)) },
+            onTogglePersistent = { apply(picker.withoutImpliedSpeed(picker.togglePersistent(model), model)) },
+            onTrait = { trait, value -> apply(picker.chooseTrait(trait, value)) },
         )
         RuntimeChoice(state.runtimeMode, enabled = !state.submitting) { mode ->
             flow.controller.setRuntimeMode(state.requestId, mode)
@@ -113,7 +118,7 @@ fun NewTaskModelPickerScreen(flow: NewTaskFlow) {
     val colors = GoatTheme.colors
     val context = LocalContext.current
     val state = settingsDraft(flow) ?: return
-    val baseSelection = state.resolveEffectiveSelection(state.project) ?: return
+    val baseSelection = state.shownSelection(state.project) ?: return
     val selection = baseSelection.copy(runtimeMode = state.runtimeMode.label)
     var picker by remember(state.requestId) {
         mutableStateOf(
@@ -142,21 +147,21 @@ fun NewTaskModelPickerScreen(flow: NewTaskFlow) {
     Column(Modifier.fillMaxSize().background(colors.card).statusBarsPadding().navigationBarsPadding()) {
         PickerModelStage(
             models = state.availableModels,
-            picker = picker,
+            picker = picker.forDisplay(activeModel),
             onSelectTab = { picker = picker.selectTab(it) },
             onQueryChange = { picker = picker.updateQuery(it) },
             onBack = { navigator.goBack() },
             onChoose = { option ->
-                commitDraft(picker.chooseModel(option))
+                commitDraft(picker.withoutImpliedSpeed(picker.chooseModel(option), option))
                 navigator.goBack()
             },
-            onEffort = { effort -> commitDraft(picker.chooseEffort(effort, activeModel)) },
-            onMode = { mode -> commitDraft(picker.chooseMode(mode)) },
+            onEffort = { effort -> commitDraft(picker.withoutImpliedSpeed(picker.chooseEffort(effort, activeModel), activeModel)) },
+            onMode = { mode -> commitDraft(picker.chooseSpeedMode(mode)) },
             onRuntimeMode = { modeLabel ->
                 commitDraft(picker.chooseRuntimeMode(modeLabel))
                 flow.controller.setRuntimeMode(state.requestId, pickerRuntimeModeToNewTaskRuntimeMode(modeLabel))
             },
-            onTogglePersistent = { commitDraft(picker.togglePersistent(activeModel)) },
+            onTogglePersistent = { commitDraft(picker.withoutImpliedSpeed(picker.togglePersistent(activeModel), activeModel)) },
             onToggleShowLegacy = { picker = picker.toggleShowLegacy() },
             onToggleManageHidden = { picker = picker.toggleManageHidden() },
             onToggleHidden = { option ->

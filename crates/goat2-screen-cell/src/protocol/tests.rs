@@ -602,4 +602,5 @@ fn channel_output_bounded_queue_prevents_unbounded_growth() {
 }
 
 include!("cell_tests.rs");
+include!("phone_surface_tests.rs");
 include!("timer_tests.rs");

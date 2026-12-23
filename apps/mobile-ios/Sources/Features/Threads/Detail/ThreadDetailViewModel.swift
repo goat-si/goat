@@ -36,7 +36,10 @@ public final class ThreadDetailViewModel {
     public internal(set) var composerBlurRequests = 0
     public var isModelPickerPresented: Bool = false
     public var stagedAttachments: [ComposerAttachmentItem] = [] {
-        didSet { persistDraft() }
+        didSet {
+            persistDraft()
+            PhonePhotoThumbnails.shared.prepare(stagedAttachments)
+        }
     }
     public var inlineAskDrafts: [String: String] = [:]
     /// Drafts of the pending question cards: request id, then question id (RN parent drafts, kept while paging).
@@ -76,9 +79,14 @@ public final class ThreadDetailViewModel {
         didSet {
             cachedFeedDetail = nil
             syncOutboxAttachmentPins()
+            followWaitingMessages()
         }
     }
     @ObservationIgnored private var cachedFeedDetail: ThreadDetailSnapshot?
+    /// Changes when the small copies of waiting photos are ready.
+    var waitingPicturesRevision = 0 {
+        didSet { cachedFeedDetail = nil }
+    }
     @ObservationIgnored internal var perfLoadStateMutationCount: Int = 0
     /// Attachment ids the outbox entries read, pinned in the draft store so a draft save never prunes them.
     var outboxPinnedAttachmentIDs: Set<String> = []
@@ -162,6 +170,8 @@ public final class ThreadDetailViewModel {
     public var isCheckpointRevertSheetPresented: Bool = false
     var pendingOptimisticMessages: [ThreadMessageItem] = []
     var recentlyConfirmedMessages: [ThreadMessageItem] = []
+    /// What was sent from this screen, until the host's copies are shown.
+    @ObservationIgnored var sentMessages = ThreadSentMessages()
     /// Bounded local preview retention across server refreshes (including remote-forwarded sends
     /// whose host-minted `att_*` IDs differ from hub draft upload IDs, and 4+ Retina screenshots).
     @ObservationIgnored var sentAttachmentPreviewByID: [String: Data] = [:]
@@ -271,8 +281,9 @@ public final class ThreadDetailViewModel {
     public var feedDetail: ThreadDetailSnapshot? {
         guard case .loaded(let detail) = loadState else { return nil }
         if outboxEntries.isEmpty { return detail }
+        _ = waitingPicturesRevision
         if let cachedFeedDetail { return cachedFeedDetail }
-        let built = ThreadQueuedMessages.feedDetail(detail, outbox: outboxEntries)
+        let built = ThreadQueuedMessages.feedDetail(detail, outbox: outboxEntries, sent: sentMessages)
         cachedFeedDetail = built
         return built
     }

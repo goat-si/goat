@@ -6,6 +6,7 @@ import android.view.ViewGroup
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.node.RootForTest
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.SemanticsActions
@@ -202,10 +203,12 @@ abstract class Beta22ThreadSteerSyncHarness {
         }
     }
 
+    @OptIn(ExperimentalComposeUiApi::class)
     internal class Screen(private val root: RootForTest) {
         fun idle() = repeat(6) {
             Snapshot.sendApplyNotifications()
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100))
+            root.measureAndLayoutForTest() // Nothing is drawn here, and a change inside a list waits for the next drawing.
         }
 
         private fun roots(view: View?, out: MutableList<RootForTest>) {
@@ -213,10 +216,18 @@ abstract class Beta22ThreadSteerSyncHarness {
             if (view is ViewGroup) for (i in 0 until view.childCount) roots(view.getChildAt(i), out)
         }
 
+        /** Every window of the app. A menu is one of its own and no dialog. */
+        private fun popups(): List<View> {
+            val global = Class.forName("android.view.WindowManagerGlobal")
+            val views = global.getDeclaredField("mViews").apply { isAccessible = true }.get(global.getMethod("getInstance").invoke(null)) as List<*>
+            return views.filterIsInstance<View>().filter { it.isAttachedToWindow && it.javaClass.name.contains("Popup") }
+        }
+
         private fun nodes(): List<SemanticsNode> {
             fun walk(n: SemanticsNode): List<SemanticsNode> = listOf(n) + n.children.flatMap(::walk)
             val all = mutableListOf(root)
             ShadowDialog.getShownDialogs().filter { it.isShowing }.forEach { roots(it.window?.decorView, all) }
+            popups().forEach { roots(it, all) }
             return all.distinct().flatMap { walk(it.semanticsOwner.rootSemanticsNode) }
         }
 
@@ -231,6 +242,14 @@ abstract class Beta22ThreadSteerSyncHarness {
             val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
             node.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action?.invoke(layouts)
             layouts.firstOrNull()?.layoutInput?.text?.text
+        }
+        /** Types [text] into the first field and puts the caret at [caret], as a tap into the words does. */
+        fun edit(text: String, caret: Int) {
+            fun field() = requireNotNull(nodes().firstOrNull { it.config.getOrNull(SemanticsActions.SetText) != null }) { "No field" }
+            field().config[SemanticsActions.SetText].action?.invoke(androidx.compose.ui.text.AnnotatedString(text))
+            idle()
+            field().config[SemanticsActions.SetSelection].action?.invoke(caret, caret, false)
+            idle()
         }
         fun find(text: String): SemanticsNode? = nodes().firstOrNull { text in texts(it) }
         fun findContaining(text: String): SemanticsNode? = nodes().firstOrNull { node -> texts(node).any { text in it } }

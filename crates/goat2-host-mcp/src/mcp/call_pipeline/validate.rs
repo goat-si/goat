@@ -337,6 +337,7 @@ pub(super) fn validate_args(path: &str, args: Value, e: &Value) -> Option<Surfac
             | "provider.set_enabled"
             | "provider.update"
             | "provider.set_default"
+            | "provider.use"
             | "provider.check"
             | "provider.add"
             | "provider.remove"
@@ -392,11 +393,8 @@ pub(super) fn validate_args(path: &str, args: Value, e: &Value) -> Option<Surfac
             if !crate::control::provider::validate_instance_id(&decoded.instance_id) {
                 return Some(invalid(e, "invalid instanceId".into()));
             }
-            if decoded.enabled.is_none() && decoded.code_mode.is_none() {
-                return Some(invalid(
-                    e,
-                    "at least one of enabled or codeMode must be provided".into(),
-                ));
+            if let Some(message) = crate::control::provider::update_fields_error(&decoded) {
+                return Some(invalid(e, message));
             }
         }
         "provider.set_default" => {
@@ -413,6 +411,24 @@ pub(super) fn validate_args(path: &str, args: Value, e: &Value) -> Option<Surfac
                 .is_some_and(|m| m.trim().is_empty())
             {
                 return Some(invalid(e, "model must not be blank".into()));
+            }
+        }
+        "provider.use" => {
+            let decoded: api::ProviderUseArgs = decode_or_invalid!(args.clone(), e, Some);
+            if !valid_control_key(&decoded.client_request_id) {
+                return Some(invalid(e, "clientRequestId is required".into()));
+            }
+            if !crate::control::provider::validate_instance_id(&decoded.instance_id) {
+                return Some(invalid(e, "invalid instanceId".into()));
+            }
+            if !crate::control::provider::validate_instance_id(&decoded.driver) {
+                return Some(invalid(e, "invalid driver".into()));
+            }
+        }
+        "provider.list" => {
+            let decoded: api::ProviderListArgs = decode_or_invalid!(args.clone(), e, Some);
+            if decoded.all_hosts == Some(true) && decoded.host.is_some() {
+                return Some(invalid(e, "allHosts cannot be combined with host".into()));
             }
         }
         "provider.check" => {

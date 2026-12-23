@@ -498,6 +498,7 @@ class Wave11FRemoteAndInteractiveTest {
         parallelVm.setCapabilities(true, true, true)
         parallelVm.setRemoteMachineName("Mac mini")
         assertEquals("Mac mini", parallelVm.uiState.value.remoteMachineName)
+        parallelVm.setAgentStepRunning(true)
         assertTrue(parallelVm.uiState.value.showStop)
         parallelVm.emergencyStop()
         assertEquals(1, parallel.stops.size)
@@ -3394,7 +3395,7 @@ class Wave11FNavigatorRegistrationTest {
         }
         val device = object : si.goat.mobile.features.liveview.devicepreview.DevicePreviewSource {
             override val devices = kotlinx.coroutines.flow.MutableStateFlow<List<DevicePreview>?>(null)
-            override val loadError = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+            override val loadError = kotlinx.coroutines.flow.MutableStateFlow<si.goat.mobile.features.liveview.overlay.Wave11FText?>(null)
             override val hostState = kotlinx.coroutines.flow.MutableStateFlow(
                 si.goat.mobile.features.liveview.devicepreview.DevicePreviewHostState(),
             )

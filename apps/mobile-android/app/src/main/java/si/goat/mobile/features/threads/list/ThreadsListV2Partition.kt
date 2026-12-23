@@ -75,9 +75,7 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
             threads = input.threads,
             metaMap = metaMap,
             selectedMachineId = input.selectedMachineId,
-            selectedProjectKey = input.selectedProjectKey,
             hostLabelsById = input.hostLabelsById,
-            grouping = input.projectGrouping,
             heldThreadIds = input.heldBotThreadIds,
         )
     }

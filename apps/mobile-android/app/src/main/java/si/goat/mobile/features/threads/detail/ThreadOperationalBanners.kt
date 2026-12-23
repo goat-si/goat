@@ -9,23 +9,16 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.HourglassEmpty
-import androidx.compose.material.icons.outlined.People
-import androidx.compose.material.icons.outlined.Terminal
-import androidx.compose.material.icons.outlined.TrackChanges
 import androidx.compose.material.icons.rounded.AllInclusive
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material3.Icon
@@ -38,8 +31,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -58,35 +49,17 @@ import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatRadius
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.features.threads.ComposerModelOption
-import si.goat.mobile.features.threads.GoalControlAction
 import si.goat.mobile.features.threads.PersistenceControlAction
 import si.goat.mobile.features.threads.ThreadListItemMetadata
 import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.features.threads.ThreadsListClient
 import si.goat.mobile.features.threads.ToolCallStatus
-import si.goat.mobile.navigation.GoatNavigator
-import si.goat.mobile.navigation.GoatRoute
-import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatThreadRef
-
-/** Two rows and a glimpse of the third stay visible over the keyboard. The rest scrolls. */
-private val BannersMaxHeightWithKeyboard = 132.dp
-private const val BANNERS_MAX_SCREEN_FRACTION = 0.4f
-
-/**
- * [ThreadOperationalBanners] in a bounded, scrolling column, so any number of rows leaves room for the composer below.
- */
-@Composable
-internal fun ThreadOperationalBannersSlot(content: @Composable () -> Unit) {
-    val keyboardOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0
-    val maxHeight = if (keyboardOpen) BannersMaxHeightWithKeyboard
-    else (LocalConfiguration.current.screenHeightDp * BANNERS_MAX_SCREEN_FRACTION).dp
-    Column(Modifier.fillMaxWidth().heightIn(max = maxHeight).verticalScroll(rememberScrollState())) { content() }
-}
 
 /**
  * The thread's operational state above the composer (RN ComposerStatusBanners.tsx and ComposerNotices.tsx): the wait on
- * the model, background work, the goal, Persistence mode and tasks. Each row shows only while it has something to say.
+ * the model, Persistence mode and tasks. Each row shows only while it has something to say. The goal and the running work have
+ * their own line, see [ThreadStatusLineSlot].
  */
 @Composable
 internal fun ThreadOperationalBanners(
@@ -98,7 +71,6 @@ internal fun ThreadOperationalBanners(
     hasOpenRequest: Boolean,
     /** The usage-limit card already explains this wait and offers its own Retry. */
     showsUsageLimitCard: Boolean,
-    navigator: GoatNavigator,
     onChangeModel: () -> Unit,
     onStop: () -> Unit,
 ) {
@@ -124,34 +96,7 @@ internal fun ThreadOperationalBanners(
         )
     }
 
-    // After opening or a reconnect the snapshot is not streaming yet, so only a card without a run means idle.
-    val parentBusy = state.isStreaming || card.let { it == null || it.activeRunId != null }
-    val surroundings = rememberThreadSurroundings(coreClient, ref, card?.processes.orEmpty(), parentBusy)
-    val background = surroundings.background
-    if (background.isNotEmpty()) {
-        ThreadBackgroundWorkBanner(
-            tasks = background,
-            stopping = ThreadOperationsController.STOP_BACKGROUND in pending.inFlight || background.any { it.id in pending.stoppingTaskIds },
-            canStop = canOperateThread,
-            onOpen = if (navigator.canOpen(GoatRouteName.ThreadBackgroundWork)) {
-                { navigator.navigate(GoatRoute.ThreadBackgroundWork(ref)) }
-            } else {
-                null
-            },
-            onStop = { operations.stopBackgroundWork(background) },
-        )
-    }
-
-    card?.goal?.let { goal ->
-        ThreadGoalBanner(
-            goal = goal,
-            working = state.isStreaming,
-            canControl = canOperateThread && operations.canControl,
-            enabled = ThreadOperationsController.GOAL !in pending.inFlight,
-            onControl = operations::controlGoal,
-        )
-    }
-
+    val surroundings = rememberThreadSurroundings(coreClient, ref, card?.processes.orEmpty(), isThreadBusy(state, card))
     if (!surroundings.isBotSession && showsPersistence(state)) {
         val persistence = presentThreadPersistence(
             card = card,
@@ -187,7 +132,7 @@ internal fun ThreadOperationalBanners(
     }
 }
 
-private data class ThreadSurroundings(val background: List<ThreadBackgroundTask> = emptyList(), val isBotSession: Boolean = false)
+internal data class ThreadSurroundings(val background: List<ThreadBackgroundTask> = emptyList(), val isBotSession: Boolean = false)
 
 /** Persistence mode is on and the model has it (RN useThreadPersistence.tsx). A catalog still loading does not hide it. */
 private fun showsPersistence(state: ThreadUiState): Boolean {
@@ -197,9 +142,12 @@ private fun showsPersistence(state: ThreadUiState): Boolean {
     return model == null || ModelPickerState.persistenceSource(model) != PersistenceSource.NONE
 }
 
+/** After opening or a reconnect the snapshot is not streaming yet, so only a card without a run means idle. */
+internal fun isThreadBusy(state: ThreadUiState, card: ThreadOperationalCard?): Boolean = state.isStreaming || card == null || card.activeRunId != null
+
 /** What the thread list knows about this thread: its running children, and whether it is a bot's own chat. */
 @Composable
-private fun rememberThreadSurroundings(
+internal fun rememberThreadSurroundings(
     coreClient: GoatCoreClient,
     ref: GoatThreadRef,
     processes: List<ThreadBackgroundTask>,
@@ -336,66 +284,6 @@ private fun ThreadProviderWaitBanner(
                     ThreadBannerAction(
                         ThreadOperationalCopy.changeModel(), ThreadOperationalCopy.changeModel(), canChangeModel, onChangeModel,
                     )
-                }
-            } else {
-                null
-            },
-        )
-    }
-}
-
-@Composable
-private fun ThreadBackgroundWorkBanner(
-    tasks: List<ThreadBackgroundTask>,
-    stopping: Boolean,
-    canStop: Boolean,
-    onOpen: (() -> Unit)?,
-    onStop: () -> Unit,
-) {
-    ThreadBannerCard {
-        ThreadBannerRow(
-            icon = if (tasks.any { it.isSubagent }) Icons.Outlined.People else Icons.Outlined.Terminal,
-            title = ThreadOperationalCopy.backgroundTitle(tasks),
-            detail = if (tasks.size > 1) tasks.mapNotNull { it.label }.joinToString() else null,
-            textModifier = if (onOpen == null) {
-                Modifier
-            } else {
-                Modifier.clickable(role = Role.Button, onClickLabel = ThreadOperationalCopy.openBackground(), onClick = onOpen)
-            },
-        ) {
-            ThreadBannerAction(
-                label = if (stopping) ThreadOperationalCopy.stopping() else ThreadOperationalCopy.stop(),
-                description = ThreadOperationalCopy.stopBackground(),
-                enabled = canStop && !stopping,
-                onClick = onStop,
-            )
-        }
-    }
-}
-
-@Composable
-private fun ThreadGoalBanner(
-    goal: ThreadGoal,
-    working: Boolean,
-    canControl: Boolean,
-    enabled: Boolean,
-    onControl: (GoalControlAction) -> Unit,
-) {
-    ThreadBannerCard {
-        ThreadBannerRow(
-            icon = Icons.Outlined.TrackChanges,
-            title = listOfNotNull(ThreadOperationalCopy.goalTitle(goal, working), ThreadOperationalCopy.goalUsage(goal)).joinToString(" · "),
-            detail = goal.objective,
-            detailLines = 2,
-            actions = if (canControl) {
-                {
-                    @Composable
-                    fun action(label: String, action: GoalControlAction) = ThreadBannerAction(
-                        label, ThreadOperationalCopy.goalAction(label), enabled,
-                    ) { onControl(action) }
-                    if (goal.canPause) action(ThreadOperationalCopy.pause(), GoalControlAction.PAUSE)
-                    if (goal.canResume && !working) action(ThreadOperationalCopy.resume(), GoalControlAction.RESUME)
-                    action(ThreadOperationalCopy.clear(), GoalControlAction.CLEAR)
                 }
             } else {
                 null

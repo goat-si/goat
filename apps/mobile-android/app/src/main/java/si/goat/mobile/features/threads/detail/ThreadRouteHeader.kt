@@ -29,6 +29,7 @@ import si.goat.mobile.features.adaptive.resolveThreadCopyTarget
 import si.goat.mobile.features.adaptive.writeThreadCopyTarget
 import si.goat.mobile.features.liveview.overlay.Wave11FThreadSurfaces
 import si.goat.mobile.features.liveview.overlay.resolve
+import si.goat.mobile.features.threads.GoalControlAction
 import si.goat.mobile.features.threads.ThreadControlOperationsClient
 import si.goat.mobile.features.threads.ThreadExtendedActionsClient
 import si.goat.mobile.features.threads.ThreadListItemMetadata
@@ -189,42 +190,6 @@ internal fun resolveMergeBackRunId(
 }
 
 /**
- * Resolves the merge-back target thread ID for a forked local operable thread, matching RN
- * `resolveMergeBackTargetThreadId` (`threadRelationships.ts:38-45`), `!remoteThread`,
- * `mergeBackRun !== null` (`ThreadRouteScreen.tsx:488-498, 974-975`), and same-environment scope.
- */
-internal fun resolveMergeBackTarget(
-    ref: GoatThreadRef,
-    state: ThreadUiState,
-    summary: ThreadSummary?,
-    meta: ThreadListItemMetadata?,
-): String? {
-    if (meta == null || meta.isRemoteMachine || !meta.canOperate) return null
-    if (!meta.launchedByKind.equals("fork", ignoreCase = true)) return null
-    if (resolveMergeBackRunId(state, summary, meta) == null) return null
-    val rawTarget = (meta.rawLaunchedByThreadId ?: meta.launchedByThreadId ?: summary?.parentThreadId)
-        ?.trim()
-        ?.takeIf { it.isNotEmpty() }
-        ?: return null
-    val explicitTargetEnv = (
-        meta.rawLaunchedByEnvironmentId
-            ?: meta.launchedByEnvironmentId
-            ?: summary?.parentEnvironmentId
-        )?.trim()?.takeIf { it.isNotEmpty() }
-    val parsed = HostScopedThreadId.parse(rawTarget, explicitTargetEnv ?: ref.environmentId)
-    val resolvedTargetEnv = parsed.environmentId.ifBlank { explicitTargetEnv.orEmpty() }
-    if (ref.environmentId.isNotBlank() && resolvedTargetEnv.isNotBlank() && resolvedTargetEnv != ref.environmentId) {
-        return null
-    }
-    return parsed.threadId.takeIf { it.isNotEmpty() && it != ref.threadId }
-}
-
-/** The person's first message, when the start of the thread is loaded. */
-private fun loadedFirstPrompt(coreClient: GoatCoreClient?, threadKey: String): String? =
-    coreClient?.let(::resolveLiveThreadRuntime)?.threadFlows?.get(threadKey)?.value?.takeIf { !it.hasMoreHistory }
-        ?.items?.lastOrNull { it.kind == ThreadMessageKind.USER }?.body
-
-/**
  * Pure presentation output for [ThreadRouteHeader], matching RN `ThreadHeader.tsx`,
  * `useSideChatHeader.ts`, and `ThreadRouteScreen.tsx`.
  */
@@ -295,6 +260,7 @@ internal fun headerProjection(
         hasThreadCwd = !summary?.threadCwd.isNullOrBlank(),
         hasWorkspaceRoot = !summary?.workspaceRoot.isNullOrBlank(),
         canOpenTerminal = summary?.canOpenTerminal == true,
+        isComputerOnline = host?.isOnline ?: !state.isOffline,
         canOperateTerminal = meta?.canOperate ?: true,
         liveTerminalCount = liveTerminalCount.coerceAtLeast(0),
         projectScripts = projectScripts,
@@ -590,6 +556,10 @@ internal fun ThreadRouteHeader(
         cwd = workspace.summaryFor(ref)?.threadCwd,
         projectName = baseChrome.projectTitle,
     )
+    val runScript = routes.runProjectScript
+    val scriptRoutes = if (runScript == null) routes else routes.copy(
+        runProjectScript = { scriptId -> ThreadSavedProjectScripts.stageIfSaved(ref, projectScripts, scriptId); runScript(scriptId) },
+    )
     val resolvedBackToMainAction: () -> Unit = {
         navigateBackToMainThread(
             navigator = navigator,
@@ -706,7 +676,7 @@ internal fun ThreadRouteHeader(
     val goalActions = resolveDefaultGoalMenuActions(
         canControlGoal = canControlGoal,
         goalState = goalState.takeUnless { it == ThreadGoalMenuState.NONE } ?: operationalCard?.goal?.menuState ?: ThreadGoalMenuState.NONE,
-        onControl = { action -> controlCoordinator?.goalControl(action) },
+        onControl = { action -> if (action == GoalControlAction.CLEAR && operations != null) operations.askToClearGoal() else controlCoordinator?.goalControl(action) },
     )
 
     val model = resolveThreadRouteHeaderModel(
@@ -718,7 +688,7 @@ internal fun ThreadRouteHeader(
         boardSummary = boardSummary,
         projectScripts = projectScripts,
         liveTerminalCount = liveTerminalCount,
-        routes = routes,
+        routes = scriptRoutes,
         copyThread = copy,
         onOpenBoard = binding?.let { { surfaces.openBoard() } },
         onOpenFind = { surfaces.openFind() },
@@ -748,12 +718,14 @@ internal fun ThreadRouteHeader(
     val localizedFindTitle = stringResource(R.string.w11f_find_in_thread)
     val localizedSideChatTitle = stringResource(R.string.w11f_mount_open_side_chat)
     val localizedComputerUseTitle = stringResource(R.string.w11f_mount_computer_use_history)
+    val localizedOpenBrowserTitle = stringResource(R.string.b25_open_browser)
     val localizedMenu = model.menuItems.map { item ->
         when (item.id) {
             "board" -> item.copy(title = localizedBoardTitle, subtitle = localizedBoardSubtitle ?: item.subtitle)
             "find-in-thread" -> item.copy(title = localizedFindTitle)
             "side-chat-open" -> item.copy(title = localizedSideChatTitle)
             "input-history" -> item.copy(title = localizedComputerUseTitle)
+            OPEN_BROWSER_ITEM_ID -> item.copy(title = localizedOpenBrowserTitle)
             "resume-queue" -> if (resumeTarget == ThreadResumeTarget.QUEUE) item else item.copy(title = ThreadOperationalCopy.resumeRun())
             else -> item
         }

@@ -80,7 +80,7 @@ internal suspend fun ThreadFeedController.findMessageRow(messageId: String): Int
     repeat(MAX_JUMP_PAGES) {
         val state = uiState.value
         val rows = state.rows
-        val index = rows.asReversed().indexOfFirst { it is ThreadFeedRow.Message && it.message.item.id == messageId }
+        val index = feedListIndexOf(rows) { it is ThreadFeedRow.Message && it.message.item.id == messageId }
         if (index >= 0) return index
         val fold = rows.filterIsInstance<ThreadFeedRow.RunFold>().firstOrNull { !it.expanded && messageId in it.fold.hiddenEntryIds }
         if (fold != null) {
@@ -90,10 +90,9 @@ internal suspend fun ThreadFeedController.findMessageRow(messageId: String): Int
         }
         if (!state.hasMoreHistory) return null
         loadOlderHistory()
-        val loaded = withTimeoutOrNull(JUMP_PAGE_TIMEOUT_MS) {
-            uiState.first { it.olderHistory != ThreadOlderHistory.LOADING && (it.rows != rows || !it.hasMoreHistory || it.olderHistory == ThreadOlderHistory.FAILED) }
-        }
-        if (loaded == null || loaded.olderHistory == ThreadOlderHistory.FAILED) return null
+        // Each page can bring the message. How long one may take, and when to give up, is up to the load.
+        val next = uiState.first { it.olderLoads != state.olderLoads || it.historyStart != state.historyStart }
+        if (next.olderHistory == ThreadOlderHistory.FAILED) return null
     }
     return null
 }

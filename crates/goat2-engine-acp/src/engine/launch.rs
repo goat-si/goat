@@ -125,7 +125,9 @@ pub(super) fn readable_roots_for_client_read(
 ) -> Vec<PathBuf> {
     let mut roots = Vec::with_capacity(attachments.len() + skill_read_roots.len());
     roots.extend(attachments.iter().cloned());
-    roots.extend(skill_read_roots.iter().cloned());
+    // Looked at for each read: the agent may write in its thread folder and put a link there.
+    let own = |root: &&PathBuf| !goat2_engine_api::output_cap::is_linked_spill_dir(root);
+    roots.extend(skill_read_roots.iter().filter(own).cloned());
     roots
 }
 

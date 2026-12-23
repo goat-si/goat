@@ -478,6 +478,9 @@ internal class LiveGoatCoreClientSurfaces :
 
     // InboxQueueClient
     override val inboxQueue: StateFlow<InboxQueueSnapshot> get() = inboxAndThreads.inboxQueue
+    override fun openInboxRequest(itemId: String) = inboxAndThreads.openInboxRequest(itemId)
+    override fun closeInboxRequest(itemId: String) = inboxAndThreads.closeInboxRequest(itemId)
+    override fun retryInboxRequest(itemId: String) = inboxAndThreads.retryInboxRequest(itemId)
     override suspend fun respondInboxApproval(ref: InboxRequestRef, decision: String) = inboxAndThreads.respondInboxApproval(ref, decision)
     override suspend fun answerInboxQuestions(ref: InboxRequestRef, answers: Map<String, InboxQuestionAnswer>) = inboxAndThreads.answerInboxQuestions(ref, answers)
     override suspend fun answerInboxDecision(ref: InboxRequestRef, optionId: String) = inboxAndThreads.answerInboxDecision(ref, optionId)

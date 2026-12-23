@@ -60,12 +60,3 @@ export function fullAccessOverrideExplanation(
 
 // Moved to @goat2/client (Cut 2B) from v1 threadRequests.ts:313; seeds a question's initialAnswer into its draft.
 export { seedUserInputDraftAnswers } from "@goat2/client/user-input-draft";
-
-// v1 threadRequests.ts:331-337 (verbatim; lane F, gap G6: the inbox and the composer share question answers by this key).
-export function userInputDraftKey(
-  environmentId: string,
-  threadId: string | null,
-  requestId: string | undefined,
-): string {
-  return JSON.stringify([environmentId, threadId, requestId]);
-}

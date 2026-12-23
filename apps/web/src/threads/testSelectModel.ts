@@ -5,7 +5,7 @@ export function selectCodexModel(host: HTMLElement) {
   const trigger = host.querySelector<HTMLButtonElement>("[data-model-chip-trigger]");
   if (!trigger) throw new Error("Missing model picker trigger");
   if (trigger.getAttribute("aria-expanded") !== "true") act(() => trigger.click());
-  const rail = document.querySelector<HTMLButtonElement>('[role="dialog"] button[aria-label="Codex · Personal"]');
+  const rail = document.querySelector<HTMLButtonElement>('[role="dialog"] button[aria-label="Codex"]');
   if (!rail) throw new Error("Missing Codex provider on current machine");
   act(() => rail.click());
   const row = [...document.querySelectorAll<HTMLButtonElement>("button[data-model-row]")]

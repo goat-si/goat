@@ -1,0 +1,14 @@
+{
+  "providers.policy.autoSwitch": "上限に達したら次のアカウントに切り替える",
+  "providers.policy.autoSwitchTerms": "エージェントが開始するタスクなど、アカウントを指定しない作業に適用されます。スレッドは選んだアカウントのままです。デフォルトはオンです。複数アカウントで上限を回避することを規約で禁じているプロバイダーもあります。規約を確認し、禁止されている場合はオフにしてください。",
+  "providers.policy.excludeApiKeys": "APIキーのアカウントを除外",
+  "providers.policy.excludeApiKeysNote": "従量課金のアカウントへ自動で切り替えることはありません。",
+  "providers.policy.extraCredits": "Codexの追加クレジットを許可",
+  "providers.policy.extraCreditsNote": "オフの場合、プランの上限を超えたアカウントをGOATは選びません。すでにそのアカウントを使っているスレッドはクレジットを使うことがあります。",
+  "providers.policy.running": "実行中のスレッド",
+  "providers.policy.runningAsk": "確認する",
+  "providers.policy.runningKeep": "今のアカウントのまま",
+  "providers.policy.runningNote": "デフォルトアカウントが変わったときの動作です。選択は保存されますが、このバージョンではスレッドは今のアカウントのままです。",
+  "providers.policy.runningRestart": "新しいアカウントに移す",
+  "providers.policy.title": "アカウントのルール"
+}

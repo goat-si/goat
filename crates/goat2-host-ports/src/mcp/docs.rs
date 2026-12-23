@@ -194,13 +194,15 @@ GOAT abstracts coding-agent runtimes behind configured provider instances so thr
 
 ## Discovering Providers
 
-- `provider.list`: Lists configured provider instances, their availability, enabled state, default marker, and supported models. Pass an optional `search` filter to narrow results.
+- `provider.list`: Lists configured provider instances, their availability, enabled state, and supported models. Each instance is one account, with its name, whether it is its provider's default, and whether it can take work. Pass an optional `search` filter to narrow results, `host` for another machine, or `allHosts: true` for every bound machine.
 - `provider.check`: Runs a live readiness check against a configured provider instance and reports whether binaries, authentication, and runtime prerequisites are healthy.
 
 ## Managing Defaults and Availability
 
 - `provider.set_enabled`: Enables or disables a provider instance on the host (requires `providers.manage` capability and a `clientRequestId`).
 - `provider.set_default`: Sets the default provider instance used when a thread or task omits explicit model selection.
+- `provider.use`: Sets the default account of one provider: the account its new work uses when the work names none.
+- `provider.update`: Names, pauses or orders accounts (`displayName`, `paused`, `accountOrder`), and sets `enabled` and `codeMode`.
 
 ## New Machines
 
@@ -210,6 +212,7 @@ GOAT abstracts coding-agent runtimes behind configured provider instances so thr
 ## Selecting Models per Thread
 
 - Pass `modelSelection` (`instanceId`, `model`, and optional `options`) to `thread.launch`, or `target` (`providerInstanceId`, `model`, `options`) to `task.create` and `thread.start`, to pin a specific provider instance and model. Example: `task.create` with `target:{providerInstanceId:"codex", model:"gpt-6.1-terra", options:[{id:"reasoningEffort", value:"xhigh"}]}`; `thread.launch` with `modelSelection:{instanceId:"codex", model:"gpt-6.1-terra", options:[...]}`. Each tool also accepts the other's provider field as an alias (`target.instanceId`, `modelSelection.providerInstanceId`); sending both with different values is refused.
+- Naming an account pins only that thread or task and changes no setting. A paused account is refused (`account_paused`), as is one whose sign-in the provider closed (`account_closed`) and, when a run starts at once, one that is signed out (`provider_unavailable`). Without one, the machine that runs the work uses the default account of the provider, or the next one when that is paused, off or signed out. It also moves past an account whose limits are used up or whose new sign-in is still being checked, unless the person turned `automaticAccountSwitching` off (it is on by default). Then the start is refused. `driver` names another provider than your own. Paid API key accounts, and accounts whose kind is not known yet, are not picked while a subscription is signed in. `no_open_account` says why each account is closed.
 - When a provider check fails, inspect the reported reason before launching threads against that instance.
 "#,
     },

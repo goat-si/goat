@@ -636,8 +636,8 @@ class Beta23NewTaskPushTerminalChromeTest {
         }
         val normal = layout(16, 1f)
         val large = layout(22, 2f)
-        assertEquals(13f, normal.layoutInput.style.fontSize.value)
-        assertEquals("the reader's text size", 18f, large.layoutInput.style.fontSize.value)
+        assertEquals(14f, normal.layoutInput.style.fontSize.value)
+        assertEquals("the reader's text size", 19f, large.layoutInput.style.fontSize.value)
         assertTrue("cut off at the largest size: ${large.size}", large.size.width >= large.multiParagraph.maxIntrinsicWidth.toInt() && !large.isLineEllipsized(0))
     }
 
@@ -764,7 +764,7 @@ class Beta23NewTaskPushTerminalChromeTest {
 
         fun terminalSubscriptions() = bridge.sentSubscriptions.count { it.topic == LiveGoatCoreClientDevSurfaces.TOPIC_SUBSCRIBE_TERMINAL }
 
-        private fun terminalSubId() = checkNotNull(client.runtime.rpcCoordinator.subscriptionIdForScope(HUB, "terminal:t1"))
+        private fun terminalSubId() = checkNotNull(client.runtime.rpcCoordinator.subscriptionIdForScope(HUB, bridge.sentSubscriptions.last { it.topic == LiveGoatCoreClientDevSurfaces.TOPIC_SUBSCRIBE_TERMINAL }.scopeId))
 
         fun terminalFailed(code: String = "remote_unreachable", message: String = "Peer is offline or unreachable") =
             frame(JSONObject().put("type", "error").put("subId", terminalSubId()).put("code", code).put("message", message))

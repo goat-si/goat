@@ -2,7 +2,7 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
-import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
+import type { EnvironmentThreadShell } from "@goat2/client/runtime/state/models";
 import { setWebLocaleForTest } from "../i18n/index.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import { cardShell, type Goat2SidebarCard } from "./cardShell.ts";

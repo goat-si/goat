@@ -1,5 +1,7 @@
 package si.goat.mobile.core.rpc
 
+import si.goat.mobile.features.threads.detail.ThreadScheduledInputs
+import si.goat.mobile.features.threads.detail.ThreadItemFactsStore
 import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.core.ffi.DirectWave19RoutingAndDeliveryUniFfi
@@ -25,6 +27,7 @@ import si.goat.mobile.features.threads.detail.SCHEDULED_TASK_REVISION_PREFIX
 import si.goat.mobile.features.threads.detail.StandingInstructionsParser
 import si.goat.mobile.features.threads.detail.ThreadGateScriptMatcher
 import si.goat.mobile.features.threads.detail.ThreadInternalDeliveryClassifier
+import si.goat.mobile.features.threads.detail.CrossThreadBot
 import si.goat.mobile.features.threads.detail.ThreadRemoteReportsParser
 import si.goat.mobile.features.threads.detail.ThreadRequestWireParser
 import si.goat.mobile.features.threads.detail.parseCompactionTurnItem
@@ -40,7 +43,7 @@ import si.goat.mobile.features.threads.responseCapability
 internal object LiveGoatCoreClientItemParser {
 
     /** Evaluates Bot Chat D3 clean-view suppression for a parsed [ThreadFeedItem] via Rust R-19C. */
-    fun evaluateBotChatCleanView(item: ThreadFeedItem, isBotChat: Boolean): RustBotChatCleanViewDecision {
+    fun evaluateBotChatCleanView(item: ThreadFeedItem, isBotChat: Boolean, senderBot: CrossThreadBot? = null): RustBotChatCleanViewDecision {
         val kind = when (item.kind) {
             ThreadMessageKind.USER -> RustBotChatItemKind.USER_MESSAGE
             ThreadMessageKind.ASSISTANT -> RustBotChatItemKind.ASSISTANT_MESSAGE
@@ -69,6 +72,8 @@ internal object LiveGoatCoreClientItemParser {
                 createdBy = createdBy,
                 senderThreadId = item.deliverySenderThreadId,
                 scheduledTaskId = scheduledTaskId,
+                senderBotId = senderBot?.botId,
+                senderBotName = senderBot?.name,
             ),
         )
     }
@@ -89,6 +94,8 @@ internal object LiveGoatCoreClientItemParser {
         val bodyType = item.optNonNullString("type").lowercase()
         val durationLabel = resolveDurationLabel(item, runId, tsMs, runStartMsById)
         val itemSeq = seq.takeIf { it > 0L }
+        // Without an id of its own the item only has a number, which other threads use as well.
+        if (item.optNonNullString("id").isNotBlank()) ThreadItemFactsStore.record(id, item)
         val parsed = when (bodyType) {
             "user_message" -> parseUserMessageItem(item, id, timestampLabel, runId, tsMs, inputHumanByInputId, readAtMsByInputId, runStartMsById)
             "assistant_message" -> {
@@ -276,6 +283,7 @@ internal object LiveGoatCoreClientItemParser {
                         ?: senderThr.takeIf(String::isNotEmpty)?.let(ThreadRemoteReportsParser::shortThreadIdLabel)
                         ?: attribution.agentSenderLabel,
                     deliverySenderThreadId = rustClassified?.senderThreadId ?: senderThr.takeIf(String::isNotEmpty),
+                    recordedSenderThreadId = senderThr.takeIf(String::isNotEmpty),
                 )
             }
             text.isBlank() && files.isEmpty() -> null
@@ -460,7 +468,7 @@ internal object LiveGoatCoreClientItemParser {
                     ThreadRemoteReportsParser.parse(rawBodyCheck) != null ||
                     ThreadInternalDeliveryClassifier.classify(rawBodyCheck, isSystemRole = true) != null
                 )
-            if (!isDelivery) return null
+            if (!isDelivery) return if (ThreadScheduledInputs.isScheduled(obj)) scheduledPrompt(obj, id, timestampLabel, runId, tsMs, itemSeq, readAtMsByInputId) else null
         }
         val kind = when {
             nonHumanInput -> ThreadMessageKind.SYSTEM
@@ -540,6 +548,7 @@ internal object LiveGoatCoreClientItemParser {
             deliverySenderLabel = flatSenderThr.takeIf { nonHumanInput && it.isNotEmpty() }?.let(ThreadRemoteReportsParser::shortThreadIdLabel)
                 ?: if (nonHumanInput) flatAttribution?.agentSenderLabel else null,
             deliverySenderThreadId = flatSenderThr.takeIf { nonHumanInput && it.isNotEmpty() },
+            recordedSenderThreadId = flatSenderThr.takeIf { nonHumanInput && it.isNotEmpty() },
         )
     }
 
@@ -554,6 +563,20 @@ internal object LiveGoatCoreClientItemParser {
                 if (label.isNotEmpty()) add(label)
             }
         }
+
+    /** The computer logs what a schedule sends as its own input and names no task, only the firing. */
+    private fun scheduledPrompt(
+        obj: JSONObject, id: String, timestampLabel: String, runId: String?, tsMs: Long?, itemSeq: Long?, readAtMsByInputId: Map<String, Long>,
+    ): ThreadFeedItem? {
+        val text = obj.optNonNullString("text").trim()
+        val files = obj.messageAttachments()
+        if (text.isEmpty() && files.isEmpty()) return null
+        return ThreadFeedItem(
+            id = id, kind = ThreadMessageKind.USER, authorLabel = AUTOMATION_AUTHOR_LABEL, body = text, timestampLabel = timestampLabel,
+            attachments = files, runId = runId, createdAtEpochMs = tsMs, seq = itemSeq,
+            readAtEpochMs = resolveUserReadAtMs(obj, id, id, runId, readAtMsByInputId, emptyMap()),
+        )
+    }
 
     private fun resolveDurationLabel(item: JSONObject, runId: String?, tsMs: Long?, runStartMsById: Map<String, Long>): String {
         val explicitMs = item.optLong("durationMs", -1L)

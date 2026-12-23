@@ -22,6 +22,8 @@ pub(crate) fn unavailable_usage_snapshot(
         windows: Vec::new(),
         status: Some(goat2_contracts::ProviderUsageStatus::Unavailable),
         status_detail: None,
+        credits: None,
+        reset_credits: None,
     }
 }
 /// apps/engine-helper/src/usageLimitsCommon.ts:10: JSON objects exclude null and arrays.

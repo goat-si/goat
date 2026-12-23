@@ -3,7 +3,7 @@
 
 macro_rules! client_frame_host_settings {
     ($($variants:tt)*) => {
-        client_frame_providers_bots! {
+        client_frame_secret_intake! {
             $($variants)*
             /// Change host settings; absent fields stay as they are. Answered by `command_result`.
             UpdateSettings {
@@ -572,7 +572,104 @@ macro_rules! client_frame_host_settings {
                 #[ts(optional)]
                 #[schemars(with = "Vec<String>", length(max = 128))]
                 allowed_model_providers: Option<Box<Vec<String>>>,
+                /// Replaces [crate::HostSettings::driver_default_accounts]; an empty map clears it. Absent leaves it; null is invalid. A person's setting, as are the account settings below.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::account_settings::defaults_present"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "std::collections::BTreeMap<String, String>")]
+                driver_default_accounts: Option<Box<std::collections::BTreeMap<String, String>>>,
+                /// Replaces [crate::HostSettings::provider_account_order]; an empty map clears it.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::account_settings::lists_present"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "std::collections::BTreeMap<String, Vec<String>>")]
+                provider_account_order: Option<Box<std::collections::BTreeMap<String, Vec<String>>>>,
+                /// Replaces [crate::HostSettings::paused_accounts]; an empty map clears it.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::account_settings::lists_present"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "std::collections::BTreeMap<String, Vec<String>>")]
+                paused_accounts: Option<Box<std::collections::BTreeMap<String, Vec<String>>>>,
+                /// Sets [crate::HostSettings::automatic_account_switching]; false turns it off, absent leaves it.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "bool")]
+                automatic_account_switching: Option<bool>,
+                /// Sets [crate::HostSettings::exclude_api_keys_from_auto_switch].
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "bool")]
+                exclude_api_keys_from_auto_switch: Option<bool>,
+                /// Sets [crate::HostSettings::codex_allow_extra_credits].
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "bool")]
+                codex_allow_extra_credits: Option<bool>,
+                /// Sets [crate::HostSettings::running_session_switch_policy].
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "crate::RunningSessionSwitchPolicy")]
+                running_session_switch_policy: Option<crate::RunningSessionSwitchPolicy>,
+                /// Sets [crate::HostSettings::claude_oauth_usage_checks].
+                #[serde(
+                    default,
+                    rename = "claudeOAuthUsageChecks",
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "bool")]
+                claude_oauth_usage_checks: Option<bool>,
                 /// Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true).
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
+            },
+            /// Change one entry of a driver's account settings: its default account, one account's pause, its account
+            /// order or one account's name. The machine that owns the accounts applies it to its present settings, so
+            /// edits of different accounts sent at the same time all stay (update_settings replaces whole maps).
+            /// Answered with providerAccounts. Only sent when host_status.multiAccountSettings is true.
+            PatchProviderAccounts {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                /// The driver kind every account of the edit must belong to, for example codex.
+                driver: String,
+                edit: crate::ProviderAccountEdit,
+                /// Target another Pen-linked machine. One that is too old answers remote_outdated.
                 #[serde(
                     default,
                     skip_serializing_if = "Option::is_none",

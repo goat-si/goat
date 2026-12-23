@@ -29,7 +29,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
@@ -39,6 +38,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import java.text.NumberFormat
+import si.goat.mobile.designsystem.components.GoatPillChip
+import si.goat.mobile.designsystem.components.GoatPillIcon
+import si.goat.mobile.designsystem.components.GoatPillLabel
 import si.goat.mobile.designsystem.components.GoatMenu
 import si.goat.mobile.designsystem.components.GoatMenuAction
 import si.goat.mobile.designsystem.components.GoatMenuGroup
@@ -204,10 +206,7 @@ fun PullRequestConflictBadge(
     }
 }
 
-/**
- * Capsule filter pill matching RN `PullRequests--empty-no-remote.png` (`Views v`, `≡ Filters`,
- * `Open v`, `All PRs v`, `Labels v`) with elevated bordered pill chrome and a 48dp touch target.
- */
+/** Filter chip of the pull request list (RN PullRequestListFilters.tsx). */
 @Composable
 fun PullRequestFilterChip(
     label: String,
@@ -218,57 +217,10 @@ fun PullRequestFilterChip(
     leadingIcon: ImageVector? = null,
     trailingChevron: Boolean = true,
 ) {
-    val colors = GoatTheme.colors
-    val container = if (selected) colors.primary else colors.card
-    val content = if (selected) colors.onPrimary else colors.foreground
-    val border = if (selected) null else BorderStroke(GoatTokens.BorderWidth, colors.border)
-
-    Box(
-        modifier = modifier
-            .heightIn(min = GoatTokens.MinTouchTarget)
-            .semantics(mergeDescendants = true) {
-                this.contentDescription = accessibilityLabel
-                this.selected = selected
-            }
-            .clickable(role = Role.Button, onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Surface(
-            shape = CircleShape,
-            color = container,
-            border = border,
-            shadowElevation = if (selected) 0.dp else 1.dp,
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                if (leadingIcon != null) {
-                    Icon(
-                        imageVector = leadingIcon,
-                        contentDescription = null,
-                        tint = content,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-                Text(
-                    text = label,
-                    style = GoatType.Chip,
-                    color = content,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (trailingChevron) {
-                    Icon(
-                        imageVector = Icons.Rounded.KeyboardArrowDown,
-                        contentDescription = null,
-                        tint = if (selected) content else colors.foregroundMuted,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-            }
-        }
+    GoatPillChip(selected, onClick, modifier, accessibilityLabel) { colors ->
+        leadingIcon?.let { GoatPillIcon(it, colors.content) }
+        GoatPillLabel(label, colors.content)
+        if (trailingChevron) GoatPillIcon(Icons.Rounded.KeyboardArrowDown, colors.muted)
     }
 }
 

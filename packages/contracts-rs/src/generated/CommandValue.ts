@@ -109,6 +109,7 @@ import type { ProjectCreateResult } from "./ProjectCreateResult.ts";
 import type { ProjectOpened } from "./ProjectOpened.ts";
 import type { ProjectSearchContentsResult } from "./ProjectSearchContentsResult.ts";
 import type { ProjectSearchEntriesResult } from "./ProjectSearchEntriesResult.ts";
+import type { ProviderAccounts } from "./ProviderAccounts.ts";
 import type { ProviderAuthState } from "./ProviderAuthState.ts";
 import type { ProviderInstallState } from "./ProviderInstallState.ts";
 import type { PublishRepositoryResult } from "./PublishRepositoryResult.ts";
@@ -136,6 +137,8 @@ import type { RunId } from "./RunId.ts";
 import type { ScheduledTaskRunResult } from "./ScheduledTaskRunResult.ts";
 import type { ScheduledTaskView } from "./ScheduledTaskView.ts";
 import type { ScheduledTaskWebhookDelivery } from "./ScheduledTaskWebhookDelivery.ts";
+import type { SecretIntakeReply } from "./SecretIntakeReply.ts";
+import type { SecretReceipt } from "./SecretReceipt.ts";
 import type { SessionClearedResult } from "./SessionClearedResult.ts";
 import type { SlackChannelResult } from "./SlackChannelResult.ts";
 import type { SshConnectResult } from "./SshConnectResult.ts";
@@ -447,6 +450,14 @@ stopHeldTurnOutcome?: StopHeldTurnOutcome,
  * Result of `goal_control`: updated native thread goal and clear flag.
  */
 goalControl?: GoalControlResult,
+/**
+ * Result of `open_secret_intake`.
+ */
+secretIntake?: SecretIntakeReply,
+/**
+ * Result of `answer_secret_envelope`.
+ */
+secretReceipt?: SecretReceipt,
 /**
  * Result of `memory_list_files`.
  */
@@ -788,6 +799,10 @@ boardSubscription?: BoardSubscription,
  * Result of `board_action`.
  */
 boardAction?: BoardWsActionResult,
+/**
+ * Result of patch_provider_accounts: the driver's account settings right after the edit.
+ */
+providerAccounts?: ProviderAccounts,
 /**
  * Result of `offload_thread`.
  */

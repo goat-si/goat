@@ -46,6 +46,7 @@ import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.designsystem.theme.GoatColorTokens
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.features.threads.ThreadChildKind
 import si.goat.mobile.features.threads.ThreadListItemMetadata
 
 private const val TURN_THREAD_CARDS_VISIBLE_LIMIT = 3
@@ -70,20 +71,22 @@ internal fun TurnThreadCardsView(
     currentEnvironmentId: String?,
     onOpenThread: ((String) -> Unit)?,
     modifier: Modifier = Modifier,
+    currentMachine: String? = null,
+    onOpenBot: ((CrossThreadBot) -> Unit)? = null,
 ) {
     if (targets.isEmpty()) return
     // Key showAll by runId so live target updates don't collapse an expanded card list.
     var showAll by remember(runId) { mutableStateOf(false) }
-    val initialPresentations = remember(targets, workspaceFlow, metadataFlow, currentEnvironmentId) {
+    val initialPresentations = remember(targets, workspaceFlow, metadataFlow, currentEnvironmentId, currentMachine) {
         val ws = workspaceFlow?.value
         val meta = metadataFlow?.value.orEmpty()
-        targets.map { resolveTurnThreadCardPresentation(it, ws, meta, currentEnvironmentId) }
+        targets.map { resolveTurnThreadCardPresentation(it, ws, meta, currentEnvironmentId, currentMachine) }
     }
-    val presentationsFlow = remember(targets, workspaceFlow, metadataFlow, currentEnvironmentId) {
+    val presentationsFlow = remember(targets, workspaceFlow, metadataFlow, currentEnvironmentId, currentMachine) {
         val wsFlow = workspaceFlow ?: EmptyTurnCardWorkspaceFlow
         val metaFlow = metadataFlow ?: EmptyTurnCardMetadataFlow
         combine(wsFlow, metaFlow) { ws, meta ->
-            targets.map { resolveTurnThreadCardPresentation(it, ws, meta, currentEnvironmentId) }
+            targets.map { resolveTurnThreadCardPresentation(it, ws, meta, currentEnvironmentId, currentMachine) }
         }.distinctUntilChanged()
     }
     val presentations by presentationsFlow.collectAsStateWithLifecycle(initialValue = initialPresentations)
@@ -98,11 +101,12 @@ internal fun TurnThreadCardsView(
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         shown.forEach { presentation ->
-            TurnThreadCardItem(
-                presentation = presentation,
-                colors = colors,
-                onOpenThread = onOpenThread,
-            )
+            val bot = presentation.bot
+            if (bot != null) {
+                TurnBotCardItem(runId, bot, presentation, crossThreadOpen(bot, presentation.openTargetId, onOpenBot, onOpenThread))
+            } else {
+                TurnThreadCardItem(presentation = presentation, colors = colors, onOpenThread = onOpenThread)
+            }
         }
         if (hidden > 0) {
             Text(
@@ -115,6 +119,40 @@ internal fun TurnThreadCardsView(
                     .padding(horizontal = 8.dp, vertical = 4.dp),
             )
         }
+    }
+}
+
+/** A bot the turn wrote to: its face, its name and what it was told. */
+@Composable
+private fun TurnBotCardItem(
+    runId: String,
+    bot: CrossThreadBot,
+    presentation: TurnThreadCardPresentation,
+    onOpen: (() -> Unit)?,
+) {
+    val isSend = presentation.target.via == TurnThreadCardVia.SEND
+    val fallback = stringResource(if (isSend) R.string.turn_thread_card_messaged else R.string.turn_thread_card_started)
+    val said = presentation.messagePreview ?: fallback
+    CrossThreadRow(
+        key = "$runId:${presentation.target.nodeId.orEmpty()}:${presentation.target.threadId}",
+        bot = bot,
+        title = if (isSend) stringResource(R.string.b27_cross_thread_sent_to, bot.name) else bot.name,
+        machine = presentation.hostLabel,
+        preview = said,
+        // Beside a bot only what is unusual shows: one that finished or has nothing to do says nothing.
+        status = when (presentation.status) {
+            TurnThreadCardStatus.WORKING -> stringResource(R.string.turn_thread_card_status_working)
+            TurnThreadCardStatus.WAITING -> stringResource(R.string.b27_cross_thread_needs_you)
+            TurnThreadCardStatus.FAILED -> stringResource(R.string.turn_thread_card_status_failed)
+            TurnThreadCardStatus.DONE, TurnThreadCardStatus.IDLE, null -> null
+        },
+        onOpen = onOpen,
+    ) {
+        Text(
+            text = presentation.target.messagePreview ?: fallback,
+            style = MaterialTheme.typography.bodyMedium,
+            color = GoatTheme.colors.foreground,
+        )
     }
 }
 
@@ -136,11 +174,18 @@ private fun TurnThreadCardItem(
             R.string.turn_thread_card_started
         },
     )
+    // A thread whose title nothing here knows is told apart by what was said to it.
+    val title = if (presentation.isTitleKnown || presentation.childKind == ThreadChildKind.SUBAGENT) {
+        presentation.title
+    } else {
+        stringResource(R.string.b23t_another_thread)
+    }
+    // A card for a message says what was sent; one for a thread this turn started says where that thread is now.
+    val excerpt = presentation.messagePreview.takeIf { presentation.target.via == TurnThreadCardVia.SEND } ?: presentation.detailExcerpt
     val detailLine = when {
         presentation.isDeleted -> stringResource(R.string.turn_thread_card_deleted)
-        !presentation.detailExcerpt.isNullOrBlank() && !presentation.hostLabel.isNullOrBlank() ->
-            "${presentation.hostLabel} · ${presentation.detailExcerpt}"
-        !presentation.detailExcerpt.isNullOrBlank() -> presentation.detailExcerpt
+        !excerpt.isNullOrBlank() && !presentation.hostLabel.isNullOrBlank() -> "${presentation.hostLabel} · $excerpt"
+        !excerpt.isNullOrBlank() -> excerpt
         presentation.openTargetId == null && !presentation.hostLabel.isNullOrBlank() ->
             stringResource(R.string.turn_thread_card_on_host, presentation.hostLabel)
         !presentation.hostLabel.isNullOrBlank() -> "${presentation.hostLabel} · $startedFallback"
@@ -183,9 +228,10 @@ private fun TurnThreadCardItem(
             )
             .semantics(mergeDescendants = true) {
                 contentDescription = buildString {
-                    append(presentation.title)
+                    append(title)
                     if (statusLabel != null) append(", $statusLabel")
                     if (!presentation.hostLabel.isNullOrBlank()) append(", ${presentation.hostLabel}")
+                    if (!excerpt.isNullOrBlank()) append(", $excerpt")
                 }
             },
     ) {
@@ -216,7 +262,7 @@ private fun TurnThreadCardItem(
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 Text(
-                    text = presentation.title,
+                    text = title,
                     style = ThreadWorkLogMetrics.LabelStyle.copy(fontWeight = FontWeight.Medium),
                     color = colors.foreground,
                     maxLines = 1,

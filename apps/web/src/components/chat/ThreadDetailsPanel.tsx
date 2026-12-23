@@ -1,6 +1,6 @@
 import { ThreadDetailsLimits } from "./ThreadDetailsLimits";
 import { scopeProjectRef } from "@goat2/client/scoped-refs";
-import { isScratchProject } from "@goat2/client-runtime/state/project-paths";
+import { isScratchProject } from "@goat2/client/project-paths";
 import {
   useProject,
   useQuietThreadProjection,
@@ -17,7 +17,7 @@ import type {
   ThreadId,
 } from "@goat2/contracts";
 
-import { deriveCloudTaskState } from "@goat2/client-runtime/state/cloud-task";
+import { deriveCloudTaskState } from "@goat2/client/runtime/state/cloudTask";
 import { useAtomValue } from "@effect/atom-react";
 import { type DraftId, useComposerDraftStore } from "../../composerDraftStore";
 import { serverEnvironment } from "../../state/server";

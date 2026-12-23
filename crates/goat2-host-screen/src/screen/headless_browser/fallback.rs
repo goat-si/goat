@@ -265,6 +265,8 @@ impl FallbackTabPort {
         }
         if let Some(headless) = &self.headless {
             headless.set_browser_policy(policy).await;
+            drop(sent);
+            self.recheck_headless(agent_access).await;
         }
     }
 
@@ -313,6 +315,9 @@ impl FallbackTabPort {
     pub async fn shutdown(&self) {
         if let Some(headless) = &self.headless {
             headless.shutdown().await;
+            for tab in self.desktop.all_headless_tabs() {
+                self.desktop.tab_closed(&tab, false);
+            }
         }
     }
 
@@ -325,7 +330,7 @@ impl FallbackTabPort {
         let thread_key = self.desktop.thread_key(thread)?;
         // Desktop relay tracks live owners + closes authoritatively when attached.
         if self.desktop_ready() {
-            let (owners, _) = self.desktop.watch_owners(thread);
+            let owners = self.desktop.desktop_tabs(thread);
             let matched = if let Some(wanted) = tab_id {
                 owners
                     .into_iter()
@@ -344,8 +349,18 @@ impl FallbackTabPort {
             .tab_owners
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .resolve_for_thread(thread_key.as_str(), tab_id)?;
-        let (resolved_tab_id, record) = found;
+            .resolve_for_thread(thread_key.as_str(), tab_id);
+        let Some((resolved_tab_id, record)) = found else {
+            // A live view that lost the tab for a moment forgot its browser; the list still has it.
+            if self.headless.as_ref().is_none_or(|h| h.is_closed()) {
+                return None;
+            }
+            let open = self.desktop.headless_tabs(thread).into_iter();
+            return open
+                .filter(|entry| tab_id.is_none_or(|id| entry.tab_ref.tab_id.as_str() == id))
+                .max_by_key(|entry| entry.sequence)
+                .map(|entry| entry.tab_ref);
+        };
         match record.backend {
             TabBackend::Desktop if !self.desktop_ready() => return None,
             TabBackend::Headless if self.headless.as_ref().is_none_or(|h| h.is_closed()) => {
@@ -382,7 +397,7 @@ impl FallbackTabPort {
         }
         let names = |recorded: &str| bare_tab_id(recorded).as_deref() == Some(tab_id);
         if self.desktop_ready() {
-            let (owners, _) = self.desktop.watch_owners(thread);
+            let owners = self.desktop.desktop_tabs(thread);
             if let Some(entry) = owners
                 .into_iter()
                 .find(|entry| !entry.closed && names(entry.tab_ref.tab_id.as_str()))
@@ -413,7 +428,7 @@ impl FallbackTabPort {
         let names =
             |recorded: &str| recorded == tab_id || bare_tab_id(recorded).as_deref() == Some(tab_id);
         if !self.desktop_ready() {
-            let (owners, _) = self.desktop.watch_owners(thread);
+            let owners = self.desktop.desktop_tabs(thread);
             if owners
                 .iter()
                 .any(|entry| !entry.closed && names(entry.tab_ref.tab_id.as_str()))
@@ -439,6 +454,13 @@ fn bare_tab_id(recorded: &str) -> Option<String> {
 }
 
 impl FallbackTabPort {
+    /// A person closed a tab this host no longer resolves (exact or bare id, as [Self::resolve_closable_tab]).
+    pub fn note_tab_gone(&self, thread: &ThreadId, tab_id: &str) {
+        self.desktop.announce_closed(thread, |recorded| {
+            recorded == tab_id || bare_tab_id(recorded).as_deref() == Some(tab_id)
+        });
+    }
+
     /// Subscribes to desktop tab owner/close events for immediate live-view gate fencing.
     pub fn subscribe_desktop_owners(
         &self,
@@ -529,6 +551,7 @@ impl TabPort for FallbackTabPort {
                 receipt: None,
             });
         }
+        let note = self.list_note(thread, &request);
         let is_close = matches!(request, ScreenTabRequest::Close { .. });
         let tracks_tab = matches!(
             request,
@@ -565,7 +588,11 @@ impl TabPort for FallbackTabPort {
                     }
                 }
                 None => {
-                    if self.desktop_ready() {
+                    let listed =
+                        request_tab(&request).and_then(|tab| self.desktop.listed_as_headless(tab));
+                    if listed == Some(true) && self.headless.is_some() {
+                        TabBackend::Headless
+                    } else if self.desktop_ready() {
                         TabBackend::Desktop
                     } else if self.headless.is_some() {
                         TabBackend::Headless
@@ -633,6 +660,8 @@ impl TabPort for FallbackTabPort {
                     .forget(key);
             }
         }
+        self.note_answer(thread, &thread_key, backend, note, &sent, deadline)
+            .await;
 
         sent
     }

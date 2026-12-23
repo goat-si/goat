@@ -118,6 +118,7 @@ fn all_privileged_peer_rpc_requests(cwd: &str) -> Vec<(&'static str, PeerRpcRequ
                 PeerRpcBody::UiThreadControl {
                     frame: ui_thread_control_frame,
                     from_phone: false,
+                    device: None,
                 },
             ),
         ),
@@ -306,6 +307,20 @@ fn all_privileged_peer_rpc_requests(cwd: &str) -> Vec<(&'static str, PeerRpcRequ
                     instance_id: ProviderInstanceId::from("codex"),
                     enabled: Some(true),
                     code_mode: None,
+                },
+            ),
+        ),
+        (
+            "ui_patch_provider_accounts",
+            PeerRpcRequest::new(
+                "req-ui-patch-accounts",
+                PeerRpcBody::UiPatchProviderAccounts {
+                    client_request_id: "cid-patch-accounts".into(),
+                    driver: "codex".into(),
+                    edit: goat2_contracts::ProviderAccountEdit::SetPaused {
+                        instance_id: ProviderInstanceId::from("codex"),
+                        paused: true,
+                    },
                 },
             ),
         ),
@@ -653,6 +668,7 @@ async fn peer_rpc_handoff_take_over_and_remote_cua_enforce_acl_and_execute() {
                     PeerRpcBody::UiThreadControl {
                         frame: frame.clone(),
                         from_phone: false,
+                        device: None,
                     },
                 ),
                 Some(&access),
@@ -679,6 +695,7 @@ async fn peer_rpc_handoff_take_over_and_remote_cua_enforce_acl_and_execute() {
             PeerRpcBody::UiThreadControl {
                 frame: take_over_frame.clone(),
                 from_phone: false,
+                device: None,
             },
         ),
         Some(&access),
@@ -714,6 +731,7 @@ async fn peer_rpc_handoff_take_over_and_remote_cua_enforce_acl_and_execute() {
             PeerRpcBody::UiThreadControl {
                 frame: stop_frame.clone(),
                 from_phone: false,
+                device: None,
             },
         ),
         Some(&access),
@@ -742,6 +760,7 @@ async fn peer_rpc_handoff_take_over_and_remote_cua_enforce_acl_and_execute() {
             PeerRpcBody::UiThreadControl {
                 frame: resume_frame.clone(),
                 from_phone: false,
+                device: None,
             },
         ),
         Some(&access),
@@ -1054,12 +1073,12 @@ async fn ui_thread_control_forwards_send_input_with_context_records_and_model_ov
         node_id: RECEIVER_ID.into(),
         name: "cc-09".into(),
     };
-    let sample_context = vec![ComposerContextRecord::Thread {
-        mention_id: "m_1".into(),
-        thread_id: thread_id.as_str().to_owned(),
-        title: Some("Remote thread".into()),
-        machine: Some(remote_machine.clone()),
-    }];
+    let sample_context = vec![ComposerContextRecord::thread(
+        "m_1",
+        thread_id.as_str().to_owned(),
+        Some("Remote thread"),
+        Some(remote_machine.clone()),
+    )];
     let sample_override = Box::new(ReplyModelOverride {
         selection: ModelSelection {
             instance_id: "fake".into(),

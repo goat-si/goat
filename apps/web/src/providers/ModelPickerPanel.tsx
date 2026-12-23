@@ -4,11 +4,15 @@
 // the only raised card: a borderless search line, the model list (the selected model reads as a tonal row with a heavier
 // name, no check mark; a star shows on hover and stays when starred) and a 36px footer where speed and every other
 // option are dropdowns. Right, on the tray itself, the vertical effort fader with the Persistent (∞) switch on top.
+// A provider with several accounts is one rail icon: the list header switches between them (AccountSwitcher.tsx), and a
+// bar under the footer says when the chosen model runs on another account than the default.
 // A provider that needs you says what is missing above its dimmed list, with one button (ModelPickerSetup.tsx).
+import "../i18n/groups/providers.ts";
 import { useRef, useState, type ReactNode } from "react";
 import { useWebT } from "../i18n/index.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { HintTooltip } from "../HintTooltip.tsx";
+import { useMinuteNow } from "../mux/minuteNow.ts";
 import { favoriteKey, toggleFavorite, useFavorites } from "./favorites.ts";
 import { canOpenProviders, openProviders } from "./navigation.ts";
 import type { MachineRef } from "@goat2/contracts-rs";
@@ -18,8 +22,11 @@ import type { ServerProviderEntry, ServerProviderModel } from "./wire.ts";
 import { findCatalogModel, type Selection } from "./defaultSelection.ts";
 import { FAINT, INK, MUTED, Logo, text } from "./ui.tsx";
 import { lockedProviderReason, matchesProviderLock, type ProviderLock } from "./lock.ts";
-import { useProviderOrder } from "./providerOrder.ts";
+import { useAccountView, useProviderOrder } from "./providerOrder.ts";
 import { ModelCapabilityPills, ProviderLoginBadge, translateTrait } from "./ModelCatalogBadges.tsx";
+import { localizeHostError } from "../i18n/hostErrors";
+import { accountGroupKey, accountsOf, isPaused, refusesWork, usesApiKey } from "./accounts.ts";
+import { AccountMenu, AccountOverrideBar, AccountSwitcherPill, useAccountName, type AccountScope } from "./AccountSwitcher.tsx";
 import { NoProvidersPanel } from "./ModelPickerNoProviders.tsx";
 import type { PersistenceChoice } from "./PersistenceToggle.tsx";
 import { applyOption, applySpeed, persisted, remainingOptions, resolveEffortTrack, resolveSpeed } from "./effortModel.ts";
@@ -38,7 +45,8 @@ const GENERIC_DEFAULT = /^(standard|default|normal|none|auto)$/i;
  * Opens on the currently selected model's provider tab without auto-focusing Search; picking a model keeps the panel
  * open so effort, speed and options follow it.
  */
-export function ModelPicker({ entries, loaded = true, selection, activeSelection, width, onPick, onClose, locked = null, switchingStopsTurn = false, remote = false, machine = null, onOpenProviders, persistence }: {
+export function ModelPicker({ entries, loaded = true, selection, activeSelection, width, onPick, onClose, locked = null, switchingStopsTurn = false, remote = false, machine = null, onOpenProviders, persistence, accountScope = "here" }: {
+  accountScope?: AccountScope;
   persistence?: PersistenceChoice | undefined;
   /** The list came from another machine (its name may be unknown). */
   remote?: boolean;
@@ -67,29 +75,48 @@ export function ModelPicker({ entries, loaded = true, selection, activeSelection
   const favorites = useFavorites();
   const favoriteSet = new Set(favorites);
   // goat-si/goat#4257: the rail lists providers in the person's order from Settings > Providers (this machine's).
-  const providerOrder = useProviderOrder({ scoped: false }).order;
+  const savedOrder = useProviderOrder({ scoped: false });
+  const providerOrder = savedOrder.order;
+  // Accounts: one rail icon per driver, numbered and defaulted as the machine that owns them says. When it is not known
+  // which machine that is, they keep their built-in order and offer no "Set default".
+  const { view: accountView, setDefault: saveDefault } = useAccountView({ elsewhere: remote || machine !== null, machine });
   // Providers ruled out by a started thread's lock sort last and stay disabled with a clear reason.
-  const added = addedProviders(entries, [], [], providerOrder).filter((e) => e.enabled);
+  const added = addedProviders(entries, [], [], providerOrder).filter((e) => e.enabled && (e.instanceId === selection.instanceId || !isPaused(e, accountView)));
   const providers = [...added.filter((e) => matchesProviderLock(e, locked)), ...added.filter((e) => !matchesProviderLock(e, locked))];
+  const accountName = useAccountName();
+  const now = useMinuteNow();
+  // The account whose list shows in each group, once the person switched it here.
+  const [viewed, setViewed] = useState<Readonly<Record<string, string>>>({});
+  const [accountMenu, setAccountMenu] = useState(false);
+  const accountPill = useRef<HTMLButtonElement>(null);
+  const groups = [...new Set(providers.map(accountGroupKey))].flatMap((key) => {
+    const first = providers.find((p) => accountGroupKey(p) === key);
+    if (!first) return [];
+    const accounts = accountsOf(entries, first, accountView);
+    const on = accounts.filter((a) => a.enabled && (a.instanceId === selection.instanceId || !isPaused(a, accountView)));
+    const shown = on.find((a) => a.instanceId === viewed[key]) ?? on.find((a) => a.instanceId === selection.instanceId) ?? on[0] ?? first;
+    return [{ key, accounts, shown }];
+  });
+  const groupOf = (instanceId: string) => groups.find((g) => g.accounts.some((a) => a.instanceId === instanceId));
   const [query, setQuery] = useState("");
   const q = query.trim().toLowerCase();
   // #5664: no provider is on, so there is nothing to pick yet: the list says so (ModelPickerNoProviders.tsx). A list that
   // has not arrived says it is loading instead.
   const noProviders = providers.length === 0 && !q;
   // Default to the currently selected model's provider, falling back to first unlocked provider or Favorites.
-  const defaultTab = providers.some((p) => p.instanceId === selection.instanceId && matchesProviderLock(p, locked))
-    ? selection.instanceId
-    : (providers.find((p) => matchesProviderLock(p, locked))?.instanceId ?? "favorites");
+  const defaultTab = groups.find((g) => g.accounts.some((a) => a.enabled && a.instanceId === selection.instanceId) && matchesProviderLock(g.shown, locked))?.key
+    ?? groups.find((g) => matchesProviderLock(g.shown, locked))?.key ?? "favorites";
   const [selectedTab, setSelectedTab] = useState<string | null>(null);
   const active =
     selectedTab === "favorites"
       ? "favorites"
-      : selectedTab !== null && providers.some((p) => p.instanceId === selectedTab && (matchesProviderLock(p, locked) || needsYou(p) !== null))
+      : selectedTab !== null && groups.some((g) => g.key === selectedTab && (matchesProviderLock(g.shown, locked) || needsYou(g.shown) !== null))
         ? selectedTab
         : defaultTab;
   const scroller = useRef<HTMLDivElement>(null);
   const selectTab = (key: string) => {
     if (query) setQuery("");
+    setAccountMenu(false);
     setSelectedTab(key);
     if (scroller.current) scroller.current.scrollTop = 0;
   };
@@ -135,9 +162,10 @@ export function ModelPicker({ entries, loaded = true, selection, activeSelection
     sections.push({ key: "favorites", title: t("providers.modelChip.favorites"), entry: null, need: null, handoffHint: false, rows: favRows });
   } else {
     // Per-provider single-tab view: render ONLY the selected provider (never concatenate other providers below it).
-    const p = providers.find((x) => x.instanceId === active);
-    if (p) {
-      sections.push({ key: p.instanceId, title: title(p), entry: p, need: needsYou(p), handoffHint: switchesProviderWithHandoff(p), rows: sortStarredFirst(p, p.probe.models) });
+    const group = groups.find((g) => g.key === active);
+    const p = group?.shown;
+    if (group && p) {
+      sections.push({ key: p.instanceId, title: group.accounts.length > 1 ? titleParts(p).name : title(p), entry: p, need: needsYou(p), handoffHint: switchesProviderWithHandoff(p), rows: sortStarredFirst(p, p.probe.models) });
     }
   }
 
@@ -166,6 +194,37 @@ export function ModelPicker({ entries, loaded = true, selection, activeSelection
     // A model with a Fast switch goes out with Fast stated, as the chip shows it (v1 withImplicitFastModeDefault).
     onPick(persisted({ instanceId: entry.instanceId, model: model.slug }, model));
   };
+  // The same model on another account of the same provider; that account's default model when it does not have this one.
+  const onAccount = (entry: ServerProviderEntry): Selection | null => {
+    const same = findCatalogModel(entry.probe.models, selection.model);
+    const model = same ?? entry.probe.models.find((m) => m.isDefault) ?? entry.probe.models[0];
+    if (!model || needsYou(entry) !== null || refusesWork(entry, accountView)) return null;
+    return persisted({ instanceId: entry.instanceId, model: model.slug, ...(same && selection.options?.length ? { options: selection.options } : {}) }, model);
+  };
+  const activeGroup = !q && active !== "favorites" ? groups.find((g) => g.key === active) : undefined;
+  const switchAccount = (key: string, entry: ServerProviderEntry) => {
+    setViewed((v) => ({ ...v, [key]: entry.instanceId }));
+    setAccountMenu(false);
+    accountPill.current?.focus();
+    // Another provider's accounts only change which list shows; picking a model there moves the thread.
+    if (groupOf(selection.instanceId)?.key !== key || entry.instanceId === selection.instanceId) return;
+    const next = onAccount(entry);
+    if (next) onPick(next);
+  };
+  const [orderError, setOrderError] = useState<string | null>(null);
+  const setDefault = saveDefault === null ? null : (entry: ServerProviderEntry) => {
+    setOrderError(null);
+    void saveDefault(entries, entry).then(setOrderError);
+  };
+  // The bar goes with its own buttons, so the focus moves to the switcher, or to the search where no switcher shows.
+  const searchInput = useRef<HTMLInputElement>(null);
+  const leaveBar = () => (accountPill.current ?? searchInput.current)?.focus();
+  // The bar shows only while the chosen model runs on an account other than the default.
+  const chosenGroup = groupOf(selection.instanceId);
+  const chosenAt = chosenGroup ? chosenGroup.accounts.findIndex((a) => a.instanceId === selection.instanceId) : -1;
+  const chosenAccount = chosenGroup && chosenAt > 0 ? chosenGroup.accounts[chosenAt] : undefined;
+  const defaultAccount = chosenGroup?.accounts[0];
+  const revertTo = defaultAccount ? onAccount(defaultAccount) : null;
   const headerStyle = { ...text(12, FAINT, 500), letterSpacing: "0.02em", lineHeight: "16px" } as const;
   const footerSpeed = resolveSpeed(selection, current);
   const footerOptions = remainingOptions(selection, current);
@@ -175,15 +234,18 @@ export function ModelPicker({ entries, loaded = true, selection, activeSelection
         <div data-model-rail-scroll="">
           <RailButton label={t("providers.modelChip.favorites")} active={!q && active === "favorites"} onClick={() => selectTab("favorites")}><Star filled={!q && active === "favorites"} size={14} /></RailButton>
           <div data-model-rail-sep="" aria-hidden="true" />
-          {providers.map((p) => (
+          {groups.map(({ key, accounts, shown: p }) => {
+            const name = accounts.length > 1 ? titleParts(p).name : title(p);
+            return (
             // v1 ModelPickerSidebar.tsx:149-155: an unavailable provider says why first, then a locked-out one gives the lock's reason.
-            <RailButton key={p.instanceId} railId={p.instanceId} label={needsYou(p) ? t("providers.modelChip.needsYouLabel", { name: title(p) }) : matchesProviderLock(p, locked) ? title(p) : lockedProviderReason(p, locked)}
-              active={!q && active === p.instanceId} onClick={() => selectTab(p.instanceId)}
+            <RailButton key={key} railId={key} label={needsYou(p) ? t("providers.modelChip.needsYouLabel", { name }) : matchesProviderLock(p, locked) ? name : lockedProviderReason(p, locked)}
+              active={!q && active === key} onClick={() => selectTab(key)}
               need={needsYou(p)} lockedOut={!matchesProviderLock(p, locked)}
               description={needsYou(p) && !matchesProviderLock(p, locked) ? lockedProviderReason(p, locked) : undefined}>
               <Logo icon={iconOf(p)} size={15} />
             </RailButton>
-          ))}
+            );
+          })}
         </div>
         {!remote && canOpenProviders() && <RailButton label={t("providers.addProvider")} active={false} add onClick={() => leaveFor({ view: "add" })}>
           <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.2v9.6M3.2 8h9.6" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" /></svg>
@@ -192,16 +254,19 @@ export function ModelPicker({ entries, loaded = true, selection, activeSelection
       <div data-model-hero="">
         <label data-model-search="">
           <svg width="13" height="13" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7.2" cy="7.2" r="4.8" fill="none" stroke="currentColor" strokeWidth="1.5" /><path d="m11 11 3 3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" /></svg>
-          <input aria-label={t("providers.modelChip.searchModels")} placeholder={t("providers.modelChip.searchModels")} value={query}
+          <input ref={searchInput} aria-label={t("providers.modelChip.searchModels")} placeholder={t("providers.modelChip.searchModels")} value={query}
             onChange={(e) => { setQuery(e.target.value); if (scroller.current) scroller.current.scrollTop = 0; }} />
         </label>
         <div ref={scroller} data-model-list="">
           {sections.map((s) => (
-            <div key={s.key} role="group" aria-label={s.title} data-model-section={s.key}>
+            // One section per provider, whichever of its accounts shows: the switcher in it keeps the focus.
+            <div key={activeGroup?.key ?? s.key} role="group" aria-label={s.title} data-model-section={s.key}>
               <div style={{ paddingBottom: 3, paddingInline: 8, paddingTop: 7 }}>
                 <div style={{ alignItems: "center", display: "flex", gap: 6, justifyContent: "space-between" }}>
                   <div style={headerStyle}>{s.title}</div>
-                  {s.entry && !s.need ? <ProviderLoginBadge entry={s.entry} /> : null}
+                  {activeGroup && activeGroup.accounts.length > 1 && s.entry ? (
+                    <AccountSwitcherPill account={s.entry} view={accountView} position={activeGroup.accounts.indexOf(s.entry) + 1} open={accountMenu} now={now} buttonRef={accountPill} onToggle={() => setAccountMenu((o) => !o)} />
+                  ) : s.entry && !s.need ? <ProviderLoginBadge entry={s.entry} /> : null}
                 </div>
                 {s.handoffHint ? (
                   <div data-handoff-hint="" style={{ ...text(12, FAINT), marginTop: 2 }}>
@@ -247,6 +312,7 @@ export function ModelPicker({ entries, loaded = true, selection, activeSelection
               </div>
             </div>
           ))}
+          {orderError ? <div role="alert" style={{ ...text(12, "var(--signal-danger)"), padding: "4px 9px" }}>{t("providers.order.saveFailed", { error: localizeHostError(orderError) })}</div> : null}
           {noProviders ? (loaded ? <NoProvidersPanel remote={remote} onAdd={canOpenProviders() ? () => leaveFor({ view: "add" }) : null} /> : <div data-providers-loading="" style={{ ...text(12, FAINT), padding: "8px 9px" }}>{t("providers.modelChip.loading")}</div>) : sections.length === 0 ? <div style={{ ...text(12, FAINT), padding: "8px 9px" }}>{q ? t("providers.modelChip.noMatch") : t("providers.modelChip.starHint")}</div> : null}
         </div>
         <div data-model-footer="">
@@ -275,6 +341,16 @@ export function ModelPicker({ entries, loaded = true, selection, activeSelection
             })}
           </div>
         </div>
+        {chosenAccount ? (
+          <AccountOverrideBar name={accountName(chosenAccount, chosenAt + 1)} scope={accountScope}
+            onSaveDefault={setDefault && !isPaused(chosenAccount, accountView) && !usesApiKey(chosenAccount) ? () => { leaveBar(); setDefault(chosenAccount); } : null}
+            onRevert={revertTo && chosenGroup ? () => { leaveBar(); setViewed((v) => ({ ...v, [chosenGroup.key]: revertTo.instanceId })); onPick(revertTo); } : null} />
+        ) : null}
+        {accountMenu && activeGroup && activeGroup.accounts.length > 1 ? (
+          <AccountMenu accounts={activeGroup.accounts} view={accountView} active={activeGroup.shown.instanceId} now={now} buttonRef={accountPill}
+            onPick={(entry) => switchAccount(activeGroup.key, entry)} onSetDefault={setDefault}
+            onClose={(refocus) => { setAccountMenu(false); if (refocus) accountPill.current?.focus(); }} />
+        ) : null}
       </div>
       <EffortFaderColumn selection={selection} model={current} persistence={persistence} onPick={onPick} />
     </div>

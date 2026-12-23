@@ -54,7 +54,7 @@ extension GoatBotChatView {
         if !scrollTracker.anchor.isFollowingBottom,
            let match = GoatBotFindRevealCoordinator.resolveRowID(requestedID: findRevealTargetID, rows: viewModel.rows)
         {
-            proxy.scrollTo(match, anchor: .center)
+            proxy.scrollTo(viewModel.listItemID(for: match), anchor: .center)
             return
         }
         anchorToBottom(proxy: proxy)
@@ -80,13 +80,14 @@ extension GoatBotChatView {
             requestedID: findRevealTargetID,
             rows: viewModel.rows
         ) else { return }
+        viewModel.openWorkResult(rowID: targetID)
         scrollTracker.cancelPendingScroll()
         scrollTracker.cancelDisclosureSettle()
         let jumpGen = scrollTracker.anchor.beginProgrammaticJump()
         if isFollowingBottom { isFollowingBottom = false }
         viewModel.handleFeedScrollPosition(atEnd: false)
         withAnimation(.easeOut(duration: 0.22)) {
-            proxy.scrollTo(targetID, anchor: .center)
+            proxy.scrollTo(viewModel.listItemID(for: targetID), anchor: .center)
         }
         scrollTracker.disclosureSettleTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(260))
@@ -140,14 +141,7 @@ extension GoatBotChatView {
     func feedStack(width: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             if viewModel.rows.isEmpty, viewModel.loadPhase == .loaded, let bot = viewModel.bot {
-                GoatBotEmptyChatView(
-                    botName: bot.name,
-                    isConnected: bot.isConnected,
-                    isMember: !bot.isMain,
-                    canSend: viewModel.chatCanSend
-                ) { draft in
-                    viewModel.applyStarterDraft(draft)
-                }
+                GoatBotEmptyChatView(viewModel: viewModel, bot: bot)
             } else {
                 GoatBotChatFeedContent(
                     viewModel: viewModel,

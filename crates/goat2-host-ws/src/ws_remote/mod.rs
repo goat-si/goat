@@ -1,7 +1,9 @@
 //! Host-side peer WebSocket frame executors moved up out of `goat2-host-core` (P16-1 C1.3).
 
 use async_trait::async_trait;
-use goat2_contracts::{ClientFrame, CommandError, ProviderCodeMode, ProviderInstanceId, ThreadId};
+use goat2_contracts::{
+    ClientFrame, CommandError, ProviderAccountEdit, ProviderCodeMode, ProviderInstanceId, ThreadId,
+};
 use goat2_host_core::core::Host;
 use goat2_host_core::ws::WsRemoteSurface;
 use serde_json::Value;
@@ -79,5 +81,16 @@ impl WsRemoteSurface for WsRemoteDispatch {
             code_mode,
         )
         .await
+    }
+
+    async fn execute_peer_patch_provider_accounts(
+        &self,
+        host: &Host,
+        client_request_id: String,
+        driver: String,
+        edit: ProviderAccountEdit,
+    ) -> Result<Value, CommandError> {
+        remote_settings::execute_peer_patch_provider_accounts(host, client_request_id, driver, edit)
+            .await
     }
 }

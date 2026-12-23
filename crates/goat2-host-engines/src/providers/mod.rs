@@ -150,6 +150,10 @@ fn short_secret(name: &str, value: &str) -> Option<String> {
     })
 }
 
+pub mod account_edit;
+pub mod account_health;
+mod account_select;
+pub mod account_start;
 mod auth;
 pub mod binary_identity;
 pub mod bot_api_confined;
@@ -166,13 +170,12 @@ mod refresh;
 pub mod routes;
 mod secrets_wal;
 pub mod settings;
+mod sign_in_check;
 use secrets_wal::{SECRETS_WAL_FILE, SecretsWal, recover_secrets_wal, sha256_hex};
 mod usage;
 mod usage_account;
 pub mod usage_ledger;
 pub mod workspace;
-use workspace::{WorkspaceInventory, merge_workspace};
-
 use auth::{idle_auth, valid_sign_in_url};
 use instances::{
     is_secret_config_storage_key, merged_config, partition_instance_secrets, prepare_home, save,
@@ -181,6 +184,7 @@ use launch::plan_mode_support;
 pub use lifecycle::SetupRefusal;
 use refresh::{is_timed_out_marker, row_skills, unknown_auth};
 use usage::{forget_usage, wire_usage_in};
+use workspace::{WorkspaceInventory, merge_workspace};
 
 pub(crate) use instances::secret_config_storage_key;
 pub use instances::valid_instance_id;
@@ -449,6 +453,8 @@ pub struct State {
     /// that named that email, kept until the account may change ([forget_usage]) or a probe names
     /// another email, so a later probe that omits or adds the workspace never re-keys the row.
     usage_scopes: HashMap<String, usage_account::Scope>,
+    /// Cooldowns and closed sign-ins per account ([account_health]), kept across a restart.
+    health: account_health::CooldownBook,
     /// Per-instance generation, bumped by a settings change and by the start of each refresh: a
     /// probe result is applied only if its instance's generation did not move meanwhile.
     #[doc(hidden)]
@@ -475,6 +481,7 @@ pub struct State {
     /// Sign-in flows `(instance_id, flow_id)` currently executing `auth_complete` (enforces
     /// single-completion admission across manual paste and automatic loopback relay).
     auth_completing: std::collections::HashSet<(String, String)>,
+    sign_in_checks: sign_in_check::SignInChecks,
     /// Instances whose external account switch/sign-out still has sessions that failed to stop
     /// before deadline: keeps admission blocked and retries session recycling on subsequent probes.
     pending_session_recycle: std::collections::HashSet<String>,
@@ -543,6 +550,10 @@ pub struct Providers {
     removing: Mutex<std::collections::HashSet<String>>,
     /// Host settings store attached on startup for live `allowedModelProviders` enforcement.
     settings: OnceLock<Arc<goat2_host_kit::settings::SettingsStore>>,
+    /// The revision of [State::health] on disk; held across its save.
+    health_saved: Mutex<u64>,
+    /// Accounts each running search for an open one already visited.
+    walk_cuts: Mutex<account_health::WalkCuts>,
     /// Host-side Codex hooks cache, single-flight table, and per-home write locks.
     codex_hooks: Arc<codex_hooks::CodexHooksState>,
     /// Background catalog auto-refresh loop state and shutdown signal.
@@ -652,6 +663,8 @@ impl Providers {
             auth_gates: Mutex::default(),
             removing: Mutex::default(),
             settings: OnceLock::new(),
+            health_saved: Mutex::new(0),
+            walk_cuts: Mutex::default(),
             codex_hooks: Arc::new(codex_hooks::CodexHooksState::default()),
             auto_refresh: refresh::AutoRefreshControl::default(),
             homes: data_dir.join(HOMES),
@@ -673,6 +686,7 @@ impl Providers {
                 routed_usage: HashMap::new(),
                 usage_epochs: HashMap::new(),
                 usage_scopes: HashMap::new(),
+                health: account_select::load(data_dir),
                 gens: HashMap::new(),
                 row_gens: HashMap::new(),
                 ready: false,
@@ -682,6 +696,7 @@ impl Providers {
                 auth_barriers: HashMap::new(),
                 auth_flow_barriers: std::collections::HashSet::new(),
                 auth_completing: std::collections::HashSet::new(),
+                sign_in_checks: sign_in_check::SignInChecks::default(),
                 pending_session_recycle: std::collections::HashSet::new(),
                 secrets_recovery_blocked,
                 catalog_cache: catalog_cache::ProviderCatalogCache::open(data_dir),
@@ -982,15 +997,4 @@ mod model_elsewhere_tests;
 mod deadline_tests;
 
 #[cfg(test)]
-mod price_context_tests {
-    use super::model_price_and_context;
-
-    #[test]
-    fn known_ids_carry_price_and_context_and_unknown_ids_carry_none() {
-        let (price, _) = model_price_and_context("claude-sonnet-4-5@20250929");
-        assert!(price.is_some_and(|usd| usd > 0.0), "dated alias is priced");
-        let (_, ctx) = model_price_and_context("claude-opus-5-5");
-        assert_eq!(ctx, Some(1_000_000));
-        assert_eq!(model_price_and_context("no-such-model-xyz"), (None, None));
-    }
-}
+mod price_context_tests;

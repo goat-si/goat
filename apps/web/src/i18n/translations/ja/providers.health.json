@@ -1,0 +1,16 @@
+{
+  "providers.health.accountDeactivated": "プロバイダーがこのアカウントまたはサブスクリプションを停止しました。",
+  "providers.health.appeal": "異議を申し立てる",
+  "providers.health.atLimit": "上限に到達",
+  "providers.health.billingRefused": "請求上の理由でプロバイダーがリクエストを拒否しました。",
+  "providers.health.creditsActive": "プランの上限を使い切り、追加クレジットを使っています。",
+  "providers.health.creditsProtected": "プランの上限を使い切りました。許可しない限り、追加クレジットのためにこのアカウントが選ばれることはありません。",
+  "providers.health.duplicate": "{account}と同じアカウントでログインしています。",
+  "providers.health.modelLimit": "{model}モデルは上限に達しています。ほかのモデルは使えます。",
+  "providers.health.needsReauth": "プロバイダーがこのログインを受け付けなくなりました。もう一度ログインしてください。",
+  "providers.health.onCredits": "追加クレジット",
+  "providers.health.orgDisabled": "プロバイダーがこのアカウントの組織を無効にしました。",
+  "providers.health.quotaExhausted": "このアカウントの上限を使い切りました。",
+  "providers.health.rateLimited": "プロバイダーがこのアカウントのリクエストを制限しています。",
+  "providers.health.someModelsLimit": "一部のモデルが上限に達しています。ほかのモデルは使えます。"
+}

@@ -100,8 +100,8 @@
     "path": "process.read",
     "hostRoutable": false,
     "name": "goat_process_read",
-    "summary": "Read status and redacted output tail of a background process",
-    "description": "Inspect the current status, exit code, duration, log path, and redacted output tail of a background process started by this thread.",
+    "summary": "Read status and redacted output of a background process",
+    "description": "Inspect the status, exit code, duration, log path, and redacted output (start and end, or the tail with tailBytes) of a background process started by this thread.",
     "effect": "read",
     "requires": "thread",
     "inputSchema": {
@@ -115,7 +115,7 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 65536,
-          "description": "Maximum trailing bytes to return (default 16384, max 65536)."
+          "description": "Return only this many trailing bytes (max 65536). Omitted: start and end within 16384 bytes."
         }
       },
       "required": ["processId"],

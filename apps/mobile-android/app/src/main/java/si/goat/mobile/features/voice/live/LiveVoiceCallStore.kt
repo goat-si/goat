@@ -248,9 +248,13 @@ class LiveVoiceCallStore(
         _notice.value = null
     }
 
-    /** The microphone never stays open in the background. */
+    /** Leaving the app or locking the phone does not hang up. The call goes on without hearing anything until the person returns. */
     override fun onStop(owner: LifecycleOwner) {
-        _call.value?.controller?.stop()
+        _call.value?.controller?.onBackground()
+    }
+
+    override fun onStart(owner: LifecycleOwner) {
+        _call.value?.controller?.onForeground()
     }
 
     /** A computer removed from this phone takes its call and the call's words along. One that is only offline keeps them. */
@@ -275,7 +279,7 @@ class LiveVoiceCallStore(
         controller.snapshot.map { it.sessionState }.distinctUntilChanged().collect { state ->
             val current = _call.value?.takeIf { it.controller === controller } ?: return@collect
             when (state) {
-                // It ended by itself, in the background or on the computer. Its words stay, so it does not just vanish.
+                // It ended by itself, for example on the computer. Its words stay, so it does not just vanish.
                 // A call that never connected has none. Its open card stays, so the person can start it again after
                 // turning the microphone on in Settings.
                 LiveVoiceV2SessionState.IDLE -> if (started && (current.startedAtMs != null || !current.expanded)) hangUp()

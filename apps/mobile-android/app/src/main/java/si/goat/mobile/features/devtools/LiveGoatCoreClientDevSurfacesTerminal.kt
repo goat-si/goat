@@ -1,5 +1,6 @@
 package si.goat.mobile.features.devtools
 
+import si.goat.mobile.features.devtools.terminal.TerminalStrings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import org.json.JSONArray
@@ -17,7 +18,12 @@ import si.goat.mobile.features.devtools.LiveGoatCoreClientDevSurfaces.Companion.
 import si.goat.mobile.features.devtools.LiveGoatCoreClientDevSurfaces.Companion.METHOD_TERMINAL_RESIZE
 import si.goat.mobile.features.devtools.LiveGoatCoreClientDevSurfaces.Companion.TOPIC_SUBSCRIBE_TERMINAL
 import si.goat.mobile.features.devtools.LiveGoatCoreClientDevSurfaces.Companion.chunkTerminalInputUtf16
+import si.goat.mobile.features.devtools.terminal.TerminalKey
+import si.goat.mobile.features.devtools.terminal.connectTerminalFrames
+import si.goat.mobile.features.devtools.terminal.followTerminal
+import si.goat.mobile.features.devtools.terminal.wire
 import si.goat.mobile.features.threads.ThreadsTerminalSummary
+import si.goat.mobile.features.threads.list.decodeRemoteMachineThreadId
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -36,19 +42,24 @@ internal class LiveGoatCoreClientDevSurfacesTerminal(
 ) {
     private data class ActiveTerminalSub(val environmentId: String?, val subId: String)
 
-    private data class SessionRouteContext(
+    /** One terminal, and the connection that reaches its computer. */
+    private class Target(
+        val key: TerminalKey,
         val existing: TerminalSessionItem?,
-        val targetEnv: String?,
         val transportEnv: String?,
         val machineRef: JSONObject?,
-    )
+    ) {
+        val environmentId: String? get() = key.environmentId.ifBlank { null }
+        val rawThreadId: String? get() = existing?.threadId?.ifBlank { null }
+    }
 
-    private val activeTerminalSubs = ConcurrentHashMap<String, ActiveTerminalSub>()
+    private val activeTerminalSubs = ConcurrentHashMap<TerminalKey, ActiveTerminalSub>()
 
     init {
         runtime?.let {
             terminalState.resumeFor = it.frames::terminalResumeFor
             terminalState.connectionTo = { environmentId -> it.attachedSockets[environmentId]?.socketId.orEmpty() }
+            it.connectTerminalFrames(terminalState)
         }
         // Unconfined runs on the frame's own thread, before that connection reads its next frame.
         runtime?.scope?.launch(Dispatchers.Unconfined) {
@@ -60,45 +71,48 @@ internal class LiveGoatCoreClientDevSurfacesTerminal(
         }
     }
 
-    private fun resolveSessionContext(sessionId: String): SessionRouteContext {
-        val existing = terminalState.getSession(sessionId)
-        val targetEnv = existing?.environmentId?.ifBlank { null }
-        val (transportEnv, machineRef) = owner.resolveRoute(targetEnv)
-        return SessionRouteContext(existing, targetEnv, transportEnv, machineRef)
+    /** Null for a bare id that more than one computer uses: a request must not guess which one is meant. */
+    private fun resolveTarget(sessionId: String, environmentId: String? = null): Target? {
+        val named = TerminalKey.parse(sessionId) ?: environmentId?.ifBlank { null }?.let { TerminalKey(it, sessionId) }
+        if (named == null && terminalState.isAmbiguous(sessionId)) return null
+        val existing = terminalState.getSession(named?.address ?: sessionId)
+        val key = named ?: TerminalKey(existing?.environmentId.orEmpty(), sessionId)
+        val (transportEnv, machineRef) = owner.resolveRoute(key.environmentId.ifBlank { null })
+        return Target(key, existing, transportEnv, machineRef)
     }
 
-    private fun unsubscribeTerminalSubscription(sessionId: String) {
-        val existing = activeTerminalSubs.remove(sessionId) ?: return
+    private fun unsubscribeTerminalSubscription(key: TerminalKey) {
+        val existing = activeTerminalSubs.remove(key) ?: return
+        terminalState.routes.release(key, existing.subId)
         val unsub = unsubscribeTopic
         if (unsub != null) unsub(existing.environmentId, existing.subId)
         else runtime?.unsubscribeOnHost(existing.environmentId, existing.subId)
     }
 
-    private fun subscribeTerminalSessionOnHost(
-        sessionId: String,
-        targetEnv: String?,
-        rawThreadId: String?,
-        cols: Int,
-        rows: Int,
-    ): Boolean {
-        unsubscribeTerminalSubscription(sessionId)
-        val (transportEnv, machineRef) = owner.resolveRoute(targetEnv)
+    private fun subscribeTerminalSessionOnHost(target: Target, rawThreadId: String?): Boolean {
+        val key = target.key
+        unsubscribeTerminalSubscription(key)
         val params = JSONObject().apply {
-            put("terminalId", sessionId)
-            put("cols", cols.coerceIn(20, 500))
-            put("rows", rows.coerceIn(5, 200))
+            put("terminalId", key.terminalId)
+            put("cols", (target.existing?.dimensions?.cols ?: DEFAULT_TERMINAL_COLS).coerceIn(20, 500))
+            put("rows", (target.existing?.dimensions?.rows ?: DEFAULT_TERMINAL_ROWS).coerceIn(5, 200))
             put("resizeNotifications", true)
             rawThreadId?.takeIf { it.isNotBlank() }?.let { put("threadId", it) }
-            machineRef?.let { put("machine", it) }
+            target.machineRef?.let { put("machine", it) }
         }
-        val scopeId = "terminal:$sessionId"
-        val withId = subscribeTopicWithId
-        val subId = when {
-            withId != null -> withId(scopeId, transportEnv, TOPIC_SUBSCRIBE_TERMINAL, params)
-            runtime != null -> runtime.subscribeOnHostWithId(scopeId, transportEnv, TOPIC_SUBSCRIBE_TERMINAL, params)
-            else -> if (subscribeTopic(scopeId, transportEnv, TOPIC_SUBSCRIBE_TERMINAL, params)) scopeId else null
+        val subId = if (runtime != null) {
+            runtime.followTerminal(key, target.transportEnv, params)
+        } else {
+            terminalState.resumePosition(key.address)?.let { params.put("after", it.wire()) }
+            terminalState.routes.follow(key, target.transportEnv.orEmpty())
+            val withId = subscribeTopicWithId
+            when {
+                withId != null -> withId(key.scopeId, target.transportEnv, TOPIC_SUBSCRIBE_TERMINAL, params)
+                subscribeTopic(key.scopeId, target.transportEnv, TOPIC_SUBSCRIBE_TERMINAL, params) -> key.scopeId
+                else -> null
+            }.also { if (it != null) terminalState.routes.bind(key, it) else terminalState.routes.release(key, null) }
         } ?: return false
-        activeTerminalSubs[sessionId] = ActiveTerminalSub(transportEnv, subId)
+        activeTerminalSubs[key] = ActiveTerminalSub(target.transportEnv, subId)
         return true
     }
 
@@ -112,6 +126,7 @@ internal class LiveGoatCoreClientDevSurfacesTerminal(
             put("threadId", rawTid)
             machineRef?.let { put("machine", it) }
         }
+        val askedAt = terminalState.closures.now()
         return owner.mapRpc(transportEnv, METHOD_TERMINAL_LIST, params, cid = owner.freshCid()) { raw ->
             val snapshot = parseTerminalSnapshot(raw)
             val normalized = snapshot.sessions.map { session ->
@@ -119,14 +134,13 @@ internal class LiveGoatCoreClientDevSurfacesTerminal(
                     environmentId = session.environmentId.ifBlank { targetEnv.orEmpty() },
                     threadId = session.threadId.ifBlank { rawTid },
                 )
-            }
+            }.filterNot { terminalState.closures.outdates(TerminalKey(it.environmentId, it.sessionId), askedAt) }
             terminalState.seedSessions(targetEnv.orEmpty(), normalized)
-            val listedIds = normalized.mapTo(mutableSetOf()) { it.sessionId }
-            (terminalState.endedSessionIds(targetEnv.orEmpty(), rawTid) - listedIds).forEach(terminalState::removeSession)
-            val merged = normalized.map { terminalState.getSession(it.sessionId) ?: it }
-            terminalsStore?.recordListedForThread(targetEnv.orEmpty(), rawTid, merged)
+            terminalState.forgetEndedSessions(targetEnv.orEmpty(), rawTid, normalized.mapTo(mutableSetOf()) { it.sessionId })
+            val merged = normalized.map { terminalState.getSession(TerminalKey(it.environmentId, it.sessionId).address) ?: it }
+            terminalsStore?.recordListedForThread(targetEnv.orEmpty(), rawTid, merged, askedAt)
             snapshot.copy(
-                activeSessionId = snapshot.activeSessionId ?: merged.firstOrNull()?.sessionId,
+                activeSessionId = snapshot.activeSessionId?.takeIf { id -> merged.any { it.sessionId == id } } ?: merged.firstOrNull()?.sessionId,
                 sessions = merged,
             )
         }
@@ -178,25 +192,20 @@ internal class LiveGoatCoreClientDevSurfacesTerminal(
         fallbackEnvironmentId: String? = null,
         fallbackThreadId: String? = null,
     ): CoreValueResult<TerminalSnapshot> {
-        val existing = terminalState.getSession(sessionId)
-        val targetEnv = existing?.environmentId?.ifBlank { null } ?: fallbackEnvironmentId?.ifBlank { null }
-        val rawTid = existing?.threadId?.ifBlank { null }
-            ?: fallbackThreadId?.let { HostScopedThreadId.parse(it).threadId }?.ifBlank { null }
-        val cols = existing?.dimensions?.cols ?: DEFAULT_TERMINAL_COLS
-        val rows = existing?.dimensions?.rows ?: DEFAULT_TERMINAL_ROWS
-        for (otherId in activeTerminalSubs.keys.toList()) {
-            if (otherId != sessionId) {
-                val otherSession = terminalState.getSession(otherId)
-                val sameThread = rawTid == null || otherSession == null ||
-                    otherSession.threadId.isBlank() || otherSession.threadId == rawTid
-                if (sameThread) unsubscribeTerminalSubscription(otherId)
-            }
+        val target = resolveTarget(sessionId, fallbackEnvironmentId) ?: return unknownTerminal()
+        val rawTid = target.rawThreadId ?: fallbackThreadId?.let { HostScopedThreadId.parse(it).threadId }?.ifBlank { null }
+        for (other in activeTerminalSubs.keys.toList()) {
+            if (other == target.key || other.environmentId != target.key.environmentId) continue
+            val otherThread = terminalState.getSession(other.address)?.threadId.orEmpty()
+            if (rawTid == null || otherThread.isBlank() || otherThread == rawTid) unsubscribeTerminalSubscription(other)
         }
-        if (!subscribeTerminalSessionOnHost(sessionId, targetEnv, rawTid, cols, rows)) {
-            return CoreValueResult.Failure("Host is not connected.", isUnavailable = true)
+        if (!subscribeTerminalSessionOnHost(target, rawTid)) {
+            return CoreValueResult.Failure(TerminalStrings.notConnected, isUnavailable = true)
         }
-        return CoreValueResult.Success(terminalState.snapshotForThread(targetEnv, rawTid, preferredActiveId = sessionId))
+        return CoreValueResult.Success(terminalState.snapshotForThread(target.environmentId, rawTid, preferredActiveId = target.key.terminalId))
     }
+
+    private fun unknownTerminal() = CoreValueResult.Failure(TerminalStrings.gone)
 
     suspend fun createTerminalSession(
         threadId: String?,
@@ -216,7 +225,7 @@ internal class LiveGoatCoreClientDevSurfacesTerminal(
         val targetEnv = parsed.environmentId.ifBlank { null }
         val lookupEnv = targetEnv ?: runtime?.activeEnvironmentId?.ifBlank { null }
         val (transportEnv, machineRef) = owner.resolveRoute(targetEnv)
-        val requestedTerminalId = terminalId.normalizedTerminalPathOrNull()
+        val requestedTerminalId = terminalId.normalizedTerminalPathOrNull()?.let(TerminalKey::rawId)
         val threadSessions = terminalState.snapshotForThread(lookupEnv, rawTid).sessions
         val terminalLocation = requestedTerminalId?.let { id ->
             threadSessions.firstOrNull { it.sessionId == id }?.toTerminalLocationOrNull()
@@ -267,29 +276,29 @@ internal class LiveGoatCoreClientDevSurfacesTerminal(
     }
 
     suspend fun sendTerminalInput(sessionId: String, input: String): CoreValueResult<TerminalSessionItem> {
-        val ctx = resolveSessionContext(sessionId)
+        val target = resolveTarget(sessionId) ?: return unknownTerminal()
         for (chunk in chunkTerminalInputUtf16(input)) {
             if (chunk.isEmpty()) continue
-            val frame = JSONObject().apply {
-                put("type", METHOD_TERMINAL_INPUT)
-                put("terminalId", sessionId)
-                put("data", chunk)
-                ctx.existing?.threadId?.takeIf { it.isNotBlank() }?.let { put("threadId", it) }
-                ctx.machineRef?.let { put("machine", it) }
-            }
-            if (!sendFireAndForget(ctx.transportEnv, frame)) {
-                return CoreValueResult.Failure("Host is not connected.", isUnavailable = true)
+            val frame = terminalParams(target).put("type", METHOD_TERMINAL_INPUT).put("data", chunk)
+            if (!sendFireAndForget(target.transportEnv, frame)) {
+                return CoreValueResult.Failure(TerminalStrings.notConnected, isUnavailable = true)
             }
         }
-        val preserved = ctx.existing ?: TerminalSessionItem(
-            sessionId = sessionId,
-            environmentId = ctx.targetEnv.orEmpty(),
+        val preserved = target.existing ?: TerminalSessionItem(
+            sessionId = target.key.terminalId,
+            environmentId = target.key.environmentId,
             threadId = "",
             cwd = "~",
             status = TerminalStatus.RUNNING,
-            metadata = TerminalMetadata(title = sessionId, scrollbackLines = 0),
+            metadata = TerminalMetadata(title = target.key.terminalId, scrollbackLines = 0),
         )
         return CoreValueResult.Success(preserved)
+    }
+
+    private fun terminalParams(target: Target) = JSONObject().apply {
+        put("terminalId", target.key.terminalId)
+        target.rawThreadId?.let { put("threadId", it) }
+        target.machineRef?.let { put("machine", it) }
     }
 
     suspend fun resizeTerminalSession(
@@ -298,72 +307,93 @@ internal class LiveGoatCoreClientDevSurfacesTerminal(
         rows: Int,
         threadId: String? = null,
     ): CoreValueResult<TerminalDimensions> {
-        val clampedCols = cols.coerceIn(20, 500)
-        val clampedRows = rows.coerceIn(5, 200)
-        val existing = terminalState.getSession(sessionId)
-        val parsed = threadId?.let { HostScopedThreadId.parse(it) }
-        val targetEnv = existing?.environmentId?.ifBlank { null } ?: parsed?.environmentId?.ifBlank { null }
-        val rawTid = existing?.threadId?.ifBlank { null } ?: parsed?.threadId?.ifBlank { null }
-        val (transportEnv, machineRef) = owner.resolveRoute(targetEnv)
-        val frame = JSONObject().apply {
-            put("type", METHOD_TERMINAL_RESIZE)
-            put("terminalId", sessionId)
-            put("cols", clampedCols)
-            put("rows", clampedRows)
-            rawTid?.let { put("threadId", it) }
-            machineRef?.let { put("machine", it) }
+        val grid = TerminalDimensions(cols = cols.coerceIn(20, 500), rows = rows.coerceIn(5, 200))
+        val thread = threadId?.let { HostScopedThreadId.parse(it) }
+        val target = resolveTarget(sessionId, thread?.environmentId) ?: return unknownTerminal()
+        val frame = terminalParams(target).put("type", METHOD_TERMINAL_RESIZE).put("cols", grid.cols).put("rows", grid.rows)
+        if (target.rawThreadId == null) thread?.threadId?.ifBlank { null }?.let { frame.put("threadId", it) }
+        if (!sendFireAndForget(target.transportEnv, frame)) {
+            return CoreValueResult.Failure(TerminalStrings.notConnected, isUnavailable = true)
         }
-        if (!sendFireAndForget(transportEnv, frame)) {
-            return CoreValueResult.Failure("Host is not connected.", isUnavailable = true)
-        }
-        terminalState.updateDimensions(sessionId, clampedCols, clampedRows)
-        return CoreValueResult.Success(TerminalDimensions(cols = clampedCols, rows = clampedRows))
+        terminalState.updateDimensions(target.key.address, grid.cols, grid.rows)
+        return CoreValueResult.Success(grid)
     }
 
     suspend fun clearTerminalScrollback(sessionId: String): CoreValueResult<TerminalSessionItem> {
-        val ctx = resolveSessionContext(sessionId)
-        val params = JSONObject().apply {
-            put("terminalId", sessionId)
-            ctx.existing?.threadId?.takeIf { it.isNotBlank() }?.let { put("threadId", it) }
-            ctx.machineRef?.let { put("machine", it) }
-        }
-        return owner.mapRpc(ctx.transportEnv, METHOD_TERMINAL_CLEAR, params, cid = owner.freshCid()) { raw ->
-            terminalState.clearScrollback(sessionId)
+        val target = resolveTarget(sessionId) ?: return unknownTerminal()
+        return owner.mapRpc(target.transportEnv, METHOD_TERMINAL_CLEAR, terminalParams(target), cid = owner.freshCid()) { raw ->
+            terminalState.clearScrollback(target.key.address)
                 ?: parseTerminalSession(
                     rawJson = raw,
-                    fallbackCwd = ctx.existing?.cwd ?: "~",
-                    fallbackTitle = ctx.existing?.metadata?.title ?: sessionId,
-                    fallbackWorktreePath = ctx.existing?.worktreePath,
+                    fallbackCwd = target.existing?.cwd ?: "~",
+                    fallbackTitle = target.existing?.metadata?.title ?: target.key.terminalId,
+                    fallbackWorktreePath = target.existing?.worktreePath,
                 )
         }
     }
 
     /**
      * Reattaches to the same shell. This never sends terminal_restart, which kills the shell and erases its history
-     * (RN ThreadTerminalRouteScreen.tsx:483 reconnects the same PTY). The caller subscribes again afterwards, and the
-     * host then replays the terminal's output with reset.
+     * (RN ThreadTerminalRouteScreen.tsx:483 reconnects the same PTY). The caller subscribes again afterwards, from where
+     * the output on this phone ends.
      */
     suspend fun reconnectTerminalSession(sessionId: String): CoreValueResult<TerminalSessionItem> {
-        val item = terminalState.markReconnecting(sessionId)
-            ?: return CoreValueResult.Failure("This terminal is no longer open. Start a new one.")
-        unsubscribeTerminalSubscription(sessionId)
+        val target = resolveTarget(sessionId) ?: return unknownTerminal()
+        val item = terminalState.markReconnecting(target.key.address) ?: return unknownTerminal()
+        unsubscribeTerminalSubscription(target.key)
         return CoreValueResult.Success(item)
     }
 
     suspend fun closeTerminalSession(sessionId: String): CoreValueResult<TerminalSnapshot> {
-        val ctx = resolveSessionContext(sessionId)
-        val params = JSONObject().apply {
-            put("terminalId", sessionId)
-            ctx.existing?.threadId?.takeIf { it.isNotBlank() }?.let { put("threadId", it) }
-            ctx.machineRef?.let { put("machine", it) }
-        }
-        return owner.mapRpc(ctx.transportEnv, METHOD_TERMINAL_CLOSE, params, cid = owner.freshCid()) {
-            unsubscribeTerminalSubscription(sessionId)
-            terminalState.removeSession(sessionId)
-            terminalsStore?.recordClosed(ctx.targetEnv, sessionId)
-            terminalState.snapshotForThread(ctx.targetEnv, ctx.existing?.threadId)
+        val target = resolveTarget(sessionId) ?: return unknownTerminal()
+        val environmentId = target.environmentId ?: return unknownTerminal()
+        val threadId = target.rawThreadId ?: terminalsStore?.threadOf(environmentId, target.key.terminalId) ?: return unknownTerminal()
+        return closeTerminal(environmentId, threadId, target.key.terminalId)
+    }
+
+    /**
+     * Closes exactly this terminal. Every computer numbers its own terminals, so nothing is sent while its computer or its
+     * thread is unknown, and no other computer ever takes its place. A direct host does not check the thread, a relay does.
+     */
+    suspend fun closeTerminal(environmentId: String, threadId: String, terminalId: String): CoreValueResult<TerminalSnapshot> {
+        val relayed = decodeRemoteMachineThreadId(threadId)
+        val rawTid = relayed?.second ?: HostScopedThreadId.parse(threadId).threadId
+        val key = TerminalKey((relayed?.first ?: environmentId).trim(), TerminalKey.rawId(terminalId).trim())
+        if (key.environmentId.isEmpty() || key.terminalId.isEmpty() || rawTid.isBlank()) return unknownTerminal()
+        val (transportEnv, machineRef) = owner.resolveRoute(key.environmentId)
+        val reachable = !transportEnv.isNullOrBlank() && (runtime == null || runtime.attachedSockets.containsKey(transportEnv))
+        if (!reachable) return CoreValueResult.Failure(TerminalStrings.notConnected, isUnavailable = true)
+        val closures = terminalState.closures
+        if (!closures.begin(key)) return CoreValueResult.Failure(TerminalStrings.failed, errorCode = CLOSE_UNDER_WAY)
+        terminalsStore?.refreshClosures()
+        val target = JSONObject().put("threadId", rawTid).apply { machineRef?.let { put("machine", it) } }
+        var closed = false
+        try {
+            val params = JSONObject(target.toString()).put("terminalId", key.terminalId)
+            val result = owner.performRpcCall(transportEnv, METHOD_TERMINAL_CLOSE, params, owner.freshCid())
+            if (result is CoreValueResult.Failure && (result.isUnavailable || !isGone(transportEnv, target, key.terminalId))) return result
+            closures.confirm(key)
+            closed = true
+            unsubscribeTerminalSubscription(key)
+            terminalState.removeSession(key.address)
+            terminalsStore?.recordClosed(key.environmentId, key.terminalId)
+            return CoreValueResult.Success(terminalState.snapshotForThread(key.environmentId, rawTid))
+        } finally {
+            if (!closed) {
+                closures.cancel(key)
+                terminalsStore?.refreshClosures()
+            }
         }
     }
+
+    /** A relayed computer refuses to close a terminal that is already gone (remote_panel/validate.rs). Its list tells. */
+    private suspend fun isGone(transportEnv: String?, thread: JSONObject, terminalId: String): Boolean {
+        val answer = owner.performRpcCall(transportEnv, METHOD_TERMINAL_LIST, thread, owner.freshCid()) as? CoreValueResult.Success ?: return false
+        return hasTerminalList(answer.value) && parseTerminalSnapshot(answer.value).sessions.none { it.sessionId == terminalId }
+    }
+
+    private fun hasTerminalList(rawJson: String): Boolean =
+        runCatching { JSONObject(rawJson) }.getOrNull()?.let { it.optJSONArray("terminals") ?: it.optJSONArray("sessions") } != null
 
     private fun parseThreadsTerminalEntries(
         rawJson: String,
@@ -421,5 +451,6 @@ internal class LiveGoatCoreClientDevSurfacesTerminal(
         internal const val DEFAULT_TERMINAL_COLS: Int = 80
         internal const val DEFAULT_TERMINAL_ROWS: Int = 24
         private const val MAX_THREADS_TERMINAL_QUERIES: Int = 12
+        internal const val CLOSE_UNDER_WAY: String = "close_under_way"
     }
 }

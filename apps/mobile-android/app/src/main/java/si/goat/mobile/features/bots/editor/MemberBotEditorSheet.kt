@@ -10,16 +10,11 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Switch
@@ -58,13 +53,13 @@ import si.goat.mobile.features.bots.GoatBotRosterClient
 import si.goat.mobile.features.bots.botCall
 import si.goat.mobile.features.bots.chat.GoatBotFullSnapshot
 import si.goat.mobile.features.bots.pool.BotHostStatusStore
-import si.goat.mobile.features.bots.pool.BotPoolRules
 import si.goat.mobile.features.bots.rememberBotText
-import si.goat.mobile.features.bots.tab.BotAvatar
+import si.goat.mobile.features.bots.face.BotFacePlace
+import si.goat.mobile.features.bots.face.BotFaceState
+import si.goat.mobile.features.bots.tab.BotDrawnFace
 import si.goat.mobile.features.bots.tab.BotRosterAvatar
 import si.goat.mobile.features.bots.tab.BotsAvatarTabs
 import si.goat.mobile.features.bots.tab.BotsNewBotOptions
-import si.goat.mobile.features.bots.tab.botAvatarArt
 import si.goat.mobile.features.bots.tab.botFaceShapes
 import si.goat.mobile.features.bots.tab.botShapeLabel
 import si.goat.mobile.features.devtools.CoreValueResult
@@ -90,7 +85,7 @@ internal fun MemberBotEditorSheet(snapshot: GoatBotFullSnapshot, onClose: () -> 
     val colors = GoatTheme.colors
     val busy = saving || picturePending
     val dismissable by rememberUpdatedState(!busy)
-    val canSave = !busy && snapshot.isOnline && form.name.isNotBlank() && !form.instructionsTooLong
+    val canSave = !busy && snapshot.isOnline && form.name.isNotBlank() && !form.instructionsTooLong && form.tools.isValid
 
     fun save() {
         val changes = form.changesFrom(initial)
@@ -180,7 +175,12 @@ internal fun MemberBotEditorSheet(snapshot: GoatBotFullSnapshot, onClose: () -> 
                     Hint(text.of("Instructions are too long. Keep them under 16 KB.", "지침이 너무 길어요. 16KB보다 짧게 줄여 주세요."))
                 }
                 BehaviorEditor(form, busy, text) { form = it }
-                WorkMachineEditor(form, snapshot, link, busy, text) { form = form.copy(workMachineId = it) }
+                BotToolsSection(link.transportEnvironmentId, snapshot.botName, initial.tools, form.tools, busy) { form = form.copy(tools = it) }
+                // Only a host that stores the machine shows it. A bot behind another computer cannot name one from here.
+                val keepsMachine = remember(link.transportEnvironmentId, snapshot) {
+                    link.isDirect && BotHostStatusStore.current(link.transportEnvironmentId)?.executionMachineDefaults == true
+                }
+                if (keepsMachine) WorkMachineEditor(form.workMachineId, link.machines, !busy) { form = form.copy(workMachineId = it) }
             }
         }
     }
@@ -211,11 +211,11 @@ private fun ColumnScope.FaceEditor(
             id = snapshot.botId.orEmpty(), name = form.name, avatar = form.avatar, avatarColor = form.color,
             avatarImageUrl = form.imageUrl, avatarCrop = form.imageCrop,
         )
-        BotRosterAvatar(preview, 80.dp, false, false, roster, environmentId)
+        BotRosterAvatar(preview, 80.dp, false, false, roster, environmentId, BotFacePlace.PREVIEW)
     }
     if (roster != null) BotsAvatarTabs(roster.botCreationCapabilities(environmentId), tab, !busy) { tab = it }
     if (tab == "face") {
-        val accent = BotFaceContractBridge.isExplicitHexColor(form.color)?.let { Color(android.graphics.Color.parseColor(it)) } ?: colors.foreground
+        val accent = BotFaceContractBridge.isExplicitHexColor(form.color)?.let { Color(android.graphics.Color.parseColor(it)) }
         botFaceShapes.keys.chunked(4).forEach { shapes ->
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                 shapes.forEach { shape ->
@@ -224,7 +224,7 @@ private fun ColumnScope.FaceEditor(
                         isSelected = form.imageUrl == null && form.avatar == shape,
                         enabled = !busy,
                         onClick = { edit { it.copy(avatar = shape, imageUrl = null) } },
-                    ) { BotAvatar(botAvatarArt(shape, accent, colors.screen), 40.dp, false) }
+                    ) { BotDrawnFace(shape, accent, 40.dp, shape, BotFaceState.IDLE, BotFacePlace.STILL) }
                 }
             }
         }
@@ -247,7 +247,7 @@ private fun ColumnScope.BehaviorEditor(form: MemberBotForm, busy: Boolean, text:
     FieldTitle(text.of("Runtime mode", "실행 모드"))
     Column(Modifier.selectableGroup()) {
         ComposerRuntimeMode.entries.forEach { mode ->
-            ChoiceRow(text.of(mode.englishLabel, mode.koreanLabel), form.runtimeMode == mode.wireValue, !busy) {
+            BotChoiceRow(text.of(mode.englishLabel, mode.koreanLabel), form.runtimeMode == mode.wireValue, !busy) {
                 onChange(form.copy(runtimeMode = mode.wireValue))
             }
         }
@@ -272,58 +272,5 @@ private fun ColumnScope.BehaviorEditor(form: MemberBotForm, busy: Boolean, text:
             )
         }
         Switch(checked = form.finalConfirm, onCheckedChange = null, enabled = !busy)
-    }
-}
-
-/** Shown only on a host that stores the machine. A bot behind another computer cannot name one from here. */
-@Composable
-private fun ColumnScope.WorkMachineEditor(
-    form: MemberBotForm,
-    snapshot: GoatBotFullSnapshot,
-    link: GoatBotHostLink,
-    busy: Boolean,
-    text: BotText,
-    onPick: (String?) -> Unit,
-) {
-    val supported = remember(link.transportEnvironmentId, snapshot) {
-        link.isDirect && BotHostStatusStore.current(link.transportEnvironmentId)?.executionMachineDefaults == true
-    }
-    if (!supported) return
-    FieldTitle(text.of("Default work machine", "기본 작업 기기"))
-    Hint(
-        text.of(
-            "The bot starts its work on this machine unless you name another one.",
-            "다른 기기를 말하지 않으면 봇이 이 기기에서 작업을 시작해요.",
-        ),
-    )
-    Column(Modifier.selectableGroup()) {
-        ChoiceRow(text.of("Not set", "정하지 않음"), form.workMachineId == null, !busy) { onPick(null) }
-        link.machines.forEach { machine ->
-            val label = if (machine.online) machine.name else text.of("${machine.name} · Offline", "${machine.name} · 오프라인")
-            ChoiceRow(label, form.workMachineId == machine.nodeId, !busy && machine.online) { onPick(machine.nodeId) }
-        }
-        val missing = form.workMachineId?.takeIf { id -> link.machines.none { it.nodeId == id } }
-        if (missing != null) {
-            val name = BotPoolRules.machineName(link.machines, missing)
-            ChoiceRow(text.of("$name · Removed", "$name · 제거됨"), selected = true, enabled = false) {}
-        }
-    }
-}
-
-@Composable
-private fun ChoiceRow(label: String, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
-    val colors = GoatTheme.colors
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = GoatTokens.MinTouchTarget)
-            .selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onClick),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            label,
-            style = MaterialTheme.typography.bodyMedium,
-            color = if (selected || enabled) colors.foreground else colors.foregroundMuted,
-            modifier = Modifier.weight(1f),
-        )
-        if (selected) Icon(Icons.Outlined.Check, contentDescription = null, tint = colors.foreground, modifier = Modifier.size(18.dp))
     }
 }

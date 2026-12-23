@@ -18,6 +18,8 @@ import {
 } from "~/lib/threadLinks.ts";
 import { useNavigate } from "~/npm-shims/tanstack-react-router.tsx";
 import type { HostClient } from "../../host/client.ts";
+import { BotIdentityFace } from "../../face/BotIdentityFace.tsx";
+import { useBotOfThread } from "../../host/botIdentity.ts";
 import { useOptionalHostClient } from "../../host/HostProvider.tsx";
 import { resolveThreadLinkKey, THREAD_LINK_AMBIGUOUS, threadKey, threadKeyParts } from "../../host/threadIdentity.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../../environment.ts";
@@ -81,8 +83,10 @@ function MarkdownStandardThreadLink(props: {
   const heldId = heldKey === null ? null : ThreadId.make(parts?.threadId ?? heldKey);
   const thread = useThreadShell(heldId === null ? null : scopeThreadRef(targetEnvId, heldId));
   const resolvedId = thread?.id ?? heldId ?? decodedId ?? rawThreadId;
-  const displayLabel = props.label.replace(/^Thread:\s+/, "");
-  const title = thread?.title.trim() || displayLabel || resolvedId;
+  const displayLabel = props.label.replace(/^(?:Thread|Bot):\s+/, "");
+  // A bot's chip (composer-bot) is drawn for a thread that is a bot's, whatever the link's own text claims.
+  const bot = useBotOfThread(heldId ?? rawThreadId, parts?.nodeId ?? (scoped ? scoped.host : undefined));
+  const title = bot?.name ?? (thread?.title.trim() || displayLabel || resolvedId);
   const copyMarkdown = scoped
     ? `[Thread: ${title}](thread:${encodeURIComponent(scoped.host)}:${encodeURIComponent(resolvedId)})`
     : formatThreadLink(resolvedId, title);
@@ -143,6 +147,7 @@ function MarkdownStandardThreadLink(props: {
               <button
                 type="button"
                 data-markdown-thread-link={resolvedId}
+                data-markdown-bot-link={bot?.botId}
                 data-markdown-thread-host={remoteHost}
                 data-markdown-copy={copyMarkdown}
                 aria-label={tooltipLabel}
@@ -153,7 +158,7 @@ function MarkdownStandardThreadLink(props: {
           />
         }
       >
-        <MessagesSquareIcon aria-hidden="true" />
+        {bot ? <BotIdentityFace bot={bot} size={14} /> : <MessagesSquareIcon aria-hidden="true" />}
         <ContextChipLabel>{title}</ContextChipLabel>
       </TooltipTrigger>
       <TooltipPopup side="top">{tooltipLabel}</TooltipPopup>

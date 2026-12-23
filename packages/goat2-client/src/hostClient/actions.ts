@@ -10,6 +10,7 @@ export interface HostClientActions {
   readonly command: HostClientFrames["command"];
   readonly watchThread: HostClientFrames["watchThread"];
   readonly retryThreadView: HostClientFrames["retryThreadView"];
+  readonly releaseOlderLines: HostClientFrames["releaseOlderLines"];
   readonly readOlder: HostClientFrames["readOlder"];
   readonly expandFoldedTurn: HostClientFrames["expandFoldedTurn"];
   readonly openMachine: HostClientFrames["openMachine"];
@@ -32,6 +33,7 @@ export function createHostClientActions(client: HostClientFrames): HostClientAct
     ) => client.command(body, clientRequestId, options)) as HostClientFrames["command"],
     watchThread: (...args: Parameters<HostClientFrames["watchThread"]>) => client.watchThread(...args),
     retryThreadView: (...args: Parameters<HostClientFrames["retryThreadView"]>) => client.retryThreadView(...args),
+    releaseOlderLines: (...args: Parameters<HostClientFrames["releaseOlderLines"]>) => client.releaseOlderLines(...args),
     readOlder: (...args: Parameters<HostClientFrames["readOlder"]>) => client.readOlder(...args),
     expandFoldedTurn: (...args: Parameters<HostClientFrames["expandFoldedTurn"]>) => client.expandFoldedTurn(...args),
     openMachine: (...args: Parameters<HostClientFrames["openMachine"]>) => client.openMachine(...args),

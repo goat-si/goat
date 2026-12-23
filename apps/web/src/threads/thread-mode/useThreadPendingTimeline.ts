@@ -10,6 +10,7 @@ import type { OutboxEntry } from "../../host/outbox.ts";
 import type { ConnectionState } from "../../host/transport.ts";
 import type { DerivedThread } from "../../host/deriveThread.ts";
 import { buildPendingTimelineMessages, hasActiveOutboxEntries } from "../../host/pendingTimeline.ts";
+import { outboxBotTarget } from "../../composer/botTargetRecord.ts";
 import { NO_QUEUED, NO_STEERING, useSteerHandoff } from "../../host/steerHandoff.ts";
 
 const NO_OUTBOX: ReadonlyArray<OutboxEntry> = [];
@@ -43,10 +44,12 @@ export function useThreadPendingTimeline({ card, viewId, thread, caughtUp, hostO
         (o) =>
           o.target.threadId === card.id &&
           (!o.target.machine || !card.machine || o.target.machine.nodeId === card.machine.nodeId) &&
-          !thread.acceptedClientRequestIds.has(o.clientRequestId),
+          !thread.acceptedClientRequestIds.has(o.clientRequestId) &&
+          // A bot chat message to another bot: written into that bot's chat only, so it is done here once the host took it.
+          !(o.status === "confirmed" && outboxBotTarget(o) !== null),
       )
     : NO_OUTBOX;
-  const hasActiveOutbox = hasActiveOutboxEntries(connection, outbox);
+  const hasActiveOutbox = hasActiveOutboxEntries(connection, outbox.filter((o) => outboxBotTarget(o) === null));
   const pending = buildPendingTimelineMessages({
     starting: thread.starting,
     steering: handoff.steering,
@@ -57,6 +60,8 @@ export function useThreadPendingTimeline({ card, viewId, thread, caughtUp, hostO
     onRetry: (id) => client.resend(id),
     onCopyToComposer: (o) => copyOutboxToComposer(o.text),
     onDiscard: (id) => client.discard(id),
+    // This composer cannot address another bot: the text alone would go to the thread's own.
+    canCopy: (o) => outboxBotTarget(o) === null,
   });
   return { handoff, outbox, hasActiveOutbox, pending };
 }

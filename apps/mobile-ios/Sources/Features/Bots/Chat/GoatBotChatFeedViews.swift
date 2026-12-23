@@ -40,23 +40,19 @@ struct GoatBotChatFeedRows: View {
                 .onDisappear {
                     onDividerFrameChange?(nil)
                 }
+        case .workResults(let rows, let position):
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(rows) { stepsMark(before: $0.id) }
+                GoatBotWorkResultsView(rows: rows, viewModel: viewModel, onWillToggleDisclosure: onDisclosureToggle)
+            }
+            .padding(.top, position.rowGap)
+            .id(item.id)
         case .row(let row, let position):
             let gap = row.kind == .bot && (position == .middle || position == .last)
                 ? max(position.rowGap, 8)
                 : position.rowGap
             VStack(alignment: .leading, spacing: 4) {
-                if row.kind == .bot, let mark = viewModel.visibleActivityMarkBeforeRow(row.id) {
-                    let key: String = {
-                        if case .steps(let line) = mark { return line.key }
-                        return ""
-                    }()
-                    GoatBotStepsMarkView(
-                        mark: mark,
-                        isOpen: !key.isEmpty && viewModel.isActivityLineOpen(key),
-                        onToggle: { viewModel.toggleActivityLine($0) },
-                        onWillToggleDisclosure: onDisclosureToggle
-                    )
-                }
+                if row.kind == .bot { stepsMark(before: row.id) }
                 rowView(row, position)
             }
             .padding(.top, gap)
@@ -65,10 +61,23 @@ struct GoatBotChatFeedRows: View {
     }
 
     @ViewBuilder
+    private func stepsMark(before rowID: String) -> some View {
+        if let mark = viewModel.visibleActivityMarkBeforeRow(rowID) {
+            let key = if case .steps(let line) = mark { line.key } else { "" }
+            GoatBotStepsMarkView(
+                mark: mark, isOpen: !key.isEmpty && viewModel.isActivityLineOpen(key),
+                onToggle: { viewModel.toggleActivityLine($0) }, onWillToggleDisclosure: onDisclosureToggle
+            )
+        }
+    }
+
+    @ViewBuilder
     private func rowView(_ row: GoatBotChatRow, _ position: GoatBotGroupPosition) -> some View {
         switch row.kind {
         case .sessionCleared:
             SessionClearedDividerView(entryID: row.id)
+        case .workResult:
+            GoatBotWorkResultsView(rows: [row], viewModel: viewModel, onWillToggleDisclosure: onDisclosureToggle)
         case .bot:
             GoatBotBotReplyView(
                 row: row,
@@ -230,12 +239,7 @@ struct GoatBotBotReplyView: View {
                 isStreaming: row.isStreaming,
                 canQuote: viewModel.chatCanSend
             )
-            GoatBotAssistantBubbleCard(
-                position: position,
-                isFailure: row.isFailure,
-                isWide: true,
-                containerWidth: maxWidth
-            ) {
+            GoatBotAssistantBubbleCard(position: position, isFailure: row.isFailure, isWide: true, containerWidth: maxWidth) {
                 GoatBotCardReply(
                     parts: parts,
                     ink: ink,
@@ -275,6 +279,9 @@ struct GoatBotBotReplyView: View {
                             .accessibilityLabel(
                                 row.isFailure ? BotL10n.failedReply(row.text, GoatL10n.effectiveTypographyLocale(environmentLocale: locale)) : row.text
                             )
+                    }
+                    if let detail = row.failureDetail {
+                        GoatBotFailureDetailView(rowID: row.id, detail: detail, viewModel: viewModel, onWillToggleDisclosure: { onReplyToggle?(true) })
                     }
                     if !row.options.isEmpty {
                         GoatBotInlineQuestionOptionsView(

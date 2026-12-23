@@ -615,6 +615,69 @@ class AndroidTF5EWireAndWave11FTest {
         handle.close()
     }
 
+    // ---- Beta .26: the browser view follows the thread's tabs and running steps ----
+
+    @Test
+    fun anOpenBrowserViewFollowsTheTabsAndStepsOfItsThread() = runTest {
+        val client = FakeLiveRpcClient()
+        val services = liveWave11FServices(client)
+        val source = checkNotNull(services.remoteBrowserSource)
+        val threads = services.thread as LiveWave11FThreadServices
+        val vm = RemoteBrowserViewModel(source.client, RemoteBrowserControlState("hub-1::t", RemoteBrowserSurface.BROWSER, "b"))
+        fun tab(id: String, sub: String, closed: Boolean = false, owner: String = "agent") = threads.onBrowserTabOwnerFrame(
+            "hub-1",
+            JSONObject().put("type", "browser_tab_owner").put("subId", sub).put("threadId", "t").put("tabId", id).put("owner", owner).put("closed", closed),
+        )
+        fun listed(sub: String) = threads.onBrowserTabOwnerFrame("hub-1", JSONObject().put("type", "browser_tab_owners_caught_up").put("subId", sub).put("threadId", "t"))
+        fun step(status: ToolCallStatus) = client.setThreadDetail(
+            "hub-1::t",
+            ThreadDetailSnapshot(
+                threadId = "hub-1::t", title = "T", environmentName = "Mac", modelLabel = "M", isStreaming = true, projectName = "P",
+                items = listOf(
+                    ThreadFeedItem(
+                        id = "tool-1", kind = ThreadMessageKind.TOOL, authorLabel = "A", body = "", timestampLabel = "now",
+                        toolCall = ToolCallPayload(toolName = "screen_browser_click", commandOrPath = "", summary = "", outputPreview = "", status = status, durationLabel = "1s"),
+                    ),
+                ),
+            ),
+        )
+        val feed = source.connect("hub-1::t", vm)
+        try {
+            tab("a", "s1"); tab("b", "s1"); listed("s1")
+            assertEquals(listOf("a", "b"), vm.uiState.value.tabs.map { it.tabId })
+            assertEquals("b", vm.uiState.value.selectedTabId)
+            vm.onFrame(RemoteBrowserFrame.Image(seq = 1L, width = 10, height = 10, bytes = byteArrayOf(1)))
+            assertFalse(vm.uiState.value.showStop)
+            step(ToolCallStatus.RUNNING)
+            assertTrue(vm.uiState.value.showStop)
+            step(ToolCallStatus.SUCCEEDED)
+            assertFalse(vm.uiState.value.showStop)
+
+            tab("b", "s1", closed = true)
+            assertEquals("a", vm.uiState.value.selectedTabId)
+        } finally {
+            feed.close()
+        }
+
+        // The page of a view closed while the phone was away. The new list names only what is open.
+        val back = RemoteBrowserViewModel(source.client, RemoteBrowserControlState("hub-1::t", RemoteBrowserSurface.BROWSER, "gone"))
+        val again = source.connect("hub-1::t", back)
+        try {
+            assertEquals("the picture decides whether it is gone", "gone", back.uiState.value.selectedTabId)
+            back.onFrame(RemoteBrowserFrame.Unavailable("windowGone"))
+            assertEquals("a", back.uiState.value.selectedTabId)
+            assertEquals(listOf("a"), back.uiState.value.tabs.map { it.tabId })
+
+            // The desktop app went away and nobody knows whether the page on screen is still open.
+            tab("a", "s1", owner = "unknown"); tab("c", "s1")
+            assertEquals("a", back.uiState.value.selectedTabId)
+            back.onFrame(RemoteBrowserFrame.Unavailable("windowGone"))
+            assertEquals("c", back.uiState.value.selectedTabId)
+        } finally {
+            again.close()
+        }
+    }
+
     // ---- AND-P0-4 & S9-02: LiveDevicePreviewSource Frame 1 Auto-Close & Canonical DeviceActionInput ----
 
     @Test
@@ -1178,7 +1241,7 @@ class AndroidTF5EWireAndWave11FTest {
                         JSONObject()
                             .put("instanceId", "codex")
                             .put("driver", "codex")
-                            .put("models", JSONArray().put(JSONObject().put("slug", "gpt-5.4").put("name", "GPT-5.4"))),
+                            .put("models", JSONArray().put(JSONObject().put("slug", "gpt-5.4").put("name", "GPT-5.4").put("capabilities", JSONObject().put("supportsReasoning", true)))),
                     ),
                 ).toString(),
         )

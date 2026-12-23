@@ -74,6 +74,19 @@ import ns_preview from "./pt-BR/preview.json";
 import ns_previewSessions from "./pt-BR/previewSessions.json";
 import ns_proofTimeline from "./pt-BR/proofTimeline.json";
 import ns_providers from "./pt-BR/providers.json";
+import ns_providers_account from "./pt-BR/providers.account.json";
+import ns_providers_addAccount from "./pt-BR/providers.addAccount.json";
+import ns_providers_auth from "./pt-BR/providers.auth.json";
+import ns_providers_details from "./pt-BR/providers.details.json";
+import ns_providers_firstRun from "./pt-BR/providers.firstRun.json";
+import ns_providers_grokDualAuth from "./pt-BR/providers.grokDualAuth.json";
+import ns_providers_health from "./pt-BR/providers.health.json";
+import ns_providers_install from "./pt-BR/providers.install.json";
+import ns_providers_limit from "./pt-BR/providers.limit.json";
+import ns_providers_models from "./pt-BR/providers.models.json";
+import ns_providers_policy from "./pt-BR/providers.policy.json";
+import ns_providers_repair from "./pt-BR/providers.repair.json";
+import ns_providers_sidebar from "./pt-BR/providers.sidebar.json";
 import ns_pullRequest from "./pt-BR/pullRequest.json";
 import ns_pullRequestPanel from "./pt-BR/pullRequestPanel.json";
 import ns_pulls from "./pt-BR/pulls.json";
@@ -224,6 +237,19 @@ const catalog = {
   ...ns_previewSessions,
   ...ns_proofTimeline,
   ...ns_providers,
+  ...ns_providers_account,
+  ...ns_providers_addAccount,
+  ...ns_providers_auth,
+  ...ns_providers_details,
+  ...ns_providers_firstRun,
+  ...ns_providers_grokDualAuth,
+  ...ns_providers_health,
+  ...ns_providers_install,
+  ...ns_providers_limit,
+  ...ns_providers_models,
+  ...ns_providers_policy,
+  ...ns_providers_repair,
+  ...ns_providers_sidebar,
   ...ns_pullRequest,
   ...ns_pullRequestPanel,
   ...ns_pulls,

@@ -23,6 +23,8 @@ import si.goat.mobile.features.threads.attach.clampFileAttachmentUploadBytes
 import si.goat.mobile.features.threads.attach.inferVideoMimeType
 import si.goat.mobile.features.threads.attach.isImageMimeOrExtension
 import si.goat.mobile.features.threads.attach.isVideoMimeOrExtension
+import si.goat.mobile.features.threads.attach.ComposerImageConversion
+import si.goat.mobile.features.threads.attach.CandidateAttachmentInput
 
 /**
  * Resolves the Photo Picker visual media filter for GOAT Bot chat matching RN
@@ -179,7 +181,15 @@ internal data class GoatBotComposerRenderSlice(
     /** Typing works while the computer is away when the message can wait on this phone. */
     val canType: Boolean = canSend,
     val followUpMode: ComposerDispatchMode? = null,
-)
+    /** The text belongs to a message the computer holds, whose files stay as they are. */
+    val editsQueued: Boolean = false,
+    /** The other bot the text is written to; null when it goes to this chat's own. */
+    val target: GoatBotComposerTarget? = null,
+    /** Whether the text can go to another bot of this computer. */
+    val addressesBots: Boolean = true,
+) {
+    val canAttach: Boolean get() = canType && attachmentsSupported && !editsQueued
+}
 
 internal fun buildGoatBotComposerRenderSlice(
     state: GoatBotFullUiState,
@@ -194,6 +204,7 @@ internal fun buildGoatBotComposerRenderSlice(
         botId = snapshot?.botId,
         botName = botName,
         composerText = state.composerText,
+        target = state.composerTarget?.takeIf { it.botId != snapshot?.botId && state.editingQueuedId == null },
         sendGeneration = state.sendGeneration,
         attachments = state.attachments,
         canSend = snapshot?.isOnline == true,
@@ -203,14 +214,23 @@ internal fun buildGoatBotComposerRenderSlice(
         selectedModel = snapshot?.selectedModel,
         availableModels = snapshot?.availableModels.orEmpty(),
         placeholder = goatBotComposerPlaceholder(state),
-        canSubmit = state.canSubmit,
+        canSubmit = state.canSubmit && !state.isSwitchingChat,
         isSending = state.isSending,
         showsStopAction = state.showsStopAction,
         isStoppingRun = state.isStoppingRun,
         canResetSession = snapshot?.canResetSession == true,
         canType = snapshot?.isOnline == true || snapshot?.keepsUnsent("", 0) == true,
         followUpMode = state.offeredFollowUpMode(),
+        editsQueued = state.editingQueuedId != null,
+        addressesBots = state.editingQueuedId == null && snapshot?.addressesBots != false,
     )
+}
+
+/** True when both are known chats and not the same one. A chat that only just got its thread is still the same chat. */
+internal fun isAnotherChat(written: GoatBotFullSnapshot?, open: GoatBotFullSnapshot?): Boolean {
+    val from = written?.activeThreadId?.takeIf { it.isNotBlank() } ?: return false
+    val to = open?.activeThreadId?.takeIf { it.isNotBlank() } ?: return false
+    return from != to || written.environmentId != open.environmentId
 }
 
 private data class CachedBotSkills(val loadedAtMs: Long, val skills: List<GoatBotTriggerSkill>)
@@ -298,14 +318,26 @@ internal suspend fun resolveGoatBotAttachmentFromUri(
     } else {
         measureStreamBytesBounded(context, uri, limit)
     }
-    resolveGoatBotDraftAttachmentCandidate(
+    val picked = CandidateAttachmentInput(
         id = "${uri}-${UUID.randomUUID()}",
         name = name,
         uriString = uri.toString(),
         mimeType = mimeType,
         sizeBytes = measuredSize ?: 0L,
+        isVideo = isVideo,
+        isImage = isImage,
+        unreadable = measuredSize == null,
+    )
+    // A photo over the limit is made smaller, as in a thread.
+    val fitted = ComposerImageConversion.fit(context, uri, picked, resize = true)
+    resolveGoatBotDraftAttachmentCandidate(
+        id = fitted.id,
+        name = fitted.name,
+        uriString = fitted.uriString,
+        mimeType = fitted.mimeType,
+        sizeBytes = fitted.sizeBytes,
         fromVisualMediaPicker = fromVisualMediaPicker,
         maxVideoBytes = maxVideoBytes,
-        unreadable = measuredSize == null,
+        unreadable = fitted.unreadable,
     )
 }

@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b25_cell_blocked">차단된 호출</string>
+    <string name="b25_cell_blocked_at">차단된 호출, %1$d번째 줄</string>
+    <string name="b25_cell_arguments">인수</string>
+    <string name="b25_cell_done">이미 완료됨</string>
+    <string name="b25_clear_relayed">이 스레드는 다른 컴퓨터를 거쳐 연결된 컴퓨터에 있어서 /clear를 실행할 수 없습니다.</string>
+    <string name="b25_mention_remove">%1$s 제거</string>
+    <string name="b25_model_switch_waits">이번 턴이 끝나면 %1$s(으)로 바뀝니다.</string>
+    <string name="b25_model_switch_now">지금 전환</string>
+    <string name="b25_model_switch_cancel">현재 모델 유지</string>
+    <string name="b25_open_browser">브라우저 열기</string>
+    <string name="b25_exit_code">종료 코드 %1$d</string>
+    <string name="b25_work_locally_file">%1$s 파일을 읽지 못해 아무것도 옮기지 않았습니다.</string>
+    <string name="b25_work_locally_failed">프로젝트 폴더에서 스레드를 시작하지 못했습니다.</string>
+    <string name="b25_restore_created">새 파일</string>
+    <string name="b25_restore_modified">변경</string>
+    <string name="b25_restore_deleted">삭제</string>
+    <string name="b25_restore_outside">GOAT 밖에서 편집했습니다. 이 편집 내용은 사라집니다.</string>
+    <string name="b25_drop_refused">추가하지 못함: %1$s</string>
+    <string name="b25_localhost_elsewhere">%1$s은(는) %2$s에서 실행 중이며 이 휴대폰에서는 열 수 없습니다. 해당 컴퓨터에서 여세요.</string>
+    <string name="b25_work_locally_started">이 스레드가 이미 시작되어 메시지는 여기에 남습니다.</string>
+    <string name="b25_work_locally_maybe">새 스레드에서 이미 시작되었을 수 있습니다. 먼저 스레드 목록을 확인하세요. 그래도 시작하려면 ‘Work locally’를 다시 탭하세요.</string>
+    <plurals name="b25_restore_more">
+        <item quantity="other">외 파일 %d개</item>
+    </plurals>
+</resources>

@@ -621,14 +621,6 @@ final class Build22ThreadDetailWiringTests: XCTestCase {
         XCTAssertFalse(mounts(offline: true))
         XCTAssertFalse(mounts(thread: "env-1::goat2-remote:peer-9:thr-1"), "RN does not stream a peer's browser")
 
-        func feed(_ action: ThreadFeedToolAction) -> ThreadFeedSource {
-            ThreadFeedSource(entries: [.activity(ThreadFeedActivity(
-                id: "a", createdAt: Date(timeIntervalSince1970: 0), runID: "r", kind: .dynamicTool, lifecycle: .completed, action: action
-            ))])
-        }
-        XCTAssertTrue(ThreadLiveBrowserFloatMount.hasBrowserWork(feed(.browser)))
-        XCTAssertFalse(ThreadLiveBrowserFloatMount.hasBrowserWork(feed(.command)))
-        XCTAssertFalse(ThreadLiveBrowserFloatMount.hasBrowserWork(nil))
         XCTAssertTrue(try ComposerSourceScan.detailSource("ThreadDetailView.swift").contains("ThreadLiveBrowserFloatMount("))
     }
 

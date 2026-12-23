@@ -95,7 +95,7 @@ class Wave12FSettingsSuiteTest {
             sections.map { it.section },
         )
         assertEquals(listOf("Account", "Paired hosts", "Notifications"), labels(sections, SettingsHubSection.CONNECTIONS))
-        assertEquals(listOf("Appearance", "Language", "Microphone"), labels(sections, SettingsHubSection.INTERFACE))
+        assertEquals(listOf("Appearance", "Keyboard", "Language", "Microphone"), labels(sections, SettingsHubSection.INTERFACE))
         assertEquals(listOf("Decision inbox"), labels(sections, SettingsHubSection.AUTOMATIONS))
         assertEquals(
             listOf("Project grouping", "Thread behavior", "Follow-ups", "Archived threads"),
@@ -106,7 +106,6 @@ class Wave12FSettingsSuiteTest {
         assertEquals("System default", row(sections, "SettingsLanguage").value)
         val flat = sections.flatMap { it.rows }.map { it.label }
         listOf(
-            "Keyboard",
             "Navigation tabs",
             "Hub devices",
             "Scheduled tasks",

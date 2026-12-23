@@ -1,0 +1,400 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Beta .25: files, Git, issues, pull requests and Media Studio. -->
+<resources>
+    <string name="b25_media_relayed">キーや保存済みアイテムの変更、編集や動画の作成には、%1$s と直接ペアリングしてください。</string>
+    <string name="b25_save">保存</string>
+    <string name="b25_go">移動</string>
+    <string name="b25_open_in_browser">ブラウザで開く</string>
+    <string name="b25_files_edit">編集</string>
+    <string name="b25_files_find">ファイル内を検索</string>
+    <string name="b25_files_go_to_line">行へ移動</string>
+    <string name="b25_files_line_number">行番号</string>
+    <string name="b25_files_no_matches">一致なし</string>
+    <string name="b25_files_previous_match">前の一致</string>
+    <string name="b25_files_next_match">次の一致</string>
+    <string name="b25_files_close_find">検索を閉じる</string>
+    <string name="b25_files_close_editor">エディターを閉じる</string>
+    <string name="b25_files_unsaved">未保存の変更</string>
+    <string name="b25_files_contents_of">%1$s の内容</string>
+    <string name="b25_files_discard_title">変更を破棄しますか？</string>
+    <string name="b25_files_discard_message">このファイルへの変更は保存されていません。</string>
+    <string name="b25_files_discard">破棄</string>
+    <string name="b25_files_keep_editing">編集を続ける</string>
+    <string name="b25_files_changed_title">このファイルはコンピューターで変更されました</string>
+    <string name="b25_files_changed_message">入力した内容で上書きするか、入力内容を破棄してコンピューター上の版を使います。</string>
+    <string name="b25_files_changed_locked">ここではもう編集できません。エディターを閉じる前に内容をコピーしてください。</string>
+    <string name="b25_files_overwrite">上書き</string>
+    <string name="b25_files_use_latest">コンピューターの版を使う</string>
+    <string name="b25_files_deleted_title">このファイルはコンピューターで削除されました</string>
+    <string name="b25_files_deleted_message">入力した内容で作り直すか、編集を続けてください。</string>
+    <string name="b25_files_create_again">作り直す</string>
+    <string name="b25_git_search_branches">ブランチを検索</string>
+    <string name="b25_git_no_matching_branches">一致するブランチはありません</string>
+    <string name="b25_git_remote_branches">リモートブランチ</string>
+    <string name="b25_git_no_remote_branches">ほかのリモートブランチはありません</string>
+    <string name="b25_git_branch_remote">リモートにのみあります。チェックアウトするとローカルブランチが作られます。</string>
+    <string name="b25_git_pr_title">タイトル</string>
+    <string name="b25_git_pr_description">説明</string>
+    <string name="b25_git_pr_base">ベースブランチ</string>
+    <string name="b25_git_pr_generated">空欄の場合は自動で作成</string>
+    <string name="b25_git_pr_base_default">デフォルトブランチ</string>
+    <string name="b25_git_pr_draft">ドラフトとして作成</string>
+    <string name="b25_git_pr_create">プッシュして作成</string>
+    <string name="b25_git_publish">GitHub に公開</string>
+    <string name="b25_git_publish_hint">GitHub リポジトリを作成し、このフォルダーをプッシュします。</string>
+    <string name="b25_git_publish_unfinished">公開が途中で止まりました。再開してください。</string>
+    <string name="b25_git_publish_checking">GitHub アカウントを確認中…</string>
+    <string name="b25_git_publish_sign_in">このコンピューターは GitHub にサインインしていません。先にサインインしてください。</string>
+    <string name="b25_git_publish_account">GitHub アカウント %1$s</string>
+    <string name="b25_git_publish_repository">リポジトリ</string>
+    <string name="b25_git_publish_private">非公開リポジトリ</string>
+    <string name="b25_git_publish_action">公開</string>
+    <string name="b25_git_publishing">公開中…</string>
+    <string name="b25_git_publish_resume">公開を再開</string>
+    <string name="b25_git_published">リポジトリを公開しました</string>
+    <string name="b25_git_published_no_commit">プッシュするコミットがまだありません。コミットしてからプッシュしてください。</string>
+    <string-array name="b25_pr_text">
+        <item>が承認しました</item>
+        <item>がコメントしました</item>
+        <item>が変更をリクエストしました</item>
+        <item>がディスカッションを開始しました</item>
+        <item>#{0} · オフライン</item>
+        <item>変更されたファイル 1 件</item>
+        <item>1 ファイル</item>
+        <item>1 ステップ</item>
+        <item>テストファイル 1 件を非表示</item>
+        <item>表示中のファイル 1 件</item>
+        <item>確認すべき契約</item>
+        <item>プロダクト上の判断</item>
+        <item>評価すべきリスク</item>
+        <item>検討すべきトレードオフ</item>
+        <item>対応が必要</item>
+        <item>アクティビティ</item>
+        <item>このホストではアクティビティを利用できません。</item>
+        <item>アクティビティの種類、{0}</item>
+        <item>リアクションを追加</item>
+        <item>コメントを追加</item>
+        <item>ラベルを追加</item>
+        <item>コミットをそのまま追加します。ブランチにベースが含まれている必要があります。</item>
+        <item>マージコミットなしでコミットを追加します。</item>
+        <item>フィードバックに対応</item>
+        <item>すべてのアクティビティ</item>
+        <item>すべてのチェックに合格</item>
+        <item>メンテナーによる編集を許可</item>
+        <item>このマージリクエストのワークフローの実行を許可しますか？先にワークフローの変更を確認してください。</item>
+        <item>このプルリクエストのワークフローの実行を許可しますか？先にワークフローの変更を確認してください。</item>
+        <item>アクセシビリティ上の判断</item>
+        <item>エージェントが変更を読んでツアーを書いています。離れて、できあがったら戻ってきて大丈夫です。</item>
+        <item>ワークフローを承認</item>
+        <item>承認済み</item>
+        <item>最新コミット前に承認済み</item>
+        <item>{0} が承認</item>
+        <item>アーカイブ済みスレッド</item>
+        <item>質問する</item>
+        <item>添付ファイル</item>
+        <item>自動マージ待機中</item>
+        <item>自動マージ待機中 ({0})</item>
+        <item>レビュー待ち</item>
+        <item>ベース: {0}。レイヤーを開いてレビューするか、そのレイヤーまでスタックをマージできます。</item>
+        <item>ボットのコメント</item>
+        <item>ブランチ</item>
+        <item>ブランチ、{0}</item>
+        <item>キャンセル</item>
+        <item>変更されたファイル</item>
+        <item>変更が必要</item>
+        <item>チェック済み</item>
+        <item>保存済みのガイドを確認中…</item>
+        <item>スタックの構成を確認中…</item>
+        <item>スタックを確認中…</item>
+        <item>チェック完了</item>
+        <item>チェックの対応が必要です</item>
+        <item>チェック実行中</item>
+        <item>チェック、{0}</item>
+        <item>マージリクエストを閉じる</item>
+        <item>プルリクエストを閉じる</item>
+        <item>変更をマージせずにこのマージリクエストを閉じますか？</item>
+        <item>変更をマージせずにこのプルリクエストを閉じますか？</item>
+        <item>クローズ済み</item>
+        <item>コード</item>
+        <item>説明を折りたたむ</item>
+        <item>折りたたみ済み</item>
+        <item>コミットを 1 つにまとめます。</item>
+        <item>コメント済み</item>
+        <item>コメント</item>
+        <item>コミット</item>
+        <item>{0} と競合</item>
+        <item>コンテキスト</item>
+        <item>スレッドを続ける</item>
+        <item>下書きに変更</item>
+        <item>ベースブランチ {0} をコピー</item>
+        <item>ヘッドブランチ {0} をコピー</item>
+        <item>リンクをコピー</item>
+        <item>ガイドを更新できませんでした</item>
+        <item>メンテナーのアクセス設定を保存できませんでした</item>
+        <item>説明を保存できませんでした</item>
+        <item>レビューガイドを開始できませんでした。</item>
+        <item>ガイドを作成できませんでした</item>
+        <item>スタックの構成を確認できませんでした。マージする前に更新してください。</item>
+        <item>マージ操作を完了できませんでした</item>
+        <item>このマージリクエストを読み込めませんでした</item>
+        <item>このプルリクエストを読み込めませんでした</item>
+        <item>スレッドを開けませんでした</item>
+        <item>リアクションを保存できませんでした</item>
+        <item>このマージリクエストを更新できませんでした</item>
+        <item>このプルリクエストを更新できませんでした</item>
+        <item>マージコミットを作成</item>
+        <item>リバート用マージリクエストを作成</item>
+        <item>リバート用プルリクエストを作成</item>
+        <item>現在</item>
+        <item>ブランチを削除</item>
+        <item>{1} から {0} を削除しますか？ローカルのブランチとワークツリーは変更されません。</item>
+        <item>削除中…</item>
+        <item>説明</item>
+        <item>自動マージを無効化</item>
+        <item>自動マージを無効にしますか？</item>
+        <item>ディスカッション</item>
+        <item>ディスカッションへの返信</item>
+        <item>ドキュメント</item>
+        <item>ドラフト</item>
+        <item>編集</item>
+        <item>コメントを編集</item>
+        <item>説明を編集</item>
+        <item>ラベルを編集</item>
+        <item>タイトルを編集</item>
+        <item>自動マージを有効化</item>
+        <item>自動マージを有効にしますか？</item>
+        <item>ガイドの終わり</item>
+        <item>現在の HEAD 用にガイドが再作成されるまで抜粋は非表示になります。</item>
+        <item>説明を展開</item>
+        <item>展開済み</item>
+        <item>この MR を説明</item>
+        <item>この PR を説明</item>
+        <item>失敗</item>
+        <item>早送りマージ</item>
+        <item>アクティビティを絞り込む、{0} 件非表示</item>
+        <item>レビュー対象ファイルを絞り込む</item>
+        <item>レビューを完了</item>
+        <item>ツアーを完了</item>
+        <item>失敗したチェックを修正</item>
+        <item>自動生成</item>
+        <item>コードの抜粋と、よく見るべき点のメモで変更を案内します。</item>
+        <item>ガイド</item>
+        <item>ガイドのオプション</item>
+        <item>競合あり</item>
+        <item>テストファイルを隠す</item>
+        <item>コミットを残し、マージコミットを追加します。</item>
+        <item>ファイルをさらに読み込む</item>
+        <item>さらに返信を読み込む</item>
+        <item>変更されたファイルを読み込み中</item>
+        <item>ガイドを読み込み中…</item>
+        <item>プルリクエストの詳細を読み込み中</item>
+        <item>ステップを読み込み中…</item>
+        <item>{0} を読み込み中…</item>
+        <item>読み込み中...</item>
+        <item>MR のエージェント操作</item>
+        <item>メンテナーはこのブランチにプッシュできます。フォークにワークフローがある場合、シークレットにもアクセスできる可能性があります。</item>
+        <item>マージするすべてのレイヤーをレビュー準備完了にしてください。</item>
+        <item>レビュー準備完了にする</item>
+        <item>マージする前にこのドラフトをレビュー準備完了にしてください。</item>
+        <item>マージ</item>
+        <item>{2} で #{0} を {1} にマージします。</item>
+        <item>要件を満たすと {1} で #{0} をマージします。すぐに実行される場合があります。</item>
+        <item>マージリクエストをマージ</item>
+        <item>マージオプション</item>
+        <item>プルリクエストをマージ</item>
+        <item>マージリクエストの状態、{0}</item>
+        <item>マージ不可</item>
+        <item>{2} で {0} を {1} にマージします。#{3} より上のレイヤーは開いたままになります。</item>
+        <item>{0}件のスタックレイヤーをマージしますか？</item>
+        <item>マージ済み</item>
+        <item>モック</item>
+        <item>その他の操作</item>
+        <item>プロバイダーにはさらにアクティビティがあります。</item>
+        <item>ニュートラル</item>
+        <item>このガイド以降に新しい変更があります</item>
+        <item>新しい順</item>
+        <item>新しい順</item>
+        <item>次のステップ</item>
+        <item>次へ · {0} / {1}</item>
+        <item>このフィルターに一致するアクティビティはありません。</item>
+        <item>報告されたチェックはありません</item>
+        <item>チェックは報告されていません。</item>
+        <item>競合なし</item>
+        <item>{0} との競合はありません</item>
+        <item>説明はありません。</item>
+        <item>テスト以外のファイルはまだ読み込まれていません</item>
+        <item>テキストの変更はありません。</item>
+        <item>割り当てなし</item>
+        <item>報告なし</item>
+        <item>このステップのメモ</item>
+        <item>古い順</item>
+        <item>古い順</item>
+        <item>変更されたのはテストファイルのみです</item>
+        <item>オープン</item>
+        <item>これらの変更を取り消す新しいマージリクエストを作成しますか？</item>
+        <item>これらの変更を取り消す新しいプルリクエストを作成しますか？</item>
+        <item>添付ファイル {0} を開く</item>
+        <item>プロバイダーでチェックを開く</item>
+        <item>{0} で開く</item>
+        <item>{0} の解決済みディスカッションを開く</item>
+        <item>{0} の未解決ディスカッションを開く</item>
+        <item>{0} の {1} 行目を全体の差分で開く</item>
+        <item>古い</item>
+        <item>概要</item>
+        <item>PR のエージェント操作</item>
+        <item>成功</item>
+        <item>保留中</item>
+        <item>投稿中…</item>
+        <item>プルリクエストの状態、{0}</item>
+        <item>検討すべき質問</item>
+        <item>読み取り専用接続</item>
+        <item>リベース</item>
+        <item>リベースしてマージ</item>
+        <item>再接続するか、書き込み権限のある人に再試行を依頼してください。</item>
+        <item>このブランチを削除するには再接続してください。</item>
+        <item>再接続してマージ</item>
+        <item>マージするには再接続してください。</item>
+        <item>マージする前にスタックを更新してください。</item>
+        <item>マージする前にスタックを更新して最新のリビジョンを読み込んでください。</item>
+        <item>{0} から名前を変更</item>
+        <item>マージリクエストを再開</item>
+        <item>プルリクエストを再開</item>
+        <item>このスタックをマージする前に、閉じたレイヤーを再度開いてください。</item>
+        <item>マージする前にこのマージリクエストを再開してください。</item>
+        <item>このマージリクエストを再度開きますか？</item>
+        <item>マージする前にこのプルリクエストを再開してください。</item>
+        <item>このプルリクエストを再度開きますか？</item>
+        <item>返信</item>
+        <item>返信を投稿しました。</item>
+        <item>返信を入力…</item>
+        <item>リポジトリのルート</item>
+        <item>レビューを依頼</item>
+        <item>レビューを依頼</item>
+        <item>解決済みにする</item>
+        <item>競合を解決</item>
+        <item>競合を解決してマージ</item>
+        <item>マージする前にブランチの競合を解決してください。</item>
+        <item>解決済み</item>
+        <item>解決済みまたは却下済み</item>
+        <item>ファイルを再読み込み</item>
+        <item>スタックの再取得</item>
+        <item>レビューガイド</item>
+        <item>このサーバーではレビューガイドが無効になっています。</item>
+        <item>レビュー</item>
+        <item>レビュー承認済み</item>
+        <item>ガイドを書き直す</item>
+        <item>ガイドを書き直しています</item>
+        <item>書き直し中…</item>
+        <item>保存中...</item>
+        <item>完了済みスレッド</item>
+        <item>完了済み: {0}</item>
+        <item>共有…</item>
+        <item>表示を減らす</item>
+        <item>もっと見る</item>
+        <item>テストファイルを表示</item>
+        <item>スキップ済み</item>
+        <item>スカッシュ</item>
+        <item>スカッシュしてマージ</item>
+        <item>スタック</item>
+        <item>スタック、{1} 件中 {0} 番目</item>
+        <item>スタック、{1} 件中 {0} 番目、保存済みのスタックを表示中</item>
+        <item>新しいスレッドを開始</item>
+        <item>ツアーを開始</item>
+        <item>{0} に開始</item>
+        <item>この MR から作業を始めるには、ソース管理への書き込み権限が必要です。</item>
+        <item>この PR から作業を始めるには、ソース管理への書き込み権限が必要です。</item>
+        <item>プロバイダーによるこのマージリクエストの自動マージを停止します。</item>
+        <item>プロバイダーによるこのプルリクエストの自動マージを停止します。</item>
+        <item>ステップ {0}</item>
+        <item>ステップ {0}: {1}</item>
+        <item>レビューを送信</item>
+        <item>レビューを送信 · {0}</item>
+        <item>このレビューではテストファイルを非表示にしています。</item>
+        <item>テストファイルを含む</item>
+        <item>テスト</item>
+        <item>プロバイダーがこの操作を完了できませんでした。</item>
+        <item>このマージリクエストまでにマージできる開いたレイヤーはありません。</item>
+        <item>このプルリクエストまでにマージできる開いたレイヤーはありません。</item>
+        <item>このディスカッションは利用できなくなりました。</item>
+        <item>この環境ではスタックを表示できますが、マージはできません。</item>
+        <item>この環境接続は読み取り専用です。</item>
+        <item>このガイドは書き直されました。戻って新しいツアーを開始してください。</item>
+        <item>このマージリクエストはすでにマージされています。</item>
+        <item>このマージリクエストはもうスタックにありません。更新してください。</item>
+        <item>このプロバイダーはここでのマージに対応していません。</item>
+        <item>このプロバイダーのスタックはここではマージできません。先に一番下の開いているレイヤーをマージしてください。</item>
+        <item>このプルリクエストはすでにマージされています。</item>
+        <item>このプルリクエストはもうスタックにありません。更新してください。</item>
+        <item>このリポジトリでは利用可能なマージ方法がありません。</item>
+        <item>再試行</item>
+        <item>しばらくしてからもう一度お試しください。</item>
+        <item>もう一度お試しください。</item>
+        <item>利用不可</item>
+        <item>未チェック</item>
+        <item>不明な作成者</item>
+        <item>不明なレビュアー</item>
+        <item>未解決に戻す</item>
+        <item>未解決</item>
+        <item>最新です</item>
+        <item>ブランチを更新</item>
+        <item>マージで更新</item>
+        <item>リベースで更新</item>
+        <item>{0}前に更新</item>
+        <item>更新中…</item>
+        <item>コミット {0} を表示、{1}</item>
+        <item>{0} の差分を表示、追加 {1}、削除 {2}</item>
+        <item>{0} の差分を表示、追加 {1}、削除 {2}、確認済み</item>
+        <item>ファイルの差分を表示</item>
+        <item>プロバイダーでレビュアーを表示</item>
+        <item>MR をウォッチ</item>
+        <item>PR をウォッチ</item>
+        <item>行の折り返し</item>
+        <item>MR に取り組む</item>
+        <item>PR に取り組む</item>
+        <item>処理中…</item>
+        <item>ガイドを作成</item>
+        <item>ガイドの作成には接続と書き込み権限が必要です。</item>
+        <item>ガイドを作成中…</item>
+        <item>あなた</item>
+        <item>エージェントが更新を書いている間も、このガイドを読み続けられます。</item>
+        <item>以前のガイドを読むか、最新の変更に合わせて書き直せます。</item>
+        <item>お使いのアカウントではこのマージリクエストをマージできません。</item>
+        <item>お使いのアカウントではこのプルリクエストをマージできません。</item>
+        <item>{0} より遅れています</item>
+        <item>マージリクエスト</item>
+        <item>ソース管理</item>
+        <item>概要</item>
+        <item>1 ファイル</item>
+        <item>{0} ファイル</item>
+        <item>よくないね</item>
+        <item>いいね</item>
+        <item>{0}、{1}</item>
+        <item>{0} 件承認</item>
+        <item>{0} 件が対応待ち</item>
+        <item>{1} より {0} 件遅れ</item>
+        <item>変更されたファイル {0} 件</item>
+        <item>{0} 件のチェックが失敗</item>
+        <item>{0} 件のチェックが失敗</item>
+        <item>{0} 件完了</item>
+        <item>{0} ファイル</item>
+        <item>{0} 件非表示</item>
+        <item>{0} 件の対応が必要</item>
+        <item>{0} 件の対応が必要</item>
+        <item>{0} / {1}</item>
+        <item>{1} 件中 {0} 件成功</item>
+        <item>{0} 件が保留中</item>
+        <item>{0} が {1} でリアクションしました</item>
+        <item>レビュアー {0} 人</item>
+        <item>レビュアー {0} 人</item>
+        <item>スタックを{0} ({1})</item>
+        <item>{0} ステップ</item>
+        <item>テストファイル {0} 件を非表示</item>
+        <item>{0} 件確認済み</item>
+        <item>表示中のファイル {0} 件</item>
+        <item>{0} 件が承認待ち</item>
+        <item>{0} · 自動マージオフ</item>
+        <item>{0} · 自動マージオン</item>
+        <item>{0}、レビュー依頼済み</item>
+        <item>{0}:{1}–{2} は読み込んだ差分にありません。</item>
+    </string-array>
+</resources>

@@ -424,6 +424,8 @@ object GoatBotHomeWorkLogic {
 data class GoatBotFullUiState(
     val loadState: GoatBotLoadState = GoatBotLoadState.Idle,
     val composerText: String = "",
+    /** The other bot the text is written to. It lives beside the text, so the two never part. */
+    val composerTarget: GoatBotComposerTarget? = null,
     val isSending: Boolean = false,
     val answeringMessageIds: Set<String> = emptySet(),
     val respondingApprovalId: String? = null,
@@ -479,6 +481,10 @@ data class GoatBotFullUiState(
     /** Steer or Queue as picked in this chat; null follows Settings. */
     val followUpChoice: ComposerDispatchMode? = null,
     val sendGeneration: Int = 0,
+    /** The message the computer holds whose text is in the message box. */
+    val editingQueuedId: String? = null,
+    /** The chat that message belongs to. Its text must not reach another one. */
+    val editingQueuedThreadId: String? = null,
     val botFilesPhase: GoatBotFilesLoadPhase = GoatBotFilesLoadPhase.IDLE,
     val botFiles: List<GoatBotLibraryFile> = emptyList(),
     val botFilesTruncated: Boolean = false,

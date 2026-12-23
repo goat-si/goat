@@ -1,0 +1,7 @@
+{
+  "providers.repair.cantStart": "{name} lässt sich nicht starten.",
+  "providers.repair.cantStartReason": "{name} lässt sich nicht starten: {reason}",
+  "providers.repair.reinstallManual": "Installiere {name} neu auf diesem {machineNoun} und prüfe dann erneut.",
+  "providers.repair.reinstallNote": "Beim Neuinstallieren bleiben deine Einstellungen und dein Konto erhalten. Es dauert etwa eine Minute.",
+  "providers.repair.showFailure": "Fehler anzeigen"
+}

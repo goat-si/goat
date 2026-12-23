@@ -789,3 +789,151 @@ async fn searches_beside_a_stalled_rebuild_answer_from_fts_within_their_own_budg
         .expect("rebuild ends after the hard deadline");
     assert_eq!(backend.worker_pid(), None);
 }
+
+#[cfg(unix)]
+#[test]
+fn the_worker_runs_at_a_lower_priority_than_the_host() {
+    let nice_of = |pid: u32| -> i32 {
+        let out = std::process::Command::new("ps")
+            .args(["-o", "nice=", "-p", &pid.to_string()])
+            .output()
+            .expect("ps");
+        String::from_utf8_lossy(&out.stdout)
+            .trim()
+            .parse()
+            .expect("nice value")
+    };
+    let fake = Fake::new("ok");
+    let backend = fake.backend();
+    load(&backend).expect("load");
+    let worker = backend.worker_pid().expect("worker");
+    assert_eq!(
+        nice_of(worker),
+        (nice_of(std::process::id()) + WORKER_NICE).min(19)
+    );
+}
+
+/// A worker killed while idle (the OS short of memory, say) must not fail the next index build.
+#[tokio::test]
+async fn an_index_build_replaces_a_worker_that_died_while_idle() {
+    let data = tempfile::tempdir().expect("tempdir");
+    let fake = Fake::new("ok");
+    let backend = fake.backend();
+    let mm = manager_with_helper(data.path(), &backend, Duration::from_secs(600));
+    let svc = super::super::service::MemoryService::open_with_model_manager(
+        data.path().to_path_buf(),
+        "home-mac",
+        true,
+        false,
+        mm,
+    )
+    .expect("open service");
+    svc.write_file(goat2_memory::EditRequest {
+        path: "projects/killed.md".to_owned(),
+        content: "# Killed\n\n## Current\n- The next build starts a new worker.\n".to_owned(),
+        base_revision: None,
+        require_base_if_exists: false,
+        allow_shrink: false,
+        actor: "ui".to_owned(),
+        source: None,
+    })
+    .await
+    .expect("write");
+    svc.handle_semantic_action("rebuild")
+        .await
+        .expect("rebuild");
+    backend.kill_worker_for_test();
+
+    let status = svc
+        .handle_semantic_action("rebuild")
+        .await
+        .expect("a dead worker is replaced");
+    assert_eq!(status.state, MemorySemanticState::ReadyWarm);
+    assert_eq!(status.vector_build.expect("build").outcome, "committed");
+    assert_eq!(backend.spawn_count(), 2);
+}
+
+/// The reported idle problem: engine sessions that start one after another, without any embedding,
+/// kept the worker running. It must exit, stay gone, and come back for the next search.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn session_starts_do_not_keep_an_idle_worker_and_a_search_brings_it_back() {
+    use goat2_memory::search::HybridSearchV2Request;
+
+    let data = tempfile::tempdir().expect("tempdir");
+    let fake = Fake::new("ok");
+    let backend = fake.backend();
+    let mm = manager_with_helper(data.path(), &backend, Duration::from_secs(1));
+    let svc = super::super::service::MemoryService::open_with_model_manager(
+        data.path().to_path_buf(),
+        "home-mac",
+        true,
+        false,
+        Arc::clone(&mm),
+    )
+    .expect("open service");
+    svc.write_file(goat2_memory::EditRequest {
+        path: "projects/idle.md".to_owned(),
+        content: "# Idle\n\n## Current\n- The worker leaves when nothing embeds.\n".to_owned(),
+        base_revision: None,
+        require_base_if_exists: false,
+        allow_shrink: false,
+        actor: "ui".to_owned(),
+        source: None,
+    })
+    .await
+    .expect("write");
+    svc.handle_semantic_action("rebuild")
+        .await
+        .expect("rebuild");
+    let first = backend.worker_pid().expect("worker");
+    let reaper = mm.start_idle_reaper(Duration::from_millis(20));
+
+    let (svc2, b) = (Arc::clone(&svc), Arc::clone(&backend));
+    tokio::task::spawn_blocking(move || {
+        wait_for(
+            "idle exit while sessions start",
+            Duration::from_secs(20),
+            || {
+                svc2.on_session_started();
+                b.worker_pid().is_none()
+                    && process_gone(first)
+                    && svc2.model_manager().status().state == MemorySemanticState::ReadyUnloaded
+            },
+        );
+    })
+    .await
+    .expect("wait");
+    svc.on_session_started();
+    assert_eq!(backend.spawn_count(), 1);
+    assert_eq!(
+        backend.consecutive_failures(),
+        0,
+        "a clean exit, not a crash"
+    );
+    let status = svc.semantic_status();
+    assert_eq!(status.state, MemorySemanticState::ReadyUnloaded);
+    assert_eq!(status.ram_bytes, 0);
+    assert_eq!(status.error, None);
+
+    // Every search answers; once the worker is back the semantic lane takes part again.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let found = svc
+            .search_hybrid(HybridSearchV2Request {
+                query: "worker leaves".to_owned(),
+                time_budget_ms: Some(30_000),
+                ..Default::default()
+            })
+            .await
+            .expect("search never errors");
+        assert!(!found.hits.is_empty());
+        if found.used_semantic {
+            break;
+        }
+        let in_time = Instant::now() < deadline;
+        assert!(in_time, "the worker did not come back");
+        tokio::task::yield_now().await;
+    }
+    assert!(backend.spawn_count() >= 2);
+    reaper.abort();
+}

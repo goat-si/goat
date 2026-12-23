@@ -841,3 +841,43 @@ fn issue_6793_pause_refusal_names_each_pause_source() {
         assert_eq!(err.detail().map(|d| d.as_str()), Some(detail_tok));
     }
 }
+
+#[test]
+fn wait_auth_required_reaches_the_cell_as_its_own_code() {
+    let err = map_receipt(
+        CommandReceipt {
+            verdict: CommandVerdict::Refused,
+            effect: ActionEffect::NotSent,
+            snapshot_id: None,
+            error_code: Some("wait_auth_required".into()),
+            nothing_sent: true,
+            detail: json!({ "method": "phone.openUrl", "code": "wait_auth_required" }),
+        },
+        true,
+    )
+    .unwrap_err();
+    assert_eq!(err.code(), "wait_auth_required");
+    assert!(err.nothing_sent());
+    assert!(
+        err.next_step()
+            .is_some_and(|step| step.contains("Ask the person")),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn no_refusal_sends_the_agent_to_the_clipboard() {
+    for raw in [
+        "clipboard_scope_denied",
+        "clipboard_unsupported",
+        "unsupported_key_chord",
+        "paste_permission_prompt_detected",
+    ] {
+        let err = refusal(raw);
+        assert_eq!(err.code(), raw, "{raw} has its own catalog entry");
+        let text = format!("{} {}", err.message(), err.next_step().unwrap_or_default());
+        for advice in ["phone.clipboard", "capability scope"] {
+            assert!(!text.contains(advice), "{raw} recommends {advice}: {text}");
+        }
+    }
+}

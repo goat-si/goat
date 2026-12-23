@@ -50,6 +50,7 @@ impl Providers {
             }
             state.usage_seq += 1;
             let seq = state.usage_seq;
+            note_reading(&mut state, &usage, ReadBy::Session);
             state.usage.insert(key, (seq, producer, usage));
         }
         self.publish(host);
@@ -137,6 +138,7 @@ impl Providers {
             }
             state.usage_seq += 1;
             let seq = state.usage_seq;
+            note_reading(&mut state, &usage, ReadBy::Check);
             state
                 .usage
                 .insert(key, (seq, UsageProducer::new("__probe__".into(), 0), usage));
@@ -297,6 +299,40 @@ pub(super) fn forget_usage(state: &mut State, instance_id: &str) {
         .usage_epochs
         .entry(instance_id.to_owned())
         .or_default() += 1;
+    state.health.bump_generation(instance_id);
+}
+
+/// Who took a reading of an account's limits.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReadBy {
+    /// Asked of the provider just now.
+    Check,
+    /// Sent by a running session.
+    Session,
+}
+
+/// A reading can show that a used-up quota is over before its stated reset ([account_health]). An idle Codex
+/// session can send the limits it last saw again, with a new time, so for Codex only a check shows it.
+fn note_reading(state: &mut State, usage: &goat2_contracts::ProviderUsageSnapshot, by: ReadBy) {
+    if let Some(driver) = account_select::driver_of(state, usage.provider_instance_id.as_str()) {
+        if by == ReadBy::Session && driver == "codex" {
+            return;
+        }
+        let now = goat2_engine_api::now_ms();
+        state.health.note_reading(&driver, usage, now);
+    }
+}
+
+/// The account id the provider sent last with this instance's limits.
+pub(super) fn reported_account_id<'a>(state: &'a State, instance_id: &str) -> Option<&'a str> {
+    state
+        .usage
+        .iter()
+        .filter(|((instance, _), _)| instance == instance_id)
+        .filter_map(|((_, account), (seq, _, _))| Some((*seq, account.as_deref()?.trim())))
+        .filter(|(_, account)| !account.is_empty())
+        .max_by_key(|(seq, _)| *seq)
+        .map(|(_, account)| account)
 }
 
 pub(super) fn sanitize_usage_status_detail(detail: Option<String>) -> Option<String> {
@@ -401,6 +437,8 @@ mod multi_account_usage_tests {
             }],
             status: None,
             status_detail: None,
+            credits: None,
+            reset_credits: None,
         }
     }
 

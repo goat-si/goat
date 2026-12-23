@@ -73,7 +73,7 @@ public struct GoatBotChatSignals: Sendable, Equatable {
         openRequests[index] = reopened
     }
 
-    private static func stallNotice(_ line: [String: Any]) -> BotWorkStallNotice? {
+    static func stallNotice(_ line: [String: Any]) -> BotWorkStallNotice? {
         guard line["source"] as? String == "watchdog", let stall = line["stall"] as? [String: Any],
               let threadID = stall["threadId"] as? String, !threadID.isEmpty,
               let runID = stall["runId"] as? String, !runID.isEmpty,

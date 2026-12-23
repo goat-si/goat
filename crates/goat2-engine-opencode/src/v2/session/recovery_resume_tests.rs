@@ -405,6 +405,14 @@ async fn clear_provider_failures_are_classified_without_raw_provider_text() {
             "{name}"
         );
         assert_eq!(!sink.of("auth_required").is_empty(), auth, "{name}");
+        // The account hears about every failure but a missing model, without provider text.
+        let accounts = sink.accounts();
+        assert_eq!(
+            accounts.len(),
+            usize::from(name != "model not found"),
+            "{name}"
+        );
+        assert!(!format!("{accounts:?}").contains("SECRET123"), "{name}");
         assert!(
             !serde_json::to_string(&sink.events())
                 .unwrap()

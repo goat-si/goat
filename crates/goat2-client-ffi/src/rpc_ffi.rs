@@ -56,6 +56,10 @@ pub struct FfiRemoteCommandGateFlags {
     /// on another machine. Defaults to false, so a caller that does not pass it stays refused.
     #[uniffi(default = false)]
     pub remote_conversation_branching: bool,
+    /// host_status.multiAccountSettings: the host answers patch_provider_accounts. None before a status.
+    /// Defaults to None, so a caller that does not pass it stays refused.
+    #[uniffi(default = None)]
+    pub multi_account_settings_supported: Option<bool>,
 }
 
 impl From<RemoteCommandGateFlags> for FfiRemoteCommandGateFlags {
@@ -76,6 +80,7 @@ impl From<RemoteCommandGateFlags> for FfiRemoteCommandGateFlags {
             remote_bots: v.remote_bots,
             remote_skills_mcp: v.remote_skills_mcp,
             remote_conversation_branching: v.remote_conversation_branching,
+            multi_account_settings_supported: v.multi_account_settings_supported,
         }
     }
 }
@@ -98,6 +103,7 @@ impl From<FfiRemoteCommandGateFlags> for RemoteCommandGateFlags {
             remote_bots: v.remote_bots,
             remote_skills_mcp: v.remote_skills_mcp,
             remote_conversation_branching: v.remote_conversation_branching,
+            multi_account_settings_supported: v.multi_account_settings_supported,
         }
     }
 }

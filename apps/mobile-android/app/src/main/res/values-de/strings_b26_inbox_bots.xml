@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b26_inbox_loading">Anfrage von %1$s wird geladen…</string>
+    <string name="b26_inbox_failed">Die Anfrage von %1$s konnte nicht geladen werden.</string>
+    <string name="b26_inbox_owner_only">Beantworte das in GOAT auf %1$s.</string>
+    <string name="b26_inbox_open_thread">Diese Anfrage kann hier nicht beantwortet werden. Öffne den Thread, um fortzufahren.</string>
+    <string name="b26_work_count">%1$d Aufgaben</string>
+    <string name="b26_work_count_done">%1$d Aufgaben fertig</string>
+    <string name="b26_work_count_ended">%1$d Aufgaben beendet</string>
+    <string name="b26_work_count_failed">%1$d fehlgeschlagen</string>
+    <string name="b26_work_ended">Beendet</string>
+    <string name="b26_work_no_report">Es wurde kein Bericht geschrieben.</string>
+    <string name="b26_failure_run">Der Lauf endete mit einem Fehler.</string>
+    <string name="b26_failure_step">Ein Schritt ist fehlgeschlagen.</string>
+    <string name="b26_failure_usage">Das Nutzungslimit ist erreicht.</string>
+    <string name="b26_failure_details">Details</string>
+    <string name="b26_bot_update_header">%1$s · Update</string>
+    <string name="b26_conn_newer">Diese Anweisungen wurden auf einem anderen Gerät geändert. Jetzt gespeichert:</string>
+    <string name="b26_conn_newer_empty">(leer)</string>
+    <string name="b26_conn_newer_hint">Speichere erneut, um es durch deinen Text zu ersetzen.</string>
+    <string name="b26_conn_unread">Die gespeicherten Anweisungen konnten nicht gelesen werden, daher wurde nichts geändert. Versuche es erneut.</string>
+    <string name="b26_update_app_title">GOAT auf diesem Smartphone aktualisieren</string>
+    <string name="b26_update_app_detail">Auf %1$s läuft ein neueres GOAT, mit dem diese App-Version nicht kommunizieren kann.</string>
+    <string name="b26_update_host_title">GOAT auf %1$s aktualisieren</string>
+    <string name="b26_update_host_detail">Auf %1$s läuft ein älteres GOAT, mit dem diese App nicht kommunizieren kann.</string>
+    <string name="b26_machine_title">Standard-Arbeitsgerät</string>
+    <string name="b26_machine_hint">Der Bot beginnt seine Arbeit auf diesem Gerät, sofern du kein anderes nennst.</string>
+    <string name="b26_machine_none">Nicht festgelegt</string>
+    <string name="b26_machine_offline">%1$s · Offline</string>
+    <string name="b26_machine_removed">%1$s · Entfernt</string>
+</resources>

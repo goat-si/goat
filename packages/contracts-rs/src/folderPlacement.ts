@@ -1,11 +1,11 @@
-// GOAT 2: where a thread card without a project belongs in the project list (goat2_worktree_projects). Shared by
-// the phone shell (packages/v1/client-runtime/src/goat2/shellProjection.ts) and the web sidebar (seam goat2/sidebar).
+// GOAT 2: where a thread card without a project belongs in the project list (goat2_worktree_projects). Used
+// by the web sidebar (seam goat2/sidebar).
 //
 // GOAT 1 files every thread under a project. A linked git worktree counts toward its main checkout (v1
 // apps/server/src/project/AgentSessionScanner.ts:213-250 and AgentSessionGitIdentities.ts:125-160 @ 916b5ccc1b2: the
 // common dir named `.git` sits inside the main checkout; a bare repository's worktrees stand alone), and a thread
 // outside every project sits in the Scratch project, shown as "No project" (ManagedProjectFolders.ts:5,
-// packages/client-runtime/src/state/projectGrouping.ts:434-435). A GOAT 2 host files a thread under a registered
+// packages/goat2-client/runtime/state/projectGrouping.ts). A GOAT 2 host files a thread under a registered
 // project only (goat2-host-projects Projects::containing), so on a machine where the repository is not registered
 // every card carries no project, and folding each card's folder into a project of its own listed every lane worktree
 // and every home folder as a project. This places such a card instead:

@@ -1,3 +1,5 @@
+import { remoteReportPreview } from "./shared/remoteReports.ts";
+
 /** Only presentation data crosses into the chat. Never display the delivery envelope. */
 export type BotInputNotice =
   | { kind: "answer"; summary: string }
@@ -47,6 +49,48 @@ export interface BotNoticeLabels {
   answered: string;
   update: string;
   closed: string;
+}
+
+/** The longest one-line preview of a message between threads. */
+export const CROSS_THREAD_PREVIEW_CHARS = 140;
+const SKILL_OPEN = "<goat_skill";
+const SKILL_CLOSE = "</goat_skill>";
+/** A first line sits near the top; a longer lead-in is not worth reading for one line. */
+const PREVIEW_SCAN_CHARS = 8_000;
+
+/** Whether the text opens with the sender note GOAT writes for the engine in front of another agent's message. */
+export function hasSenderNote(text: string): boolean {
+  return senderNote.test(text.trimStart());
+}
+
+/**
+ * A cross-thread message without that note. The note is text the sender could also have typed, so it never says who
+ * sent the message: identity comes from the log's senderThreadId only.
+ */
+export function crossThreadBody(text: string): string {
+  const trimmed = text.trimStart();
+  const note = senderNote.exec(trimmed);
+  return note ? trimmed.slice(note[0].length).trimStart() : text;
+}
+
+/** The first line of a cross-thread message as plain text, at most `maxChars` characters; "" when it has no words. */
+export function crossThreadPreview(text: string, maxChars = CROSS_THREAD_PREVIEW_CHARS): string {
+  let body = crossThreadBody(text).trimStart();
+  // Skill instructions GOAT put in front of the sender's own words.
+  while (body.startsWith(SKILL_OPEN)) {
+    const close = body.indexOf(SKILL_CLOSE);
+    if (close === -1) return "";
+    body = body.slice(close + SKILL_CLOSE.length).trimStart();
+  }
+  for (const raw of body.slice(0, PREVIEW_SCAN_CHARS).split("\n")) {
+    const line = raw.trim();
+    if (line === "" || line.startsWith("```") || line.startsWith("---")) continue;
+    const plain = remoteReportPreview(line, PREVIEW_SCAN_CHARS).trim();
+    if (plain === "") continue;
+    const chars = Array.from(plain);
+    return chars.length > maxChars ? chars.slice(0, maxChars - 1).join("").trimEnd() + "…" : plain;
+  }
+  return "";
 }
 
 export function botNoticeText(

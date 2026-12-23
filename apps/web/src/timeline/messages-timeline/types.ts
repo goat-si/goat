@@ -1,10 +1,8 @@
-import type { CloudRunCard } from "@goat2/client-runtime/state/cloud-task";
+import type { CloudRunCard } from "@goat2/client/runtime/state/cloudTask";
 import type { MediaGenCardData } from "@goat2/client";
 import type { WorkLogLineCounts } from "@goat2/client/line-counts";
-import type {
-  contextCompactionTokenCounts,
-  ToolGroupSummaryKind,
-} from "@goat2/client-runtime/work-log/presentation";
+import type { contextCompactionTokenCounts } from "@goat2/client/runtime/work-log/presentation";
+import type { ToolGroupSummaryKind } from "@goat2/client/work-log";
 import type {
   MessageId,
   OrchestrationV2ProjectedTurnItem,
@@ -169,6 +167,8 @@ type MessagesTimelineRowContent =
       id: string;
       createdAt: string;
       message: ChatMessage;
+      /** Bot chat: the same bot's next messages, folded into this row (bot-home/botChatRows.ts). */
+      agentUpdates?: ReadonlyArray<ChatMessage>;
       projectedItem?: OrchestrationV2ProjectedTurnItem;
       durationStart: string;
       showAssistantMeta: boolean;

@@ -8,7 +8,7 @@ import { discardComposerDraft } from "../../lib/discardComposerDraft";
 import { useSupportsMultiplePullRequests } from "~/hooks/useSupportsMultiplePullRequests";
 import { useDeadlinePassed } from "~/hooks/useDeadline";
 import { resolveThreadCurrentPullRequestLink } from "@goat2/client/runtime/threadPullRequests";
-import { threadOriginLabel } from "@goat2/client-runtime/state/models";
+import { threadOriginLabel } from "@goat2/client/runtime/state/models";
 import { animateSidebarLayoutChanges } from "../../sidebar/animateSidebarLayoutChanges";
 import { useSortable } from "@dnd-kit/sortable";
 import { useGT } from "gt-react";
@@ -17,12 +17,12 @@ import {
   canSnooze,
   hasQueuedTurnStart,
   QUEUED_TURN_START_GRACE_MS,
-} from "@goat2/client-runtime/state/thread-settled";
+} from "@goat2/client/runtime/state/threadSettled";
 import {
   resolveSettledThreadTimestamp,
   resolveThreadActivityTimestamp,
 } from "@goat2/client/thread-sort";
-import { type EnvironmentThreadSearchMatch } from "@goat2/client-runtime/state/thread-search";
+import type { EnvironmentThreadSearchMatch } from "~/threads/threadSearch.ts";
 import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
 import {
   AuthOrchestrationOperateScope,
@@ -70,7 +70,7 @@ import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
 
 import { RelativeTimeLabel } from "../RelativeTimeLabel";
 import type { SidebarThreadSummary } from "../../types";
-import type { EnvironmentProject } from "@goat2/client-runtime/state/models";
+import type { EnvironmentProject } from "@goat2/client/runtime/state/models";
 import { cn } from "~/lib/utils";
 import { isImeComposingEvent } from "~/ui-state/ime";
 import { textDirection } from "~/textDirection";
@@ -83,7 +83,7 @@ import {
   SidebarEnvironmentConnectionDot,
   SidebarEnvironmentConnectionStatus,
 } from "./SidebarEnvironmentConnection";
-import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
+import type { EnvironmentThreadShell } from "@goat2/client/runtime/state/models";
 import {
   hasUnseenCompletion,
   resolveSidebarRowAccessibility,

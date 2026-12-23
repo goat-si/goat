@@ -130,7 +130,7 @@ final class ThreadDetailComposerTests: XCTestCase {
         vm.draftText = "Review attached patch"
         await vm.sendDraft()
         XCTAssertTrue(vm.stagedAttachments.isEmpty)
-        XCTAssertTrue(vm.messages.last?.body.contains("real-diff.patch") == true)
+        XCTAssertTrue(vm.messages.last?.attachments.map(\.name) == ["real-diff.patch"])
     }
 
     @MainActor

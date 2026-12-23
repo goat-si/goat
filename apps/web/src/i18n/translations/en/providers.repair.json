@@ -1,0 +1,7 @@
+{
+  "providers.repair.cantStart": "{name} can’t start.",
+  "providers.repair.cantStartReason": "{name} can’t start: {reason}",
+  "providers.repair.reinstallManual": "Reinstall {name} on this {machineNoun}, then check again.",
+  "providers.repair.reinstallNote": "Reinstalling keeps your settings and account. It takes about a minute.",
+  "providers.repair.showFailure": "Show what failed"
+}

@@ -127,9 +127,9 @@ class Beta23PrPerfSettingsTest {
 
     // ---- P0: pull request actions ----
 
-    /** The head rule of pr_writes_authorization.rs for the actions this phone offers. */
+    /** The head rule of pr_writes_authorization.rs and actions_v1.rs for the actions this phone offers. */
     private fun hostRefuses(input: PullRequestActionInput) =
-        input.headSha != null && input.action.wire !in setOf("merge", "enable-auto-merge")
+        input.headSha != null && input.action != PullRequestAction.MERGE
 
     private fun offering(base: PullRequestDetail, action: PullRequestAction): PullRequestDetail {
         val all = base.copy(
@@ -201,8 +201,8 @@ class Beta23PrPerfSettingsTest {
     fun everyActionFollowsTheComputersHeadRule() = runTest {
         for (action in PullRequestAction.entries) {
             val (input, vm) = sentFor(action)
-            val guarded = action == PullRequestAction.MERGE || action == PullRequestAction.ENABLE_AUTO_MERGE
-            assertEquals("$action", if (guarded) HEAD else null, input.headSha)
+            // GitHub and GitLab refuse auto merge with a head (Beta .25 D4-NEW-02), so only a merge carries one.
+            assertEquals("$action", if (action == PullRequestAction.MERGE) HEAD else null, input.headSha)
             assertNull("$action was refused", vm.state.value.alert)
         }
     }

@@ -52,6 +52,8 @@ public final class PairingViewModel: Identifiable {
     /// every list that follows it show the same machines as this page without waiting for Done.
     @ObservationIgnored public var onMachinesChanged: (@MainActor () async -> Void)?
     var pairedMachinesLoaded = false
+    /// No computer was paired when this page opened. It stays so until the page closes, so the first one can be greeted.
+    public private(set) var isFirstConnection = false
 
     public private(set) var pairingReady = false
     public private(set) var machines: [MachineSummary] = []
@@ -221,19 +223,31 @@ public final class PairingViewModel: Identifiable {
         cameraPermission = services.camera.currentStatus()
         await refreshNotificationPermission()
         machines = (try? await client.loadMachines()) ?? []
+        // The greeting face comes with the moment the buttons start to work, so none of them moves under a finger.
+        let mayBeFirst = machines.isEmpty && route.routeFor == nil
+        if mayBeFirst { await refreshPairedMachines(showLoading: true) }
         do {
             storedHubId = try await services.hubStore.storedHubId()
             hubLoadError = nil
             pairingReady = true
+            noteFirstConnection()
         } catch {
             hubLoadError = "Couldn't load the saved hub. Reopen this screen to try again."
         }
         if pairingReady && openedIntent == nil {
             openedIntent = ConnectHubIntent.resolve(requested: route.intent, routeFor: route.routeFor, savedEnvironmentCount: machines.count)
         }
-        await refreshPairedMachines(showLoading: true)
+        if !mayBeFirst { await refreshPairedMachines(showLoading: true) }
         await inspectIncomingLink()
     }
+
+    /// Called when the page knows its machines, and again when it opens again.
+    func noteFirstConnection() {
+        isFirstConnection = pairingReady && route.routeFor == nil && machines.isEmpty && pairedMachines.isEmpty && pairedMachinesError == nil
+    }
+
+    /// Nothing was started or opened on the page yet.
+    var showsOnlyTheStart: Bool { displayedPenView == nil && penError == nil && !isCameraActive && !advancedExpanded }
 
     /// Leaving the screen ends every attempt; a Pen attempt in progress is cancelled (ConnectionsNewRouteScreen.tsx:247-255).
     public func teardown() {

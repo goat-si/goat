@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { item, line } from "../host/fakeHost.ts";
 import { closeThreadFind, openThreadFind, setThreadFindQuery } from "../components/chat/threadFindStore.ts";
 import { ThreadFindTimelineContext } from "../components/chat/ThreadFindProvider.tsx";
-import { projectGoat2Thread } from "./projectThread.ts";
+import { projectGoat2Thread } from "./testing/projectGoat2Thread.ts";
 import { ThreadFind, type HostThreadFindResult } from "./ThreadFind.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;

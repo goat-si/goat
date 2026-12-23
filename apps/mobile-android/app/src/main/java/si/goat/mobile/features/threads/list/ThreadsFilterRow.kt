@@ -48,6 +48,7 @@ import si.goat.mobile.core.transport.computeFleetCounts
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.designsystem.components.GoatCompactChip
+import si.goat.mobile.designsystem.components.GoatPillSpec
 import si.goat.mobile.designsystem.components.GoatPickerSheetHeader
 import si.goat.mobile.designsystem.components.GoatPickerSheetRow
 import si.goat.mobile.designsystem.components.GoatWorkspaceSearchField
@@ -99,7 +100,7 @@ internal fun ThreadsFilterRow(
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
                 .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(GoatPillSpec.StripGap),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (state.fleetMachines.isNotEmpty()) {
@@ -125,7 +126,8 @@ internal fun ThreadsFilterRow(
             }
 
             if (state.showsTerminalsChip) {
-                val runningCount = state.runningTerminalsCount
+                // The chip keeps its place without a number: it also leads to the ended terminals and to a new one.
+                val runningCount = state.runningTerminalsCount?.takeIf { it > 0 }
                 val label = if (runningCount == null) terminalsWord else "$terminalsWord $runningCount"
                 val a11y = if (runningCount == null) {
                     terminalsWord

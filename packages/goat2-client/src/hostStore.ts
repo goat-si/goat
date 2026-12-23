@@ -319,6 +319,31 @@ function foldedTurnPage(state: HostState, frame: Extract<HostFrame, { type: "pag
   return { state: withThread(merged, frame.threadId, (v) => ({ ...v, foldPages: { ...v.foldPages, [runId]: { reqId: next.reqId, base, before } } })), outgoing: [next] };
 }
 
+/** A view's lines cut to the live window, with what the cut changes beside them. */
+function windowedLines(v: ThreadView, appended: LogLine[]): Partial<ThreadView> & Pick<ThreadView, "lines"> {
+  const { lines, trimmed } = trimLiveLines(appended);
+  if (!trimmed) return { lines };
+  // Trimmed lines still count for the bot result watermark: fold them into the seed in log order.
+  const removed = appended.slice(0, appended.length - lines.length);
+  const seed = v.botResultSeed !== undefined || removed.some((l) => l.type === "user.notified") ? botResultWatermarkSeed(v.botResultSeed, removed) : undefined;
+  return {
+    lines, hasOlder: true, childHasOlder: true,
+    ...(v.replayGap && (lines[0]?.seq ?? 0) > v.replayGap.toSeq ? { replayGap: null } : {}),
+    ...(seed !== undefined ? { botResultSeed: seed } : {}),
+  };
+}
+
+/**
+ * Nobody reads the older lines loaded into this thread any more: its live window applies again, now and for what streams
+ * next. A thread that is still reading a page keeps them.
+ */
+export function releaseOlderLines(state: HostState, threadId: string): HostState {
+  const view = state.threads[threadId];
+  if (!view?.loadedOlder || view.pageReqId !== null || view.backfillReqId != null) return state;
+  if (Object.values(view.foldPages ?? {}).some((page) => page.reqId != null)) return state;
+  return withThread(state, threadId, (v) => ({ ...v, ...windowedLines(v, v.lines), loadedOlder: false }));
+}
+
 /** The newest run.started's runId in these lines, or the given runId when none started (its own start never arrived). */
 function newestRunStartedOf(lines: ReadonlyArray<LogLine>, fallback: string): string {
   return newestRunId(lines) ?? fallback;
@@ -464,7 +489,9 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
     }
     case "cards_caught_up":
       if (frame.subId !== state.cardsSubId) return none(state);
-      return none({ ...state, cardsCaughtUp: true, cardCursor: frame.cursor, machinesReplaying: [] });
+      // A steady feed catches up after every push. The list is compared by identity (a change of it sends every card watcher
+      // back to look at everything), so an empty one stays the same empty one.
+      return none({ ...state, cardsCaughtUp: true, cardCursor: frame.cursor, machinesReplaying: state.machinesReplaying?.length === 0 ? state.machinesReplaying : [] });
     case "bot_changed":
       if (frame.subId !== state.cardsSubId) return none(state);
       if (state.bots[frame.bot.botId] === frame.bot) return none(state);
@@ -498,19 +525,8 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
         // In order (the live stream and a replay): append; only an out-of-order line pays for the merge and sort.
         const last = v.lines[v.lines.length - 1];
         const appended = !last || line.seq > last.seq ? [...v.lines, line] : mergeLines(v.lines, [line]);
-        const windowed = v.loadedOlder || v.pageReqId !== null || v.backfillReqId != null ? { lines: appended, trimmed: false } : trimLiveLines(appended);
-        const next: ThreadView = {
-          ...v,
-          lines: windowed.lines,
-          ...(windowed.trimmed ? { hasOlder: true, childHasOlder: true } : {}),
-          ...(windowed.trimmed && v.replayGap && (windowed.lines[0]?.seq ?? 0) > v.replayGap.toSeq ? { replayGap: null } : {}),
-        };
-        if (windowed.trimmed) {
-          // Trimmed lines still count for the bot result watermark: fold them into the seed in log order.
-          const removed = appended.slice(0, appended.length - windowed.lines.length);
-          const seed = v.botResultSeed !== undefined || removed.some((l) => l.type === "user.notified") ? botResultWatermarkSeed(v.botResultSeed, removed) : undefined;
-          if (seed !== undefined) next.botResultSeed = seed;
-        }
+        const reading = v.loadedOlder || v.pageReqId !== null || v.backfillReqId != null;
+        const next: ThreadView = { ...v, ...(reading ? { lines: appended } : windowedLines(v, appended)) };
         if (line.type === "checkpoint") {
           // Replay after a reset starts here; earlier lines are only reachable by read_page.
           if (v.lines.length === 0) { next.hasOlder = line.seq > 1; next.childHasOlder = line.seq > 1; }

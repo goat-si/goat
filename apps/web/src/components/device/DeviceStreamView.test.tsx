@@ -45,6 +45,7 @@ const mockState = vi.hoisted(() => ({
     setControlRejectedListener: ReturnType<typeof vi.fn>;
     markPhoneUnavailable: ReturnType<typeof vi.fn>;
     reconnect: ReturnType<typeof vi.fn>;
+    retryLiveVideo?: ReturnType<typeof vi.fn>;
     state: {
       status: "connecting" | "streaming" | "error";
       detail: string | undefined;
@@ -54,6 +55,8 @@ const mockState = vi.hoisted(() => ({
       mjpegGeneration: number;
       input: { connected: boolean; detail?: string };
       streamError?: {code:string;message:string} | null;
+      snapshotFallback?: boolean;
+      curtain?: "privacy" | "lock_unknown" | "locked" | "paused" | null;
       duoControl: { pending: boolean; requested: null; error: null };
       phoneUnavailable: boolean;
     };
@@ -1123,6 +1126,73 @@ describe("DeviceStreamView & DevicePanel parity", () => {
     rectSpy.mockRestore();
     globalThis.IntersectionObserver = original;
     window.matchMedia = originalMatchMedia;
+  });
+
+  describe("held back pictures and snapshots", () => {
+    const show = async () => {
+      const host = document.createElement("div");
+      document.body.append(host);
+      const root = createRoot(host);
+      await act(async () => {
+        root.render(
+          createElement(
+            AppAtomRegistryProvider,
+            null,
+            createElement(DeviceStreamView, {
+              environmentId: ENV_ID,
+              platform: "ios",
+              deviceId: DEVICE_ID,
+              deviceName: "GOAT Dev iPad",
+              hostId: HOST_ID,
+              visible: true,
+            }),
+          ),
+        );
+      });
+      return { host, close: () => act(async () => root.unmount()) };
+    };
+
+    it.each([
+      ["privacy", "Screen is hidden for privacy"],
+      ["lock_unknown", "Waiting for the device"],
+      ["locked", "Device is locked"],
+      ["paused", "Device is paused"],
+    ] as const)("explains the %s curtain calmly, never as an error or as loading", async (curtain, title) => {
+      mockState.session = makeSession({ status: "connecting", hasFrame: false, curtain });
+      const { host, close } = await show();
+      const view = host.querySelector(`[data-device-curtain="${curtain}"]`);
+      expect(view?.textContent).toContain(title);
+      expect(view?.closest('[role="status"]')).not.toBeNull();
+      expect(host.querySelector('[role="alert"]')).toBeNull();
+      expect(host.textContent).not.toContain("Connecting video");
+      expect(host.textContent).not.toContain("Reconnect");
+      await close();
+    });
+
+    it("still shows a stream failure as an alert", async () => {
+      mockState.session = makeSession({ status: "error", hasFrame: false, streamError: { code: "pairing_required", message: "m" } });
+      const { host, close } = await show();
+      expect(host.querySelector('[role="alert"]')?.textContent).toContain("pairing_required");
+      expect(host.querySelector("[data-device-curtain]")).toBeNull();
+      await close();
+    });
+
+    it("offers live video again in snapshot mode only where the stream can retry it", async () => {
+      const retryLiveVideo = vi.fn();
+      mockState.session = { ...makeSession({ snapshotFallback: true }), retryLiveVideo };
+      let view = await show();
+      const button = view.host.querySelector<HTMLButtonElement>("[data-device-snapshot-fallback] button");
+      expect(button?.textContent).toBe("Try live video");
+      await act(async () => button?.click());
+      expect(retryLiveVideo).toHaveBeenCalledTimes(1);
+      await view.close();
+
+      mockState.session = makeSession({ snapshotFallback: true });
+      view = await show();
+      expect(view.host.querySelector("[data-device-snapshot-fallback]")).not.toBeNull();
+      expect(view.host.querySelector("[data-device-snapshot-fallback] button")).toBeNull();
+      await view.close();
+    });
   });
 
   it("surfaces stream status detail while connecting and falls back to Connecting video… when empty", async () => {

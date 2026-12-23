@@ -197,7 +197,7 @@ class ThreadSheetsParityTest {
             )
         }
         val source = readMainSource("features/liveview/remotebrowser/RemoteBrowserScreen.kt")
-        assertTrue(source.contains("unavailableIconTint("))
+        assertFalse("the icon of an empty view is always muted", source.contains("colors.focus"))
         assertTrue(source.contains("remoteBrowserStopFillColor("))
         assertTrue(source.contains("HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.border)"))
     }

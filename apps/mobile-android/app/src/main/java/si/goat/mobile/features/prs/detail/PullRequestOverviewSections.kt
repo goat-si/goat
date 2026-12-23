@@ -1,5 +1,6 @@
 package si.goat.mobile.features.prs.detail
 
+import si.goat.mobile.features.prs.ui.pullRequestTranslator
 import si.goat.mobile.designsystem.components.GoatSegmentedControl
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -74,6 +75,7 @@ internal fun PullRequestIdentitySection(
     onCopyBranch: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val tr = pullRequestTranslator()
     val colors = GoatTheme.colors
     val terminology = ChangeRequestTerminology.forProvider(pr.provider)
     val status = PullRequestStatus.state(pr.state, pr.isDraft)
@@ -87,7 +89,7 @@ internal fun PullRequestIdentitySection(
         ) {
             Box(Modifier.align(Alignment.CenterVertically)) {
                 val hasMenu = availableStatusActions.isNotEmpty()
-                val label = "${terminology.singular.capitalizeTerm()} status, ${status.label}"
+                val label = tr("${terminology.singular.capitalizeTerm()} status, ${status.label}")
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(50))
@@ -106,7 +108,7 @@ internal fun PullRequestIdentitySection(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Text(
-                        text = status.label,
+                        text = tr(status.label),
                         style = MaterialTheme.typography.labelMedium,
                         color = statusFg,
                     )
@@ -125,7 +127,7 @@ internal fun PullRequestIdentitySection(
                         items = availableStatusActions.map { action ->
                             PullRequestMenuItem(
                                 id = action.wire,
-                                title = PullRequestActionsLogic.actionLabel(action, terminology),
+                                title = tr(PullRequestActionsLogic.actionLabel(action, terminology)),
                                 destructive = action == PullRequestAction.CLOSE,
                             )
                         },
@@ -143,7 +145,7 @@ internal fun PullRequestIdentitySection(
                 modifier = Modifier.align(Alignment.CenterVertically),
             )
             Text(
-                text = if (pr.changedFiles == 1) "1 file" else "${pr.changedFiles} files",
+                text = if (pr.changedFiles == 1) tr("1 file") else tr("${pr.changedFiles} files"),
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.foregroundMuted,
                 modifier = Modifier.align(Alignment.CenterVertically),
@@ -166,7 +168,7 @@ internal fun PullRequestIdentitySection(
         ) {
             PullRequestAvatar(actor = pr.author, size = 22.dp)
             Text(
-                text = pr.author?.login ?: "Unknown author",
+                text = pr.author?.login ?: tr("Unknown author"),
                 style = MaterialTheme.typography.labelMedium,
                 color = colors.foreground,
                 maxLines = 1,
@@ -174,7 +176,7 @@ internal fun PullRequestIdentitySection(
                 modifier = Modifier.weight(1f),
             )
             Text(
-                text = "Updated ${PullRequestTime.relative(pr.updatedAt)} ago",
+                text = tr("Updated ${PullRequestTime.relative(pr.updatedAt)} ago"),
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.foregroundMuted,
                 maxLines = 1,
@@ -195,7 +197,7 @@ internal fun PullRequestIdentitySection(
                 modifier = Modifier
                     .widthIn(max = 160.dp)
                     .clip(RoundedCornerShape(6.dp))
-                    .semantics { contentDescription = "Copy base branch ${pr.baseBranch}" }
+                    .semantics { contentDescription = tr("Copy base branch ${pr.baseBranch}") }
                     .clickable(role = Role.Button) { onCopyBranch(pr.baseBranch) }
                     .padding(vertical = 2.dp),
             )
@@ -214,7 +216,7 @@ internal fun PullRequestIdentitySection(
                 modifier = Modifier
                     .weight(1f, fill = false)
                     .clip(RoundedCornerShape(6.dp))
-                    .semantics { contentDescription = "Copy head branch ${pr.headBranch}" }
+                    .semantics { contentDescription = tr("Copy head branch ${pr.headBranch}") }
                     .clickable(role = Role.Button) { onCopyBranch(pr.headBranch) }
                     .padding(vertical = 2.dp),
             )
@@ -233,11 +235,12 @@ internal fun PullRequestSegmentedControl(
     onSelect: (PullRequestDetailTab) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val options = remember(showGuide) {
+    val tr = pullRequestTranslator()
+    val options = remember(showGuide, tr) {
         buildList {
-            add(PullRequestDetailTab.OVERVIEW to "Overview")
-            if (showGuide) add(PullRequestDetailTab.GUIDE to "Guide")
-            add(PullRequestDetailTab.ACTIVITY to "Activity")
+            add(PullRequestDetailTab.OVERVIEW to tr("Overview"))
+            if (showGuide) add(PullRequestDetailTab.GUIDE to tr("Guide"))
+            add(PullRequestDetailTab.ACTIVITY to tr("Activity"))
         }
     }
     // Lane A4's shared segmented control (iOS capsule shape).
@@ -261,22 +264,23 @@ internal fun PullRequestStackCard(
     onOpenLayer: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val tr = pullRequestTranslator()
     if (stack == null) return
     val colors = GoatTheme.colors
     var expanded by remember { mutableStateOf(false) }
     val position = stack.layers.indexOfFirst { it.number == currentNumber } + 1
     val total = stack.layers.size
     val a11y = if (isFresh) {
-        "Stack, $position of $total"
+        tr("Stack, $position of $total")
     } else {
-        "Stack, $position of $total, showing saved stack"
+        tr("Stack, $position of $total, showing saved stack")
     }
 
     PullRequestCardGroup(modifier = modifier) {
         PullRequestCardRow(
-            title = "Stack",
+            title = tr("Stack"),
             icon = Icons.Rounded.Layers,
-            value = "$position of $total",
+            value = tr("$position of $total"),
             accessibilityLabel = a11y,
             expanded = expanded,
             onClick = { expanded = !expanded },
@@ -292,15 +296,15 @@ internal fun PullRequestStackCard(
                     title = layer.title ?: layer.headBranch,
                     icon = Icons.Rounded.Layers,
                     iconTint = toneColor,
-                    value = if (isCurrent) "Current" else status.label,
-                    detail = "#${layer.number} \u00B7 ${index + 1} of $total",
+                    value = tr(if (isCurrent) "Current" else status.label),
+                    detail = "#${layer.number} \u00B7 " + tr("${index + 1} of $total"),
                     onClick = if (openable) ({ onOpenLayer(layer.number) }) else null,
                     showDivider = index < stack.layers.lastIndex,
                     modifier = if (isCurrent) Modifier.background(colors.groupedCard) else Modifier,
                 )
             }
             Text(
-                text = "Base: ${stack.base}. Open a layer to review it or merge the stack through that layer.",
+                text = tr("Base: ${stack.base}. Open a layer to review it or merge the stack through that layer."),
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.foregroundMuted,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
@@ -321,6 +325,7 @@ internal fun PullRequestLabelsSection(
     onEditLabels: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val tr = pullRequestTranslator()
     val editable = canEdit && canDrawLabels && pr.capabilities.labels && pr.viewerPermissions.labels != false
     if (pr.labels.isEmpty() && !editable) return
     val colors = GoatTheme.colors
@@ -358,7 +363,7 @@ internal fun PullRequestLabelsSection(
                 modifier = Modifier
                     .clip(RoundedCornerShape(50))
                     .background(colors.groupedCard)
-                    .semantics { contentDescription = "Edit labels" }
+                    .semantics { contentDescription = tr("Edit labels") }
                     .clickable(role = Role.Button, onClick = onEditLabels)
                     .padding(horizontal = 10.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -371,7 +376,7 @@ internal fun PullRequestLabelsSection(
                     modifier = Modifier.size(13.dp),
                 )
                 Text(
-                    text = if (pr.labels.isNotEmpty()) "Edit" else "Add labels",
+                    text = if (pr.labels.isNotEmpty()) tr("Edit") else tr("Add labels"),
                     style = MaterialTheme.typography.labelMedium,
                     color = colors.foreground,
                 )

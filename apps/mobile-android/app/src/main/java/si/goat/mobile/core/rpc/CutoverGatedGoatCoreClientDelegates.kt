@@ -18,6 +18,7 @@ import org.json.JSONObject
 import si.goat.mobile.app.CutoverMigrationState
 import si.goat.mobile.features.artifacts.ArtifactParityHost
 import si.goat.mobile.features.artifacts.ArtifactSavedToWorkspace
+import si.goat.mobile.features.devtools.TerminalSnapshot
 import si.goat.mobile.features.library.projects.ApproveQrPayload
 import si.goat.mobile.features.library.projects.BindApprovalKeyRequest
 import si.goat.mobile.features.library.projects.CheckoutKey
@@ -27,6 +28,7 @@ import si.goat.mobile.features.bots.chat.BotRoutineContext
 import si.goat.mobile.features.bots.chat.GoatBotDraftAttachment
 import si.goat.mobile.features.bots.chat.GoatBotFullService
 import si.goat.mobile.features.bots.chat.GoatBotProactiveSourceKind
+import si.goat.mobile.features.bots.chat.GoatBotSendContext
 import si.goat.mobile.features.bots.chat.GoatBotSuggestionId
 import si.goat.mobile.features.prs.data.PullRequestActionInput
 import si.goat.mobile.features.prs.data.PullRequestCoreCalls
@@ -135,6 +137,7 @@ import si.goat.mobile.features.threads.ThreadsShellMachineCounts
 import si.goat.mobile.features.threads.ThreadsTerminalClient
 import si.goat.mobile.features.threads.ThreadsTerminalSummary
 import si.goat.mobile.core.auth.Wave12GCloudCoreCalls
+import si.goat.mobile.features.bots.chat.GoatBotLibraryFile
 import si.goat.mobile.features.threads.WorkspaceRestoreMode
 import si.goat.mobile.features.threads.resolveThreadControlOperationsClient
 
@@ -375,6 +378,8 @@ internal class CutoverGatedGoatCoreClientDelegates(
         override suspend fun loadOlderHistory() = gatedM4c { svc(it).loadOlderHistory() }
         override suspend fun uploadAttachments(attachments: List<GoatBotDraftAttachment>) = gatedM4c { svc(it).uploadAttachments(attachments) }
         override suspend fun sendMessageWithAttachments(text: String, attachments: List<GoatBotDraftAttachment>) = gatedM4c { svc(it).sendMessageWithAttachments(text, attachments) }
+        override suspend fun uploadAttachments(attachments: List<GoatBotDraftAttachment>, context: GoatBotSendContext) = gatedM4c { svc(it).uploadAttachments(attachments, context) }
+        override suspend fun sendMessageWithContext(text: String, attachments: List<GoatBotDraftAttachment>, context: GoatBotSendContext) = gatedM4c { svc(it).sendMessageWithContext(text, attachments, context) }
         override suspend fun resetBotMemory() = gatedM4c { svc(it).resetBotMemory() }
         override suspend fun stopActiveRun() = gatedM4c { svc(it).stopActiveRun() }
         override suspend fun createRoutine(prompt: String) = gatedM4c { svc(it).createRoutine(prompt) }
@@ -384,6 +389,13 @@ internal class CutoverGatedGoatCoreClientDelegates(
         override suspend fun hideSuggestion(suggestionId: GoatBotSuggestionId) = gatedM4c { svc(it).hideSuggestion(suggestionId) }
         override suspend fun loadTaskPeek(taskId: String) = gatedM4c { svc(it).loadTaskPeek(taskId) }
         override suspend fun loadAvatarImage(url: String) = resolveClient()?.let { svc(it).loadAvatarImage(url) }
+        override suspend fun loadSavedSnapshot() = resolveClient()?.let { svc(it).loadSavedSnapshot() }
+        override suspend fun markVisited(threadId: String, visitedAtMillis: Long) { resolveClient()?.let { svc(it).markVisited(threadId, visitedAtMillis) } }
+        override suspend fun refreshSnapshot() = gatedM4c { svc(it).refreshSnapshot() }
+        override suspend fun renameChatTab(threadId: String, title: String) = gatedM4c { svc(it).renameChatTab(threadId, title) }
+        override suspend fun answerQuestionFreeform(messageId: String, text: String) = gatedM4c { svc(it).answerQuestionFreeform(messageId, text) }
+        override suspend fun loadBotFiles() = gatedM4c { svc(it).loadBotFiles() }
+        override suspend fun readBotFilePreview(file: GoatBotLibraryFile) = gatedM4c { svc(it).readBotFilePreview(file) }
         override fun observeUpdates(): Flow<Unit> = combine(cutoverState, resolvedClientFlow) { s, c -> s to c }
             .flatMapLatest { (s, c) -> if (isAllowed(s) && c != null) svc(c).observeUpdates() else flowOf() }
         override suspend fun refreshFromLocalState() = gatedM4c { svc(it).refreshFromLocalState() }
@@ -436,6 +448,15 @@ internal class CutoverGatedGoatCoreClientDelegates(
     }
     override fun clearActiveThreadPresence(environmentId: String?, rawThreadId: String?) {
         currentAs<ClientPresenceClient>()?.clearActiveThreadPresence(environmentId, rawThreadId)
+    }
+    override fun enterThread(environmentId: String, rawThreadId: String, screen: Any) {
+        currentAs<ClientPresenceClient>()?.enterThread(environmentId, rawThreadId, screen)
+    }
+    override fun leaveThread(environmentId: String, rawThreadId: String, screen: Any) {
+        currentAs<ClientPresenceClient>()?.leaveThread(environmentId, rawThreadId, screen)
+    }
+    override fun resubscribeThread(environmentId: String, rawThreadId: String) {
+        currentAs<ClientPresenceClient>()?.resubscribeThread(environmentId, rawThreadId)
     }
     override suspend fun handleOAuthCallback(callbackUrl: String) =
         optValue<OAuthCallbackClient, si.goat.mobile.features.library.projects.CloudAccountSnapshot>("OAuth sign-in is unavailable.") { it.handleOAuthCallback(callbackUrl) }
@@ -645,6 +666,9 @@ internal class CutoverGatedGoatCoreClientDelegates(
 
     // InboxQueueClient, ThreadsListActionsClient, ThreadExtendedActionsClient
     override val inboxQueue: StateFlow<InboxQueueSnapshot> = gatedLazyStateFlow(InboxQueueSnapshot()) { (it as? InboxQueueClient)?.inboxQueue }
+    override fun openInboxRequest(itemId: String) { currentAs<InboxQueueClient>()?.openInboxRequest(itemId) }
+    override fun closeInboxRequest(itemId: String) { currentAs<InboxQueueClient>()?.closeInboxRequest(itemId) }
+    override fun retryInboxRequest(itemId: String) { currentAs<InboxQueueClient>()?.retryInboxRequest(itemId) }
     override suspend fun respondInboxApproval(ref: InboxRequestRef, decision: String) = optAction<InboxQueueClient>("Inbox unavailable.") { it.respondInboxApproval(ref, decision) }
     override suspend fun answerInboxQuestions(ref: InboxRequestRef, answers: Map<String, InboxQuestionAnswer>) = optAction<InboxQueueClient>("Inbox unavailable.") { it.answerInboxQuestions(ref, answers) }
     override suspend fun answerInboxDecision(ref: InboxRequestRef, optionId: String) = optAction<InboxQueueClient>("Inbox unavailable.") { it.answerInboxDecision(ref, optionId) }
@@ -675,7 +699,7 @@ internal class CutoverGatedGoatCoreClientDelegates(
 
     override suspend fun clearThreadSession(threadId: String) = optAction<ThreadExtendedActionsClient>("Session clear unavailable.") { it.clearThreadSession(threadId) }
     override suspend fun createSideChat(threadId: String, prompt: String?) = optPair<ThreadExtendedActionsClient>("Side chat unavailable.") { it.createSideChat(threadId, prompt) }
-    override suspend fun rewindThreadBranch(threadId: String, targetRunId: String, newText: String?) = optAction<ThreadExtendedActionsClient>("Branch rewind unavailable.") { it.rewindThreadBranch(threadId, targetRunId, newText) }
+    override suspend fun rewindThreadBranch(threadId: String, targetRunId: String, newText: String?, clientRequestId: String?) = optAction<ThreadExtendedActionsClient>("Branch rewind unavailable.") { it.rewindThreadBranch(threadId, targetRunId, newText, clientRequestId) }
     override suspend fun switchThreadBranch(threadId: String, targetRunId: String) = optAction<ThreadExtendedActionsClient>("Branch switch unavailable.") { it.switchThreadBranch(threadId, targetRunId) }
     override suspend fun preCompactForkThread(threadId: String) = optPair<ThreadExtendedActionsClient>("Pre-compact fork unavailable.") { it.preCompactForkThread(threadId) }
     override suspend fun sendChatApproval(threadId: String, text: String, binding: ChatApprovalBinding) = optAction<ThreadExtendedActionsClient>("Chat approval unavailable.") { it.sendChatApproval(threadId, text, binding) }
@@ -721,6 +745,8 @@ internal class CutoverGatedGoatCoreClientDelegates(
     // ThreadsTerminalClient, ThreadsListClient, FleetHubClient, Library, RemoteMachines, Memory, BotLibrary
     override val threadsTerminals: StateFlow<List<ThreadsTerminalSummary>> = gatedFlow(emptyList()) { (it as? ThreadsTerminalClient)?.threadsTerminals }
     override suspend fun loadThreadsTerminals() = optValue<ThreadsTerminalClient, List<ThreadsTerminalSummary>>("Terminals unavailable.") { it.loadThreadsTerminals() }
+    override suspend fun closeTerminal(environmentId: String, threadId: String, terminalId: String) =
+        optValue<ThreadsTerminalClient, TerminalSnapshot>("Terminals unavailable.") { it.closeTerminal(environmentId, threadId, terminalId) }
     override val threadsListMetadata: StateFlow<Map<String, ThreadListItemMetadata>> = gatedPassthroughStateFlow(emptyMap()) { (it as? ThreadsListClient)?.threadsListMetadata }
     override val pendingThreadDrafts: StateFlow<List<PendingThreadDraft>> = gatedFlow(emptyList()) { (it as? ThreadsListClient)?.pendingThreadDrafts }
     override fun currentLaunchPageSources() = currentAs<ThreadsListClient>()?.currentLaunchPageSources().orEmpty()

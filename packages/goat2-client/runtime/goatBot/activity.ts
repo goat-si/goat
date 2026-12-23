@@ -61,11 +61,6 @@ const OUTSTANDING: ReadonlySet<ChannelTaskChip["status"]> = new Set([
   "waiting_input",
 ]);
 
-/** A finished task stays in view only while a coding thread still needs an approval. */
-export const goatBotChipOutstanding = (chip: ChannelTaskChip) =>
-  OUTSTANDING.has(chip.status) ||
-  ((chip.status === "completed" || chip.status === "failed") &&
-    (chip.observed?.needsYou.some((item) => item.kind === "approval") ?? false));
 const TASK_STATUS_TEXT: Partial<Record<ChannelTaskChip["status"], string>> = {
   received: "Getting ready",
   dispatching: "Starting",

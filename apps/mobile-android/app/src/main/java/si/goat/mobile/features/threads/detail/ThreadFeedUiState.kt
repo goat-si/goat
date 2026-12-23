@@ -8,6 +8,8 @@ import si.goat.mobile.features.threads.ThreadFeedRunStatus
 /** What the feed and the pending cards draw (RN `ThreadFeed.tsx`, `ThreadDetailScreen.tsx:1785-1860`). */
 data class ThreadFeedUiState(
     val rows: List<ThreadFeedRow> = emptyList(),
+    /** The tool-call setting leaves something of this thread out. */
+    val hidesRows: Boolean = false,
     val hasMoreHistory: Boolean = false,
     val presentation: ThreadContentPresentation = ThreadContentPresentation.Loading(),
     val canOperateThread: Boolean = true,
@@ -40,4 +42,8 @@ data class ThreadFeedUiState(
     val draftRevision: Long = 0,
     val errorMessage: String? = null,
     val olderHistory: ThreadOlderHistory = ThreadOlderHistory.IDLE,
+    /** How many loads of earlier pages are over. */
+    val olderLoads: Int = 0,
+    /** Where the loaded part begins, see [historyStart]. */
+    val historyStart: String = "",
 )

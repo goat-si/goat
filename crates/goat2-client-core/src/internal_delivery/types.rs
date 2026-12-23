@@ -31,6 +31,13 @@ pub struct InternalDeliveryInput {
     pub creation_source: Option<String>,
     pub scheduled_task_id: Option<String>,
     pub has_guest: bool,
+    /// The bot whose own chat `sender_thread_id` is, looked up by the client from its cards. The
+    /// message text never supplies it: an agent can write any name there.
+    #[serde(default)]
+    pub sender_bot_id: Option<String>,
+    /// That bot's name.
+    #[serde(default)]
+    pub sender_bot_name: Option<String>,
 }
 
 /// Stripped envelope text and extracted sender metadata.
@@ -60,6 +67,13 @@ pub struct InternalDeliveryClassification {
     pub remote_reports: Option<RemoteReportsMessage>,
     pub pr_watch: Option<PrWatchWake>,
     pub board_wake: Option<BoardWakeInfo>,
+    /// The bot that sent it, from [InternalDeliveryInput::sender_bot_id].
+    #[serde(default)]
+    pub sender_bot_id: Option<String>,
+    #[serde(default)]
+    pub sender_bot_name: Option<String>,
+    #[serde(default)]
+    pub sender_is_bot: bool,
 }
 
 /// Turn item kind evaluated by Bot Chat D3 clean-view suppression.
@@ -101,6 +115,13 @@ pub struct BotChatCleanViewInput {
     pub creation_source: Option<String>,
     pub scheduled_task_id: Option<String>,
     pub has_guest: bool,
+    /// The bot whose own chat `sender_thread_id` is, looked up by the client from its cards. The
+    /// message text never supplies it: an agent can write any name there.
+    #[serde(default)]
+    pub sender_bot_id: Option<String>,
+    /// That bot's name.
+    #[serde(default)]
+    pub sender_bot_name: Option<String>,
 }
 
 /// Deterministic D3 clean-view render decision for one feed item.

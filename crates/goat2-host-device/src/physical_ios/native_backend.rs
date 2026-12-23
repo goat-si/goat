@@ -52,7 +52,6 @@ pub(super) type TestCaptureHook = Arc<dyn Fn(&str) -> TestObserveCapture + Send 
 #[derive(Default)]
 struct NativeState {
     udid_map: HashMap<String, String>,
-    legacy_video_devices: HashSet<String>,
     viewports: HashMap<String, CachedViewport>,
     last_snapshots: HashMap<String, SnapshotId>,
     keep_awake: HashSet<String>,
@@ -216,10 +215,6 @@ impl NativeRustIosBackend {
             .unwrap_or_else(|| udid.to_owned())
     }
 
-    pub(super) fn requires_video_upgrade(&self, dev_id: &str) -> bool {
-        self.lock_state().legacy_video_devices.contains(dev_id)
-    }
-
     pub(super) fn cached_device_ids(&self) -> Vec<String> {
         self.lock_state().udid_map.values().cloned().collect()
     }
@@ -326,13 +321,6 @@ impl NativeRustIosBackend {
         for desc in devices {
             st.udid_map
                 .insert(desc.device_id.to_ascii_uppercase(), desc.device_id.clone());
-            if super::parse_ios_major_version(&desc.os_version)
-                .is_some_and(|major| major < super::MIN_LIVE_VIDEO_IOS_MAJOR)
-            {
-                st.legacy_video_devices.insert(desc.device_id.clone());
-            } else {
-                st.legacy_video_devices.remove(&desc.device_id);
-            }
             let class = classify_descriptor(desc);
             st.viewports.insert(
                 desc.device_id.clone(),
@@ -675,6 +663,8 @@ impl PhysicalIosBackend for NativeRustIosBackend {
                 }
                 self.record_developer_mode(udid, true);
             }
+            // The device list can be older than an unplug: the daemon's answer wins.
+            Err(PhysicalIosError::NotFound) => return Err(PhysicalIosError::NotFound),
             Ok(None) => match self
                 .uds_call_optional(
                     "status",
@@ -687,6 +677,7 @@ impl PhysicalIosBackend for NativeRustIosBackend {
                     self.record_developer_mode(udid, false);
                     return Err(PhysicalIosError::DeveloperModeDisabled);
                 }
+                Err(PhysicalIosError::NotFound) => return Err(PhysicalIosError::NotFound),
                 Ok(Some(val)) => {
                     if developer_mode_from_status(&val, &dev_id) == Some(false) {
                         self.record_developer_mode(udid, false);
@@ -1296,20 +1287,39 @@ impl PhysicalIosBackend for NativeRustIosBackend {
             return Ok(());
         }
         let dev_id = self.resolve_device_id(udid).await;
+        // Every step runs even when an earlier one fails, and the first failure is reported so the
+        // idle pass tries again. A device the daemon no longer knows has nothing left to release.
+        let mut failed = None;
+        let mut note = |res: Result<(), PhysicalIosError>| {
+            if let Err(err) = res
+                && err != PhysicalIosError::NotFound
+            {
+                failed.get_or_insert(err);
+            }
+        };
         if self.uds {
-            let _ = self.daemon_keep_awake(&dev_id, false).await;
-            let _ = self.daemon_stop_video(&dev_id).await;
+            note(self.daemon_keep_awake(&dev_id, false).await.map(|_| ()));
+            note(self.daemon_stop_video(&dev_id).await);
         } else if self.direct_ios_driver {
-            let _ = self
-                .adapter
-                .physical_ios_driver()
-                .stop_keep_awake(&dev_id)
-                .await;
+            note(
+                self.adapter
+                    .physical_ios_driver()
+                    .stop_keep_awake(&dev_id)
+                    .await
+                    .map(|_| ())
+                    .map_err(map_phone_error),
+            );
         } else {
             self.lock_state().keep_awake.remove(&dev_id);
         }
-        let _ = self.adapter.stop_streams(Some(&dev_id)).await;
-        Ok(())
+        note(
+            self.adapter
+                .stop_streams(Some(&dev_id))
+                .await
+                .map(|_| ())
+                .map_err(map_phone_error),
+        );
+        failed.map_or(Ok(()), Err)
     }
 
     fn set_block_sensitive_apps(&self, enabled: bool) {

@@ -478,6 +478,14 @@ impl FakeEngine {
         ProbeHold(open)
     }
 
+    /// From now on auth_logout signs the account out.
+    pub fn set_logout_succeeds(&self) {
+        self.shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .logout_succeeds = true;
+    }
+
     /// From now on auth_start counts the call, then waits until the returned hold is released.
     pub fn hold_auth_start(&self) -> ProbeHold {
         let (open, held) = tokio::sync::watch::channel(false);

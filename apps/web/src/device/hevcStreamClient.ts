@@ -365,12 +365,25 @@ export async function probeHevcDecoderConfig(params: {
   return null;
 }
 
+/** 'retry': a few quick attempts, then slow ones. 'slow': slow attempts from now on. 'stop': none. */
+export type HevcErrorDecision = 'retry' | 'slow' | 'stop';
+
+const SOCKET_RETRY_LIMIT = 8;
+const STOP_RETRY_LIMIT = 3;
+const SLOW_RETRY_MS = [15_000, 30_000, 60_000] as const;
+/** Retry budgets start over only after video ran this long, so one frame per connection cannot retry forever. */
+const HEALTHY_VIDEO_MS = 30_000;
+const FIRST_PICTURE_LIMIT_MS = 5_000;
+const LOST_PICTURE_LIMIT_MS = 15_000;
+
 export interface HevcStreamOptions {
   url: string; sink: DeviceFrameSink; onFallback: (reason: 'unsupported' | 'decoder-error', detail?: unknown) => void;
-  /** Optional notification on transient socket reconnect attempts before bounded retries exhaust. */
-  onReconnecting?: (attempt: number, detail?: unknown) => void;
-  /** A JSON text frame {ok:false, code, message} from the bridge; the stream stops and does not reconnect. */
-  onStreamError?: (error: { code: string; message: string }) => void;
+  /** Optional notification on transient socket reconnect attempts before bounded retries exhaust. `opened`: the lost socket had opened, so its ticket was accepted. */
+  onReconnecting?: (attempt: number, detail?: unknown, opened?: boolean) => void;
+  /** A JSON text frame {ok:false, code, message} from the bridge. The answer decides what happens next; without one the stream stops. */
+  onStreamError?: (error: { code: string; message: string }) => HevcErrorDecision | void;
+  /** No live picture for too long or no retries left: show something else. Live video keeps trying slowly, and its next frame ends the outage. Sent once per outage. */
+  onDegraded?: () => void;
   framing?: 'annexb' | 'display-service'; videoMessageType?: number; onMessage?: (type: number, payload: Uint8Array) => void;
   maxDecodeQueueSize?: number;
   /** Reconnect if waiting for an IDR keyframe exceeds this many milliseconds (default 3000; 0 disables). */
@@ -398,6 +411,9 @@ export function createHevcStreamClient(options: HevcStreamOptions): HevcStreamCl
   let keyframeWaitTimer: ReturnType<typeof setTimeout> | null = null;
   let decoderStallTimer: ReturnType<typeof setTimeout> | null = null;
   let firstFrameTimer: ReturnType<typeof setTimeout> | null = null;
+  let degradeTimer: ReturnType<typeof setTimeout> | null = null;
+  let degraded = false, hadPicture = false, opened = false, stopAttempts = 0, slowAttempts = 0;
+  let pictureSince: number | null = null;
   let hasDecodedFrame = false;
   let fedFramesCount = 0;
   let preferAnnexB = false;
@@ -480,10 +496,24 @@ export function createHevcStreamClient(options: HevcStreamOptions): HevcStreamCl
     if (socket) { socket.onmessage = null; socket.onerror = null; socket.onclose = null; socket.onopen = null; try { socket.close(); } catch { /* ignore */ } socket = null; }
     vps = sps = pps = undefined; needsKeyframe = true; dirty = true;
   };
+  const clearDegradeTimer = () => { if (degradeTimer !== null) clearTimeout(degradeTimer); degradeTimer = null; };
+  const resetBudgets = () => { retryAttempts = 0; stopAttempts = 0; slowAttempts = 0; };
+  const degrade = () => {
+    if (degraded || !options.onDegraded) return;
+    degraded = true;
+    clearDegradeTimer();
+    options.onDegraded();
+  };
+  /** Runs from the start of an outage across its reconnects, until a frame is decoded. */
+  const armDegradeTimer = () => {
+    if (!options.onDegraded || degraded || degradeTimer !== null) return;
+    degradeTimer = setTimeout(() => { degradeTimer = null; degrade(); }, hadPicture ? LOST_PICTURE_LIMIT_MS : FIRST_PICTURE_LIMIT_MS);
+  };
   const clearRetry = () => { if (retryTimer !== null) clearTimeout(retryTimer); retryTimer = null; };
   const stop = () => {
     wanted = false;
     clearRetry();
+    clearDegradeTimer();
     if (typeof document !== 'undefined' && listening) {
       document.removeEventListener('visibilitychange', visibility);
       listening = false;
@@ -493,11 +523,12 @@ export function createHevcStreamClient(options: HevcStreamOptions): HevcStreamCl
   const visibility = () => {
     if (document.visibilityState === 'hidden') {
       clearRetry();
+      clearDegradeTimer();
       teardown();
       return;
     }
     // Returning to the tab always recovers, even after the bounded retries gave up.
-    if (wanted && !active) { clearRetry(); retryAttempts = 0; connect(); }
+    if (wanted && !active) { clearRetry(); resetBudgets(); connect(); }
   };
   const fallback = (reason: 'unsupported' | 'decoder-error', detail?: unknown) => { if (!active) return; stop(); options.onFallback(reason, detail); };
   const recoverOrFallback = (error: unknown, token: number) => {
@@ -520,7 +551,10 @@ export function createHevcStreamClient(options: HevcStreamOptions): HevcStreamCl
   };
   const output = (frame: VideoFrame, token: number) => {
     if (!active || generation !== token) { frame.close(); return; }
-    retryAttempts = 0;
+    pictureSince ??= Date.now();
+    hadPicture = true;
+    degraded = false;
+    clearDegradeTimer();
     hasDecodedFrame = true;
     if (firstFrameTimer !== null) { clearTimeout(firstFrameTimer); firstFrameTimer = null; }
     clearDecoderStallTimer();
@@ -718,11 +752,16 @@ export function createHevcStreamClient(options: HevcStreamOptions): HevcStreamCl
     if (active || !wanted) return;
     active = true;
     const token = ++generation;
+    opened = false;
+    pictureSince = null;
+    armDegradeTimer();
     try {
       const Socket = options.WebSocket ?? globalThis.WebSocket; socket = new Socket(options.url); socket.binaryType = 'arraybuffer';
       armFirstFrameTimer(token);
       socket.onopen = () => {
-        if (active && generation === token) armFirstFrameTimer(token);
+        if (!active || generation !== token) return;
+        opened = true;
+        armFirstFrameTimer(token);
       };
       socket.onmessage = (event) => {
         if (event.data instanceof ArrayBuffer || event.data instanceof Blob) consume(event.data, token);
@@ -731,8 +770,11 @@ export function createHevcStreamClient(options: HevcStreamOptions): HevcStreamCl
             const value: unknown = JSON.parse(event.data);
             if (typeof value === 'object' && value !== null && 'ok' in value && value.ok === false && 'code' in value && typeof value.code === 'string' && 'message' in value && typeof value.message === 'string') {
               const streamErr = { code: value.code, message: value.message };
-              stop();
-              options.onStreamError?.(streamErr);
+              const decision = options.onStreamError?.(streamErr);
+              if (!active || generation !== token) return;
+              if (decision === 'retry') reconnect(new Error(streamErr.message), token, 'stop');
+              else if (decision === 'slow') reconnect(new Error(streamErr.message), token, 'slow');
+              else stop();
             }
           } catch (error) { fallback('decoder-error', error); }
         }
@@ -741,16 +783,37 @@ export function createHevcStreamClient(options: HevcStreamOptions): HevcStreamCl
       socket.onclose = (event) => reconnect(event, token);
     } catch (error) { reconnect(error, token); }
   };
-  /** Transient socket loss: bounded exponential backoff (500 ms doubling to 8 s, 8 attempts, reset by a decoded frame). */
-  const reconnect = (error: unknown, token: number) => {
+  /**
+   * Bounded exponential backoff from 500 ms: 8 attempts for a lost socket (up to 8 s apart), 3 after the host said the
+   * video stopped. With `onDegraded` it then goes on at 15, 30 and 60 s; without it the client gives up.
+   */
+  const reconnect = (error: unknown, token: number, cause: 'socket' | 'stop' | 'slow' = 'socket') => {
     if (!active || token !== generation) return;
     // If chunks were fed to the decoder without emitting a single frame, alternate
     // between hvcC and Annex-B across reconnect attempts so hardware format mismatches recover.
     if (!hasDecodedFrame && fedFramesCount > 0) {
       preferAnnexB = !preferAnnexB;
     }
+    const wasOpened = opened;
+    if (pictureSince !== null && Date.now() - pictureSince >= HEALTHY_VIDEO_MS) resetBudgets();
     teardown();
-    const canRetry = wanted && retryAttempts < 8 && !(typeof document !== 'undefined' && document.visibilityState === 'hidden');
+    if (options.onDegraded) {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      const attempt = cause === 'socket' ? ++retryAttempts : ++stopAttempts;
+      if (cause === 'slow' || attempt > (cause === 'stop' ? STOP_RETRY_LIMIT : SOCKET_RETRY_LIMIT)) degrade();
+      let delay = Math.min(8000, 500 * 2 ** (attempt - 1));
+      if (degraded) {
+        delay = SLOW_RETRY_MS[Math.min(slowAttempts++, SLOW_RETRY_MS.length - 1)] ?? 60_000;
+      } else {
+        armDegradeTimer();
+        options.onReconnecting?.(attempt, error, wasOpened);
+      }
+      // A callback may have stopped or restarted the stream.
+      if (!wanted || active || retryTimer !== null) return;
+      retryTimer = setTimeout(() => { retryTimer = null; connect(); }, delay);
+      return;
+    }
+    const canRetry = wanted && retryAttempts < SOCKET_RETRY_LIMIT && !(typeof document !== 'undefined' && document.visibilityState === 'hidden');
     if (canRetry && options.onReconnecting) {
       const attempt = ++retryAttempts;
       options.onReconnecting(attempt, error);
@@ -766,7 +829,7 @@ export function createHevcStreamClient(options: HevcStreamOptions): HevcStreamCl
   };
   const start = () => {
     if (wanted && active) return;
-    if (!wanted) { retryAttempts = 0; preferAnnexB = false; }
+    if (!wanted) { resetBudgets(); degraded = false; hadPicture = false; preferAnnexB = false; }
     wanted = true;
     if (typeof document !== 'undefined') {
       if (!listening) {

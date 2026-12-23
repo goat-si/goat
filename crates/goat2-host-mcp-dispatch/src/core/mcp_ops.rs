@@ -56,6 +56,7 @@ mod mailbox;
 mod organize;
 mod peer_search;
 mod projects;
+mod provider_list;
 mod providers_worktrees;
 mod repo_map;
 mod schedules;
@@ -74,6 +75,7 @@ use self::child_start::*;
 #[cfg(test)]
 use self::screen_run::image_size;
 use self::summaries::*;
+pub(crate) use self::thread_send::sent_message_preview;
 use self::workspace::*;
 
 fn mcp_command_key(caller: &Caller, path: &str, id: &str) -> String {
@@ -575,6 +577,21 @@ impl McpHost for McpSurface {
     }
     fn data_dir(&self) -> Option<std::path::PathBuf> {
         Some(self.options().data_dir.clone())
+    }
+
+    fn write_tool_output(
+        &self,
+        thread: &ThreadId,
+        name: &str,
+        text: &str,
+    ) -> Option<std::path::PathBuf> {
+        self.may_read_saved_files(thread)
+            .then(|| Host::write_tool_output(self, thread, name, text))
+            .flatten()
+    }
+
+    fn mark_private_cells(&self, thread: &ThreadId) {
+        self.mcp_state().mark_private_cells(thread);
     }
 
     fn save_long_output(
@@ -2093,6 +2110,14 @@ impl McpHost for McpSurface {
         args: crate::api::ProviderSetDefaultArgs,
     ) -> SurfaceResult {
         crate::control::provider::set_default(self, caller, args).await
+    }
+
+    async fn provider_use(
+        &self,
+        caller: &Caller,
+        args: crate::api::ProviderUseArgs,
+    ) -> SurfaceResult {
+        crate::control::accounts::use_account(self, caller, args).await
     }
 
     async fn provider_diagnose(

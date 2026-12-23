@@ -103,6 +103,7 @@ pub fn router_with_circuit_breaker(
         listen_sessions: Arc::new(ListenSessionTracker::default()),
         event_bus: Arc::clone(events::global_mcp_event_bus()),
         exec_approval_gate: Arc::new(exec_approval_gate::McpExecApprovalGate::new()),
+        private_threads: PrivateThreads::default(),
         #[cfg(test)]
         producer_entry: None,
     };
@@ -134,6 +135,7 @@ pub fn router_with_challenge_store(
         listen_sessions: Arc::new(ListenSessionTracker::default()),
         event_bus: Arc::clone(events::global_mcp_event_bus()),
         exec_approval_gate: Arc::new(exec_approval_gate::McpExecApprovalGate::new()),
+        private_threads: PrivateThreads::default(),
         #[cfg(test)]
         producer_entry: None,
     };

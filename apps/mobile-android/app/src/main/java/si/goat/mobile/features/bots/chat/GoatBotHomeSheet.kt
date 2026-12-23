@@ -75,8 +75,10 @@ import si.goat.mobile.features.media.studio.CachedDecodedMedia
 import si.goat.mobile.features.media.studio.UnifiedMediaCache
 import si.goat.mobile.features.media.studio.botAvatarBitmapCacheKey
 import si.goat.mobile.features.media.studio.decodeBoundedMediaBitmap
-import si.goat.mobile.features.bots.tab.BotAvatar
-import si.goat.mobile.features.bots.tab.botAvatarArt
+import si.goat.mobile.features.bots.face.BotFaceCues
+import si.goat.mobile.features.bots.face.BotFaceInput
+import si.goat.mobile.features.bots.face.BotFacePlace
+import si.goat.mobile.features.bots.tab.BotDrawnFace
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 
@@ -103,10 +105,12 @@ internal fun goatBotFaceEntry(
         !isMember -> "goat"
         else -> derived!!.shape
     }
-    val resolvedColor = if (!isMember) {
-        null
-    } else {
-        BotFaceContractBridge.isExplicitHexColor(avatarColor) ?: derived!!.accentHex
+    // A saved face has the ink the roster gives it (botAvatarColor). Only a bot without one gets its colour from its id.
+    val savedColor = BotFaceContractBridge.isExplicitHexColor(avatarColor)
+    val resolvedColor = when {
+        !isMember -> null
+        trimmedAvatar.isNotEmpty() -> savedColor
+        else -> savedColor ?: derived!!.accentHex
     }
     return BotRosterEntry(
         id = stableId,
@@ -131,6 +135,9 @@ internal fun GoatBotFaceMark(
     avatarImageUrl: String? = null,
     avatarCrop: String? = null,
     loadAvatarImage: (suspend (String) -> ByteArray?)? = null,
+    place: BotFacePlace = BotFacePlace.STILL,
+    face: BotFaceInput = BotFaceInput(),
+    cues: BotFaceCues? = null,
 ) {
     val colors = GoatTheme.colors
     val targetPx = with(LocalDensity.current) { size.roundToPx().coerceIn(64, 256) }
@@ -196,11 +203,11 @@ internal fun GoatBotFaceMark(
     )
     val accent = botAvatarColor(entry)?.let(::Color)
     when (val choice = botAvatarChoice(entry)) {
-        is BotAvatarChoice.Shape -> BotAvatar(
-            art = botAvatarArt(choice.value, accent ?: colors.foreground, colors.screen),
-            size = size,
-            needsYou = false,
-            modifier = modifier,
+        is BotAvatarChoice.Shape -> BotDrawnFace(
+            choice.value, accent, size, entry.id,
+            // It only stands in for the bot's photo, so it does not start to move.
+            if (validAvatarUrl != null && loadAvatarImage != null) BotFacePlace.STILL else place,
+            modifier, face, cues,
         )
         is BotAvatarChoice.Picture -> Box(
             modifier = modifier
@@ -326,6 +333,8 @@ internal fun GoatBotHomeSheet(
                             avatarImageUrl = snapshot?.avatarImageUrl,
                             avatarCrop = snapshot?.avatarCrop,
                             loadAvatarImage = loadAvatarImage,
+                            place = BotFacePlace.HERO,
+                            face = rememberFaceInput(state),
                         )
                         Text(
                             text = botName,

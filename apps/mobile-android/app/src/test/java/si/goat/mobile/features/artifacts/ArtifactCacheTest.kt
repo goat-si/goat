@@ -118,13 +118,9 @@ class ArtifactCacheTest {
         cache.writeText("art_a", "artv_big_ascii", "sha", "x".repeat(ARTIFACT_CACHE_MAX_TEXT_BYTES + 1), now = 1L)
         assertNull(cache.readText("art_a", "artv_big_ascii", "sha"))
 
-        // Korean UTF-8: 200,000 * 3 bytes = 600,000 > 512 KiB.
-        cache.writeText("art_a", "artv_big_ko", "sha", "가".repeat(200_000), now = 2L)
+        // Korean UTF-8: 400,000 * 3 bytes = 1,200,000 > 1 MiB.
+        cache.writeText("art_a", "artv_big_ko", "sha", "가".repeat(400_000), now = 2L)
         assertNull(cache.readText("art_a", "artv_big_ko", "sha"))
-
-        // Escaping: 500,000 newlines become 1,000,000 bytes once JSON-escaped > 512 KiB.
-        cache.writeText("art_a", "artv_lines", "sha", "\n".repeat(500_000), now = 3L)
-        assertNull(cache.readText("art_a", "artv_lines", "sha"))
 
         // Total byte bound (1 MiB): three 360,000-byte Korean texts evict the oldest.
         for (i in 0 until 3) {
@@ -134,6 +130,17 @@ class ArtifactCacheTest {
         assertNotNull(cache.readText("art_a", "artv_ko_1", "sha"))
         assertNotNull(cache.readText("art_a", "artv_ko_2", "sha"))
         assertEquals(1024 * 1024, ARTIFACT_CACHE_MAX_TOTAL_TEXT_BYTES)
+    }
+
+    @Test
+    fun aFullMiBIsReadableOffline() {
+        val cache = createArtifactCache(FakeKvStore(), "env")
+        // The longest text the host stores, once of plain letters and once of line breaks that take twice the room.
+        for ((version, text) in listOf("artv_1" to "x".repeat(1024 * 1024), "artv_2" to "\n".repeat(1024 * 1024))) {
+            cache.writeText("art_a", version, "sha", text, now = 1L)
+            assertEquals(text, cache.readText("art_a", version, "sha")?.value)
+        }
+        assertNull("the total stays bounded, so the older one made room", cache.readText("art_a", "artv_1", "sha"))
     }
 
     @Test

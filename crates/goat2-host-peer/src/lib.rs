@@ -11,6 +11,7 @@
 pub mod access;
 pub mod audit;
 pub mod board_wake;
+pub mod client;
 pub mod framing;
 pub mod hello;
 pub mod overflow;
