@@ -6,8 +6,8 @@
       "orchestrator_capabilities"
     ],
     "summary": "Get orchestration capabilities",
-    "description": "List provider instances, a model shortlist, inherited runtime settings, and orchestration features. A missing model may only be omitted from the shortlist; search before treating it as unavailable.",
-    "guide": "The models come from the provider registry also streamed to clients. Without a search, the shortlist includes custom and caller-selected models, including the caller's legacy model. It includes all current Codex, Claude, Muse, and Grok models, and the first eight current models of other drivers in provider catalog order. Other legacy models are omitted. omittedModels counts models excluded from the current response; with a search, it counts unlisted matches. Search matches terms against provider information and model slug, name, and subprovider, keeps exact slug matches above the limit, and otherwise lists up to eight matches. custom:true marks a model added to that instance. A model's options include their ids and permitted values.",
+    "description": "List provider instances, a model shortlist, inherited runtime settings, and orchestration features. A missing model may only be omitted from the shortlist; search before treating it as unavailable. Each instance is one account: alias, slotNumber, accountType, isDriverDefault, paused, accountHealth, credits and resetCredits. allHosts reads every bound machine.",
+    "guide": "Each instance also describes its account. slotNumber counts the accounts of one driver from 1. accountType is oauth, apikey or other. isDriverDefault marks the account new work of the driver uses when it names none. isDriverDefault and paused are null when the machine did not give its settings. accountHealth is null while there is nothing to say about the account, and otherwise has status, closedReason, cooldownUntil, cooldownBucket, duplicateOfInstanceId, appealUrl and diagnosticReason. credits and resetCredits are null when the provider reports none. Email addresses are masked. With allHosts true, machines replaces providers: one row for this machine and each bound one, with machine, status (ok or error) and providers, or reason and message when it failed. At most 8 machines are asked at once, for 10 seconds each. Rows of other machines count their models in omittedModels unless search is given. The models come from the provider registry also streamed to clients. Without a search, the shortlist includes custom and caller-selected models, including the caller's legacy model. It includes all current Codex, Claude, Muse, and Grok models, and the first eight current models of other drivers in provider catalog order. Other legacy models are omitted. omittedModels counts models excluded from the current response; with a search, it counts unlisted matches. Search matches terms against provider information and model slug, name, and subprovider, keeps exact slug matches above the limit, and otherwise lists up to eight matches. custom:true marks a model added to that instance. A model's options include their ids and permitted values.",
     "effect": "read",
     "requires": "either",
     "hostRoutable": true,
@@ -26,6 +26,10 @@
           "minLength": 1,
           "maxLength": 256,
           "description": "Optional authorized remote machine device id, Pen node id, or unique name (or 'local'). Omit for this machine."
+        },
+        "allHosts": {
+          "type": "boolean",
+          "description": "true lists this machine and every machine bound to it. Not together with host."
         }
       }
     },
@@ -38,6 +42,12 @@
         "title": "Find a model by name",
         "args": {
           "search": "opus"
+        }
+      },
+      {
+        "title": "List the provider accounts of every machine",
+        "args": {
+          "allHosts": true
         }
       }
     ],

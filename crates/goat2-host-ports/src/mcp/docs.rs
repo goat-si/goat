@@ -194,13 +194,15 @@ GOAT abstracts coding-agent runtimes behind configured provider instances so thr
 
 ## Discovering Providers
 
-- `provider.list`: Lists configured provider instances, their availability, enabled state, default marker, and supported models. Pass an optional `search` filter to narrow results.
+- `provider.list`: Lists configured provider instances, their availability, enabled state, and supported models. Each instance is one account, with its name, whether it is its provider's default, and whether it can take work. Pass an optional `search` filter to narrow results, `host` for another machine, or `allHosts: true` for every bound machine.
 - `provider.check`: Runs a live readiness check against a configured provider instance and reports whether binaries, authentication, and runtime prerequisites are healthy.
 
 ## Managing Defaults and Availability
 
 - `provider.set_enabled`: Enables or disables a provider instance on the host (requires `providers.manage` capability and a `clientRequestId`).
 - `provider.set_default`: Sets the default provider instance used when a thread or task omits explicit model selection.
+- `provider.use`: Sets the default account of one provider: the account its new work uses when the work names none.
+- `provider.update`: Names, pauses or orders accounts (`displayName`, `paused`, `accountOrder`), and sets `enabled` and `codeMode`.
 
 ## New Machines
 

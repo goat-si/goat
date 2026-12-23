@@ -237,6 +237,7 @@ pub(in super::super) const MCP_CATALOG_GROUPS: &[CatalogGroup] = &[
             "provider.set_enabled",
             "provider.update",
             "provider.set_default",
+            "provider.use",
             "provider.add",
             "provider.remove",
             "provider.install",

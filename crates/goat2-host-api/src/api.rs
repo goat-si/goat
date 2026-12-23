@@ -100,6 +100,9 @@ pub struct ProviderListArgs {
     pub search: Option<String>,
     #[serde(default)]
     pub host: Option<String>,
+    /// This machine and every machine bound to it. Not together with host.
+    #[serde(default)]
+    pub all_hosts: Option<bool>,
 }
 
 /// Provider diagnosis arguments (v1 providerDiagnosis.ts:105-132), with optional Pen 2 `host`.

@@ -1251,6 +1251,25 @@ pub struct ProviderUpdateArgs {
     pub enabled: Option<bool>,
     #[serde(default)]
     pub code_mode: Option<goat2_contracts::ProviderCodeMode>,
+    /// The account's name. Empty clears it.
+    #[serde(default)]
+    pub display_name: Option<String>,
+    #[serde(default)]
+    pub paused: Option<bool>,
+    /// The order the accounts of the instance's driver are tried in, whole. Empty clears it.
+    #[serde(default)]
+    pub account_order: Option<Vec<String>>,
+    pub client_request_id: String,
+    #[serde(default)]
+    pub host: Option<String>,
+}
+
+/// provider.use (goat_provider_use) arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProviderUseArgs {
+    pub driver: String,
+    pub instance_id: String,
     pub client_request_id: String,
     #[serde(default)]
     pub host: Option<String>,

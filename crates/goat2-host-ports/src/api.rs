@@ -2189,6 +2189,16 @@ pub trait McpHost: Send + Sync + 'static {
             false,
         )
     }
+    /// provider.use: choose the account new work of a driver uses when it names none.
+    async fn provider_use(&self, caller: &Caller, args: ProviderUseArgs) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "provider.use is not supported here",
+            false,
+        )
+    }
     /// `provider.check`: refresh provider probes and model catalogs via `RefreshProviders`.
     async fn provider_check(&self, caller: &Caller, args: ProviderCheckArgs) -> SurfaceResult {
         let _ = (caller, args);
