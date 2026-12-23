@@ -170,6 +170,24 @@ final class Build26ScrollUpPaginationTests: XCTestCase {
         XCTAssertLessThan(log.older.count, 12, "no page is read twice")
     }
 
+    /// The parent's messages come right before the fork's first line. Without that line they would hide a hole.
+    func testAForkThatGrowsKeepsItsFirstMessagesReachable() async throws {
+        let log = PagedLog(SlowNetHost.messages(1...20))
+        log.fork(from: Self.parentLine)
+        let (_, vm) = try await open(log)
+        XCTAssertEqual(vm.messages.first?.body, "Before the fork")
+        for head in stride(from: 70, through: 620, by: 50) {
+            log.append(SlowNetHost.messages(head - 49...head))
+            await vm.refreshInPlace(afterSave: false, isAsked: true)
+        }
+        XCTAssertNotEqual(numbers(vm).first, 1, "the first lines left the window")
+        XCTAssertNotEqual(vm.messages.first?.body, "Before the fork", "so the parent does not stand beside newer work")
+        XCTAssertTrue(vm.hasMoreHistory)
+        await scrollUp(vm)
+        XCTAssertEqual(vm.messages.first?.body, "Before the fork")
+        XCTAssertEqual(numbers(vm), Array(1...620))
+    }
+
     // MARK: Pages that are not an ordinary page
 
     func testAPageTheMachineCannotDecodeIsNotTheBeginning() async throws {
@@ -389,6 +407,20 @@ final class Build26ScrollUpPaginationTests: XCTestCase {
         XCTAssertEqual(vm.messages.first?.body, "Before the fork", "the retry goes on from the same place")
     }
 
+    func testARefreshDoesNotTurnAnUnreadableParentIntoTheBeginning() async throws {
+        let log = PagedLog(SlowNetHost.messages(1...20))
+        log.fork(from: Self.parentLine)
+        log.hideParent(true)
+        let (_, vm) = try await open(log)
+        await scrollUp(vm)
+        XCTAssertNotNil(vm.olderHistoryError)
+        await vm.refreshInPlace(afterSave: false, isAsked: true)
+        XCTAssertTrue(vm.hasMoreHistory, "the retry in the header still asks")
+        log.hideParent(false)
+        await vm.loadOlderHistory()
+        XCTAssertEqual(vm.messages.first?.body, "Before the fork")
+    }
+
     // MARK: What the scroll view does with a page
 
     func testPagesThatShowNothingNewAreReadUntilOneDoes() async throws {
@@ -401,8 +433,8 @@ final class Build26ScrollUpPaginationTests: XCTestCase {
         XCTAssertEqual(rows().firstIndex { $0.id == first }, 0, "a page of a folded turn adds no row, so the reader has nothing to scroll to")
 
         log.forget()
-        let loaded = await vm.loadOlderHistory(untilRowsAppear: { rows().firstIndex { $0.id == first } })
-        XCTAssertTrue(loaded)
+        let seen = await vm.loadOlderHistory { rows().first?.id == first ? .sameRows : .newRows }
+        XCTAssertEqual(seen, .newRows)
         XCTAssertEqual(numbers(vm).first, 1, "the messages before the turn are there")
         XCTAssertLessThan(log.older.count, 5, "the pages grow while nothing shows")
         XCTAssertLessThanOrEqual(try XCTUnwrap(log.older.map(\.limit).max()), 500)
@@ -412,8 +444,12 @@ final class Build26ScrollUpPaginationTests: XCTestCase {
         let log = PagedLog(SlowNetHost.messages(1...8_000))
         let (_, vm) = try await open(log)
         log.forget()
-        await vm.loadOlderHistory(untilRowsAppear: { 0 })
+        await vm.loadOlderHistory { .sameRows }
         XCTAssertEqual(log.older.count, ThreadDetailViewModel.maxPagesWithoutRows)
+        log.forget()
+        let seen = await vm.loadOlderHistory { .readerLeft }
+        XCTAssertEqual(seen, .readerLeft)
+        XCTAssertEqual(log.older.count, 1, "nobody waits for more")
         XCTAssertTrue(vm.hasMoreHistory)
         XCTAssertFalse(vm.isLoadingOlderHistory)
     }
@@ -454,6 +490,23 @@ final class Build26ScrollUpPaginationTests: XCTestCase {
         tracker.endFollow.disclosed()
         XCTAssertFalse(tracker.wantsOlderHistory(isDrag: false, isLoading: false, now: Date()))
         XCTAssertTrue(tracker.wantsOlderHistory(isDrag: true, isLoading: false, now: Date()))
+
+        // It scrolls by less than the distance that counts as the end, so it always follows the end.
+        tracker.handleGeometryChange(scrolled(top: 0, content: 830))
+        XCTAssertTrue(tracker.endFollow.isFollowing)
+        XCTAssertFalse(tracker.wantsOlderHistory(isDrag: false, isLoading: false, now: Date()))
+        XCTAssertTrue(tracker.wantsOlderHistory(isDrag: true, isLoading: false, now: Date()))
+    }
+
+    func testTheRowOnScreenGetsItsOldPlace() {
+        func place(_ id: String, top: CGFloat, height: CGFloat) -> ThreadFeedReadingPlace { .init(rowID: id, top: top, height: height, viewport: 800) }
+        let rows = [place("gone", top: -300, height: 200), place("next", top: 250, height: 100), place("read", top: -50, height: 300), place("below", top: 900, height: 50)]
+        XCTAssertEqual(ThreadFeedReadingPlace.topmost(of: rows)?.rowID, "read")
+        for row in [place("short", top: 200, height: 100), place("tall", top: -900, height: 2_400)] {
+            let y = row.anchor.y
+            XCTAssertEqual(y * row.viewport - y * row.height, row.top, accuracy: 0.01, row.rowID)
+        }
+        XCTAssertEqual(place("same", top: 5, height: 800).anchor, .top)
     }
 
     // MARK: Loads nobody scrolled for

@@ -159,6 +159,9 @@ public enum ThreadHistoryPageMerger {
         /// The host counts lines it cannot decode toward a page but does not send them, so a page can be empty with more before it.
         public let isUndecodable: Bool
 
+        /// The host cannot read the thread this one was forked from.
+        var isParentUnavailable: Bool { inheritedStatus == "incomplete" && inheritedNextCursor == nil && inheritedSegments.isEmpty }
+
         public init(
             lines: [[String: Any]],
             hasMore: Bool,

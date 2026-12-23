@@ -21,8 +21,10 @@ extension LiveGoatCoreClient {
     private static let maxPageLines = 500
     /// Lines in a row that may be larger than one frame before the reader is asked to retry.
     private static let maxOversizedLines = 8
-    /// Pages of 500 lines that rebuild a dropped window, or close the gap a refresh left.
+    /// Pages of 500 lines that rebuild a dropped window.
     private static let maxRestorePages = 8
+    /// Pages of 500 lines that close the gap a refresh left.
+    private static let maxGapPages = 4
 
     /// `isReader` is false for lines the app reads on its own. Those do not lift the limit on what a thread keeps.
     func loadOlderLines(
@@ -53,7 +55,7 @@ extension LiveGoatCoreClient {
     /// Closes the gap between a refresh and the lines the reader had loaded. Best effort: what stays open closes while scrolling.
     func closeGap(_ target: ReadPageTarget, socketID: String) async {
         let scoped = target.cacheScopedID
-        for _ in 0..<Self.maxRestorePages where historyPages.hasGap(scopedThreadID: scoped) {
+        for _ in 0..<Self.maxGapPages where historyPages.hasGap(scopedThreadID: scoped) {
             guard !Task.isCancelled, let oldest = historyPages.readingPosition(scopedThreadID: scoped)?.oldestSeq else { return }
             do {
                 _ = try await readPage(target, socketID: socketID, before: oldest, limit: Self.maxPageLines)

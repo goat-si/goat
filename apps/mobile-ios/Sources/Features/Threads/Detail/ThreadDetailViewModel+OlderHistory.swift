@@ -54,19 +54,17 @@ extension ThreadDetailViewModel {
     }
 
     /// Loads older pages until the feed shows something new above the row being read. A long turn is hundreds of lines behind one
-    /// "Worked for" row, and a page of those changes nothing the reader could scroll to. Returns true when older lines loaded.
-    ///
-    /// `rowsAbove` counts the rows above the one that was first; nil when that row is gone.
+    /// "Worked for" row, and a page of those changes nothing the reader could scroll to. Nil when no older line loaded.
     @discardableResult
-    func loadOlderHistory(untilRowsAppear rowsAbove: @MainActor () -> Int?) async -> Bool {
-        var limit = ThreadHistoryPageMerger.defaultPageLimit, didLoad = false
+    func loadOlderHistory(until look: @MainActor () -> ThreadOlderPageLook) async -> ThreadOlderPageLook? {
+        var limit = ThreadHistoryPageMerger.defaultPageLimit, seen: ThreadOlderPageLook?
         for _ in 0..<Self.maxPagesWithoutRows {
             guard await loadOlderHistory(limit: limit) else { break }
-            didLoad = true
-            guard rowsAbove() == 0, hasMoreHistory, !Task.isCancelled else { break }
+            seen = look()
+            guard seen == .sameRows, hasMoreHistory, !Task.isCancelled else { break }
             limit = min(Self.largestPage, limit * 2)
         }
-        return didLoad
+        return seen
     }
 
     /// A page that failed on a connection that is gone is tried again on the new one, without a tap.
@@ -79,6 +77,14 @@ extension ThreadDetailViewModel {
         guard case .up(let socketID)? = opening.client?.threadSocketStatus(threadID: threadID, machineID: machineID) else { return nil }
         return socketID
     }
+}
+
+/// What the feed shows after an older page.
+enum ThreadOlderPageLook: Equatable {
+    case sameRows
+    case newRows
+    /// The reader scrolled on, so nobody waits for older rows.
+    case readerLeft
 }
 
 /// What the last older page says about the next one.

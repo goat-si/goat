@@ -323,7 +323,7 @@ extension ThreadDetailViewModel {
         applyBranchProjection()
     }
 
-    /// Reads the loaded log again. Cheap: at most one cached page of lines.
+    /// Reads the loaded log again: one page of lines, or more in a thread its reader paged back.
     func applyBranchProjection() {
         guard let live = ThreadDetailLiveAccess.states.state(for: self).client else { return }
         let state = branchState

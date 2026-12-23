@@ -108,6 +108,7 @@ public struct ThreadFeedScrollView: View {
                                 loadDeferredWorkPreservingAnchor(runID: runID, proxy: proxy, anchorRowID: row.id)
                             }
                         )
+                        .modifier(ThreadFeedRowMarker(rowID: row.id, places: scrollTracker.places))
                         .id(row.id)
                     }
                     Color.clear
@@ -182,8 +183,8 @@ public struct ThreadFeedScrollView: View {
                     scrollTracker.endFollow.userScrollBegan()
                     scrollTracker.cancelLandingTasks()
                     scrollTracker.cancelPendingBottomFollow()
-                    // A feed that fits cannot scroll, so its offset never says that the reader wants to go up.
-                    if scrollTracker.lastState?.contentFits == true { loadOlderHistoryIfAtTop(proxy: proxy, isDrag: true) }
+                    // At the top, and on a feed too short to scroll, the position does not change any more. The touch says it.
+                    loadOlderHistoryIfAtTop(proxy: proxy, isDrag: true)
                 } else if phase == .idle {
                     recoverIfStranded(proxy: proxy)
                 }
@@ -307,25 +308,38 @@ public struct ThreadFeedScrollView: View {
         scrollTracker.endFollow.disclosed()
         syncFeedEnd()
         Task { @MainActor in
-            defer { scrollTracker.finishOlderHistoryLoad(now: Date()) }
-            let loaded = await viewModel.loadOlderHistory(untilRowsAppear: {
-                anchorRowID.map { first in currentRows.firstIndex { $0.id == first } } ?? currentRows.count
-            })
-            if loaded { recheckTop(proxy: proxy) }
-            if loaded, let anchorRowID {
+            // Read right after a page arrived, while the old layout still stands.
+            var place: ThreadFeedReadingPlace?
+            let result = await viewModel.loadOlderHistory { () -> ThreadOlderPageLook in
+                place = scrollTracker.isAtTop ? nil : scrollTracker.places.current
+                let rows = currentRows
+                guard rows.first?.id == anchorRowID else { return .newRows }
+                return scrollTracker.isAtTop ? .sameRows : .readerLeft
+            }
+            if result == .newRows {
                 // Allow SwiftUI's LazyVStack a frame to commit the prepended rows before pinning the anchor
                 // without spring animation (avoids fighting active deceleration on 120Hz scroll-up).
                 try? await Task.sleep(for: .milliseconds(16))
-                if !Task.isCancelled {
-                    var transaction = Transaction()
-                    transaction.disablesAnimations = true
-                    withTransaction(transaction) {
-                        proxy.scrollTo(anchorRowID, anchor: .top)
-                    }
-                }
+                await holdPlace(place, firstRowID: anchorRowID, proxy: proxy)
             }
+            scrollTracker.finishOlderHistoryLoad(now: Date())
+            // Without new rows the next touch goes on, so an idle reader never loads a whole thread.
+            if result == .newRows { recheckTop(proxy: proxy) }
             settleDisclosure(proxy: proxy)
         }
+    }
+
+    /// Older rows arrived above. A reader at the top keeps the row that was first. One who scrolled on meanwhile keeps the row on
+    /// screen, and one who went to the newest message stays there.
+    private func holdPlace(_ place: ThreadFeedReadingPlace?, firstRowID: String?, proxy: ScrollViewProxy) async {
+        guard !Task.isCancelled, !scrollTracker.endFollow.isFollowing, let rowID = place?.rowID ?? firstRowID else { return }
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) { proxy.scrollTo(rowID, anchor: place?.anchor ?? .top) }
+        guard let place else { return }
+        try? await Task.sleep(for: .milliseconds(16))
+        guard !scrollTracker.endFollow.isFollowing else { return }
+        scrollTracker.places.correct(to: place)
     }
 
     /// Loads the next page while the reader is at the top. A drag asks for it too on a feed too short to scroll.
@@ -593,6 +607,8 @@ final class ThreadFeedScrollTracker {
     var grewWhileFollowing = false
     /// Where the feed's last row really is.
     let tail = ChatFeedTail()
+    /// Where the rows on screen are.
+    let places = ThreadFeedRowPlaces()
     /// False once the screen is covered or closed: nothing lays out rows then.
     var isOnScreen = true
     private var bottomFollowToken: UInt64 = 0
@@ -671,10 +687,13 @@ final class ThreadFeedScrollTracker {
         return true
     }
 
-    /// The reader is at the top and wants to go on: scrolled there, or drags a feed that fits.
+    var isAtTop: Bool { lastState.map { $0.nearTop || $0.contentFits } ?? true }
+
+    /// The reader is at the top and wants to go on: scrolled there, or touches the feed there. A feed that hardly scrolls counts
+    /// as being at its end all the time, so there only the touch says it.
     func wantsOlderHistory(isDrag: Bool, isLoading: Bool, now: Date) -> Bool {
-        guard let lastState, !isLoading, !endFollow.isSettling, canStartOlderHistoryLoad(now: now) else { return false }
-        return lastState.contentFits ? isDrag : lastState.nearTop && !endFollow.isFollowing
+        guard lastState != nil, isAtTop, !isLoading, !endFollow.isSettling, canStartOlderHistoryLoad(now: now) else { return false }
+        return isDrag || (lastState?.contentFits == false && !endFollow.isFollowing)
     }
 
     /// Takes the only slot for a load. `isLoading` is a load started elsewhere (find, a branch, a search hit): it refuses before

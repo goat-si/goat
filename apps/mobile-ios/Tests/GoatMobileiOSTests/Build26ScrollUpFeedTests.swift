@@ -25,6 +25,11 @@ final class Build26ScrollUpFeedTests: XCTestCase {
         let vm = host.screen()
         await vm.load()
         await vm.waitForLiveRefreshIdle()
+        try await show(vm)
+        return vm
+    }
+
+    private func show(_ vm: ThreadDetailViewModel) async throws {
         window.rootViewController = UIHostingController(rootView: Screen(viewModel: vm))
         window.makeKeyAndVisible()
         addTeardownBlock { @MainActor [window] in
@@ -32,7 +37,6 @@ final class Build26ScrollUpFeedTests: XCTestCase {
             window.rootViewController = nil
         }
         try await settle(1)
-        return vm
     }
 
     /// Questions and answers, each pair a run of its own, so nothing folds.
@@ -56,10 +60,12 @@ final class Build26ScrollUpFeedTests: XCTestCase {
             .max { $0.contentSize.height < $1.contentSize.height }
     }
 
-    /// One scroll of the reader to the top. UIKit has no screen to advance the animation here, so the test moves the offset.
-    private func scrollToTop() async throws {
+    /// One scroll of the reader. UIKit has no screen to advance the animation here, so the test moves the offset.
+    private func scrollToTop() async throws { try await scroll(to: -XCTUnwrap(scrollView).adjustedContentInset.top) }
+
+    private func scroll(to top: CGFloat) async throws {
         let scroll = try XCTUnwrap(scrollView)
-        let start = scroll.contentOffset.y, top = -scroll.adjustedContentInset.top
+        let start = scroll.contentOffset.y
         scroll.setContentOffset(CGPoint(x: 0, y: top), animated: true)
         for step in 1...6 {
             scroll.contentOffset.y = start + (top - start) * CGFloat(step) / 6
@@ -92,6 +98,42 @@ final class Build26ScrollUpFeedTests: XCTestCase {
         await eventually("The messages before the turn load") { vm.messages.first?.body == "Message 1" }
         XCTAssertFalse(vm.hasMoreHistory)
         XCTAssertFalse(vm.isLoadingOlderHistory)
+    }
+
+    /// The rows on screen by ID, with their distance from the top of the feed.
+    private func rowsOnScreen() throws -> [String: CGFloat] {
+        let scroll = try XCTUnwrap(scrollView)
+        func all(_ view: UIView) -> [ThreadFeedRowMarkerView] { ((view as? ThreadFeedRowMarkerView).map { [$0] } ?? []) + view.subviews.flatMap(all) }
+        var tops: [String: CGFloat] = [:]
+        for marker in all(scroll) where marker.places?.isShown(marker.rowID) == true {
+            let frame = marker.convert(marker.bounds, to: scroll)
+            if frame.intersects(scroll.bounds) { tops[marker.rowID] = frame.minY - scroll.contentOffset.y }
+        }
+        return tops
+    }
+
+    func testAReaderWhoScrolledOnKeepsTheRowOnScreen() async throws {
+        let host = try await SlowNetHost()
+        host.client.threadOpens.timing.pageTimeout = .seconds(20)
+        host.bridge.setLog(Self.conversation(900))
+        let vm = host.screen()
+        await vm.load()
+        await vm.waitForLiveRefreshIdle()
+        try await show(vm)
+        host.bridge.holdsOlderPages = true
+        try await scrollToTop()
+        await eventually("The older page is asked for") { vm.isLoadingOlderHistory }
+        try await scroll(to: 1_500)
+        try await settle(0.3)
+        let before = try rowsOnScreen()
+        XCTAssertGreaterThan(before.count, 2)
+        host.bridge.answerHeldPages()
+        await eventually("The older page arrives") { vm.messages.count == 200 }
+        try await settle(1)
+        let after = try rowsOnScreen()
+        XCTAssertEqual(Set(after.keys), Set(before.keys), "the same rows are on screen")
+        for (row, top) in before { XCTAssertEqual(after[row] ?? .infinity, top, accuracy: 1.5, row) }
+        XCTAssertEqual(vm.messages.count, 200, "a reader who left the top loads nothing more")
     }
 
     func testTheRowBeingReadStaysWhenOlderOnesArrive() async throws {

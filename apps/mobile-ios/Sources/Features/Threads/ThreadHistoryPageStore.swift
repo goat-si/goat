@@ -74,6 +74,11 @@ final class ThreadHistoryPageStore: @unchecked Sendable {
             window.lines = Array(window.lines.suffix(maxLines))
             if let oldest = ThreadHistoryPageStore.seqBounds(of: window.lines).oldest { window.oldestSeq = max(oldest, window.oldestSeq ?? oldest) }
             window.hasOwnMore = true
+            // The parent's messages stand right before the first own line. With that line gone they are read again later.
+            guard !window.inheritedSegments.isEmpty || window.inheritedNextCursor != nil else { return }
+            window.inheritedSegments = []
+            window.inheritedNextCursor = nil
+            window.inheritedStatus = "pending"
         }
     }
 
@@ -249,7 +254,9 @@ final class ThreadHistoryPageStore: @unchecked Sendable {
             let page = Stretch(
                 lines: LiveGoatCoreClientProjections.sortedEntriesBySeqAscending(incoming.lines), hasOwnMore: incoming.hasOwnMore,
                 oldestSeq: incoming.oldestSeq, newestSeq: incoming.newestSeq, inheritedSegments: incoming.inheritedSegments,
-                inheritedNextCursor: incoming.inheritedNextCursor, inheritedStatus: incoming.inheritedStatus
+                inheritedNextCursor: incoming.inheritedNextCursor,
+                // A parent that cannot be read now is not the beginning. Scrolling up asks again and says so.
+                inheritedStatus: incoming.isParentUnavailable ? "pending" : incoming.inheritedStatus
             )
             var next: Entry
             if let existing = entries[scopedThreadID], !existing.window.lines.isEmpty, Self.canContinuouslyMerge(existing: existing.window, incoming: page) {
@@ -358,7 +365,9 @@ final class ThreadHistoryPageStore: @unchecked Sendable {
             let inherited = ThreadHistoryPageMerger.countSegmentLines(entry.window.inheritedSegments)
                 - ThreadHistoryPageMerger.countSegmentLines(held.inheritedSegments)
             let own = entry.window.lines.count - held.lines.count
-            return (entry.asParsedPage, max(0, own) + max(0, inherited), advanced || own > 0 || inherited > 0 ? .merged : outcome)
+            // A page of lines that an opened turn already brought still moves the reader on.
+            let loaded = max(advanced ? 1 : 0, max(0, own) + max(0, inherited))
+            return (entry.asParsedPage, loaded, advanced || own > 0 || inherited > 0 ? .merged : outcome)
         }
     }
 
@@ -382,7 +391,7 @@ final class ThreadHistoryPageStore: @unchecked Sendable {
     ) -> OlderPageOutcome {
         let isSilent = older.inheritedStatus == nil && older.inheritedNextCursor == nil && older.inheritedSegments.isEmpty
         if !wasAsked, isSilent { return .merged }
-        if older.inheritedStatus == "incomplete", older.inheritedNextCursor == nil, older.inheritedSegments.isEmpty {
+        if older.isParentUnavailable {
             // Not the beginning. The position stays, so a retry asks from here.
             if window.inheritedNextCursor == nil { window.inheritedStatus = "pending" }
             return .parentUnavailable
