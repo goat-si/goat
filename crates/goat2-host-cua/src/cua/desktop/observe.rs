@@ -116,6 +116,8 @@ pub struct ObserveCall {
     /// Whether a delta read may be answered without reading the window. False after a person used
     /// it: only a real read shows what they did.
     pub notifications_ok: bool,
+    /// How many inputs by a person this host had seen when the call began.
+    pub person_inputs: u64,
 }
 
 /// What a read keeps besides the bound window.

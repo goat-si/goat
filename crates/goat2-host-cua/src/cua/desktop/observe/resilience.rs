@@ -83,6 +83,7 @@ async fn read(
             jpeg: true,
             model_fit,
             notifications_ok: true,
+            person_inputs: 0,
         },
         &Map::new(),
     )

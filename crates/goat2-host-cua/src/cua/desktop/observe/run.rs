@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use super::super::tree_state::DesktopTreeState;
 use super::*;
 
@@ -104,6 +106,11 @@ pub async fn run_observe(
             && bound.sheet_origin_window_id.is_none()
             && base_observation_id.is_some()
             && base_observation_id == bound.observation_id
+            // The person's input names no window for certain, so any of it since that read counts.
+            && bound.read_person_inputs == Some(call.person_inputs)
+            && delta_base
+                .as_ref()
+                .is_some_and(|base| base.may_be_quiet(started_at))
     });
     let kept_snapshot = offered.as_ref().and(bound.snapshot_id.clone());
     let since = since.or_else(|| kept_snapshot.clone());
@@ -327,7 +334,12 @@ pub async fn run_observe(
     } + window_replaced
         .as_ref()
         .map_or(0, |r| len(&json!({"windowReplaced": r.to_json()})));
-    let raw_budget = observation_reply_budget(call, warning_bytes);
+    let delta_bytes = if delta_only || watched {
+        delta::DELTA_RESERVE
+    } else {
+        0
+    };
+    let raw_budget = observation_reply_budget(call, warning_bytes + delta_bytes);
     // A screenshot-only read that kept the tree's driver snapshot keeps its tokens, so the tree's
     // observation, rows and frames stay. Any other read retired them in the driver.
     let kept = kept_screenshot_observation_id(capture, bound, &state);
@@ -724,16 +736,29 @@ pub async fn run_observe(
             bound.ax_revision = string(state.get("ax_revision"))
                 .filter(|_| comparable && watched)
                 .map(str::to_owned);
+            bound.read_person_inputs = Some(call.person_inputs);
             bound.delta_base = comparable.then(|| {
                 let guards = bound.elements_by_token.as_ref();
+                let entries: HashMap<&str, &Map<String, Value>> = tree
+                    .elements
+                    .iter()
+                    .filter_map(|e| Some((e.get("element_token")?.as_str()?, e)))
+                    .collect();
                 delta::DeltaBase::new(
                     &id,
                     &tree.shown,
                     (!is_diff).then_some(tree.shown_text.as_str()),
-                    |token| {
-                        guards
-                            .and_then(|g| g.get(token))
-                            .map(|g| g.subrole.as_str())
+                    started_at,
+                    |row| {
+                        let entry = entries.get(row.driver_token.as_str());
+                        let state = |key| entry.and_then(|e| e.get(key)).cloned();
+                        delta::NodeState {
+                            subrole: guards
+                                .and_then(|g| g.get(&row.driver_token))
+                                .map(|g| g.subrole.as_str()),
+                            toggle: state("toggle_state").filter(|v| !v.is_null()),
+                            expanded: state("expanded").filter(|v| !v.is_null()),
+                        }
                     },
                 )
             });
@@ -839,6 +864,7 @@ pub async fn run_observe(
                         current: bound.delta_base.as_ref(),
                         driver_diff: is_diff
                             .then(|| (rows.as_str(), status.as_deref() == Some("no_change"))),
+                        driver_focus: delta::focus_index(&focus),
                         whole_bytes: tree_text.len(),
                     },
                 );
@@ -861,6 +887,9 @@ pub async fn run_observe(
             }
             if let Some(replaced) = &window_replaced {
                 value.insert("windowReplaced".into(), replaced.to_json());
+            }
+            if delta_only {
+                delta::fit(&mut value, raw_budget + delta_bytes + warning_bytes);
             }
             let window_title = string(state.get("window_title"))
                 .or_else(|| string(state.get("title")))

@@ -5,6 +5,8 @@
 //! age of the tree, and it leaves everything the host kept from that tree as it was. Every other
 //! answer comes from a driver read and compares the rows the host parsed from both reads.
 
+use std::collections::HashMap;
+
 use serde_json::{Map, Value, json};
 
 use super::super::ax_text::is_secure_ax_role_or_subrole;
@@ -21,6 +23,9 @@ pub const NO_REVISION: &str = "none";
 const MAX_NODES: usize = 200;
 const MAX_NODE_TEXT: usize = 200;
 const MAX_LOOSE_TEXT: usize = 2_000;
+/// The helper answers from notifications for this long after a tree read. An older tree is never
+/// offered, so a read that cannot be quiet is made in the ordinary way.
+const MAX_QUIET_AGE_MS: i64 = 1_000;
 
 /// Whether the call asks for a delta. Nothing is sent when it is asked for wrongly.
 pub fn delta_only(capture: bool, args: &Map<String, Value>) -> Result<bool, ObserveError> {
@@ -65,12 +70,27 @@ struct Node {
     state: String,
     enabled: Option<bool>,
     selected: Option<bool>,
+    toggle: Option<Value>,
+    expanded: Option<Value>,
     focused: bool,
     secure: bool,
 }
 
+/// What the driver says about an element beyond the row the host shows.
+#[derive(Debug, Clone, Default)]
+pub struct NodeState<'a> {
+    pub subrole: Option<&'a str>,
+    pub toggle: Option<Value>,
+    pub expanded: Option<Value>,
+}
+
 impl Node {
-    fn of(row: &DesktopRow, subrole: Option<&str>) -> Option<Self> {
+    fn of(row: &DesktopRow, more: NodeState<'_>) -> Option<Self> {
+        let NodeState {
+            subrole,
+            toggle,
+            expanded,
+        } = more;
         let secure = is_secure_ax_role_or_subrole(&row.role, subrole);
         Some(Self {
             index: row.index?,
@@ -89,12 +109,15 @@ impl Node {
                     row.actions,
                     row.value_description,
                     row.url,
-                    row.selected_text
+                    row.selected_text,
+                    row.selected_text_range
                 ])
                 .to_string()
             },
             enabled: row.enabled,
             selected: row.selected,
+            toggle,
+            expanded,
             focused: row.focused == Some(true),
             secure,
         })
@@ -109,6 +132,8 @@ impl Node {
             && self.state == other.state
             && self.enabled == other.enabled
             && self.selected == other.selected
+            && self.toggle == other.toggle
+            && self.expanded == other.expanded
             && self.focused == other.focused
             && self.secure == other.secure
     }
@@ -129,6 +154,11 @@ impl Node {
         if let Some(selected) = self.selected {
             out.insert("selected".into(), json!(selected));
         }
+        for (key, state) in [("toggleState", &self.toggle), ("expanded", &self.expanded)] {
+            if let Some(state) = state {
+                out.insert(key.into(), state.clone());
+            }
+        }
         if self.focused {
             out.insert("focused".into(), json!(true));
         }
@@ -144,8 +174,10 @@ impl Node {
 pub struct DeltaBase {
     observation_id: String,
     nodes: Vec<Node>,
-    /// The tree's lines without a number. None when the driver sent a diff instead of a tree.
-    loose: Option<Vec<String>>,
+    /// The whole tree text. None when the driver sent a diff instead of a tree.
+    text: Option<String>,
+    /// When the read that gave these rows was asked for.
+    read_at: i64,
 }
 
 impl DeltaBase {
@@ -153,33 +185,72 @@ impl DeltaBase {
         observation_id: &str,
         rows: &[DesktopRow],
         tree: Option<&str>,
-        subrole_of: impl Fn(&str) -> Option<&'a str>,
+        read_at: i64,
+        state_of: impl Fn(&DesktopRow) -> NodeState<'a>,
     ) -> Self {
         Self {
             observation_id: observation_id.to_owned(),
             nodes: rows
                 .iter()
-                .filter_map(|row| Node::of(row, subrole_of(&row.driver_token)))
+                .filter_map(|row| Node::of(row, state_of(row)))
                 .collect(),
-            loose: tree.map(loose_lines),
+            text: tree.map(str::to_owned),
+            read_at,
         }
+    }
+
+    /// Whether the tree is young enough for the helper to vouch for it.
+    pub(super) fn may_be_quiet(&self, now: i64) -> bool {
+        (0..MAX_QUIET_AGE_MS).contains(&(now - self.read_at))
+    }
+
+    fn focused(&self) -> Option<usize> {
+        self.nodes.iter().find(|n| n.focused).map(|n| n.index)
+    }
+
+    fn is_secure(&self, index: usize) -> bool {
+        self.nodes.iter().any(|n| n.secure && n.index == index)
     }
 }
 
-/// Lines that name no element by number: static text the element list does not hold.
-fn loose_lines(text: &str) -> Vec<String> {
-    text.lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty() && !names_a_number(line))
-        .map(str::to_owned)
-        .collect()
+/// The element in the driver's "; focused element is [n]".
+pub(super) fn focus_index(focus: &str) -> Option<usize> {
+    focus.rsplit_once('[')?.1.strip_suffix(']')?.parse().ok()
 }
 
-fn names_a_number(line: &str) -> bool {
+/// The element number a tree or diff line names. Static text has none, and no element row either.
+fn number_of(line: &str) -> Option<usize> {
     let rest = line.trim_start_matches(['+', '-', '~', ' ']);
-    rest.strip_prefix('[')
-        .and_then(|rest| rest.split_once(']'))
-        .is_some_and(|(digits, _)| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+    let (digits, _) = rest.strip_prefix('[')?.split_once(']')?;
+    digits
+        .bytes()
+        .all(|b| b.is_ascii_digit())
+        .then(|| digits.parse().ok())
+        .flatten()
+}
+
+/// Lines one text has and the other has not, marked as a diff marks them.
+fn differing_lines(old: &str, new: &str) -> Vec<String> {
+    let mut left: HashMap<&str, usize> = HashMap::new();
+    for line in old.lines() {
+        *left.entry(line).or_default() += 1;
+    }
+    let mut out = Vec::new();
+    for line in new.lines() {
+        match left.get_mut(line) {
+            Some(count) if *count > 0 => *count -= 1,
+            _ => out.push(format!("+ {}", line.trim_start())),
+        }
+    }
+    for line in old.lines() {
+        if let Some(count) = left.get_mut(line)
+            && *count > 0
+        {
+            *count -= 1;
+            out.push(format!("- {}", line.trim_start()));
+        }
+    }
+    out
 }
 
 #[derive(Debug, Default)]
@@ -252,6 +323,8 @@ pub(super) struct DeltaRead<'a> {
     pub(super) current: Option<&'a DeltaBase>,
     /// The driver's own diff and whether it said nothing changed.
     pub(super) driver_diff: Option<(&'a str, bool)>,
+    /// The element the driver named as focused beside "nothing changed".
+    pub(super) driver_focus: Option<usize>,
     /// What the ordinary answer costs, in bytes.
     pub(super) whole_bytes: usize,
 }
@@ -260,17 +333,6 @@ pub(super) struct DeltaRead<'a> {
 pub(super) fn describe(value: &mut Map<String, Value>, read: &DeltaRead<'_>) {
     value.insert("basis".into(), json!("tree"));
     value.insert("unchanged".into(), json!(false));
-    let reset = |value: &mut Map<String, Value>, reason: &str| {
-        value.entry("resetReason").or_insert_with(|| json!(reason));
-    };
-    if let Some((_, true)) = read.driver_diff {
-        value.insert("unchanged".into(), json!(true));
-        value.insert(
-            "nodeDelta".into(),
-            json!({"added": [], "changed": [], "removed": []}),
-        );
-        return;
-    }
     let Some(current) = read.current else {
         return reset(
             value,
@@ -284,21 +346,6 @@ pub(super) fn describe(value: &mut Map<String, Value>, read: &DeltaRead<'_>) {
         return reset(value, "full read: no earlier whole read to compare with");
     };
     let delta = compare(&base.nodes, &current.nodes);
-    let loose = match (read.driver_diff, &base.loose, &current.loose) {
-        (Some((diff, _)), _, _) => Some(loose_lines(diff)),
-        (None, Some(old), Some(new)) => Some(
-            new.iter()
-                .filter(|line| !old.contains(line))
-                .map(|line| format!("+ {line}"))
-                .chain(
-                    old.iter()
-                        .filter(|line| !new.contains(line))
-                        .map(|line| format!("- {line}")),
-                )
-                .collect(),
-        ),
-        _ => None,
-    };
     let nodes = json!({
         "added": delta.added.iter().map(|n| n.json()).collect::<Vec<_>>(),
         "changed": delta.changed.iter().map(|n| n.json()).collect::<Vec<_>>(),
@@ -309,25 +356,66 @@ pub(super) fn describe(value: &mut Map<String, Value>, read: &DeltaRead<'_>) {
     if count > MAX_NODES || (count > 1 && bytes * 2 > read.whole_bytes.max(1_024)) {
         return reset(value, "full read: most rows changed");
     }
-    // Only two whole trees with equal text, or the driver itself, can say nothing changed.
-    let unchanged = count == 0
-        && !delta.renumbered
-        && read.driver_diff.is_none()
-        && base.loose.is_some()
-        && base.loose == current.loose;
+    // The driver's word covers its own rows. Focus it names apart from them, so that is compared too.
+    let focus = read
+        .driver_focus
+        .filter(|index| base.focused() != Some(*index) && current.focused() != Some(*index));
+    let same_text = match (read.driver_diff, &base.text, &current.text) {
+        (Some((_, no_change)), _, _) => no_change,
+        (None, Some(old), Some(new)) => old == new,
+        _ => false,
+    };
+    let unchanged = count == 0 && !delta.renumbered && focus.is_none() && same_text;
+    let mut lines = match (read.driver_diff, &base.text, &current.text) {
+        (Some((_, true)), _, _) => Vec::new(),
+        (Some((diff, false)), _, _) => diff.lines().map(|l| l.trim().to_owned()).collect(),
+        (None, Some(old), Some(new)) => differing_lines(old, new),
+        _ => Vec::new(),
+    };
+    // A numbered line repeats a listed node, unless no node shows the difference. A secure field's
+    // line is never repeated.
+    lines.retain(|line| match number_of(line) {
+        Some(index) => count == 0 && !base.is_secure(index) && !current.is_secure(index),
+        None => !line.is_empty(),
+    });
+    if let Some(index) = focus {
+        lines.push(format!("focused element is [{index}]"));
+    }
+    if !unchanged && count == 0 && lines.is_empty() {
+        lines.push("something changed that this list cannot name; read with diff: false".into());
+    }
     value.insert("unchanged".into(), json!(unchanged));
     value.insert("nodeDelta".into(), nodes);
     if delta.renumbered {
         value.insert("renumbered".into(), json!(true));
     }
-    let loose = loose.unwrap_or_default().join("\n");
-    if !loose.is_empty() {
+    if !lines.is_empty() {
         value.insert(
             "otherChanges".into(),
-            json!(clip_middle(&loose, MAX_LOOSE_TEXT)),
+            json!(clip_middle(&lines.join("\n"), MAX_LOOSE_TEXT)),
         );
     }
 }
+
+fn reset(value: &mut Map<String, Value>, reason: &str) {
+    value.entry("resetReason").or_insert_with(|| json!(reason));
+}
+
+/// Gives the lists up when the finished answer would not fit, and leaves the ordinary read.
+pub(super) fn fit(value: &mut Map<String, Value>, budget: usize) {
+    if value.contains_key("nodeDelta")
+        && serde_json::to_vec(&*value).map_or(usize::MAX, |b| b.len()) > budget
+    {
+        for key in ["nodeDelta", "otherChanges", "renumbered"] {
+            value.remove(key);
+        }
+        value.insert("unchanged".into(), json!(false));
+        reset(value, "full read: the change list is too large");
+    }
+}
+
+/// What a delta adds to an answer besides its lists.
+pub(super) const DELTA_RESERVE: usize = 256;
 
 /// The observation the caller already has, when the helper answered that nothing was reported.
 pub(super) fn from_notifications(

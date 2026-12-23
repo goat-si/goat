@@ -231,6 +231,7 @@ impl CuaAppEngine {
             jpeg: !cfg!(target_os = "linux"),
             model_fit: false,
             notifications_ok: self.refuse_window_yield(Some(overlay_window_id)).is_ok(),
+            person_inputs: self.window_yield.person_inputs(),
         };
         let empty = Map::new();
         let mut normalized_args: Option<Map<String, Value>> = None;

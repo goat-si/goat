@@ -452,10 +452,12 @@ impl CuaAppEngine {
             | AppMethod::GetAccessibilityTree
             | AppMethod::VerifyState => {
                 let window_id = ctx.binding.map(|binding| binding.window_id);
+                let person_inputs = self.window_yield.person_inputs();
                 let mut reply = self.observe(inner, &ctx, &args, false).await?;
                 // A person who used the window meanwhile may have changed it without a notification.
                 if answered_from_notifications(&reply.value)
-                    && self.refuse_window_yield(window_id).is_err()
+                    && (self.refuse_window_yield(window_id).is_err()
+                        || self.window_yield.person_inputs() != person_inputs)
                 {
                     reply = self.observe(inner, &ctx, &args, false).await?;
                 }

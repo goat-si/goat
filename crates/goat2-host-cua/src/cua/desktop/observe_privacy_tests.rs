@@ -77,6 +77,7 @@ fn call() -> ObserveCall {
         jpeg: true,
         model_fit: true,
         notifications_ok: true,
+        person_inputs: 0,
     }
 }
 

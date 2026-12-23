@@ -281,6 +281,9 @@ async fn a_quiet_window_a_person_used_is_read_before_input_goes_on() {
     let after = delta(&quiet).await;
     assert_eq!((&after["basis"], &after["axRevision"]), (&json!("tree"), &json!("obs.1")), "{after}");
     assert_eq!(offered(), 1, "no revision is offered after input");
+    let asked = std::fs::read_to_string(&log).unwrap();
+    let last = asked.lines().rfind(|line| line.contains("get_window_state")).unwrap();
+    assert!(last.contains(r#""if_ax_revision": "none""#), "a read after input asks for a new revision: {last}");
 
     // A person clicks. During the yield and after it, a revision is not offered.
     engine.set_window_yield_now(5_000);

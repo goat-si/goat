@@ -21,8 +21,9 @@ fn row(index: usize, role: &str, id: &str, name: &str, text: Option<&str>) -> De
 }
 
 fn base(id: &str, rows: &[DesktopRow], tree: Option<&str>) -> DeltaBase {
-    DeltaBase::new(id, rows, tree, |token| {
-        (token == "secure").then_some("AXSecureTextField")
+    DeltaBase::new(id, rows, tree, 0, |row| NodeState {
+        subrole: (row.driver_token == "secure").then_some("AXSecureTextField"),
+        ..NodeState::default()
     })
 }
 
@@ -35,6 +36,7 @@ fn described(old: &DeltaBase, new: &DeltaBase, driver_diff: Option<(&str, bool)>
             base_id: Some("o1"),
             current: Some(new),
             driver_diff,
+            driver_focus: None,
             whole_bytes: 10_000,
         },
     );
@@ -168,7 +170,11 @@ fn unchanged_needs_equal_rows_and_equal_text() {
         Some(("~ AXStaticText \"Edited\"\n~ [0] AXWindow \"W\"", false)),
     );
     assert_eq!(out["unchanged"], false);
-    assert_eq!(out["otherChanges"], "~ AXStaticText \"Edited\"");
+    // No row shows the difference, so the driver's own lines are passed on, numbered ones too.
+    assert_eq!(
+        out["otherChanges"],
+        "~ AXStaticText \"Edited\"\n~ [0] AXWindow \"W\""
+    );
     assert_eq!(
         described(&old, &base("o2", &rows, None), Some(("", true)))["unchanged"],
         true
@@ -226,5 +232,123 @@ fn secure_fields_give_no_text_and_large_changes_no_list() {
     assert_eq!(
         other["resetReason"],
         "full read: no earlier whole read to compare with"
+    );
+}
+
+fn with_state(rows: &[DesktopRow], tree: &str, toggle: &str, expanded: Option<bool>) -> DeltaBase {
+    DeltaBase::new("o1", rows, Some(tree), 0, |_| NodeState {
+        subrole: None,
+        toggle: Some(json!(toggle)),
+        expanded: expanded.map(|e| json!(e)),
+    })
+}
+
+#[test]
+fn a_change_the_row_does_not_show_is_never_unchanged() {
+    let rows = [row(0, "AXCheckBox", "", "Wrap", None)];
+    let tree = "- [0] AXCheckBox \"Wrap\"";
+    let old = with_state(&rows, tree, "off", Some(false));
+    let out = described(&old, &with_state(&rows, tree, "on", Some(false)), None);
+    assert_eq!(
+        (
+            &out["unchanged"],
+            &out["nodeDelta"]["changed"][0]["toggleState"]
+        ),
+        (&json!(false), &json!("on"))
+    );
+    let out = described(&old, &with_state(&rows, tree, "off", Some(true)), None);
+    assert_eq!(
+        (
+            &out["unchanged"],
+            &out["nodeDelta"]["changed"][0]["expanded"]
+        ),
+        (&json!(false), &json!(true))
+    );
+    // Only the text shows it: a state word, or a row at another depth.
+    for text in [
+        "- [0] AXCheckBox \"Wrap\" [checked]",
+        "  - [0] AXCheckBox \"Wrap\"",
+    ] {
+        let out = described(&old, &with_state(&rows, text, "off", Some(false)), None);
+        assert_eq!(out["unchanged"], false, "{text}");
+        assert!(
+            out["otherChanges"]
+                .as_str()
+                .unwrap()
+                .contains("[0] AXCheckBox"),
+            "{out}"
+        );
+    }
+    let caret = [DesktopRow {
+        selected_text_range: Some((3.0, 0.0)),
+        ..rows[0].clone()
+    }];
+    let out = described(&old, &with_state(&caret, tree, "off", Some(false)), None);
+    assert_eq!(out["nodeDelta"]["changed"][0]["index"], 0);
+}
+
+#[test]
+fn a_driver_that_says_nothing_changed_is_checked_against_the_rows_and_focus() {
+    let rows = [
+        row(0, "AXTextField", "a", "A", None),
+        row(1, "AXTextField", "b", "B", None),
+    ];
+    let focus = |at: usize| {
+        let mut rows = rows.to_vec();
+        rows[at].focused = Some(true);
+        rows
+    };
+    let old = base("o1", &focus(0), Some("t"));
+    let out = described(&old, &base("o2", &focus(1), None), Some(("", true)));
+    assert_eq!(out["unchanged"], false);
+    assert_eq!(out["nodeDelta"]["changed"].as_array().unwrap().len(), 2);
+    // Rows without focus: the driver's own words count.
+    let said = |old: &DeltaBase, index: usize| {
+        let new = base("o2", &rows, None);
+        let mut value = Map::new();
+        describe(
+            &mut value,
+            &DeltaRead {
+                base: Some(old),
+                base_id: Some("o1"),
+                current: Some(&new),
+                driver_diff: Some(("", true)),
+                driver_focus: Some(index),
+                whole_bytes: 10_000,
+            },
+        );
+        value
+    };
+    let out = said(&base("o1", &rows, Some("t")), 1);
+    assert_eq!(
+        (&out["unchanged"], &out["otherChanges"]),
+        (&json!(false), &json!("focused element is [1]"))
+    );
+    assert_eq!(focus_index("; focused element is [12]"), Some(12));
+    assert_eq!(focus_index(""), None);
+}
+
+#[test]
+fn a_secure_line_is_never_repeated() {
+    let rows = [row(9, "AXTextField", "pw", "", None)];
+    let out = described(
+        &base("o1", &rows, Some("- [9] AXTextField = hunter2")),
+        &base("o2", &rows, Some("- [9] AXTextField = hunter3")),
+        None,
+    );
+    assert_eq!(out["unchanged"], false);
+    assert!(!out.to_string().contains("hunter"), "{out}");
+}
+
+#[test]
+fn lists_that_do_not_fit_leave_the_ordinary_read() {
+    let mut value = json!({"mode": "diff", "indexedText": "x", "unchanged": false, "nodeDelta": {"added": ["y".repeat(500)]}, "renumbered": true}).as_object().unwrap().clone();
+    let kept = value.clone();
+    fit(&mut value, 10_000);
+    assert_eq!(value, kept);
+    fit(&mut value, 300);
+    assert_eq!(
+        Value::Object(value),
+        json!({"mode": "diff", "indexedText": "x", "unchanged": false, "resetReason": "full read: the change list is too large"})
     );
 }

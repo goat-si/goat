@@ -1818,7 +1818,8 @@ const __target = (binding, note, owner, extraProps = {}) => {
       added, changed, removed,
       ...(value.renumbered ? { renumbered: true } : {}),
       ...(!lists && resetReason !== undefined ? { resetReason } : {}),
-      ...(value.truncated ? { truncated: true } : {}),
+      ...(value.scope !== undefined ? { scope: value.scope } : {}),
+      ...(value.truncated ? { truncated: true, ...(value.omitted !== undefined ? { omitted: value.omitted } : {}) } : {}),
       text,
     };
     for (const key of ['warnings', 'otherWindows', 'windowReplaced'])
