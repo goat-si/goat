@@ -12,7 +12,7 @@ import {
   V1SettingsSelect,
   V1SettingsSwitch,
   type GeneralClientSettings,
-} from "../../surfaces.ts";
+} from "../../surfaces.settings.ts";
 import { useWebLocale, useWebT } from "../../i18n/index.ts";
 import { isImeComposingEvent } from "../../ui-state/ime.ts";
 
