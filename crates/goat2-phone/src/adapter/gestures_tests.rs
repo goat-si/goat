@@ -301,14 +301,19 @@ async fn fallback_scroll_miss_is_a_normal_not_found_result() {
 
 #[tokio::test]
 async fn fallback_scroll_out_of_time_after_confirmed_swipes_is_a_normal_result() {
-    // The first swipe takes longer than the spare cell time, so no second one may start.
-    let (side, swipes) = fallback_sidecar(vec![json!([])], || {
-        std::thread::sleep(Duration::from_millis(3_100));
+    let min_remaining = Duration::from_secs(2);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let too_late = deadline.into_std() - min_remaining + Duration::from_millis(1);
+    // The first swipe uses up the spare cell time, so no second one may start.
+    let (side, swipes) = fallback_sidecar(vec![json!([])], move || {
+        let left = too_late.saturating_duration_since(std::time::Instant::now());
+        // discipline-allow: test-fixed-sleep the slow swipe is the case under test, and it ends at the cell's own cutoff
+        std::thread::sleep(left);
         landed()
     });
     let budget = crate::input_budget::InputBudget {
-        deadline: tokio::time::Instant::now() + Duration::from_secs(5),
-        min_remaining: Duration::from_secs(2),
+        deadline,
+        min_remaining,
     };
     let got = crate::input_budget::scope_input_budget(
         budget,

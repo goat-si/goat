@@ -54,6 +54,8 @@ macOS camera part:
 - `cargo test -p goat2-host-ws -p goat2-host-ports` and the `remote_devices` and `remote_phone` tests of `goat2-host` -> passed. Clippy for the six crates and `cargo check -p goat2-host --all-targets` -> exit 0.
 - On macOS these suites need a short `TMPDIR` without a link in it, such as a folder in `/private/tmp`: one upload test fails on the linked default and one socket path is too long for its resolved form.
 
+- `python3 scripts/check-layers.py --manifests` and `scripts/check-frontend-layers.py` -> exit 0. The whole web unit suite -> 10148 passed, 3 skipped.
+
 Web part:
 - iPad Simulator (iPadOS, expo-device-hub 0.19.1): live frames stayed 2064x2752 in all four orientations, while snapshots came upright (2752x2064 in landscape), so a turned device would have shown them sideways. `snapshotOrientation.ts` now turns them into the live space. Pixel test in Chrome -> 3 passed.
 - Device panel, stream client and ticket tests -> 331 passed, and 19 in Chrome. `pnpm typecheck`, `check:i18n` (9 languages, 0 missing) and `check:frontend` -> exit 0.
