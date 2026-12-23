@@ -350,7 +350,8 @@ extension LiveGoatCoreClient {
             for p in profiles where p.isMain { mainBotKeys.insert("\(envID)::\(p.id)") }
             let projected = LiveGoatCoreClientProjections.projectBots(
                 parsed: profiles, environmentID: envID, threadsByRawID: threadIndex.byMachineAndRaw[envID] ?? [:],
-                metadataByRawID: includeMeta ? (threadIndex.metadataByEnvAndRaw[envID] ?? [:]) : [:], inboxItems: inbox
+                metadataByRawID: includeMeta ? (threadIndex.metadataByEnvAndRaw[envID] ?? [:]) : [:],
+                workersByRawID: threadIndex.workersByEnvAndRaw[envID] ?? [:], inboxItems: inbox
             )
             for bot in projected where seenKeys.insert("\(bot.machineID)::\(bot.id)").inserted { result.append(bot) }
         }

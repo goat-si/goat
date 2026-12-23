@@ -1,0 +1,216 @@
+#if canImport(UIKit) && canImport(GoatClientCore)
+import SwiftUI
+import UIKit
+import XCTest
+@testable import GoatMobileiOSCore
+
+/// The moving face in a real window with the real engine and the real display link.
+@MainActor
+final class BotFaceOnScreenTests: XCTestCase {
+    private let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
+
+    override func tearDown() async throws {
+        window.isHidden = true
+        window.rootViewController = nil
+    }
+
+    private func show(_ view: some View) {
+        window.rootViewController = UIHostingController(rootView: view.environment(\.goatPalette, .light).environment(\.scenePhase, .active))
+        window.makeKeyAndVisible()
+        window.layoutIfNeeded()
+    }
+
+    private func views<View: UIView>(_ type: View.Type) -> [View] {
+        func all(_ view: UIView) -> [View] { (view as? View).map { [$0] } ?? view.subviews.flatMap(all) }
+        return all(window)
+    }
+
+    private var moving: [BotFaceMotionUIView] { views(BotFaceMotionUIView.self) }
+
+    private func face(_ request: BotFaceMotionRequest?, size: CGFloat = 80, arbiter: BotFaceMotionArbiter, touch: Bool = false) -> BotDrawnFace {
+        BotDrawnFace(drawing: .goat(), size: size, seed: "goat", request: request, isTouchable: touch, arbiter: arbiter)
+    }
+
+    /// Real time has to go by: these tests watch what a display link does, or does not do, meanwhile.
+    private func pass(_ seconds: Double) async {
+        // discipline-allow: test-fixed-sleep the elapsed time is what is measured
+        try? await Task.sleep(for: .seconds(seconds))
+    }
+
+    // MARK: - Frames
+
+    func testAMovingFaceCostsSwiftUINothingAndRestsWithoutFrames() async throws {
+        show(face(.init(state: .idle, place: .hero), size: 140, arbiter: .init()))
+        await waitUntilPolled("the face moves") { self.moving.count == 1 }
+        let view = try XCTUnwrap(moving.first)
+        let evaluations = BotDrawnFace.evaluations
+        var restingSamples = 0, ticksWhileResting = 0
+        let end = Date().addingTimeInterval(8)
+        while Date() < end {
+            let ticks = view.ticks, wasResting = view.isWaiting && !view.isTicking
+            await pass(0.05)
+            if wasResting, view.isWaiting, !view.isTicking {
+                restingSamples += 1
+                ticksWhileResting += view.ticks - ticks
+            }
+        }
+        XCTAssertEqual(BotDrawnFace.evaluations, evaluations, "No body evaluation while it moves")
+        XCTAssertGreaterThan(view.pictures, 20)
+        XCTAssertLessThan(view.ticks, 8 * 62, "At most 60 frames per second")
+        XCTAssertGreaterThan(restingSamples, 20)
+        XCTAssertEqual(ticksWhileResting, 0, "No frame is asked for at rest")
+        print("BOTFACE idle 8 s: ticks \(view.ticks), pictures \(view.pictures), resting \(restingSamples * 50) ms, body evaluations 0")
+    }
+
+    // MARK: - Stopping
+
+    func testAFaceStopsWhereNobodySeesIt() async {
+        let arbiter = BotFaceMotionArbiter(), screen = Screen()
+        show(Stage(screen: screen, face: face(.init(state: .working, place: .list), arbiter: arbiter)))
+        await waitUntilPolled("the face moves") { self.moving.count == 1 }
+        let hide: [(String, () -> Void, () -> Void)] = [
+            ("another tab", { screen.tabActive = false }, { screen.tabActive = true }),
+            ("the background", { screen.phase = .background }, { screen.phase = .active }),
+        ]
+        for (name, leave, come) in hide {
+            weak var old = moving.first
+            leave()
+            await waitUntilPolled("still in \(name)") { self.moving.isEmpty && arbiter.owner == nil }
+            XCTAssertNotEqual(old?.isTicking, true, name)
+            XCTAssertNotEqual(old?.isWaiting, true, "no timer in \(name)")
+            come()
+            await waitUntilPolled("it moves again after \(name)") { self.moving.count == 1 }
+        }
+    }
+
+    func testAFaceScrolledAwayGivesTheScreenToOneThatIsSeen() async throws {
+        let arbiter = BotFaceMotionArbiter()
+        show(ScrollView {
+            VStack(spacing: 0) {
+                face(.init(state: .working, place: .list), size: 81, arbiter: arbiter)
+                Color.clear.frame(height: 700)
+                face(.init(state: .idle, place: .list), size: 82, arbiter: arbiter)
+                Color.clear.frame(height: 900)
+            }
+        })
+        await waitUntilPolled("the working one moves") { self.moving.map(\.bounds.width) == [81] }
+        let scroll = try XCTUnwrap(views(UIScrollView.self).first)
+        scroll.setContentOffset(CGPoint(x: 0, y: 500), animated: false)
+        await waitUntilPolled("the one in view moves") { self.moving.map(\.bounds.width) == [82] }
+    }
+
+    func testOfManyFacesOneMoves() async {
+        let arbiter = BotFaceMotionArbiter()
+        show(VStack { ForEach(0..<12) { _ in self.face(.init(state: .idle, place: .list), size: 40, arbiter: arbiter) } })
+        await waitUntilPolled("one moves") { self.moving.count == 1 }
+        await pass(0.5)
+        XCTAssertEqual(moving.count, 1)
+    }
+
+    func testReduceMotionAndSmallFacesStayStill() async {
+        XCTAssertNil(BotDrawnFace.claim(
+            .init(state: .working, place: .hero), tabActive: true, sceneActive: true, reduceMotion: true, isScrolledAway: false
+        ))
+        let arbiter = BotFaceMotionArbiter()
+        show(face(.init(state: .working, place: .list), size: 20, arbiter: arbiter))
+        await pass(0.3)
+        XCTAssertNil(arbiter.owner)
+        XCTAssertTrue(moving.isEmpty)
+    }
+
+    // MARK: - States over time
+
+    func testAFinishedBotGoesBackToRestByItself() {
+        let now = Date(timeIntervalSince1970: 1_798_000_000)
+        func at(_ seconds: Double) -> Date { now.addingTimeInterval(seconds) }
+        var done = BotFaceFacts.Conversation()
+        done.status = "completed"
+        done.completedAt = Int64(now.timeIntervalSince1970 * 1000)
+        done.createdAt = done.completedAt
+        let working = BotFaceMotionRequest(state: .working, place: .list)
+        let idle = BotFaceMotionRequest(state: .idle, place: .list, facts: BotFaceFacts(conversation: done))
+        var track = BotFaceTrack.next(after: nil, for: working, now: at(-5))
+        XCTAssertEqual(track.shown, .working)
+        track = .next(after: track, for: idle, now: at(0.1))
+        XCTAssertEqual(track.shown, .finished)
+        XCTAssertEqual(track.wakeAt, at(4))
+        track = .next(after: track, for: idle, now: at(4))
+        XCTAssertEqual(track.shown, .idle)
+        XCTAssertEqual(track.wakeAt, at(2 * 60 * 60), "Two quiet hours later it sleeps")
+        track = .next(after: track, for: idle, now: at(2 * 60 * 60))
+        XCTAssertEqual(track.shown, .sleeping)
+        XCTAssertNil(track.wakeAt)
+    }
+
+    func testAQueuedMessageIsReadForAWhile() {
+        let now = Date(timeIntervalSince1970: 1_798_000_000)
+        var queued = BotFaceFacts.Conversation()
+        queued.status = "queued"
+        queued.queuedAt = Int64(now.timeIntervalSince1970 * 1000)
+        let request = BotFaceMotionRequest(state: .idle, place: .list, facts: BotFaceFacts(conversation: queued))
+        let track = BotFaceTrack.next(after: nil, for: request, now: now)
+        XCTAssertEqual(track.shown, .reading)
+        XCTAssertEqual(track.wakeAt, now.addingTimeInterval(90))
+        XCTAssertEqual(BotFaceTrack.next(after: track, for: request, now: now.addingTimeInterval(90)).shown, .idle)
+    }
+
+    func testAFailedFaceShakesOnceAndIsStill() async throws {
+        show(face(.init(state: .failed, place: .hero), size: 140, arbiter: .init()))
+        await waitUntilPolled("it moves") { self.moving.first.map { $0.pictures > 5 } ?? false }
+        let view = try XCTUnwrap(moving.first)
+        await waitUntilPolled("it rests") { view.isWaiting && !view.isTicking }
+        let pictures = view.pictures
+        await pass(3)
+        XCTAssertEqual(view.pictures, pictures)
+    }
+
+    // MARK: - Touch
+
+    func testATouchStartsAStillFaceAndTheTurnComesBack() async throws {
+        let arbiter = BotFaceMotionArbiter(touchHold: .milliseconds(400))
+        show(VStack {
+            face(.init(state: .working, place: .hero), size: 81, arbiter: arbiter)
+            face(.init(state: .idle, place: .hero), size: 140, arbiter: arbiter, touch: true)
+        })
+        await waitUntilPolled("the working one moves") { self.moving.map(\.bounds.width) == [81] }
+        let area = try XCTUnwrap(hands.first)
+        area.tapped()
+        await waitUntilPolled("the touched one moves") { self.moving.map(\.bounds.width) == [140] }
+        await waitUntilPolled("it gives the screen back") { self.moving.map(\.bounds.width) == [81] }
+    }
+
+    func testOnlyASidewaysDragTurnsAFace() {
+        XCTAssertTrue(BotFaceTouchArea.Hand.isSideways(CGPoint(x: 120, y: 60)))
+        XCTAssertFalse(BotFaceTouchArea.Hand.isSideways(CGPoint(x: 60, y: -120)))
+        XCTAssertFalse(BotFaceTouchArea.Hand.isSideways(.zero))
+    }
+
+    func testAFaceInAButtonLeavesTheTapToTheButton() async {
+        show(Button {} label: { face(.init(state: .idle, place: .list), arbiter: .init()) })
+        await waitUntilPolled("it moves") { self.moving.count == 1 }
+        XCTAssertTrue(hands.isEmpty)
+        XCTAssertEqual(moving.first?.isUserInteractionEnabled, false)
+    }
+
+    private var hands: [BotFaceTouchArea.Hand] {
+        func all(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap(all) }
+        return all(window).flatMap { $0.gestureRecognizers ?? [] }.compactMap { $0.delegate as? BotFaceTouchArea.Hand }
+    }
+}
+
+@MainActor
+@Observable
+private final class Screen {
+    var tabActive = true
+    var phase = ScenePhase.active
+}
+
+private struct Stage<Face: View>: View {
+    let screen: Screen
+    let face: Face
+
+    var body: some View {
+        face.environment(\.workspaceTabActive, screen.tabActive).environment(\.scenePhase, screen.phase)
+    }
+}
+#endif

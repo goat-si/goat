@@ -381,25 +381,6 @@ extension Build23BotsChannelsVoiceTests {
 
     // MARK: - The moving face (live QA 6)
 
-    func testAFaceBlinksAndLooksAround() throws {
-        for state in [BotFaceMotionState.idle, .reading, .working, .waiting] {
-            for seed in ["goat", "main", "researcher"] {
-                let motion = BotFaceMotion.motion(for: state, seed: seed)
-                XCTAssertLessThan(try XCTUnwrap(motion.eyes.map(\.scaleY).min()), 0.2, "\(state) blinks")
-                XCTAssertTrue(motion.eyes.contains { $0.x != 0 }, "\(state) looks around")
-                XCTAssertEqual(motion.eyes.map(\.at), motion.eyes.map(\.at).sorted())
-                XCTAssertEqual([motion.eyes.first?.at, motion.eyes.last?.at, motion.body.first?.at, motion.body.last?.at], [0, 1, 0, 1])
-                XCTAssertEqual(motion.eyeAnimation(side: 1, isSpherical: true, size: 40).duration, motion.cycle)
-            }
-        }
-        // hashSeed in botFaceMotion.ts.
-        XCTAssertEqual(BotFaceMotion.hash(""), 2_166_136_261)
-        XCTAssertEqual(BotFaceMotion.hash("a"), 3_826_002_220)
-        let left = BotFaceMotion.project(x: 0.85, side: -1), right = BotFaceMotion.project(x: 0.85, side: 1)
-        XCTAssertEqual(left.scaleX, 1.11, accuracy: 0.01, "The near eye widens")
-        XCTAssertEqual(right.scaleX, 0.715, accuracy: 0.01, "The far eye narrows")
-    }
-
     func testOneFaceMovesAndOnlyWhereItIsSeen() {
         let arbiter = BotFaceMotionArbiter(), row = UUID(), working = UUID(), header = UUID()
         arbiter.claim(.init(state: .idle, place: .header), for: header)

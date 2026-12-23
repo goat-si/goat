@@ -420,16 +420,18 @@ internal struct BotAvatarRetryGovernor: Equatable, Sendable {
 /// Unified bot face renderer shared across BotsTab hero, BotsTab roster rows, Bot Chat header,
 /// and proactive bot update rows (1:1 parity with RN `GoatBotFaceAvatar`).
 public struct BotFaceAvatarView: View {
-    @Environment(\.goatPalette) private var palette
     public let face: BotFaceDescriptor?
     public let botID: String
     public let isMain: Bool
     public let machineID: String?
     public let size: CGFloat
+    /// No longer read: every client draws a face's eyes in the same colours (`BotFacePaint`).
     public let eyeColor: Color?
     public let loadAvatar: BotAvatarImageLoader?
     /// Lets a drawn face blink and look around. Pictures and emoji hold still, and so does a face without this.
     var motion: BotFaceMotionRequest?
+    var cues: BotFaceCues?
+    var isTouchable = false
     var knownFaces = BotKnownFaces.shared
     var photoFailures = BotPhotoFailures.shared
     @Environment(\.botFacesComeFromComputers) private var facesComeFromComputers
@@ -464,10 +466,6 @@ public struct BotFaceAvatarView: View {
         let face = face ?? knownFaces.face(machineID: machineID, botID: botID)
         if face == nil, facesComeFromComputers, machineID?.isEmpty == false { return nil }
         return BotFaceResolvedPresentation.resolve(face: face, botID: botID, isMain: isMain)
-    }
-
-    private var resolvedEyeColor: Color {
-        eyeColor ?? palette.screen.color
     }
 
     public var body: some View {
@@ -584,7 +582,7 @@ public struct BotFaceAvatarView: View {
             }
 
         case .goatMark?:
-            drawn(.goat(ink: palette.icon.color))
+            drawn(goat)
 
         case .preset(let preset, let colorHex)?:
             drawn(.preset(preset, colorHex: colorHex))
@@ -596,8 +594,12 @@ public struct BotFaceAvatarView: View {
 
     private func drawn(_ drawing: BotDrawnFace.Drawing) -> some View {
         BotDrawnFace(
-            drawing: drawing, size: size, eyeColor: resolvedEyeColor, seed: HostScopedThreadID.rawThreadID(from: botID), request: motion
+            drawing: drawing, size: size, seed: HostScopedThreadID.rawThreadID(from: botID), request: motion, cues: cues, isTouchable: isTouchable
         )
+    }
+
+    private var goat: BotDrawnFace.Drawing {
+        .goat(colorHex: BotFacePaint.goatColor((face ?? knownFaces.face(machineID: machineID, botID: botID))?.color))
     }
 
     /// How this face says what its bot does.
@@ -607,13 +609,27 @@ public struct BotFaceAvatarView: View {
         return view
     }
 
+    /// For a large face where a tap does nothing else: it answers taps and drags. `cues` also brings it what happens on
+    /// the screen around it.
+    func touchable(_ cues: BotFaceCues? = nil) -> BotFaceAvatarView {
+        var view = hearing(cues)
+        view.isTouchable = true
+        return view
+    }
+
+    func hearing(_ cues: BotFaceCues?) -> BotFaceAvatarView {
+        var view = self
+        view.cues = cues
+        return view
+    }
+
     @ViewBuilder
     private func fallbackView(_ fallback: BotFaceFallback) -> some View {
         switch fallback {
         case .goatMark:
-            GoatBotGlyphView(size: size, inkColor: palette.icon.color, eyeColor: resolvedEyeColor)
+            BotDrawnFace(drawing: goat, size: size)
         case .preset(let preset, let colorHex):
-            BotPresetFace(preset: preset, colorHex: colorHex, size: size, eyeColor: resolvedEyeColor)
+            BotDrawnFace(drawing: .preset(preset, colorHex: colorHex), size: size)
         case .emoji(let text, let colorHex):
             emojiView(text: text, colorHex: colorHex)
         }

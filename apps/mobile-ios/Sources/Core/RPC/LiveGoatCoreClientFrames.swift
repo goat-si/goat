@@ -25,6 +25,8 @@ struct LiveProjectRecord: Sendable {
 struct LiveThreadCardMetadata: Sendable, Equatable {
     let projectID: String?, workspaceRoot: String?, currentBranch: String?, sideChatOfThreadID: String?
     let latestAnswerExcerpt: String?, activeRunStartedAt: Date?, engine: LiveThreadEngineConfig?
+    /// What the card says to a bot's face, and the threads this one works for.
+    var face: BotFaceFacts.Conversation?, workerOf: [String] = []
 }
 
 /// Decodes real `goat2-contracts` `HostFrame` subscription frames arriving over the live Pen
@@ -491,8 +493,11 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
         return parsed
     }
 
-    func liveThreadsAndMetadataForBots(rawIDsByEnv: [String: Set<String>]) -> (byMachineAndRaw: [String: [String: ThreadSummary]], metadataByEnvAndRaw: [String: [String: LiveThreadCardMetadata]]) {
-        guard rawIDsByEnv.values.contains(where: { !$0.isEmpty }) else { return ([:], [:]) }
+    func liveThreadsAndMetadataForBots(rawIDsByEnv: [String: Set<String>]) -> (
+        byMachineAndRaw: [String: [String: ThreadSummary]], metadataByEnvAndRaw: [String: [String: LiveThreadCardMetadata]],
+        workersByEnvAndRaw: [String: [String: [BotFaceFacts.Conversation]]]
+    ) {
+        guard rawIDsByEnv.values.contains(where: { !$0.isEmpty }) else { return ([:], [:], [:]) }
         return lock.withLock {
             var byMachine: [String: [String: ThreadSummary]] = [:], bestByMachine: [String: [String: CardEntry]] = [:]
             var metaByEnv: [String: [String: LiveThreadCardMetadata]] = [:]
@@ -516,7 +521,16 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
                     }
                 }
             }
-            return (byMachine, metaByEnv)
+            var workersByEnv: [String: [String: [BotFaceFacts.Conversation]]] = [:]
+            for (env, rawIDs) in rawIDsByEnv {
+                for card in (cardsByEnv[env] ?? [:]).values where !card.metadata.workerOf.isEmpty && !card.summary.isArchived {
+                    guard let face = card.metadata.face else { continue }
+                    for owner in card.metadata.workerOf where rawIDs.contains(owner) {
+                        workersByEnv[env, default: [:]][owner, default: []].append(face)
+                    }
+                }
+            }
+            return (byMachine, metaByEnv, workersByEnv)
         }
     }
 

@@ -24,26 +24,6 @@ extension Build23BotsChannelsVoiceTests {
         XCTAssertEqual(screen.elements.first { $0.accessibilityValue == "Expanded" }?.accessibilityLabel, "Show less")
     }
 
-    // MARK: - The moving face (live QA 6)
-
-    func testAMovingFaceIsPlayedByCoreAnimationAndRestartsOnlyOnChange() throws {
-        let view = BotFaceMotionUIView()
-        let ink = CGColor(gray: 0, alpha: 1), eyes = CGColor(gray: 1, alpha: 1)
-        func face(_ state: BotFaceMotionState) -> BotFaceMotionUIView.Face {
-            .init(drawing: .goat(ink: .black), size: 40, ink: ink, eyes: eyes, motion: .motion(for: state, seed: "goat"))
-        }
-        view.show(face(.idle), scale: 2)
-        let head = try XCTUnwrap(view.layer.sublayers?.first)
-        XCTAssertNotNil(head.animation(forKey: "motion"))
-        XCTAssertEqual(head.sublayers?.count, 2)
-        XCTAssertTrue(head.sublayers?.allSatisfy { $0.animation(forKey: "motion")?.repeatCount == .infinity } == true)
-        view.show(face(.idle), scale: 2)
-        XCTAssertTrue(view.layer.sublayers?.first === head, "A redraw of the screen does not restart the loop")
-        view.show(face(.working), scale: 2)
-        XCTAssertFalse(view.layer.sublayers?.first === head)
-        XCTAssertEqual(view.layer.sublayers?.count, 1)
-    }
-
     // MARK: - The next call after a dropped one
 
     func testACallAfterADroppedOneStarts() async throws {

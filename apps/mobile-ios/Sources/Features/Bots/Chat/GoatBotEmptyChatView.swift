@@ -39,17 +39,14 @@ public struct GoatBotStarterPrompt: Identifiable, Sendable, Equatable {
 struct GoatBotEmptyChatView: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
-    let botName: String
-    let isConnected: Bool
-    let isMember: Bool
-    let canSend: Bool
-    let onSelectStarter: (String) -> Void
+    let viewModel: GoatBotFullViewModel
+    let bot: GoatBotFullBot
 
     private var copyLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
 
     var body: some View {
-        if !isConnected {
-            Text(BotL10n.messagesWhenBackOnline(botName, copyLocale))
+        if !bot.isConnected {
+            Text(BotL10n.messagesWhenBackOnline(bot.name, copyLocale))
                 .font(.subheadline)
                 .foregroundStyle(palette.foregroundMuted.color)
                 .multilineTextAlignment(.center)
@@ -58,20 +55,21 @@ struct GoatBotEmptyChatView: View {
                 .frame(maxWidth: .infinity)
         } else {
             VStack(spacing: 16) {
-                GoatBotGlyphView(size: 56, inkColor: palette.icon.color, eyeColor: palette.card.color)
+                viewModel.heroFace(of: bot)
+                    .background { BotFaceTypingWatch(viewModel: viewModel) }
                     .accessibilityHidden(true)
 
-                Text(BotL10n.askBotForAnything(botName, copyLocale))
+                Text(BotL10n.askBotForAnything(bot.name, copyLocale))
                     .font(.subheadline)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: 300)
 
-                if canSend {
+                if viewModel.chatCanSend {
                     GoatBotCenteredWrapLayout(horizontalSpacing: 8, verticalSpacing: 8) {
-                        ForEach(GoatBotStarterPrompt.starters(isMember: isMember, locale: copyLocale)) { starter in
+                        ForEach(GoatBotStarterPrompt.starters(isMember: !bot.isMain, locale: copyLocale)) { starter in
                             Button {
-                                onSelectStarter(starter.draft)
+                                viewModel.applyStarterDraft(starter.draft)
                             } label: {
                                 HStack(spacing: 8) {
                                     GoatBotChipGlyph(kind: starter.icon, size: 15)
