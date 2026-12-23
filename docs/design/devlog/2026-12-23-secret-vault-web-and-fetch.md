@@ -36,8 +36,8 @@ four changed the plan before any code was written.
   local is not believed. Any change of route, target or hub stops the send and asks again.
 - The shared modules live in `packages/goat2-client/src/secrets` and the card parts in `apps/web/src/secrets`,
   because `packages/client-runtime` and `apps/web/src/components` may only shrink.
-- `secret.fetch` has its own approval for the exact request. A full-access run that a person started skips the
-  card, as `bot.create` does. The request is cancelled when the run ends.
+- `secret.fetch` has its own approval for the exact request, in every mode. Full access does not skip it, because
+  agents do not run behind the vault fence yet. The request is cancelled when the run ends.
 - Every `secret.fetch` call needs a `clientRequestId`, and the approval covers it. One id sends at most one request,
   also after a restart. The id is freed only for a refusal that comes before any connection to the site. The receipt on
   disk keeps the HTTP status and never the headers or body, because a reply can hold a new token.

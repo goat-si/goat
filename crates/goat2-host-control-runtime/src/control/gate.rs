@@ -25,9 +25,9 @@
 //!   `Accept` / `Decline` only
 //!   (never `AcceptForSession`), scopes the request to the exact `(penNodeId, deviceId)` binding,
 //!   and name both identifiers in the approval prompt.
-//! - `secret.fetch`: isolated scope `secret.fetch:<digest>` of the exact request, with the same
-//!   full-access rule as `bot.create` and `Accept` / `Decline` only. The prompt names the secret, the
-//!   method and the host, and nothing else of the request.
+//! - `secret.fetch`: isolated scope `secret.fetch:<digest>` of the exact request, `Accept` /
+//!   `Decline` only. A person approves every request in every mode, `RuntimeMode::FullAccess`
+//!   included. The prompt names the secret, the method and the host, and nothing else of the request.
 
 use std::collections::{HashMap, HashSet};
 
@@ -195,7 +195,8 @@ impl GatePolicy {
                 let secret = format!("{:?}", call.secret);
                 Ok(Self {
                     scope: format!("{SECRET_FETCH_SCOPE}:{}", call.digest),
-                    full_access_bypass: true,
+                    // No mode skips this card until agents run behind the vault fence.
+                    full_access_bypass: false,
                     allow_session: false,
                     // Always the same title: a Decline earlier in the run is found by it.
                     summary: "Allow this agent to use a saved secret?".to_owned(),

@@ -370,10 +370,10 @@ pub(super) async fn handle_secret_list(host: &Host, args: Value) -> SurfaceResul
 /// Room for the status, the final URL and the reply envelope beside the headers and the body.
 const REPLY_ENVELOPE_BYTES: usize = 1024;
 
-/// Whether a tool may use a saved secret on its own, without a person entering it for this call.
+/// Whether an agent may ask to use a saved secret at all.
 ///
-/// Always `true` today. The sandbox lane (SV-2) fills this in from the sandbox state: its fence and
-/// its bypass. Keep every such rule here, so `secret.fetch` has one place to ask.
+/// Always `true` today, because the write gate asks a person for every request in every mode. The
+/// vault fence can refuse sessions here. Until it is in place, the gate must keep asking.
 fn automatic_vault_use_allowed(_host: &Host, _caller: &Caller) -> bool {
     true
 }

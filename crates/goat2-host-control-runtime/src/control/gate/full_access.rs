@@ -8,17 +8,15 @@ use super::{GatePolicy, declined, request_id_for_scope, unavailable};
 use crate::api::{Caller, SurfaceResult};
 use crate::core::Host;
 
-/// The gates `RuntimeMode::FullAccess` lifted on 2026-12-18, and `secret.fetch`, which follows the
-/// same rule: they skip the approval card only for a run the person stands behind
+/// The gates `RuntimeMode::FullAccess` lifted on 2026-12-18 skip the approval card only for a run
+/// the person stands behind
 /// ([crate::grants::full_access_person_run]), so a scheduled
 /// run, an unattended wake, an untrusted bot or an unverified agent dispatch in full-access still
 /// asks. Gates that already ran directly in full-access keep doing so for every full-access
 /// caller.
 pub(super) fn lifted_for_person(path: &str, target: Option<&str>) -> bool {
-    matches!(
-        path,
-        "bot.create" | "bot.update" | "machine.trust" | "secret.fetch"
-    ) || (path == "provider.login" && target.is_some_and(|t| t.starts_with("aside:")))
+    matches!(path, "bot.create" | "bot.update" | "machine.trust")
+        || (path == "provider.login" && target.is_some_and(|t| t.starts_with("aside:")))
 }
 
 /// Passes a full-access write without a card unless the person declined this tool earlier in the

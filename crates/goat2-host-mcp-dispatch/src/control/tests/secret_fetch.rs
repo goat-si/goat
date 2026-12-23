@@ -52,28 +52,61 @@ async fn fetch(host: &Host, caller: &Caller, args: Value) -> SurfaceResult {
         .expect("handled")
 }
 
+/// Calls as an agent does: a person approves the card, and the same call is made again.
+async fn fetch_approved(host: &Host, caller: &Caller, args: Value) -> SurfaceResult {
+    let id = needs_human_id(fetch(host, caller, args.clone()).await, PATH);
+    resolve_request(host, &caller.thread_id, &id, RequestOutcome::Accept).await;
+    fetch(host, caller, args).await
+}
+
+/// Until agents run behind the vault fence, no mode lets one use a saved secret on its own.
+#[tokio::test]
+async fn full_access_asks_a_person_for_every_request() {
+    let (host, _dir, id, caller) = person_run(RuntimeMode::FullAccess).await;
+    let first = needs_human_id(fetch(&host, &caller, call_args()).await, PATH);
+    resolve_request(&host, &id, &first, RequestOutcome::Accept).await;
+    let mut next = call_args();
+    next["clientRequestId"] = json!("fetch-2");
+    let second = needs_human_id(fetch(&host, &caller, next.clone()).await, PATH);
+    assert_ne!(first, second);
+    assert_eq!(opened_grant_requests(&host, &id).len(), 2);
+    resolve_request(&host, &id, &second, RequestOutcome::Decline).await;
+    let (code, _, _) = err_parts(fetch(&host, &caller, next).await);
+    assert_eq!(code, ErrorCode::PermissionDenied);
+}
+
 #[tokio::test]
 async fn the_handler_reaches_the_request_rules_and_stops_at_a_secret_without_a_site() {
-    let (host, _dir, id, caller) = person_run(RuntimeMode::FullAccess).await;
-    let (code, reason, message) = err_parts(fetch(&host, &caller, call_args()).await);
+    let (host, _dir, _id, caller) = person_run(RuntimeMode::FullAccess).await;
+    let (code, reason, message) = err_parts(fetch_approved(&host, &caller, call_args()).await);
     assert_eq!(code, ErrorCode::PermissionDenied);
     assert_eq!(reason, "host_not_allowed");
     assert!(!message.contains("shop-canary"), "{message}");
-    assert!(opened_grant_requests(&host, &id).is_empty());
 
-    // The other stable codes come from the same rules.
-    for (field, value, expected) in [
-        ("url", json!("not a url"), "invalid_url"),
-        ("url", json!("http://api.example.invalid/"), "invalid_url"),
-        ("method", json!("TRACE"), "method_not_allowed"),
-        ("body", json!("{{secret}}"), "placeholder_refused"),
-        ("secret", json!("NO_SUCH_KEY"), "host_not_allowed"),
-        ("followRedirects", json!(true), "invalid_params"),
-        ("timeoutMs", json!(1), "invalid_params"),
+    // The other stable codes come from the same rules. A call that cannot be shown on a card is
+    // refused without one.
+    for (field, value, expected, asks) in [
+        ("url", json!("not a url"), "invalid_url", false),
+        (
+            "url",
+            json!("http://api.example.invalid/"),
+            "invalid_url",
+            true,
+        ),
+        ("method", json!("TRACE"), "method_not_allowed", false),
+        ("body", json!("{{secret}}"), "placeholder_refused", true),
+        ("secret", json!("NO_SUCH_KEY"), "host_not_allowed", true),
+        ("followRedirects", json!(true), "invalid_params", false),
+        ("timeoutMs", json!(1), "invalid_params", false),
     ] {
         let mut args = call_args();
         args[field] = value;
-        let (_, reason, _) = err_parts(fetch(&host, &caller, args).await);
+        let result = if asks {
+            fetch_approved(&host, &caller, args).await
+        } else {
+            fetch(&host, &caller, args).await
+        };
+        let (_, reason, _) = err_parts(result);
         assert_eq!(reason, expected, "{field}");
     }
 }

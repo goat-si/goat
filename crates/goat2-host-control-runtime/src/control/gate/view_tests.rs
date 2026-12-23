@@ -69,7 +69,7 @@ fn secret_fetch_policy_binds_the_request_and_never_offers_a_session() {
     };
     let first = policy("private-body", "SHOP_KEY");
     assert!(first.scope.starts_with("secret.fetch:"), "{}", first.scope);
-    assert!(first.full_access_bypass && !first.allow_session);
+    assert!(!first.full_access_bypass && !first.allow_session);
     assert_eq!(first.scope, policy("private-body", "SHOP_KEY").scope);
     assert_ne!(first.scope, policy("other-body", "SHOP_KEY").scope);
     let shown = format!("{} {} {}", first.summary, first.detail, first.handoff_title);
@@ -93,8 +93,6 @@ fn secret_fetch_policy_binds_the_request_and_never_offers_a_session() {
             "{bad:?}"
         );
     }
-    // Full access skips the card only for a run a person stands behind, as for bot.create.
-    assert!(full_access::lifted_for_person("secret.fetch", None));
 }
 
 #[test]
