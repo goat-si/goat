@@ -4,7 +4,7 @@
 use goat2_contracts::{GoogleAiTransferPolicyState, ModelSelection, ThreadId};
 use goat2_host_ports::api::{TransferCommandError, TransferStates};
 use goat2_host_ports::core::google_ai_transfer::TransferPolicy;
-pub use goat2_host_ports::core::google_ai_transfer::TransferRefusal;
+pub use goat2_host_ports::core::google_ai_transfer::{TransferReceiver, TransferRefusal};
 use goat2_host_speech::realtime::byok_vault::{parse_provider_slug, resolve_byok_api_key};
 use serde_json::Value;
 
@@ -13,16 +13,6 @@ use super::workspace_taint::WorkspaceSet;
 
 /// The reason of a turn the policy stopped at the provider write.
 pub(crate) const REFUSED_AT_SEND: &str = "Google Workspace data is no longer allowed for this AI account. Review it in Settings > Connectors, then try again.";
-
-/// The provider sign-in a live engine session really uses, recorded when a turn starts. Tool calls are
-/// checked against it, since the thread's card can already name another model.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TransferReceiver {
-    pub process_generation: u64,
-    pub selection: ModelSelection,
-    /// The sign-in's fingerprint when the session started.
-    pub fingerprint: Option<String>,
-}
 
 impl Host {
     /// None when the host has no connector records to check against.

@@ -62,6 +62,16 @@ impl TransferRefusal {
     }
 }
 
+/// The provider sign-in a live engine session really uses, recorded when a turn starts. Tool calls are
+/// checked against it, since the thread's card can already name another model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TransferReceiver {
+    pub process_generation: u64,
+    pub selection: ModelSelection,
+    /// The sign-in's fingerprint when the session started.
+    pub fingerprint: Option<String>,
+}
+
 /// Turns facts into a keyed digest; None when the host has no durable private key store.
 pub type Digest<'a> = &'a dyn Fn(&Value) -> Option<String>;
 
