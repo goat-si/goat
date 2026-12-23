@@ -3479,6 +3479,7 @@ dependencies = [
  "goat2-host-worktree",
  "goat2-mesh",
  "goat2-mobile-transport",
+ "goat2-pen-proto",
  "goat2-secret-redaction",
  "goat2-thread-store",
  "libc",

@@ -301,6 +301,14 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 secret_intake: bool,
+                /// This host takes `machine_check` from its paired phones and shows the digits in its window.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                machine_check: bool,
+                /// This host takes `secret_providers`, also with `machine`.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                secret_providers: bool,
                 /// This host also routes machine-targeted `subscribe_storage_cleanup` and
                 /// `run_storage_cleanup` to the named Pen peer (Settings > Storage for another machine).
                 /// Clients send those frames with `machine` only when this is true: an older host drops
@@ -906,6 +914,20 @@ macro_rules! host_frame_status {
                 invite_id: String,
                 reason: crate::PhoneInviteEndReason,
             },
+            /// A phone checks this machine: the digits that the person compares with the phone. Only in the feed of this
+            /// computer's own window, never in one of a browser. There is no answer to it, the phone decides.
+            #[serde(rename_all = "camelCase")]
+            MachineCheckCode {
+                sub_id: String,
+                run_id: String,
+                phone_name: String,
+                code: String,
+                /// Unix milliseconds.
+                expires_at: i64,
+            },
+            /// The check is over, or it took too long.
+            #[serde(rename_all = "camelCase")]
+            MachineCheckEnded { sub_id: String, run_id: String },
             /// A notification became stale on every surface (N-2): a request resolved or a thread was read
             /// somewhere. Host-wide and unsolicited (no subId), sent only to connections that sent
             /// `set_client_presence`; older clients drop the unknown frame type. `requestId` is set for

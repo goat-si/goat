@@ -43,7 +43,17 @@ pub(super) async fn from_connection(
         (SealedSender::Phone { id, noise_pub }, Some(machine)) => {
             let phones = host.inner.mesh.phones().get();
             match phones.and_then(|phones| phones.sign_pub_for(&id, &noise_pub)) {
-                Some(sign_pub) => forward(host, &machine, id, sign_pub, frame).await,
+                Some(sign_pub) => {
+                    // An older target cannot make an offer. The phone still has to learn how a plain answer travels.
+                    let opening =
+                        matches!(frame, Command::OpenSecretIntake { .. }).then(|| frame.clone());
+                    match (forward(host, &machine, id, sign_pub, frame).await, opening) {
+                        (Err(error), Some(frame)) if error.reason == "remote_outdated" => {
+                            without_offer(host, viewer, Some(&machine), &frame).await
+                        }
+                        (reply, _) => reply,
+                    }
+                }
                 None => without_offer(host, viewer, Some(&machine), &frame).await,
             }
         }
@@ -200,6 +210,8 @@ async fn open(
     .unwrap_or(Err(IntakeError::NotOpen));
     let offer = match offer {
         Err(IntakeError::UnknownDevice) if own_phone => None,
+        // This host cannot take a sealed answer at all now. The route is still known.
+        Err(IntakeError::LedgerUnavailable | IntakeError::NoIdentity) => None,
         offer => Some(offer.map_err(intake_error)?),
     };
     Ok(intake_reply(offer, trust))

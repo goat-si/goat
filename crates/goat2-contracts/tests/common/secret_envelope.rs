@@ -13,6 +13,14 @@ pub(super) fn decode(root: &str, value: Value) -> Result<Value, String> {
         "vault_skip_reason" => super::roundtrip::<VaultSkipReason>(value),
         "vault_choice_summary" => super::roundtrip::<VaultChoiceSummary>(value),
         "secret_intake_reply" => super::roundtrip::<SecretIntakeReply>(value),
+        "machine_check_request" => super::roundtrip::<MachineCheckRequest>(value),
+        "machine_check_reply" => super::roundtrip::<MachineCheckReply>(value),
+        "secret_providers_request" => super::roundtrip::<SecretProvidersRequest>(value),
+        "secret_providers_reply" => super::roundtrip::<SecretProvidersReply>(value),
+        "one_password_account" => super::roundtrip::<OnePasswordAccount>(value),
+        "secret_provider_test_result" => super::roundtrip::<SecretProviderTestResult>(value),
+        "secret_provider_use_kind" => super::roundtrip::<SecretProviderUseKind>(value),
+        "secret_provider_use" => super::roundtrip::<SecretProviderUse>(value),
         _ => panic!("unknown root {root}"),
     }
 }
@@ -29,6 +37,14 @@ pub(super) fn schema(root: &str) -> Value {
         "vault_skip_reason" => codegen::schema_value::<VaultSkipReason>(),
         "vault_choice_summary" => codegen::schema_value::<VaultChoiceSummary>(),
         "secret_intake_reply" => codegen::schema_value::<SecretIntakeReply>(),
+        "machine_check_request" => codegen::schema_value::<MachineCheckRequest>(),
+        "machine_check_reply" => codegen::schema_value::<MachineCheckReply>(),
+        "secret_providers_request" => codegen::schema_value::<SecretProvidersRequest>(),
+        "secret_providers_reply" => codegen::schema_value::<SecretProvidersReply>(),
+        "one_password_account" => codegen::schema_value::<OnePasswordAccount>(),
+        "secret_provider_test_result" => codegen::schema_value::<SecretProviderTestResult>(),
+        "secret_provider_use_kind" => codegen::schema_value::<SecretProviderUseKind>(),
+        "secret_provider_use" => codegen::schema_value::<SecretProviderUse>(),
         _ => panic!("unknown root {root}"),
     }
 }

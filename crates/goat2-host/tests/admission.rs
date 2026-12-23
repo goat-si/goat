@@ -1283,6 +1283,8 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         remote_provider_setup: false,
         remote_provider_flows: false,
         secret_intake: false,
+        machine_check: false,
+        secret_providers: false,
         remote_storage: false,
         remote_skills_mcp: false,
         remote_mcp_edit: false,

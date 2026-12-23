@@ -455,14 +455,16 @@ async fn only_a_listed_phone_with_a_key_gets_an_offer() {
 }
 
 /// Every frame about secrets, with the reason an agent run gets. A new frame fails here until it is added.
-const SECRET_FRAMES: [(&str, &str); 7] = [
+const SECRET_FRAMES: [(&str, &str); 9] = [
     ("answer_secret_envelope", "not_available"),
     ("answer_secret_request", "not_allowed"),
     ("create_secret", "not_allowed"),
     ("list_secrets", "not_allowed"),
+    ("machine_check", "not_available"),
     ("open_secret_intake", "not_available"),
     ("revoke_secret", "not_allowed"),
     ("rotate_secret", "not_allowed"),
+    ("secret_providers", "not_available"),
 ];
 
 #[tokio::test]
@@ -475,7 +477,14 @@ async fn an_agent_run_can_use_no_command_about_secrets() {
             let mut frame = json!({"type": kind, "reqId": "r", "clientRequestId": "c", "threadId": asked.thread,
                 "requestId": asked.request, "answer": {"type": "save", "secret": SECRET_CANARY}, "envelope": envelope,
                 "id": "sec_1", "name": "TOKEN", "scope": "global", "value": SECRET_CANARY});
-            if let Some(machine) = machine {
+            match kind {
+                "machine_check" => frame["request"] = json!({"op": "start"}),
+                "secret_providers" => frame["request"] = json!({"op": "list"}),
+                _ => {}
+            }
+            if let Some(machine) = machine
+                && kind != "machine_check"
+            {
                 frame["machine"] = machine;
             }
             let run = CallerRun {
@@ -508,7 +517,9 @@ async fn an_agent_run_can_use_no_command_about_secrets() {
             };
             let is_name =
                 name.chars().all(char::is_alphanumeric) && name.starts_with(char::is_uppercase);
-            if is_name && (name.contains("Secret") || name.contains("Vault")) {
+            if is_name
+                && (name.contains("Secret") || name.contains("Vault") || name == "MachineCheck")
+            {
                 let snake = name.chars().fold(String::new(), |mut out, c| {
                     if c.is_uppercase() && !out.is_empty() {
                         out.push('_');
@@ -585,5 +596,39 @@ async fn an_answer_is_in_progress_before_its_request_is_used_up() {
         !seen.is_empty() && seen.iter().all(|busy| *busy),
         "{seen:?}"
     );
+    asked.mesh.close().await;
+}
+
+/// A target from before sealed answers. The phone needs a report of the route, or it could not even offer to trust the
+/// hub. A sealed answer still goes nowhere.
+#[tokio::test]
+async fn an_older_target_gets_a_route_report_without_an_offer() {
+    use std::sync::atomic::Ordering;
+    let asked = asked().await;
+    let offer = asked.offer(asked.through_hub()).await;
+    let envelope = seal(&asked, &offer, HUB_PHONE, 2, &save());
+    let (hub, dialer) = (&asked.mesh.a.host, &asked.mesh.dialer);
+    let to_older = |kind: &'static str, envelope: Option<SealedSecretEnvelope>| {
+        dialer.cut();
+        dialer.decoy_next.store(true, Ordering::SeqCst);
+        let asked = &asked;
+        async move {
+            asked
+                .send(
+                    (hub, phone(HUB_PHONE, 2), Some(remote())),
+                    kind,
+                    envelope.as_ref(),
+                )
+                .await
+        }
+    };
+    let reply = to_older("open_secret_intake", None).await.unwrap();
+    let reply = reply.secret_intake.unwrap();
+    assert!(reply.offer.is_none());
+    assert_eq!(json!(reply.route_trust.kind), "hub_web_relayed");
+    let answer = to_older("answer_secret_envelope", Some(envelope)).await;
+    assert_eq!(refused(answer), "remote_outdated");
+    assert!(!dialer.decoy_got_frame.load(Ordering::SeqCst));
+    assert!(asked.is_open());
     asked.mesh.close().await;
 }

@@ -35,6 +35,7 @@ pub mod caller_authority;
 pub mod code_join;
 pub mod control_plane;
 pub mod identity;
+pub mod machine_check;
 pub mod machine_invite;
 pub mod offline_trust;
 pub mod pen_dial;

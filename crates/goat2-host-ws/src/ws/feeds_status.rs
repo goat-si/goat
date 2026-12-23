@@ -394,6 +394,9 @@ pub(super) async fn host_status(
                         remote_provider_setup: true,
                         remote_provider_flows: true,
                         secret_intake: false,
+                        // The window learns to show the digits together with the web dialog.
+                        machine_check: false,
+                        secret_providers: false,
                         // R2 remote parity S2: Settings > Skills & MCP for another machine.
                         remote_skills_mcp: true,
                         remote_mcp_edit: true,
@@ -754,8 +757,17 @@ pub(super) async fn storage_cleanup_feed(
 /// phone_pairing for every pairing still waiting (so a reconnect mid-pairing shows it again, R-E), then each
 /// pairing as it starts and ends, and phone_invite_ended when this machine's live invite stops pairing (#5642). Local
 /// UI socket only (the peer router refuses the frame; the phone router never allows it).
-pub(super) async fn phones_feed(phones: Arc<crate::phones::Phones>, tx: Tx, sub_id: String) {
+///
+/// The digits of a machine check go only to a window that is proven to be on this computer (local_window): this feed is
+/// also open to a browser with the UI token.
+pub(super) async fn phones_feed(
+    phones: Arc<crate::phones::Phones>,
+    tx: Tx,
+    sub_id: String,
+    local_window: bool,
+) {
     use crate::phones::{InviteEnd, PairingEvent, PairingView};
+    use goat2_host_mesh::machine_check::{MachineCheckEvent, ShownCode};
     let pairing = |v: PairingView| HostFrame::PhonePairing {
         sub_id: sub_id.clone(),
         pairing_id: v.pairing_id,
@@ -770,6 +782,15 @@ pub(super) async fn phones_feed(phones: Arc<crate::phones::Phones>, tx: Tx, sub_
         invite_id: end.invite_id,
         reason: end.reason,
     };
+    let shown_code = |code: ShownCode| HostFrame::MachineCheckCode {
+        sub_id: sub_id.clone(),
+        run_id: code.run_id,
+        phone_name: code.phone_name,
+        code: code.code,
+        expires_at: code.expires_at,
+    };
+    let checks = phones.machine_checks().filter(|_| local_window);
+    let mut window = checks.map(goat2_host_mesh::machine_check::MachineChecks::window);
     let mut rx = phones.subscribe();
     // before the snapshot of the waiting pairings, so none starts or ends unseen in between
     let mut events = phones.pairing_events();
@@ -786,8 +807,29 @@ pub(super) async fn phones_feed(phones: Arc<crate::phones::Phones>, tx: Tx, sub_
         shown.insert(view.pairing_id.clone());
         send(&tx, pairing(view));
     }
+    if let Some(code) = checks.and_then(goat2_host_mesh::machine_check::MachineChecks::shown) {
+        send(&tx, shown_code(code));
+    }
     loop {
         tokio::select! {
+            check = async {
+                match window.as_mut() {
+                    Some(window) => window.events.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => match check {
+                Ok(MachineCheckEvent::Shown(code)) => send(&tx, shown_code(code)),
+                Ok(MachineCheckEvent::Ended { run_id }) => {
+                    send(&tx, HostFrame::MachineCheckEnded { sub_id: sub_id.clone(), run_id });
+                }
+                // The window closes a dialog at its own end time as well.
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                    if let Some(code) = checks.and_then(goat2_host_mesh::machine_check::MachineChecks::shown) {
+                        send(&tx, shown_code(code));
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => window = None,
+            },
             changed = rx.changed() => {
                 if changed.is_err() {
                     return;

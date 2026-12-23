@@ -269,6 +269,14 @@ remoteProviderFlows?: boolean,
  */
 secretIntake?: boolean,
 /**
+ * This host takes `machine_check` from its paired phones and shows the digits in its window.
+ */
+machineCheck?: boolean,
+/**
+ * This host takes `secret_providers`, also with `machine`.
+ */
+secretProviders?: boolean,
+/**
  * This host also routes machine-targeted `subscribe_storage_cleanup` and
  * `run_storage_cleanup` to the named Pen peer (Settings > Storage for another machine).
  * Clients send those frames with `machine` only when this is true: an older host drops
@@ -739,7 +747,11 @@ pullRequestMethods?: Array<string>,
  * through (P1 backlog 2026-12-03). At most 64, one per instance, never empty: omitted when the host has
  * nothing to say, which is also what a host before this field sends.
  */
-providerRoutes?: Array<ProviderRouteHealth>, } | { "type": "phones", subId: string, phones: Array<PhoneRow>, } | { "type": "phone_pairing", subId: string, pairingId: string, inviteId: string, code: string, name: string, platform: string, expiresAt: string, } | { "type": "phone_pairing_ended", subId: string, pairingId: string, outcome: PhonePairingOutcome, } | { "type": "phone_invite_ended", subId: string, inviteId: string, reason: PhoneInviteEndReason, } | { "type": "notification_dismissed", sequence: number, threadId: ThreadId, requestId?: RequestId, reason: NotificationDismissReason, threadOpenAsks: number, badgeCount?: number, } | { "type": "temporary_web_session_alert", alert: TemporaryWebSessionAlert, } | { "type": "phone_alert", eventId: string, kind: PhoneAlertKind, threadId: ThreadId, botId?: string, requestId?: RequestId, preview?: string, viaPush: boolean, } | { "type": "push_seal_key", reqId: string, environmentId: string, accountId: string, deviceId: string, keyEpoch: number, kid: string, pushSealKey?: PushSealKeyMaterial, confirmed: boolean, } | { "type": "projects", subId: string, projects: Array<Project>, } | { "type": "thread_groups", subId: string, groups: Array<ThreadGroup>, cursor?: string, nextCursor?: string, hasMore?: boolean, } | { "type": "providers", subId: string,
+providerRoutes?: Array<ProviderRouteHealth>, } | { "type": "phones", subId: string, phones: Array<PhoneRow>, } | { "type": "phone_pairing", subId: string, pairingId: string, inviteId: string, code: string, name: string, platform: string, expiresAt: string, } | { "type": "phone_pairing_ended", subId: string, pairingId: string, outcome: PhonePairingOutcome, } | { "type": "phone_invite_ended", subId: string, inviteId: string, reason: PhoneInviteEndReason, } | { "type": "machine_check_code", subId: string, runId: string, phoneName: string, code: string,
+/**
+ * Unix milliseconds.
+ */
+expiresAt: number, } | { "type": "machine_check_ended", subId: string, runId: string, } | { "type": "notification_dismissed", sequence: number, threadId: ThreadId, requestId?: RequestId, reason: NotificationDismissReason, threadOpenAsks: number, badgeCount?: number, } | { "type": "temporary_web_session_alert", alert: TemporaryWebSessionAlert, } | { "type": "phone_alert", eventId: string, kind: PhoneAlertKind, threadId: ThreadId, botId?: string, requestId?: RequestId, preview?: string, viaPush: boolean, } | { "type": "push_seal_key", reqId: string, environmentId: string, accountId: string, deviceId: string, keyEpoch: number, kid: string, pushSealKey?: PushSealKeyMaterial, confirmed: boolean, } | { "type": "projects", subId: string, projects: Array<Project>, } | { "type": "thread_groups", subId: string, groups: Array<ThreadGroup>, cursor?: string, nextCursor?: string, hasMore?: boolean, } | { "type": "providers", subId: string,
 /**
  * Present when this feed serves another Pen-linked machine; absent for the local host.
  */

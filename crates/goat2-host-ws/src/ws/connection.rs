@@ -37,6 +37,8 @@ struct FrameCx<'a> {
     conn_alive: &'a Arc<AtomicBool>,
     conn_id: u64,
     phone: &'a Option<phone::PhoneSession>,
+    /// The window of this computer, and not a browser that this host cannot place.
+    local_window: bool,
 }
 
 pub(super) async fn connection(
@@ -46,6 +48,7 @@ pub(super) async fn connection(
     sealed_sender: crate::api::SealedSender,
 ) {
     let conn_id = NEXT_UI_CONN_ID.fetch_add(1, Ordering::Relaxed);
+    let local_window = matches!(sealed_sender, crate::api::SealedSender::LocalWindow);
     let conn_alive = Arc::new(AtomicBool::new(true));
     let _ui_conn_guard = UiConnGuard {
         host: app.host.clone(),
@@ -697,6 +700,7 @@ pub(super) async fn connection(
                             let conn_alive = conn_alive.clone();
                             let authority = phone.as_ref().map(phone::PhoneSession::authority);
                             let from_phone = phone.is_some();
+                            let machine_check_sender = matches!(frame, ClientFrame::MachineCheck { .. }).then(|| sealed_sender.clone());
                             let sealed_sender = matches!(frame, ClientFrame::OpenSecretIntake { .. } | ClientFrame::AnswerSecretEnvelope { .. })
                                 .then(|| sealed_sender.clone());
                             tokio::spawn(async move {
@@ -704,6 +708,7 @@ pub(super) async fn connection(
                                     let execute = async {
                                         // B-08: Settings > Bots > API is answered here (keys never reach the command path).
                                         if matches!(frame, ClientFrame::BotApi { .. }) { Box::pin(crate::bot_api_ws::command(&*host, frame)).await }
+                                        else if let Some(sender) = machine_check_sender { crate::machine_check_ws::command(host.phones().as_deref(), &sender, frame) }
                                         else if let Some(sender) = sealed_sender { Box::pin(host.sealed_secret_command(sender, frame)).await }
                                         else if from_phone { Box::pin(host.command_from_phone_connection(conn_id, conn_alive, frame)).await }
                                         else { Box::pin(host.command_from_connection(conn_id, conn_alive, frame)).await }
@@ -745,7 +750,7 @@ pub(super) async fn connection(
                             });
                             continue;
                         }
-                        dispatch::dispatch(frame, FrameCx { app: &app, tx: &tx, subs: &mut subs, push_policy: &push_policy, preview_sub_counts: &preview_sub_counts, live_view_queue: &live_view_queue, vcs_slots: &vcs_slots, find_slots: &find_slots, find_cancels: &mut find_cancels, relay_seq, providers_subs: &providers_subs, dismiss_forwarder: &mut dismiss_forwarder, conn_alive: &conn_alive, conn_id, phone: &phone }).await;
+                        dispatch::dispatch(frame, FrameCx { app: &app, tx: &tx, subs: &mut subs, push_policy: &push_policy, preview_sub_counts: &preview_sub_counts, live_view_queue: &live_view_queue, vcs_slots: &vcs_slots, find_slots: &find_slots, find_cancels: &mut find_cancels, relay_seq, providers_subs: &providers_subs, dismiss_forwarder: &mut dismiss_forwarder, conn_alive: &conn_alive, conn_id, phone: &phone, local_window }).await;
                     }
                     Message::Close(_) => break,
                     _ => {}

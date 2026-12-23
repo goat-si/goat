@@ -7926,6 +7926,17 @@
           "$ref": "#/$defs/LiveViewRemoteState",
           "description": "Result of `live_view_remote_guard`: remote viewers' live-view control on this machine."
         },
+        "machineCheck": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MachineCheckReply"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Result of `machine_check`."
+        },
         "machineInvite": {
           "$ref": "#/$defs/MachineInvite",
           "description": "Result of `machine_invite_create`."
@@ -8481,6 +8492,17 @@
             }
           ],
           "description": "Result of `open_secret_intake`."
+        },
+        "secretProviders": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecretProvidersReply"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Result of `secret_providers`."
         },
         "secretReceipt": {
           "anyOf": [
@@ -17413,6 +17435,75 @@
       ],
       "type": "object"
     },
+    "MachineCheckReply": {
+      "oneOf": [
+        {
+          "properties": {
+            "commit": {
+              "type": "string"
+            },
+            "expiresAt": {
+              "description": "Unix milliseconds.",
+              "format": "int64",
+              "maximum": 9007199254740991,
+              "minimum": -9007199254740991,
+              "type": "integer"
+            },
+            "hostNoisePub": {
+              "type": "string"
+            },
+            "hostSignPub": {
+              "description": "The machine's Pen signing key. Its node id is derived from it.",
+              "type": "string"
+            },
+            "runId": {
+              "type": "string"
+            },
+            "step": {
+              "const": "opened",
+              "type": "string"
+            }
+          },
+          "required": [
+            "step",
+            "runId",
+            "hostSignPub",
+            "hostNoisePub",
+            "commit",
+            "expiresAt"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "nonce": {
+              "type": "string"
+            },
+            "step": {
+              "const": "revealed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "step",
+            "nonce"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "step": {
+              "const": "ended",
+              "type": "string"
+            }
+          },
+          "required": [
+            "step"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "MachineColorRecord": {
       "description": "Persisted accent color identity for this host machine.",
       "properties": {
@@ -20819,6 +20910,30 @@
           "type": "string"
         }
       ]
+    },
+    "OnePasswordAccount": {
+      "properties": {
+        "account": {
+          "description": "Sign-in address or account id for op.",
+          "type": "string"
+        },
+        "id": {
+          "description": "Name of the entry. References carry it as their provider.",
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "vault": {
+          "description": "Vault for references that name only an item and a field.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "account"
+      ],
+      "type": "object"
     },
     "OpenCodexHostSyncDeferral": {
       "description": "A Child `opencodex_sync` did not sync this time.",
@@ -32594,6 +32709,84 @@
       ],
       "type": "object"
     },
+    "SecretProviderTestResult": {
+      "anyOf": [
+        {
+          "enum": [
+            "ok",
+            "cli_missing",
+            "signed_out",
+            "vault_not_found",
+            "timed_out",
+            "busy",
+            "failed"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "SecretProviderUse": {
+      "description": "A place that reads from an account. It never names the item.",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/SecretProviderUseKind"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "name"
+      ],
+      "type": "object"
+    },
+    "SecretProviderUseKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "project",
+            "mcp_server",
+            "source_control"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "SecretProvidersReply": {
+      "properties": {
+        "accounts": {
+          "items": {
+            "$ref": "#/$defs/OnePasswordAccount"
+          },
+          "type": "array"
+        },
+        "revision": {
+          "type": "string"
+        },
+        "test": {
+          "$ref": "#/$defs/SecretProviderTestResult"
+        },
+        "uses": {
+          "description": "Answer to where_used, and to a remove that was refused because the account is in use.",
+          "items": {
+            "$ref": "#/$defs/SecretProviderUse"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "revision",
+        "accounts"
+      ],
+      "type": "object"
+    },
     "SecretReceipt": {
       "description": "The answer to a sealed secret. It never holds the value.",
       "properties": {
@@ -42621,6 +42814,10 @@
           "description": "This host pages quiet launched threads per launcher (capability\n[crate::LAUNCH_PAGES_CAPABILITY]: `projectPage.initial.launchChildren`,\n`projectPage.children`, `card_page.pages[].parentThreadId`). Omitted when false.",
           "type": "boolean"
         },
+        "machineCheck": {
+          "description": "This host takes `machine_check` from its paired phones and shows the digits in its window.",
+          "type": "boolean"
+        },
         "machineIdentity": {
           "description": "True when this host answers `identity_read` and `identity_set` (owner and machine name, first run).\nOmitted when false, as a host before this field sends.",
           "type": "boolean"
@@ -42853,6 +43050,10 @@
           "description": "This host takes `open_secret_intake` and `answer_secret_envelope`.",
           "type": "boolean"
         },
+        "secretProviders": {
+          "description": "This host takes `secret_providers`, also with `machine`.",
+          "type": "boolean"
+        },
         "secrets": {
           "description": "True when this host serves metadata-only managed secrets WS commands (`list_secrets`,\n`create_secret`, `rotate_secret`, `revoke_secret`). Omitted when false.",
           "type": "boolean"
@@ -43054,6 +43255,64 @@
         "subId",
         "inviteId",
         "reason"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "A phone checks this machine: the digits that the person compares with the phone. Only in the feed of this\ncomputer's own window, never in one of a browser. There is no answer to it, the phone decides.",
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "expiresAt": {
+          "description": "Unix milliseconds.",
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "phoneName": {
+          "type": "string"
+        },
+        "runId": {
+          "type": "string"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "machine_check_code",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "runId",
+        "phoneName",
+        "code",
+        "expiresAt"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "The check is over, or it took too long.",
+      "properties": {
+        "runId": {
+          "type": "string"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "machine_check_ended",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "runId"
       ],
       "type": "object"
     },

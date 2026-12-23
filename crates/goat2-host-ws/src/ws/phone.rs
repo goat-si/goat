@@ -1035,6 +1035,13 @@ impl PhoneSession {
                     return !c.account_verified
                         && roster::hub_relay_admitted(frame, trust_level, &scopes);
                 }
+                if matches!(
+                    frame,
+                    ClientFrame::MachineCheck { .. } | ClientFrame::SecretProviders { .. }
+                ) && c.account_verified
+                {
+                    return false;
+                }
                 if !self.mobile_live_view.admits(frame) {
                     return false;
                 }

@@ -127,6 +127,8 @@ pub fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::AnswerSecretRequest { .. } => "AnswerSecretRequest",
         crate::api::Command::OpenSecretIntake { .. } => "OpenSecretIntake",
         crate::api::Command::AnswerSecretEnvelope { .. } => "AnswerSecretEnvelope",
+        crate::api::Command::MachineCheck { .. } => "MachineCheck",
+        crate::api::Command::SecretProviders { .. } => "SecretProviders",
         crate::api::Command::ListSecrets { .. } => "ListSecrets",
         crate::api::Command::CreateSecret { .. } => "CreateSecret",
         crate::api::Command::RotateSecret { .. } => "RotateSecret",

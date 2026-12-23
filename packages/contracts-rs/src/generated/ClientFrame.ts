@@ -64,6 +64,7 @@ import type { KeybindingEntry } from "./KeybindingEntry.ts";
 import type { KnownProjectIcon } from "./KnownProjectIcon.ts";
 import type { LiveViewInputEvent } from "./LiveViewInputEvent.ts";
 import type { LiveViewRemoteGuardAction } from "./LiveViewRemoteGuardAction.ts";
+import type { MachineCheckRequest } from "./MachineCheckRequest.ts";
 import type { MachineInterest } from "./MachineInterest.ts";
 import type { MachineRef } from "./MachineRef.ts";
 import type { McpAppRequestBody } from "./McpAppRequestBody.ts";
@@ -149,6 +150,7 @@ import type { ScreenTabReset } from "./ScreenTabReset.ts";
 import type { SealedSecretEnvelope } from "./SealedSecretEnvelope.ts";
 import type { SearchQuery } from "./SearchQuery.ts";
 import type { SecretPlaintext } from "./SecretPlaintext.ts";
+import type { SecretProvidersRequest } from "./SecretProvidersRequest.ts";
 import type { SecretRequestAnswer } from "./SecretRequestAnswer.ts";
 import type { SecretScope } from "./SecretScope.ts";
 import type { SessionClearReason } from "./SessionClearReason.ts";
@@ -663,7 +665,11 @@ machine?: MachineRef, requestId: RequestId, } | { "type": "answer_secret_envelop
 /**
  * The thread's machine when it runs on another one.
  */
-machine?: MachineRef, requestId: RequestId, envelope: SealedSecretEnvelope, } | { "type": "upsert_mcp_server", reqId: string, clientRequestId: string, name: string, server: McpServerInput,
+machine?: MachineRef, requestId: RequestId, envelope: SealedSecretEnvelope, } | { "type": "machine_check", reqId: string, clientRequestId: string, request: MachineCheckRequest, } | { "type": "secret_providers", reqId: string, clientRequestId: string,
+/**
+ * Another Pen-linked machine whose accounts are meant.
+ */
+machine?: MachineRef, request: SecretProvidersRequest, } | { "type": "upsert_mcp_server", reqId: string, clientRequestId: string, name: string, server: McpServerInput,
 /**
  * Add or change this MCP server on another Pen-linked machine (only sent when
  * `host_status.remoteMcpEdit` is true): that machine stores it; the secret values travel
