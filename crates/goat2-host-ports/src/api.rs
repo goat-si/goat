@@ -1405,6 +1405,12 @@ pub trait McpHost: Send + Sync + 'static {
         let _ = caller;
         Ok(None)
     }
+    /// Whether what `thread` holds may go to a receiver other than its own model (a provider
+    /// instance or a reserved voice or media id).
+    fn may_send_thread_to(&self, thread: &goat2_contracts::ThreadId, receiver: &str) -> bool {
+        let _ = (thread, receiver);
+        false
+    }
     /// The result of `path` as the calling thread's model may see it: text of threads holding Google
     /// Workspace data is left out when the model may not receive it.
     async fn screen_tool_result(

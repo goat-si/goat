@@ -90,6 +90,17 @@ fn shared_runtime_for(data_dir: &Path) -> SharedMediaRuntime {
         .clone()
 }
 
+/// Whether what the calling chat holds may go to a receiver: a provider instance or a reserved
+/// media id. An agent's call carries one. A person's own request in the Studio carries none.
+#[derive(Clone)]
+pub struct MediaReceiverCheck(pub Arc<dyn Fn(&str) -> bool + Send + Sync>);
+
+impl std::fmt::Debug for MediaReceiverCheck {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("MediaReceiverCheck")
+    }
+}
+
 /// Caller context provided by `McpHost` or `WsHost` for each media operation.
 #[derive(Debug, Clone)]
 pub struct MediaExecutionContext {
@@ -98,6 +109,27 @@ pub struct MediaExecutionContext {
     pub runtime_mode: RuntimeMode,
     pub is_plan_mode: bool,
     pub is_phone_caller: bool,
+    pub may_receive: Option<MediaReceiverCheck>,
+}
+
+impl MediaExecutionContext {
+    /// Called right before the prompt and pictures go out.
+    fn check_receiver(&self, provider: &str) -> Result<(), MediaGenError> {
+        let receiver = match provider {
+            "openai" => "media-gen:openai",
+            "google" => "media-gen:gemini",
+            "xai" => "media-gen:xai",
+            CODEX_CLI_PROVIDER => "codex",
+            ANTIGRAVITY_CLI_PROVIDER => "antigravity",
+            GROK_CLI_PROVIDER => "grok",
+            // A route without a known sign-in (Vertex): refused for such a chat.
+            other => other,
+        };
+        match &self.may_receive {
+            Some(check) if !(check.0)(receiver) => Err(MediaGenError::WorkspaceData),
+            _ => Ok(()),
+        }
+    }
 }
 
 /// Layer 2 host service for official BYOK and BYOS CLI media generation.
@@ -486,6 +518,12 @@ impl MediaGenService {
         let output = if let Some(output) = recovered {
             output
         } else {
+            let vertex = validated.profile.model_id.starts_with("veo-");
+            ctx.check_receiver(if vertex {
+                "vertex"
+            } else {
+                validated.profile.provider
+            })?;
             match validated.profile.provider {
                 "xai" => {
                     let key = self.require_secret(SECRET_XAI_API_KEY)?;
@@ -745,6 +783,7 @@ impl MediaGenService {
         let output = if let Some(output) = recovered {
             output
         } else {
+            ctx.check_receiver(&validated.provider)?;
             let mut byok_permit = None;
             let outcome = match validated.provider.as_str() {
                 "openai" => {

@@ -40,6 +40,7 @@ pub use goat2_host_kit::title_messages::title_messages;
 
 /// v1 `OwnedEffectDeadline.generateTitle`.
 pub const TITLE_DEADLINE: Duration = Duration::from_secs(120);
+const WORKSPACE_DATA: &str = "This chat holds Google Workspace data that the background model may not receive. Choose another background model or allow it in Settings > Connectors.";
 /// v1 `GENERATION_FAILED_MESSAGE`: only sentences the host wrote reach the thread.
 pub const GENERATION_FAILED: &str = "Title generation failed.";
 /// v1's deadline message.
@@ -489,6 +490,10 @@ async fn generate(
     };
     if context.trim().is_empty() {
         return Outcome::Failed(NO_MESSAGES);
+    }
+    // After the read, so everything in the context is counted.
+    if !host.may_send_thread_to(id, &selection) {
+        return Outcome::Failed(WORKSPACE_DATA);
     }
     let _title_slot = title_slot;
     let project_title = card.project_id.as_ref().and_then(|pid| {

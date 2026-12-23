@@ -207,6 +207,7 @@ pub(super) async fn start(
         principal.epoch.clone(),
     )));
     let mut call = Call {
+        target: Arc::new(Mutex::new(req.target_ref.as_str().to_owned())),
         recorder,
         principal,
         kind,
@@ -231,6 +232,7 @@ pub(super) async fn start(
             session.as_str().to_owned(),
             Entry {
                 owner,
+                target: call.target.clone(),
                 attach: Some(attach),
                 stop: stop.clone(),
             },
@@ -275,6 +277,8 @@ struct Completion {
     result: LiveResult<Action>,
 }
 struct Call {
+    /// The chat the call is on now, shared with its [Entry].
+    target: Arc<Mutex<String>>,
     recorder: Timeline,
     principal: LivePrincipal,
     kind: Transport,
@@ -778,6 +782,7 @@ impl Call {
             if binding.features != self.features {
                 return Err(Code::Revoked);
             }
+            *lock(&self.target) = binding.scope.target.as_str().to_owned();
             self.binding = Some(binding);
             self.revision = done.revision;
             self.switching = false;

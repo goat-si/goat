@@ -402,6 +402,15 @@ pub struct LiveVoiceManager {
     byok_broker: RwLock<Arc<dyn ByokRealtimeBroker>>,
 }
 
+/// The chats of a session, the way a live target names them.
+pub(crate) fn live_targets(
+    thread: Option<&str>,
+    bot: Option<&str>,
+) -> impl Iterator<Item = String> {
+    let thread = thread.map(|id| format!("thread:{id}"));
+    thread.into_iter().chain(bot.map(|id| format!("bot:{id}")))
+}
+
 impl LiveVoiceManager {
     #[must_use]
     pub fn new(data_dir: PathBuf) -> Self {
@@ -559,6 +568,16 @@ impl LiveVoiceManager {
         }
     }
 
+    /// The chats that have a live call now, as `thread:<id>` or `bot:<id>`.
+    pub(crate) fn live_targets(&self) -> Vec<String> {
+        let mut targets = self.v2.targets();
+        let sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
+        targets.extend(sessions.values().flat_map(|session| {
+            live_targets(session.thread_id.as_deref(), session.bot_id.as_deref())
+        }));
+        targets
+    }
+
     /// Starts a new `ThreadLive` or `BotLive` session across the requested transport.
     pub async fn start_session(
         &self,
@@ -636,12 +655,14 @@ impl LiveVoiceManager {
                     .clone();
                 let mut remaining_bytes = MAX_INITIAL_ITEMS_TOTAL_BYTES;
                 let mut initial_items = Vec::new();
-                for item in req
-                    .initial_items
-                    .unwrap_or_default()
-                    .into_iter()
-                    .take(MAX_INITIAL_ITEMS_COUNT)
-                {
+                let quoted = req.initial_items.unwrap_or_default();
+                let quoted =
+                    if speech.may_voice(req.thread_id.as_deref(), req.bot_id.as_deref(), "codex") {
+                        quoted
+                    } else {
+                        Vec::new()
+                    };
+                for item in quoted.into_iter().take(MAX_INITIAL_ITEMS_COUNT) {
                     if remaining_bytes == 0 {
                         break;
                     }

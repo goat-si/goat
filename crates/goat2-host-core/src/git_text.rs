@@ -44,12 +44,16 @@ pub(crate) async fn thread_context(
         thread_id.clone(),
         host.inner.secrets.approval_values().clone(),
     );
-    tokio::task::spawn_blocking(move || {
+    let context = tokio::task::spawn_blocking(move || {
         thread_context_from_store(store.as_ref(), &thread, &card, values.as_ref())
     })
     .await
     .ok()
-    .flatten()
+    .flatten()?;
+    // The text is then written from the changes alone.
+    let model = text_generation_route(&host.inner.providers, &host.inner.settings)?;
+    host.may_send_thread_to(thread_id, &model)
+        .then_some(context)
 }
 
 #[async_trait]

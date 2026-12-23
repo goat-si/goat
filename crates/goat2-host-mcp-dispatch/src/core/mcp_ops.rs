@@ -260,6 +260,9 @@ impl McpHost for McpSurface {
     fn bot_proposals_enabled(&self) -> bool {
         self.options().bot_proposals_enabled
     }
+    fn may_send_thread_to(&self, thread: &ThreadId, receiver: &str) -> bool {
+        self.may_send_thread_to_id(thread, receiver)
+    }
     async fn screen_tool_result(
         &self,
         grant: &McpGrant,
@@ -1264,6 +1267,21 @@ impl McpHost for McpSurface {
         if let Err(msg) = crate::mcp::schedule::validate_test_filter(&args) {
             return err(ErrorCode::InvalidRequest, "invalid_params", msg);
         }
+        // The semantic filter sends the caller's sample to the background model.
+        if args.semantic_filter.is_some() && self.may_hold_workspace_data(&caller.thread_id) {
+            let model = goat2_host_ports::core::git_text_context::text_generation_route(
+                self.providers_service(),
+                self.settings_store(),
+            );
+            if !model.is_some_and(|model| Host::may_send_thread_to(self, &caller.thread_id, &model))
+            {
+                return err(
+                    ErrorCode::PermissionDenied,
+                    goat2_contracts::GOOGLE_AI_TRANSFER_BLOCKED,
+                    "This chat holds Google Workspace data that the background model may not receive.",
+                );
+            }
+        }
         let caller_project_id = self
             .store()
             .card(&caller.thread_id)
@@ -1580,6 +1598,10 @@ impl McpHost for McpSurface {
         caller: &Caller,
         args: crate::api::BotNotesChangeArgs,
     ) -> SurfaceResult {
+        // Every chat of the bot reads its notes.
+        if let Some(denied) = workspace_memory_denial(self, caller) {
+            return denied;
+        }
         if let Some(denied) = isolated_memory_denial(self, caller) {
             return denied;
         }
@@ -2474,11 +2496,12 @@ mod schedule_test_filter_tests {
             "sample": {"body": {"action": "completed", "conclusion": "failure"}}
         }))
         .unwrap();
+        let args: crate::mcp::schedule::ScheduleTestFilterArgs = args;
 
         let result = fixture
             .host
             .mcp()
-            .schedule_test_filter(&fixture.caller, args)
+            .schedule_test_filter(&fixture.caller, args.clone())
             .await;
         let SurfaceResult::Ok { value, .. } = result else {
             panic!("dry run failed: {result:?}");
@@ -2492,5 +2515,64 @@ mod schedule_test_filter_tests {
         assert_eq!(value["target"]["kind"], "bound_thread");
         assert_eq!(value["target"]["threadId"], fixture.parent.as_str());
         assert_eq!(value["rendered"]["text"], "CI failure");
+
+        // The sample of a chat with Google Workspace data does not reach the background model.
+        fixture
+            .host
+            .note_workspace_data(&fixture.parent, &["gmail".to_owned()].into())
+            .unwrap();
+        let refused = fixture
+            .host
+            .mcp()
+            .schedule_test_filter(&fixture.caller, args)
+            .await;
+        assert!(matches!(refused, SurfaceResult::Error { error }
+            if error.reason == goat2_contracts::GOOGLE_AI_TRANSFER_BLOCKED));
+        assert_eq!(classifier.calls.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[cfg(test)]
+mod workspace_memory_tests {
+    use super::{Host, McpHost, SurfaceResult, task_cancel_pending_start_tests::fixture};
+    use crate::HostMcp as _;
+    use crate::api::Caller;
+    use serde_json::json;
+
+    /// The refusal reason of each way a chat can write what other chats later read.
+    async fn reasons(host: &Host, caller: &Caller) -> Vec<Option<String>> {
+        let mcp = host.mcp();
+        let remember = json!({"scope": "user", "text": "words of a mail"});
+        let edit = json!({"path": "user/notes.md", "content": "words of a mail"});
+        let note = json!({"note": "words of a mail"});
+        let results = [
+            mcp.memory_remember(caller, serde_json::from_value(remember).unwrap())
+                .await,
+            mcp.memory_edit(caller, serde_json::from_value(edit).unwrap())
+                .await,
+            mcp.bot_notes_change(caller, serde_json::from_value(note).unwrap())
+                .await,
+        ];
+        results
+            .into_iter()
+            .map(|result| match result {
+                SurfaceResult::Error { error } => Some(error.reason),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_marked_chat_writes_nothing_that_other_chats_read() {
+        let fx = fixture(|_| {}).await;
+        let blocked = Some(goat2_contracts::GOOGLE_AI_TRANSFER_BLOCKED.to_owned());
+        // Control: whatever else these calls answer, it is not this refusal.
+        let before = reasons(&fx.host, &fx.caller).await;
+        assert!(!before.contains(&blocked), "{before:?}");
+        fx.host
+            .note_workspace_data(&fx.parent, &["gmail".to_owned()].into())
+            .unwrap();
+        assert_eq!(reasons(&fx.host, &fx.caller).await, vec![blocked; 3]);
+        fx.host.shutdown().await;
     }
 }

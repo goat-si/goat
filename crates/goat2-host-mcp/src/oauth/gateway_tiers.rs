@@ -211,6 +211,7 @@ pub(super) async fn check(
             review = AutoReviewEvaluator::evaluate(
                 classifier.as_deref(),
                 AutoReviewRequest {
+                    thread_id: thread_id.to_owned(),
                     connector_id: server.to_owned(),
                     account_id: account_id.to_owned(),
                     tool_name: tool.to_owned(),

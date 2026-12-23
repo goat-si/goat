@@ -34,6 +34,8 @@ pub enum GeminiKey {
 #[derive(Clone, PartialEq, Eq)]
 pub struct TransferFacts {
     pub driver: String,
+    /// The vendor behind a voice or media key. None for a provider instance.
+    pub vendor: Option<String>,
     pub auth_kind: Option<String>,
     pub plan: Option<String>,
     pub custom_endpoint: bool,
@@ -42,6 +44,26 @@ pub struct TransferFacts {
     /// Names the account or credential. None when it cannot be identified, so nothing can be bound
     /// to it.
     pub identity: Option<Vec<String>>,
+}
+
+impl TransferFacts {
+    /// The facts of one voice or media API key, sent only to `vendor`.
+    pub fn of_key(driver: &str, vendor: &str, key: &str) -> Self {
+        Self {
+            driver: driver.to_owned(),
+            vendor: Some(vendor.to_owned()),
+            auth_kind: Some("api_key".to_owned()),
+            plan: None,
+            custom_endpoint: false,
+            key_override: false,
+            gemini_key: if vendor == "gemini" {
+                GeminiKey::Exact(key.to_owned())
+            } else {
+                GeminiKey::None
+            },
+            identity: Some(vec!["key".to_owned(), key.to_owned()]),
+        }
+    }
 }
 
 /// Kinds only: the rest can hold a key or an email.
@@ -128,6 +150,7 @@ fn facts_of(
         };
         return TransferFacts {
             driver: driver.to_owned(),
+            vendor: None,
             auth_kind: Some(method),
             plan: None,
             custom_endpoint: false,
@@ -176,6 +199,7 @@ fn facts_of(
     });
     TransferFacts {
         driver: driver.to_owned(),
+        vendor: None,
         plan: auth.and_then(|a| text(a.plan_tier.as_deref())),
         custom_endpoint: auth.is_some_and(|a| a.endpoint.is_some())
             || instance.config.contains_key(settings::SERVER_URL),

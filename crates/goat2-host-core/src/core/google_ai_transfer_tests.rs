@@ -15,6 +15,7 @@ fn digest(value: &Value) -> Option<String> {
 fn facts(driver: &str, kind: &str, plan: Option<&str>, account: Option<&str>) -> TransferFacts {
     TransferFacts {
         driver: driver.into(),
+        vendor: None,
         auth_kind: Some(kind.into()),
         plan: plan.map(str::to_owned),
         custom_endpoint: false,

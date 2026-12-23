@@ -33,6 +33,13 @@
     "text": {
       "type": "string"
     },
+    "threadId": {
+      "description": "The chat whose answer is read out, so the host can check whether its Google Workspace data\nmay go to the voice provider.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "voice": {
       "type": [
         "string",

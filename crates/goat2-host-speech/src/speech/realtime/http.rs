@@ -315,6 +315,8 @@ pub(super) struct Attachment {
 }
 pub(super) struct Entry {
     pub(super) owner: Owner,
+    /// The chat the call is on now, as `thread:<id>` or `bot:<id>`.
+    pub(super) target: std::sync::Arc<Mutex<String>>,
     pub(super) attach: Option<oneshot::Sender<Attachment>>,
     pub(super) stop: watch::Sender<bool>,
 }
@@ -324,6 +326,11 @@ pub(super) struct Registry {
     last_epoch: AtomicU64,
 }
 impl Registry {
+    pub(super) fn targets(&self) -> Vec<String> {
+        let entries = lock(&self.entries);
+        entries.values().map(|e| lock(&e.target).clone()).collect()
+    }
+
     pub(super) fn next_epoch(&self) -> Result<LiveV2Id, Code> {
         let previous = self
             .last_epoch

@@ -584,7 +584,8 @@ impl Actor {
                                 .unwrap_or(u.used_tokens)
                         }),
                     };
-                    if memory_enabled {
+                    // Memory reaches later chats on any provider and names no source.
+                    if memory_enabled && !self.host.may_hold_workspace_data(&self.id) {
                         self.host
                             .inner
                             .secrets

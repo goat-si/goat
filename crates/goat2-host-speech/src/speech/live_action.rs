@@ -160,6 +160,12 @@ pub trait LiveActionPort: Send + Sync {
     async fn subscribe(&self, scope: &LiveScope) -> LiveResult<LiveSubscription>;
     /// Release observations, pending approvals and subscriptions, preserving accepted jobs.
     async fn disconnect(&self, principal: &LivePrincipal);
+    /// Whether what a chat holds may go to a voice vendor (a provider instance or a reserved
+    /// `live-voice:` id). `target` is `thread:<id>` or `bot:<id>`. A port that does not answer
+    /// refuses.
+    fn may_send_to_vendor(&self, _target: &str, _receiver: &str) -> bool {
+        false
+    }
     async fn save_summary(
         &self,
         _scope: &LiveScope,
@@ -176,6 +182,30 @@ impl SpeechService {
         port: Arc<dyn LiveActionPort>,
     ) -> Result<(), Arc<dyn LiveActionPort>> {
         self.live_action.set(port)
+    }
+
+    /// [LiveActionPort::may_send_to_vendor] for a session's chat. A service without a host behind
+    /// it knows no chats.
+    pub(crate) fn may_voice(
+        &self,
+        thread: Option<&str>,
+        bot: Option<&str>,
+        receiver: &str,
+    ) -> bool {
+        self.may_voice_all(super::realtime::live_targets(thread, bot), receiver)
+    }
+
+    /// [Self::may_voice] for every one of these targets.
+    pub(crate) fn may_voice_all(
+        &self,
+        targets: impl IntoIterator<Item = String>,
+        receiver: &str,
+    ) -> bool {
+        self.live_action.get().is_none_or(|port| {
+            targets
+                .into_iter()
+                .all(|target| port.may_send_to_vendor(&target, receiver))
+        })
     }
 
     pub fn live_action_port(&self) -> Option<Arc<dyn LiveActionPort>> {

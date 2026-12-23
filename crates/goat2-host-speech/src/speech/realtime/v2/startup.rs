@@ -39,6 +39,7 @@ pub(super) async fn history(
             .features
             .observations
             .contains(&LiveV2Observation::Thread)
+        && port.may_send_to_vendor(binding.scope.target.as_str(), vendor(kind))
         && let Some(subscription) = &mut binding.subscription
     {
         port.authorize(&binding.scope, LivePermission::Read).await?;
@@ -46,6 +47,17 @@ pub(super) async fn history(
         port.authorize(&binding.scope, LivePermission::Read).await?;
     }
     Ok(items)
+}
+
+/// Who hears a call on this transport.
+fn vendor(kind: Transport) -> &'static str {
+    match kind {
+        Transport::CodexWebrtc => "codex",
+        Transport::OpenaiWebrtc => "live-voice:openai",
+        Transport::GeminiPcm => "live-voice:gemini",
+        Transport::XaiPcm => "live-voice:xai",
+        Transport::LocalStt => "local",
+    }
 }
 
 pub(super) fn text(value: &Option<Id>) -> Option<String> {

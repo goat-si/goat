@@ -86,12 +86,17 @@ impl Host {
 
     /// [Self::admit_into_thread] for something the MCP server `server` sent.
     pub fn admit_server_data(&self, id: &ThreadId, server: &str) -> Result<(), TransferRefusal> {
+        self.admit_data(id, self.connectors_of_server(server))
+    }
+
+    /// The Google Workspace connectors the MCP server `server` stands for.
+    pub(crate) fn connectors_of_server(&self, server: &str) -> WorkspaceSet {
         let known = self.known_workspace_servers();
         let connectors = known
             .get(server)
             .cloned()
             .unwrap_or_else(|| workspace_connectors_of(server, None, None));
-        self.admit_data(id, connectors.into_iter().map(str::to_owned).collect())
+        connectors.into_iter().map(str::to_owned).collect()
     }
 
     fn admit_data(&self, id: &ThreadId, incoming: WorkspaceSet) -> Result<(), TransferRefusal> {

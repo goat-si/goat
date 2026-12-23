@@ -637,7 +637,14 @@ async fn drive_live_ws(
                             LiveWsClientFrame::AppendContext { text } => {
                                 // Soft non-blocking context update: never stalls the select loop
                                 // and never emits a fatal session Error when ignored or capped.
-                                let _ = session.enqueue_context_update(&text);
+                                // Only the Codex bridge takes context.
+                                if service.may_voice(
+                                    session.thread_id.as_deref(),
+                                    session.bot_id.as_deref(),
+                                    "codex",
+                                ) {
+                                    let _ = session.enqueue_context_update(&text);
+                                }
                             }
                             LiveWsClientFrame::Stop => {
                                 let _ = service.live_voice().stop_session(&session.session_id, "client_stop").await;

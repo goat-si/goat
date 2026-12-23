@@ -79,6 +79,19 @@ impl McpOAuthScope for HostOAuthScope {
 }
 
 pub(super) fn install(host: &Host) {
+    if let Some(svc) = host.inner.mcp.connectors() {
+        let weak = host.downgrade();
+        goat2_host_ports::core::connector_auto_review::install(
+            svc,
+            &host.inner.providers,
+            &host.inner.settings,
+            &host.inner.opts.data_dir,
+            Arc::new(move |thread, server, model| {
+                weak.upgrade()
+                    .is_some_and(|host| host.may_review_call(&thread.into(), server, model))
+            }),
+        );
+    }
     if let Some(broker) = host.inner.mcp.oauth() {
         broker.set_scope(Arc::new(HostOAuthScope(Arc::downgrade(&host.inner))));
         match host.inner.mcp.connectors() {

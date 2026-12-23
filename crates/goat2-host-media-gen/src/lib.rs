@@ -38,4 +38,4 @@ pub use circuit_breaker::{
 };
 pub use error::MediaGenError;
 pub use providers::ProviderEndpoints;
-pub use service::{MediaExecutionContext, MediaGenService, validate_thread_id};
+pub use service::{MediaExecutionContext, MediaGenService, MediaReceiverCheck, validate_thread_id};

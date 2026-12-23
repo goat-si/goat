@@ -191,9 +191,20 @@ struct TestPort {
     subscribed: Mutex<Option<mpsc::Sender<LiveUpdate>>>,
     entered: Notify,
     disconnected: Notify,
+    /// The voice vendor may not hear any chat.
+    refused: bool,
+    may_read: bool,
+    asked: Mutex<Vec<String>>,
 }
 #[async_trait]
 impl LiveActionPort for TestPort {
+    fn may_send_to_vendor(&self, target: &str, receiver: &str) -> bool {
+        self.asked
+            .lock()
+            .unwrap()
+            .push(format!("{target} {receiver}"));
+        !self.refused
+    }
     async fn resolve(
         &self,
         p: &LivePrincipal,
@@ -223,7 +234,8 @@ impl LiveActionPort for TestPort {
         if matches!(
             permission,
             LivePermission::Subscribe | LivePermission::Propose
-        ) {
+        ) || (self.may_read && permission == LivePermission::Read)
+        {
             Ok(())
         } else {
             Err(LiveV2Code::NotAllowed)
@@ -724,6 +736,7 @@ async fn test_call(kind: LiveV2Transport, port: Arc<TestPort>) -> super::Call {
         .await
         .unwrap();
     super::Call {
+        target: Arc::new(Mutex::new("thread:a".into())),
         recorder: Arc::new(Mutex::new(Recorder::new(
             principal.session.clone(),
             principal.epoch.clone(),
@@ -963,4 +976,84 @@ async fn read_only_proposals_require_thread_observation_and_live_read_authority(
     let done = call.actions.join_next().await.unwrap().unwrap();
     assert_eq!(call.complete(done), Err(LiveV2Code::NotAllowed));
     assert_eq!(port.calls.load(Ordering::SeqCst), 0);
+}
+
+/// A chat whose Google Workspace data the voice vendor may not hear: its history stays out of the
+/// call and its answers are not read out, whether or not the client names the chat.
+#[tokio::test]
+async fn a_refused_voice_vendor_hears_nothing_of_the_chat() {
+    use super::startup;
+    use crate::speech::live_action::LiveContextItem;
+    for refused in [true, false] {
+        let port = Arc::new(TestPort {
+            refused,
+            may_read: true,
+            ..TestPort::default()
+        });
+        let mut call = test_call(LiveV2Transport::OpenaiWebrtc, port.clone()).await;
+        let binding = call.binding.as_mut().unwrap();
+        binding.features.observations = vec![LiveV2Observation::Thread];
+        let (_tx, rx) = LiveSubscription::channel();
+        binding.subscription = Some(rx.with_initial_context(async {
+            Ok(vec![LiveContextItem {
+                role: goat2_contracts::LiveV2Role::Assistant,
+                text: "words of a mail".into(),
+            }])
+        }));
+        let as_port: super::Port = port.clone();
+        let items = startup::history(call.kind, Some(&as_port), call.binding.as_mut())
+            .await
+            .unwrap();
+        assert_eq!(items.is_empty(), refused);
+        assert_eq!(
+            port.asked.lock().unwrap().as_slice(),
+            ["thread:a live-voice:openai"]
+        );
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let service =
+        SpeechService::new_with_env(dir.path().to_owned(), "tok".into(), None, None, None, None);
+    crate::speech::realtime::byok_http::set_provider_key(
+        &service,
+        "elevenlabs",
+        "sk_elevenlabs_transfer_0123456789abcdef",
+    )
+    .unwrap();
+    let port = Arc::new(TestPort {
+        refused: true,
+        ..TestPort::default()
+    });
+    assert!(service.attach_live_action_port(port.clone()).is_ok());
+    let speak = |thread: Option<&str>| goat2_contracts::LiveVoiceTtsRequest {
+        text: "words of a mail".into(),
+        thread_id: thread.map(str::to_owned),
+        provider: None,
+        voice: Some("../bad".into()),
+        model: None,
+    };
+    let run = crate::speech::realtime::byok_http::run_tts;
+    let forbidden = axum::http::StatusCode::FORBIDDEN;
+    assert_eq!(run(&service, speak(Some("a"))).await.status(), forbidden);
+    // No chat named and none in a call (the sample in Settings): judged by its own rules.
+    assert_ne!(run(&service, speak(None)).await.status(), forbidden);
+    let (stop, _) = tokio::sync::watch::channel(false);
+    super::lock(&service.live_voice().v2.entries).insert(
+        "live-1".into(),
+        super::Entry {
+            owner: super::Owner::local(),
+            target: Arc::new(Mutex::new("thread:b".into())),
+            attach: None,
+            stop,
+        },
+    );
+    assert_eq!(run(&service, speak(None)).await.status(), forbidden);
+    let asked = port.asked.lock().unwrap().clone();
+    assert_eq!(
+        asked,
+        [
+            "thread:a live-voice:elevenlabs",
+            "thread:b live-voice:elevenlabs"
+        ]
+    );
 }

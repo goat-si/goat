@@ -325,7 +325,11 @@ impl Cycle<'_> {
         };
         let context = synthesis::Context {
             preferences: synthesis::preferences(self.host, &bot),
-            recent: synthesis::recent_chat(self.host, &bot.session_thread_id),
+            korean: synthesis::wrote_korean(&synthesis::recent_chat(
+                self.host,
+                &bot.session_thread_id,
+            )),
+            recent: synthesis::quotable_chat(self.host, &bot.session_thread_id),
             earlier: self
                 .store
                 .delivered_since(self.now - synthesis::CONTINUITY_MS)?,
@@ -354,7 +358,7 @@ impl Cycle<'_> {
                     delivery: synthesis::plain(
                         self.request.kind,
                         &g.items,
-                        synthesis::wrote_korean(&context.recent),
+                        context.korean,
                         context.first,
                     ),
                     tokens,

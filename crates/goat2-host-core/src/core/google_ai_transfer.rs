@@ -18,6 +18,17 @@ use crate::providers::transfer_facts::{GeminiKey, TransferFacts};
 /// The reason of a turn the policy stopped at the provider write.
 pub(crate) const REFUSED_AT_SEND: &str = "Google Workspace data is no longer allowed for this AI account. Review it in Settings > Connectors, then try again.";
 
+/// Voice and media keys by the id clients see and consent to.
+const KEYED_RECEIVERS: [&str; 7] = [
+    "live-voice:openai",
+    "live-voice:gemini",
+    "live-voice:xai",
+    "live-voice:elevenlabs",
+    "media-gen:openai",
+    "media-gen:gemini",
+    "media-gen:xai",
+];
+
 /// Why Google Workspace data may not go to a provider now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TransferRefusal {
@@ -101,7 +112,7 @@ fn state_of(
     let paid_key = paid_key_digest(digest, instance_id, facts);
     let class = classify(&TransferSubject {
         driver: &facts.driver,
-        vendor: None,
+        vendor: facts.vendor.as_deref(),
         auth_kind: facts.auth_kind.as_deref(),
         plan: facts.plan.as_deref(),
         custom_endpoint: facts.custom_endpoint,
@@ -197,10 +208,54 @@ impl Host {
         model: Option<&str>,
     ) -> Option<GoogleAiTransferPolicyState> {
         let store = &self.inner.mcp.connectors()?.transfer_consents;
-        let facts = self.inner.providers.transfer_facts(instance_id)?;
+        let facts = self.transfer_facts_of(instance_id)?;
         let keys = self.keys();
         let digest = |value: &Value| keys.durable().map(|store| store.digest(value));
         Some(state_of(instance_id, model, &facts, &digest, store))
+    }
+
+    /// The facts of a provider instance, or of a voice or media key by its reserved id.
+    fn transfer_facts_of(&self, id: &str) -> Option<TransferFacts> {
+        let Some((driver, vendor)) = id.split_once(':').filter(|_| KEYED_RECEIVERS.contains(&id))
+        else {
+            return self.inner.providers.transfer_facts(id);
+        };
+        // Media and voice read the same stored keys.
+        use goat2_host_speech::realtime::byok_vault::{parse_provider_slug, resolve_byok_api_key};
+        let key = resolve_byok_api_key(&self.inner.opts.data_dir, parse_provider_slug(vendor)?);
+        Some(TransferFacts::of_key(driver, vendor, key.ok()?.expose()))
+    }
+
+    /// Whether what this thread holds may go to a receiver other than its own model: a background
+    /// model, or a voice or media vendor by its reserved id.
+    pub fn may_send_thread_to(&self, id: &ThreadId, receiver: &ModelSelection) -> bool {
+        self.thread_transfer_refusal(id, receiver).is_none()
+    }
+
+    /// [Self::may_send_thread_to] for a receiver without a model name.
+    pub fn may_send_thread_to_id(&self, id: &ThreadId, receiver: &str) -> bool {
+        let receiver = ModelSelection {
+            instance_id: receiver.into(),
+            model: String::new(),
+            options: None,
+        };
+        self.may_send_thread_to(id, &receiver)
+    }
+
+    /// Whether a connector call's arguments may go to the background model that reviews it.
+    pub(crate) fn may_review_call(
+        &self,
+        id: &ThreadId,
+        server: &str,
+        receiver: &ModelSelection,
+    ) -> bool {
+        goat2_thread_store::off_async_workers(|| {
+            let Ok(mut data) = self.workspace_data_of(id) else {
+                return false;
+            };
+            data.extend(self.connectors_of_server(server));
+            self.transfer_refusal_for(&data, receiver).is_none()
+        })
     }
 
     pub(super) fn google_ai_transfer_all(&self) -> TransferStates {
@@ -309,6 +364,11 @@ impl Host {
                 let state = self.google_ai_transfer_state(&id, None)?;
                 Some((id, state))
             })
+            // Without a stored key there is no receiver to answer for.
+            .chain(KEYED_RECEIVERS.iter().filter_map(|id| {
+                let state = self.google_ai_transfer_state(id, None)?;
+                Some(((*id).to_owned(), state))
+            }))
             .collect();
         let bots = goat2_host_ports::api::WsHost::bots(self);
         let of_bot = |bot: &goat2_contracts::BotProfile| {
@@ -371,9 +431,7 @@ impl Host {
             .transfer_consents;
         // One read of the settings: the fingerprint checked and the key saved are the same key.
         let facts = self
-            .inner
-            .providers
-            .transfer_facts(instance_id)
+            .transfer_facts_of(instance_id)
             .ok_or(TransferCommandError::UnknownProvider)?;
         let keys = self.keys();
         let durable = keys.durable().ok_or(TransferCommandError::Unavailable)?;

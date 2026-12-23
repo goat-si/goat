@@ -29,6 +29,7 @@ fn empty() -> Context {
         recent: Vec::new(),
         earlier: Vec::new(),
         first: false,
+        korean: false,
     }
 }
 
@@ -98,6 +99,7 @@ fn proactive_prompt_carries_preferences_and_earlier_advice_and_quotes_outside_te
             }],
         }],
         first: false,
+        korean: false,
     };
     let text = prompt(
         "GOAT",
