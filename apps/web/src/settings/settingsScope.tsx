@@ -3,8 +3,6 @@
 // see docs/PROVENANCE.md). Stays hidden until host_status.remoteSettings === true and at least two machines exist
 // (or a previously chosen machine was removed from the fleet).
 import {
-  createContext,
-  useContext,
   useEffect,
   useRef,
   useState,
@@ -20,6 +18,20 @@ import { Chevron, FAINT, INK, LINE, MUTED, text } from "../providers/ui.tsx";
 import { consumeEscape } from "../ui-state/escapeStack.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { SettingsFleetSvg, SettingsMachinesSvg } from "./settingsNavIcons.tsx";
+import {
+  SettingsMachineScopeContext,
+  useSettingsMachineScope,
+  type ResolvedSettingsMachineScope,
+  type SettingsMachineScopeContextValue,
+  type SettingsScopeMachine,
+} from "./settingsScopeContext.ts";
+
+export {
+  useSettingsMachineScope,
+  type ResolvedSettingsMachineScope,
+  type SettingsMachineScopeContextValue,
+  type SettingsScopeMachine,
+};
 
 /** Device-local or host-only settings routes where the machine scope sentence stays hidden. */
 export const SETTINGS_DEVICE_ONLY_PATHS: ReadonlySet<string> = new Set([
@@ -61,56 +73,6 @@ export const SETTINGS_SINGLE_ENVIRONMENT_PATHS: ReadonlySet<string> = new Set([
   // Security & System's secrets vault lives on one machine, one machine at a time.
   "/settings/security-system",
 ]);
-
-export interface SettingsScopeMachine {
-  readonly nodeId: string;
-  readonly name: string;
-  readonly ref: MachineRef;
-  readonly isLocal: boolean;
-  readonly online: boolean;
-  readonly state: FleetMachineState;
-}
-
-export type ResolvedSettingsMachineScope =
-  | {
-      readonly kind: "all";
-      readonly label: string;
-      readonly machines: readonly SettingsScopeMachine[];
-      readonly onlineMachines: readonly SettingsScopeMachine[];
-      readonly localMachine: SettingsScopeMachine | null;
-    }
-  | {
-      readonly kind: "environment";
-      readonly label: string;
-      readonly machine: SettingsScopeMachine | null;
-      readonly isLocal: boolean;
-      readonly online: boolean;
-      readonly remoteMachine: MachineRef | null;
-    }
-  | {
-      readonly kind: "loading";
-      readonly label: string;
-      readonly pendingMachineId: string;
-    }
-  | {
-      readonly kind: "unavailable";
-      readonly label: string;
-      readonly message: string;
-      readonly missingMachineId: string;
-    };
-
-export interface SettingsMachineScopeContextValue {
-  readonly pathname: string;
-  readonly tab?: string | undefined;
-  readonly visible: boolean;
-  readonly remoteSettingsSupported: boolean | null;
-  readonly singleEnvironment: boolean;
-  readonly deviceOnly: boolean;
-  readonly machines: readonly SettingsScopeMachine[];
-  readonly selectedMachineId: string | null;
-  readonly scope: ResolvedSettingsMachineScope;
-  readonly selectMachine: (nodeId: string | null) => void;
-}
 
 function defaultLocalScope(locale?: WebLocale): ResolvedSettingsMachineScope {
   return {
@@ -387,8 +349,6 @@ export function resolveSettingsMachineScope(input: {
   };
 }
 
-const SettingsMachineScopeContext = createContext<SettingsMachineScopeContextValue | null>(null);
-
 export function SettingsScopeProvider({
   pathname,
   tab,
@@ -491,10 +451,6 @@ export function SettingsScopeProvider({
       {children}
     </SettingsMachineScopeContext.Provider>
   );
-}
-
-export function useSettingsMachineScope(): SettingsMachineScopeContextValue | null {
-  return useContext(SettingsMachineScopeContext);
 }
 
 /** GOAT 1 SettingsScopeSentence (@916b5ccc1b2): "Applying settings on [Mac B]" / "Applying settings across [All environments]". */

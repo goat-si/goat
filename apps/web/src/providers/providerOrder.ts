@@ -14,7 +14,7 @@ import { useEffect, useReducer, useRef, useState, useSyncExternalStore } from "r
 import type { HostSettings, MachineRef, ProviderAccountEdit } from "@goat2/contracts-rs";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { webT } from "../i18n/index.ts";
-import { useSettingsMachineScope } from "../settings/settingsScope.tsx";
+import { useSettingsMachineScope } from "../settings/settingsScopeContext.ts";
 import { saveScopedHostSettings } from "../settings/scopedHostSettings.ts";
 import { NO_ACCOUNT_VIEW, type AccountView } from "./accounts.ts";
 import { orderWithDefault } from "./accountChanges.ts";
