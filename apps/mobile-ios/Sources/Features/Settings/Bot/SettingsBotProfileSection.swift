@@ -128,9 +128,11 @@ struct SettingsBotProfileSection: View {
                                     get: { avatarPath }, set: { value in avatarPath = value; if value != nil { clearAvatarImage = false } }
                                 ))
                                 if snapshot.supportsColor {
-                                    Picker("Color", selection: $color) {
+                                    Picker("Color", selection: Binding(
+                                        get: { color.map(SettingsBotColorOption.selection) }, set: { color = $0 }
+                                    )) {
                                         Text("Neutral").tag(Optional<String>.none)
-                                        if let color, !SettingsBotColorOption.all.contains(where: { $0.value == color }) {
+                                        if let color, SettingsBotColorOption.preset(for: color) == nil {
                                             Text("Custom").tag(Optional(color))
                                         }
                                         ForEach(SettingsBotColorOption.all, id: \.value) { option in
@@ -155,7 +157,7 @@ struct SettingsBotProfileSection: View {
                                                 let instructionsChanged = snapshot.supportsInstructions && instructions != (original.instructions ?? "")
                                                 let avatarChanged = avatar != originalAvatar
                                                 let cropChanged = crop != (original.avatarCrop ?? "circle")
-                                                let colorChanged = color?.lowercased() != originalColor?.lowercased()
+                                                let colorChanged = !SettingsBotColorOption.isSame(color, originalColor)
                                                 let nextImage = avatarPath ?? (clearAvatarImage ? nil : original.avatarImageURL)
                                                 let imageChanged = nextImage != original.avatarImageURL
                                                 let changed = nameChanged || colorChanged || purposeChanged || runtimeChanged || confirmChanged || instructionsChanged || avatarChanged || cropChanged || imageChanged

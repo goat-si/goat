@@ -4,6 +4,7 @@ public struct ComposerTriggerMenuView: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.crossThreadBotAvatar) private var loadBotAvatar
+    @Environment(\.locale) private var locale
     private let kind: ComposerTriggerKind?
     private let rows: [ComposerTriggerRow]
     private let emptyMessage: String
@@ -59,25 +60,20 @@ public struct ComposerTriggerMenuView: View {
         .accessibilityLabel(menuLabel)
     }
 
-    private var fallbackSection: String? {
+    /// The header of rows without a section of their own.
+    static func fallbackHeader(for kind: ComposerTriggerKind?) -> ComposerTriggerHeader? {
         switch kind {
-        case .slashCommand: "Commands"
-        case .skill: "Skills"
-        case .path: "Mentions"
-        case .pullRequest: "Pull requests"
+        case .slashCommand: .commands
+        case .skill: .skills
+        case .path: .mentions
+        case .pullRequest: .pullRequests
         case nil: nil
         }
     }
 
-    private var menuLabel: String {
-        switch kind {
-        case .slashCommand: "Commands"
-        case .skill: "Skills"
-        case .path: "Mentions"
-        case .pullRequest: "Pull requests"
-        case nil: "Suggestions"
-        }
-    }
+    private var copyLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
+    private var fallbackSection: String? { Self.fallbackHeader(for: kind)?.title(copyLocale) }
+    private var menuLabel: String { (Self.fallbackHeader(for: kind) ?? .suggestions).title(copyLocale) }
 
     private var rowStack: some View {
         VStack(alignment: .leading, spacing: 0) {
