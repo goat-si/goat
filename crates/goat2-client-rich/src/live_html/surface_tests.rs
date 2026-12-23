@@ -75,7 +75,7 @@ fn artifact_document_is_the_authors_own_page_behind_the_host_head() {
     assert!(head.starts_with("<!doctype html>\n<html data-goat-live-visual=\"1\">"));
     assert!(head.contains(STRICT_INTERACTIVE_CSP));
     assert!(head.contains("__goatSandboxEgressLocked"));
-    let (_, css) = head.split_once("<style id=\"goat-theme\">").unwrap();
+    let (_, css) = head.split_once("<style id=\"goat-document\">").unwrap();
     let (css, _) = css.split_once("</style>").unwrap();
     assert!(css.starts_with("@layer goat-host{body{margin:0;padding:0}"));
     for host_styling in ["hidden", "color", "font", "16px", ".card"] {
@@ -90,6 +90,26 @@ fn artifact_document_is_the_authors_own_page_behind_the_host_head() {
     assert!(inline.contains(
         "<body class=\"goat-fullscreen\"><div id=\"goat-viz-root\" data-density=\"compact\"><p>x</p></div></body>"
     ));
+}
+
+#[test]
+fn artifact_document_keeps_the_rendering_mode_and_drops_a_byte_order_mark() {
+    let opts = options(LiveHtmlSurface::ArtifactDocument);
+    for (source, standards) in [
+        ("<!DOCTYPE html><p>x</p>", true),
+        ("\u{feff}\n<!-- saved --><!doctype html><p>x</p>", true),
+        ("<html><body><p>x</p></body></html>", false),
+        ("안녕하세요", false),
+    ] {
+        let doc = build_live_html_document(source, &opts).unwrap();
+        assert_eq!(
+            doc.starts_with("<!doctype html>\n<html"),
+            standards,
+            "{source}"
+        );
+        assert!(standards || doc.starts_with("<html"), "{source}");
+        assert!(!doc.contains('\u{feff}'));
+    }
 }
 
 #[test]
@@ -147,6 +167,16 @@ fn valid_markup_keeps_its_meaning() {
             "<svg><style>a>b{fill:red}</style></svg>",
         ),
         ("<p>1 < 2</p>", "<p>1 < 2</p>"),
+        // The slash after an unquoted value closes the tag only behind a space.
+        (
+            "<svg><rect fill=red /><circle r=\"4\"/></svg><a href=foo/>x</a>",
+            "<svg><rect fill=red /><circle r=\"4\"/></svg><a href=foo/>x</a>",
+        ),
+        ("<p>x</p><p title=\"y\" on", "<p>x</p>"),
+        (
+            "<title>a <b></title><textarea><!doctype html><p>hi</p></textarea>",
+            "<title>a &lt;b></title><textarea>&lt;!doctype html>&lt;p>hi&lt;/p></textarea>",
+        ),
         // An unclosed tag is text up to the next visible tag.
         (
             "<p title=\"a <b>bold</b>\" <i>z</i>",
@@ -166,6 +196,11 @@ fn valid_markup_keeps_its_meaning() {
             true
         ),
         "<style>a::before{content:\"\\3C b>\"}</style>"
+    );
+    let legacy_comment = "<style><!-- .a{color:red} --></style>";
+    assert_eq!(
+        sanitize_fragment(legacy_comment, LiveHtmlRenderMode::LiveHtml, true),
+        legacy_comment
     );
 }
 

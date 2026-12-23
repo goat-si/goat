@@ -43,8 +43,15 @@ Baseline: `bc1351a3202c90820d59454cc9deb3129a85a0d0` (`goat2`, 2026-12-23).
 - While scripts are stripped, no markup can hide in attribute quotes, stylesheets, end tags or bogus comments
   (review round 1). This gap was older than this change.
 - A tag that never closes before a nested `<` is emitted as text up to that `<`. This keeps the sanitizer linear.
-- Valid inline markup keeps its meaning, but the output text can differ: `<` in an attribute becomes `&lt;`, end
-  tags are plain, and doctypes and bogus comments are dropped.
+- The output text of valid markup can differ while its meaning stays: `<` in an attribute becomes `&lt;`, end tags
+  are plain, an unquoted value before `/>` gets a space, and `textarea` and `title` content is escaped. Doctypes, bogus
+  comments and an unfinished tag at the end are dropped, as a browser does.
+- The host writes `<!doctype html>` on an artifact page only when the source has a doctype, so a page without one
+  keeps its quirks-mode layout, like the web.
+- The artifact head meets the check the iOS app makes before it loads the page as it is: viewport before the
+  author's content, CSP before the first script, lockdown in the first script, and no `goat-theme` id. The style
+  id is `goat-document`.
+- The one host rule with `!important` unclips `#goat-viz-root` in a page that was saved from a chat visual.
 - The LiveHTML part of `wire_rich_ffi.rs` moved to `wire_rich_ffi/live_html.rs`, because that file was at 993 lines.
 
 ## Active Branches/SHAs
@@ -57,9 +64,13 @@ Baseline: `bc1351a3202c90820d59454cc9deb3129a85a0d0` (`goat2`, 2026-12-23).
 
 - Red first, on the baseline code: `cargo test -j 1 -p goat2-client-ffi --lib wire_rich_ffi` -> 12 passed, 3 failed
   (late script cut, no over-limit result, clipping CSS).
-- `cargo test -j 1 -p goat2-client-rich` -> 26 passed.
-- `cargo test -j 1 -p goat2-client-ffi` -> all passed (326 unit tests plus the integration tests, bindgen signatures included).
-- Independent review round 1 -> 0 P0, 0 P1. Its P2 findings are fixed.
+- `cargo test -j 1 -p goat2-client-rich` -> 27 passed.
+- `cargo test -j 1 -p goat2-client-ffi` -> all passed (327 unit tests plus the integration tests, bindgen signatures included).
+- Independent review, two rounds -> 0 P0, 0 P1 in both. The findings are fixed except the iframe gap below. The
+  round 2 fixes had no further review.
+- Fuzz of the final sanitizer with scripts stripped, parsed by Chrome: 200,000 random sources in each of the LiveHTML
+  and SVG modes gave no live script, frame, `object`, `embed`, `base`, `link`, `meta http-equiv` or event handler. The same
+  check flagged 3,688 of 10,000 unsanitized sources.
 - Headless Chrome, checked by hand (there is no committed browser test). The builder's output, made with the dark
   theme, gave the same measurements as the raw file in each case:
 
@@ -85,3 +96,6 @@ NOT RUN: iOS Simulator, Android emulator, the owner's artifact itself.
   (`RustRichContentBridge.augmentLiveHtmlDocument`). Both need the native change to get the result above.
 - The apps must load the returned page as a document, not patch it into a shell, and draw an opaque white WebView
   canvas behind it. On a transparent WebView over a dark screen, a page without a background has black text on dark.
+- Older than this change: in final mode an author script can create an iframe, whose window still has
+  `RTCPeerConnection` (review round 2, shown in Chrome; whether data can leave was not tested). The native apps would
+  have to inject the lockdown into every frame at document start.

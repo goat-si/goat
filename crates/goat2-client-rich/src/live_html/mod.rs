@@ -11,7 +11,7 @@ pub use surface::{LiveHtmlSurface, LiveHtmlTooLarge, MAX_ARTIFACT_DOCUMENT_BYTES
 use sanitize::sanitize_fragment;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use surface::ARTIFACT_DOCUMENT_CSS;
+use surface::{ARTIFACT_DOCUMENT_CSS, has_doctype};
 use url::Url;
 
 /// Maximum UTF-8 byte budget for a single LiveHTML/SVG fragment (256 KiB).
@@ -337,20 +337,31 @@ pub fn build_live_html_document(
     options: &LiveHtmlDocumentOptions,
 ) -> Result<String, LiveHtmlTooLarge> {
     options.surface.check_size(fragment)?;
+    let is_document = options.surface == LiveHtmlSurface::ArtifactDocument;
+    let is_page = is_document && options.mode != LiveHtmlRenderMode::Svg;
+    // Past the start of a file a byte order mark is a character, which would open the page's body early.
+    let fragment = match fragment.strip_prefix('\u{feff}') {
+        Some(rest) if is_page => rest,
+        _ => fragment,
+    };
     let appearance = match options.theme.mode {
         LiveHtmlThemeMode::Light => "light",
         LiveHtmlThemeMode::Dark => "dark",
     };
     let sanitized_body = sanitize_fragment(fragment, options.mode, !options.is_final);
-    let is_document = options.surface == LiveHtmlSurface::ArtifactDocument;
     // On an artifact page the host tags carry no class or theme: the parser would then drop the
     // author's own `<html>` and `<body>` attributes of the same name.
-    let (html_attrs, host_css) = if is_document {
-        (String::new(), ARTIFACT_DOCUMENT_CSS.to_owned())
+    let (html_attrs, style_id, host_css) = if is_document {
+        (
+            String::new(),
+            "goat-document",
+            ARTIFACT_DOCUMENT_CSS.to_owned(),
+        )
     } else {
         let theme_css = build_root_theme_css(&options.theme);
         (
             format!(r#" class="{appearance}" data-theme="{appearance}""#),
+            "goat-theme",
             format!("{theme_css}{KIT_CSS}"),
         )
     };
@@ -375,20 +386,25 @@ pub fn build_live_html_document(
         format!("<script>{PAGE_WORLD_EGRESS_LOCKDOWN_SCRIPT}{bridge}</script>")
     };
 
+    let doctype = if is_page && !has_doctype(fragment) {
+        ""
+    } else {
+        "<!doctype html>\n"
+    };
     let head = format!(
-        "<!doctype html>\n\
+        "{doctype}\
          <html{html_attrs} data-goat-live-visual=\"1\">\n\
          <head>\n\
          <meta charset=\"utf-8\">\n\
          <meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\">\n\
          <meta http-equiv=\"x-dns-prefetch-control\" content=\"off\">\n\
          <meta http-equiv=\"Content-Security-Policy\" content=\"{csp}\">\n\
-         <style id=\"goat-theme\">{host_css}</style>\n\
+         <style id=\"{style_id}\">{host_css}</style>\n\
          {head_script}\n\
          </head>\n"
     );
 
-    if is_document && options.mode != LiveHtmlRenderMode::Svg {
+    if is_page {
         // The author's page follows the host head directly, so the parser puts its head content in
         // `<head>`, opens its own `<body>`, and `body` keeps the children the author gave it.
         return Ok(format!("{head}{sanitized_body}"));

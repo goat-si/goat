@@ -592,3 +592,31 @@ fn artifact_document_css_is_full_bleed_and_scrolls_with_the_page() {
     let inline = inline["data"]["html"].as_str().expect("html");
     assert!(inline.contains("#goat-viz-root{width:100%;min-width:0;overflow-y:hidden}"));
 }
+
+/// The iOS app loads the page as it is only when these hold (`LiveHtmlDocumentBuilder.corePage`).
+#[test]
+fn artifact_document_head_meets_the_native_loading_contract() {
+    let page = "<!doctype html><html><head><script>author()</script></head><body>x</body></html>";
+    for options in [
+        json!({"surface": "artifact-document", "fullscreen": true}),
+        json!({"surface": "artifact-document", "bridgeNonce": "nonce-1"}),
+    ] {
+        let out = live_html_env(page, options);
+        let html = out["data"]["html"].as_str().expect("html");
+        let at = |needle: &str| html.find(needle).unwrap_or_else(|| panic!("no {needle}"));
+        let viewport = at(
+            "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\">",
+        );
+        let policy =
+            at("<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'");
+        let lockdown = at("__goatSandboxEgressLocked");
+        let first_script = at("<script");
+        let first_script_end = at("</script>");
+        let author = at("author()");
+        assert!(viewport < author);
+        assert!(policy < first_script);
+        assert!(first_script < lockdown && lockdown < first_script_end);
+        assert!(first_script_end < author);
+        assert!(!html.contains("goat-theme"));
+    }
+}

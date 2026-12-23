@@ -56,12 +56,27 @@ pub struct LiveHtmlTooLarge {
 /// Host CSS of an artifact document. The web renders the same artifact without host CSS, so there are no
 /// theme variables, kit styles, or colors here: a dark theme must not recolor a page written for a
 /// browser's white canvas. Nothing sets `overflow` on the page, which would stop its `position: sticky`.
-/// The layer lets every author rule win. The root and stage rules serve SVG artifacts only.
+/// The layer lets every author rule win. The exception is the clipping of a page saved from a chat
+/// visual, which brings the chat's own `#goat-viz-root` rules. SVG artifacts use the root and the stage.
 pub(super) const ARTIFACT_DOCUMENT_CSS: &str = concat!(
     "@layer goat-host{",
     "body{margin:0;padding:0}",
-    "#goat-viz-root{width:100%;min-width:0;overflow-y:visible}",
+    "#goat-viz-root{width:100%;min-width:0;overflow-y:visible!important}",
     ".goat-svg-stage{width:100%;display:flex;align-items:center;justify-content:center}",
     ".goat-svg-stage svg{max-width:100%;height:auto;display:block}",
     "}"
 );
+
+/// Whether a page starts with a doctype, after white space and comments as HTML allows. A page without
+/// one renders in quirks mode in a browser, so it does the same as an artifact document.
+pub(super) fn has_doctype(raw: &str) -> bool {
+    let mut rest = raw.trim_ascii_start();
+    while let Some(comment) = rest.strip_prefix("<!--") {
+        let Some(end) = comment.find("-->") else {
+            return false;
+        };
+        rest = comment[end + 3..].trim_ascii_start();
+    }
+    rest.get(..9)
+        .is_some_and(|start| start.eq_ignore_ascii_case("<!doctype"))
+}
