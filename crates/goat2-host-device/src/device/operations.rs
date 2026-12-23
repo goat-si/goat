@@ -22,6 +22,7 @@ const HUB_JSON_TIMEOUT: Duration = Duration::from_secs(15);
 const ANDROID_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(45);
 const LIST_TIMEOUT: Duration = Duration::from_secs(40);
 const ERASE_TIMEOUT: Duration = Duration::from_secs(60);
+const SIMCTL_LIST_TIMEOUT: Duration = Duration::from_secs(10);
 const PNG_SIGNATURE: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10];
 const AVDMANAGER_LIST_FAILED: &str = "[android-utils] Failed to run `avdmanager list avd`";
 
@@ -66,6 +67,9 @@ fn timeout_re() -> &'static Regex {
 pub fn validate_udid(udid: &str) -> Result<(), DeviceError> {
     if udid.starts_with('[') {
         return super::android_adb::validate_adb_address(udid).map(|_| ());
+    }
+    if super::android_adb::is_spaced_mdns_serial(udid) {
+        return Ok(());
     }
     if udid.is_empty()
         || udid.len() > 256
@@ -241,6 +245,7 @@ pub async fn list_devices(
         ios_available,
         android_available,
         android_available && super::toolchain::android_avds_available(),
+        &super::android_tools::SystemAndroidTools,
     )
     .await
 }
@@ -252,6 +257,7 @@ pub async fn list_devices_with_avds(
     ios_available: bool,
     android_available: bool,
     avds_available: bool,
+    android: &dyn super::android_tools::AndroidTools,
 ) -> Result<ListedDevices, DeviceError> {
     let url = format!("{origin}/api/devices");
     let response = match tokio::time::timeout(LIST_TIMEOUT, http.get(&url).send()).await {
@@ -365,40 +371,59 @@ pub async fn list_devices_with_avds(
         &discovery,
         &mut details,
     );
-    if android_available && needs_own_adb_listing(&hub_list.errors) {
-        if let Some((found, notes)) = super::android_adb::list_adb_devices(host_id).await {
-            for device in found {
-                // A running emulator replaces its AVD's stopped entry, so it is opened by its serial.
-                if !device.physical {
-                    devices.retain(|d| {
-                        d.platform != DevicePlatform::Android
-                            || d.physical
-                            || d.booted
-                            || d.name != device.name
-                    });
-                }
-                if !devices.iter().any(|d| d.id == device.id) {
-                    devices.push(device);
+    // Read once per listing: the hub leaves out phones adb cannot use yet without saying why.
+    let mut android_unlisted = false;
+    if android_available {
+        let hub_failed = needs_own_adb_listing(&hub_list.errors);
+        match android.adb_devices().await {
+            Some(entries) => {
+                details.extend(super::android_adb::adb_state_notes(&entries));
+                details.extend(super::android_adb::unstreamable_notes(&entries, |serial| {
+                    hub_list.emulators.iter().any(|d| d.id == serial)
+                }));
+                if hub_failed {
+                    let (found, notes) = android.describe(host_id, entries).await;
+                    for device in found {
+                        // A running emulator replaces its AVD's stopped entry, so it is opened by its serial.
+                        if !device.physical {
+                            devices.retain(|d| {
+                                d.platform != DevicePlatform::Android
+                                    || d.physical
+                                    || d.booted
+                                    || d.name != device.name
+                            });
+                        }
+                        if !devices.iter().any(|d| d.id == device.id) {
+                            devices.push(device);
+                        }
+                    }
+                    details.extend(notes);
                 }
             }
-            details.extend(notes);
-        } else {
-            android_discovery_incomplete = true;
-            details.push("Could not list Android devices (adb devices -l).".into());
-            if discovery.sdk.is_none() {
-                let msg = discovery.missing_tool_message(super::android_env::AndroidTool::Adb);
-                if !details.contains(&msg) {
-                    details.push(msg);
+            None if hub_failed => {
+                android_unlisted = true;
+                android_discovery_incomplete = true;
+                details.push("Could not list Android devices (adb devices -l).".into());
+                if discovery.sdk.is_none() {
+                    let msg = discovery.missing_tool_message(super::android_env::AndroidTool::Adb);
+                    if !details.contains(&msg) {
+                        details.push(msg);
+                    }
+                } else if let Some(problem) = super::android_adb::adb_server_problem().await
+                    && !details.contains(&problem)
+                {
+                    details.push(problem);
                 }
-            } else if let Some(problem) = super::android_adb::adb_server_problem().await
-                && !details.contains(&problem)
-            {
-                details.push(problem);
             }
+            // The hub's own list is good; only the reasons for missing phones are not known.
+            None => details.push(
+                "Could not check for unauthorized or offline Android phones (adb devices -l)."
+                    .into(),
+            ),
         }
     }
     if avds_available {
-        match super::android_adb::list_avds().await {
+        match android.list_avds().await {
             Ok(names) => {
                 for name in names {
                     if !devices
@@ -447,15 +472,18 @@ pub async fn list_devices_with_avds(
             .errors
             .iter()
             .any(|e| simulator_list_failed_re().is_match(&e.message));
+    let incomplete_platforms = [
+        (simulators_unlisted, DevicePlatform::Ios),
+        (android_unlisted, DevicePlatform::Android),
+    ]
+    .into_iter()
+    .filter_map(|(unlisted, platform)| unlisted.then_some(platform))
+    .collect();
     Ok(ListedDevices {
         devices,
         detail: (!details.is_empty()).then(|| details.join("\n")),
         android_discovery_incomplete,
-        incomplete_platforms: if simulators_unlisted {
-            vec![DevicePlatform::Ios]
-        } else {
-            Vec::new()
-        },
+        incomplete_platforms,
     })
 }
 
@@ -760,6 +788,45 @@ pub async fn shutdown_device(
             }
         }
     }
+}
+
+/// UDIDs of the iOS Simulators `simctl` lists as booted; `None` when `simctl` failed or its answer is unreadable.
+pub(crate) async fn booted_simulators() -> Option<std::collections::BTreeSet<String>> {
+    let output = run_direct_command(
+        "xcrun",
+        &["simctl", "list", "devices", "booted", "--json"],
+        None,
+        SIMCTL_LIST_TIMEOUT,
+    )
+    .await
+    .ok()?;
+    output
+        .status
+        .success()
+        .then(|| parse_booted_simulators(&output.stdout))
+        .flatten()
+}
+
+fn parse_booted_simulators(json: &[u8]) -> Option<std::collections::BTreeSet<String>> {
+    #[derive(Deserialize)]
+    struct Listing {
+        devices: std::collections::HashMap<String, Vec<Simulator>>,
+    }
+    #[derive(Deserialize)]
+    struct Simulator {
+        udid: String,
+        state: String,
+    }
+    let listing: Listing = serde_json::from_slice(json).ok()?;
+    Some(
+        listing
+            .devices
+            .into_values()
+            .flatten()
+            .filter(|sim| sim.state == "Booted")
+            .map(|sim| sim.udid)
+            .collect(),
+    )
 }
 
 /// Erase an existing iOS simulator in place (shuts down first if booted; never creates new simulators).
@@ -1127,6 +1194,17 @@ mod tests {
             joined.contains("/opt/homebrew/bin/avdmanager"),
             "must include Homebrew path tried: {joined}"
         );
+    }
+
+    #[test]
+    fn b9_booted_simulators_are_read_from_simctl_json() {
+        // B9: only Simulators simctl calls booted count as running; an unreadable answer is no answer.
+        let json = br#"{"devices":{"iOS-27-0":[{"udid":"A","state":"Booted"},{"udid":"B","state":"Shutting Down"}],"iOS-26-0":[]}}"#;
+        assert_eq!(
+            parse_booted_simulators(json),
+            Some(std::collections::BTreeSet::from(["A".to_owned()]))
+        );
+        assert_eq!(parse_booted_simulators(b"error"), None);
     }
 
     #[test]

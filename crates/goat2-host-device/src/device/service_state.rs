@@ -72,12 +72,44 @@ impl DeviceService {
             .unwrap_or_else(|p| p.into_inner())
             .clone();
         let now = probe().await;
-        let changed = last.as_ref().is_some_and(|prev| prev != &now);
+        let changed = last.as_ref().is_some_and(|prev| prev != &now)
+            || self.session_simulator_stopped_outside().await;
         *last = Some(now);
         if changed && let Err(err) = self.list(false, None).await {
             tracing::warn!(error = %err.message, "device presence refresh failed");
         }
         changed
+    }
+
+    /// Whether a Simulator with an open session, still listed as booted, was shut down outside GOAT. Asks `simctl`
+    /// only while there is such a Simulator.
+    async fn session_simulator_stopped_outside(&self) -> bool {
+        let simulators: Vec<String> = {
+            let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            let state = &inner.state;
+            state
+                .devices
+                .iter()
+                .filter(|d| {
+                    d.host_id == LOCAL_DEVICE_HOST_ID
+                        && d.platform == DevicePlatform::Ios
+                        && !d.physical
+                        && d.booted
+                        && state
+                            .sessions
+                            .iter()
+                            .any(|s| s.host_id == d.host_id && s.device_id == d.id)
+                })
+                .map(|d| d.id.clone())
+                .collect()
+        };
+        if simulators.is_empty() {
+            return false;
+        }
+        self.host
+            .booted_simulators()
+            .await
+            .is_some_and(|booted| simulators.iter().any(|id| !booted.contains(id)))
     }
 
     pub(super) fn start_idle_sweeper(self: &Arc<Self>) {
@@ -460,7 +492,21 @@ impl DeviceService {
         }
         overlay_android_control(&mut next, &guard.android_control_grants);
         next.revision = prev.revision + 1;
-        let next = with_boot_records(&prev, next, devices_updated);
+        let replaced = service_emulator_identity::end_replaced_emulator_sessions(
+            &mut guard.emulator_session_avds,
+            &mut next,
+            devices_updated,
+        );
+        let mut next = with_boot_records(&prev, next, devices_updated);
+        if devices_updated {
+            service_emulator_identity::forget_replaced_emulator_boots(&mut next);
+        }
+        guard.android_avd_aliases.retain(|(h, _), serial| {
+            !replaced
+                .iter()
+                .any(|s| s.host_id == *h && s.device_id == *serial)
+        });
+        guard.replaced_emulator_sessions.extend(replaced);
         self.agent_releaser.track(&prev.sessions, &next.sessions);
         if devices_updated && !guard.android_avd_aliases.is_empty() {
             guard.android_avd_aliases.retain(|(h, _), serial| {
