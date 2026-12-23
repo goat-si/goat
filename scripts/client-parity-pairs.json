@@ -604,6 +604,41 @@
       "intentionalDiffs": [
         "The vectors hold the face state, its hold and its next change. Of the row signals Rust has only the end of reading, and the apps count their tasks themselves."
       ]
+    },
+    {
+      "tsPath": "packages/bot-face/src/engine/colors.ts",
+      "rustPath": "crates/goat2-client-core/src/mobile_ui_contracts/bot_colors.rs",
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/bot-colors.json",
+      "goldenSections": [
+        "palette",
+        "resolve",
+        "derivedFace"
+      ],
+      "intentionalDiffs": [
+        "Rust also answers the black or white foreground of a color, which only the phones draw."
+      ]
+    },
+    {
+      "tsPath": "packages/goat2-client/src/botRooms.ts",
+      "rustPath": "crates/goat2-client-core/src/domains/bot_session/rooms.rs",
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/bot-roster.json",
+      "goldenSections": [
+        "rooms"
+      ],
+      "intentionalDiffs": [
+        "Rust also resolves each face's color; on the web the face component does that (packages/bot-face may not be imported by the client core)."
+      ]
+    },
+    {
+      "tsPath": "packages/goat2-client/src/botRoster.ts",
+      "rustPath": "crates/goat2-client-core/src/domains/bot_session/roster_layout.rs",
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/bot-roster.json",
+      "goldenSections": [
+        "layout"
+      ],
+      "intentionalDiffs": [
+        "Rust also has change_phone_pins; the desktop sidebar pins by drag position in apps/web/src/ui-state/uiState.ts."
+      ]
     }
   ],
   "counterpartElsewhere": [

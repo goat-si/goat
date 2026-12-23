@@ -6,6 +6,10 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use super::rooms::BotMachineSummary;
+use super::roster_layout::BotActivity;
+use crate::mobile_ui_contracts::ResolvedBotColor;
+
 /// Versioned JSON envelope schema version for `BotSessionStoreHandle`.
 pub const BOT_SESSION_SCHEMA_VERSION: i32 = 1;
 
@@ -95,6 +99,22 @@ pub struct BotProfileRecord {
     pub transport_environment_id: Option<String>,
 }
 
+impl BotProfileRecord {
+    /// The session thread, then every open chat tab.
+    pub(super) fn open_thread_ids(&self) -> impl Iterator<Item = &str> {
+        let session = self.session_thread_id.as_str();
+        let tabs = self
+            .chat_tabs
+            .iter()
+            .filter(|tab| tab.closed_at.is_none())
+            .map(|tab| tab.thread_id.as_str())
+            .filter(move |thread_id| *thread_id != session);
+        std::iter::once(session)
+            .chain(tabs)
+            .filter(|thread_id| !thread_id.is_empty())
+    }
+}
+
 /// Persisted cold-start hot-shell bot summary used while hosts are connecting or before `cards_caught_up`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -150,6 +170,9 @@ pub struct ThreadCardSummary {
     /// True when `needsYou.kind == "usage_limit"` (excluded from `owned_asks` per `card.rs:265-272`).
     #[serde(default)]
     pub is_usage_limit: bool,
+    /// Open requests, or 1 for a thread with something new to read.
+    #[serde(default)]
+    pub unread_count: i32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_run_started_at_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -160,6 +183,10 @@ pub struct ThreadCardSummary {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BotRosterEntryProjection {
+    /// The id pins and hidden bots are saved under: the bot id, or <environmentId>::<botId> while two machines of the
+    /// roster have a bot with the same id.
+    #[serde(default)]
+    pub key: String,
     pub bot_id: String,
     pub environment_id: String,
     pub machine_label: String,
@@ -168,8 +195,19 @@ pub struct BotRosterEntryProjection {
     pub is_main: bool,
     pub session_thread_id: String,
     pub face: BotFaceSummary,
+    /// face.color as every client draws it.
+    #[serde(default)]
+    pub color: ResolvedBotColor,
     pub from_cache: bool,
     pub is_online: bool,
+    /// The one state to show: offline, idle, working or needs you.
+    #[serde(default)]
+    pub activity: BotActivity,
+    /// Unread marks of the session and the open chat tabs.
+    #[serde(default)]
+    pub unread_count: i32,
+    #[serde(default)]
+    pub session_archived: bool,
     pub waiting: bool,
     pub working: bool,
     pub owned_asks: i32,
@@ -194,6 +232,9 @@ pub struct BotRosterSnapshot {
     pub ready_environments: Vec<String>,
     pub syncing_environments: Vec<String>,
     pub cached_fallback_environments: Vec<String>,
+    /// Online and all machines of the scope, for the n/n line.
+    #[serde(default)]
+    pub machines: BotMachineSummary,
 }
 
 /// Summary returned when ingesting a host WebSocket frame into `BotSessionStore`.

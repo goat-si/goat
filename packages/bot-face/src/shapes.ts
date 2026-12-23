@@ -1,4 +1,5 @@
 import type { BotFace } from "@goat2/contracts-rs";
+import { COLOR_IDS } from "./engine/colors.ts";
 
 export const SHAPES = {
   "round": {
@@ -210,89 +211,7 @@ export const SHAPES = {
     ]
   }
 } as const;
-export const COLORS = {
-  "zinc": {
-    "label": "Zinc",
-    "hex": "#18181B"
-  },
-  "slate": {
-    "label": "Slate",
-    "hex": "#5F6672"
-  },
-  "stone": {
-    "label": "Stone",
-    "hex": "#8C8279"
-  },
-  "clay": {
-    "label": "Clay",
-    "hex": "#B4644A"
-  },
-  "ember": {
-    "label": "Ember",
-    "hex": "#E9782F"
-  },
-  "wheat": {
-    "label": "Wheat",
-    "hex": "#D6A23F"
-  },
-  "moss": {
-    "label": "Moss",
-    "hex": "#5C9A57"
-  },
-  "glacier": {
-    "label": "Glacier",
-    "hex": "#3E9DA0"
-  },
-  "goat": {
-    "label": "Goat",
-    "hex": "#1B4ED8"
-  },
-  "dusk": {
-    "label": "Dusk",
-    "hex": "#7259D6"
-  },
-  "heather": {
-    "label": "Heather",
-    "hex": "#BE5A97"
-  }
-} as const;
-export type FaceColorKey = keyof typeof COLORS;
-
-const HEX_COLOR_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
-
-const HEX_TO_COLOR_KEY: Readonly<Record<string, FaceColorKey>> = Object.fromEntries(
-  (Object.keys(COLORS) as FaceColorKey[]).map((key) => [COLORS[key].hex.toUpperCase(), key]),
-);
-
-/** Resolves either a named palette color or a valid 3/6-digit CSS hex string to a hex fill, falling back to zinc. */
-export function resolveFaceColorHex(color: string): string {
-  const trimmed = color.trim();
-  const key = trimmed.toLowerCase();
-  if (Object.hasOwn(COLORS, key)) return COLORS[key as FaceColorKey].hex;
-  if (HEX_COLOR_RE.test(trimmed)) return trimmed.toUpperCase();
-  return COLORS.zinc.hex;
-}
-
-/** Resolves a named color or matching palette hex string (case-insensitive) to its COLORS key, or null. */
-export function resolveFaceColorKey(color: string): FaceColorKey | null {
-  const trimmed = color.trim();
-  const lower = trimmed.toLowerCase();
-  if (Object.hasOwn(COLORS, lower)) return lower as FaceColorKey;
-  if (HEX_COLOR_RE.test(trimmed)) {
-    const upper = trimmed.toUpperCase();
-    const expanded = upper.length === 4
-      ? `#${upper[1]}${upper[1]}${upper[2]}${upper[2]}${upper[3]}${upper[3]}`
-      : upper;
-    return HEX_TO_COLOR_KEY[expanded] ?? null;
-  }
-  return null;
-}
-
-/** True when a main bot's stored face color is neutral/legacy default and should follow theme foreground ink. */
-export function isNeutralMainFaceColor(color: string): boolean {
-  const trimmed = color.trim().toLowerCase();
-  return trimmed === "" || trimmed === "zinc" || trimmed === "#0169cc" || trimmed === COLORS.zinc.hex.toLowerCase();
-}
+export { COLOR_IDS, COLORS, resolveBotColor, type FaceColorKey, type ResolvedBotColor } from "./engine/colors.ts";
 
 export const BOT_AVATAR_CROPS = ["circle", "rounded", "square"] as const;
 export type BotAvatarCrop = (typeof BOT_AVATAR_CROPS)[number];
@@ -319,7 +238,7 @@ export const DEFAULT_FACE: BotFace = { shape: "squircle", color: "zinc", goat: f
 export function faceFromId(id: string): BotFace {
   let hash = 2166136261;
   for (let i = 0; i < id.length; i++) hash = Math.imul(hash ^ id.charCodeAt(i), 16777619);
-  const shapes = Object.keys(SHAPES), colors = Object.keys(COLORS);
+  const shapes = Object.keys(SHAPES), colors = COLOR_IDS;
   const n = hash >>> 0;
   const shape = shapes[n % shapes.length];
   const color = colors[Math.floor(n / shapes.length) % colors.length];

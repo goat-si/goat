@@ -279,6 +279,9 @@ pub(crate) fn parse_thread_card_summary(obj: &Map<String, Value>) -> Option<Thre
             .and_then(Value::as_bool)
             .unwrap_or(false);
 
+    let open_asks = obj.get("openAsks").and_then(Value::as_i64).unwrap_or(0);
+    let unread = obj.get("unread").and_then(Value::as_bool).unwrap_or(false);
+    let unread_count = i32::try_from(open_asks.max(i64::from(unread))).unwrap_or(i32::MAX);
     let active_run_started_at_ms = parse_started_at_ms(obj);
     let latest_answer = non_empty_str(
         obj.get("latestAnswerExcerpt")
@@ -293,6 +296,7 @@ pub(crate) fn parse_thread_card_summary(obj: &Map<String, Value>) -> Option<Thre
         is_running,
         needs_attention,
         is_usage_limit,
+        unread_count,
         active_run_started_at_ms,
         latest_answer,
     })
