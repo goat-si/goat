@@ -1,0 +1,14 @@
+{
+  "providers.sidebar.addCustomProvider": "Adicionar provedor personalizado",
+  "providers.sidebar.addPill": "+ Adicionar",
+  "providers.sidebar.addQuery": "Adicionar “{query}”",
+  "providers.sidebar.availableToAdd": "Disponíveis para adicionar",
+  "providers.sidebar.checkAll": "Verificar todos os provedores novamente",
+  "providers.sidebar.checkFailed": "Falha na verificação",
+  "providers.sidebar.checkedAgo": "Verificado {ago}",
+  "providers.sidebar.clearSearch": "Limpar busca",
+  "providers.sidebar.customProvider": "Provedor personalizado",
+  "providers.sidebar.noMatch": "Nenhum provedor correspondente.",
+  "providers.sidebar.search": "Buscar provedores",
+  "providers.sidebar.title": "Provedores"
+}

@@ -1,0 +1,14 @@
+{
+  "providers.sidebar.addCustomProvider": "Add custom provider",
+  "providers.sidebar.addPill": "+ Add",
+  "providers.sidebar.addQuery": "Add “{query}”",
+  "providers.sidebar.availableToAdd": "Available to add",
+  "providers.sidebar.checkAll": "Check all providers again",
+  "providers.sidebar.checkFailed": "Check failed",
+  "providers.sidebar.checkedAgo": "Checked {ago}",
+  "providers.sidebar.clearSearch": "Clear search",
+  "providers.sidebar.customProvider": "Custom provider",
+  "providers.sidebar.noMatch": "No matching providers.",
+  "providers.sidebar.search": "Search providers",
+  "providers.sidebar.title": "Providers"
+}

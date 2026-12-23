@@ -1,0 +1,7 @@
+{
+  "providers.repair.cantStart": "{name} ne peut pas démarrer.",
+  "providers.repair.cantStartReason": "{name} ne peut pas démarrer : {reason}",
+  "providers.repair.reinstallManual": "Réinstallez {name} sur {thisMachine}, puis revérifiez.",
+  "providers.repair.reinstallNote": "La réinstallation conserve vos paramètres et votre compte. Elle prend environ une minute.",
+  "providers.repair.showFailure": "Afficher ce qui a échoué"
+}
