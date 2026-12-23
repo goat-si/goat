@@ -262,6 +262,8 @@ final class Build24IntegrationTests: XCTestCase {
         for _ in 0..<150 where !colors.contains(first) {
             // The fold closes itself while there is nothing in it, which is so until the threads are listed.
             model.isBotsFoldExpanded = true
+            // macOS 26 can leave the list resting a little scrolled, with the first bot behind the header.
+            screen.scrollToTop()
             screen.turn()
             colors = screen.drawn([first, second])
             // discipline-allow: test-fixed-sleep bounded poll that lets SwiftUI run; the condition is checked every round
@@ -274,6 +276,21 @@ final class Build24IntegrationTests: XCTestCase {
 
 #if os(macOS)
 extension Build24Window {
+    /// Puts every scroll view of the screen at its start.
+    func scrollToTop() {
+        var views = [window.contentView].compactMap { $0 }
+        while let view = views.popLast() {
+            views += view.subviews
+            guard let scroll = view as? NSScrollView else { continue }
+            let clip = scroll.contentView
+            let far = clip.isFlipped ? -100_000.0 : 100_000.0
+            let start = clip.constrainBoundsRect(CGRect(origin: CGPoint(x: clip.bounds.minX, y: far), size: clip.bounds.size)).origin
+            guard start != clip.bounds.origin else { continue }
+            clip.scroll(to: start)
+            scroll.reflectScrolledClipView(clip)
+        }
+    }
+
     /// The colors ("#rrggbb") that fill at least a few points of the window.
     func drawn(_ colors: [String]) -> Set<String> {
         guard let view = window.contentView, let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return [] }
