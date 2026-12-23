@@ -32,6 +32,8 @@ goat2-host-assets.workspace = true
 goat2-host-checkpoint.workspace = true
 goat2-host-core.workspace = true
 goat2-host-cua.workspace = true
+# The Android companion phones paired phones serve (ws::phone::android_bridge).
+goat2-host-device.workspace = true
 goat2-host-diagnostics.workspace = true
 goat2-host-engines.workspace = true
 goat2-host-forge.workspace = true

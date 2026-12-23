@@ -186,6 +186,8 @@ impl DeviceService {
     }
 
     pub(super) fn stop_media(&self) {
+        #[cfg(feature = "native-rust-ios")]
+        self.close_android_bridges();
         let _ = self.media_stop_tx.send(true);
         self.media_revocations
             .send_modify(|n| *n = n.wrapping_add(1));
@@ -431,6 +433,8 @@ impl DeviceService {
         let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         let prev = guard.state.clone();
         let mut next = update(&prev, &mut guard.discovery_details);
+        #[cfg(feature = "native-rust-ios")]
+        service_android_bridge::overlay_android_bridges(&mut next, &guard.android_bridge_rows);
         overlay_paused_devices(&mut next, &guard.paused_devices);
         // A physical Android transport that leaves discovery ends every grant in flight for it: a
         // grant waiting on adb must not land on the phone once it reconnects.

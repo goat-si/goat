@@ -67,11 +67,15 @@ impl Goat2PhoneEngine {
                         })
                         .map(|d| d.device_id.clone())
                 };
-                let current = self
-                    .adapter
-                    .try_list_devices()
-                    .await
-                    .map_err(|err| map_bind_adapter_error(&err))?;
+                // A companion phone is bound without starting the USB and simulator sidecar.
+                let current = match self.adapter.companion_device(explicit).await {
+                    Some(companion) => vec![companion],
+                    None => self
+                        .adapter
+                        .try_list_devices()
+                        .await
+                        .map_err(|err| map_bind_adapter_error(&err))?,
+                };
                 if let Some(matched_id) = match_candidate(&current) {
                     (matched_id, Some(current))
                 } else {

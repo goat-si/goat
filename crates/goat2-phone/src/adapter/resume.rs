@@ -281,7 +281,7 @@ impl Goat2PhoneAdapter {
         {
             self.engine.resume_if_present(device_id).await?;
         }
-        if self.has_active_sidecar().await {
+        if !self.engine.is_companion(device_id).await && self.has_active_sidecar().await {
             match self.sidecar.resume(device_id).await {
                 Ok(_) | Err(PhoneError::DeviceNotFound(_)) => {}
                 Err(err) => return Err(err),

@@ -1,0 +1,647 @@
+//! Android companion phones in `DeviceService`: connecting, the device row, a person's control choice,
+//! pause and revoke, and the phone's notifications. No USB and no adb.
+
+use goat2_phone::{
+    CompanionDriverRegistrar, DeviceDescriptor, Orientation, PhoneGuardToggles, Platform,
+};
+
+use super::android_bridge_client::{BridgeError, FenceLevel, FenceMark, FrameSink, FrameStream};
+use super::android_bridge_driver::AndroidBridgeDriver;
+use super::android_bridge_pairing::{
+    AcceptedAndroidBridge, AndroidBridgeInvite, AndroidBridgePeer, PairingStore, UpgradeProof,
+    is_android_bridge_id,
+};
+use super::android_bridge_protocol::{BridgeNotification, HealthResult, ReplyStatus};
+use super::android_bridge_replies::ReplyLedger;
+use super::android_bridge_session::{AndroidBridgeSession, AndroidNotificationReply};
+use super::*;
+
+/// The transport tag of a companion phone's device row.
+pub const ANDROID_BRIDGE_TRANSPORT: &str = "android_bridge";
+/// How often a quiet phone is asked whether it is still there.
+const HEARTBEAT: Duration = Duration::from_secs(20);
+const MAX_NAME_CHARS: usize = 80;
+
+pub(super) struct AndroidBridges {
+    pairings: PairingStore,
+    sessions: StdMutex<HashMap<String, Arc<AndroidBridgeSession>>>,
+    registrar: StdRwLock<Option<Arc<dyn CompanionDriverRegistrar>>>,
+    toggles: Arc<PhoneGuardToggles>,
+    /// The replies each phone was sent, kept while it is away.
+    replies: StdMutex<HashMap<String, ReplyLedger>>,
+    /// One phone connects, is replaced, leaves, is unpaired or gets another control choice at a time.
+    /// A connection reads its pairing and publishes itself under this lock, so it can not go ahead
+    /// with a pairing or a choice that a person took back meanwhile.
+    change: AsyncMutex<()>,
+}
+
+impl AndroidBridges {
+    pub(super) fn new(data_dir: &Path) -> Self {
+        Self {
+            pairings: PairingStore::load(data_dir),
+            sessions: StdMutex::new(HashMap::new()),
+            registrar: StdRwLock::new(None),
+            toggles: Arc::default(),
+            replies: StdMutex::new(HashMap::new()),
+            change: AsyncMutex::new(()),
+        }
+    }
+
+    pub(super) fn toggles(&self) -> Arc<PhoneGuardToggles> {
+        self.toggles.clone()
+    }
+
+    fn sessions(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<AndroidBridgeSession>>> {
+        self.sessions.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn session(&self, device_id: &str) -> Option<Arc<AndroidBridgeSession>> {
+        self.sessions().get(device_id).cloned()
+    }
+
+    fn replies(&self) -> std::sync::MutexGuard<'_, HashMap<String, ReplyLedger>> {
+        self.replies.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn registrar(&self) -> Option<Arc<dyn CompanionDriverRegistrar>> {
+        self.registrar
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+}
+
+/// Ends the connection when the task that serves it goes away.
+struct CloseOnDrop(Arc<AndroidBridgeSession>);
+
+impl Drop for CloseOnDrop {
+    fn drop(&mut self) {
+        self.0.close();
+    }
+}
+
+struct AbortTask(AbortHandle);
+
+impl Drop for AbortTask {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+fn bridge_error(err: &BridgeError) -> DeviceError {
+    let message = if err.maybe_sent {
+        "The companion phone may have done this, but its answer did not arrive. Look at the phone before trying again."
+    } else {
+        "The companion phone did not do this."
+    };
+    DeviceError::operation_failed("companion phone", err.code.clone(), message, err.retryable)
+}
+
+fn plain_name(raw: &str, fallback: &str) -> String {
+    let name: String = raw
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_NAME_CHARS)
+        .collect();
+    let name = name.trim();
+    if name.is_empty() { fallback } else { name }.to_owned()
+}
+
+fn row_of(device_id: &str, health: &HealthResult) -> DeviceSummary {
+    DeviceSummary {
+        host_id: LOCAL_DEVICE_HOST_ID.to_owned(),
+        id: device_id.to_owned(),
+        platform: DevicePlatform::Android,
+        name: plain_name(&health.model, "Android phone"),
+        version: plain_name(&health.os_version, "unknown"),
+        booted: true,
+        physical: true,
+        transport: Some(ANDROID_BRIDGE_TRANSPORT.to_owned()),
+        paused: None,
+        allow_control: Some(false),
+        locked: health.locked,
+        wait_auth: None,
+    }
+}
+
+/// Puts the connected companion phones back into a state built from an adb or hub listing, which
+/// never names them.
+pub(super) fn overlay_android_bridges(next: &mut DeviceServiceState, rows: &[DeviceSummary]) {
+    next.devices.retain(|d| !is_android_bridge_id(&d.id));
+    if next.host_status != DeviceHostStatus::Disabled {
+        next.devices.extend(rows.iter().cloned());
+    }
+}
+
+impl DeviceService {
+    /// A code that lets one Android companion app connect to this host. `endpoint` is the address
+    /// the app dials (`wss://`, or `ws://` to 127.0.0.1); without one, this host's local server.
+    pub fn pair_android_bridge(
+        &self,
+        endpoint: Option<&str>,
+    ) -> Result<AndroidBridgeInvite, DeviceError> {
+        self.require_bridge_support()?;
+        let local = self.local_host_base_url();
+        let endpoint = match (endpoint, &local) {
+            (Some(endpoint), _) => endpoint.to_owned(),
+            (None, Some(base)) => base.replacen("http", "ws", 1),
+            (None, None) => {
+                return Err(DeviceError::invalid_input(
+                    "Name the address the companion app should dial.",
+                ));
+            }
+        };
+        self.android_bridges.pairings.issue(&endpoint)
+    }
+
+    fn require_bridge_support(&self) -> Result<(), DeviceError> {
+        if self.is_enabled_and_active() {
+            return Ok(());
+        }
+        Err(DeviceError::permission_denied(
+            "device_support_disabled",
+            "Device support is off on this machine.",
+        ))
+    }
+
+    /// Checks a connection request of a companion app. `None` refuses it.
+    pub fn accept_android_bridge(
+        &self,
+        proof: UpgradeProof<'_>,
+        peer: &AndroidBridgePeer,
+    ) -> Option<AcceptedAndroidBridge> {
+        self.require_bridge_support().ok()?;
+        self.android_bridges.pairings.accept(proof, peer)
+    }
+
+    /// Serves an accepted connection until it ends, the phone revokes it, or `cancelled` completes.
+    pub async fn serve_android_bridge(
+        self: &Arc<Self>,
+        accepted: AcceptedAndroidBridge,
+        (sink, stream): (FrameSink, FrameStream),
+        cancelled: impl std::future::Future<Output = ()> + Send,
+    ) {
+        let id = accepted.device_id;
+        let replies = self
+            .android_bridges
+            .replies()
+            .entry(id.clone())
+            .or_default()
+            .clone();
+        let session = Arc::new(AndroidBridgeSession::start(
+            sink,
+            stream,
+            self.android_bridges.toggles(),
+            replies,
+        ));
+        let _close = CloseOnDrop(session.clone());
+        tokio::pin!(cancelled);
+        let connected = tokio::select! {
+            done = self.connect_android_bridge(&id, &session) => done,
+            () = &mut cancelled => false,
+        };
+        if connected {
+            let _heartbeat = AbortTask(tokio::spawn(heartbeat(session.clone())).abort_handle());
+            tokio::select! {
+                () = self.follow_android_bridge(&id, &session) => {}
+                () = &mut cancelled => {}
+            }
+        }
+        session.close();
+        self.disconnect_android_bridge(&id, &session).await;
+    }
+
+    /// Greets the phone and publishes it. False when it is not usable.
+    async fn connect_android_bridge(&self, id: &str, session: &Arc<AndroidBridgeSession>) -> bool {
+        let health = match session.health().await {
+            Ok(health) => health,
+            Err(err) => {
+                tracing::info!(device = %id, code = %err.code, "companion phone refused");
+                return false;
+            }
+        };
+        if health.revoked {
+            self.forget_android_bridge(id).await;
+            return false;
+        }
+        let bridges = &self.android_bridges;
+        let _change = bridges.change.lock().await;
+        // Support may have been turned off, or the pairing removed, while the phone answered.
+        let Some(allowed) = bridges.pairings.control(id) else {
+            return false;
+        };
+        let row = row_of(id, &health);
+        let paused = {
+            let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            if guard.shutting_down || !guard.config.enable_device_support {
+                return false;
+            }
+            if let Some(old) = bridges.sessions().insert(id.to_owned(), session.clone()) {
+                old.close();
+            }
+            guard.android_bridge_rows.retain(|d| d.id != id);
+            guard.android_bridge_rows.push(row.clone());
+            let key = (LOCAL_DEVICE_HOST_ID.to_owned(), id.to_owned());
+            if allowed {
+                guard
+                    .android_control_grants
+                    .insert(key.clone(), Some(bridge_identity(id)));
+            }
+            guard.paused_devices.contains(&key)
+        };
+        // A pause a person made here while the phone was away still holds.
+        if paused {
+            session.raise_pause();
+        }
+        self.publish(true, |cur, _| cur.clone());
+        if let Some(registrar) = bridges.registrar() {
+            register(&*registrar, &row, session).await;
+        }
+        tracing::info!(device = %id, "companion phone connected");
+        true
+    }
+
+    /// Follows what the phone says about itself. The session's own fence is already up when this
+    /// runs; here the rest of the host learns about it.
+    async fn follow_android_bridge(&self, id: &str, session: &AndroidBridgeSession) {
+        let mut seen = FenceMark::START;
+        loop {
+            seen = session.level_changed(seen).await;
+            match seen.level {
+                FenceLevel::Open => {}
+                // Already resumed again: nothing to record.
+                FenceLevel::Paused if session.level() != FenceLevel::Paused => {}
+                FenceLevel::Paused => {
+                    if let Err(err) = self.pause_device(None, id).await {
+                        tracing::warn!(device = %id, reason = %err.reason, "companion phone pause was not recorded");
+                    }
+                }
+                FenceLevel::Revoked => {
+                    self.forget_android_bridge(id).await;
+                    return;
+                }
+                FenceLevel::Closed => return,
+            }
+        }
+    }
+
+    async fn disconnect_android_bridge(&self, id: &str, session: &Arc<AndroidBridgeSession>) {
+        let bridges = &self.android_bridges;
+        let _change = bridges.change.lock().await;
+        {
+            // Lock order: the service state first, then the sessions, as in connecting.
+            let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            let mut sessions = bridges.sessions();
+            if !sessions.get(id).is_some_and(|s| Arc::ptr_eq(s, session)) {
+                return;
+            }
+            sessions.remove(id);
+            guard.android_bridge_rows.retain(|d| d.id != id);
+            guard
+                .android_control_grants
+                .remove(&(LOCAL_DEVICE_HOST_ID.to_owned(), id.to_owned()));
+        }
+        if let Some(registrar) = bridges.registrar() {
+            registrar.unregister_companion(id).await;
+        }
+        self.publish(true, |cur, _| cur.clone());
+        tracing::info!(device = %id, "companion phone disconnected");
+    }
+
+    /// Ends the pairing: the phone cannot connect again until a person pairs it again.
+    async fn forget_android_bridge(&self, id: &str) {
+        let _change = self.android_bridges.change.lock().await;
+        self.android_bridges.replies().remove(id);
+        if let Err(err) = self.android_bridges.pairings.remove(id) {
+            tracing::warn!(device = %id, reason = %err.reason, "a revoked companion phone is still on disk");
+        }
+        self.end_bridge_control(id).await;
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .paused_devices
+            .remove(&(LOCAL_DEVICE_HOST_ID.to_owned(), id.to_owned()));
+    }
+
+    async fn end_bridge_control(&self, id: &str) {
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .android_control_grants
+            .remove(&(LOCAL_DEVICE_HOST_ID.to_owned(), id.to_owned()));
+        self.publish(false, |cur, _| cur.clone());
+        self.revoke_phone_control(&[id.to_owned()]).await;
+    }
+
+    /// A person removes a companion phone. The phone is told when it is connected.
+    pub async fn unpair_android_bridge(&self, device_id: &str) -> Result<(), DeviceError> {
+        let bridges = &self.android_bridges;
+        if let Some(session) = bridges.session(device_id) {
+            session.set_live_epoch(None);
+        }
+        let (session, known, removed) = {
+            let _change = bridges.change.lock().await;
+            let session = bridges.session(device_id);
+            let known = bridges.pairings.control(device_id).is_some();
+            let removed = bridges.pairings.remove(device_id);
+            bridges.replies().remove(device_id);
+            self.end_bridge_control(device_id).await;
+            (session, known, removed)
+        };
+        if let Some(session) = session {
+            let _ = session.send_revoke_all().await;
+            session.close();
+        }
+        if !known {
+            return Err(DeviceError::not_found(LOCAL_DEVICE_HOST_ID, device_id));
+        }
+        removed.map(|_| ())
+    }
+
+    /// Where companion phones' drivers go. Phones that connected earlier are handed over at once.
+    pub async fn attach_companion_registrar(&self, registrar: Arc<dyn CompanionDriverRegistrar>) {
+        let bridges = &self.android_bridges;
+        let _change = bridges.change.lock().await;
+        *bridges.registrar.write().unwrap_or_else(|p| p.into_inner()) = Some(registrar.clone());
+        let rows = self
+            .inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .android_bridge_rows
+            .clone();
+        for row in rows {
+            if let Some(session) = bridges.session(&row.id) {
+                register(&*registrar, &row, &session).await;
+            }
+        }
+    }
+
+    pub(super) fn is_android_bridge(&self, device_id: &str) -> bool {
+        is_android_bridge_id(device_id)
+    }
+
+    /// Ends every connection (device support off, shutdown). The rows leave with the next publish.
+    pub(super) fn close_android_bridges(&self) {
+        let sessions: Vec<_> = self.android_bridges.sessions().values().cloned().collect();
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .android_bridge_rows
+            .clear();
+        for session in sessions {
+            session.close();
+        }
+    }
+
+    /// A person turned agent control of a companion phone on or off. The choice stays with the
+    /// pairing, so it holds when the phone connects again. It never touches a USB phone's grant.
+    pub(super) async fn set_android_bridge_control(
+        &self,
+        device_id: &str,
+        allow: bool,
+    ) -> Result<DeviceServiceState, DeviceError> {
+        self.require_bridge_support()?;
+        if !allow && let Some(session) = self.android_bridges.session(device_id) {
+            session.set_live_epoch(None);
+        }
+        let _change = self.android_bridges.change.lock().await;
+        if !allow {
+            // Nothing already waiting goes out, whether or not the choice can be saved.
+            if let Some(session) = self.android_bridges.session(device_id) {
+                session.set_live_epoch(None);
+            }
+            self.end_bridge_control(device_id).await;
+        }
+        self.android_bridges
+            .pairings
+            .set_control(device_id, allow)?;
+        if allow {
+            let connected = self.android_bridges.session(device_id).is_some();
+            if connected {
+                self.inner
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .android_control_grants
+                    .insert(
+                        (LOCAL_DEVICE_HOST_ID.to_owned(), device_id.to_owned()),
+                        Some(bridge_identity(device_id)),
+                    );
+            }
+        }
+        Ok(self.publish(false, |cur, _| cur.clone()))
+    }
+
+    /// Raises the phone's fence for a pause made here, before anything else of the pause runs.
+    /// Returns the session to tell, when the phone does not know yet.
+    pub(super) fn raise_android_bridge_pause(
+        &self,
+        device_id: &str,
+    ) -> Option<Arc<AndroidBridgeSession>> {
+        let session = self.android_bridges.session(device_id)?;
+        let phone_knows = session.level() != FenceLevel::Open;
+        if !phone_knows {
+            session.raise_pause();
+        }
+        (!phone_knows).then_some(session)
+    }
+
+    /// Asks a connected companion phone to resume before the host does. A pause pressed on the
+    /// phone can only be lifted there; the phone then refuses and it stays paused here as well.
+    pub(super) async fn resume_android_bridge(&self, device_id: &str) -> Result<(), DeviceError> {
+        let Some(session) = self.android_bridges.session(device_id) else {
+            return Ok(());
+        };
+        session.resume().await.map_err(|err| {
+            if err.code == "paused" {
+                DeviceError::operation_failed(
+                    "resume device",
+                    "paused_on_phone",
+                    "The pause was made on the phone. Resume it in the companion app first.",
+                    false,
+                )
+            } else {
+                bridge_error(&err)
+            }
+        })
+    }
+
+    /// The device session of a companion phone, or `None` for any other device.
+    pub(super) async fn open_android_bridge(
+        &self,
+        input: &DeviceOpenInput,
+    ) -> Option<Result<DeviceSession, DeviceError>> {
+        if !is_android_bridge_id(&input.device_id) {
+            return None;
+        }
+        if self.android_bridges.session(&input.device_id).is_none() {
+            return Some(Err(DeviceError::not_found(
+                LOCAL_DEVICE_HOST_ID,
+                &input.device_id,
+            )));
+        }
+        let session = DeviceSession {
+            thread_id: input.thread_id.clone(),
+            host_id: LOCAL_DEVICE_HOST_ID.to_owned(),
+            device_id: input.device_id.clone(),
+            platform: DevicePlatform::Android,
+            opened_at: crate::util::now_rfc3339(),
+        };
+        Some(self.register_session(LOCAL_DEVICE_HOST_ID, session).await)
+    }
+
+    /// The latest picture of a companion phone as a bare JPEG.
+    pub(super) async fn android_bridge_picture(
+        &self,
+        device_id: &str,
+    ) -> Result<(u32, u32, Vec<u8>), DeviceError> {
+        self.bridge_session(device_id)?
+            .screenshot()
+            .await
+            .map_err(|e| bridge_error(&e))
+    }
+
+    fn bridge_session(&self, device_id: &str) -> Result<Arc<AndroidBridgeSession>, DeviceError> {
+        self.require_bridge_support()?;
+        self.android_bridges
+            .session(device_id)
+            .ok_or_else(|| DeviceError::not_found(LOCAL_DEVICE_HOST_ID, device_id))
+    }
+
+    /// What every notification call of an agent needs: agents may use devices in this project, the
+    /// thread opened this phone, and neither a pause nor an emergency stop is on.
+    async fn admit_bridge_thread(
+        &self,
+        thread_id: &str,
+        project_id: Option<&str>,
+        device_id: &str,
+    ) -> Result<Arc<AndroidBridgeSession>, DeviceError> {
+        let session = self.bridge_session(device_id)?;
+        let denied =
+            |reason: &str, message: &str| Err(DeviceError::permission_denied(reason, message));
+        if !self.agent_access_allowed_for(project_id).await {
+            return denied(
+                "device_agent_access_disabled",
+                "Agent device access is off for this thread.",
+            );
+        }
+        let state = self.state().await;
+        let opened = state
+            .sessions
+            .iter()
+            .any(|s| s.thread_id == thread_id && s.device_id == device_id);
+        if !opened {
+            return denied("device_not_open", "Open this phone with device.open first.");
+        }
+        let paused = state
+            .devices
+            .iter()
+            .any(|d| d.id == device_id && d.paused == Some(true));
+        let stopped = self
+            .phone_bridge()
+            .is_some_and(|b| b.is_emergency_stopped() || b.is_device_stopped(device_id));
+        if paused || stopped || session.level() != FenceLevel::Open {
+            return denied("device_paused", "This phone is paused.");
+        }
+        Ok(session)
+    }
+
+    /// The notifications of a companion phone, for a thread that opened it.
+    pub async fn android_bridge_notifications(
+        &self,
+        thread_id: &str,
+        project_id: Option<&str>,
+        device_id: &str,
+    ) -> Result<Vec<BridgeNotification>, DeviceError> {
+        let session = self
+            .admit_bridge_thread(thread_id, project_id, device_id)
+            .await?;
+        session.notifications().await.map_err(|e| bridge_error(&e))
+    }
+
+    /// Replies to a notification of a companion phone. It needs what a tap needs: control turned on
+    /// by a person and this thread's own control lease from the phone engine, which fences the reply.
+    pub async fn android_bridge_notification_reply(
+        &self,
+        thread_id: &str,
+        project_id: Option<&str>,
+        device_id: &str,
+        reply: AndroidNotificationReply,
+    ) -> Result<ReplyStatus, DeviceError> {
+        let session = self
+            .admit_bridge_thread(thread_id, project_id, device_id)
+            .await?;
+        let allowed = self
+            .inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .android_control_grants
+            .contains_key(&(LOCAL_DEVICE_HOST_ID.to_owned(), device_id.to_owned()));
+        if !allowed {
+            return Err(DeviceError::permission_denied(
+                "control_disabled",
+                "This phone is read-only. Turn on control in the Device panel first.",
+            ));
+        }
+        let lease = match self.phone_bridge() {
+            Some(bridge) => bridge.admit_control(device_id, thread_id).await,
+            None => Err("phone_engine_unavailable"),
+        };
+        let epoch = lease.map_err(|code| {
+            DeviceError::permission_denied(
+                code,
+                "This thread does not control the phone right now. Claim control first.",
+            )
+        })?;
+        session
+            .reply(reply, epoch)
+            .await
+            .map_err(|e| bridge_error(&e))
+    }
+}
+
+/// Stands where an adb phone has its hardware serial, so a revoke of an adb phone reads a companion
+/// phone as a different one.
+fn bridge_identity(device_id: &str) -> String {
+    format!("android-bridge:{device_id}")
+}
+
+async fn register(
+    registrar: &dyn CompanionDriverRegistrar,
+    row: &DeviceSummary,
+    session: &Arc<AndroidBridgeSession>,
+) {
+    let descriptor = DeviceDescriptor {
+        device_id: row.id.clone(),
+        host_id: LOCAL_DEVICE_HOST_ID.to_owned(),
+        platform: Platform::PhysicalAndroid,
+        name: row.name.clone(),
+        os_version: row.version.clone(),
+        transport: ANDROID_BRIDGE_TRANSPORT.to_owned(),
+        locked: row.locked,
+        orientation: Orientation::Portrait,
+        scale_factor: 1.0,
+        scale_factor_estimated: true,
+    };
+    let driver = AndroidBridgeDriver::new(descriptor.clone(), session.clone());
+    registrar
+        .register_companion(descriptor, Arc::new(driver))
+        .await;
+}
+
+/// Ends the connection when the phone stops answering.
+async fn heartbeat(session: Arc<AndroidBridgeSession>) {
+    loop {
+        tokio::time::sleep(HEARTBEAT).await;
+        match session.health().await {
+            Err(err) if err.code != "busy" => {
+                session.close();
+                return;
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "android_bridge_service_tests.rs"]
+mod tests;

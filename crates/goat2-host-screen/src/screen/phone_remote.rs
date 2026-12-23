@@ -334,6 +334,23 @@ impl PhoneEngine for RoutingPhoneEngine {
         self.local.as_ref().and_then(|local| local.wait_auths())
     }
 
+    fn companion_registrar(&self) -> Option<Arc<dyn goat2_phone::CompanionDriverRegistrar>> {
+        self.local
+            .as_ref()
+            .and_then(|local| local.companion_registrar())
+    }
+
+    async fn admit_companion_control(
+        &self,
+        device_id: &str,
+        thread_id: &str,
+    ) -> Result<u64, &'static str> {
+        match self.local.as_ref() {
+            Some(local) => local.admit_companion_control(device_id, thread_id).await,
+            None => Err("phone_engine_unavailable"),
+        }
+    }
+
     fn note_human_input(
         &self,
         device_id: &str,

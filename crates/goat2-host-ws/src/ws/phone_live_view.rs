@@ -119,6 +119,8 @@ pub struct PhoneServices {
     /// injected in tests). Used for phone Connectors OAuth redirect URI resolution and scoped
     /// phone device preview proxying; never exposes `HttpGuard` or CORS onto the phone router.
     pub host_bound_port: Option<u16>,
+    /// The device service that Android companion apps connect to over this router.
+    pub devices: Option<Arc<goat2_host_device::DeviceService>>,
 }
 
 /// This host's [MeshHello] carried inside [HostFrame::PhoneHello].

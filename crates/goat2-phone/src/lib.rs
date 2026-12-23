@@ -14,6 +14,7 @@ mod adapter_input_tests;
 pub mod adb_addr;
 mod batch;
 pub mod chunked_typing;
+mod companion;
 mod cover;
 mod engine;
 #[cfg(test)]
@@ -64,6 +65,7 @@ pub use adapter::{
     select_preferred_device_id,
 };
 pub use adb_addr::{resolve_adb_server_addr, resolve_adb_server_addr_from};
+pub use companion::CompanionDriverRegistrar;
 pub use cover::CoverRecheck;
 pub use engine::{CommandEngine, MockPhoneDriver, default_sidecar_capabilities};
 pub use guards::{

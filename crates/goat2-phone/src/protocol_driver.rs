@@ -449,6 +449,32 @@ pub trait PhoneDriver: Send + Sync {
         ))
     }
 
+    /// [Self::fill_secret] into the field `ref_id` of `snapshot_id`. A driver whose device can hold
+    /// more than one field must check that field itself; the default ignores the ref.
+    async fn fill_secret_at(
+        &self,
+        device_id: &str,
+        mode: FillSecretMode,
+        snapshot_id: &SnapshotId,
+        _ref_id: Option<&str>,
+        secret: &SecretValue,
+        control_epoch: u64,
+    ) -> Result<ActionEffect, PhoneError> {
+        self.fill_secret(device_id, mode, snapshot_id, secret, control_epoch)
+            .await
+    }
+
+    /// The control epoch input may carry from now on (`None`: no input at all). The engine calls it
+    /// in the critical section that changes the epoch, so a driver that waits before it writes can
+    /// compare the epoch once more and drop input whose lease ended meanwhile. Must not block.
+    fn fence_control(&self, _device_id: &str, _live_epoch: Option<u64>) {}
+
+    /// The current screen as an encoded PNG or JPEG, for an observation that asked for one.
+    /// `None`: this driver takes no pictures, or the screen must not be shown.
+    async fn capture_screen_image(&self, _device_id: &str) -> Result<Option<Vec<u8>>, PhoneError> {
+        Ok(None)
+    }
+
     async fn send_live_input(
         &self,
         _device_id: &str,

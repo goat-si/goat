@@ -1,0 +1,344 @@
+{
+  "protocol": "goat2-android-bridge/v1",
+  "path": "/android-bridge/v1",
+  "upgrade": {
+    "token": "b3BlbnNzbC1yYW5kLXRlc3QtdmVjdG9yLXRva2VuLTAx",
+    "deviceId": "install-7f3a",
+    "nonce": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+    "deviceProof": "bee6a9aa7f60f813436056a7a943b668e3b2016ccf23fa9b2bd356f8b3f39f04",
+    "hostProof": "f049a4034f14b05676b7473f9bb0f7330585421126db6f09e43b167f78e3cd0b"
+  },
+  "requests": [
+    {
+      "id": "1",
+      "op": "health",
+      "params": {}
+    },
+    {
+      "id": "2",
+      "op": "observe",
+      "params": {}
+    },
+    {
+      "id": "3",
+      "op": "screenshot",
+      "params": {}
+    },
+    {
+      "id": "4",
+      "op": "tap",
+      "params": {
+        "x": 140.0,
+        "y": 220.0,
+        "snapshotId": "s7"
+      }
+    },
+    {
+      "id": "5",
+      "op": "swipe",
+      "params": {
+        "x1": 10.0,
+        "y1": 900.0,
+        "x2": 10.0,
+        "y2": 200.5,
+        "durationMs": 300
+      }
+    },
+    {
+      "id": "6",
+      "op": "type",
+      "params": {
+        "text": "hello",
+        "vaultSecret": false,
+        "snapshotId": "s7",
+        "ref": "@e2"
+      }
+    },
+    {
+      "id": "7",
+      "op": "type",
+      "params": {
+        "text": "s3cret",
+        "vaultSecret": true,
+        "snapshotId": "s7",
+        "ref": "@e3"
+      }
+    },
+    {
+      "id": "8",
+      "op": "press",
+      "params": {
+        "key": "back"
+      }
+    },
+    {
+      "id": "9",
+      "op": "open_app",
+      "params": {
+        "packageName": "com.example.chat"
+      }
+    },
+    {
+      "id": "10",
+      "op": "notifications_list",
+      "params": {}
+    },
+    {
+      "id": "11",
+      "op": "notification_reply",
+      "params": {
+        "key": "0|com.example.chat|7",
+        "identityHash": "h1",
+        "text": "on my way",
+        "operationId": "op-1"
+      },
+      "operationId": "op-1"
+    },
+    {
+      "id": "12",
+      "op": "control_state",
+      "params": {
+        "action": "pause"
+      }
+    },
+    {
+      "id": "13",
+      "op": "control_state",
+      "params": {
+        "action": "resume"
+      }
+    },
+    {
+      "id": "14",
+      "op": "control_state",
+      "params": {
+        "action": "revoke_all"
+      }
+    }
+  ],
+  "responses": [
+    {
+      "op": "health",
+      "frame": {
+        "id": "1",
+        "ok": true,
+        "result": {
+          "protocol": "goat2-android-bridge/v1",
+          "deviceId": "install-7f3a",
+          "model": "Pixel 9",
+          "osVersion": "16",
+          "sdkInt": 36,
+          "appVersion": "0.1.0",
+          "paused": false,
+          "revoked": false,
+          "locked": false,
+          "accessibilityEnabled": true
+        }
+      }
+    },
+    {
+      "op": "observe",
+      "frame": {
+        "id": "2",
+        "ok": true,
+        "result": {
+          "snapshotId": "s7",
+          "packageName": "com.example.chat",
+          "width": 1080,
+          "height": 2400,
+          "orientation": "portrait",
+          "locked": false,
+          "secureScreen": false,
+          "activityName": "Main",
+          "nodes": [
+            {
+              "ref": "@e1",
+              "role": "button",
+              "text": "Send",
+              "bounds": {
+                "x": 100,
+                "y": 200,
+                "width": 80,
+                "height": 40
+              },
+              "enabled": true,
+              "editable": false,
+              "focused": false,
+              "passwordField": false,
+              "clickable": true
+            },
+            {
+              "ref": "@e3",
+              "role": "edit_text",
+              "bounds": {
+                "x": 100,
+                "y": 400,
+                "width": 600,
+                "height": 80
+              },
+              "enabled": true,
+              "editable": true,
+              "focused": false,
+              "passwordField": true
+            }
+          ]
+        }
+      }
+    },
+    {
+      "op": "screenshot",
+      "frame": {
+        "id": "3",
+        "ok": true,
+        "result": {
+          "secureScreen": false,
+          "mimeType": "image/jpeg",
+          "width": 1080,
+          "height": 2400,
+          "dataBase64": "/9j/"
+        }
+      }
+    },
+    {
+      "op": "screenshot",
+      "frame": {
+        "id": "3",
+        "ok": true,
+        "result": {
+          "secureScreen": true
+        }
+      }
+    },
+    {
+      "op": "notifications_list",
+      "frame": {
+        "id": "10",
+        "ok": true,
+        "result": {
+          "notifications": [
+            {
+              "key": "0|com.example.chat|7",
+              "identityHash": "h1",
+              "packageName": "com.example.chat",
+              "title": "Mina",
+              "text": "Where are you?",
+              "postedAtMs": 1766500000000,
+              "canReply": true
+            }
+          ]
+        }
+      }
+    },
+    {
+      "op": "notification_reply",
+      "frame": {
+        "id": "11",
+        "ok": true,
+        "result": {
+          "status": "sent",
+          "ack": "updated"
+        }
+      }
+    },
+    {
+      "op": "notification_reply",
+      "frame": {
+        "id": "11",
+        "ok": true,
+        "result": {
+          "status": "duplicate_suppressed"
+        }
+      }
+    },
+    {
+      "op": "control_state",
+      "frame": {
+        "id": "12",
+        "ok": true,
+        "result": {
+          "paused": true,
+          "revoked": false
+        }
+      }
+    }
+  ],
+  "refusals": [
+    {
+      "id": "4",
+      "ok": false,
+      "error": {
+        "code": "stale_snapshot",
+        "message": "screen changed",
+        "retryable": true
+      }
+    },
+    {
+      "id": "11",
+      "ok": false,
+      "error": {
+        "code": "conversation_changed",
+        "message": "another conversation",
+        "retryable": false
+      }
+    },
+    {
+      "id": "13",
+      "ok": false,
+      "error": {
+        "code": "paused",
+        "message": "paused on the phone",
+        "retryable": false
+      }
+    },
+    {
+      "id": "9",
+      "ok": false,
+      "error": {
+        "code": "busy",
+        "message": "too many requests",
+        "retryable": true
+      }
+    }
+  ],
+  "events": [
+    {
+      "event": "notification_posted",
+      "tsMs": 1766500000001,
+      "payload": {
+        "key": "0|com.example.chat|7",
+        "identityHash": "h2",
+        "packageName": "com.example.chat"
+      }
+    },
+    {
+      "event": "notification_removed",
+      "tsMs": 1766500000002,
+      "payload": {
+        "key": "0|com.example.chat|7"
+      }
+    },
+    {
+      "event": "paused",
+      "tsMs": 1766500000003,
+      "payload": {}
+    },
+    {
+      "event": "revoked",
+      "tsMs": 1766500000004,
+      "payload": {}
+    },
+    {
+      "event": "network_changed",
+      "tsMs": 1766500000005,
+      "payload": {}
+    },
+    {
+      "event": "service_state",
+      "tsMs": 1766500000006,
+      "payload": {
+        "paused": false,
+        "revoked": false
+      }
+    }
+  ]
+}

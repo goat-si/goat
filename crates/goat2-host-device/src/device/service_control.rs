@@ -10,6 +10,10 @@ impl DeviceService {
         device_id: &str,
     ) -> Result<DeviceServiceState, DeviceError> {
         let host = host_id.unwrap_or(LOCAL_DEVICE_HOST_ID).to_owned();
+        #[cfg(feature = "native-rust-ios")]
+        let companion = (host == LOCAL_DEVICE_HOST_ID)
+            .then(|| self.raise_android_bridge_pause(device_id))
+            .flatten();
         let target = {
             let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             let resolved_id = resolve_device_alias_locked(&guard, &host, device_id);
@@ -69,6 +73,13 @@ impl DeviceService {
                 {
                     bridge.pause_device(&paused_id).await;
                 }
+                // The phone hears about it last: this host already sends it nothing.
+                #[cfg(feature = "native-rust-ios")]
+                if let Some(companion) = companion {
+                    tokio::spawn(async move {
+                        let _ = companion.send_pause().await;
+                    });
+                }
                 return Ok(emitted);
             }
         };
@@ -105,6 +116,10 @@ impl DeviceService {
         device_id: &str,
     ) -> Result<DeviceServiceState, DeviceError> {
         let host = host_id.unwrap_or(LOCAL_DEVICE_HOST_ID).to_owned();
+        #[cfg(feature = "native-rust-ios")]
+        if host == LOCAL_DEVICE_HOST_ID {
+            self.resume_android_bridge(device_id).await?;
+        }
         let target = {
             let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             let resolved_id = resolve_device_alias_locked(&guard, &host, device_id);
@@ -235,6 +250,8 @@ impl DeviceService {
         host_id: Option<&str>,
         serial: &str,
     ) -> Result<DeviceServiceState, DeviceError> {
+        #[cfg(feature = "native-rust-ios")]
+        self.resume_android_bridge(serial).await?;
         let host = host_id.unwrap_or(LOCAL_DEVICE_HOST_ID).to_owned();
         let key = (host.clone(), serial.to_owned());
         {
@@ -280,6 +297,11 @@ impl DeviceService {
         observed_generation: u64,
     ) -> Result<DeviceServiceState, DeviceError> {
         let host = Self::ensure_local_host_id(host_id)?;
+        // Before anything adb: a companion phone has no serial that adb could ever identify.
+        #[cfg(feature = "native-rust-ios")]
+        if self.is_android_bridge(serial) {
+            return self.set_android_bridge_control(serial, allow_control).await;
+        }
         let check = |guard: &DeviceServiceInner| -> Result<(), DeviceError> {
             if guard.shutting_down || !guard.config.enable_device_support {
                 return Err(DeviceError::permission_denied(
@@ -478,6 +500,9 @@ impl DeviceService {
             let mut known = Vec::new();
             let mut unknown = Vec::new();
             for (key, hw) in &guard.android_control_grants {
+                if is_companion_phone(&key.1) {
+                    continue;
+                }
                 match hw {
                     Some(hw) => known.push((key.clone(), hw.clone())),
                     None => unknown.push(key.clone()),

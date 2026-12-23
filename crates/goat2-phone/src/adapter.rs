@@ -490,7 +490,12 @@ impl Goat2PhoneAdapter {
     }
 
     async fn use_sidecar_for(&self, device_id: &str) -> bool {
-        self.sidecar.is_attached_socket() || !self.engine.has_local_device(device_id).await
+        match self.engine.is_companion(device_id).await {
+            true => false,
+            false => {
+                self.sidecar.is_attached_socket() || !self.engine.has_local_device(device_id).await
+            }
+        }
     }
 
     /// Per-device evidence only. Missing metadata does not rule out video.
@@ -607,14 +612,21 @@ impl Goat2PhoneAdapter {
     /// local in-process drivers are registered, propagating sidecar provisioning/transport errors.
     pub async fn try_list_devices(&self) -> Result<Vec<DeviceDescriptor>, PhoneError> {
         let local = self.engine.list_devices().await;
-        if !local.is_empty() && !self.sidecar.is_attached_socket() {
+        if self.engine.has_in_process_device().await && !self.sidecar.is_attached_socket() {
             return Ok(local);
         }
-        let devices = self.sidecar.list_devices().await?;
+        let companions = self.engine.companion_devices().await;
+        let mut devices = match self.sidecar.list_devices().await {
+            Ok(devices) => devices,
+            // A companion phone stays usable when the sidecar cannot start.
+            Err(_) if !companions.is_empty() => return Ok(companions),
+            Err(err) => return Err(err),
+        };
         for dev in &devices {
             self.note_sidecar_device(&dev.device_id);
             self.note_device_platform(&dev.device_id, dev.platform);
         }
+        devices.extend(companions);
         Ok(devices)
     }
 
@@ -622,15 +634,16 @@ impl Goat2PhoneAdapter {
     /// local in-process drivers are registered.
     pub async fn list_devices(&self) -> Vec<DeviceDescriptor> {
         let local = self.engine.list_devices().await;
-        if !local.is_empty() && !self.sidecar.is_attached_socket() {
+        if self.engine.has_in_process_device().await && !self.sidecar.is_attached_socket() {
             return local;
         }
         match self.sidecar.list_devices().await {
-            Ok(devices) => {
+            Ok(mut devices) => {
                 for dev in &devices {
                     self.note_sidecar_device(&dev.device_id);
                     self.note_device_platform(&dev.device_id, dev.platform);
                 }
+                devices.extend(self.engine.companion_devices().await);
                 devices
             }
             Err(_) => local,
@@ -642,12 +655,24 @@ impl Goat2PhoneAdapter {
         if let Ok(id) = self.engine.default_device_id().await {
             return Ok(id);
         }
-        let devices = self.sidecar.list_devices().await?;
+        // A companion phone is the default only when nothing else is attached.
+        let companion = self
+            .engine
+            .companion_devices()
+            .await
+            .into_iter()
+            .next()
+            .map(|d| d.device_id);
+        let devices = match self.sidecar.list_devices().await {
+            Ok(devices) => devices,
+            Err(err) => return companion.ok_or(err),
+        };
         for dev in &devices {
             self.note_sidecar_device(&dev.device_id);
             self.note_device_platform(&dev.device_id, dev.platform);
         }
         select_preferred_device_id(&devices)
+            .or(companion)
             .ok_or_else(|| PhoneError::DeviceNotFound("no phone devices available".to_owned()))
     }
 
@@ -660,9 +685,7 @@ impl Goat2PhoneAdapter {
     pub async fn describe_summary(&self, device_id: Option<&str>) -> Value {
         let use_sidecar = match device_id {
             Some(id) => self.use_sidecar_for(id).await,
-            None => {
-                self.sidecar.is_attached_socket() || self.engine.list_devices().await.is_empty()
-            }
+            None => self.sidecar.is_attached_socket() || !self.engine.has_in_process_device().await,
         };
         if use_sidecar && let Ok(mut val) = self.sidecar.describe(device_id).await {
             if let Some(locks) = val.get("locks") {
@@ -731,6 +754,7 @@ mod actions;
 mod actions_batch;
 mod actions_secret;
 mod actions_surface;
+mod companion;
 mod config;
 mod foreground;
 mod gestures;

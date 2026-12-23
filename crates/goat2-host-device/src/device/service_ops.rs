@@ -202,6 +202,14 @@ impl DeviceService {
     ) -> Result<(LocalHostReady, DeviceSummary), DeviceError> {
         let host = Self::ensure_local_host_id(host_id)?;
         operations::validate_udid(device_id)?;
+        // The hub and adb never see a companion phone, so nothing here may start them for one.
+        if is_companion_phone(device_id) {
+            return Err(DeviceError::action_unavailable(
+                "action",
+                DevicePlatform::Android,
+                "companion_phone",
+            ));
+        }
         let ready = self.readiness(Some(host)).await?;
         let state = self.state().await;
         let resolved = self.resolve_device_alias(host, device_id);

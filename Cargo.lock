@@ -3457,6 +3457,7 @@ dependencies = [
  "goat2-host-checkpoint",
  "goat2-host-core",
  "goat2-host-cua",
+ "goat2-host-device",
  "goat2-host-diagnostics",
  "goat2-host-engines",
  "goat2-host-forge",

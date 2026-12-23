@@ -4,6 +4,20 @@
 
 pub mod agent;
 pub mod android_adb;
+#[cfg(feature = "native-rust-ios")]
+mod android_bridge_client;
+#[cfg(feature = "native-rust-ios")]
+mod android_bridge_driver;
+#[cfg(feature = "native-rust-ios")]
+mod android_bridge_http;
+#[cfg(feature = "native-rust-ios")]
+mod android_bridge_pairing;
+#[cfg(feature = "native-rust-ios")]
+mod android_bridge_protocol;
+#[cfg(feature = "native-rust-ios")]
+mod android_bridge_replies;
+#[cfg(feature = "native-rust-ios")]
+mod android_bridge_session;
 mod android_keep_awake;
 mod android_routes;
 pub mod android_tools;
@@ -50,6 +64,8 @@ pub(crate) mod warn_limit;
 // `DeviceService` methods, one `impl` block per theme; each part reaches the fields, imports and
 // helpers of this module through `use super::*`.
 mod service_absence;
+#[cfg(feature = "native-rust-ios")]
+mod service_android_bridge;
 mod service_build;
 mod service_control;
 mod service_emulator_identity;
@@ -61,7 +77,24 @@ mod service_sessions;
 mod service_state;
 
 pub use agent::physical_ios_recovery_hint;
+#[cfg(feature = "native-rust-ios")]
+pub use android_bridge_client::{
+    BridgeError, FrameSink, FrameStream, line_frames, websocket_frames,
+};
+#[cfg(feature = "native-rust-ios")]
+pub use android_bridge_http::accept_android_bridge;
+#[cfg(feature = "native-rust-ios")]
+pub use android_bridge_pairing::{
+    ANDROID_BRIDGE_PATH, AcceptedAndroidBridge, AndroidBridgeInvite, AndroidBridgePeer,
+    UpgradeProof,
+};
+#[cfg(feature = "native-rust-ios")]
+pub use android_bridge_protocol::{BridgeNotification, BridgeText, ReplyStatus};
+#[cfg(feature = "native-rust-ios")]
+pub use android_bridge_session::AndroidNotificationReply;
 pub use phone_relay::{AndroidAdbProbe, AndroidRead};
+#[cfg(feature = "native-rust-ios")]
+pub use service_android_bridge::ANDROID_BRIDGE_TRANSPORT;
 pub use settings_remote::PhysicalIosListError;
 pub use types::*;
 
@@ -241,6 +274,9 @@ struct DeviceServiceInner {
     /// Android serials whose grant discovery dropped (unplugged, or moved from USB to Wi-Fi): the phone
     /// engine's control of them is ended by the next [DeviceService::settle_android_grants].
     pending_android_revokes: Vec<String>,
+    /// The connected Android companion phones. They are in no adb or hub listing.
+    #[cfg(feature = "native-rust-ios")]
+    android_bridge_rows: Vec<DeviceSummary>,
     /// Phones and emulators with an open session that the last complete listings did not show
     /// (service_absence.rs), keyed by `(host_id, upper-case device id)`.
     missing_devices: HashMap<(String, String), service_absence::Absence>,
@@ -293,6 +329,11 @@ pub trait PhoneEngineBridge: Send + Sync {
     /// Clears only ephemeral transition pause state (never operator pause, human takeover, or
     /// emergency stop) after an emulator/simulator session closes or shuts down (#6793).
     async fn clear_ephemeral_pause(&self, _device_id: &str) {}
+    /// The control epoch `thread_id` holds on a companion phone, when the phone engine would let that
+    /// thread act on it right now. For host operations that are not phone commands.
+    async fn admit_control(&self, _device_id: &str, _thread_id: &str) -> Result<u64, &'static str> {
+        Err("phone_engine_unavailable")
+    }
 }
 
 /// Receives a person's tap (`false`) or typing (`true`) on a device from a live preview, so the
@@ -308,6 +349,8 @@ pub struct DeviceService {
     shared_phone_daemon: Option<Arc<crate::physical_ios::NativeDaemon>>,
     allow_usbmuxd_auto_poll: std::sync::atomic::AtomicBool,
     phone_guards: service_phone_guards::PhoneGuardState,
+    #[cfg(feature = "native-rust-ios")]
+    android_bridges: service_android_bridge::AndroidBridges,
     data_dir: PathBuf,
     local_host_base_url: StdMutex<Option<String>>,
     ui_token: String,
@@ -631,7 +674,8 @@ fn revoke_android_grants_locked(
     inner.android_control_generation = inner.android_control_generation.wrapping_add(1);
     let mut revoked = Vec::new();
     inner.android_control_grants.retain(|(h, s), hw| {
-        if h != host {
+        // A companion phone's grant has its own switch and never goes with an adb phone's.
+        if h != host || is_companion_phone(s) {
             return true;
         }
         let proven_other = s != serial
@@ -643,6 +687,17 @@ fn revoke_android_grants_locked(
         proven_other
     });
     revoked
+}
+
+/// Whether the id is an Android companion phone's, which has no adb serial and no adb identity.
+fn is_companion_phone(device_id: &str) -> bool {
+    #[cfg(feature = "native-rust-ios")]
+    return android_bridge_pairing::is_android_bridge_id(device_id);
+    #[cfg(not(feature = "native-rust-ios"))]
+    {
+        let _ = device_id;
+        false
+    }
 }
 
 /// Whether two adb serials name the same physical Android phone, judged from the serials alone: a
