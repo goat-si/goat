@@ -592,7 +592,7 @@ impl DirectCdpTabPort {
         if effecting && !matches!(op, "claim" | "keep") {
             super::ops_routes::prepare_attached(&handle, op).await;
         }
-        let result = super::ops::dispatch(&handle, op, request, upload_roots).await;
+        let result = Box::pin(super::ops::dispatch(&handle, op, request, upload_roots)).await;
         super::ops_live::settle_presence(leases, thread, tab_id, op, &result);
         if let Some(lease_id) = agent_lease {
             let _ = leases.renew(thread, tab_id, lease_id, thread, None);
