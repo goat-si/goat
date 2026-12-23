@@ -109,7 +109,10 @@ impl Host {
         crate::worktree::cleanup_run::start_schedule(self);
         self.inner.secrets.memory().start_background();
         match self.mcp_tools() {
-            Ok(tools) => self.inner.mcp.remote_mcp().start_if_enabled(tools),
+            Ok(tools) => {
+                tools.resume_thread_moves();
+                self.inner.mcp.remote_mcp().start_if_enabled(tools);
+            }
             Err(_) => {
                 tracing::warn!("remote MCP tunnel not started: no MCP tool surface installed")
             }

@@ -45,7 +45,7 @@ impl Providers {
             });
         }
         let health = {
-            let state = self.state.lock().expect("providers");
+            let state = self.locked();
             let auth =
                 (state.probes.get(instance_id)).map_or_else(unknown_auth, |row| row.auth.clone());
             self.health_in(&state, &settings, &instance, &auth, None)
@@ -77,7 +77,7 @@ impl Providers {
 
     /// Whether a run may start on this account now: not while its last check found it signed out.
     pub fn check_signed_in(&self, instance_id: &str) -> Result<(), AccountRefusal> {
-        let state = self.state.lock().expect("providers");
+        let state = self.locked();
         let signed_out = state
             .probes
             .get(instance_id)
@@ -110,7 +110,7 @@ impl Providers {
 
     /// The model an account starts with when none was asked for: its own default, else the first current one.
     pub fn default_model(&self, instance_id: &str) -> Option<String> {
-        let state = self.state.lock().expect("providers");
+        let state = self.locked();
         let models = &state.probes.get(instance_id)?.models;
         let current = |m: &&goat2_contracts::ServerProviderModel| m.is_legacy != Some(true);
         models

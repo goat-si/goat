@@ -129,24 +129,6 @@ export function setPendingUserInputCustomAnswer(
   };
 }
 
-export function isPendingUserInputOptionSelected(
-  question: PendingUserInputQuestion,
-  draft: PendingUserInputDraftAnswer | undefined,
-  optionValue: string,
-): boolean {
-  if (question.allowCustomAnswer !== false && normalizeDraftAnswer(draft?.customAnswer)) {
-    return false;
-  }
-
-  const resolvedOptionValue = resolvePendingUserInputOptionValue(question, optionValue);
-  return (
-    resolvedOptionValue !== null &&
-    normalizeSelectedOptionValues(question, draft?.selectedOptionValues).includes(
-      resolvedOptionValue,
-    )
-  );
-}
-
 /** Toggles an offered option. An unknown option returns the same draft. */
 export function togglePendingUserInputOptionSelection(
   question: PendingUserInputQuestion,

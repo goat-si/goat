@@ -2,7 +2,7 @@ import {
   pullRequestListLines,
   resolveThreadPullRequestChains,
   visibleThreadPullRequests,
-} from "@goat2/client-runtime/thread-pull-requests";
+} from "@goat2/client/runtime/threadPullRequests";
 import type { ThreadPullRequestLink } from "@goat2/contracts";
 import type { MouseEvent, ReactNode } from "react";
 import { cn } from "../lib/utils";

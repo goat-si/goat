@@ -6,12 +6,8 @@ import {
   getCloudAccountHttpBridge,
   refreshCloudAccountStatus,
 } from "./cloudAccountClient.ts";
-import {
-  asRecord,
-  asString,
-  parseCloudAccountStatus,
-  type CloudAccountStatusPayload,
-} from "./cloudAccountCodec.ts";
+import { asNonEmptyString as asString, asRecord } from "~/lib/records.ts";
+import { parseCloudAccountStatus, type CloudAccountStatusPayload } from "./cloudAccountCodec.ts";
 
 export const DELETE_ACCOUNT_CONFIRM_PHRASE = "DELETE ACCOUNT";
 

@@ -23,6 +23,7 @@ use super::callback_dispatch::CallbackOrderGate;
 use super::codec::{Z1Processor, is_device_stream_route, is_speech_route, parse_open_options};
 use super::direct_hints::{CachedDial, PenDirectHintCache, pen_direct_hint_cache_open};
 use super::lifecycle::{finish_socket_once, finish_socket_once_async, run_socket_lifecycle};
+use super::progress::InboundProgress;
 use super::terminal_binary::TerminalBinaryNegotiation;
 use super::{
     MAX_CONFIG_SOCKETS, PenOpenOptions, PenPathKind, PenSocketListener, PenTransportConfig,
@@ -62,6 +63,7 @@ pub(super) struct SocketSlot {
     pub(super) outbound_write_lock: Mutex<()>,
     pub(super) negotiation: Arc<Mutex<SocketNegotiationState>>,
     pub(super) terminal_binary: Mutex<TerminalBinaryNegotiation>,
+    pub(super) inbound: Arc<InboundProgress>,
     /// The relay that carries the socket (`None` before it opened or on a direct path).
     pub(super) relay: Mutex<Option<String>>,
     /// Level-triggered signal set once a failback move claimed this socket (terminal close 4000).
@@ -249,6 +251,7 @@ impl PenTransportManager {
                     reason: e.to_string(),
                 })?;
             term.record_external_offer(req_id.clone());
+            term.record_zstd_offer();
             frame
         };
         if let Err(e) = slot.outbound.try_push(OutboundWsFrame::Text(frame)) {
@@ -387,6 +390,7 @@ impl PenTransportManager {
             outbound_write_lock: Mutex::new(()),
             negotiation: Arc::new(Mutex::new(SocketNegotiationState::default())),
             terminal_binary: Mutex::new(TerminalBinaryNegotiation::default()),
+            inbound: Arc::default(),
             relay: Mutex::new(None),
             redial_tx,
             redial_rx,
@@ -512,6 +516,7 @@ impl PenTransportManager {
                 outbound_write_lock: Mutex::new(()),
                 negotiation: Arc::new(Mutex::new(SocketNegotiationState::default())),
                 terminal_binary: Mutex::new(TerminalBinaryNegotiation::default()),
+                inbound: Arc::default(),
                 relay: Mutex::new(None),
                 redial_tx,
                 redial_rx,

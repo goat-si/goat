@@ -4,6 +4,12 @@
   "private": true,
   "type": "module",
   "main": "dist/main.js",
+  "exports": {
+    "./i18n/desktopText": {
+      "types": "./src/i18n/desktopText.ts",
+      "import": "./src/i18n/desktopText.ts"
+    }
+  },
   "scripts": {
     "build": "node scripts/bundle-main.ts --report && node scripts/emit-secret-redaction.ts",
     "dev": "node scripts/bundle-main.ts && node scripts/emit-secret-redaction.ts && electron .",

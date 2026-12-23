@@ -1057,11 +1057,7 @@ foldSettledTurns?: boolean,
  * `thread_caught_up.replayGap` instead of `thread_reset(too_far_behind)`. Absent or
  * `false` preserves legacy reset semantics; older hosts ignore it. Absent-only.
  */
-allowReplayGap?: boolean, } | { "type": "unsubscribe", subId: string, } | { "type": "read_page", reqId: string, threadId: ThreadId,
-/**
- * Destination machine; omitted for this host.
- */
-machine?: MachineRef, before: number, limit: number, includeInherited?: boolean, inheritedCursor?: InheritedHistoryCursor, } | { "type": "find_in_thread", reqId: string, threadId: ThreadId,
+allowReplayGap?: boolean, } | { "type": "unsubscribe", subId: string, } | { "type": "find_in_thread", reqId: string, threadId: ThreadId,
 /**
  * Destination machine; omitted for this host.
  */
@@ -1138,7 +1134,19 @@ prTemplatePath?: string,
 /**
  * Create in the verified fork parent rather than the primary remote.
  */
-prTargetParent?: boolean, prDraft?: boolean, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "git_create_branch", reqId: string, clientRequestId: string, cwd: string, branch: string, startPoint?: string, checkout?: boolean, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "git_checkout_branch", reqId: string, clientRequestId: string, cwd: string, branch: string, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "publish_repository", reqId: string, clientRequestId: string, cwd: string, provider: string, repository: string, expectedAccount: string, visibility: PublishVisibility, remoteName: string, protocol: PublishProtocol, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "git_init", reqId: string, clientRequestId: string, cwd: string, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "git_apply_patch", reqId: string, clientRequestId: string, cwd: string, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, patch: string, action: GitApplyPatchAction, machine?: MachineRef, } | { "type": "git_delete_branch", reqId: string, clientRequestId: string, cwd: string, branch: string, force?: boolean, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "forge_providers", reqId: string, clientRequestId: string, cwd?: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "forge_github_app", reqId: string, clientRequestId: string, action: ForgeGithubAppAction, host?: string,
+prTargetParent?: boolean, prDraft?: boolean, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "git_create_branch", reqId: string, clientRequestId: string, cwd: string, branch: string, startPoint?: string, checkout?: boolean, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "git_checkout_branch", reqId: string, clientRequestId: string, cwd: string, branch: string, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "publish_repository", reqId: string, clientRequestId: string, cwd: string, provider: string, repository: string, expectedAccount: string, visibility: PublishVisibility, remoteName: string, protocol: PublishProtocol, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "git_init", reqId: string, clientRequestId: string, cwd: string, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "git_apply_patch", reqId: string, clientRequestId: string, cwd: string, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, patch: string, action: GitApplyPatchAction, machine?: MachineRef, } | { "type": "git_delete_branch", reqId: string, clientRequestId: string, cwd: string, branch: string, force?: boolean, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "read_page", reqId: string, threadId: ThreadId,
+/**
+ * Destination machine; omitted for this host.
+ */
+machine?: MachineRef, before: number, limit: number, includeInherited?: boolean, inheritedCursor?: InheritedHistoryCursor,
+/**
+ * Optional cap on the page's encoded bytes, for a slow link (the host clamps it to
+ * 4096..=REPLAY_MAX_BYTES). The page keeps the newest lines that fit, always at least one,
+ * and `hasMore` says whether older ones remain: ask again with `before` set to the first
+ * line's `seq`. A host older than this ignores it, so keep `limit` small as well. Absent:
+ * up to REPLAY_MAX_BYTES, as before. Absent-only (null is invalid).
+ */
+maxBytes?: number, } | { "type": "forge_providers", reqId: string, clientRequestId: string, cwd?: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "forge_github_app", reqId: string, clientRequestId: string, action: ForgeGithubAppAction, host?: string,
 /**
  * Sign in on another Pen-linked machine (Settings > Source Control for that machine).
  */
@@ -1493,7 +1501,23 @@ machine?: MachineRef, title: string, } | { "type": "change_thread", reqId: strin
  * The thread's machine when it runs on another one: this host forwards the command there
  * (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
  */
-machine?: MachineRef, modelSelection?: ModelSelection, runtimeMode?: RuntimeModeKnown, interactionMode?: ProviderInteractionModeKnown, followUpMode?: FollowUpModeKnown, } | { "type": "change_thread_workspace", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, workspaceStrategy: WorkspaceStrategy, expectedWorktreePath?: AbsoluteWorktreePath | null, expectedBranch?: GitRefName | null, } | { "type": "handoff_worktree", reqId: string, clientRequestId: string, threadId: ThreadId,
+machine?: MachineRef, modelSelection?: ModelSelection, runtimeMode?: RuntimeModeKnown, interactionMode?: ProviderInteractionModeKnown, followUpMode?: FollowUpModeKnown, } | { "type": "change_thread_workspace", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, workspaceStrategy: WorkspaceStrategy, expectedWorktreePath?: AbsoluteWorktreePath | null, expectedBranch?: GitRefName | null, } | { "type": "offload_thread", reqId: string, clientRequestId: string, threadId: ThreadId,
+/**
+ * The thread's machine when it runs on another one.
+ */
+machine?: MachineRef,
+/**
+ * The machine the person saw the thread on; another one refuses the frame.
+ */
+sourceNodeId: string,
+/**
+ * The machine the person was offered; refused when it no longer qualifies.
+ */
+targetNodeId?: string,
+/**
+ * Give up an unfinished move. The target may already run the continuation.
+ */
+abandon?: boolean, } | { "type": "handoff_worktree", reqId: string, clientRequestId: string, threadId: ThreadId,
 /**
  * The thread's machine when it runs on another one (host status `remoteThreadWorkspace`).
  */

@@ -5,40 +5,18 @@ const fs = require("node:fs");
 const e = require("./pr-evidence.cjs");
 
 test("UI paths exclude tests, snapshots and non-UI Go code", () => {
-  for (const root of ["apps/web", "apps/desktop", "apps/mobile", "packages/bot-face", "packages/provider-icons", "packages/agent-cursor"]) {
+  for (const root of ["apps/web", "apps/desktop", "packages/bot-face", "packages/provider-icons", "packages/agent-cursor"]) {
     assert.equal(e.uiPathsChanged([`${root}/src/App.tsx`]), true);
     for (const file of ["src/App.test.tsx", "e2e/home.spec.ts", "src/__snapshots__/App.snap", "snapshots/a.png"]) assert.equal(e.uiPathsChanged([`${root}/${file}`]), false);
   }
   assert.equal(e.uiPathsChanged(["apps/web-other/a.ts", "crates/a.rs"]), false);
 });
-test("native Go bridge changes do not require screenshots, but UI changes do", () => {
-  const paths = [
-    "apps/mobile/modules/goat-example/go/direct.go",
-    "apps/mobile/modules/goat-example/go/direct_test.go",
-    "docs/design/devlog/2026-12-07-mobile-relay-fallback.md",
-    "pen/internal/daemon/clients.go", "pen/internal/daemon/directaddrs.go",
-    "pen/internal/daemon/phoneslots.go", "pen/internal/daemon/roam_test.go",
-    "pen/internal/directaddrs/directaddrs.go", "pen/internal/directaddrs/directaddrs_test.go",
-    "pen/internal/relays/relays.go", "pen/internal/relays/relays_test.go",
-    "pen/internal/phoneoracle/direct.go", "pen/internal/phoneoracle/direct_test.go", "pen/internal/phoneoracle/dial.go",
-    "pen/protocol/CONTRACT.md",
-  ];
-  const input = {paths, count: paths.length, headMatches: true, body: "", labels: [], comments: [], author: "author", baseRef: "goat2", number: e.NATIVE_EVIDENCE_FROM_PR};
-  assert.equal(e.assess(input), null);
-  assert.equal(e.uiPathsChanged(["apps/web/server/main.go"]), false);
-  assert.equal(e.uiPathsChanged(["apps/mobile/modules/goat-example/go/go.mod"]), false);
-  // Mobile exemptions are narrow: snapshot-named asset folders and stray Go outside modules/*/go still ship.
-  for (const path of ["apps/mobile/assets/snapshots/icon.png", "apps/mobile/src/e2e/flags.ts", "apps/mobile/scripts/tool.go"]) {
-    assert.equal(e.mobileProductionPathsChanged([path]), true, path);
-    assert.equal(e.uiPathsChanged([path]), true, path);
-  }
-  for (const path of ["apps/mobile/src/App.tsx", "apps/mobile/modules/goat-review-diff/ios/GoatReviewDiffView.swift", "apps/mobile/modules/goat-review-diff/android/GoatReviewDiffView.kt", "apps/mobile/assets/icon.png", "apps/mobile/src/style.css", "apps/mobile/modules/other/gopher/view.tsx"]) {
-    assert.equal(e.uiPathsChanged([path]), true, path);
-    assert.equal(e.assess({...input, paths: [...paths, path], count: paths.length + 1}), "missing_mobile_simulator_screenshot", path);
-    // A generic image never counts for mobile; only head-tied simulator evidence does.
-    assert.equal(e.assess({...input, paths: [...paths, path], count: paths.length + 1, body: "![x](https://example.com/a.png)"}), "missing_mobile_simulator_screenshot", path);
-    assert.equal(e.assess({...input, paths: [...paths, path], count: paths.length + 1, mobileEvidence: true}), null, path);
-  }
+test("Go changes and the retired React Native folder need no screenshot", () => {
+  assert.equal(e.uiPathsChanged(["apps/web/server/main.go", "pen/internal/daemon/clients.go"]), false);
+  // apps/mobile/ is archived (tag archive-rn-mobile-legacy-20261223); its native successors share the prefix and keep their rule.
+  assert.equal(e.uiPathsChanged(["apps/mobile/src/App.tsx"]), false);
+  assert.equal(e.nativeProductionPathsChanged(["apps/mobile/src/App.tsx"]), false);
+  assert.equal(e.nativeProductionPathsChanged(["apps/mobile-ios/Package.swift"]), true);
 });
 test("file list fails closed on missing counts, truncation and head mismatch", () => {
   for (const count of [undefined, -1, 1.1, 3]) assert.equal(e.isChangedFileListTruncated(count, 2), true);
@@ -54,13 +32,17 @@ test("waivers require a different authorized commenter and local negation", () =
   for (const association of ["OWNER", "MEMBER", "COLLABORATOR"]) assert.equal(e.hasOverride([{author_association: association, user: {login: "reviewer"}, body: "No UI changes"}], "author"), true);
   for (const c of [{author_association:"OWNER",user:{login:"AUTHOR"},body:"no gui"}, {author_association:"CONTRIBUTOR",user:{login:"other"},body:"no gui"}, {author_association:"MEMBER",user:{login:"other"},body:"No API changes. Add a UI screenshot"}]) assert.equal(e.hasOverride([c], "author"), false);
 });
-test("decision enforces completeness before evidence or waiver", () => {
+test("decision checks the head before the waiver and completeness before evidence", () => {
   const input = {paths:["apps/web/src/App.tsx"],count:1,headMatches:true,body:"",labels:[],comments:[],author:"author",baseRef:"goat2",number:e.NATIVE_EVIDENCE_FROM_PR};
   assert.equal(e.assess(input), "missing_screenshot");
   assert.equal(e.assess({...input, body:"![x](url)"}), null);
   assert.equal(e.assess({...input, labels:["ui-screenshot-waived"]}), null);
   assert.equal(e.assess({...input, paths:["docs/a.md"]}), null);
   assert.equal(e.assess({...input, headMatches:false, labels:["ui-screenshot-waived"]}), "incomplete_files");
+  // GitHub lists at most 3000 files: only the waiver decides such a pull request, never an uploaded screenshot.
+  assert.equal(e.assess({...input, count:4001, labels:["ui-screenshot-waived"]}), null);
+  assert.equal(e.assess({...input, count:4001}), "incomplete_files");
+  assert.equal(e.assess({...input, count:4001, body:"![x](url)", mobileEvidence:true}), "incomplete_files");
 });
 
 const mobileInput = {count: 1, headMatches: true, body: "", labels: [], comments: [], author: "author", mobileEvidence: false, baseRef: "goat2", number: e.NATIVE_EVIDENCE_FROM_PR};
@@ -72,62 +54,11 @@ const assetUrl = (head, {repo = "goat-si/goat", number = 77, name = "sim.png"} =
   `https://raw.githubusercontent.com/${repo}/${ASSET_COMMIT}/pr/${number}/${head.slice(0, 12)}-${name}`;
 const ctx = {repo: "goat-si/goat", number: 77, headSha: HEAD};
 
-test("any production mobile file, not just JSX or CSS, needs iOS Simulator evidence", () => {
-  // #4433: a non-TSX i18n runtime file crashed the Hermes splash screen in TestFlight.
-  for (const path of [
-    "apps/mobile/src/i18n/safeGT.ts", "apps/mobile/src/lib/startup.js", "apps/mobile/index.ts", "apps/mobile/index.js",
-    "apps/mobile/app.config.ts", "apps/mobile/app.config.js", "apps/mobile/plugins/withGoatPen.js",
-    "apps/mobile/modules/goat-pen-rs/ios/GoatPenRsModule.swift", "apps/mobile/modules/goat-pen-rs/src/index.ts",
-    "apps/mobile/package.json", "apps/mobile/metro.config.js",
-  ]) {
-    assert.equal(e.mobileProductionPathsChanged([path]), true, path);
-    assert.equal(e.assess({...mobileInput, paths: [path]}), "missing_mobile_simulator_screenshot", path);
-  }
-  const message = e.evidenceMessage("missing_mobile_simulator_screenshot");
-  assert.match(message.heading, /iOS Simulator/);
-  for (const needle of [/boot the iOS Simulator/i, /GOAT Dev iPhone/, /Hermes/, /splash screen/i, /scripts\/pr-evidence-upload\.sh/, /Never commit screenshots/, /ui-screenshot-waived/, /zero runtime change/i]) {
-    assert.match(message.reason, needle);
-  }
-  assert.match(message.reason, /current head/i);
-  assert.match(message.reason, /maintainer/i);
-  assert.doesNotMatch(message.reason, /iOS Simulator evidence: <head sha>/);
-});
-
-test("mobile tests, fixtures, docs and the Go bridge need no screenshot", () => {
-  for (const path of [
-    "apps/mobile/src/i18n/safeGT.test.ts", "apps/mobile/src/components/Row.test.tsx", "apps/mobile/src/__tests__/boot.ts",
-    "apps/mobile/e2e/boot.spec.ts", "apps/mobile/README.md",
-    "apps/mobile/docs/release.md", "apps/mobile/modules/goat-example/go/direct.go",
-  ]) {
-    assert.equal(e.mobileProductionPathsChanged([path]), false, path);
-    assert.equal(e.uiPathsChanged([path]), false, path);
-    assert.equal(e.assess({...mobileInput, paths: [path]}), null, path);
-  }
-  // Only Markdown is documentation; a component in a folder named docs still ships.
-  assert.equal(e.assess({...mobileInput, paths: ["apps/mobile/src/docs/HelpScreen.tsx"]}), "missing_mobile_simulator_screenshot");
-  assert.equal(e.assess({...mobileInput, paths: ["apps/web/src/docs/Page.tsx"]}), "missing_screenshot");
-  // Spec and mock names outside e2e/ can be bundled runtime code, so they are not exempt.
-  for (const path of ["apps/mobile/src/boot.spec.ts", "apps/mobile/src/lib/__mocks__/storage.ts"]) {
-    assert.equal(e.assess({...mobileInput, paths: [path]}), "missing_mobile_simulator_screenshot", path);
-  }
-});
-
-test("mobile evidence accepts head-tied simulator evidence or the waiver label, never a no-UI comment", () => {
-  const input = {...mobileInput, paths: ["apps/mobile/src/i18n/safeGT.ts"]};
-  // Any image that is not proven for this head fails: unrelated, drag-dropped or broken.
-  for (const body of ["![iPhone 17e past the splash](https://example.com/a.png)", "https://github.com/user-attachments/assets/123-abc", "![broken]()"]) {
-    assert.equal(e.assess({...input, body}), "missing_mobile_simulator_screenshot", body);
-  }
-  assert.equal(e.assess({...input, mobileEvidence: true}), null);
-  assert.equal(e.assess({...input, labels: ["ui-screenshot-waived"]}), null);
-  assert.equal(e.assess({...input, comments: reviewerNoUi}), "missing_mobile_simulator_screenshot");
-  assert.equal(e.assess({...input, headMatches: false, mobileEvidence: true}), "incomplete_files");
-  // Mixed PRs: the mobile rule wins over the desktop/web rule.
-  assert.equal(e.assess({...input, paths: ["apps/web/src/App.tsx", "apps/mobile/src/i18n/safeGT.ts"], count: 2}), "missing_mobile_simulator_screenshot");
-  // Web and desktop keep the reviewer comment waiver and the generic message.
+test("web and desktop accept a rendered image or a reviewer's no-UI comment", () => {
   const web = {...mobileInput, paths: ["apps/web/src/App.tsx"]};
   assert.equal(e.assess({...web, comments: reviewerNoUi}), null);
   assert.equal(e.assess(web), "missing_screenshot");
+  assert.equal(e.assess({...web, paths: ["apps/web/src/docs/Page.tsx"]}), "missing_screenshot");
   assert.doesNotMatch(e.evidenceMessage("missing_screenshot").reason, /iOS Simulator/);
   assert.match(e.evidenceMessage("incomplete_files").reason, /Re-run the job on the current head/);
 });
@@ -155,7 +86,7 @@ test("head evidence assets come only from pr-evidence-upload.sh links for this r
   for (const value of [null, "", `![old](${assetUrl(OLD_HEAD)})`]) assert.deepEqual(e.headEvidenceAssets(value, ctx), []);
 });
 
-test("a typed head attestation is never mobile evidence: only a verified head upload is", () => {
+test("a typed head attestation is never native evidence: only a verified head upload is", () => {
   assert.equal(e.hasHeadAttestation, undefined);
   for (const body of [
     `iOS Simulator evidence: ${HEAD}\n![broken](missing.png)`,
@@ -223,33 +154,24 @@ test("native pull requests below the cutoff are never failed by the native rule,
   }
   // The older rules still apply to their own paths in a grandfathered pull request into goat2.
   const old = {...nativeInput, number: CUT - 1, baseRef: "goat2", count: 2};
-  assert.equal(e.assess({...old, paths: ["apps/mobile-ios/project.yml", "apps/mobile/src/App.tsx"]}), "missing_mobile_simulator_screenshot");
   assert.equal(e.assess({...old, paths: ["apps/mobile-ios/project.yml", "apps/web/src/App.tsx"]}), "missing_screenshot");
 });
 
-test("web, desktop and RN mobile rules keep their goat2-only scope; the native rule runs on any base", () => {
-  for (const path of ["apps/web/src/App.tsx", "apps/desktop/src/main.ts", "apps/mobile/src/i18n/safeGT.ts", "packages/bot-face/src/Face.tsx"]) {
+test("web and desktop rules keep their goat2-only scope; the native rule runs on any base", () => {
+  for (const path of ["apps/web/src/App.tsx", "apps/desktop/src/main.ts", "packages/bot-face/src/Face.tsx"]) {
     assert.equal(e.assess({...nativeInput, paths: [path]}), null, path);
     assert.notEqual(e.assess({...nativeInput, baseRef: "goat2", paths: [path]}), null, path);
   }
   assert.equal(e.assess({...nativeInput, paths: ["apps/web/src/App.tsx", "apps/mobile-ios/project.yml"], count: 2}), "missing_native_screenshot");
 });
 
-test("mixed native and web or RN mobile pull requests", () => {
+test("mixed native and web pull requests", () => {
   const mixed = {...nativeInput, baseRef: "goat2", paths: ["apps/web/src/App.tsx", "apps/mobile-android/app/build.gradle.kts"], count: 2};
   assert.equal(e.assess(mixed), "missing_native_screenshot");
   // A web screenshot does not satisfy the native rule; a head-tied upload satisfies both (it is a rendered image).
   assert.equal(e.assess({...mixed, body: "![web](https://example.com/a.png)"}), "missing_native_screenshot");
   assert.equal(e.assess({...mixed, mobileEvidence: true}), null);
   assert.equal(e.assess({...mixed, labels: ["ui-screenshot-waived"]}), null);
-  const both = {...mixed, paths: ["apps/mobile/src/App.tsx", "apps/mobile-ios/project.yml"]};
-  assert.equal(e.assess(both), "missing_mobile_and_native_screenshot");
-  assert.equal(e.assess({...both, mobileEvidence: true}), null);
-  const message = e.evidenceMessage("missing_mobile_and_native_screenshot");
-  assert.match(message.reason, /apps\/mobile\//);
-  assert.match(message.reason, /apps\/mobile-ios\//);
-  // On another base only the native part of a mixed RN + native pull request is assessed.
-  assert.equal(e.assess({...both, baseRef: "goat2_native_ios_trunk"}), "missing_native_screenshot");
 });
 
 test("an upload for an older head is not native evidence", () => {

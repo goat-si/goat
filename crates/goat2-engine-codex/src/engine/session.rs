@@ -476,6 +476,10 @@ impl EngineSession for CodexSession {
             None
         }
     }
+    /// Off Unix too: [Self::process_group_id] names no group there.
+    fn root_process_id(&self) -> Option<u32> {
+        Some(self.pgid).filter(|pid| *pid > 0)
+    }
 
     /// Reports `Stale` once a `codex_hooks` update advances the shared config-home generation so
     /// idle Codex sessions recycle cleanly and busy turns recycle before their next turn.

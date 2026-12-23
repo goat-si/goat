@@ -17,19 +17,6 @@ interface PullRequestReaction {
   readonly viewerHasReacted: boolean;
 }
 
-export function canReactPullRequestComment(
-  detail: {
-    readonly provider: string;
-    readonly capabilities: { readonly reactions?: boolean | undefined };
-  },
-  comment: { readonly kind: string },
-): boolean {
-  return (
-    detail.capabilities.reactions === true &&
-    !(detail.provider === "gitcafe" && comment.kind === "review")
-  );
-}
-
 export const PULL_REQUEST_REACTION_ORDER: ReadonlyArray<PullRequestReactionContent> = [
   "thumbs-up",
   "thumbs-down",
@@ -93,40 +80,4 @@ export function pullRequestReactionTooltip(reaction: PullRequestReaction): strin
   const others = Math.max(0, reaction.count - shown.length);
   const parts = [...shown, ...(others > 0 ? [countRemainder(others, shown.length > 0)] : [])];
   return `${joinNames(parts)} reacted with ${pullRequestReactionName(reaction.content)} emoji`;
-}
-
-/** Changes whenever the host reports different reactions, so pending overlays can reset. */
-export function pullRequestReactionsSignature(
-  reactions: ReadonlyArray<PullRequestReaction>,
-): string {
-  return reactions
-    .map((reaction) => `${reaction.content}:${reaction.count}:${reaction.viewerHasReacted ? 1 : 0}`)
-    .join(" ");
-}
-
-/** One toggle awaiting the host. Its identity tells it apart from a later toggle of the same reaction. */
-export interface PendingPullRequestReaction {
-  readonly reacted: boolean;
-}
-
-export function applyPendingPullRequestReactions(
-  reactions: ReadonlyArray<PullRequestReaction>,
-  pending: ReadonlyMap<PullRequestReactionContent, PendingPullRequestReaction>,
-): ReadonlyArray<PullRequestReaction> {
-  if (pending.size === 0) return reactions;
-  const byContent = new Map(reactions.map((reaction) => [reaction.content, reaction] as const));
-  for (const [content, { reacted }] of pending) {
-    const current = byContent.get(content);
-    if (current === undefined) {
-      if (reacted) {
-        byContent.set(content, { content, count: 1, actors: [], viewerHasReacted: true });
-      }
-      continue;
-    }
-    if (current.viewerHasReacted === reacted) continue;
-    const count = current.count + (reacted ? 1 : -1);
-    if (count <= 0) byContent.delete(content);
-    else byContent.set(content, { ...current, count, viewerHasReacted: reacted });
-  }
-  return PULL_REQUEST_REACTION_ORDER.flatMap((content) => byContent.get(content) ?? []);
 }

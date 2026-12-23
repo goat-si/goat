@@ -3,7 +3,7 @@ import {
   ProviderDriverKind,
   type ProviderOptionDescriptor,
 } from "@goat2/contracts";
-import { type CustomModelDefinition, createModelCapabilities } from "@goat2/shared/model";
+import { type CustomModelDefinition, createModelCapabilities } from "@goat2/client/runtime/shared/model";
 
 export interface EditorChoice {
   readonly key: string;

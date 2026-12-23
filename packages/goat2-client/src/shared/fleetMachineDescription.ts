@@ -105,6 +105,3 @@ export function fleetMachineWork(
   ].filter((part) => part !== null);
   return parts.length === 0 ? gt("Idle") : parts.join(separator);
 }
-
-export const isFleetMachineBusy = (machine: FleetMachineWorkInput) =>
-  machine.running + machine.attention + machine.reported > 0;

@@ -3,7 +3,7 @@
 //! Pure state; the Pen service applies it with op `direct.set` and adopts Pen's one-time advice (rule 5).
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use goat2_contracts::{DirectMode, LanConnectionsStatus};
@@ -111,7 +111,7 @@ impl LanSwitch {
     pub fn lease(&self, id: &str, now: Instant) -> bool {
         self.inner
             .lock()
-            .unwrap()
+            .unwrap_or_else(PoisonError::into_inner)
             .leases
             .insert(id.to_owned(), now + LEASE_TTL);
         self.bump();
@@ -120,7 +120,14 @@ impl LanSwitch {
 
     /// Ends lease id (the dialog closed).
     pub fn release(&self, id: &str) {
-        if self.inner.lock().unwrap().leases.remove(id).is_some() {
+        if self
+            .inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .leases
+            .remove(id)
+            .is_some()
+        {
             self.bump();
         }
     }
@@ -128,7 +135,7 @@ impl LanSwitch {
     /// The rendezvous step at now (rendezvous_step), recording an Open as sent now and a Close as closed.
     pub fn rendezvous_due(&self, now: Instant) -> RendezvousStep {
         let leased = self.lease_active(now);
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         let step = rendezvous_step(leased, inner.rendezvous_sent, now);
         match step {
             RendezvousStep::Open => inner.rendezvous_sent = Some(now),
@@ -140,7 +147,7 @@ impl LanSwitch {
 
     /// Whether any lease is live at now; expired ones are dropped, and dropping one wakes subscribers (host_status).
     pub fn lease_active(&self, now: Instant) -> bool {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         let before = inner.leases.len();
         inner.leases.retain(|_, until| *until > now);
         let (active, dropped) = (!inner.leases.is_empty(), inner.leases.len() != before);
@@ -153,7 +160,13 @@ impl LanSwitch {
 
     /// The earliest lease expiry, so the service wakes to drop it.
     pub fn next_expiry(&self) -> Option<Instant> {
-        self.inner.lock().unwrap().leases.values().min().copied()
+        self.inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .leases
+            .values()
+            .min()
+            .copied()
     }
 
     /// Pen's last answer about its listener: its state, why it failed, and (Pen v1.16) the mode in force.
@@ -163,7 +176,7 @@ impl LanSwitch {
         direct_error: Option<String>,
         direct_mode: Option<DirectMode>,
     ) {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         if inner.direct != direct
             || inner.direct_error != direct_error
             || inner.direct_mode != direct_mode
@@ -178,12 +191,16 @@ impl LanSwitch {
 
     /// Pen's last reported listener state ("off", "failed" or its address), None before a v1.12 Pen reports.
     pub fn direct(&self) -> Option<String> {
-        self.inner.lock().unwrap().direct.clone()
+        self.inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .direct
+            .clone()
     }
 
     /// A Pen service run ended: what its Pen reported (listener, failure, mode, advice, rendezvous) no longer holds.
     pub fn forget_pen(&self) {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         let had = inner.direct.is_some()
             || inner.direct_error.is_some()
             || inner.direct_mode.is_some()
@@ -203,14 +220,17 @@ impl LanSwitch {
 
     /// The mode Pen last reported in force, None before a v1.16 Pen reports one.
     pub fn direct_mode(&self) -> Option<DirectMode> {
-        self.inner.lock().unwrap().direct_mode
+        self.inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .direct_mode
     }
 
     /// Pen's advice for this run ("off" or "lan"), None while undecided or from a Pen older than v1.12. The status
     /// derives its reason from it, so nothing about the reason is stored and it stays true across restarts and later
     /// changes (slice 2a review r1).
     pub fn advise(&self, advice: Option<String>) {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         if inner.advice != advice {
             inner.advice = advice;
             drop(inner);
@@ -278,7 +298,7 @@ impl LanSwitch {
     pub fn status(&self, setting: Option<DirectMode>, now: Instant) -> LanConnectionsStatus {
         let leased = self.lease_active(now);
         let desired = self.desired(setting, now);
-        let inner = self.inner.lock().unwrap();
+        let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         // Undecided: what Pen reports (an operator's inherited value may have it listening).
         let enabled = desired.map_or_else(
             || {

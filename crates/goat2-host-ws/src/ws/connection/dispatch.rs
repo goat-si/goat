@@ -147,24 +147,24 @@ pub(super) async fn dispatch(frame: ClientFrame, cx: FrameCx<'_>) {
         }
         ClientFrame::Unsubscribe { sub_id } => { providers_subs.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&sub_id); subs.remove(&sub_id); }
         ClientFrame::ResyncItem { sub_id, item_id } => { if let Some(sender)=subs.get(&sub_id).and_then(|s| s.resync.as_ref()) { let _=sender.send(item_id); } }
-        ClientFrame::ReadPage { req_id, thread_id, machine, before, limit, include_inherited, inherited_cursor } => {
+        ClientFrame::ReadPage { req_id, thread_id, machine, before, limit, include_inherited, inherited_cursor, max_bytes } => {
             if limit > 500 || limit == 0 { error(&tx,None,Some(req_id),"bad_frame","limit must be between 1 and 500"); return; }
             if inherited_cursor.is_some() && include_inherited != Some(true) { error(&tx,None,Some(req_id),"bad_frame","inherited cursor requires opt-in"); return; }
             if let Some(machine) = remote_thread::remote_machine(&*app.host, machine) {
                 let (host, tx) = (app.host.clone(), tx.clone());
-                tokio::spawn(async move { remote_thread::forward(host, tx, machine, ClientFrame::ReadPage { req_id, thread_id, machine:None, before, limit, include_inherited, inherited_cursor }, None).await });
+                tokio::spawn(async move { remote_thread::forward(host, tx, machine, ClientFrame::ReadPage { req_id, thread_id, machine:None, before, limit, include_inherited, inherited_cursor, max_bytes }, None).await });
                 return;
             }
             let store=app.host.store(); let tx=tx.clone(); tokio::spawn(async move {
-                let id=thread_id.clone(); let result=tokio::task::spawn_blocking(move || {
-                    local_page(store.as_ref(), &id, before, limit, include_inherited, inherited_cursor)
-                }).await;
+                let ask = page_budget::PageRequest { before, limit, max_bytes, include_inherited, inherited_cursor };
+                let answer_id = req_id.clone();
+                let result=tokio::task::spawn_blocking(move || page_budget::page_answer(store.as_ref(), answer_id, thread_id, &ask)).await;
                 // A page the client asked for is a burst (its unread rest does not
                 // count against the subscriptions' live frames) only when the queue
                 // had room for one, as for the other bursts: burst_done moves the
                 // watermark every subscription shares, so a client asking for pages
                 // without reading would otherwise free a full cap each time.
-                match result { Ok(Ok((lines,has_more,inherited_history))) => { let room=tx.has_burst_room(); send(&tx,HostFrame::Page { machine: None,req_id,thread_id,lines,has_more,inherited_history}); if room { tx.burst_done(); } } Ok(Err(e)) => { let code = if e == "inherited history line exceeds frame limit" { "payload_too_large" } else { "store_error" }; error(&tx,None,Some(req_id),code,e) }, Err(e) => error(&tx,None,Some(req_id),"store_error",e) }
+                match result { Ok(Ok(page)) => { let room=tx.has_burst_room(); send(&tx,page); if room { tx.burst_done(); } } Ok(Err(e)) => { let code = if e == "inherited history line exceeds frame limit" { "payload_too_large" } else { "store_error" }; error(&tx,None,Some(req_id),code,e) }, Err(e) => error(&tx,None,Some(req_id),"store_error",e) }
             });
         }
         ClientFrame::HistoryBackfill { req_id, thread_id, machine, from_seq, before_seq, limit, max_bytes } => {
@@ -176,9 +176,9 @@ pub(super) async fn dispatch(frame: ClientFrame, cx: FrameCx<'_>) {
                 return;
             }
             let store = app.host.store(); let tx = tx.clone(); tokio::spawn(async move {
-                let id = thread_id.clone();
-                let result = tokio::task::spawn_blocking(move || replay_gap::local_history_backfill(store.as_ref(), &id, from_seq, before_seq, limit, max_bytes)).await;
-                match result { Ok(Ok((lines, has_more, next_before_seq))) => { let room = tx.has_burst_room(); send(&tx, HostFrame::HistoryBackfill { machine: None, req_id, thread_id, lines, has_more, next_before_seq }); if room { tx.burst_done(); } } Ok(Err(e)) => error(&tx, None, Some(req_id), "store_error", e), Err(e) => error(&tx, None, Some(req_id), "store_error", e) }
+                let answer_id = req_id.clone();
+                let result = tokio::task::spawn_blocking(move || page_budget::backfill_answer(store.as_ref(), answer_id, thread_id, from_seq..before_seq, limit, max_bytes)).await;
+                match result { Ok(Ok(slice)) => { let room = tx.has_burst_room(); send(&tx, slice); if room { tx.burst_done(); } } Ok(Err(e)) => error(&tx, None, Some(req_id), "store_error", e), Err(e) => error(&tx, None, Some(req_id), "store_error", e) }
             });
         }
         ClientFrame::FindInThread { req_id, thread_id, machine, query, include_inherited } => {

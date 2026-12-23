@@ -577,6 +577,13 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 screen_relay: bool,
+                /// True when this host updates capabilities in place on a repeated `desktop_screen_attach`
+                /// from the same connection and epoch (including `tabs_unavailable`) without detaching live
+                /// tabs, pending calls or permission guides (#7090). Omitted when false; desktop sends
+                /// capability updates only when this is true so older hosts never detach destructively.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                screen_relay_cap_update: bool,
                 /// The relay accepts redacted browser-owner metadata on tab events.
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]

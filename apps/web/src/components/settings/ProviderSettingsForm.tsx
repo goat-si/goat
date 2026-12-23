@@ -1,6 +1,6 @@
 import { useGT, msg, useMessages } from "gt-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { supportsProviderHome } from "@goat2/client-runtime/state/provider-instance-display";
+import { supportsProviderHome } from "@goat2/client/runtime/state/providerInstanceDisplay";
 import { isMiniMaxCode } from "~/lib/providers/acp-registry/settings.ts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";

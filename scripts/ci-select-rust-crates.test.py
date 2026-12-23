@@ -151,7 +151,6 @@ class CiSelectRustCratesTests(unittest.TestCase):
                 "docs/RELEASE.md",
                 ".github/PULL_REQUEST_TEMPLATE.md",
                 "apps/web/src/App.tsx",
-                "apps/mobile/src/App.tsx",
                 "apps/mobile-ios/Sources/App/GoatAppBootstrap.swift",
                 "apps/mobile-android/app/src/main/java/si/goat/mobile/MainActivity.kt",
                 "apps/mobile-android/gradle/libs.versions.toml",
@@ -170,24 +169,6 @@ class CiSelectRustCratesTests(unittest.TestCase):
         self.assertEqual(data["crates"], [])
         self.assertEqual(data["check_args"], [])
         self.assertFalse(data["rust_deps_changed"])
-
-    def test_mobile_rust_bridge_is_a_rust_crate_not_mobile_ui(self) -> None:
-        # apps/mobile/modules/goat-pen-rs is a Cargo workspace member (goat2-pen-rs); the rest of apps/mobile is not.
-        proc = self.run_cached(
-            "--changed-stdin",
-            stdin_text="apps/mobile/modules/goat-pen-rs/src/lib.rs\napps/mobile/src/App.tsx\n",
-        )
-        data = json.loads(proc.stdout)
-        self.assertTrue(data["rust"])
-        self.assertEqual(data["mode"], "scoped")
-        self.assertEqual(data["touched"], ["goat2-pen-rs"])
-        self.assertIn("goat2-pen-rs", data["crates"])
-        self.assertNotIn("unmapped", data["reason"])
-        manifest = json.loads(
-            self.run_cached("--changed-stdin", stdin_text="apps/mobile/modules/goat-pen-rs/Cargo.toml\n").stdout
-        )
-        self.assertEqual(manifest["touched"], ["goat2-pen-rs"])
-        self.assertTrue(manifest["rust_deps_changed"])
 
     def test_mixed_native_mobile_and_leaf_rust_crate_stays_scoped(self) -> None:
         proc = self.run_cached(
@@ -214,7 +195,7 @@ class CiSelectRustCratesTests(unittest.TestCase):
             "set -euo pipefail\n"
             "diff_files=\"$(cat)\"\n"
             + classifier_block
-            + "\nprintf 'ts=%s rust=%s rust_deps=%s mobile=%s\\n' \"$need_ts\" \"$need_rust\" \"$rust_deps_changed\" \"$mobile_changed\"\n"
+            + "\nprintf 'ts=%s rust=%s rust_deps=%s\\n' \"$need_ts\" \"$need_rust\" \"$rust_deps_changed\"\n"
         )
 
         def classify(*paths: str) -> dict[str, str]:
@@ -231,51 +212,41 @@ class CiSelectRustCratesTests(unittest.TestCase):
             # Pure Native iOS PR: skips both Fast TS and Fast Rust/Windows Rust.
             (
                 ("apps/mobile-ios/Sources/App/GoatAppBootstrap.swift", "apps/mobile-ios/project.yml", "apps/mobile-ios/Resources/Assets.xcassets/Contents.json"),
-                {"ts": "false", "rust": "false", "rust_deps": "false", "mobile": "false"},
+                {"ts": "false", "rust": "false", "rust_deps": "false"},
             ),
             # Pure Native Android PR: skips both Fast TS and Fast Rust/Windows Rust.
             (
                 ("apps/mobile-android/app/src/main/java/si/goat/mobile/MainActivity.kt", "apps/mobile-android/app/build.gradle.kts", "apps/mobile-android/gradle/libs.versions.toml"),
-                {"ts": "false", "rust": "false", "rust_deps": "false", "mobile": "false"},
+                {"ts": "false", "rust": "false", "rust_deps": "false"},
             ),
             # Native Android JS asset (oxlint/ratchets inspect .js under apps/): keeps Fast TS on, skips Rust.
             (
                 ("apps/mobile-android/app/src/main/assets/live_visual/chart_runtime.js",),
-                {"ts": "true", "rust": "false", "rust_deps": "false", "mobile": "false"},
+                {"ts": "true", "rust": "false", "rust_deps": "false"},
             ),
             # Native mobile .sql or package.json: keeps Fast TS on, skips Rust.
             (
                 ("apps/mobile-ios/schema.sql",),
-                {"ts": "true", "rust": "false", "rust_deps": "false", "mobile": "false"},
+                {"ts": "true", "rust": "false", "rust_deps": "false"},
             ),
             (
                 ("apps/mobile-android/package.json",),
-                {"ts": "true", "rust": "false", "rust_deps": "false", "mobile": "false"},
+                {"ts": "true", "rust": "false", "rust_deps": "false"},
             ),
             # Non-package.json JSON asset under native mobile still skips Fast TS.
             (
                 ("apps/mobile-android/app/src/main/assets/my_package.json",),
-                {"ts": "false", "rust": "false", "rust_deps": "false", "mobile": "false"},
-            ),
-            # React Native apps/mobile/ still triggers Fast TS and mobile_changed, skips Rust.
-            (
-                ("apps/mobile/src/App.tsx",),
-                {"ts": "true", "rust": "false", "rust_deps": "false", "mobile": "true"},
-            ),
-            # React Native Rust bridge triggers both Fast TS and Fast Rust.
-            (
-                ("apps/mobile/modules/goat-pen-rs/src/lib.rs",),
-                {"ts": "true", "rust": "true", "rust_deps": "false", "mobile": "true"},
+                {"ts": "false", "rust": "false", "rust_deps": "false"},
             ),
             # Mixed native mobile + web triggers Fast TS only.
             (
                 ("apps/mobile-ios/Sources/App/GoatAppBootstrap.swift", "apps/web/src/App.tsx"),
-                {"ts": "true", "rust": "false", "rust_deps": "false", "mobile": "false"},
+                {"ts": "true", "rust": "false", "rust_deps": "false"},
             ),
             # Mixed native mobile + Rust triggers both Fast TS (ratchets scan Rust) and Fast Rust.
             (
                 ("apps/mobile-android/app/src/main/java/si/goat/mobile/MainActivity.kt", "crates/goat2-host-ws/src/lib.rs"),
-                {"ts": "true", "rust": "true", "rust_deps": "false", "mobile": "false"},
+                {"ts": "true", "rust": "true", "rust_deps": "false"},
             ),
         ]
         for paths, expected in cases:

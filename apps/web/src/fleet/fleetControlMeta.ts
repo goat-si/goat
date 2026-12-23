@@ -1,6 +1,7 @@
 // Shared, read-only parser for additive host-reported Home (quorum), Relay, Drain, and Control-Plane telemetry metadata.
 // Strictly never invents bytes, caps, voter counts, drain states, or Home ownership when the host does not report them.
 import type { FleetMachine, FleetSnapshot } from "@goat2/contracts-rs";
+import { asNonEmptyString } from "~/lib/records.ts";
 
 export type HostDrainState = "active" | "cordoned" | "draining" | "drained";
 
@@ -80,10 +81,6 @@ interface AdditiveFleetMachine {
 
 function asNonNegativeFinite(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
-}
-
-function asNonEmptyString(value: unknown): string | null {
-  return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
 }
 
 function asDrainState(value: unknown): HostDrainState | null {

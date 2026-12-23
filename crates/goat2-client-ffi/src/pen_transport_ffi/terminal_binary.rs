@@ -39,6 +39,8 @@ pub(super) struct TerminalBinaryNegotiation {
     /// Latched once any matched `transport_negotiated` reply settles this socket's negotiation.
     settled: bool,
     granted: bool,
+    /// An offer with `client_ws.zstd/1` left this socket, whichever path sent it. Stays set after the reply.
+    has_offered_zstd: bool,
 }
 
 impl TerminalBinaryNegotiation {
@@ -53,11 +55,25 @@ impl TerminalBinaryNegotiation {
         self.granted
     }
 
+    pub(super) fn record_zstd_offer(&mut self) {
+        self.has_offered_zstd = true;
+    }
+
+    pub(super) fn has_offered_zstd(&self) -> bool {
+        self.has_offered_zstd
+    }
+
+    /// Whether the host answered the offer of this socket.
+    pub(super) fn is_settled(&self) -> bool {
+        self.settled
+    }
+
     pub(super) fn record_external_offer(&mut self, req_id: String) {
         self.external_offer_req_id = Some(req_id);
     }
 
     pub(super) fn withdraw_offer(&mut self, req_id: &str) {
+        self.has_offered_zstd = false;
         if self.offered_req_id.as_deref() == Some(req_id) {
             self.offered_req_id = None;
             self.offered_terminal_binary = false;
@@ -149,6 +165,9 @@ pub(super) fn record_transport_capabilities_offer(
     } else {
         term.record_external_offer(req_id);
     }
+    if include_zstd {
+        term.record_zstd_offer();
+    }
     Ok(frame)
 }
 
@@ -190,6 +209,17 @@ pub(super) fn observe_socket_text_grant(
         dict_mismatch: bool,
     }
     let Ok(reply) = serde_json::from_str::<Reply>(text) else {
+        // An answer to this offer that nobody can read grants nothing, and no other one follows.
+        let is_answer = serde_json::from_str::<Value>(text).is_ok_and(|reply| {
+            reply["type"] == "transport_negotiated" && reply["reqId"] == expected_req_id.as_str()
+        });
+        if is_answer {
+            let has_offered_zstd = term.has_offered_zstd;
+            term.withdraw_offer(&expected_req_id);
+            term.has_offered_zstd = has_offered_zstd;
+            term.settled = true;
+            *neg = SocketNegotiationState::default();
+        }
         return;
     };
     if reply.msg_type != "transport_negotiated" || reply.req_id != expected_req_id {
@@ -517,6 +547,7 @@ impl PenTransportManager {
             outbound_write_lock: Mutex::new(()),
             negotiation: Arc::new(Mutex::new(SocketNegotiationState::default())),
             terminal_binary: Mutex::new(TerminalBinaryNegotiation::default()),
+            inbound: Arc::default(),
             relay: Mutex::new(None),
             redial_tx,
             redial_rx,

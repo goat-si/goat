@@ -1,1 +1,1 @@
-../../../../../../apps/mobile/modules/goat-highlights/cpp/goat_highlights.c
+../../../../../goat-highlights/cpp/goat_highlights.c
