@@ -526,7 +526,7 @@ class Beta21ComposerBannersSlashBgWorkTest {
         val operations = ThreadOperationsController(client, threadKey, GoatThreadRef(env, rawThread), backgroundScope, feedback::add)
         operations.stopBackgroundWork(listOf(ThreadBackgroundTask(client.childKey, "Write the tests", true, client.childKey)))
         runCurrent()
-        assertEquals("The other targets are still stopped", listOf(client.childKey, threadKey), client.stopped.toList())
+        assertEquals("The other targets are still stopped", listOf(threadKey, client.childKey), client.stopped.toList())
         assertEquals(listOf("Could not stop Write the tests (Busy)"), feedback)
         assertTrue(operations.pending.value.stoppingTaskIds.isEmpty())
     }

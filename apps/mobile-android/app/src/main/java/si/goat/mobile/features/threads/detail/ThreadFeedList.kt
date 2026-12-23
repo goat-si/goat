@@ -207,8 +207,9 @@ internal fun ThreadFeedList(
             ) {
                 items(items = keyedReversed, key = { it.first }, contentType = { stableFeedRowContentType(it.second) }) { (key, row) ->
                     val sourceThreadId = extras.sourceThreadOf(row)
-                    val growth = remember { FeedRowGrowth() }
-                    val place = if (key == keyedReversed.first().first) Modifier.keepReadingPlace(listState, growth) else Modifier
+                    val isNewest = key == keyedReversed.first().first
+                    val growth = remember(isNewest) { FeedRowGrowth() }
+                    val place = if (isNewest) Modifier.keepReadingPlace(listState, growth) else Modifier
                     Column(place) { InSourceThread(sourceThreadId) { ThreadFeedRowView(
                         row = row,
                         extras = extras,

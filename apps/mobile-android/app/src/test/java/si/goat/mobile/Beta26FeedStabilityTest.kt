@@ -39,6 +39,7 @@ import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadFeedMessage
 import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.features.threads.detail.AcceptedRequestIds
+import si.goat.mobile.features.threads.detail.SentRequests
 import si.goat.mobile.features.threads.detail.ThreadContentPresentation
 import si.goat.mobile.features.threads.detail.ThreadFeedActions
 import si.goat.mobile.features.threads.detail.ThreadFeedList
@@ -57,12 +58,12 @@ class Beta26FeedStabilityTest : Beta23BranchingHarness() {
     private val thread = HostScopedThreadId.format(HUB, raw)
     private var revision = 9_000L
 
-    private fun message(id: String, kind: ThreadMessageKind, text: String, streaming: Boolean = false) = ThreadFeedRow.Message(
+    private fun message(id: String, kind: ThreadMessageKind, text: String, streaming: Boolean = false, at: Long = 1) = ThreadFeedRow.Message(
         "message:$id",
-        ThreadFeedMessage(ThreadFeedItem(id, kind, "", text, "now", isStreaming = streaming, runId = "r1", createdAtEpochMs = 1), runId = "r1", createdAt = 1),
+        ThreadFeedMessage(ThreadFeedItem(id, kind, "", text, "now", isStreaming = streaming, runId = "r1", createdAtEpochMs = at), runId = "r1", createdAt = at),
         showsAssistantMeta = false,
     )
-    private fun user(id: String, text: String = id, request: String? = null) = message(id, ThreadMessageKind.USER, text).also {
+    private fun user(id: String, text: String = id, request: String? = null, at: Long = 1) = message(id, ThreadMessageKind.USER, text, at = at).also {
         if (request != null) AcceptedRequestIds.record(JSONObject().put("type", "input.accepted").put("inputId", id).put("clientRequestId", request))
     }
     private fun answer(id: String, text: String = id, streaming: Boolean = false) = message(id, ThreadMessageKind.ASSISTANT, text, streaming)
@@ -82,6 +83,17 @@ class Beta26FeedStabilityTest : Beta23BranchingHarness() {
         assertFalse("The same one, drawn again", sends.hasNew(old + pending("outbox-1", "crq-an1")))
         assertFalse("The computer's copy of it", sends.hasNew(old + user("m3", request = "crq-an1")))
         assertFalse("Rows that are there when the thread opens", ThreadOwnSends(old + pending("outbox-2", "crq-an1b")).hasNew(old + pending("outbox-2", "crq-an1b")))
+    }
+
+    @Test
+    fun an1_anEarlierPageWithMyMessageDoesNotMoveMe() {
+        SentRequests.note("crq-early")
+        SentRequests.note("crq-quick")
+        val page = listOf(user("m8", at = 80), user("m9", at = 90))
+        val sends = ThreadOwnSends(page)
+        val withEarlier = listOf(user("m1", request = "crq-early", at = 10)) + page
+        assertFalse("It came with an earlier page", sends.hasNew(withEarlier))
+        assertTrue("A quick answer brought the copy first", sends.hasNew(withEarlier + user("m10", request = "crq-quick", at = 100)))
     }
 
     // ---- AN-2: an empty thread says so ----

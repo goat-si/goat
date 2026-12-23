@@ -168,7 +168,7 @@ internal fun FeedScrollAnchorGuard(
             currentBottomKey = bottomRowKey,
         )
         if (recover) {
-                val target = feedRecoveryTarget(listState.firstVisibleItemIndex, rowCount, isOpening = prevRowCount == 0, isPinned = lastSettledAtBottom || currentlyAtBottom)
+            val target = feedRecoveryTarget(listState.firstVisibleItemIndex, rowCount, isOpening = prevRowCount == 0, isPinned = lastSettledAtBottom || currentlyAtBottom)
             listState.scrollToItem(target)
             lastSettledAtBottom = target == 0
         } else if (!listState.isScrollInProgress) {
@@ -400,13 +400,25 @@ internal fun resolvePlainUserRowInput(
 
 /**
  * Says when the list goes to its end for a message this person just sent here. Everything else that changes the newest message
- * leaves a reader where he is: the computer's copy of a message, one taken back from the queue, and one from another device.
+ * leaves a reader where he is: the computer's copy of a message, one taken back from the queue, one from another device, and one that
+ * comes with an earlier page.
  */
 internal class ThreadOwnSends(rows: List<ThreadFeedRow>) {
-    private val seen = HashSet<String>().apply { rows.mapNotNullTo(this, ::ownSend) }
+    private val seen = HashSet<String>()
+
+    /** When the newest message was written that was here before. */
+    private var newestAt = Long.MIN_VALUE
+
+    init {
+        hasNew(rows)
+    }
 
     /** True once for each new message. */
-    fun hasNew(rows: List<ThreadFeedRow>): Boolean = rows.mapNotNull(::ownSend).filter(seen::add).isNotEmpty()
+    fun hasNew(rows: List<ThreadFeedRow>): Boolean {
+        val before = newestAt
+        rows.forEach { row -> if (row is ThreadFeedRow.Message) newestAt = maxOf(newestAt, row.message.createdAt) }
+        return rows.count { row -> ownSend(row)?.let(seen::add) == true && !(row is ThreadFeedRow.Message && row.message.createdAt < before) } > 0
+    }
 
     private fun ownSend(row: ThreadFeedRow): String? {
         val request = requestOf(row)

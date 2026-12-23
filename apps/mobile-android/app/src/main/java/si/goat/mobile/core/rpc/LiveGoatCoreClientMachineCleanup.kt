@@ -43,6 +43,7 @@ internal class LiveGoatCoreClientMachineCleanup(
             // An entry on its way cannot be cancelled. No connection is left that could answer it, so it is taken back first.
             val generation = runtime.monotonicOutboxGeneration(environmentId, 0L) + 1L
             bridge.onOutboxSocketReconnected(environmentId, runtime.monotonicOutboxGeneration(environmentId, generation), runtime.clockMs())
+            runtime.outboxSync.uploads.requeueUnsent(environmentId)
         }
         var left = 0
         val moved = LinkedHashSet<String>()
