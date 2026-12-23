@@ -26,4 +26,17 @@
     <string name="b25_tools_too_long">Cada nombre puede tener como máximo %1$d caracteres.</string>
     <string name="b25_tools_too_many">Hasta %1$d nombres en cada lista.</string>
     <string name="b25_tools_unsupported">Este host no puede limitar las herramientas de un bot. Actualiza GOAT en él para elegir las herramientas de %1$s.</string>
+    <string name="b25_channels_scope">Alcance del canal</string>
+    <string name="b25_channels_scope_all">Todos los canales</string>
+    <string name="b25_channels_scope_listed">Solo los listados</string>
+    <string name="b25_channels_scope_empty">Aún no hay IDs de canal en la lista.</string>
+    <string name="b25_channels_routing_save">Guardar enrutamiento</string>
+    <string name="b25_channels_routing_saved">Enrutamiento guardado.</string>
+    <string name="b25_channels_chat_scope">Alcance de chats y temas</string>
+    <string name="b25_channels_scope_all_chats">Todos los chats</string>
+    <string name="b25_channels_scope_listed_chats">Solo chats listados</string>
+    <string name="b25_channels_find">Busca canales o escribe un ID</string>
+    <string name="b25_channels_finding">Cargando canales…</string>
+    <string name="b25_channels_more">%1$d más. Escribe para acotar la lista.</string>
+    <string name="b25_channels_bot">Bot que responde allí</string>
 </resources>

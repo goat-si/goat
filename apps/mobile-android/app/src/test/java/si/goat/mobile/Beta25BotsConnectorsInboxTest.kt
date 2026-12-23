@@ -645,6 +645,51 @@ class Beta25BotsConnectorsInboxTest {
         assertFalse(ui.has("Allow all skills"))
     }
 
+    // ---- BO-12: channels and bots by name ----
+
+    @Test
+    fun bo12_aChannelAndItsBotAreChosenByName() = runTest {
+        val live = attachLive()
+        live.emitMember(JSONObject())
+        val ui = renderChannels(live, scopes = listOf("C0000000001" to "general", "C0000000002" to "deploys"))
+        ui.click("Bot bindings: 0")
+        ui.await("the channels") { ui.has("general") }
+        ui.type("Search channels or enter an ID", "dep")
+        assertFalse("${ui.texts()}", ui.has("general"))
+        ui.click("deploys")
+        ui.click("Scout")
+        ui.click("Add binding")
+        val binding = live.channelRequest("update_routing").getJSONArray("botBindings").getJSONObject(0)
+        assertEquals(listOf("C0000000002", "scout", "deploys"), listOf("scopeId", "botId", "label").map(binding::getString))
+    }
+
+    @Test
+    fun bo12_aTypedIdStillWorksWhenTheComputerNamesNoChannels() = runTest {
+        val live = attachLive()
+        live.emitMember(JSONObject())
+        val ui = renderChannels(live, scopes = null)
+        ui.click("Bot bindings: 0")
+        ui.type("Search channels or enter an ID", "c0000000009")
+        ui.click("Scout")
+        ui.click("Add binding")
+        assertEquals("C0000000009", live.channelRequest("update_routing").getJSONArray("botBindings").getJSONObject(0).getString("scopeId"))
+    }
+
+    @Test
+    fun bo12_theChannelsItListensToCanBeLimited() = runTest {
+        val live = attachLive()
+        val ui = renderChannels(live, scopes = listOf("C0000000001" to "general", "C0000000002" to "deploys"))
+        ui.click("Channel scope")
+        ui.click("Listed only")
+        ui.await("the channels") { ui.has("deploys") }
+        ui.click("deploys")
+        ui.click("Save routing")
+        val sent = live.channelRequest("update_routing")
+        assertEquals("listed", sent.getString("channelScope"))
+        assertEquals("""["C0000000002"]""", sent.getJSONArray("allowedScopeIds").toString())
+        assertFalse("The bindings stay as they are", sent.has("botBindings"))
+    }
+
     // ---- D1-NEW-19, D1-NEW-20: the bot chat on a slow connection ----
 
     @Test
@@ -843,6 +888,23 @@ class Beta25BotsConnectorsInboxTest {
         return render { BotProfileEditorSheet(saved, ENV, null, onDismiss = {}, onSave = { service.saveMainBotImpl(ENV, it) }) }
     }
 
+    /** The Channels page with one Slack workspace. Without [scopes] the computer cannot list the channels. */
+    private fun renderChannels(live: Live, scopes: List<Pair<String, String>>?): Ui {
+        val connection = JSONObject().put("connectionId", "slack-1").put("platform", "slack").put("mode", "byob").put("status", "connected")
+            .put("displayName", "Acme").put("channelScope", "all")
+        live.answers["bot_channel"] = { params ->
+            val answer = when (params.getJSONObject("request").getString("op")) {
+                "list_connections" -> JSONObject().put("kind", "connections").put("connections", JSONArray().put(connection))
+                "list_scopes" -> scopes?.let { all ->
+                    JSONObject().put("kind", "scopes").put("scopes", JSONArray(all.map { (id, name) -> JSONObject().put("id", id).put("name", name) }))
+                }
+                else -> JSONObject().put("kind", "connection").put("connection", connection)
+            }
+            answer?.let { JSONObject().put("botChannel", it).toString() }
+        }
+        return renderPage(live, SettingsRoute.CHANNELS).also { ui -> ui.await("the workspace") { ui.has("Bot bindings") } }
+    }
+
     private fun page(text: String): String {
         val item = JSONObject().put("id", "u1").put("messageId", "in1").put("type", "user_message").put("text", text)
         val line = JSONObject().put("seq", 1).put("type", "item.completed").put("at", "2026-12-23T08:00:00Z").put("item", item)
@@ -1020,7 +1082,9 @@ class Beta25BotsConnectorsInboxTest {
         }
 
         fun emitToolSupport(supported: Boolean) =
-            emit(JSONObject().put("type", "host_status").put("botTools", supported).put("botSkillsDenylist", supported).toString())
+            emit(JSONObject().put("type", "host_status").put("botChannels", true).put("botTools", supported).put("botSkillsDenylist", supported).toString())
+
+        fun channelRequest(op: String): JSONObject = sent("bot_channel").map { it.getJSONObject("request") }.last { it.getString("op") == op }
 
         fun emitCards(vararg cards: JSONObject) =
             emit(JSONObject().put("type", "cards_changed").put("subId", "sub-cards").put("cards", JSONArray(cards.toList())).toString())

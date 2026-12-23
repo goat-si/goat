@@ -26,4 +26,17 @@
     <string name="b25_tools_too_long">各名前は %1$d 文字までです。</string>
     <string name="b25_tools_too_many">各リストの名前は %1$d 個までです。</string>
     <string name="b25_tools_unsupported">このホストはボットのツールを制限できません。%1$s のツールを選ぶには、このホストの GOAT を更新してください。</string>
+    <string name="b25_channels_scope">チャンネル範囲</string>
+    <string name="b25_channels_scope_all">すべてのチャンネル</string>
+    <string name="b25_channels_scope_listed">指定したチャンネルのみ</string>
+    <string name="b25_channels_scope_empty">指定されたチャンネル ID はまだありません。</string>
+    <string name="b25_channels_routing_save">ルーティングを保存</string>
+    <string name="b25_channels_routing_saved">ルーティングを保存しました。</string>
+    <string name="b25_channels_chat_scope">チャット・トピック範囲</string>
+    <string name="b25_channels_scope_all_chats">すべてのチャット</string>
+    <string name="b25_channels_scope_listed_chats">指定したチャットのみ</string>
+    <string name="b25_channels_find">チャンネルを検索またはIDを入力</string>
+    <string name="b25_channels_finding">チャンネルを読み込み中…</string>
+    <string name="b25_channels_more">ほかに%1$d件。入力して絞り込めます。</string>
+    <string name="b25_channels_bot">そこで応答するボット</string>
 </resources>

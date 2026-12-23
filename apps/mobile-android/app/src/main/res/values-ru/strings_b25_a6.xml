@@ -26,4 +26,17 @@
     <string name="b25_tools_too_long">Каждое имя — не более %1$d символов.</string>
     <string name="b25_tools_too_many">Не более %1$d имён в каждом списке.</string>
     <string name="b25_tools_unsupported">Этот хост не может ограничивать инструменты бота. Обновите на нём GOAT, чтобы выбрать инструменты %1$s.</string>
+    <string name="b25_channels_scope">Область каналов</string>
+    <string name="b25_channels_scope_all">Все каналы</string>
+    <string name="b25_channels_scope_listed">Только из списка</string>
+    <string name="b25_channels_scope_empty">ID каналов пока не добавлены.</string>
+    <string name="b25_channels_routing_save">Сохранить маршрутизацию</string>
+    <string name="b25_channels_routing_saved">Маршрутизация сохранена.</string>
+    <string name="b25_channels_chat_scope">Область чатов и тем</string>
+    <string name="b25_channels_scope_all_chats">Все чаты</string>
+    <string name="b25_channels_scope_listed_chats">Только чаты из списка</string>
+    <string name="b25_channels_find">Найти канал или ввести ID</string>
+    <string name="b25_channels_finding">Загрузка каналов…</string>
+    <string name="b25_channels_more">Ещё %1$d. Введите текст, чтобы сузить список.</string>
+    <string name="b25_channels_bot">Бот, который там отвечает</string>
 </resources>

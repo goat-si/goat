@@ -26,4 +26,17 @@
     <string name="b25_tools_too_long">每个名称最多 %1$d 个字符。</string>
     <string name="b25_tools_too_many">每个列表最多 %1$d 个名称。</string>
     <string name="b25_tools_unsupported">此主机无法限制机器人的工具。请在该主机上更新 GOAT 以选择 %1$s 的工具。</string>
+    <string name="b25_channels_scope">频道范围</string>
+    <string name="b25_channels_scope_all">所有频道</string>
+    <string name="b25_channels_scope_listed">仅限列表中的频道</string>
+    <string name="b25_channels_scope_empty">尚未列出频道 ID。</string>
+    <string name="b25_channels_routing_save">保存路由</string>
+    <string name="b25_channels_routing_saved">路由已保存。</string>
+    <string name="b25_channels_chat_scope">聊天与话题范围</string>
+    <string name="b25_channels_scope_all_chats">所有聊天</string>
+    <string name="b25_channels_scope_listed_chats">仅限列表中的聊天</string>
+    <string name="b25_channels_find">搜索频道或输入 ID</string>
+    <string name="b25_channels_finding">正在加载频道…</string>
+    <string name="b25_channels_more">还有 %1$d 个。输入以缩小范围。</string>
+    <string name="b25_channels_bot">在那里回复的机器人</string>
 </resources>

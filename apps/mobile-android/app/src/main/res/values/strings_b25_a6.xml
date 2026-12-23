@@ -26,4 +26,17 @@
     <string name="b25_tools_too_long">Each name can be at most %1$d characters.</string>
     <string name="b25_tools_too_many">Up to %1$d names in each list.</string>
     <string name="b25_tools_unsupported">This host can\'t limit a bot\'s tools. Update GOAT on it to choose %1$s\'s tools.</string>
+    <string name="b25_channels_scope">Channel scope</string>
+    <string name="b25_channels_scope_all">All channels</string>
+    <string name="b25_channels_scope_listed">Listed only</string>
+    <string name="b25_channels_scope_empty">No channel IDs listed yet.</string>
+    <string name="b25_channels_routing_save">Save routing</string>
+    <string name="b25_channels_routing_saved">Routing saved.</string>
+    <string name="b25_channels_chat_scope">Chat &amp; topic scope</string>
+    <string name="b25_channels_scope_all_chats">All chats</string>
+    <string name="b25_channels_scope_listed_chats">Listed chats only</string>
+    <string name="b25_channels_find">Search channels or enter an ID</string>
+    <string name="b25_channels_finding">Loading channels…</string>
+    <string name="b25_channels_more">%1$d more. Type to narrow the list.</string>
+    <string name="b25_channels_bot">Bot that answers there</string>
 </resources>

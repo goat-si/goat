@@ -37,6 +37,9 @@ internal sealed interface BotChannelOutcome<out T> {
 
 internal data class ChannelBotBinding(val scopeId: String, val botId: String, val label: String? = null)
 
+/** One channel, group or chat the platform names for a connection (bot_channels.rs ChannelScopeOption). */
+internal data class ChannelScopeOption(val id: String, val name: String)
+
 internal data class ChannelLinkedUser(val externalUserId: String, val displayName: String?, val goatAccountId: String)
 
 internal data class SlackToolOptIns(
@@ -302,6 +305,21 @@ internal class BotChannelOperationsClient(
                     }
                 },
             ),
+        )
+
+    suspend fun listScopes(environmentId: String, connection: BotChannelConnection): BotChannelOutcome<List<ChannelScopeOption>> =
+        send(environmentId, op("list_scopes", connection)) { answer ->
+            answer.takeIf { it.kind == "scopes" }?.optJSONArray("scopes")?.objects()?.mapNotNull { scope ->
+                scope.text("id")?.let { ChannelScopeOption(it, scope.text("name") ?: it) }
+            }
+        }
+
+    /** A null [scopeIds] listens everywhere. The computer keeps its earlier list for the next time only some are chosen. */
+    suspend fun updateListenScope(environmentId: String, connection: BotChannelConnection, scopeIds: List<String>?) =
+        connectionOp(
+            environmentId,
+            op("update_routing", connection).put("channelScope", if (scopeIds == null) "all" else "listed")
+                .apply { scopeIds?.let { put("allowedScopeIds", JSONArray(it)) } },
         )
 
     /** Slack agent tools. The contract has this one on slack_channel (slack.rs SetToolOptIns), not on bot_channel. */
