@@ -38,7 +38,7 @@ import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.core.transport.PersistedPairedHost
 import si.goat.mobile.features.devtools.CoreValueResult
-import si.goat.mobile.features.devtools.terminal.TerminalTuiStrings
+import si.goat.mobile.features.devtools.terminal.TerminalStrings
 import si.goat.mobile.features.devtools.terminal.openTerminalTuiOnRuntime
 import si.goat.mobile.features.devtools.worktrees.LiveWorktreeInventoryCalls
 import si.goat.mobile.features.devtools.worktrees.ThreadWorkspaceState
@@ -738,8 +738,6 @@ class Beta20IssuesPrsWorktreesQueueGitTest {
         assertEquals(120, tuiParams.getInt("cols"))
         assertEquals(40, tuiParams.getInt("rows"))
         assertEquals("tui-1", (tuiRes as CoreValueResult.Success).value.sessionId)
-        assertEquals("CLI TUI 열기", TerminalTuiStrings.openTuiTitle(Locale.KOREAN))
-        assertEquals("Open CLI TUI", TerminalTuiStrings.openTuiTitle(Locale.US))
 
         // Relative repo path rejected locally by list_worktrees before wire call.
         val badRepo = wtCalls.listWorktrees(environmentId = "env-hub", repoPath = "relative/repo")
@@ -750,7 +748,7 @@ class Beta20IssuesPrsWorktreesQueueGitTest {
         assertEquals("revert", GitApplyPatchAction.REVERT.wireValue)
         assertEquals("reapply", GitApplyPatchAction.REAPPLY.wireValue)
         assertEquals("project", GitCwdOnlyIntent.PROJECT.wireValue)
-        assertEquals("CLI TUI를 열려면 스레드를 열어 주세요.", TerminalTuiStrings.noThreadError(Locale.KOREAN))
+        assertEquals("Open a thread to launch CLI TUI.", TerminalStrings.tuiNeedsThread)
     }
 
     @Test

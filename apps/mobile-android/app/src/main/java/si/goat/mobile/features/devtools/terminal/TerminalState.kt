@@ -1,5 +1,7 @@
 package si.goat.mobile.features.devtools.terminal
 
+import si.goat.mobile.R
+import androidx.annotation.StringRes
 import si.goat.mobile.features.devtools.TerminalDimensions
 import si.goat.mobile.features.devtools.TerminalSessionItem
 import si.goat.mobile.features.devtools.TerminalSnapshot
@@ -15,25 +17,27 @@ sealed interface TerminalLoadState {
 enum class TerminalQuickKey(
     val label: String,
     val sequence: String,
-    val contentDescription: String,
+    /** The spoken name, when the language decides it. */
+    @StringRes internal val nameRes: Int?,
+    internal val spokenName: String = label,
 ) {
-    CTRL_C("Ctrl+C", "\u0003", "Send Control C interrupt"),
-    TAB("tab", "\t", "Send Tab"),
-    ESCAPE("esc", "\u001B", "Send Escape"),
-    ARROW_UP("↑", "\u001B[A", "Send Arrow Up"),
-    ARROW_DOWN("↓", "\u001B[B", "Send Arrow Down"),
-    ARROW_LEFT("←", "\u001B[D", "Send Arrow Left"),
-    ARROW_RIGHT("→", "\u001B[C", "Send Arrow Right"),
-    TILDE("~", "~", "Send tilde"),
-    PIPE("|", "|", "Send pipe"),
-    SLASH("/", "/", "Send slash"),
-    DASH("-", "-", "Send dash"),
-    HOME("home", "\u001B[H", "Send Home"),
-    END("end", "\u001B[F", "Send End"),
-    PAGE_UP("pgup", "\u001B[5~", "Send Page Up"),
-    PAGE_DOWN("pgdn", "\u001B[6~", "Send Page Down"),
-    SHIFT_TAB("⇧tab", "\u001B[Z", "Send Shift Tab"),
-    SHIFT_LEFT("⇧←", "\u001B[1;2D", "Send Shift Left"),
+    CTRL_C("Ctrl+C", "\u0003", null),
+    TAB("tab", "\t", R.string.b25_a4_key_tab),
+    ESCAPE("esc", "\u001B", R.string.b25_a4_key_escape),
+    ARROW_UP("↑", "\u001B[A", R.string.b25_a4_key_up),
+    ARROW_DOWN("↓", "\u001B[B", R.string.b25_a4_key_down),
+    ARROW_LEFT("←", "\u001B[D", R.string.b25_a4_key_left),
+    ARROW_RIGHT("→", "\u001B[C", R.string.b25_a4_key_right),
+    TILDE("~", "~", R.string.b25_a4_key_tilde),
+    PIPE("|", "|", R.string.b25_a4_key_pipe),
+    SLASH("/", "/", R.string.b25_a4_key_slash),
+    DASH("-", "-", R.string.b25_a4_key_dash),
+    HOME("home", "\u001B[H", null, "Home"),
+    END("end", "\u001B[F", null, "End"),
+    PAGE_UP("pgup", "\u001B[5~", null, "Page Up"),
+    PAGE_DOWN("pgdn", "\u001B[6~", null, "Page Down"),
+    SHIFT_TAB("⇧tab", "\u001B[Z", null, "Shift+Tab"),
+    SHIFT_LEFT("⇧←", "\u001B[1;2D", null, "Shift+←"),
 }
 
 /** Encodes ASCII control sequences for the sticky Ctrl modifier key. */
@@ -206,7 +210,7 @@ internal fun TerminalUiState.snapshotSelecting(sessionId: String, answer: Termin
     }
 
 internal fun TerminalUiState.withClosedSession(closedId: String, remaining: TerminalSnapshot): TerminalUiState =
-    withoutFailedInputs(closedId).withBanner("Closed terminal session.").copy(
+    withoutFailedInputs(closedId).withBanner(TerminalStrings.closed).copy(
         loadState = TerminalLoadState.Loaded(remaining),
         commandInput = remaining.activeSessionId?.let { draftsBySession[it] }.orEmpty(),
         draftsBySession = draftsBySession - closedId,

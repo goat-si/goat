@@ -32,6 +32,8 @@ class GhosttyBridgeContractTest {
       "nativeSelectAll",
       "nativeClearSelection",
       "nativeGetSelectionText",
+      "nativeModes",
+      "nativeTapTarget",
     )
     val actualNative = clazz.declaredMethods
       .filter { Modifier.isNative(it.modifiers) && Modifier.isStatic(it.modifiers) }

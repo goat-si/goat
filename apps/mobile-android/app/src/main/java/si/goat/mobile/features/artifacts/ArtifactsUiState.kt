@@ -56,4 +56,5 @@ data class ArtifactsUiState(
     val actionBusy: Boolean = false,
     val actionError: String? = null,
     val denied: Boolean = false,
+    val draft: ArtifactDraft? = null,
 )

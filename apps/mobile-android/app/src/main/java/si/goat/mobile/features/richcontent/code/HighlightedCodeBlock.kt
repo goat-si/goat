@@ -1,5 +1,6 @@
 package si.goat.mobile.features.richcontent.code
 
+import si.goat.mobile.designsystem.theme.LocalGoatTextAppearance
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -52,7 +53,9 @@ fun HighlightedCodeBlock(
     val colors = GoatTheme.colors
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
-    var wrapped by remember { mutableStateOf(false) }
+    // Settings > Appearance > Word break decides how a block starts. The button changes this block only.
+    val wrapByDefault = LocalGoatTextAppearance.current.codeWordBreak
+    var wrapped by remember(wrapByDefault) { mutableStateOf(wrapByDefault) }
 
     val label = remember(language) { displayLanguageName(language) }
     val highlightable = isFinal && fenceHighlightable(code, openCode = null)

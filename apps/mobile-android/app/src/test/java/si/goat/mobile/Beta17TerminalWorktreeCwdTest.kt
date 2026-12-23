@@ -28,6 +28,7 @@ import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
 import si.goat.mobile.core.transport.PenChannel
+import si.goat.mobile.features.devtools.terminal.TerminalKey
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.devtools.FileLineItem
 import si.goat.mobile.features.devtools.FileLineSliceItem
@@ -516,7 +517,9 @@ class Beta17TerminalWorktreeCwdTest {
             assertEquals("peer-linux", rpc.third.getJSONObject("machine").getString("nodeId"))
 
             // Reconnecting `t1` keeps the same shell and its `worktreePath` and never restarts it (Beta .21 P0-04).
-            val reconnected = surfaces.reconnectTerminalSession("t1")
+            // Two computers have a t1 now, so the id alone is refused (Beta .25 D4-NEW-05).
+            assertTrue(surfaces.reconnectTerminalSession("t1") is CoreValueResult.Failure)
+            val reconnected = surfaces.reconnectTerminalSession(TerminalKey("peer-linux", "t1").address)
             assertTrue(reconnected is CoreValueResult.Success)
             val reattachedItem = (reconnected as CoreValueResult.Success).value
             assertEquals("t1", reattachedItem.sessionId)

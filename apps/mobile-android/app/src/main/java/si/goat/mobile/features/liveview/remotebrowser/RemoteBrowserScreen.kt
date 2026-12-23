@@ -22,6 +22,9 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.compose.ui.input.pointer.pointerInput
@@ -78,10 +81,13 @@ fun RemoteBrowserScreen(
             onSelectTab = viewModel::selectTab,
             canCloseTab = state.canCloseTab,
             onCloseTab = { state.selectedTabId?.let(viewModel::closeTab) },
+            onNewTab = if (state.canOpenPage && !state.showsOpenPageForm) viewModel::requestNewTab else null,
         )
+        if (state.askingForNewTab) RemoteBrowserNewTabDialog(state, viewModel)
         if (state.canInteract) ControllingStrip()
         RemoteBrowserStage(
             state = state,
+            viewModel = viewModel,
             onTap = viewModel::tap,
             onScroll = viewModel::scroll,
             modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
@@ -103,6 +109,7 @@ private fun RemoteBrowserHeader(
     onSelectTab: (String) -> Unit,
     canCloseTab: Boolean,
     onCloseTab: () -> Unit,
+    onNewTab: (() -> Unit)?,
 ) {
     val colors = GoatTheme.colors
     Box(Modifier.fillMaxWidth().height(GoatTokens.HeaderRowHeight).padding(horizontal = 12.dp)) {
@@ -112,8 +119,8 @@ private fun RemoteBrowserHeader(
             modifier = Modifier.align(Alignment.Center).padding(horizontal = 56.dp).semantics { heading() },
         )
         if (onBack != null) FloatingHeaderIconButton(Icons.Rounded.Close, closeLabel, onBack, Modifier.align(Alignment.CenterStart))
-        if (tabs.size > 1 || canCloseTab) {
-            TabsMenuButton(tabs, selectedTabId, onSelectTab, canCloseTab, onCloseTab, Modifier.align(Alignment.CenterEnd))
+        if (tabs.size > 1 || canCloseTab || onNewTab != null) {
+            TabsMenuButton(tabs, selectedTabId, onSelectTab, canCloseTab, onCloseTab, onNewTab, Modifier.align(Alignment.CenterEnd))
         }
     }
 }
@@ -144,6 +151,7 @@ private fun TabsMenuButton(
     onSelectTab: (String) -> Unit,
     canCloseTab: Boolean,
     onCloseTab: () -> Unit,
+    onNewTab: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
@@ -176,6 +184,14 @@ private fun TabsMenuButton(
                 )
             }
             if (tabs.isNotEmpty()) HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.border)
+            onNewTab?.let { openNewTab ->
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.b25_a4_new_tab), fontSize = 15.sp, lineHeight = 20.sp, color = colors.foreground) },
+                    leadingIcon = { Icon(Icons.Rounded.Add, null, tint = colors.foreground, modifier = Modifier.size(18.dp)) },
+                    onClick = { expanded = false; openNewTab() },
+                    modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
+                )
+            }
             // RN BrowserTabMenu.tsx:81-86: "Close tab" is the menu's destructive action.
             val closeColor = if (canCloseTab) colors.danger else colors.foregroundMuted
             DropdownMenuItem(
@@ -225,6 +241,7 @@ private fun ControllingStrip() {
 @Composable
 private fun RemoteBrowserStage(
     state: RemoteBrowserUiState,
+    viewModel: RemoteBrowserViewModel,
     onTap: (Double, Double, Double, Double) -> Unit,
     onScroll: (Double, Double, Double, Double, Double, Double, Double, Double) -> Unit,
     modifier: Modifier = Modifier,
@@ -236,6 +253,8 @@ private fun RemoteBrowserStage(
                 frame = frame, surface = state.control.surface, showsCursor = state.showsCursor,
                 interactionKey = state.selectedTabId to state.canInteract, onTap = onTap, onScroll = onScroll,
             )
+        } else if (state.showsOpenPageForm) {
+            RemoteBrowserOpenPageForm(state, viewModel)
         } else {
             RemoteBrowserCurtain(state)
         }
@@ -402,7 +421,7 @@ private fun RemoteBrowserControlDock(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             if (state.showsAddressBar) AddressBar(state, viewModel)
-            state.errorMessage?.let { Text(it.resolve(), fontSize = 13.sp, lineHeight = 18.sp, color = colors.danger) }
+            state.errorMessage?.takeUnless { state.showsOpenPageForm || state.askingForNewTab }?.let { Text(it.resolve(), fontSize = 13.sp, lineHeight = 18.sp, color = colors.danger) }
             val notices = buildList {
                 state.statusNotice?.let(::add)
                 if (state.showStop) add(remoteBrowserStopDisclosure(state.remoteMachineName))
@@ -410,7 +429,10 @@ private fun RemoteBrowserControlDock(
             }
             notices.forEach { Text(it.resolve(), fontSize = 13.sp, lineHeight = 18.sp, color = colors.foregroundMuted) }
             ControlRow(state, viewModel)
-            if (state.canInteract) TextEntry(state, viewModel)
+            if (state.canInteract) {
+                TextEntry(state, viewModel)
+                RemoteBrowserKeyRow(onKey = viewModel::pressKey)
+            }
         }
     }
 }
@@ -567,15 +589,23 @@ private fun TextEntry(state: RemoteBrowserUiState, viewModel: RemoteBrowserViewM
             keyboardOptions = KeyboardOptions(
                 capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, imeAction = ImeAction.Send,
             ),
-            keyboardActions = KeyboardActions(onSend = { if (state.textDraft.isNotEmpty()) viewModel.sendTextDraft() }),
-            modifier = Modifier.weight(1f),
+            // With nothing typed, Send, Backspace and the arrow keys belong to the page.
+            keyboardActions = KeyboardActions(
+                onSend = { if (state.textDraft.isNotEmpty()) viewModel.sendTextDraft() else viewModel.pressKey(RemoteBrowserKey.ENTER) },
+            ),
+            modifier = Modifier.weight(1f).onPreviewKeyEvent { event ->
+                val key = RemoteBrowserKey.fromAndroid(event.nativeKeyEvent.keyCode)
+                    ?.takeIf { state.textDraft.isEmpty() || it == RemoteBrowserKey.TAB || it == RemoteBrowserKey.ESCAPE }
+                if (key != null && event.type == KeyEventType.KeyDown) viewModel.pressKey(key)
+                key != null
+            },
         )
         DockSecondaryCapsuleButton(stringResource(R.string.w11f_remote_send), enabled = state.textDraft.isNotEmpty(), onClick = viewModel::sendTextDraft)
     }
 }
 
 @Composable
-private fun RecessedCapsuleField(
+internal fun RecessedCapsuleField(
     value: String,
     onValueChange: (String) -> Unit,
     placeholder: String,
@@ -620,7 +650,7 @@ internal fun remoteBrowserStopFillColor(isDark: Boolean): androidx.compose.ui.gr
     if (isDark) androidx.compose.ui.graphics.Color(0xFFDC2626) else androidx.compose.ui.graphics.Color(0xFF9E1C22)
 
 @Composable
-private fun DockSecondaryCapsuleButton(
+internal fun DockSecondaryCapsuleButton(
     label: String,
     enabled: Boolean,
     onClick: () -> Unit,

@@ -38,6 +38,10 @@ interface RustWave2ArtifactStoreHandle : AutoCloseable {
     override fun close() = Unit
 }
 
+private val OWNER_PHONE_WRITES = setOf("artifact_create", "artifact_promote")
+private const val OWNER_WRITE_SCOPE = "orchestration:operate"
+private val OWNER_WRITE_TYPE = Regex(""""type"\s*:\s*"([a-z_]+)"""")
+
 object RustWave2ArtifactsAdapter {
     private val SOURCE_EXTS = setOf("ts", "tsx", "js", "py", "rs", "go", "json", "swift", "kt", "sh", "md", "css", "html", "yaml", "sql")
     private val EXT_REGEX = Regex("\\.([^./\\\\]+)$")
@@ -81,14 +85,17 @@ object RustWave2ArtifactsAdapter {
     }
 
     fun validateWireFrame(frameJson: String, phoneOnly: Boolean): RustArtifactWireFrame {
-        Wave2DirectRichAndMediaUniFfi.artifactValidateWireFrame(frameJson, phoneOnly)?.let { return it }
+        // The host lets an owner's phone create and promote (goat2-host-ws phone_policy.rs, OwnerScopes). The Rust core
+        // still marks both as desktop-only, so its phone answer is not asked for them.
+        val ownerWrite = OWNER_WRITE_TYPE.find(frameJson)?.groupValues?.get(1) in OWNER_PHONE_WRITES
+        Wave2DirectRichAndMediaUniFfi.artifactValidateWireFrame(frameJson, phoneOnly && !ownerWrite)?.let {
+            return if (ownerWrite) it.copy(phoneAllowed = true, requiredScope = OWNER_WRITE_SCOPE) else it
+        }
         val obj = CompactJson.parseObject(frameJson) ?: throw IllegalArgumentException("Invalid artifact frame JSON")
         val method = (obj["type"] as? String)?.trim().orEmpty()
         require(method in VALID_FRAME_TYPES) { "Unsupported artifact wire frame type '$method'" }
-        val phoneAllowed = method != "artifact_create" && method != "artifact_promote"
-        if (phoneOnly && !phoneAllowed) throw IllegalStateException("Frame '$method' is LocalUiOnly on phone sessions")
         val cid = (obj["clientRequestId"] as? String).orEmpty()
-        return RustArtifactWireFrame(1, method, cid, frameJson, phoneAllowed, if (phoneAllowed) "artifacts" else null)
+        return RustArtifactWireFrame(1, method, cid, frameJson, true, if (method in OWNER_PHONE_WRITES) OWNER_WRITE_SCOPE else "artifacts")
     }
 }
 
@@ -153,23 +160,23 @@ private class InProcessArtifactStoreHandle(private val limits: RustArtifactCache
         val env = environmentId.trim(); texts.remove(env); latestVersion.keys.removeAll { it.first == env }; bump(env)
     }
 
-    private fun flatFrame(method: String, reqId: String, cid: String, paramsJson: String, phoneAllowed: Boolean): RustArtifactWireFrame {
+    private fun flatFrame(method: String, reqId: String, cid: String, paramsJson: String, scope: String = "artifacts"): RustArtifactWireFrame {
         val body = paramsJson.trim().removePrefix("{").removeSuffix("}").trim()
         val tail = if (body.isEmpty()) "" else ",$body"
         val json = """{"type":"$method","reqId":${CompactJson.quote(reqId)},"clientRequestId":${CompactJson.quote(cid)}$tail}"""
-        return RustArtifactWireFrame(1, method, cid, json, phoneAllowed, if (phoneAllowed) "artifacts" else null)
+        return RustArtifactWireFrame(1, method, cid, json, true, scope)
     }
 
     override fun buildSubscribeArtifactsFrame(subId: String) =
         RustArtifactWireFrame(1, "subscribe_artifacts", "", """{"type":"subscribe_artifacts","subId":${CompactJson.quote(subId)}}""", true, "artifacts")
-    override fun buildCreateFrame(reqId: String, clientRequestId: String, paramsJson: String) = flatFrame("artifact_create", reqId, clientRequestId, paramsJson, false)
-    override fun buildPromoteFrame(reqId: String, clientRequestId: String, paramsJson: String) = flatFrame("artifact_promote", reqId, clientRequestId, paramsJson, false)
+    override fun buildCreateFrame(reqId: String, clientRequestId: String, paramsJson: String) = flatFrame("artifact_create", reqId, clientRequestId, paramsJson, OWNER_WRITE_SCOPE)
+    override fun buildPromoteFrame(reqId: String, clientRequestId: String, paramsJson: String) = flatFrame("artifact_promote", reqId, clientRequestId, paramsJson, OWNER_WRITE_SCOPE)
     override fun buildUpdateFrame(environmentId: String, reqId: String, clientRequestId: String, paramsJson: String) = synchronized(lock) {
         val obj = CompactJson.parseObject(paramsJson) ?: throw IllegalArgumentException("Invalid paramsJson")
         val artId = (obj["artifactId"] as? String).orEmpty()
         val expected = (obj["expectedVersion"] as? Number)?.toInt()
         val cached = latestVersion[environmentId.trim() to artId]
         if (expected != null && cached != null && cached != expected) throw IllegalStateException("Version conflict on '$artId': expected v$expected, cached v$cached")
-        flatFrame("artifact_update", reqId, clientRequestId, paramsJson, true)
+        flatFrame("artifact_update", reqId, clientRequestId, paramsJson)
     }
 }

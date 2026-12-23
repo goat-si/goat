@@ -380,7 +380,7 @@ class WaveArchAndroidMig1118Test {
         )
         assertEquals(1, frame.schemaVersion)
         assertEquals("artifact_create", frame.method)
-        assertFalse(frame.phoneAllowed)
+        assertTrue("An owner phone may create artifacts (phone_policy.rs OwnerScopes)", frame.phoneAllowed)
         assertEquals("artifact_create", RustWave2ArtifactsAdapter.validateWireFrame(frame.payloadJson, phoneOnly = false).method)
     }
 

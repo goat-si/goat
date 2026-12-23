@@ -118,7 +118,7 @@ internal class LiveThreadsTerminalsStore(
     private fun deliverDecodedOutput(environmentId: String, frame: RustTerminalBinaryOutputFrame) {
         runtime.frames.terminalState.handleTerminalOutput(
             environmentId,
-            JSONObject().put("type", "terminal_output").put("terminalId", frame.terminalId)
+            JSONObject().put("type", "terminal_output").put("subId", frame.subId).put("terminalId", frame.terminalId)
                 .put("data", frame.data.toString(Charsets.UTF_8)).put("reset", frame.reset).put("gap", frame.gap)
                 .put("cursor", JSONObject().put("epoch", frame.epoch).put("position", frame.position)),
         )
@@ -210,7 +210,11 @@ internal class LiveThreadsTerminalsStore(
         )
     }
 
-    fun handleInboundTerminalFrame(environmentId: String, root: JSONObject) {
+    /** [transportEnvironmentId] carried the frame; the terminal can be on a computer behind it. */
+    fun handleInboundTerminalFrame(transportEnvironmentId: String, root: JSONObject) {
+        val environmentId = root.optNonNullString("terminalId")?.let { terminalId ->
+            (runtime.frames.terminalState.routes.ownerOf(transportEnvironmentId, terminalId, root) ?: return).environmentId
+        } ?: transportEnvironmentId
         when (root.optNonNullString("type")) {
             "terminal_status" -> {
                 val parsed = parseSummaryObject(environmentId, root, statusFrame = true) ?: return

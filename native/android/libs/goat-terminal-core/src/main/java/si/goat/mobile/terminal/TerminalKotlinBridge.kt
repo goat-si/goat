@@ -8,7 +8,7 @@ import java.util.concurrent.atomic.AtomicLong
 /**
  * A terminal in plain Kotlin behind [TerminalNativeBridge], for processes without the native library (JVM unit tests,
  * and an app build that lacks it). It draws the same screens and keeps scrollback, but does not reflow text on resize
- * and leaves out what libghostty-vt alone supports (images, hyperlinks, extended keyboard protocols).
+ * and leaves out what libghostty-vt alone supports (images, extended keyboard protocols).
  */
 @Suppress("TooManyFunctions")
 object TerminalKotlinBridge : TerminalNativeBridge {
@@ -68,6 +68,10 @@ object TerminalKotlinBridge : TerminalNativeBridge {
 
   override fun nativeGetSelectionText(handle: Long): ByteArray? =
     with(handle, null) { selectionText()?.toByteArray(Charsets.UTF_8) }
+
+  override fun nativeModes(handle: Long): Int = with(handle, 0) { screen.modes }
+
+  override fun nativeTapTarget(handle: Long, col: Int, row: Int): ByteArray? = with(handle, null) { tapTarget(col, row) }
 }
 
 private class KotlinSession(cols: Int, rows: Int) {
@@ -202,7 +206,32 @@ private class KotlinSession(cols: Int, rows: Int) {
     return out.toString().trimEnd('\n')
   }
 
+  fun tapTarget(col: Int, row: Int): ByteArray? {
+    if (col !in 0 until screen.cols || row !in 0 until screen.rows) return null
+    val tapped = screen.absoluteRow(row)
+    var first = tapped
+    while (tapped - first < MAX_WRAPPED_ROWS && screen.absoluteLine(first - 1)?.wrapped == true) first -= 1
+    val text = StringBuilder()
+    var index = 0
+    var current = first
+    while (true) {
+      val line = screen.absoluteLine(current) ?: break
+      for (cell in line.text.indices) {
+        val glyph = line.text[cell]
+        if (current == tapped && cell == col) index = if (glyph === VtLine.WIDE_TAIL) (text.length - 1).coerceAtLeast(0) else text.length
+        // A wide glyph that did not fit left the row's last cell empty.
+        if (glyph == null && line.wrapped && cell == line.text.lastIndex) continue
+        text.append(glyph ?: " ")
+      }
+      if (!line.wrapped || current - tapped >= MAX_WRAPPED_ROWS) break
+      current += 1
+    }
+    val link = screen.absoluteLine(tapped)?.styles?.getOrNull(col)?.link.orEmpty()
+    return TerminalTap.encode(text.toString().toByteArray(), text.substring(0, index).toByteArray().size, link.toByteArray())
+  }
+
   private companion object {
+    const val MAX_WRAPPED_ROWS = 200
     const val OPAQUE = 0xFF000000.toInt()
     const val MAGIC = 0x54563354
     const val HEADER_BYTES = 32

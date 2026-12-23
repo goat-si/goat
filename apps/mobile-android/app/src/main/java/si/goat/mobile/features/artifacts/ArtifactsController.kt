@@ -90,6 +90,10 @@ class ArtifactsController(
     internal fun currentOpenSeq(): Int = openSeq
     internal fun bumpReadSeq(): Int = ++readSeq
 
+    internal fun launch(block: suspend () -> Unit) {
+        scope.launch(dispatcher) { block() }
+    }
+
     fun dispose() {
         openSeq += 1
         readSeq += 1
@@ -158,7 +162,7 @@ class ArtifactsController(
         selectedVersion = null
         // An action still in flight belongs to the closed artifact; its late answer no longer touches this state.
         mutableState.update {
-            it.copy(viewer = null, sheet = null, renameOpen = false, confirmDelete = false, actionBusy = false, actionError = null)
+            it.copy(viewer = null, draft = null, sheet = null, renameOpen = false, confirmDelete = false, actionBusy = false, actionError = null)
         }
         onBack?.invoke()
     }
@@ -300,6 +304,7 @@ class ArtifactsController(
                     prev.copy(
                         list = nextList,
                         viewer = if (isCurrentlyViewed) null else prev.viewer,
+                        draft = if (isCurrentlyViewed) null else prev.draft,
                         sheet = if (isCurrentlyViewed) null else prev.sheet,
                         renameOpen = if (isCurrentlyViewed) false else prev.renameOpen,
                         confirmDelete = if (isCurrentlyViewed) false else prev.confirmDelete,
@@ -379,6 +384,7 @@ class ArtifactsController(
         mutableState.update {
             it.copy(
                 viewer = null,
+                draft = null,
                 sheet = null,
                 renameOpen = false,
                 confirmDelete = false,
@@ -424,6 +430,7 @@ class ArtifactsController(
             val matchesViewer = prev.viewer?.artifact?.artifactId == artifactId
             prev.copy(
                 viewer = if (matchesViewer) null else prev.viewer,
+                draft = if (matchesViewer) null else prev.draft,
                 sheet = if (matchesViewer) null else prev.sheet,
                 renameOpen = if (matchesViewer) false else prev.renameOpen,
                 confirmDelete = if (matchesViewer) false else prev.confirmDelete,

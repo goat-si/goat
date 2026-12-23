@@ -20,11 +20,12 @@ import si.goat.mobile.features.devtools.HostSubscriptionError
 /** The errors of one terminal's subscription. A client without a live host has none. */
 private fun GoatCoreClient.terminalErrors(sessionId: String, subscription: () -> Pair<String?, String>?): Flow<HostSubscriptionError> {
     val runtime = unwrapLiveCoreClient()?.runtime ?: return emptyFlow()
+    val scopeId = TerminalKey.parse(sessionId)?.scopeId ?: "terminal:$sessionId"
     return runtime.frames.terminalState.subscriptionErrors.all.filter { error ->
         val (host, subId) = subscription() ?: (null to "")
         // After a reconnect the host knows the subscription by a new id.
         error.subId == subId || runtime.connectedEnvironmentIds().any { id ->
-            (host == null || host == id) && runtime.rpcCoordinator.subscriptionIdForScope(id, "terminal:$sessionId") == error.subId
+            (host == null || host == id) && runtime.rpcCoordinator.subscriptionIdForScope(id, scopeId) == error.subId
         }
     }
 }
@@ -84,7 +85,7 @@ private class TerminalRelayRecovery(
 
 /**
  * Runs [TerminalRelayRecovery] for the terminal on screen until its screen lets go of it. [subscription] is the Hub and id
- * the terminal is followed under right now; [subscribe] replaces it and is false when it could not be sent.
+ * the terminal is followed under right now, [sessionId] its [TerminalKey.address]; [subscribe] replaces it and is false when it could not be sent.
  */
 internal suspend fun GoatCoreClient.recoverRelayedTerminal(
     sessionId: String,
@@ -100,8 +101,8 @@ internal suspend fun GoatCoreClient.recoverRelayedTerminal(
         onLost = { reconnectTerminalSession(sessionId) },
         onRefused = { reason ->
             // The Hub follows this terminal no longer, so it does not stay "Reconnecting".
-            val ended = JSONObject().put("terminalId", sessionId).put("status", "error").put("live", false)
-            unwrapLiveCoreClient()?.runtime?.frames?.terminalState?.handleTerminalStatus(machineId.orEmpty(), ended)
+            val ended = JSONObject().put("terminalId", TerminalKey.rawId(sessionId)).put("status", "error").put("live", false)
+            liveTerminalFrames()?.handleTerminalStatus(machineId.orEmpty(), ended)
             onRefused(reason)
         },
         subscribe = { !canReachTerminalHub(subscription()?.first) || subscribe() },

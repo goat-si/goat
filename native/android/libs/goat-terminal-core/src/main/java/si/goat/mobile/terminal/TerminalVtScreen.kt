@@ -11,12 +11,15 @@ internal object VtColor {
     RGB_BIT or (red.coerceIn(0, 255) shl 16) or (green.coerceIn(0, 255) shl 8) or blue.coerceIn(0, 255)
 }
 
-internal class VtStyle(val foreground: Int = 0, val background: Int = 0, val flags: Int = 0) {
+internal class VtStyle(val foreground: Int = 0, val background: Int = 0, val flags: Int = 0, val link: String? = null) {
   fun with(foreground: Int = this.foreground, background: Int = this.background, flags: Int = this.flags) =
-    VtStyle(foreground, background, flags)
+    VtStyle(foreground, background, flags, link)
+
+  /** SGR changes the look only; the link stays until OSC 8 ends it. */
+  fun withLink(link: String?) = if (link == this.link) this else VtStyle(foreground, background, flags, link)
 
   /** Erased cells keep only the background color (xterm's background color erase). */
-  fun erased() = if (foreground == 0 && flags == 0) this else VtStyle(background = background)
+  fun erased() = if (foreground == 0 && flags == 0 && link == null) this else VtStyle(background = background)
 
   companion object {
     val DEFAULT = VtStyle()
@@ -124,6 +127,14 @@ internal class TerminalVtScreen(cols: Int, rows: Int) {
       field = value
       moveTo(0, 0)
     }
+
+  /** Private modes for the mouse and the arrow keys, as [TerminalModes] bits. */
+  private var programModes = TerminalModes.ALTERNATE_SCROLL
+  val modes: Int get() = programModes or if (isAlternate) TerminalModes.ALTERNATE_SCREEN else 0
+
+  fun setMode(bit: Int, on: Boolean) {
+    programModes = if (on) programModes or bit else programModes and bit.inv()
+  }
 
   /** G0 and G1 hold DEC line drawing when true; [activeCharset] picks one. */
   val lineDrawing = BooleanArray(2)
@@ -409,6 +420,7 @@ internal class TerminalVtScreen(cols: Int, rows: Int) {
     activeCharset = 0
     scrollback = 0
     originMode = false
+    programModes = TerminalModes.ALTERNATE_SCROLL
   }
 
   /** Keeps the cursor's row on screen. Rows that no longer fit go to the scrollback; text is not reflowed. */

@@ -131,6 +131,7 @@ enum class ArtifactViewerKind {
     SANDBOXED_HTML,
     CHART,
     MARKDOWN,
+    MERMAID,
     SOURCE,
 }
 
@@ -139,6 +140,7 @@ fun viewerFor(kind: String): ArtifactViewerKind = when (kind) {
     "html", "svg" -> ArtifactViewerKind.SANDBOXED_HTML
     "chart_json" -> ArtifactViewerKind.CHART
     "markdown" -> ArtifactViewerKind.MARKDOWN
+    "mermaid" -> ArtifactViewerKind.MERMAID
     else -> ArtifactViewerKind.SOURCE
 }
 

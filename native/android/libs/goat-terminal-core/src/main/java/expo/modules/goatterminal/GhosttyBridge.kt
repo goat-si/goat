@@ -78,6 +78,12 @@ object GhosttyBridge {
 
   @JvmStatic
   external fun nativeGetSelectionText(handle: Long): ByteArray?
+
+  @JvmStatic
+  external fun nativeModes(handle: Long): Int
+
+  @JvmStatic
+  external fun nativeTapTarget(handle: Long, col: Int, row: Int): ByteArray?
 }
 
 /**
@@ -136,4 +142,8 @@ object GhosttyTerminalNativeBridge : TerminalNativeBridge {
   override fun nativeClearSelection(handle: Long) = GhosttyBridge.nativeClearSelection(handle)
 
   override fun nativeGetSelectionText(handle: Long): ByteArray? = GhosttyBridge.nativeGetSelectionText(handle)
+
+  override fun nativeModes(handle: Long): Int = GhosttyBridge.nativeModes(handle)
+
+  override fun nativeTapTarget(handle: Long, col: Int, row: Int): ByteArray? = GhosttyBridge.nativeTapTarget(handle, col, row)
 }

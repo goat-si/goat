@@ -30,6 +30,21 @@ enum CellFlag : uint16_t {
   kSelected = 1 << 8,
 };
 
+// TerminalModes in TerminalModes.kt.
+enum ModeFlag : jint {
+  kModeAlternateScreen = 1 << 0,
+  kModeMouse = 1 << 1,
+  kModeMouseUtf8 = 1 << 2,
+  kModeMouseSgr = 1 << 3,
+  kModeMouseUrxvt = 1 << 4,
+  kModeMouseSgrPixels = 1 << 5,
+  kModeAlternateScroll = 1 << 6,
+  kModeCursorKeys = 1 << 7,
+};
+
+// How far a wrapped line is followed above and below the tapped row.
+constexpr uint32_t kMaxWrappedRows = 200;
+
 struct Session {
   GhosttyTerminal terminal = nullptr;
   GhosttyRenderState render_state = nullptr;
@@ -197,6 +212,45 @@ uint16_t StyleFlags(const GhosttyStyle& style, bool selected) {
   if (style.underline != 0) flags |= kUnderline;
   if (selected) flags |= kSelected;
   return flags;
+}
+
+bool ScreenGridRef(Session* session, uint16_t x, uint32_t y, GhosttyGridRef* out) {
+  *out = GhosttyGridRef{};
+  out->size = sizeof(*out);
+  GhosttyPoint point{};
+  point.tag = GHOSTTY_POINT_TAG_SCREEN;
+  point.value.coordinate.x = x;
+  point.value.coordinate.y = y;
+  return ghostty_terminal_grid_ref(session->terminal, point, out) == GHOSTTY_SUCCESS;
+}
+
+// Whether the line on screen row y continues on the next row.
+bool RowWraps(Session* session, uint32_t y) {
+  GhosttyGridRef ref;
+  GhosttyRow row{};
+  bool wraps = false;
+  return ScreenGridRef(session, 0, y, &ref) && ghostty_grid_ref_row(&ref, &row) == GHOSTTY_SUCCESS &&
+         ghostty_row_get(row, GHOSTTY_ROW_DATA_WRAP, &wraps) == GHOSTTY_SUCCESS && wraps;
+}
+
+// Appends the text of one cell. A cell nothing was printed to is a space, and the
+// placeholders beside or before a wide glyph are nothing.
+void AppendCellText(const GhosttyGridRef& ref, std::vector<uint8_t>* output) {
+  GhosttyCell cell{};
+  GhosttyCellWide wide = GHOSTTY_CELL_WIDE_NARROW;
+  if (ghostty_grid_ref_cell(&ref, &cell) == GHOSTTY_SUCCESS) {
+    ghostty_cell_get(cell, GHOSTTY_CELL_DATA_WIDE, &wide);
+  }
+  if (wide == GHOSTTY_CELL_WIDE_SPACER_TAIL || wide == GHOSTTY_CELL_WIDE_SPACER_HEAD) return;
+  size_t length = 0;
+  ghostty_grid_ref_graphemes(&ref, nullptr, 0, &length);
+  std::vector<uint32_t> codepoints(length);
+  if (length == 0 || ghostty_grid_ref_graphemes(&ref, codepoints.data(), codepoints.size(),
+                                                &length) != GHOSTTY_SUCCESS) {
+    output->push_back(' ');
+    return;
+  }
+  for (size_t index = 0; index < length; ++index) AppendUtf8(output, codepoints[index]);
 }
 
 }  // namespace
@@ -374,6 +428,88 @@ Java_expo_modules_goatterminal_GhosttyBridge_nativeGetSelectionText(JNIEnv* env,
   }
   ghostty_free(nullptr, bytes, len);
   return result;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_expo_modules_goatterminal_GhosttyBridge_nativeModes(JNIEnv*, jclass, jlong handle) {
+  auto* session = FromHandle(handle);
+  if (session == nullptr) return 0;
+  std::lock_guard<std::mutex> lock(session->mutex);
+  jint flags = 0;
+  GhosttyTerminalScreen screen = GHOSTTY_TERMINAL_SCREEN_PRIMARY;
+  if (ghostty_terminal_get(session->terminal, GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN, &screen) ==
+          GHOSTTY_SUCCESS &&
+      screen == GHOSTTY_TERMINAL_SCREEN_ALTERNATE) {
+    flags |= kModeAlternateScreen;
+  }
+  const std::pair<GhosttyMode, jint> modes[] = {
+      {GHOSTTY_MODE_NORMAL_MOUSE, kModeMouse},
+      {GHOSTTY_MODE_BUTTON_MOUSE, kModeMouse},
+      {GHOSTTY_MODE_ANY_MOUSE, kModeMouse},
+      {GHOSTTY_MODE_UTF8_MOUSE, kModeMouseUtf8},
+      {GHOSTTY_MODE_SGR_MOUSE, kModeMouseSgr},
+      {GHOSTTY_MODE_URXVT_MOUSE, kModeMouseUrxvt},
+      {GHOSTTY_MODE_SGR_PIXELS_MOUSE, kModeMouseSgrPixels},
+      {GHOSTTY_MODE_ALT_SCROLL, kModeAlternateScroll},
+      {GHOSTTY_MODE_DECCKM, kModeCursorKeys},
+  };
+  for (const auto& [mode, flag] : modes) {
+    bool on = false;
+    if (ghostty_terminal_mode_get(session->terminal, mode, &on) == GHOSTTY_SUCCESS && on) {
+      flags |= flag;
+    }
+  }
+  return flags;
+}
+
+// The whole line at a viewport cell and the OSC 8 link of that cell. TerminalTap.decode
+// reads it: the cell's offset in the line and the link's length in bytes, the link, the line.
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_expo_modules_goatterminal_GhosttyBridge_nativeTapTarget(JNIEnv* env, jclass, jlong handle,
+                                                            jint x, jint y) {
+  auto* session = FromHandle(handle);
+  if (session == nullptr || x < 0 || y < 0) return nullptr;
+  std::lock_guard<std::mutex> lock(session->mutex);
+  uint16_t cols = 0;
+  GhosttyGridRef tapped;
+  GhosttyPointCoordinate at{};
+  if (ghostty_terminal_get(session->terminal, GHOSTTY_TERMINAL_DATA_COLS, &cols) !=
+          GHOSTTY_SUCCESS ||
+      x >= cols || !ViewportGridRef(session, x, y, &tapped) ||
+      ghostty_terminal_point_from_grid_ref(session->terminal, &tapped, GHOSTTY_POINT_TAG_SCREEN,
+                                           &at) != GHOSTTY_SUCCESS) {
+    return nullptr;
+  }
+
+  size_t link_length = 0;
+  ghostty_grid_ref_hyperlink_uri(&tapped, nullptr, 0, &link_length);
+  std::vector<uint8_t> link(link_length);
+  if (link_length > 0 && ghostty_grid_ref_hyperlink_uri(&tapped, link.data(), link.size(),
+                                                        &link_length) != GHOSTTY_SUCCESS) {
+    link.clear();
+  }
+
+  uint32_t first = at.y;
+  while (first > 0 && at.y - first < kMaxWrappedRows && RowWraps(session, first - 1)) --first;
+  std::vector<uint8_t> line;
+  size_t offset = 0;
+  for (uint32_t row = first;; ++row) {
+    for (uint16_t column = 0; column < cols; ++column) {
+      GhosttyGridRef ref;
+      if (!ScreenGridRef(session, column, row, &ref)) break;
+      const size_t start = line.size();
+      AppendCellText(ref, &line);
+      if (row == at.y && column <= at.x && line.size() > start) offset = start;
+    }
+    if (!RowWraps(session, row) || (row > at.y && row - at.y >= kMaxWrappedRows)) break;
+  }
+
+  ByteWriter writer(8 + link.size() + line.size());
+  writer.U32(static_cast<uint32_t>(offset));
+  writer.U32(static_cast<uint32_t>(link.size()));
+  writer.Bytes(link);
+  writer.Bytes(line);
+  return ToJavaBytes(env, writer.Take());
 }
 
 extern "C" JNIEXPORT jbyteArray JNICALL

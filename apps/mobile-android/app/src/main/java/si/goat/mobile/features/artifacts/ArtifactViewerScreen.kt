@@ -366,7 +366,8 @@ private fun ScopedArtifactViewer(
     val viewer = state.viewer
 
     BackHandler(enabled = true) {
-        if (state.sheet != null) controller.closeSheet()
+        if (state.draft != null) controller.leaveEdit()
+        else if (state.sheet != null) controller.closeSheet()
         else controller.closeViewer(onBack)
     }
 
@@ -396,7 +397,7 @@ private fun ScopedArtifactViewer(
             ArtifactViewerTopBar(
                 title = headerTitle,
                 subtitle = args.machineLabel,
-                onBack = { controller.closeViewer(onBack) },
+                onBack = { if (state.draft != null) controller.leaveEdit() else controller.closeViewer(onBack) },
             )
 
             if (viewer == null) {
@@ -417,6 +418,8 @@ private fun ScopedArtifactViewer(
                         color = colors.foregroundMuted,
                     )
                 }
+            } else if (state.draft != null) {
+                state.draft?.let { ArtifactEditor(it, controller, connected, Modifier.weight(1f)) }
             } else {
                 Column(
                     modifier = Modifier
@@ -494,6 +497,8 @@ private fun ScopedArtifactViewer(
                             viewer = viewer,
                             state = state,
                             writable = writable,
+                            canEdit = controller.canEditText(state),
+                            onEditText = controller::startEdit,
                             onOpenRename = controller::openRename,
                             onRenameValueChange = controller::setRenameValue,
                             onSaveRename = controller::performRename,
