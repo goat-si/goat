@@ -98,7 +98,15 @@ pub fn isolated_webhook_router(
         .route("/healthz", get(healthz).fallback(not_found))
         .fallback(not_found)
         .layer(DefaultBodyLimit::max(max_body_bytes))
+        .layer(axum::middleware::map_response(no_store))
         .with_state(state)
+}
+
+/// Marks a response as not to be kept by any cache. For routers whose URLs or answers can hold a secret.
+pub async fn no_store(mut response: Response) -> Response {
+    let headers = response.headers_mut();
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
 }
 
 /// Start the listener when GOAT2_WEBHOOK_LISTEN_ADDR is set and return its task for the host to track. Never

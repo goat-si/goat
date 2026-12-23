@@ -1,0 +1,344 @@
+use std::sync::atomic::AtomicUsize;
+
+use goat2_contracts::MemorySemanticState;
+use goat2_memory::MemoryError;
+use goat2_memory::paths::INDEX_DIR;
+use goat2_memory::semantic::{
+    BekkoInferenceBackend, DeterministicHashEmbedder, Embedder as _, VECTOR_INDEX_META_FILE,
+};
+
+use super::super::tests::build_mock_bekko_fixture;
+use super::*;
+use crate::memory::model_manager::{BEKKO_DEFAULT_REVISION, ReqwestBekkoByteSource};
+use crate::memory::watcher::ExternalMemoryChange;
+
+type Hook = Box<dyn FnOnce() + Send>;
+
+/// Records the texts it embeds and can run one closure in the middle of an embedding.
+#[derive(Default)]
+struct RecordingBackend {
+    loaded: AtomicBool,
+    loads: AtomicUsize,
+    texts: Mutex<Vec<String>>,
+    during_embed: Mutex<Option<Hook>>,
+}
+
+impl RecordingBackend {
+    fn take_texts(&self) -> Vec<String> {
+        std::mem::take(&mut self.texts.lock().unwrap())
+    }
+}
+
+impl BekkoInferenceBackend for RecordingBackend {
+    fn load(&self, _model: &Path, _tokenizer: &Path) -> Result<u64, MemoryError> {
+        self.loads.fetch_add(1, Ordering::SeqCst);
+        self.loaded.store(true, Ordering::SeqCst);
+        Ok(1)
+    }
+    fn unload(&self) {
+        self.loaded.store(false, Ordering::SeqCst);
+    }
+    fn is_loaded(&self) -> bool {
+        self.loaded.load(Ordering::SeqCst)
+    }
+    fn embed_batch(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, MemoryError> {
+        self.texts.lock().unwrap().extend_from_slice(texts);
+        let hook = self.during_embed.lock().unwrap().take();
+        if let Some(hook) = hook {
+            hook();
+        }
+        DeterministicHashEmbedder::default().embed(texts)
+    }
+}
+
+const FILES: u32 = 5;
+/// The title and the two sections.
+const CHUNKS_PER_FILE: u32 = 3;
+
+fn page(name: &str, note: &str) -> EditRequest {
+    EditRequest {
+        path: format!("projects/{name}.md"),
+        content: format!("# {name}\n\n## Current\n- {note}\n\n## Plans\n- Next for {name}.\n"),
+        base_revision: None,
+        require_base_if_exists: false,
+        allow_shrink: true,
+        actor: "ui".to_owned(),
+        source: None,
+    }
+}
+
+fn open_vault(dir: &Path, backend: &Arc<RecordingBackend>) -> Arc<MemoryService> {
+    let (manifest, _) = build_mock_bekko_fixture();
+    let mm = BekkoModelManager::with_manifest_and_source(
+        dir.to_path_buf(),
+        true,
+        manifest,
+        Arc::new(ReqwestBekkoByteSource::with_client(reqwest::Client::new())),
+        Duration::from_secs(600),
+    );
+    mm.set_inference_backend(Arc::clone(backend) as Arc<dyn BekkoInferenceBackend>);
+    MemoryService::open_with_model_manager(dir.to_path_buf(), "home-mac", true, false, mm).unwrap()
+}
+
+/// A vault of [`FILES`] project files ([`page`]), fully indexed.
+async fn indexed_vault(dir: &Path) -> (Arc<MemoryService>, Arc<RecordingBackend>, u32) {
+    let (manifest, files) = build_mock_bekko_fixture();
+    let model_dir = dir
+        .join("models/bekko-embedding-v1-a8m")
+        .join(BEKKO_DEFAULT_REVISION);
+    fs::create_dir_all(&model_dir).unwrap();
+    for artifact in &manifest.artifacts {
+        fs::write(model_dir.join(&artifact.filename), &files[&artifact.url]).unwrap();
+    }
+    let backend = Arc::new(RecordingBackend::default());
+    let svc = open_vault(dir, &backend);
+    for i in 0..FILES {
+        svc.write_file(page(&format!("p{i}"), &format!("Fact {i}.")))
+            .await
+            .unwrap();
+    }
+    sync(&svc).await;
+    let build = last_build(&svc);
+    assert_eq!(build.reason, "missing_or_invalid_index");
+    assert_eq!(build.reused_chunks, Some(0));
+    let total = build.chunks;
+    assert_eq!(total, FILES * CHUNKS_PER_FILE);
+    assert_eq!(backend.take_texts().len(), total as usize);
+    assert_eq!(svc.model_manager().status().stale_files, 0);
+    (svc, backend, total)
+}
+
+async fn sync(svc: &Arc<MemoryService>) {
+    svc.rebuild_fts_and_vectors(true).await.unwrap();
+}
+
+fn last_build(svc: &MemoryService) -> goat2_contracts::MemoryVectorBuildStatus {
+    svc.model_manager().status().vector_build.unwrap()
+}
+
+fn indexed_paths(svc: &MemoryService) -> BTreeSet<String> {
+    svc.with_store(|s| {
+        let meta = s.vector_index().meta().expect("index");
+        Ok(meta.entries.iter().map(|e| e.path.clone()).collect())
+    })
+    .unwrap()
+}
+
+#[tokio::test]
+async fn editing_one_file_embeds_only_that_file_and_reports_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, backend, total) = indexed_vault(dir.path()).await;
+    svc.write_file(page("p2", "A different fact."))
+        .await
+        .unwrap();
+    sync(&svc).await;
+
+    let texts = backend.take_texts();
+    assert_eq!(texts.len(), CHUNKS_PER_FILE as usize);
+    assert!(texts.iter().all(|t| t.starts_with("projects/p2.md")));
+    let build = last_build(&svc);
+    assert_eq!(build.reason, "changed_files");
+    assert_eq!(build.outcome, "committed");
+    assert_eq!((build.items, build.chunks), (1, CHUNKS_PER_FILE));
+    assert_eq!(build.reused_chunks, Some(total - CHUNKS_PER_FILE));
+    let status = svc.model_manager().status();
+    assert_eq!((status.indexed_chunks, status.stale_files), (total, 0));
+}
+
+#[tokio::test]
+async fn an_external_edit_embeds_only_that_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, backend, _) = indexed_vault(dir.path()).await;
+    let edited = page("p3", "Edited in another editor.");
+    fs::write(svc.memory_root().join(&edited.path), &edited.content).unwrap();
+    let mut triggers = svc.sync_triggers.subscribe();
+    svc.handle_external_fs_changes(vec![ExternalMemoryChange::Modified {
+        path: edited.path.clone(),
+        sha256: String::new(),
+        content: edited.content,
+        record_history_snapshot: false,
+    }]);
+    // Sent when the rebuild that the change started has finished.
+    tokio::time::timeout(Duration::from_secs(20), triggers.recv())
+        .await
+        .expect("rebuild finished")
+        .unwrap();
+
+    let texts = backend.take_texts();
+    assert_eq!(texts.len(), CHUNKS_PER_FILE as usize);
+    assert!(texts.iter().all(|t| t.starts_with("projects/p3.md")));
+    assert_eq!(last_build(&svc).reason, "changed_files");
+}
+
+#[tokio::test]
+async fn deleting_a_file_drops_its_vectors_without_starting_the_model() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, backend, total) = indexed_vault(dir.path()).await;
+    svc.model_manager().unload();
+    svc.remove_file("projects/p1.md".to_owned(), None, "ui")
+        .await
+        .unwrap();
+    sync(&svc).await;
+
+    assert!(backend.take_texts().is_empty());
+    assert_eq!(backend.loads.load(Ordering::SeqCst), 1);
+    let build = last_build(&svc);
+    assert_eq!((build.items, build.chunks), (0, 0));
+    assert_eq!(build.reused_chunks, Some(total - CHUNKS_PER_FILE));
+    assert!(!indexed_paths(&svc).contains("projects/p1.md"));
+    let status = svc.model_manager().status();
+    assert_eq!(status.state, MemorySemanticState::ReadyUnloaded);
+    assert_eq!(
+        (status.indexed_chunks, status.stale_files),
+        (total - CHUNKS_PER_FILE, 0)
+    );
+
+    // The next edit loads the model again by itself.
+    svc.write_file(page("p0", "Edited while unloaded."))
+        .await
+        .unwrap();
+    sync(&svc).await;
+    assert_eq!(backend.take_texts().len(), CHUNKS_PER_FILE as usize);
+    assert_eq!(backend.loads.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn the_rebuild_action_and_an_index_without_a_checksum_embed_everything() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, backend, total) = indexed_vault(dir.path()).await;
+    // Stale files do not turn an explicit rebuild into an incremental one.
+    svc.model_manager().mark_files_stale(1);
+    svc.handle_semantic_action("rebuild").await.unwrap();
+    assert_eq!(backend.take_texts().len(), total as usize);
+    let build = last_build(&svc);
+    assert_eq!(build.reason, "requested");
+    assert_eq!((build.items, build.chunks), (FILES, total));
+    assert_eq!(build.reused_chunks, Some(0));
+
+    // An index written by an older version.
+    let mm = Arc::clone(svc.model_manager());
+    drop(svc);
+    let meta_path = dir
+        .path()
+        .join("memory")
+        .join(INDEX_DIR)
+        .join(VECTOR_INDEX_META_FILE);
+    let mut meta: serde_json::Value =
+        serde_json::from_slice(&fs::read(&meta_path).unwrap()).unwrap();
+    meta.as_object_mut().unwrap().remove("vectorsSha256");
+    fs::write(&meta_path, serde_json::to_vec(&meta).unwrap()).unwrap();
+    let svc = MemoryService::open_with_model_manager(
+        dir.path().to_path_buf(),
+        "home-mac",
+        true,
+        false,
+        mm,
+    )
+    .unwrap();
+    svc.write_file(page("p2", "First edit after the update."))
+        .await
+        .unwrap();
+    sync(&svc).await;
+    assert_eq!(backend.take_texts().len(), total as usize);
+    assert_eq!(last_build(&svc).reason, "version_bump");
+    svc.write_file(page("p2", "Second edit after the update."))
+        .await
+        .unwrap();
+    sync(&svc).await;
+    assert_eq!(backend.take_texts().len(), CHUNKS_PER_FILE as usize);
+}
+
+/// An edit and a permanent forget land while a full rebuild embeds. The next pass keeps the finished
+/// vectors, embeds only the new text, and the forgotten file stays out of the index.
+#[tokio::test]
+async fn a_build_overtaken_by_an_edit_and_a_forget_embeds_only_the_difference() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, backend, total) = indexed_vault(dir.path()).await;
+    let store = Arc::clone(&svc.store);
+    *backend.during_embed.lock().unwrap() = Some(Box::new(move || {
+        let mut s = store.lock().unwrap();
+        s.forget(ForgetRequest {
+            path: Some("projects/p1.md".to_owned()),
+            actor: "ui".to_owned(),
+            ..ForgetRequest::default()
+        })
+        .unwrap();
+        s.write_file(page("p4", "Written during the build."))
+            .unwrap();
+    }));
+    svc.handle_semantic_action("rebuild").await.unwrap();
+
+    let texts = backend.take_texts();
+    assert_eq!(texts.len(), total as usize + 1);
+    assert!(texts[total as usize].contains("Written during the build."));
+    let build = last_build(&svc);
+    assert_eq!(build.reason, "requested");
+    assert_eq!(build.outcome, "committed");
+    assert_eq!(build.chunks, total + 1);
+    let expected: BTreeSet<String> = ["p0", "p2", "p3", "p4"]
+        .iter()
+        .map(|name| format!("projects/{name}.md"))
+        .collect();
+    assert_eq!(indexed_paths(&svc), expected);
+}
+
+/// The stale count does not survive a restart; the files do. An edit whose build never ran is found by
+/// the next build, and a build with nothing to do leaves the model alone.
+#[tokio::test]
+async fn an_edit_from_before_a_restart_is_embedded_by_the_next_build() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, backend, _) = indexed_vault(dir.path()).await;
+    svc.write_file(page("p2", "Edited just before the restart."))
+        .await
+        .unwrap();
+    drop(svc);
+
+    let svc = open_vault(dir.path(), &backend);
+    assert_eq!(svc.model_manager().status().stale_files, 0);
+    sync(&svc).await;
+    let texts = backend.take_texts();
+    assert_eq!(texts.len(), CHUNKS_PER_FILE as usize);
+    assert!(texts.iter().all(|t| t.starts_with("projects/p2.md")));
+
+    let loads = backend.loads.load(Ordering::SeqCst);
+    sync(&svc).await;
+    assert!(backend.take_texts().is_empty());
+    assert_eq!(backend.loads.load(Ordering::SeqCst), loads);
+}
+
+/// Two callers that both find the model cold used to start one worker each.
+#[tokio::test]
+async fn a_warm_model_is_not_loaded_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, backend, _) = indexed_vault(dir.path()).await;
+    let status = svc.handle_semantic_action("prewarm").await.unwrap();
+    assert_eq!(status.state, MemorySemanticState::ReadyWarm);
+    assert_eq!(backend.loads.load(Ordering::SeqCst), 1);
+}
+
+/// While a build batch holds the embedder, a search gives up on it at half its budget, so the Exact and
+/// FTS5 lanes still have time.
+#[tokio::test]
+async fn a_search_beside_a_build_keeps_half_its_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, _backend, _) = indexed_vault(dir.path()).await;
+    let mm = Arc::clone(svc.model_manager());
+    let (held_tx, held_rx) = std::sync::mpsc::channel::<()>();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let holder = std::thread::spawn({
+        let mm = Arc::clone(&mm);
+        move || {
+            mm.with_ready_embedder(|_| {
+                held_tx.send(()).unwrap();
+                let _ = release_rx.recv();
+            });
+        }
+    });
+    held_rx.recv().unwrap();
+    let budget = Duration::from_secs(4);
+    let (vectors, spent) = precompute_query_vectors(&mm, &["fact".to_owned()], budget);
+    drop(release_tx);
+    holder.join().unwrap();
+    assert!(vectors.is_none());
+    assert!(spent >= budget / 2 && spent < budget, "{spent:?}");
+}

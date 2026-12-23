@@ -2,13 +2,16 @@
   "split.back": "返回",
   "split.close": "关闭分屏线程",
   "split.default": "默认",
+  "split.dismiss": "关闭",
   "split.empty": "没有匹配的线程",
+  "split.equal": "均分",
   "split.full": "打开完整线程",
   "split.narrow": "窄",
   "split.open": "分屏线程",
   "split.paneWidth": "窗格宽度",
   "split.resize": "调整线程窗格大小",
   "split.search": "搜索线程",
+  "split.switch": "切换线程",
   "split.unavailable": "此线程不可用。",
   "split.wide": "较宽"
 }

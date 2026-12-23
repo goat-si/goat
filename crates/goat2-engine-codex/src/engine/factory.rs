@@ -402,6 +402,30 @@ impl EngineFactory for CodexEngineFactory {
             .await
     }
 
+    /// The instance's CODEX_HOME: an instance with a private home shares the rest of the shared home but keeps its own
+    /// auth.json. No system store is shared between two homes: with cli_auth_credentials_store set to keyring, Codex
+    /// names the keyring entry after a hash of the canonical CODEX_HOME.
+    fn credential_home(&self, target: &ProviderTarget) -> Option<PathBuf> {
+        const ELSEWHERE: [&str; 6] = [
+            "CODEX_HOME",
+            "HOME",
+            "USERPROFILE",
+            "OPENAI_API_KEY",
+            "CODEX_API_KEY",
+            "CODEX_ACCESS_TOKEN",
+        ];
+        if target.launch_sets(&ELSEWHERE) {
+            return None;
+        }
+        let home = match target.home {
+            Some(_) => instance_layout(&self.options, Some(target))?
+                .codex_home()?
+                .to_path_buf(),
+            None => crate::hooks::resolved_config_home(&self.options, Some(target)),
+        };
+        goat2_engine_api::private_fs::is_unshared_file(&home.join("auth.json")).then_some(home)
+    }
+
     fn codex_config_home(&self, target: &ProviderTarget) -> Option<PathBuf> {
         Some(crate::hooks::resolved_config_home(
             &self.options,
@@ -625,5 +649,61 @@ mod originator_tests {
         assert!(launch.env_set.iter().any(|(key, value)| {
             key == "CODEX_INTERNAL_ORIGINATOR_OVERRIDE" && value == "goat2"
         }));
+    }
+}
+
+#[cfg(test)]
+mod credential_home_tests {
+    use super::*;
+
+    #[test]
+    fn a_sign_in_lives_in_the_private_home_and_not_in_the_shared_one() {
+        let root =
+            std::env::temp_dir().join(format!("goat2-codex-cred-home-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let (shared, own) = (root.join("shared"), root.join("own"));
+        for home in [&shared, &own] {
+            std::fs::create_dir(home).unwrap();
+        }
+        let options = CodexEngineOptions {
+            env_set: vec![("CODEX_HOME".into(), shared.clone().into_os_string())],
+            ..CodexEngineOptions::default()
+        };
+        let factory = CodexEngineFactory::new(options);
+        let target = |home: Option<&Path>| ProviderTarget {
+            instance_id: goat2_contracts::ProviderInstanceId::new("codex-work"),
+            launch: None,
+            home: home.map(Path::to_path_buf),
+            shared_home: None,
+            server_url: None,
+            server_password: None,
+        };
+        let private = target(Some(&own));
+        assert_eq!(factory.credential_home(&private), Some(own.clone()));
+        let default = target(None);
+        assert_eq!(factory.credential_home(&default), Some(shared.clone()));
+
+        for name in ["CODEX_HOME", "OPENAI_API_KEY"] {
+            let mut elsewhere = private.clone();
+            elsewhere.launch = Some(LaunchSpec {
+                binary: None,
+                args: Vec::new(),
+                env: [(name.to_owned(), "x".to_owned())].into(),
+            });
+            assert_eq!(factory.credential_home(&elsewhere), None, "{name}");
+        }
+        #[cfg(unix)]
+        {
+            std::fs::write(shared.join("auth.json"), "{}").unwrap();
+            std::fs::hard_link(shared.join("auth.json"), own.join("auth.json")).unwrap();
+            assert_eq!(
+                factory.credential_home(&private),
+                None,
+                "one file, two homes"
+            );
+        }
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

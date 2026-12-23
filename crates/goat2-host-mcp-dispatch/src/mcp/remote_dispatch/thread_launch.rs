@@ -105,9 +105,29 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
         Ok(mode) => mode,
         Err(error) => return *error,
     };
-    let caller_selection = caller_card.as_ref().map(|c| &c.engine.model_selection);
-    let forwarded_model_selection = (args.model_selection)
-        .map(|sel| crate::api::child_options::launch_selection(caller_selection, sel));
+    // What the launch inherits: the caller's selection, or an outside client's configured default.
+    let asked = args.model_selection.clone();
+    let inherited = caller_card
+        .as_ref()
+        .map(|card| card.engine.model_selection.without_persistence())
+        .or_else(|| resolve_outside_client_model_selection(host, args.project_id.as_ref()));
+    let start = match (inherited, asked.clone()) {
+        (Some(base), asked) => Some(asked_start(host.provider_registry(), &base, asked)),
+        // Without a default a client still can name an account or a provider.
+        (None, Some(asked)) if asked.instance_id.is_some() || asked.driver.is_some() => {
+            let nothing = ModelSelection {
+                instance_id: goat2_contracts::ProviderInstanceId::new(""),
+                model: "default".to_owned(),
+                options: None,
+            };
+            Some(asked_start(host.provider_registry(), &nothing, Some(asked)))
+        }
+        (None, _) => None,
+    };
+    let forwarded_model_selection = start
+        .as_ref()
+        .filter(|_| asked.is_some())
+        .map(|start| start.selection.clone());
     if caller_is_plan
         && forwarded_model_selection
             .as_ref()
@@ -257,6 +277,8 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
             args.cwd,
             args.scratch,
             forwarded_model_selection,
+            start.and_then(|start| start.selector),
+            sent.as_ref(),
             forwarded_runtime_mode,
             child_interaction_mode,
             workspace_strategy,
@@ -277,14 +299,22 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
     }
 
     // Wait for the provider's Plan status before taking the fence; it is re-read under the fence.
-    let prewarm = forwarded_model_selection.as_ref().or(caller_card
-        .as_ref()
-        .map(|card| &card.engine.model_selection));
-    if let Some(selection) = prewarm {
-        let _ =
-            crate::core::check_child_plan_support(host, selection, &child_interaction_mode).await;
+    // The account is resolved again below, since it can close meanwhile.
+    let runs = args
+        .message
+        .as_deref()
+        .is_some_and(|m| !m.trim().is_empty())
+        || args.attachments.as_ref().is_some_and(|a| !a.is_empty());
+    let mut prewarmed = None;
+    if let Some(start) = &start {
+        accounts_ready(host, start).await;
+        if let Ok(selection) = resolve_start(host.provider_registry(), start.clone(), runs) {
+            let _ =
+                crate::core::check_child_plan_support(host, &selection, &child_interaction_mode)
+                    .await;
+            prewarmed = Some(selection.instance_id);
+        }
     }
-    let prewarmed = prewarm.is_some();
 
     // Every attachment is admitted before anything is created (lane AT); a refusal is answered
     // after the keyed receipt below, so a retry of a launch that went through answers as before.
@@ -452,22 +482,33 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
             None => host.options().default_cwd.clone(),
         },
     };
-    let selection = match forwarded_model_selection {
-        Some(sel) => sel,
-        None => match caller_card.as_ref() {
-            Some(card) => card.engine.model_selection.without_persistence(),
-            None => match resolve_outside_client_model_selection(host, project_id.as_ref()) {
-                Some(sel) => sel,
-                None => {
-                    return SurfaceResult::err(
-                        ErrorCode::InvalidRequest,
-                        "model_required",
-                        "No default provider/model is configured; pass modelSelection explicitly.",
-                        false,
-                    );
-                }
-            },
+    // A keyed launch has a thread id of its key: a retry after a crash, a lost answer or a refused first input finds
+    // the same thread and finishes what is missing, never a second thread (PR 1 review r2), on the account it has.
+    let launch_id = launch_key.as_ref().map(|key| {
+        let digest: String = Sha256::digest(format!("local-launch\n{key}").as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        ThreadId::new(format!("thr_{}", &digest[..32]))
+    });
+    let started = launch_id
+        .as_ref()
+        .and_then(|id| host.store().card(id))
+        .map(|card| card.engine.model_selection);
+    let selection = match (started, start) {
+        (Some(selection), _) => selection,
+        (None, Some(start)) => match resolve_start(host.provider_registry(), start, runs) {
+            Ok(selection) => selection,
+            Err(refused) => return refused,
         },
+        (None, None) => {
+            return SurfaceResult::err(
+                ErrorCode::InvalidRequest,
+                "model_required",
+                "No default provider/model is configured; pass modelSelection explicitly.",
+                false,
+            );
+        }
     };
     if let Err(r) = goat2_host_ports::control::settings::check_provider_allowed_surface(
         host.provider_registry(),
@@ -475,7 +516,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
     ) {
         return *r;
     }
-    let plan_support = if prewarmed {
+    let plan_support = if prewarmed.as_ref() == Some(&selection.instance_id) {
         crate::core::check_child_plan_support_now(host, &selection, &child_interaction_mode)
     } else {
         // An outside client's default model is known only here; the probe wait is bounded.
@@ -500,16 +541,6 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
                 work_kind: None,
                 run_id: ProjectText::parse(caller.run_id.as_str()).ok(),
             })
-    });
-    // A keyed launch has a thread id of its key and a reservation on disk before anything is made:
-    // a retry after a crash, a lost answer or a refused first input finds the same thread and
-    // finishes what is missing, never a second thread (PR 1 review r2).
-    let launch_id = launch_key.as_ref().map(|key| {
-        let digest: String = Sha256::digest(format!("local-launch\n{key}").as_bytes())
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
-        ThreadId::new(format!("thr_{}", &digest[..32]))
     });
     if matches!(
         args.workspace_strategy,

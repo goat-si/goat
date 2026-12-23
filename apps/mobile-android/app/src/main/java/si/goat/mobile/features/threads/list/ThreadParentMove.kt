@@ -33,7 +33,7 @@ internal fun threadsHiddenUnderBots(
     threads = threads,
     metaMap = metadataByThreadId,
     knownBotSessions = ThreadsBotVisibility.knownBotSessionKeys(bots),
-    folded = ThreadsBotVisibility.collectRunningBotCodingThreads(threads, metadataByThreadId, null, null, emptyMap()),
+    folded = ThreadsBotVisibility.collectRunningBotCodingThreads(threads, metadataByThreadId, null, emptyMap()),
     showBotThreads = showBotThreads,
 )
 

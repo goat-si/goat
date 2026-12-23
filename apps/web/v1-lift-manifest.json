@@ -1405,6 +1405,7 @@
   "src/developerSettings.test.tsx",
   "src/device/DeviceAuthModal.test.tsx",
   "src/device/DeviceAuthModal.tsx",
+  "src/device/DeviceCurtainView.tsx",
   "src/device/DeviceLiveView.tsx",
   "src/device/DevicePhoneViewport.browser.test.tsx",
   "src/device/DeviceSettingsScreen.test.tsx",

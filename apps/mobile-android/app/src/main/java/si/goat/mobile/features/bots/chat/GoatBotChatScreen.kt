@@ -60,6 +60,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import si.goat.mobile.core.push.ClientPresenceClient
 import si.goat.mobile.features.bots.LiveGoatBotFullSupport
 import si.goat.mobile.features.bots.editor.MemberBotEditorSheet
+import si.goat.mobile.features.bots.face.BotFaceInput
+import si.goat.mobile.features.bots.face.BotFacePlace
 import si.goat.mobile.features.bots.pool.BotPoolFailoverBanner
 import si.goat.mobile.features.bots.proactive.BotProactiveBriefing
 import si.goat.mobile.features.bots.work.BotBoardHandoffDialog
@@ -323,6 +325,7 @@ private fun GoatBotChatScreenContent(
                 avatarColor = snapshot?.avatarColor,
                 avatarImageUrl = snapshot?.avatarImageUrl,
                 avatarCrop = snapshot?.avatarCrop,
+                face = rememberFaceInput(state),
                 loadAvatarImage = avatarLoader,
                 visibility = headerVis,
                 switchingChat = state.isSwitchingChat,
@@ -481,6 +484,7 @@ private fun GoatBotChatHeader(
     avatarColor: String?,
     avatarImageUrl: String?,
     avatarCrop: String?,
+    face: BotFaceInput,
     loadAvatarImage: (suspend (String) -> ByteArray?)?,
     visibility: GoatBotHeaderVisibility,
     switchingChat: Boolean,
@@ -543,6 +547,8 @@ private fun GoatBotChatHeader(
                             avatarImageUrl = avatarImageUrl,
                             avatarCrop = avatarCrop,
                             loadAvatarImage = loadAvatarImage,
+                            place = BotFacePlace.HEADER,
+                            face = face,
                         )
                         Text(
                             text = botName,

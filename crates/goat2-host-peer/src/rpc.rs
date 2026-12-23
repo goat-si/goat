@@ -126,7 +126,7 @@ pub fn hub_text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
         .as_str()
         .filter(|s| !s.is_empty() && *s == s.trim())
 }
-pub use body::PeerRpcBody;
+pub use body::{EnvelopeDevice, PeerRpcBody, envelope_device};
 use validation::deserialize_ui_thread_control;
 
 /// The answer of a host's generic peer RPC handler to [PeerRpcBody::RemoteApp]: that body is served on
@@ -235,6 +235,7 @@ impl PeerRpcBody {
             | Self::UiSettings { .. }
             | Self::UiProjects { .. }
             | Self::UiPatchProviderInstance { .. }
+            | Self::UiPatchProviderAccounts { .. }
             | Self::UiProviderFlow { .. }
             | Self::OpencodexChildSync { .. }
             | Self::OpencodexChildLink { .. }

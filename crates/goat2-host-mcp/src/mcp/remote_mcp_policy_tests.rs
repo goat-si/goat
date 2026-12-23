@@ -39,6 +39,7 @@ fn permanent_local_only_control_plane_hard_blocked_even_for_mcp_full() {
         "provider.set_enabled",
         "provider.update",
         "provider.set_default",
+        "provider.use",
         "provider.check",
         "skill.set_enabled",
         "bot.create",
@@ -470,4 +471,58 @@ fn classify_remote_mcp_audit_outcome_marks_http_200_policy_denials_as_denied() {
     assert_eq!(action, "tools/call:thread.send");
     assert_eq!(thread_id.as_deref(), Some("thr_99"));
     assert_eq!(project_id.as_deref(), Some("prj_88"));
+}
+
+/// An MCP client outside GOAT is asked for the same rights as for provider.set_default, and is told the same.
+#[test]
+fn provider_use_asks_outside_clients_for_what_provider_set_default_asks() {
+    use crate::auth::{ClientTokenGrant, ClientTokenMode, SCOPE_PROVIDERS_MANAGE};
+    let args = json!({"driver": "codex", "instanceId": "codex", "clientRequestId": "k"});
+    let mut reasons = Vec::new();
+    for (mode, scopes) in [
+        (
+            ClientTokenMode::ReadOnly,
+            vec![SCOPE_PROVIDERS_MANAGE.to_owned()],
+        ),
+        (ClientTokenMode::FullAccess, Vec::new()),
+        (
+            ClientTokenMode::FullAccess,
+            vec![SCOPE_PROVIDERS_MANAGE.to_owned()],
+        ),
+    ] {
+        let client = ClientTokenGrant {
+            token_id: "t".into(),
+            label: "Outside".into(),
+            mode,
+            scopes,
+        };
+        let refused = |path: &str| {
+            let entry = entry(path).unwrap_or_else(|| panic!("{path} is in the catalog"));
+            let error = crate::mcp::check_outside_client_policy(&client, path, entry, Some(&args))
+                .unwrap_err();
+            (error.code, error.reason, error.message.replace(path, ""))
+        };
+        assert_eq!(refused("provider.use"), refused("provider.set_default"));
+        reasons.push(refused("provider.use").1);
+    }
+    assert_eq!(
+        reasons,
+        [
+            "capability_denied",
+            "capability_denied",
+            "thread_credential_required"
+        ]
+    );
+}
+
+/// Calls for a machine that keeps failing are stopped for provider.use as for every other provider tool.
+#[test]
+fn provider_use_on_another_machine_is_guarded_by_its_circuit() {
+    let on = |host: &str| {
+        let args =
+            json!({"driver": "codex", "instanceId": "codex", "clientRequestId": "k", "host": host});
+        crate::mcp::circuit_key_for_call("provider.use", &args)
+    };
+    assert!(on("device-b").is_some());
+    assert!(on("local").is_none());
 }

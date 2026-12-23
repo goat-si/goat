@@ -79,6 +79,15 @@ CI does not run these. iOS 27.0, 259 classes: 3,209 tests, 15 skipped, 15 failed
 - `testStorageMeasuresAndClearsCacheFilesButKeepsStagedAttachments` passes alone. It compares two measurements of a cache folder that
   the system can write to in between. `testMachinePurgeEmptiesTheURLCaches`, known from Builds 23 and 26, failed once in a repeat.
 
+## Landing on goat2
+
+goat2 1af3058766 was merged into the branch after the upload. This part is not in TestFlight Build 28.
+
+- One conflict, in `GoatCoreModels.swift`: `chatThreadIDs` of Build 28 and `faceFacts` of the 3D faces (#7165) stand side by side.
+- The first connection page of #7165 gave four compiler warnings about actor isolation. Its constants are now `nonisolated`.
+
+The checks on the merged head are in the pull request.
+
 ## Open Gaps
 
 1. The feed went blank for a moment twice while long replies streamed. The app logged it (`Thread feed blank`, row `streaming-tail`), its

@@ -209,6 +209,25 @@ internal fun TerminalUiState.snapshotSelecting(sessionId: String, answer: Termin
         answer.copy(activeSessionId = sessionId.takeIf { id -> answer.sessions.any { it.sessionId == id } } ?: answer.activeSessionId)
     }
 
+internal fun TerminalUiState.isReattaching(sessionId: String): Boolean =
+    sessions.any { it.sessionId == sessionId && it.status == TerminalStatus.RECONNECTING } ||
+        (isReconnecting && activeSession?.sessionId == sessionId)
+
+/** What stays on screen after a close: the terminals that were [shown] there and are still open, with a running one in front. */
+internal fun TerminalSnapshot.remainingAfter(closedId: String, shown: List<TerminalSessionItem>): TerminalSnapshot {
+    val left = sessions.filter { item ->
+        item.sessionId != closedId && shown.any {
+            it.sessionId == item.sessionId && (it.environmentId == item.environmentId || it.environmentId.isBlank() || item.environmentId.isBlank())
+        }
+    }
+    val next = copy(sessions = left)
+    return next.copy(activeSessionId = next.preferredLiveSessionId()?.takeIf { id -> left.any { it.sessionId == id } } ?: left.firstOrNull()?.sessionId)
+}
+
+/** Whether there is a terminal left worth staying for. */
+internal val TerminalSnapshot.hasOpenTerminal: Boolean
+    get() = sessions.any { it.status != TerminalStatus.EXITED && it.status != TerminalStatus.CLOSED }
+
 internal fun TerminalUiState.withClosedSession(closedId: String, remaining: TerminalSnapshot): TerminalUiState =
     withoutFailedInputs(closedId).withBanner(TerminalStrings.closed).copy(
         loadState = TerminalLoadState.Loaded(remaining),

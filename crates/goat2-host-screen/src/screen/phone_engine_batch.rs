@@ -309,6 +309,9 @@ impl Goat2PhoneEngine {
         let mut snapshot_retired = false;
         let mut active_in_batch_snapshot: Option<String> = None;
         let mut last_image: Option<super::super::AppImage> = None;
+        // After `open_app` the cached foreground app is still the one before it. Comparing it says
+        // nothing until a step observes; the adapter checks the live app before any input.
+        let mut opened_unobserved = false;
 
         for (idx, step) in steps.iter().enumerate() {
             let method = step.method_name();
@@ -320,7 +323,7 @@ impl Goat2PhoneEngine {
                     ctx,
                     binding,
                     step,
-                    expected_fg.as_deref(),
+                    expected_fg.as_deref().filter(|_| !opened_unobserved),
                     snapshot_retired,
                     active_in_batch_snapshot.as_deref(),
                 )
@@ -482,10 +485,15 @@ impl Goat2PhoneEngine {
                     match step {
                         PhoneBatchStep::OpenApp { bundle_id, .. } => {
                             expected_fg = Some(bundle_id.clone());
+                            opened_unobserved = true;
                             snapshot_retired = true;
                             active_in_batch_snapshot = None;
                         }
+                        PhoneBatchStep::WaitFor { .. } | PhoneBatchStep::WaitGone { .. } => {
+                            opened_unobserved = false;
+                        }
                         PhoneBatchStep::Observe { .. } => {
+                            opened_unobserved = false;
                             snapshot_retired = false;
                             active_in_batch_snapshot = reply
                                 .value

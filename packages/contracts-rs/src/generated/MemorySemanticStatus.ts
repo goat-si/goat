@@ -2,4 +2,7 @@
 import type { MemorySemanticState } from "./MemorySemanticState.ts";
 import type { MemoryVectorBuildStatus } from "./MemoryVectorBuildStatus.ts";
 
+/**
+ * Live status for local semantic search (`hotchpotch/bekko-embedding-v1-a8m`).
+ */
 export type MemorySemanticStatus = { enabled: boolean, state: MemorySemanticState, modelId: string, downloadPercent?: number, indexedChunks: number, staleFiles: number, lastBuiltAt?: string, vectorBuild?: MemoryVectorBuildStatus, ramBytes: number, error?: string, };

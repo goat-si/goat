@@ -253,20 +253,26 @@ async fn another_model_on_the_same_provider_carries_only_the_options_it_accepts(
 async fn a_launch_naming_the_parents_model_without_options_keeps_its_options() {
     let (host, dir, caller) = host_and_parent().await;
     let mut args = launch("Same model", dir.path(), None);
-    args.model_selection = Some(ModelSelection {
-        options: None,
-        ..parent_selection()
-    });
+    args.model_selection = Some(
+        ModelSelection {
+            options: None,
+            ..parent_selection()
+        }
+        .into(),
+    );
     let same = host.mcp().thread_launch(&caller, args).await;
     assert_eq!(
         started_card(&host, &same).engine.model_selection,
         parent_selection()
     );
     let mut args = launch("Cleared", dir.path(), None);
-    args.model_selection = Some(ModelSelection {
-        options: Some(Vec::new()),
-        ..parent_selection()
-    });
+    args.model_selection = Some(
+        ModelSelection {
+            options: Some(Vec::new()),
+            ..parent_selection()
+        }
+        .into(),
+    );
     let cleared = host.mcp().thread_launch(&caller, args).await;
     assert_eq!(
         started_card(&host, &cleared).engine.model_selection.options,

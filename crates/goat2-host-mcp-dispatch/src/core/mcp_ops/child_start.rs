@@ -35,6 +35,8 @@ pub(super) fn child_selection(
     host: &Host,
     parent: &goat2_contracts::ThreadCard,
     args: &ThreadStartMcpInput,
+    // A continued round goes on with the account its thread has, whatever became of it.
+    keep_account: bool,
 ) -> Result<goat2_contracts::ModelSelection, Box<SurfaceResult>> {
     use goat2_contracts::{
         ProviderOptionDescriptor, ProviderOptionSelection, ProviderOptionSelectionValue,
@@ -79,25 +81,45 @@ pub(super) fn child_selection(
     let inherited = &parent.engine.model_selection;
     let own = parent.engine.provider_instance_id.to_string();
     let explicit = target.provider_instance_id.is_some();
-    // A child that names no account runs on its parent's. When that one cannot take work, it moves to another
-    // account of the same provider, unless the person turned that off (automaticAccountSwitching).
-    let moved = if explicit {
-        None
-    } else {
-        let model = requested_model.as_deref().unwrap_or(&inherited.model);
-        host.provider_registry()
-            .move_off_closed_account(&own, model)
-            .and_then(|decision| {
-                tracing::info!(parent = %parent.id, why = decision.diagnostic.as_deref().unwrap_or_default(), "a child task left its parent's account");
-                decision.chosen_instance_id
-            })
+    let refused = |why| Box::new(crate::mcp::remote_dispatch::account_refused(why));
+    // A child that names no account gets one that can take work, of the provider it names or else its parent's. A
+    // registry agent started from a local command has only the one.
+    let own_provider = host.provider_registry().account_selector_of(&own);
+    let other_driver = target.driver.clone().filter(|driver| {
+        own_provider
+            .as_ref()
+            .is_none_or(|own| own.driver != *driver)
+    });
+    let same_provider = !explicit && other_driver.is_none();
+    let selector = match &other_driver {
+        _ if explicit || keep_account => None,
+        Some(driver) => Some(goat2_contracts::AccountSelector::driver(driver)),
+        None => own_provider,
     };
+    let chosen = selector
+        .map(|selector| {
+            let model = requested_model
+                .as_deref()
+                .or(same_provider.then_some(inherited.model.as_str()));
+            host.provider_registry()
+                .select_omitted_account(&selector, model)
+        })
+        .transpose()
+        .map_err(refused)?;
+    if explicit
+        && !keep_account
+        && let Some(named) = &target.provider_instance_id
+    {
+        host.provider_registry()
+            .check_named_account(named)
+            .map_err(refused)?;
+    }
     let wanted = target
         .provider_instance_id
         .clone()
-        .or_else(|| moved.clone())
+        .or(chosen)
         .unwrap_or_else(|| own.clone());
-    if !explicit
+    if same_provider
         && let Some(model) = &requested_model
         && let Some(other) = host.provider_registry().model_elsewhere(&own, model)
     {
@@ -173,6 +195,12 @@ pub(super) fn child_selection(
                 ),
             ));
         }
+        // The published list can be missing or older than the last check.
+        if explicit && !keep_account {
+            host.provider_registry()
+                .check_signed_in(&wanted)
+                .map_err(refused)?;
+        }
     }
     let models: &[goat2_contracts::ServerProviderModel] =
         entry.as_ref().map_or(&[], |e| e.probe.models.as_slice());
@@ -217,8 +245,15 @@ pub(super) fn child_selection(
         });
         model = Some(family.to_owned());
     }
-    // Another account of the same provider keeps the model and its options.
-    let same = wanted == own || moved.is_some();
+    // Another account of the same provider keeps the model and its options. A named one does when it has the model.
+    let sibling = {
+        let providers = host.provider_registry();
+        let own = providers.account_selector_of(&own);
+        own.is_some() && providers.account_selector_of(&wanted) == own
+    };
+    let same = wanted == own
+        || same_provider
+        || (sibling && (models.is_empty() || advertised(&inherited.model).is_some()));
     let model = match model {
         Some(model) => {
             // v1 refuses a model the instance's list lacks, named or inherited (:888-897).

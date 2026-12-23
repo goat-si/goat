@@ -3,6 +3,18 @@ package si.goat.mobile.features.settings
 import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
+import si.goat.mobile.features.settings.bot.ConnectorAccount
+import si.goat.mobile.features.settings.bot.ConnectorAuthMode
+import si.goat.mobile.features.settings.bot.isGoogleWorkspaceConnector
+import si.goat.mobile.features.settings.bot.connectapps.AppChannel
+import si.goat.mobile.features.settings.bot.connectapps.CatalogApp
+import si.goat.mobile.features.settings.bot.connectapps.ConnectAppTopic
+import si.goat.mobile.features.settings.bot.connectapps.ConnectAppsInput
+import si.goat.mobile.features.settings.bot.connectapps.ConnectAppsLocal
+import si.goat.mobile.features.settings.bot.connectapps.ConnectAppsProjection
+import si.goat.mobile.features.settings.bot.connectapps.GOOGLE_DISCONNECT_PURGE_CONFIRMATION_UI_IMPLEMENTED
+import si.goat.mobile.features.settings.bot.connectapps.HostAiTransfer
+import si.goat.mobile.features.settings.bot.connectapps.InstalledApp
 import si.goat.mobile.features.settings.bot.SettingsChannelStatus
 import si.goat.mobile.features.settings.bot.BotConnectorBindings
 import si.goat.mobile.features.settings.bot.SettingsActionClass
@@ -13,6 +25,7 @@ import si.goat.mobile.features.settings.bot.connectorAccessOf
 import si.goat.mobile.features.settings.bot.connectorStatusOf
 import si.goat.mobile.features.settings.pages.SettingsVoiceEnvironmentState
 import si.goat.mobile.features.settings.pages.SettingsVoiceModel
+import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskReadOnlyTrigger
 import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskRecord
 import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskRunStatus
 import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskSchedule
@@ -56,8 +69,15 @@ internal fun JSONObject.optNullableString(key: String): String? =
     if (isNull(key)) null else optString(key).trim().ifBlank { null }
 
 internal object LiveSettingsSuiteParsers {
-    fun isAppEventSchedule(obj: JSONObject): Boolean =
-        obj.optJSONObject("schedule")?.optString("type")?.equals("app_event", ignoreCase = true) == true
+    /** Null for the triggers this app can show in full. */
+    fun readOnlyTrigger(task: JSONObject): ScheduledTaskReadOnlyTrigger? {
+        val schedule = task.optJSONObject("schedule")
+        return when (schedule?.optString("type")?.lowercase(Locale.US)) {
+            "interval", "fixed_time", "webhook" -> null
+            "app_event" -> ScheduledTaskReadOnlyTrigger.AppEvent(schedule.optString("provider"))
+            else -> ScheduledTaskReadOnlyTrigger.Unknown
+        }
+    }
 
     fun isAbsoluteWorkspacePath(path: String): Boolean =
         path.startsWith("/") || (path.length >= 3 && path[0].isLetter() && path[1] == ':' && (path[2] == '\\' || path[2] == '/'))
@@ -126,7 +146,8 @@ internal object LiveSettingsSuiteParsers {
     }
 
     fun parseSchedule(obj: JSONObject?, fallback: ScheduledTaskSchedule?): ScheduledTaskSchedule {
-        if (obj == null) return fallback ?: ScheduledTaskSchedule.FixedTime("09:00", listOf(1, 2, 3, 4, 5))
+        // Never a time for something that has none: such a task is read-only (see [readOnlyTrigger]).
+        if (obj == null) return fallback ?: ScheduledTaskSchedule.Webhook()
         return when (obj.optString("type").lowercase(Locale.US)) {
             "interval" -> ScheduledTaskSchedule.Interval(obj.optLong("everyMs", 3_600_000L).coerceAtLeast(60_000L))
             "fixed_time" -> {
@@ -160,7 +181,7 @@ internal object LiveSettingsSuiteParsers {
                     filters = filters,
                 )
             }
-            else -> fallback ?: ScheduledTaskSchedule.FixedTime("09:00", listOf(1, 2, 3, 4, 5))
+            else -> fallback ?: ScheduledTaskSchedule.Webhook()
         }
     }
 
@@ -186,6 +207,8 @@ internal object LiveSettingsSuiteParsers {
         lastRunError = obj.optNullableString("lastRunError") ?: obj.optJSONObject("lastRun")?.optNullableString("error"),
         nextRunAt = obj.optNullableString("nextRunAt"),
         lastRunThreadId = obj.optJSONObject("lastRun")?.optNullableString("threadId"),
+        // An answer to a save can leave the schedule out. The one that was sent is known.
+        readOnlyTrigger = readOnlyTrigger(obj).takeIf { fallback == null || obj.has("schedule") },
     )
 
     /** Where the runs go, or null when the answer does not say. A GOAT 2 host sends the bound thread and freshSession. */
@@ -316,11 +339,20 @@ internal object LiveSettingsSuiteParsers {
         val approvals: List<SettingsConnectorApproval>,
         val grants: List<SettingsConnectorGrant>,
         val surfaceHashes: Map<String, String>,
+        /** The same answer as Connect apps reads it: with the apps that are not installed. */
+        val apps: ConnectAppsInput = ConnectAppsInput(),
     )
 
     /** [bindings] are those of the bot the page shows, or null when the computer did not send them. */
-    fun parseConnectorsSnapshot(root: JSONObject, bindings: BotConnectorBindings?): ConnectorsSnapshot {
+    fun parseConnectorsSnapshot(
+        root: JSONObject,
+        bindings: BotConnectorBindings?,
+        googlePurgeSheet: Boolean = GOOGLE_DISCONNECT_PURGE_CONFIRMATION_UI_IMPLEMENTED,
+    ): ConnectorsSnapshot {
         val surfaceHashes = LinkedHashMap<String, String>()
+        // The same rules as Connect apps, so both pages say the same about an app.
+        val apps = parseConnectApps(root, emptyList()).copy(googleDisconnectPurgeConfirmationUIImplemented = googlePurgeSheet)
+        val rules = ConnectAppsProjection.project(apps, ConnectAppsLocal()).apps.filter { it.connectorId != null }.associateBy { it.connectorId }
         val connectors = root.optJSONArray("connectors").mapObjects { c ->
             val id = c.optNonBlank("id", "name").ifBlank { return@mapObjects null }
             val enabled = c.optBoolean("enabled", true)
@@ -340,6 +372,9 @@ internal object LiveSettingsSuiteParsers {
                 oauthSupported = oauthSupported,
                 signedIn = setupState == "connected",
                 accessKnown = access != null,
+                googleWorkspace = rules[id]?.sharesGoogleData ?: isGoogleWorkspaceConnector(id),
+                unavailable = rules[id]?.unavailable == true,
+                signOutOnComputer = rules[id]?.disconnectOnComputer == true,
             )
         }
         val approvals = (root.optJSONArray("pendingApprovals") ?: root.optJSONArray("approvals")).mapObjects { a ->
@@ -353,6 +388,8 @@ internal object LiveSettingsSuiteParsers {
             }
             val origin = a.optJSONObject("origin")
             val offered = a.optJSONArray("allowedScopes").toNonBlankStrings()
+            val isGoogle = isGoogleWorkspaceConnector(connectorId, url = a.optNullableString("serverUrl")) || rules[connectorId]?.sharesGoogleData == true ||
+                apps.catalog.any { it.id == connectorId && it.googleWorkspace }
             SettingsConnectorApproval(
                 id = id,
                 name = a.optNonBlank("displayName", "toolName", "name").ifBlank { connectorId.ifBlank { id } },
@@ -382,10 +419,67 @@ internal object LiveSettingsSuiteParsers {
                 heldReason = a.optString("reason"),
                 allowedScopes = SettingsApprovalScope.entries.filter { it.wire in offered }.toSet(),
                 expiresAtMs = a.optLong("expiresAtMs", 0L).takeIf { it > 0L },
+                canApprove = kind != SettingsConnectorApprovalKind.INSTALL || !isGoogle || apps.googleConnectionsOpen,
             )
         }
-        return ConnectorsSnapshot(connectors, approvals, parseConnectorGrants(root), surfaceHashes)
+        return ConnectorsSnapshot(connectors, approvals, parseConnectorGrants(root), surfaceHashes, apps.copy(approvals = approvals))
     }
+
+    /** The catalog next to what is installed. Fields an older computer leaves out stay null or false, so nothing is promised for it. */
+    fun parseConnectApps(root: JSONObject, approvals: List<SettingsConnectorApproval>) = ConnectAppsInput(
+        catalog = root.optJSONArray("catalog").mapObjects { c ->
+            val id = c.optNonBlank("id").ifBlank { return@mapObjects null }
+            CatalogApp(
+                id = id,
+                name = c.optNonBlank("displayName", "name").ifBlank { id },
+                description = c.optNullableString("description").orEmpty(),
+                authMode = ConnectorAuthMode.of(c.optNullableString("authMode")),
+                ready = (c.optNullableString("availability") ?: "ready") == "ready",
+                macOnly = c.optBoolean("macosOnly", false),
+                channelPlatform = c.optNullableString("channelPlatform")?.lowercase(Locale.US),
+                topic = ConnectAppTopic.of(c.optNullableString("topic")),
+                featured = if (c.has("featured") && !c.isNull("featured")) c.optBoolean("featured") else null,
+                managedClient = c.optBoolean("managedOauthClient", false),
+                googleWorkspace = isGoogleWorkspaceConnector(id, c.optNullableString("category"), c.optNullableString("defaultUrl")),
+                unavailable = c.optNullableString("unavailableReason") != null,
+            )
+        },
+        installed = root.optJSONArray("connectors").mapObjects { c ->
+            val id = c.optNonBlank("id", "name").ifBlank { return@mapObjects null }
+            val spec = c.optJSONObject("spec")
+            val presetId = c.optNullableString("catalogPresetId")
+            InstalledApp(
+                id = id,
+                presetId = presetId,
+                name = c.optNonBlank("displayName", "name").ifBlank { id },
+                enabled = c.optBoolean("enabled", true),
+                setupState = c.optNonBlank("onboardingState", "status").lowercase(Locale.US),
+                health = c.optNullableString("health").orEmpty().lowercase(Locale.US),
+                healthDetail = c.optNullableString("healthDetail"),
+                oauth = spec?.optBoolean("oauth_supported", false) == true || spec?.optBoolean("oauthSupported", false) == true,
+                googleWorkspace = isGoogleWorkspaceConnector(presetId ?: id, url = spec?.optNullableString("url")),
+                surfaceHash = c.optNullableString("surfaceHash").orEmpty(),
+                accounts = c.optJSONArray("accounts").mapObjects(ConnectorAccount::parse),
+            )
+        },
+        channels = root.optJSONArray("channels").mapObjects { c ->
+            val platform = c.optNullableString("platform")?.lowercase(Locale.US) ?: return@mapObjects null
+            AppChannel(platform, c.optNonBlank("displayName").ifBlank { platform }, c.optBoolean("connected", false))
+        },
+        approvals = approvals,
+        recommendedIds = root.optJSONArray("recommendedIds")?.toNonBlankStrings(),
+        phoneCanInstallCatalog = root.optBoolean("phoneCanInstallCatalog", false),
+        reviewTools = root.optJSONObject("reviewTools").mapValues { all, id -> all.optJSONArray(id)?.toNonBlankStrings() },
+        ownClientIds = root.optJSONArray("ownClientIds").toNonBlankStrings().toSet(),
+        aiTransfer = HostAiTransfer.parse(root.optJSONObject("googleAiTransfer")),
+        aiTransferPerProvider = root.optJSONObject("googleAiTransferPerProvider").mapValues { all, provider -> HostAiTransfer.parse(all.optJSONObject(provider)) },
+        aiTransferPerBot = root.optJSONObject("googleAiTransferPerBot").mapValues { all, bot -> HostAiTransfer.parse(all.optJSONObject(bot)) },
+        // Only a real true counts. optBoolean would also take the word "true".
+        googleDisconnectPurgeSupported = root.opt("googleDisconnectPurgeSupported") == true,
+    )
+
+    private fun <T : Any> JSONObject?.mapValues(value: (JSONObject, String) -> T?): Map<String, T> =
+        this?.keys()?.asSequence()?.mapNotNull { key -> value(this, key)?.let { key to it } }?.toMap().orEmpty()
 
     private fun parseConnectorGrants(root: JSONObject): List<SettingsConnectorGrant> {
         val standing = root.optJSONArray("standingGrants").mapObjects { g ->

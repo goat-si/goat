@@ -430,9 +430,11 @@ const BIND_REMOTE: &str =
 fn remote_trigger(
     trigger: Option<&crate::mcp::schedule::ScheduleTriggerInput>,
 ) -> Result<(), String> {
-    use crate::mcp::schedule::ScheduleTriggerKind;
-    if trigger.is_some_and(|t| t.kind == ScheduleTriggerKind::Webhook || t.signature.is_some()) {
-        return Err("webhook schedules are not created or changed from another machine".into());
+    if trigger.is_some_and(|t| t.kind.is_event_driven() || t.signature.is_some()) {
+        return Err(
+            "webhook and app event schedules are not created or changed from another machine"
+                .into(),
+        );
     }
     Ok(())
 }

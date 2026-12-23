@@ -297,6 +297,10 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 remote_provider_flows: bool,
+                /// This host takes `open_secret_intake` and `answer_secret_envelope`.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                secret_intake: bool,
                 /// This host also routes machine-targeted `subscribe_storage_cleanup` and
                 /// `run_storage_cleanup` to the named Pen peer (Settings > Storage for another machine).
                 /// Clients send those frames with `machine` only when this is true: an older host drops
@@ -774,6 +778,11 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 conversation_branching: bool,
+                /// True when this host answers patch_provider_accounts, for its own accounts and for those of another
+                /// machine. Omitted when false, as a host before this field sends.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                multi_account_settings: bool,
                 /// Present on a Nightly or Release host when a local GOAT 2 (Dev) data dir exists with
                 /// importable state. Absent on Dev hosts or when no Dev data dir exists.
                 #[serde(

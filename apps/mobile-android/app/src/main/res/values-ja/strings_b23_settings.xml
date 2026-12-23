@@ -232,7 +232,7 @@
     <string name="b23_conn_scope_header">ボットのコネクタ適用範囲</string>
     <string name="b23_conn_pending_header">所有者の承認待ち</string>
     <string name="b23_conn_installed_header">インストール済みコネクタ (%1$s)</string>
-    <string name="b23_conn_none_installed">このコンピューターにはまだコネクタがインストールされていません。GOAT Desktop から公式の MCP または Google Workspace コネクタを追加してください。</string>
+    <string name="b23_conn_none_installed">このコンピューターにはまだコネクタがインストールされていません。GOAT Desktop から公式の MCP コネクタを追加してください。</string>
     <string name="b23_conn_builtin_header">組み込みの連携</string>
     <string name="b23_conn_manual_oauth">OAuth コールバックの手動入力（予備の方法）</string>
     <string name="b23_conn_oauth_state">OAuth の state 値</string>

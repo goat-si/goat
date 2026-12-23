@@ -102,12 +102,7 @@ object InboxFleetFanInDedup {
         if (cap == InboxResponseCapability.NOT_RESUMABLE || cap == InboxResponseCapability.OTHER) {
             return InboxResponseCapability.NOT_RESUMABLE
         }
-        if (item.requestId.isNullOrBlank() && item.kind in setOf(
-                InboxQueueKind.APPROVAL,
-                InboxQueueKind.DECISION,
-                InboxQueueKind.QUESTION,
-            )
-        ) {
+        if (item.requestId.isNullOrBlank()) {
             return InboxResponseCapability.NOT_RESUMABLE
         }
         return cap ?: InboxResponseCapability.LIVE

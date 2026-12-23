@@ -331,6 +331,8 @@ public struct BotRosterItem: Identifiable, Sendable, Equatable, Hashable {
     public let face: BotFaceDescriptor?
     /// Every chat of the bot by raw thread id, its session thread first.
     public var chatThreadIDs: [String] = []
+    /// What the face says about the bot's conversation and workers. Nil when the computer did not send it.
+    public internal(set) var faceFacts: BotFaceFacts?
 
     public init(
         id: String,
@@ -345,7 +347,8 @@ public struct BotRosterItem: Identifiable, Sendable, Equatable, Hashable {
         ownedAskCount: Int = 0,
         workingStartedAt: Date? = nil,
         latestAnswerExcerpt: String? = nil,
-        face: BotFaceDescriptor? = nil
+        face: BotFaceDescriptor? = nil,
+        faceFacts: BotFaceFacts? = nil
     ) {
         self.id = id
         self.name = name
@@ -360,6 +363,7 @@ public struct BotRosterItem: Identifiable, Sendable, Equatable, Hashable {
         self.workingStartedAt = workingStartedAt
         self.latestAnswerExcerpt = latestAnswerExcerpt
         self.face = face
+        self.faceFacts = faceFacts
     }
 }
 

@@ -93,6 +93,8 @@ internal data class ThreadComposerRenderSlice(
     val draftText: String,
     val attachments: List<ComposerAttachment>,
     val hasSnapshot: Boolean,
+    /** Text can be typed and sent, also before the messages are here. */
+    val isReady: Boolean,
     val isSending: Boolean,
     val isStreaming: Boolean,
     val isOffline: Boolean,
@@ -128,6 +130,7 @@ internal fun buildThreadComposerRenderSlice(
     draftText = state.draftText,
     attachments = state.attachments,
     hasSnapshot = state.hasSnapshot,
+    isReady = state.isComposerReady,
     isSending = state.isSending,
     isStreaming = state.isStreaming,
     isOffline = state.isOffline,
@@ -404,7 +407,7 @@ private fun ThreadComposerBarContent(
                                 onDraftChange(mentions.withBody(typed))
                             },
                             placeholder = slice.placeholder,
-                            enabled = slice.hasSnapshot && !slice.isSending,
+                            enabled = slice.isReady && !slice.isSending,
                             externalRevision = effectiveRevision + pastedChips,
                             resetKey = slice.threadId,
                             onSelectionChange = onSelectionChange,

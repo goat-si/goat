@@ -13,6 +13,8 @@ import { readyPoolOwner, type HostStatus, type HostStatusEvent } from "../host/h
 import { useHostCapability } from "../host/hostCapabilityHook.ts";
 import { recordLastExecutionMachine } from "../lastExecutionMachine.ts";
 import { firstHealthyProviderSelection } from "../newThreadDraft.ts";
+import { modelLimited, type AccountView } from "../providers/accounts.ts";
+import { useDefaultAccounts } from "../providers/accountView.ts";
 import { RemoteProvidersScope } from "../providers/RemoteProvidersScope.tsx";
 import { V1BotFaceAt } from "../surfaces.ts";
 import * as P from "../paper/parts.tsx";
@@ -221,11 +223,11 @@ function NewBotDestination(props: NewBotProps & { draft: Draft }) {
 
 // client_settings_get reads only the connected host. Use the remote provider's marked
 // default, or its first model when the catalog does not mark one.
-function remoteBotDefault(entries: readonly ServerProviderEntry[] | null): Selection | null {
-  const first = firstHealthyProviderSelection(entries);
+function remoteBotDefault(entries: readonly ServerProviderEntry[] | null, view: AccountView): Selection | null {
+  const first = firstHealthyProviderSelection(entries, view);
   if (!first) return null;
   const provider = entries?.find(entry => entry.instanceId === first.instanceId);
-  const preferred = provider?.probe.models.find(model => model.isDefault);
+  const preferred = provider?.probe.models.find(model => model.isDefault && !modelLimited(provider, model.slug, 0));
   return preferred ? { ...first, model: preferred.slug } : first;
 }
 
@@ -250,7 +252,8 @@ function NewBotForm({ onClose, onCreated, scopedMachine, draft, machine, blocked
   };
   // Keep an explicit pick even if it disappears so submit explains why it cannot be used.
   const savedDefault = useWelcomeDefault(machine === null && !blocked);
-  const selection = pickedSelection ?? (machine ? remoteBotDefault(providerEntries) : savedDefault);
+  const accountView = useDefaultAccounts({ elsewhere: machine !== null, machine });
+  const selection = pickedSelection ?? (machine ? remoteBotDefault(providerEntries, accountView) : savedDefault);
   const modelName = selection
     ? providerEntries?.find((e) => e.instanceId === selection.instanceId)?.probe.models.find((m) => m.slug === selection.model)?.name ?? selection.model
     : webT("welcome.defaults.chooseModel");

@@ -523,16 +523,21 @@ fn room_events_carry_their_room_id_survive_a_failing_sink_and_end_at_stop() {
     );
     svc.stop_account_room(room.clone());
     let after = sink.count();
-    // The room's callback task ends right after its final "stopped": nothing can follow it.
+    // The room's callback task ends right after its final "stopped", which may come before stop returns or after it.
+    let is_stopped =
+        |(_, kind, value): &(String, String, String)| kind == "state" && value == "stopped";
     wait_for("the final stopped", || {
-        sink.events.lock().unwrap()[after..]
-            .iter()
-            .any(|(_, k, v)| k == "state" && v == "stopped")
+        sink.events.lock().unwrap().iter().any(is_stopped)
     });
-    let late: Vec<_> = sink.events.lock().unwrap()[after..].to_vec();
+    let events = sink.events.lock().unwrap().clone();
+    assert_eq!(events.iter().filter(|e| is_stopped(e)).count(), 1);
     assert_eq!(
-        late,
-        vec![(room.clone(), "state".to_owned(), "stopped".to_owned())]
+        events.last(),
+        Some(&(room.clone(), "state".to_owned(), "stopped".to_owned()))
+    );
+    assert!(
+        events[after..].iter().all(is_stopped),
+        "nothing but the final stopped follows stop: {events:?}"
     );
     assert_eq!(
         code(svc.update_account_room_network_state(room.clone(), "wifi".into())),

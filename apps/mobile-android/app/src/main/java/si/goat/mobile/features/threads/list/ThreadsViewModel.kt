@@ -108,6 +108,13 @@ class ThreadsViewModel(
     private val terminalClient: ThreadsTerminalClient? = coreClient as? ThreadsTerminalClient
     private val liveTerminalsFlow: StateFlow<List<si.goat.mobile.features.threads.ThreadsTerminalSummary>?> =
         terminalClient?.threadsTerminals ?: MutableStateFlow(null)
+    /** Closes terminals from the list. The rows of a close leave the list and its count at once. */
+    internal val terminalCloser = ThreadsTerminalCloser(
+        coreClient = coreClient,
+        scope = scope,
+        roster = { (liveTerminalsFlow.value ?: seams.value.terminals).orEmpty() },
+        onClosed = { closed -> seams.update { seam -> seam.copy(terminals = seam.terminals?.filterNot { it.key == closed }) } },
+    )
     private val actionsController = ThreadsRowActionsController(
         actionsClient = coreClient as? ThreadsListActionsClient,
         scope = scope,
@@ -196,8 +203,9 @@ class ThreadsViewModel(
     private val terminalsAndSummaryFlow = combine(
         seams,
         liveTerminalsFlow,
-    ) { seam, liveTerminals ->
-        (liveTerminals ?: seam.terminals) to seam.shellSummaryCounts
+        terminalCloser.state.map { it.closing }.distinctUntilChanged(),
+    ) { seam, liveTerminals, closing ->
+        (liveTerminals ?: seam.terminals)?.filterNot { it.key in closing } to seam.shellSummaryCounts
     }.distinctUntilChanged()
 
     private val overlayCoreFlow = combine(

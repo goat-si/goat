@@ -217,6 +217,7 @@ extension GoatBotFullViewModel {
         guard enqueueMessage(text, attachments: attachments, followUp: followUp) else { return }
         composerText = ""
         attachments = []
+        face.cues.messageSent()
     }
 
     static func classifySendFailure(_ error: any Error) -> (GoatBotRejection?, GoatBotFailureReason?) {

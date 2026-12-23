@@ -115,6 +115,16 @@ pub fn class_of(reason: &str) -> Option<FailureClass> {
         "remote_outdated" => before(FailedPrecondition),
         "caller_changed" => before(Conflict),
         "duplicate_task" => before(Conflict),
+        // Provider accounts. The owning machine keeps a refused edit under its key, so the key is not released.
+        "account_paused" => before(FailedPrecondition),
+        "account_disabled" => before(FailedPrecondition),
+        "ambiguous_account" => before(InvalidRequest),
+        // No account of the driver takes work now. Nothing was started, so the same key may start it later.
+        "no_open_account" => fixable(FailedPrecondition),
+        // The provider closed the named account's sign-in. The same key may start the work after a new one.
+        "account_closed" => fixable(FailedPrecondition),
+        // The provider had accepted the sign-in, and the entry may have been signed out again.
+        "duplicate_account" => c(Conflict),
         // The discard kept ownership and skips an absent file, so repeating it is safe.
         "attachment_remove_failed" => before(Unavailable),
         // Linked hosts (OrchestratorMcpFailure reason)
@@ -449,6 +459,26 @@ mod tests {
             let class = class_of(reason).unwrap_or_else(|| panic!("{reason} has no class"));
             assert!(class.nothing_ran && class.releases_key, "{reason}");
         }
+    }
+
+    /// The machine that owns the accounts keeps a refused edit under its key, so a released key would only get
+    /// the same refusal again. A sign-in refused as a duplicate had an effect.
+    #[test]
+    fn account_refusals_say_whether_anything_ran_and_whether_the_key_is_free() {
+        let facts = |reason| {
+            class_of(reason).map(|class| (class.code, class.nothing_ran, class.releases_key))
+        };
+        for reason in ["account_paused", "account_disabled"] {
+            let expected = Some((ErrorCode::FailedPrecondition, true, false));
+            assert_eq!(facts(reason), expected, "{reason}");
+        }
+        let ambiguous = Some((ErrorCode::InvalidRequest, true, false));
+        assert_eq!(facts("ambiguous_account"), ambiguous);
+        let none_open = Some((ErrorCode::FailedPrecondition, true, true));
+        assert_eq!(facts("no_open_account"), none_open);
+        assert_eq!(facts("account_closed"), none_open);
+        let duplicate = Some((ErrorCode::Conflict, false, false));
+        assert_eq!(facts("duplicate_account"), duplicate);
     }
 
     #[test]

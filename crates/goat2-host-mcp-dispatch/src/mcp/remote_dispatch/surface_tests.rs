@@ -416,6 +416,7 @@ async fn the_schedule_approval_card_names_the_machine_a_write_goes_to() {
         "schedule.create",
         None,
         true,
+        false,
     );
     let gated =
         goat2_host_ports::remote_symmetry::with_schedule_machine(Some("m-b".into()), gate).await;

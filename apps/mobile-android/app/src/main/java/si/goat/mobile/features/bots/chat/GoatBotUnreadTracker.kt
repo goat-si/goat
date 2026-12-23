@@ -105,6 +105,8 @@ private typealias numberAlias = Int
 /** Timestamp when a bot-authored entry spoke to the user (`goatBotUnread.ts:4-8`). */
 internal fun goatBotEntrySpokeAtMillis(entry: GoatBotEntry): Long? = when (entry) {
     is GoatBotEntry.Bot -> entry.createdAtMillis.takeIf { it > 0L }
+    is GoatBotEntry.WorkResult -> entry.results.lastOrNull()?.atMillis?.takeIf { it > 0L }
+    is GoatBotEntry.Event -> entry.createdAtMillis.takeIf { it > 0L && entry.isNotice }
     is GoatBotEntry.Artifact, is GoatBotEntry.HtmlRender -> entry.createdAtMillis.takeIf { it > 0L }
     else -> null
 }
@@ -132,23 +134,29 @@ fun computeGoatBotUnreadMark(
     }
     if (spans.isEmpty() && keptIds.isEmpty()) return null
     val ids = ArrayList<String>()
+    var firstRow: String? = null
     for (entry in entries.sortedBy { it.createdAtMillis }) {
-        if (entry.id !in keptIds) {
-            val spoke = goatBotEntrySpokeAtMillis(entry) ?: continue
-            val inSpan = spans.any { (after, upTo) -> spoke > after && spoke <= upTo }
-            if (!inSpan) continue
+        val spoken = when {
+            // Each result in a row counts, and the mark stands above the row.
+            entry is GoatBotEntry.WorkResult -> entry.results.map { it.id to it.atMillis }
+            else -> listOf(entry.id to (goatBotEntrySpokeAtMillis(entry) ?: if (entry.id in keptIds) 0L else continue))
         }
-        ids.add(entry.id)
+        val unread = spoken.filter { (id, at) -> id in keptIds || spans.any { (after, upTo) -> at > after && at <= upTo } }
+        if (unread.isEmpty()) continue
+        if (firstRow == null) firstRow = entry.id
+        unread.mapTo(ids) { it.first }
     }
-    val firstId = ids.firstOrNull() ?: return null
+    val firstId = firstRow ?: return null
     return GoatBotUnreadMark(firstId = firstId, count = ids.size, ids = ids)
 }
 
 /** Extracts bot-authored entry ids eligible for the new-below counter (`useGoatBotNewBelow.ts:4-6`). */
-fun goatBotNewBelowIds(entries: List<GoatBotEntry>): List<String> = entries.mapNotNull { entry ->
+fun goatBotNewBelowIds(entries: List<GoatBotEntry>): List<String> = entries.flatMap { entry ->
     when (entry) {
-        is GoatBotEntry.Bot, is GoatBotEntry.Artifact, is GoatBotEntry.HtmlRender -> entry.id
-        else -> null
+        is GoatBotEntry.Bot, is GoatBotEntry.Artifact, is GoatBotEntry.HtmlRender -> listOf(entry.id)
+        is GoatBotEntry.WorkResult -> entry.results.map { it.id }
+        is GoatBotEntry.Event -> if (entry.isNotice) listOf(entry.id) else emptyList()
+        else -> emptyList()
     }
 }
 

@@ -120,10 +120,13 @@ pub(super) fn format_app_reply_response(
             .and_then(|v| v.as_str().map(str::to_owned))
             .unwrap_or_else(|| "unverifiable".to_owned());
         let mut inner_value = map.remove("result").unwrap_or(Value::Null);
-        if let Some(settle) = map.remove("settle")
-            && let Some(obj) = inner_value.as_object_mut()
-        {
-            obj.insert("settle".into(), settle);
+        if let Some(settle) = map.remove("settle") {
+            if inner_value.is_null() {
+                inner_value = json!({});
+            }
+            if let Some(obj) = inner_value.as_object_mut() {
+                obj.insert("settle".into(), settle);
+            }
         }
         let warnings: Vec<Value> = map
             .remove("warnings")
@@ -259,11 +262,26 @@ pub(super) fn extract_batch_meta(frame: &Value) -> Option<(usize, usize)> {
 }
 
 pub(super) fn not_run_response(halted_by: u64) -> Value {
+    not_run(
+        halted_by,
+        "Take a full observe() of the window (not a query or a page) before acting again; after it this cell may act again.",
+    )
+}
+
+/// [not_run_response] for a phone call: no phone read lifts a cell's halt.
+pub(super) fn phone_not_run_response(halted_by: u64) -> Value {
+    not_run(
+        halted_by,
+        "This cell sends no more phone input. Continue in a new cell: call phone.observe() first, then act. phone.releaseControl() still works in this cell.",
+    )
+}
+
+fn not_run(halted_by: u64, next_step: &str) -> Value {
     json!({
         "error": {
             "code": "not_run",
             "message": format!("Call {halted_by} in this cell failed, so this call did not run."),
-            "nextStep": "Take a full observe() of the window (not a query or a page) before acting again; after it this cell may act again.",
+            "nextStep": next_step,
             "effectStarted": false,
             "safety": {"possibleCommit": false}
         }

@@ -22,6 +22,8 @@ data class ThreadsUiState(
     val isProjectingInitial: Boolean = false,
     val hasLoadedShellSnapshot: Boolean = false,
     val isClientUnsupported: Boolean = false,
+    /** Which side is the older one while [isClientUnsupported]: the computer, or else this app. */
+    val isHostOutdated: Boolean = false,
     val isSearchOpen: Boolean = false,
     val searchQuery: String = "",
     val isSearchPending: Boolean = false,

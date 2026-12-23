@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b26_inbox_loading">Загрузка запроса с %1$s…</string>
+    <string name="b26_inbox_failed">Не удалось загрузить запрос с %1$s.</string>
+    <string name="b26_inbox_owner_only">Ответьте в GOAT на %1$s.</string>
+    <string name="b26_inbox_open_thread">Здесь нельзя ответить на этот запрос. Откройте его ветку, чтобы продолжить.</string>
+    <string name="b26_work_count">Задач: %1$d</string>
+    <string name="b26_work_count_done">Готово задач: %1$d</string>
+    <string name="b26_work_count_ended">Завершено задач: %1$d</string>
+    <string name="b26_work_count_failed">с ошибкой: %1$d</string>
+    <string name="b26_work_ended">Завершено</string>
+    <string name="b26_work_no_report">Отчёт не составлен.</string>
+    <string name="b26_failure_run">Выполнение завершилось с ошибкой.</string>
+    <string name="b26_failure_step">Один из шагов не выполнен.</string>
+    <string name="b26_failure_usage">Достигнут лимит использования.</string>
+    <string name="b26_failure_details">Подробнее</string>
+    <string name="b26_bot_update_header">%1$s · Новости</string>
+    <string name="b26_conn_newer">Эти инструкции изменены на другом устройстве. Сейчас сохранено:</string>
+    <string name="b26_conn_newer_empty">(пусто)</string>
+    <string name="b26_conn_newer_hint">Сохраните ещё раз, чтобы заменить его вашим текстом.</string>
+    <string name="b26_conn_unread">Не удалось прочитать сохранённые инструкции, поэтому ничего не изменено. Повторите попытку.</string>
+    <string name="b26_update_app_title">Обновите GOAT на этом телефоне</string>
+    <string name="b26_update_app_detail">На %1$s установлена более новая версия GOAT, с которой это приложение не может обмениваться данными.</string>
+    <string name="b26_update_host_title">Обновите GOAT на %1$s</string>
+    <string name="b26_update_host_detail">На %1$s установлена более старая версия GOAT, с которой это приложение не может обмениваться данными.</string>
+    <string name="b26_machine_title">Рабочий компьютер по умолчанию</string>
+    <string name="b26_machine_hint">Бот начинает работу на этом компьютере, если вы не укажете другой.</string>
+    <string name="b26_machine_none">Не задан</string>
+    <string name="b26_machine_offline">%1$s · Не в сети</string>
+    <string name="b26_machine_removed">%1$s · Удалён</string>
+</resources>

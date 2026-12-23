@@ -19,7 +19,10 @@ import si.goat.mobile.core.media.HostCallResult
 
 const val ARTIFACT_PREFIX: String = "artifacts:v1"
 const val ARTIFACT_CACHE_MAX_TEXTS: Int = 16
-const val ARTIFACT_CACHE_MAX_TEXT_BYTES: Int = 512 * 1024
+/** As long as an artifact can be (goat2-contracts ARTIFACT_MAX_TEXT_BYTES), so everything the phone showed opens again offline. */
+const val ARTIFACT_CACHE_MAX_TEXT_BYTES: Int = 1024 * 1024
+/** Entries from before sizes were kept were at most this long. */
+private const val UNSIZED_TEXT_BYTES: Int = 512 * 1024
 const val ARTIFACT_CACHE_MAX_TOTAL_TEXT_BYTES: Int = 1024 * 1024
 const val ARTIFACT_CACHE_MAX_DETAILS: Int = 32
 const val ARTIFACT_CACHE_TTL_MS: Long = 7L * 24L * 60L * 60L * 1000L
@@ -77,7 +80,7 @@ fun createArtifactCache(
     fun readTextIndex(): MutableList<Pair<String, Int>> {
         val raw = runCatching { kv.read(textIndexKey) }.getOrNull() ?: return mutableListOf()
         val index = ArtifactCacheCodec.decodeTextIndex(raw) ?: return mutableListOf()
-        return index.keys.mapIndexed { pos, key -> key to (index.sizes?.getOrNull(pos) ?: ARTIFACT_CACHE_MAX_TEXT_BYTES) }.toMutableList()
+        return index.keys.mapIndexed { pos, key -> key to (index.sizes?.getOrNull(pos) ?: UNSIZED_TEXT_BYTES) }.toMutableList()
     }
     fun writeTextIndex(entries: List<Pair<String, Int>>) =
         kv.write(textIndexKey, ArtifactCacheCodec.encodeTextIndex(entries.map { it.first }, entries.map { it.second }))
@@ -155,11 +158,11 @@ fun createArtifactCache(
             if (!active()) null else runCatching { kv.read(textKey(artifactId, versionId, sha)) }.getOrNull()?.let { checkTtl(ArtifactCacheCodec.decodeCachedString(it)) }
 
         override fun writeText(artifactId: String, versionId: String, sha: String, text: String, now: Long) = safe {
-            if (text.length > ARTIFACT_CACHE_MAX_TEXT_BYTES) return@safe
+            // The text counts as written. Stored, its quotes and line breaks take more.
+            if (utf8ByteLength(text, ARTIFACT_CACHE_MAX_TEXT_BYTES) > ARTIFACT_CACHE_MAX_TEXT_BYTES) return@safe
             val key = textKey(artifactId, versionId, sha)
             val stored = ArtifactCacheCodec.encodeCachedString(text, now)
-            val storedBytes = utf8ByteLength(stored, ARTIFACT_CACHE_MAX_TEXT_BYTES)
-            if (storedBytes > ARTIFACT_CACHE_MAX_TEXT_BYTES) return@safe
+            val storedBytes = utf8ByteLength(stored, Int.MAX_VALUE)
             val entries = readTextIndex().filterNot { it.first == key }.toMutableList()
             entries.add(key to storedBytes)
             var total = entries.sumOf { it.second }

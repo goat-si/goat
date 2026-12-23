@@ -8,6 +8,7 @@ import si.goat.mobile.features.threads.InlineDecisionState
 import si.goat.mobile.features.threads.RequestResponseCapability
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadMessageKind
+import si.goat.mobile.features.threads.ThreadNotifiedWork
 import si.goat.mobile.features.threads.ThreadRunBoundary
 import si.goat.mobile.features.threads.ToolCallPayload
 import si.goat.mobile.features.threads.ToolCallStatus
@@ -134,7 +135,9 @@ internal object LiveGoatCoreClientFeedParser {
         }
 
         val threadId = ThreadLogFactsStore.threadIdOf(root, array)
-        val deliveries = ThreadLogFactsStore.record(threadId, (0 until array.length()).mapNotNull(array::optJSONObject))
+        val lines = (0 until array.length()).mapNotNull(array::optJSONObject)
+        ThreadLogNotes.record(threadId, lines, isPage = true)
+        val deliveries = ThreadLogFactsStore.record(threadId, lines)
         ThreadLogFactsStore.outcomesFor(threadId).let { known ->
             suppressedInputIds += known.withdrawnInputIds
             known.readAtMsByInputId.forEach(readAtMsByInputId::putIfAbsent)
@@ -399,13 +402,17 @@ internal object LiveGoatCoreClientFeedParser {
                     null
                 } else {
                     val itemId = obj.optNonNullString("id").ifBlank { if (seq > 0L) "notified-seq-$seq" else "notified-$index" }
+                    val source = obj.optNonNullString("source").trim().lowercase().ifEmpty { null }
                     if (notifyKind == "notice" || stallObj != null) {
                         val stallPayload = stallObj?.optNonNullString("threadId")?.trim()?.takeIf(String::isNotEmpty)?.let { tid ->
                             WorkStallNoticePayload(tid, stallObj.optNonNullString("runId").trim().ifEmpty { null }, stallObj.optNonNullString("lastActivityAt").trim().ifEmpty { null })
                         }
-                        ThreadFeedItem(itemId, ThreadMessageKind.SYSTEM, "System", text.ifEmpty { "Worker stalled" }, timestampLabel, runId = runId, createdAtEpochMs = tsMs, seq = itemSeq, stallNotice = stallPayload)
+                        ThreadFeedItem(itemId, ThreadMessageKind.SYSTEM, "System", text.ifEmpty { "Worker stalled" }, timestampLabel, runId = runId, createdAtEpochMs = tsMs, seq = itemSeq, stallNotice = stallPayload, source = source)
                     } else {
-                        ThreadFeedItem(itemId, ThreadMessageKind.ASSISTANT, "Assistant", text, timestampLabel, runId = runId, createdAtEpochMs = tsMs, seq = itemSeq, isNotificationAck = notifyKind == "ack")
+                        ThreadFeedItem(
+                            itemId, ThreadMessageKind.ASSISTANT, "Assistant", text, timestampLabel, runId = runId, createdAtEpochMs = tsMs, seq = itemSeq,
+                            isNotificationAck = notifyKind == "ack", source = source, work = obj.optJSONObject("work")?.let(::notifiedWork),
+                        )
                     }
                 }
             }
@@ -417,6 +424,12 @@ internal object LiveGoatCoreClientFeedParser {
             "request.opened" -> parseRequestOpenedLine(obj, seq, itemSeq, index, timestampLabel, runId, tsMs)
             else -> LiveGoatCoreClientItemParser.parseFlatFeedItem(obj, index, timestampLabel, runId, tsMs, readAtMsByInputId)
         }
+    }
+
+    private fun notifiedWork(work: JSONObject): ThreadNotifiedWork? {
+        fun text(key: String) = work.optNonNullString(key).trim().ifEmpty { null }
+        val kind = text("kind") ?: return null
+        return ThreadNotifiedWork(kind, text("title").orEmpty(), text("state").orEmpty(), text("threadId"), text("runId"), text("taskId"))
     }
 
     private fun parseRequestOpenedLine(
@@ -514,6 +527,23 @@ internal object LiveGoatCoreClientFeedParser {
             .replace('|', ' ').replace(WHITESPACE_REGEX, " ").trim()
     }
 
+    /**
+     * The line that stands for a thought: the first [THOUGHT_LINE_CHARS] characters of [plainLine]. Every piece of a running thought asks for
+     * it, so only the start of a long [text] is read, and only once. When that gives too little, for example because it is all markup, the
+     * whole text is read.
+     */
+    fun thoughtLine(text: String): String {
+        if (text.length > THOUGHT_HEAD_CHARS) {
+            lastThought?.let { (head, line) -> if (text.startsWith(head)) return line }
+            val head = text.substring(0, THOUGHT_HEAD_CHARS)
+            // An open "[" can be a link whose end was cut off.
+            val open = head.lastIndexOf('[')
+            val line = plainLine(if (open > head.lastIndexOf(']')) head.substring(0, open) else head)
+            if (line.length >= THOUGHT_LINE_CHARS + THOUGHT_CUT_CHARS) return line.take(THOUGHT_LINE_CHARS).also { lastThought = head to it }
+        }
+        return plainLine(text).take(THOUGHT_LINE_CHARS)
+    }
+
     fun extractTimestampMs(obj: JSONObject): Long? {
         LiveGoatCoreClientProjections.parseRfc3339Ms(obj.optNonNullString("at"))?.takeIf { it > 0L }?.let { return it }
         obj.optLong("createdAtMs", 0L).takeIf { it > 0L }?.let { return it }
@@ -541,6 +571,12 @@ internal object LiveGoatCoreClientFeedParser {
         else -> formatDurationMs(durationMs)
     }
 
+    private const val THOUGHT_LINE_CHARS = 120
+    private const val THOUGHT_HEAD_CHARS = 2_000
+    /** The longest start of a tag, an entity or a heading that shows as text when the rest is cut off. */
+    private const val THOUGHT_CUT_CHARS = 8
+    /** The start of the thought that was read last, and its line. */
+    @Volatile private var lastThought: Pair<String, String>? = null
     private val CODE_FENCE_REGEX = Regex("```[^\\n]*\\n?")
     private val HTML_BLOCK_TAG_REGEX = Regex("</?(?:div|p|br|li|ul|ol|tr|td|th|table|h[1-6]|section|article|header|footer|blockquote|pre|hr)\\b[^>]*>", RegexOption.IGNORE_CASE)
     private val HTML_TAG_REGEX = Regex("</?[a-zA-Z!][^>]*>")

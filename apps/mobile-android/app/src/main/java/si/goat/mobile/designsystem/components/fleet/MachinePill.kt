@@ -1,12 +1,9 @@
 package si.goat.mobile.designsystem.components.fleet
 
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.border
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Laptop
@@ -25,11 +22,50 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.R
+import si.goat.mobile.designsystem.components.GoatPillChip
+import si.goat.mobile.designsystem.components.GoatPillCount
+import si.goat.mobile.designsystem.components.GoatPillIcon
+import si.goat.mobile.designsystem.components.GoatPillLabel
 import si.goat.mobile.core.transport.FleetPillDot
 import si.goat.mobile.core.transport.fleetPillPresentation
+
+/**
+ * The same pill where three buttons share the row: a dot, then connected of all computers, or the name of the chosen one. The words
+ * that are left out are still spoken.
+ */
+@Composable
+fun CompactMachinePill(machineName: String?, machineOnline: Boolean, onlineCount: Int, totalCount: Int, needsYouCount: Int,
+    active: Boolean, onClick: (() -> Unit)?) {
+    val colors = GoatTheme.colors
+    val ink = if (active) colors.onPrimary else colors.foreground
+    val description = when {
+        machineName == null -> stringResource(R.string.fleet_pill_connected_a11y, stringResource(R.string.fleet_all_machines), onlineCount, totalCount)
+        machineOnline -> stringResource(R.string.fleet_pill_machine_connected_a11y, machineName)
+        else -> stringResource(R.string.fleet_pill_machine_offline_a11y, machineName)
+    }
+    val dot = when {
+        needsYouCount > 0 -> colors.attention
+        machineOnline -> colors.statusOnline
+        else -> colors.foregroundMuted
+    }
+    // As tall as the round buttons beside it, in the same 48dp touch box.
+    Box(Modifier.heightIn(min = GoatTokens.MinTouchTarget).clip(CircleShape)
+        .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
+        .semantics(mergeDescendants = true) { contentDescription = description; selected = active }, contentAlignment = Alignment.Center) {
+    Row(Modifier.heightIn(min = GoatLayout.HeaderActionButtonSize).clip(CircleShape).background(if (active) colors.primary else colors.groupedCard)
+        .padding(start = 12.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Box(Modifier.size(8.dp).clip(CircleShape).background(dot))
+        Text(machineName ?: "$onlineCount/$totalCount", Modifier.weight(1f, false),
+            style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, color = ink)
+        if (onClick != null) Icon(Icons.Outlined.ExpandMore, null, Modifier.size(16.dp), tint = if (active) colors.onPrimary else colors.foregroundMuted)
+    }
+    }
+}
 
 /** RN apps/mobile/src/features/fleet/MachinePill.tsx:27-79. */
 @Composable
@@ -40,11 +76,19 @@ fun MachinePill(machineName: String?, onlineCount: Int, totalCount: Int, needsYo
     val label = if (totalCount == 0) stringResource(R.string.fleet_pair) else machineName ?: stringResource(R.string.fleet_all_machines)
     val description = if (totalCount == 0) label else stringResource(R.string.fleet_pill_a11y, label, onlineCount, totalCount)
     val dot = when (presentation.dot) { FleetPillDot.MUTED -> colors.foregroundMuted; FleetPillDot.ATTENTION -> colors.attention; FleetPillDot.ONLINE -> colors.statusOnline }
-    val shape = if (compact) RoundedCornerShape(16.dp) else CircleShape
-    Row(Modifier.widthIn(max = if (compact) 240.dp else androidx.compose.ui.unit.Dp.Unspecified)
-        .heightIn(min = GoatTokens.MinTouchTarget).clip(shape)
-        .background(if (active) colors.primary else if (compact) colors.card else colors.groupedCard)
-        .then(if (compact && !active) Modifier.border(BorderStroke(GoatTokens.BorderWidth, colors.border), shape) else Modifier)
+    if (compact) {
+        // The chip of a filter strip is as tall as its neighbours. The Bots header keeps the taller pill below.
+        GoatPillChip(selected = active, onClick = onClick, modifier = Modifier.widthIn(max = 260.dp), accessibilityLabel = description) { parts ->
+            Box(Modifier.size(8.dp).clip(CircleShape).background(dot))
+            GoatPillIcon(if (presentation.serverIcon) Icons.Outlined.Storage else Icons.Outlined.Laptop, parts.muted)
+            GoatPillLabel(label, parts.content, Modifier.weight(1f, false))
+            if (totalCount > 0) GoatPillCount("· $onlineCount/$totalCount", parts.content)
+            if (onClick != null) GoatPillIcon(Icons.Outlined.ExpandMore, parts.muted)
+        }
+        return
+    }
+    Row(Modifier.heightIn(min = GoatTokens.MinTouchTarget).clip(CircleShape)
+        .background(if (active) colors.primary else colors.groupedCard)
         .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
         .semantics(mergeDescendants = true) { contentDescription = description; selected = active }
         .padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically,

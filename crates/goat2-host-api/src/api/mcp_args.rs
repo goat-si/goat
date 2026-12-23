@@ -107,6 +107,7 @@ pub fn thread_start_input(task: impl Into<String>) -> ThreadStartMcpInput {
 pub fn thread_start_target() -> ThreadStartMcpTarget {
     ThreadStartMcpTarget {
         provider_instance_id: None,
+        driver: None,
         model: None,
         options: None,
     }
@@ -270,12 +271,12 @@ pub struct ThreadLaunchArgs {
     pub scratch: Option<bool>,
     #[serde(default)]
     pub generate_title: Option<bool>,
-    /// v1 ModelSelection; providerInstanceId is read as an alias of instanceId.
+    /// providerInstanceId is read as an alias of instanceId.
     #[serde(
         default,
         deserialize_with = "super::mcp_model_target::read_launch_model_selection"
     )]
-    pub model_selection: Option<goat2_contracts::ModelSelection>,
+    pub model_selection: Option<super::mcp_model_target::LaunchModelSelection>,
     #[serde(default)]
     pub runtime_mode: Option<goat2_contracts::RuntimeMode>,
     #[serde(
@@ -965,6 +966,40 @@ pub struct ProactiveChannelTarget {
     pub connection_id: Option<String>,
 }
 
+/// Something to look out for: words in the watched channels, or news at a web address.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProactiveWatchAdd {
+    #[serde(default)]
+    pub words: Option<Vec<String>>,
+    /// The https address of a page or feed, as the person wrote it.
+    #[serde(default)]
+    pub url: Option<String>,
+    /// Only these watched channels (`slack:<id>`, `discord:<id>`).
+    #[serde(default)]
+    pub channels: Option<Vec<String>>,
+    #[serde(default)]
+    pub expires_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProactiveWatchChange {
+    pub id: String,
+    #[serde(default)]
+    pub muted: Option<bool>,
+    /// `null` removes the end.
+    #[serde(default, deserialize_with = "present_or_null")]
+    pub expires_at: Option<Option<String>>,
+}
+
+fn present_or_null<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<String>::deserialize(deserializer).map(Some)
+}
+
 /// `bot.proactive_update` / `goat_bot_proactive_update`. A field left out stays as it is. Watching a
 /// channel only reads it: no field lets the bot post.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1013,6 +1048,13 @@ pub struct BotProactiveUpdateArgs {
     /// The bot chose this itself; the person did not ask for these channels.
     #[serde(default)]
     pub own_choice: Option<bool>,
+    #[serde(default)]
+    pub add_watches: Option<Vec<ProactiveWatchAdd>>,
+    #[serde(default)]
+    pub update_watches: Option<Vec<ProactiveWatchChange>>,
+    /// Ids of the rules to remove.
+    #[serde(default)]
+    pub remove_watches: Option<Vec<String>>,
 }
 
 /// `handoff.withdraw` / `goat_handoff_withdraw` (v1 `HandoffWithdrawInput`).
@@ -1282,6 +1324,25 @@ pub struct ProviderUpdateArgs {
     pub enabled: Option<bool>,
     #[serde(default)]
     pub code_mode: Option<goat2_contracts::ProviderCodeMode>,
+    /// The account's name. Empty clears it.
+    #[serde(default)]
+    pub display_name: Option<String>,
+    #[serde(default)]
+    pub paused: Option<bool>,
+    /// The order the accounts of the instance's driver are tried in, whole. Empty clears it.
+    #[serde(default)]
+    pub account_order: Option<Vec<String>>,
+    pub client_request_id: String,
+    #[serde(default)]
+    pub host: Option<String>,
+}
+
+/// provider.use (goat_provider_use) arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProviderUseArgs {
+    pub driver: String,
+    pub instance_id: String,
     pub client_request_id: String,
     #[serde(default)]
     pub host: Option<String>,

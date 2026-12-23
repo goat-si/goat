@@ -2141,6 +2141,7 @@ dependencies = [
  "goat2-host-ws",
  "goat2-memory",
  "goat2-mesh",
+ "goat2-pen-proto",
  "goat2-sandbox",
  "goat2-secret-redaction",
  "goat2-thread-store",
@@ -2242,6 +2243,7 @@ dependencies = [
  "goat2-host-channels",
  "goat2-host-core",
  "goat2-host-forge",
+ "goat2-host-gateway",
  "goat2-host-kit",
  "goat2-host-memory",
  "goat2-host-peer",
@@ -2367,6 +2369,7 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2703,6 +2706,7 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -2954,6 +2958,7 @@ dependencies = [
  "goat2-host-service",
  "goat2-host-testkit",
  "goat2-mesh",
+ "goat2-pen-proto",
  "goat2-secret-redaction",
  "goat2-thread-store",
  "libc",
@@ -3039,6 +3044,7 @@ dependencies = [
  "goat2-host-worktree",
  "goat2-mesh",
  "goat2-secret-redaction",
+ "hmac 0.12.1",
  "libc",
  "rand 0.9.5",
  "regex",

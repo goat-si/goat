@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b26_inbox_loading">正在从 %1$s 加载请求…</string>
+    <string name="b26_inbox_failed">无法从 %1$s 加载请求。</string>
+    <string name="b26_inbox_owner_only">请在 %1$s 上的 GOAT 中回复。</string>
+    <string name="b26_inbox_open_thread">无法在此处回复该请求。请打开对应的对话继续。</string>
+    <string name="b26_work_count">%1$d 个任务</string>
+    <string name="b26_work_count_done">%1$d 个任务已完成</string>
+    <string name="b26_work_count_ended">%1$d 个任务已结束</string>
+    <string name="b26_work_count_failed">%1$d 个失败</string>
+    <string name="b26_work_ended">已结束</string>
+    <string name="b26_work_no_report">没有写下报告。</string>
+    <string name="b26_failure_run">运行因错误而结束。</string>
+    <string name="b26_failure_step">有一个步骤失败。</string>
+    <string name="b26_failure_usage">已达到用量上限。</string>
+    <string name="b26_failure_details">详情</string>
+    <string name="b26_bot_update_header">%1$s · 动态</string>
+    <string name="b26_conn_newer">这些指示已在其他设备上更改。当前保存的内容：</string>
+    <string name="b26_conn_newer_empty">（空）</string>
+    <string name="b26_conn_newer_hint">再次保存即可替换为你的文本。</string>
+    <string name="b26_conn_unread">无法读取已保存的指示，因此未做任何更改。请重试。</string>
+    <string name="b26_update_app_title">请更新此手机上的 GOAT</string>
+    <string name="b26_update_app_detail">%1$s 上的 GOAT 版本较新，此版本的应用无法与其通信。</string>
+    <string name="b26_update_host_title">请更新 %1$s 上的 GOAT</string>
+    <string name="b26_update_host_detail">%1$s 上的 GOAT 版本较旧，此应用无法与其通信。</string>
+    <string name="b26_machine_title">默认工作设备</string>
+    <string name="b26_machine_hint">除非你指定其他设备，否则机器人会在此设备上开始工作。</string>
+    <string name="b26_machine_none">未设置</string>
+    <string name="b26_machine_offline">%1$s · 离线</string>
+    <string name="b26_machine_removed">%1$s · 已移除</string>
+</resources>

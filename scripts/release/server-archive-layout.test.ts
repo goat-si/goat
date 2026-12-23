@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
-import { lstat, mkdtemp, readFile, rm } from "node:fs/promises";
+import { chmod, copyFile, lstat, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { writeLegacyBrowserHelperStandIns, writeLegacyEngineHelperStandIns, writeLegacyForgeHelperStandIns } from "./package-platform-release.ts";
-import { requiredServerArchiveEntries } from "./release-types.ts";
+import { packagePlatformRelease, writeLegacyBrowserHelperStandIns, writeLegacyEngineHelperStandIns, writeLegacyForgeHelperStandIns } from "./package-platform-release.ts";
+import { releaseServerArchiveEntries, requiredServerArchiveEntries } from "./release-types.ts";
+import { seedCrossPlatformRepo } from "./release-test-fixtures.ts";
+import { buildMinimalElfBuffer } from "./verify-binary-format.ts";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -17,6 +19,7 @@ import {
   CUA_DRIVER_BUNDLE_PLATFORMS,
   GOAT2_LINUX_CUA_BINARIES,
   GOAT2_LINUX_CUA_ENTRIES,
+  GOAT2_SANDBOX_BINARY,
   GOAT2_WINDOWS_CUA_ENTRIES,
   isCuaDriverBundled,
   parseIncludeLinuxCuaEnv,
@@ -79,6 +82,106 @@ describe("build-goat2-server-archive.sh release parity", () => {
       /--features\s+goat2-host\/semantic-onnx-dynamic\b/,
       `expected --features goat2-host/semantic-onnx-dynamic in: ${cargoBuildLine}`,
     );
+  });
+});
+
+describe("sandbox launcher goat2-sandbox-exec", () => {
+  it("is in every new Linux and macOS archive, stays optional for installers and updaters, and never ships on Windows", () => {
+    for (const [platform, arch, ships] of [["linux", "x64", true], ["linux", "arm64", true], ["darwin", "arm64", true], ["windows", "x64", false], ["windows", "arm64", false]] as const) {
+      assert.equal(releaseServerArchiveEntries(platform, arch).some((rel) => rel.startsWith(GOAT2_SANDBOX_BINARY)), ships, `${platform}-${arch}`);
+      assert.equal(requiredServerArchiveEntries(platform, arch).some((rel) => rel.startsWith(GOAT2_SANDBOX_BINARY)), false, `${platform}-${arch}`);
+    }
+  });
+
+  it("build-dev-app.sh builds the sandbox launcher with goat2-host, refuses a build without it and copies it in before signing", async () => {
+    const script = await readFile(new URL("../build-dev-app.sh", import.meta.url), "utf8");
+    const build = script.replaceAll("\\\n", " ").split("\n").find((line) => line.includes("cargo build --release") && line.includes("-p goat2-host"));
+    assert.match(build ?? "", / -p goat2-sandbox /u);
+    const lines = script.split("\n");
+    const at = (start: string) => lines.findIndex((line) => line.startsWith(start));
+    const copy = at('install -m 755 "$SANDBOX_BIN" "$RES/bin/goat2-sandbox-exec"');
+    assert.ok(copy > 0 && copy < at("node apps/desktop/scripts/sign-macos-ad-hoc.ts"), "copied before the app is signed");
+
+    // The two lines that find the built launcher, run on their own.
+    const find = lines.slice(at("SANDBOX_BIN="), at("SANDBOX_BIN=") + 2).join("\n");
+    const work = await mkdtemp(join(tmpdir(), "goat2-dev-app-launcher-"));
+    try {
+      const run = () => spawnSync("bash", ["-euc", find], { env: { PATH: process.env["PATH"] ?? "", REPO: work, APP_NAME: "GOAT 2 (Dev)" }, encoding: "utf8" });
+      const missing = run();
+      assert.equal(missing.status, 1);
+      assert.match(missing.stderr, /goat2-sandbox-exec is missing at .*: not building GOAT 2 \(Dev\)/u);
+      await mkdir(join(work, "target", "release"), { recursive: true });
+      await writeFile(join(work, "target", "release", GOAT2_SANDBOX_BINARY), "launcher");
+      assert.equal(run().status, 0);
+    } finally {
+      await rm(work, { recursive: true, force: true });
+    }
+  });
+
+  it("a Linux server archive ships it executable, and none is built without it or with one for another arch", async () => {
+    const work = await mkdtemp(join(tmpdir(), "goat2-launcher-archive-"));
+    try {
+      const { repoRoot, binDir, serverRuntimeDir, pubKeyFile } = await seedCrossPlatformRepo(work, "linux", "x64");
+      const launcher = join(binDir, GOAT2_SANDBOX_BINARY);
+      let archives = 0;
+      const build = () => packagePlatformRelease({
+        platform: "linux", arch: "x64", channel: "stable", version: "1.0.0", sha: "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+        binDir, outputDir: join(work, "out"), repoRoot, serverRuntimeDir, hostOnly: true, publicKeyFile: pubKeyFile,
+      }, async (program, args) => {
+        assert.equal(program, "tar");
+        assert.equal((await lstat(join(args[3] ?? "", args[4] ?? "", GOAT2_SANDBOX_BINARY))).mode & 0o777, 0o755);
+        archives += 1;
+        return { exitCode: 0, stdout: "", stderr: "" };
+      });
+      await chmod(launcher, 0o644);
+      await build();
+      await rm(launcher);
+      await assert.rejects(build, /Missing required file for sandbox launcher goat2-sandbox-exec/u);
+      await writeFile(launcher, buildMinimalElfBuffer("arm64"));
+      await assert.rejects(build, /ELF architecture mismatch for sandbox launcher/u);
+      assert.equal(archives, 1);
+    } finally {
+      await rm(work, { recursive: true, force: true });
+    }
+  });
+
+  it("build-goat2-server-archive.sh builds it and stops before packaging when it is missing", { skip: process.platform === "linux" ? false : "the script is Linux only" }, async () => {
+    const work = await mkdtemp(join(tmpdir(), "goat2-server-archive-"));
+    try {
+      const repo = join(work, "repo");
+      const stubs = join(work, "stubs");
+      const log = join(work, "calls.log");
+      await mkdir(join(repo, "scripts", "release"), { recursive: true });
+      await mkdir(stubs);
+      await copyFile(new URL("../build-goat2-server-archive.sh", import.meta.url), join(repo, "scripts", "build-goat2-server-archive.sh"));
+      await writeFile(join(repo, "key.pem"), "key\n");
+      for (const name of ["release/build-pen.sh", "release/build-pen-rust.sh", "stage-speech-engine.sh"]) await writeFile(join(repo, "scripts", name), "exit 0\n");
+      const stub = (name: string, body: string) => writeFile(join(stubs, name), `#!/bin/sh\necho "${name} $*" >> "$CALLS"\n${body}\n`, { mode: 0o755 });
+      await stub("git", "echo a1b2c3d4e5f60718293a4b5c6d7e8f9012345678");
+      await stub("pnpm", "");
+      // cargo makes the launcher only when it is asked for the package, and never with DROP_LAUNCHER=1.
+      await stub("cargo", 'mkdir -p target/release; case "$*" in *"-p goat2-sandbox"*) [ -n "${DROP_LAUNCHER:-}" ] || : > target/release/goat2-sandbox-exec ;; esac');
+      await stub("node", 'case "$*" in *package-platform-release.ts*) : > "$OUT/goat2-host-linux-x64.tar.gz"; : > "$OUT/goat2-host-linux-arm64.tar.gz" ;; esac');
+      const out = join(work, "out");
+      await mkdir(out);
+      const run = async (env: Record<string, string>) => {
+        await writeFile(log, "");
+        const result = spawnSync("bash", [join(repo, "scripts", "build-goat2-server-archive.sh"), out, "--public-key-file", join(repo, "key.pem")], {
+          env: { PATH: `${stubs}:${process.env["PATH"] ?? ""}`, HOME: join(work, "home"), CI: "1", CALLS: log, OUT: out, ...env }, encoding: "utf8",
+        });
+        return { ...result, calls: await readFile(log, "utf8") };
+      };
+      const missing = await run({ DROP_LAUNCHER: "1" });
+      assert.equal(missing.status, 1, missing.stderr);
+      assert.match(missing.stderr, /goat2-sandbox-exec was not built: no archive/u);
+      assert.doesNotMatch(missing.calls, /package-platform-release/u);
+      const built = await run({});
+      assert.equal(built.status, 0, built.stderr);
+      assert.match(built.calls, /^cargo build --release --locked -p goat2-host .* -p goat2-sandbox$/mu);
+      assert.match(built.calls, /package-platform-release\.ts --host-only/u);
+    } finally {
+      await rm(work, { recursive: true, force: true });
+    }
   });
 });
 

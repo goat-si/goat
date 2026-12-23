@@ -134,7 +134,7 @@ internal class LiveGoatCoreClientFrames(
             cardDigests.invalidate(scopedId)
             cardsStore.updateCardFromThreadEvents(envId, scopedId, running, excerpt, ts)
         },
-        clockMs,
+        clockMs, coalesceScope,
     )
 
     internal val publishCardsCount: AtomicLong get() = cardsStore.publishCardsCount
@@ -547,6 +547,7 @@ internal class LiveGoatCoreClientFrames(
             "notification_dismissed" -> handleNotificationDismissed(environmentId, root)
             "error" -> {
                 terminalState.subscriptionErrors.accept(root)
+                browserTabOwnerListeners.forEach { listener -> runCatching { listener(environmentId, root) } }
                 val errReqId = routed?.reqId ?: root.optNullableString("reqId").orEmpty()
                 val errMsg = routed?.errorMessage ?: root.optString("message", "")
                 val errCode = routed?.errorCode ?: root.optString("code", "unknown")
@@ -715,10 +716,14 @@ internal class LiveGoatCoreClientFrames(
                 }
             }
             inboxMetaById.clear()
+            // Two computers can name one request. Its id leads to the record of the computer that asks, and to a whole one before a
+            // summary. What is written last stays. The id of a card always leads to its own record.
+            val metas = deduped.values.sortedBy { it.rank * 2 + (if (it.meta?.responseCapability == InboxResponseCapability.LIVE) 1 else 0) }.mapNotNull { it.meta }
+            metas.forEach { if (it.requestId.isNotBlank()) inboxMetaById[it.requestId] = it }
+            metas.forEach { inboxMetaById[it.itemId] = it }
             val visibleItems = ArrayList<InboxItem>(deduped.size)
             var personWaiting = 0
             for (c in deduped.values) {
-                c.meta?.let { m -> inboxMetaById[m.itemId] = m; if (m.requestId.isNotBlank()) inboxMetaById[m.requestId] = m }
                 if (!c.active) continue
                 val override = dismissedBadgeCountByEnv[c.envId]
                 if (override == 0) continue

@@ -139,7 +139,11 @@ class PairingContactSheetTest {
         for (dark in listOf(false, true)) {
             pairing("pair-a-machine", dark, SceneHost(machines = listOf(PenMachine("node-1", "MacBook Pro", "env-1", pairedAtEpochMs = 1L))))
             pairing("not-attached", dark, PairingHost.NotAttached)
-            pairing("pair-sheet", dark, SceneHost(), isFormSheet = true)
+            pairing("pair-sheet", dark, SceneHost(), isFormSheet = true) { ui, _ ->
+                // The face sleeps for 0.8 s of real time here, then wakes up in frames of the test.
+                Thread.sleep(1_000)
+                ui.settle(3_000)
+            }
             pairing("change-machine-advanced", dark, SceneHost(environments = listOf(HUB))) { ui, _ -> ui.click("Advanced") }
             pairing(
                 "hub-failure-diagnosis",

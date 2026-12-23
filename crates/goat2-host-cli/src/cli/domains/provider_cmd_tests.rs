@@ -1,0 +1,714 @@
+//! goat2 provider commands against a scripted host, for what a real scratch host cannot show: two machines of one
+//! name, an older GOAT, machines that do not answer, and refused arguments. Every case is a whole command line, run
+//! as the binary runs it. The commands against real hosts are in goat2-host/tests/provider_accounts_cli.rs.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+use axum::extract::State;
+use axum::extract::ws::{Message, WebSocketUpgrade};
+use axum::routing::get;
+use goat2_contracts::{HostFrame, HostSettings};
+use serde_json::{Value, json};
+
+use crate::cli::{CliOutput, args, run_args};
+
+const HERE: &str = "device-here";
+const STUDIO: &str = "device-studio";
+
+/// One machine as the scripted host shows it.
+#[derive(Clone)]
+struct Machine {
+    providers: Vec<Value>,
+    settings: Value,
+    /// The machine answers every request with this code and message.
+    fails: Option<(&'static str, &'static str)>,
+    /// The machine keeps no account settings, as a GOAT from before them: it answers ok and drops them.
+    drops_policy: bool,
+    /// The machine never answers.
+    silent: bool,
+}
+
+impl Default for Machine {
+    fn default() -> Self {
+        Self {
+            providers: vec![
+                account("codex", "codex", None),
+                account("codex-2", "codex", Some("Work")),
+                account("claudeAgent", "claudeAgent", None),
+            ],
+            settings: json!({}),
+            fails: None,
+            drops_policy: false,
+            silent: false,
+        }
+    }
+}
+
+struct Script {
+    /// What host_status says beyond its required fields.
+    flags: Value,
+    fleet: Vec<(&'static str, &'static str)>,
+    /// By node id; this machine's own is the empty string.
+    machines: Mutex<BTreeMap<&'static str, Machine>>,
+    seen: Mutex<Vec<Value>>,
+    data_dir: std::path::PathBuf,
+}
+
+struct FakeHost {
+    script: Arc<Script>,
+    _dir: tempfile::TempDir,
+    server: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for FakeHost {
+    fn drop(&mut self) {
+        self.server.abort();
+    }
+}
+
+fn account(id: &str, driver: &str, alias: Option<&str>) -> Value {
+    let mut row = json!({
+        "instanceId": id, "driver": driver, "enabled": true,
+        "capabilities": goat2_host_engines::engine::codex::codex_capabilities(),
+        "probe": {
+            "installed": true, "version": "1.0.0", "status": "ready", "auth": {"status": "authenticated"},
+            "models": [], "checkedAt": "2026-12-23T00:00:00Z",
+        },
+    });
+    if let Some(alias) = alias {
+        row["displayName"] = alias.into();
+    }
+    row
+}
+
+fn new_host_flags() -> Value {
+    json!({"remoteSettings": true, "remoteProviderFlows": true, "multiAccountSettings": true})
+}
+
+async fn fake_host(
+    flags: Value,
+    fleet: &[(&'static str, &'static str)],
+    machines: impl IntoIterator<Item = (&'static str, Machine)>,
+) -> FakeHost {
+    let dir = tempfile::tempdir().unwrap();
+    let data_dir = std::fs::canonicalize(dir.path()).unwrap();
+    let script = Arc::new(Script {
+        flags,
+        fleet: fleet.to_vec(),
+        machines: Mutex::new(machines.into_iter().collect()),
+        seen: Mutex::default(),
+        data_dir: data_dir.clone(),
+    });
+    let app = axum::Router::new()
+        .route("/health", get(health))
+        .route("/ws", get(socket))
+        .with_state(script.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let host_json = data_dir.join("host.json");
+    std::fs::write(
+        &host_json,
+        json!({
+            "pid": std::process::id(), "pgid": 0, "port": port, "generation": 1, "token": "scripted-host-token",
+            "instance": "scripted", "dataDir": data_dir,
+        })
+        .to_string(),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&host_json, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    FakeHost {
+        script,
+        _dir: dir,
+        server,
+    }
+}
+
+async fn health(State(script): State<Arc<Script>>) -> axum::Json<Value> {
+    axum::Json(json!({
+        "instance": "scripted", "pid": std::process::id(), "dataDir": script.data_dir,
+    }))
+}
+
+async fn socket(
+    State(script): State<Arc<Script>>,
+    upgrade: WebSocketUpgrade,
+) -> axum::response::Response {
+    upgrade.on_upgrade(move |mut ws| async move {
+        while let Some(Ok(message)) = ws.recv().await {
+            let Message::Text(text) = message else {
+                continue;
+            };
+            let frame: Value = serde_json::from_str(&text).unwrap();
+            script.seen.lock().unwrap().push(frame.clone());
+            if let Some(answer) = script.answer(&frame) {
+                // The script says what a host can say: a frame that is not one is a broken test.
+                serde_json::from_value::<HostFrame>(answer.clone())
+                    .unwrap_or_else(|why| panic!("{why}: {answer}"));
+                if ws.send(Message::text(answer.to_string())).await.is_err() {
+                    return;
+                }
+            }
+        }
+    })
+}
+
+impl Script {
+    fn answer(&self, frame: &Value) -> Option<Value> {
+        let kind = frame["type"].as_str().unwrap();
+        let (sub, req) = (&frame["subId"], &frame["reqId"]);
+        match kind {
+            "unsubscribe" | "pong" => return None,
+            "subscribe_host_status" => {
+                let mut status = json!({
+                    "type": "host_status", "subId": sub,
+                    "pressure": {"level": "ok", "since": "2026-12-23T00:00:00Z", "reasons": [], "loadPerCore": 0.1,
+                        "eventLoopDelayMs": null},
+                    "disk": {"level": "ok", "since": "2026-12-23T00:00:00Z", "availableBytes": 1, "totalBytes": 2},
+                    "admission": {"running": 0, "waiting": 0, "waitingThreadIds": [], "maxRuns": null},
+                });
+                for (flag, on) in self.flags.as_object().unwrap() {
+                    status[flag] = on.clone();
+                }
+                return Some(status);
+            }
+            "subscribe_fleet" => {
+                let machines: Vec<Value> = self
+                    .fleet
+                    .iter()
+                    .map(|(id, name)| {
+                        json!({"status": {"machine": {"nodeId": id, "name": name}, "state": "online"}})
+                    })
+                    .collect();
+                return Some(
+                    json!({"type": "fleet", "subId": sub, "snapshot": {"machines": machines}}),
+                );
+            }
+            _ => {}
+        }
+        let mut machines = self.machines.lock().unwrap();
+        let machine = machines
+            .get_mut(frame["machine"]["nodeId"].as_str().unwrap_or(""))
+            .expect("a machine of the script");
+        if machine.silent {
+            return None;
+        }
+        if let Some((code, message)) = machine.fails {
+            return Some(if sub.is_null() {
+                json!({"type": "command_result", "reqId": req, "ok": false, "error": {
+                    "code": "failed_precondition", "reason": code, "message": message, "retryable": false}})
+            } else {
+                json!({"type": "error", "subId": sub, "code": code, "message": message})
+            });
+        }
+        match kind {
+            "subscribe_providers" => {
+                Some(json!({"type": "providers", "subId": sub, "providers": machine.providers}))
+            }
+            "subscribe_settings" => {
+                let mut settings = serde_json::to_value(HostSettings::default()).unwrap();
+                for (key, value) in machine.settings.as_object().unwrap() {
+                    settings[key] = value.clone();
+                }
+                Some(json!({"type": "settings", "subId": sub, "settings": settings}))
+            }
+            "update_settings" => {
+                for (key, value) in frame.as_object().unwrap() {
+                    if !machine.drops_policy
+                        && !["type", "reqId", "clientRequestId", "machine"].contains(&key.as_str())
+                    {
+                        machine.settings[key] = value.clone();
+                    }
+                }
+                Some(json!({"type": "command_result", "reqId": req, "ok": true}))
+            }
+            _ => Some(json!({"type": "command_result", "reqId": req, "ok": true})),
+        }
+    }
+}
+
+impl FakeHost {
+    async fn run(&self, args: &[&str]) -> CliOutput {
+        let mut argv: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+        argv.push("--data-dir".to_owned());
+        argv.push(self.script.data_dir.to_string_lossy().into_owned());
+        run_args(argv).await
+    }
+    async fn json(&self, args: &[&str]) -> Value {
+        let mut args = args.to_vec();
+        args.push("--json");
+        let out = self.run(&args).await;
+        let mut answer: Value = serde_json::from_str(&out.stdout)
+            .unwrap_or_else(|why| panic!("{why}: {} {}", out.stdout, out.stderr));
+        answer["exit"] = out.exit_code.into();
+        answer
+    }
+    /// The frames of one type the command sent.
+    fn sent(&self, kind: &str) -> Vec<Value> {
+        let seen = self.script.seen.lock().unwrap();
+        seen.iter().filter(|f| f["type"] == kind).cloned().collect()
+    }
+    /// Frames that would change something.
+    fn changes(&self) -> Vec<Value> {
+        let seen = self.script.seen.lock().unwrap();
+        let reads =
+            |kind: &str| kind.starts_with("subscribe") || kind == "unsubscribe" || kind == "pong";
+        seen.iter()
+            .filter(|f| !reads(f["type"].as_str().unwrap()))
+            .cloned()
+            .collect()
+    }
+}
+
+fn message(answer: &Value) -> &str {
+    answer["message"].as_str().unwrap_or_default()
+}
+
+/// Every command that changes an account or a policy, without a host option.
+const CHANGES: [&[&str]; 9] = [
+    &["provider", "use", "codex", "codex-2"],
+    &["provider", "pause", "codex:work", "--on"],
+    &["provider", "rename", "codex:WORK", "Client"],
+    &["provider", "order", "codex", "codex-2,codex"],
+    &["provider", "policy", "--auto-switch", "on"],
+    &["provider", "add", "codex", "--alias", "New"],
+    &["provider", "logout", "codex-2"],
+    &["provider", "remove", "codex-2", "--yes"],
+    &["provider", "login", "codex-2"],
+];
+
+#[test]
+fn every_command_takes_a_host_in_both_spellings_and_refuses_what_it_does_not_know() {
+    let mut commands: Vec<&[&str]> = CHANGES.to_vec();
+    commands.push(&["provider", "list"]);
+    commands.push(&["provider", "policy"]);
+    for command in &commands {
+        for host in [
+            &["--host", "Mac Studio"][..],
+            &["--machine", "Mac Studio"],
+            &["--host=local"],
+            &["--machine=device-1"],
+        ] {
+            let argv = [*command, host].concat();
+            args::parse(argv.clone()).unwrap_or_else(|why| panic!("{argv:?}: {}", why.message));
+        }
+        for bad in [
+            &["--host"][..],
+            &["--host="],
+            &["--host", "a", "--machine", "b"],
+            &["--api-key", "sk-typed-on-the-command-line"],
+            &["--password=typed-on-the-command-line"],
+        ] {
+            let argv = [*command, bad].concat();
+            let refused = args::parse(argv.clone()).expect_err(&format!("{argv:?}"));
+            assert_eq!(refused.code, "invalid_arguments", "{argv:?}");
+            assert!(!refused.message.contains("typed-on-the-command-line"));
+        }
+    }
+    for bad in [
+        &["provider", "list", "--all-hosts", "--host", "a"][..],
+        &["provider", "add", "codex"],
+        &["provider", "add", "--alias", "Work"],
+        &["provider", "add", "codex", "--alias", "  "],
+        &["provider", "login"],
+        &["provider", "login", "codex", "--handoff", "phone"],
+        &["provider", "login", "codex", "sk-typed-on-the-command-line"],
+        &["provider", "use", "codex"],
+        &["provider", "pause", "codex"],
+        &["provider", "pause", "codex", "--on", "--off"],
+        &["provider", "rename", "codex"],
+        &["provider", "rename", "codex", ""],
+        &["provider", "order", "codex"],
+        &["provider", "order", "codex", "codex,,codex-2"],
+        &["provider", "remove"],
+        &["provider", "policy", "--auto-switch", "maybe"],
+        &["provider", "policy", "--session-switch", "later"],
+        &["provider", "policy", "extra"],
+    ] {
+        let refused = args::parse(bad.iter().copied()).expect_err(&format!("{bad:?}"));
+        assert_eq!(refused.code, "invalid_arguments", "{bad:?}");
+        assert!(!refused.message.contains("typed-on-the-command-line"));
+    }
+}
+
+#[tokio::test]
+async fn each_command_explains_itself_and_the_general_help_lists_it() {
+    let help = |words: &[&str]| {
+        let argv = [words, &["--help"]].concat();
+        run_args(argv.into_iter().map(str::to_owned).collect())
+    };
+    let general = help(&[]).await.stdout;
+    let provider = help(&["provider"]).await.stdout;
+    for command in [
+        "list", "add", "login", "logout", "use", "pause", "rename", "order", "remove", "policy",
+        "enable", "disable", "update", "default", "check",
+    ] {
+        let line = format!("provider {command}");
+        assert!(general.contains(&line), "{command}");
+        assert!(provider.contains(&line), "{command}");
+        let own = help(&["provider", command]).await;
+        assert_eq!(own.exit_code, 0);
+        assert!(
+            own.stdout.contains(&format!("goat2 {line}")),
+            "{}",
+            own.stdout
+        );
+        assert!(
+            own.stdout.lines().count() < 30,
+            "{command} shows its own help"
+        );
+    }
+    let policy = help(&["provider", "policy"]).await.stdout;
+    assert!(
+        policy.contains("no effect on running sessions yet"),
+        "{policy}"
+    );
+    assert!(policy.contains("Claude usage"), "{policy}");
+}
+
+#[tokio::test]
+async fn a_host_is_local_then_a_node_id_then_a_name_in_any_letter_case() {
+    let fleet = [
+        (HERE, "Laptop"),
+        (STUDIO, "Mac Studio"),
+        ("device-1", "device-studio"),
+        ("device-2", "Build"),
+        ("device-3", "build"),
+    ];
+    let machines = [
+        ("", Machine::default()),
+        (STUDIO, Machine::default()),
+        ("device-1", Machine::default()),
+    ];
+    let host = fake_host(new_host_flags(), &fleet, machines).await;
+    let targets = async |name: &str| {
+        host.script.seen.lock().unwrap().clear();
+        let answer = host.json(&["provider", "list", "--host", name]).await;
+        let asked = host.sent("subscribe_providers");
+        (answer, asked.first().map(|f| f["machine"].clone()))
+    };
+    let (answer, asked) = targets("local").await;
+    assert_eq!(
+        (answer["exit"].clone(), asked),
+        (json!(0), Some(Value::Null))
+    );
+    // This machine by its own name is this machine: nothing is relayed.
+    assert_eq!(targets("LAPTOP").await.1, Some(Value::Null));
+    let studio = json!({"nodeId": STUDIO, "name": "Mac Studio"});
+    let (answer, asked) = targets("mac studio").await;
+    assert_eq!(asked.as_ref(), Some(&studio));
+    assert_eq!(answer["machine"], studio);
+    // An exact node id wins over a machine that carries it as its name.
+    assert_eq!(targets(STUDIO).await.1, Some(studio));
+
+    let (answer, asked) = targets("BUILD").await;
+    assert_eq!((answer["exit"].as_i64(), asked), (Some(1), None));
+    assert_eq!(answer["code"], "ambiguous_host", "{answer}");
+    for candidate in ["device-2", "device-3"] {
+        assert!(message(&answer).contains(candidate), "{answer}");
+    }
+    assert!(!message(&answer).contains(STUDIO), "{answer}");
+    let (answer, _) = targets("nowhere").await;
+    assert_eq!(answer["code"], "machine_not_found", "{answer}");
+}
+
+#[tokio::test]
+async fn an_account_is_an_exact_id_then_driver_and_alias_and_two_matches_are_refused() {
+    let machine = Machine {
+        providers: vec![
+            account("codex", "codex", None),
+            account("codex-2", "codex", Some("Work")),
+            account("codex-3", "codex", Some("WORK")),
+            account("claude-2", "claudeAgent", Some("Work")),
+        ],
+        ..Machine::default()
+    };
+    let host = fake_host(new_host_flags(), &[(HERE, "Laptop")], [("", machine)]).await;
+    let paused = async |name: &str| {
+        host.script.seen.lock().unwrap().clear();
+        let answer = host.json(&["provider", "pause", name, "--on"]).await;
+        let edits = host.sent("patch_provider_accounts");
+        (
+            answer,
+            edits.first().map(|f| f["edit"]["instanceId"].clone()),
+        )
+    };
+    assert_eq!(paused("codex-3").await.1, Some(json!("codex-3")));
+    assert_eq!(paused("CLAUDEagent:wORK").await.1, Some(json!("claude-2")));
+    let (answer, edited) = paused("codex:work").await;
+    assert_eq!(
+        (answer["code"].clone(), edited),
+        (json!("ambiguous_account"), None)
+    );
+    for candidate in ["codex-2", "codex-3"] {
+        assert!(message(&answer).contains(candidate), "{answer}");
+    }
+    assert!(!message(&answer).contains("claude-2"), "{answer}");
+    let (answer, _) = paused("codex:Home").await;
+    assert_eq!(answer["code"], "provider_not_found", "{answer}");
+    // use looks inside the driver it names.
+    let answer = host.json(&["provider", "use", "codex", "claude-2"]).await;
+    assert_eq!(answer["exit"], 1);
+    assert!(message(&answer).contains("claudeAgent"), "{answer}");
+    let answer = host.json(&["provider", "use", "codex", "work"]).await;
+    assert_eq!(answer["code"], "ambiguous_account", "{answer}");
+}
+
+/// An older host does not know the account edit, and takes frames for other machines as its own when it does not
+/// relay them either.
+#[tokio::test]
+async fn an_older_host_is_named_and_nothing_is_sent_to_it() {
+    let fleet = [(HERE, "Laptop"), (STUDIO, "Mac Studio")];
+    let machines = [("", Machine::default()), (STUDIO, Machine::default())];
+    let relays = json!({"remoteSettings": true, "remoteProviderFlows": true});
+    let host = fake_host(relays, &fleet, machines.clone()).await;
+    for command in &CHANGES[..5] {
+        for target in ["local", "Mac Studio"] {
+            let argv = [*command, &["--host", target]].concat();
+            let answer = host.json(&argv).await;
+            assert_eq!(answer["exit"], 1, "{argv:?}");
+            assert_eq!(answer["code"], "host_outdated", "{argv:?} {answer}");
+            assert!(message(&answer).contains("Update GOAT"), "{answer}");
+        }
+    }
+    assert_eq!(host.changes(), Vec::<Value>::new());
+    assert_eq!(host.json(&["provider", "list"]).await["exit"], 0);
+
+    let older = fake_host(json!({}), &fleet, machines).await;
+    for command in CHANGES.iter().chain([&["provider", "list"][..]].iter()) {
+        let argv = [*command, &["--host", "Mac Studio"]].concat();
+        let answer = older.json(&argv).await;
+        assert_eq!(answer["code"], "host_outdated", "{argv:?} {answer}");
+    }
+    assert_eq!(older.changes(), Vec::<Value>::new());
+    assert_eq!(older.sent("subscribe_providers"), Vec::<Value>::new());
+}
+
+/// This host relays, the machine it relays to is older: that machine takes the settings frame and drops what it does
+/// not know, so an answer of ok alone would claim a change that never happened.
+#[tokio::test]
+async fn a_policy_another_machine_did_not_keep_is_an_error() {
+    let studio = Machine {
+        drops_policy: true,
+        ..Machine::default()
+    };
+    let host = fake_host(
+        new_host_flags(),
+        &[(HERE, "Laptop"), (STUDIO, "Mac Studio")],
+        [("", Machine::default()), (STUDIO, studio)],
+    )
+    .await;
+    let set = ["provider", "policy", "--codex-credits", "on"];
+    let kept = host.json(&set).await;
+    assert_eq!(
+        (kept["exit"].as_i64(), &kept["policy"]["codexCredits"]),
+        (Some(0), &json!(true))
+    );
+    let dropped = host
+        .json(&[&set[..], &["--host", "Mac Studio"]].concat())
+        .await;
+    assert_eq!(dropped["exit"], 1, "{dropped}");
+    assert_eq!(dropped["code"], "remote_outdated", "{dropped}");
+    assert!(message(&dropped).contains("Mac Studio"), "{dropped}");
+}
+
+#[tokio::test]
+async fn all_hosts_shows_a_row_for_every_machine_and_the_reason_when_one_does_not_answer() {
+    let failing = |code, message| Machine {
+        fails: Some((code, message)),
+        ..Machine::default()
+    };
+    let host = fake_host(
+        new_host_flags(),
+        &[
+            (HERE, "Laptop"),
+            (STUDIO, "Mac Studio"),
+            ("device-old", "Old"),
+            ("device-off", "Off"),
+        ],
+        [
+            ("", Machine::default()),
+            (STUDIO, Machine::default()),
+            (
+                "device-old",
+                failing("remote_outdated", "Old runs an older GOAT 2"),
+            ),
+            (
+                "device-off",
+                failing("remote_unreachable", "Off is offline or unreachable"),
+            ),
+        ],
+    )
+    .await;
+    let answer = host.json(&["provider", "list", "--all-hosts"]).await;
+    assert_eq!(answer["exit"], 0, "{answer}");
+    let rows = answer["hosts"].as_array().unwrap();
+    let shown: Vec<_> = rows
+        .iter()
+        .map(|row| {
+            (
+                row["machine"]["name"].as_str().unwrap(),
+                row["status"].as_str().unwrap(),
+                row["reason"].as_str(),
+                row["providers"].as_array().unwrap().len(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("Laptop", "ok", None, 3),
+            ("Mac Studio", "ok", None, 3),
+            ("Old", "error", Some("remote_outdated"), 0),
+            ("Off", "error", Some("remote_unreachable"), 0),
+        ]
+    );
+    let people = host.run(&["provider", "list", "--all-hosts"]).await.stdout;
+    for text in [
+        "Laptop (this machine)",
+        "Mac Studio",
+        "Off is offline or unreachable",
+    ] {
+        assert!(people.contains(text), "{people}");
+    }
+}
+
+/// A machine that accepts the request and never answers costs its own bounded wait and no other row.
+#[tokio::test]
+async fn all_hosts_waits_a_bounded_time_for_a_silent_machine() {
+    let silent = Machine {
+        silent: true,
+        ..Machine::default()
+    };
+    let host = fake_host(
+        new_host_flags(),
+        &[(HERE, "Laptop"), (STUDIO, "Mac Studio")],
+        [("", Machine::default()), (STUDIO, silent)],
+    )
+    .await;
+    let answer = tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        host.json(&["provider", "list", "--all-hosts"]),
+    )
+    .await
+    .expect("a silent machine held the list up");
+    assert_eq!(answer["hosts"][0]["status"], "ok", "{answer}");
+    assert_eq!(answer["hosts"][1]["reason"], "timeout", "{answer}");
+}
+
+#[tokio::test]
+async fn a_row_says_why_and_until_when_an_account_is_closed_and_what_is_left() {
+    let mut open = account("codex", "codex", Some("Personal"));
+    open["usage"] = json!({
+        "providerInstanceId": "codex", "checkedAt": "2026-12-23T00:00:00Z",
+        "windows": [
+            {"id": "seven_day_opus", "kind": "weekly", "label": "Weekly Opus", "modelIds": ["opus"], "usedPercent": 90.0},
+            {"id": "primary", "kind": "session", "label": "Session", "usedPercent": 41.6,
+                "resetsAt": "2026-12-23T05:00:00Z"},
+            {"id": "secondary", "kind": "weekly", "label": "Weekly", "usedPercent": 7.0},
+        ],
+        "credits": {"hasCredits": true, "unlimited": false, "balance": "12.50"},
+    });
+    let mut limited = account("codex-2", "codex", Some("Work"));
+    limited["accountHealth"] = json!({
+        "status": "cooldown", "closedReason": "quota_exhausted", "cooldownUntil": "2026-12-23T09:30:00Z",
+        "cooldownBucket": "five_hour",
+    });
+    let mut paused = account("codex-3", "codex", None);
+    paused["accountHealth"] = json!({"status": "closed", "closedReason": "paused"});
+    let mut out = account("claudeAgent", "claudeAgent", None);
+    out["probe"]["auth"]["status"] = "unauthenticated".into();
+    let mut off = account("claude-2", "claudeAgent", None);
+    off["enabled"] = false.into();
+    let mut both = account("cursor", "cursor", None);
+    both["accountHealth"] = json!({"status": "closed", "closedReason": "signed_out"});
+    let machine = Machine {
+        providers: vec![open, limited, paused, out, off, both],
+        settings: json!({
+            "driverDefaultAccounts": {"codex": "codex-2"}, "pausedAccounts": {"codex": ["codex-3"], "cursor": ["cursor"]},
+        }),
+        ..Machine::default()
+    };
+    let host = fake_host(new_host_flags(), &[(HERE, "Laptop")], [("", machine)]).await;
+    let answer = host.json(&["provider", "list"]).await;
+    let rows = answer["providers"].as_array().unwrap();
+    let column = |key: &str| rows.iter().map(|r| r[key].clone()).collect::<Vec<_>>();
+    assert_eq!(column("slot"), [1, 2, 3, 1, 2, 1]);
+    assert_eq!(column("isDefault"), [false, true, false, true, false, true]);
+    assert_eq!(column("paused"), [false, false, true, false, false, true]);
+    assert_eq!(rows[0]["alias"], "Personal");
+    assert_eq!(rows[2]["alias"], Value::Null);
+    assert_eq!(rows[0]["account"], json!({"status": "open"}));
+    assert_eq!(
+        rows[1]["account"],
+        json!({"status": "cooldown", "reason": "quota_exhausted", "until": "2026-12-23T09:30:00Z",
+            "limit": "five_hour"})
+    );
+    assert_eq!(
+        rows[2]["account"],
+        json!({"status": "closed", "reason": "paused"})
+    );
+    assert_eq!(
+        rows[3]["account"],
+        json!({"status": "closed", "reason": "signed_out"})
+    );
+    assert_eq!(rows[4]["account"], json!({"status": "off"}));
+    // The limits of the whole account, never the one of a single model.
+    assert_eq!(
+        rows[0]["usage"]["fiveHour"],
+        json!({"usedPercent": 41.6, "resetsAt": "2026-12-23T05:00:00Z"})
+    );
+    assert_eq!(rows[0]["usage"]["weekly"], json!({"usedPercent": 7.0}));
+    assert_eq!(
+        rows[0]["credits"],
+        json!({"hasCredits": true, "unlimited": false, "balance": "12.50"})
+    );
+    assert_eq!(rows[1]["usage"], Value::Null);
+    // What the command printed before stays.
+    for key in [
+        "instanceId",
+        "driver",
+        "enabled",
+        "displayName",
+        "state",
+        "authStatus",
+        "modelCount",
+    ] {
+        assert!(rows.iter().all(|r| r.get(key).is_some()), "{key}");
+    }
+
+    let people = host.run(&["provider", "list"]).await.stdout;
+    let line = |id: &str| {
+        let found = people
+            .lines()
+            .find(|l| l.split_whitespace().any(|w| w == id));
+        found.unwrap_or_else(|| panic!("{id}: {people}"))
+    };
+    let until = chrono::DateTime::parse_from_rfc3339("2026-12-23T09:30:00Z")
+        .unwrap()
+        .with_timezone(&chrono::Local)
+        .format("%Y-%m-%d %H:%M")
+        .to_string();
+    assert!(
+        line("codex").contains("42%") && line("codex").contains("7%"),
+        "{people}"
+    );
+    assert!(line("codex").contains("12.50"), "{people}");
+    assert!(line("codex-2").contains("default"), "{people}");
+    assert!(
+        line("codex-2").contains("cooldown") && line("codex-2").contains(&until),
+        "{people}"
+    );
+    assert!(line("codex-3").contains("paused"), "{people}");
+    assert!(line("claudeAgent").contains("signed out"), "{people}");
+    // Signing it in would not make it take work: both reasons show.
+    assert!(
+        line("cursor").contains("closed (signed out, paused)"),
+        "{people}"
+    );
+}

@@ -23,9 +23,7 @@ use crate::store::{FileSecretStore, SecretStore as _, read_value};
 use crate::vault::records::{
     MigrationState, Plaintext, RecordRef, Unlocked, folder_names, remove_if_present,
 };
-use crate::vault::{
-    VALUE_KEY_PREFIX, VaultError, index_exists, normalized_binding_origin, read_index_entries,
-};
+use crate::vault::{VALUE_KEY_PREFIX, VaultError, normalized_binding_origin, read_index_entries};
 
 const JOURNAL_FILE: &str = "vault-migration.journal";
 const PLAINTEXT_SUFFIX: &str = ".bin";
@@ -188,6 +186,25 @@ fn seal_one(
     crash_point("plaintext-removed")
 }
 
+/// Refuses a rotation while `names` holds a managed value the index does not list: the index may
+/// have been lost and made again, and then the value is still somebody's.
+pub(crate) fn refuse_unlisted_values(dir: &Path, names: &[String]) -> Result<(), VaultError> {
+    let entries = read_index_entries(dir)?;
+    let unlisted = names
+        .iter()
+        .filter(|name| name.starts_with(VALUE_KEY_PREFIX))
+        .filter(|name| record_for_sealed(name, &entries).is_none())
+        .count();
+    if unlisted > 0 {
+        tracing::warn!(
+            unlisted,
+            "sealed secrets are missing from the metadata index; the master key is not rotated"
+        );
+        return Err(VaultError::UnlistedValues);
+    }
+    Ok(())
+}
+
 pub(crate) fn start_rotation(vault: &mut Unlocked<'_>) -> Result<(), VaultError> {
     if vault.state.retiring.is_some() {
         // A record that does not open still needs the previous key.
@@ -197,37 +214,33 @@ pub(crate) fn start_rotation(vault: &mut Unlocked<'_>) -> Result<(), VaultError>
 }
 
 /// Seals what is still under the retiring key again, then deletes that key. A record that does not
-/// open keeps it: the damage may be to the metadata, and then the record can still be saved.
+/// open or that the index does not list keeps it: the damage may be to the metadata, and then the
+/// record can still be saved.
 pub(crate) fn finish_rotation(vault: &mut Unlocked<'_>) -> Result<(), VaultError> {
     let entries = read_index_entries(vault.core.dir())?;
     let active = vault.state.active.epoch;
-    let mut unreadable = 0usize;
+    let mut kept = 0usize;
     for name in vault.record_names()? {
         if vault.record_epoch(&name)? == Some(active) {
             continue;
         }
         let Some(record) = record_for_sealed(&name, &entries) else {
-            // A managed value whose create never finished: no one was told it exists. With the
-            // whole index gone it could be any of them, and another name is a newer version's, so
-            // those stay.
-            if name.starts_with(VALUE_KEY_PREFIX) && index_exists(vault.core.dir()) {
-                vault.drop_record(&name)?;
-            } else {
-                unreadable += 1;
-            }
+            // A newer version's record, or a managed value the index does not list. The index may
+            // have been lost and made again, so the value stays, with its key.
+            kept += 1;
             continue;
         };
         match vault.open_sealed_record(&record) {
             Ok(Some(value)) => vault.seal_record(&record, value.expose())?,
             Ok(None) => {}
-            Err(_) => unreadable += 1,
+            Err(_) => kept += 1,
         }
         crash_point("record-resealed")?;
     }
-    if unreadable > 0 {
+    if kept > 0 {
         tracing::warn!(
-            unreadable,
-            "sealed secrets do not open; the previous key is kept"
+            kept,
+            "sealed secrets do not open or are not in the metadata index; the previous key is kept"
         );
         return Ok(());
     }

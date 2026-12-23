@@ -194,6 +194,14 @@ impl TestHost {
     pub fn data_dir(&self) -> &std::path::Path {
         self._dir.path()
     }
+
+    /// Stops this host and opens a new one on the same data dir.
+    pub async fn restart(self, device: &str, name: &str) -> TestHost {
+        let TestHost { host, fake, _dir } = self;
+        host.shutdown().await;
+        drop((host, fake));
+        open_test_host_in(_dir, device, name, |_| {}).await
+    }
 }
 
 pub async fn open_test_host(device: &str, name: &str) -> TestHost {
@@ -216,7 +224,15 @@ pub async fn open_test_host_configured(
     name: &str,
     configure: impl FnOnce(&mut HostOptions),
 ) -> TestHost {
-    let dir = tempfile::tempdir().unwrap();
+    open_test_host_in(tempfile::tempdir().unwrap(), device, name, configure).await
+}
+
+async fn open_test_host_in(
+    dir: tempfile::TempDir,
+    device: &str,
+    name: &str,
+    configure: impl FnOnce(&mut HostOptions),
+) -> TestHost {
     let path = dir.path().to_path_buf();
     let mut opts = HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
         .with_peer_tools(std::sync::Arc::new(goat2_host_mcp_dispatch::McpDispatch))

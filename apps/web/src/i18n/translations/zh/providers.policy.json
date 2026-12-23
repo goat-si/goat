@@ -1,0 +1,14 @@
+{
+  "providers.policy.autoSwitch": "达到限额时切换到下一个账户",
+  "providers.policy.autoSwitchTerms": "适用于未指定账户的工作，例如智能体启动的任务。你的线程会保持所选账户。默认开启。提供商的条款可能不允许用多个账户绕过限额，请查看条款，如不允许请关闭此项。",
+  "providers.policy.excludeApiKeys": "排除 API 密钥账户",
+  "providers.policy.excludeApiKeysNote": "GOAT 不会自动切换到按用量计费的账户。",
+  "providers.policy.extraCredits": "允许使用 Codex 额外额度",
+  "providers.policy.extraCreditsNote": "关闭后，GOAT 不会选择已超出套餐限额的账户。已在使用该账户的线程仍可能消耗额度。",
+  "providers.policy.running": "正在运行的线程",
+  "providers.policy.runningAsk": "询问我",
+  "providers.policy.runningKeep": "保持原账户",
+  "providers.policy.runningNote": "默认账户更改时如何处理。GOAT 会保存你的选择，但在此版本中线程会保持原账户。",
+  "providers.policy.runningRestart": "切换到新账户",
+  "providers.policy.title": "账户规则"
+}
