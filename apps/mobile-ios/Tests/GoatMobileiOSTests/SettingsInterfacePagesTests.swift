@@ -273,7 +273,7 @@ struct SettingsInterfacePagesTests {
         #expect(!model.showGoatBotThreads)
         #expect(model.goatBotSubtitle == "List bot conversations and the work bots keep under their tasks. Search finds them either way. Applies to this device.")
         #expect(model.workingSection)
-        #expect(model.workingFooter == "Order active threads by when each last came back to you. Running work stays in Priority at the top of the list. While this is on, active threads cannot be moved.")
+        #expect(model.workingFooter == "Order active threads by when each last came back to you. Running work stays in Priority at the top of the list.")
         #expect(model.toolCallChoices.first { $0.id == "showAll" }?.isSelected == true)
         #expect(model.toolCallChoices.map { $0.label } == ["Show all", "Hide successful", "Hide all", "Zen"])
         #expect(model.toolCallFooter == "Hide the commands, edits, and searches agents run, so a thread reads like a conversation. Hide successful keeps calls that fail. Zen also hides the agent's in-between messages and shows only final answers. Approvals, questions, and errors always show.")

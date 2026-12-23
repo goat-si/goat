@@ -22,7 +22,7 @@ final class Build26NewTaskListInboxTests: XCTestCase {
     // MARK: - Fixtures
 
     /// What the host answers to each start_thread, in order. The last answer repeats.
-    private final class Starts: @unchecked Sendable {
+    final class Starts: @unchecked Sendable {
         private let lock = NSLock()
         private var answers: [(ok: Bool, result: String?, error: String?)] = [(true, #"{"threadId":"thr-new"}"#, nil)]
         func answer(_ next: [(ok: Bool, result: String?, error: String?)]) { lock.withLock { answers = next } }
@@ -35,7 +35,7 @@ final class Build26NewTaskListInboxTests: XCTestCase {
         }
     }
 
-    private func makeClient(online: Bool = true) -> (client: LiveGoatCoreClient, bridge: FakeNativeClientBridge, starts: Starts) {
+    func makeClient(online: Bool = true) -> (client: LiveGoatCoreClient, bridge: FakeNativeClientBridge, starts: Starts) {
         let bridge = FakeNativeClientBridge(), starts = Starts()
         let machines = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
         machines.savePairedMachines([PersistedPairedMachineRecord(
@@ -59,37 +59,37 @@ final class Build26NewTaskListInboxTests: XCTestCase {
         return (client, bridge, starts)
     }
 
-    private func setOnline(_ online: Bool, _ client: LiveGoatCoreClient) {
+    func setOnline(_ online: Bool, _ client: LiveGoatCoreClient) {
         client.lock.withLock {
             client.socketIDByEnv[Self.env] = online ? "sock-b26" : nil
             client.connectionStatusByEnv[Self.env] = online ? .online : .offline
         }
     }
 
-    private func emit(_ frame: [String: Any], to client: LiveGoatCoreClient) {
+    func emit(_ frame: [String: Any], to client: LiveGoatCoreClient) {
         client.frames.handleInboundFrame(
             environmentID: Self.env, socketID: "sock-b26", rawJSON: LiveGoatCoreClientProjections.encodeJSON(frame), machineNameLookup: { _ in "Studio" }
         )
     }
 
-    private func deliverProject(_ extra: [String: Any] = [:], to client: LiveGoatCoreClient) {
+    func deliverProject(_ extra: [String: Any] = [:], to client: LiveGoatCoreClient) {
         let project: [String: Any] = ["id": "proj-1", "title": "goat", "workspaceRoot": "/w/goat", "isGitRepository": true]
         emit(["type": "projects", "subId": "p", "projects": [project.merging(extra) { $1 }]], to: client)
     }
 
-    private func provider(_ instance: String, signedIn: Bool = true, models: [String] = ["opus"]) -> [String: Any] {
+    func provider(_ instance: String, signedIn: Bool = true, models: [String] = ["opus"]) -> [String: Any] {
         ["instanceId": instance, "driver": "claude", "displayName": instance, "enabled": true, "installed": true,
          "auth": ["status": signedIn ? "authenticated" : "unauthenticated"],
          "probe": ["installed": true, "auth": ["status": signedIn ? "authenticated" : "unauthenticated"], "models": models.map { ["slug": $0, "name": $0] }]]
     }
 
-    private func deliverProviders(_ providers: [[String: Any]], to client: LiveGoatCoreClient) {
+    func deliverProviders(_ providers: [[String: Any]], to client: LiveGoatCoreClient) {
         emit(["type": "providers", "subId": "v", "providers": providers], to: client)
     }
 
     private var draftsURL: URL { directory.appendingPathComponent("drafts/drafts.json") }
 
-    private func openDraft(_ client: LiveGoatCoreClient, id: String = "draft") async -> NewTaskDraftViewModel {
+    func openDraft(_ client: LiveGoatCoreClient, id: String = "draft") async -> NewTaskDraftViewModel {
         let flow = NewTaskFlowStore(
             client: client, store: NewTaskDraftStore(fileURL: draftsURL, scheduler: { _, work in work() }),
             shareHandoff: IncomingShareAttachmentHandoff(directory: nil)
@@ -100,12 +100,12 @@ final class Build26NewTaskListInboxTests: XCTestCase {
         ))
     }
 
-    private func starts(_ bridge: FakeNativeClientBridge) -> [(id: String?, params: [String: Any])] {
+    func starts(_ bridge: FakeNativeClientBridge) -> [(id: String?, params: [String: Any])] {
         bridge.recordedRPCs.filter { $0.method == "start_thread" }
             .map { ($0.clientRequestID, LiveGoatCoreClientProjections.parseJSONObject($0.paramsJSON) ?? [:]) }
     }
 
-    private func photo(_ name: String = "photo.png") throws -> ComposerAttachmentItem {
+    func photo(_ name: String = "photo.png") throws -> ComposerAttachmentItem {
         let url = directory.appendingPathComponent(name)
         try Data("photo".utf8).write(to: url)
         return ComposerAttachmentItem(id: name, fileName: name, mimeType: "image/png", sizeLabel: "5 B", localURI: url.absoluteString)

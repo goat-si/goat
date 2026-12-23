@@ -126,6 +126,6 @@ final class ThreadsRowActionsTests: XCTestCase {
         let forwarded = ThreadRowActionResolver.menu(ctx(row(F.thread("r", unread: 1), remote),
                                                          caps: F.fullCapabilities.union(.remoteThreadCommands)))
         XCTAssertEqual(titles(forwarded), ["Copy thread", "Mark as read", "Pin", "Settle", "Snooze", "Rename",
-                                           "Auto-settle behavior", "Copy thread ID"])
+                                           "Regenerate title", "Auto-settle behavior", "Copy thread ID"])
     }
 }
