@@ -53,3 +53,30 @@ Baseline `3c7479401e` (2026-12-23).
 | Skills | `goat2-host-skills`: `computer_use.rs`, `guides.rs`, `workflows.md`, `errors.md` |
 
 Check: `cargo test -p goat2-host-cua -p goat2-screen-cell -p goat2-host-skills -p goat2-host-screen`, clippy, fmt, discipline and ratchets.
+
+## Audit of the plan and what changed
+
+An independent plan review found one P0 and nine P1 points. What the code does about each:
+
+| Point | Answer |
+|---|---|
+| A whole run_steps could be resent after a dead session | `gate.rs` resends run_steps only when the answer says `executed: 0` and holds no step report |
+| Relocation could pick another row's control | A target whose role and name repeated is never found by name. `nearLabel` also needs the old offset from the label, within 8 pt |
+| The driver's own lookup knows no anchor | Anchored and repeated targets, and targets of a read that was not whole, go out alone. An anchor on such a read is `ambiguous_target` |
+| run_steps skips checks between steps | A step that goes to the focus never rides behind one that names its element. Browser windows stay out. The window stack is checked for each step |
+| Gates between driver calls | Plan mode, stop, lock, live control, revocations, approval, a pending driver restart and the time left are asked again before each driver call |
+| Covered windows and foreground | The fast path is left before anything is sent. A step of `app.batch` never escalates and never raises its window |
+| Host reads retire tokens | No tree is read between the steps of a batch |
+| One 12 s limit for 25 steps | The limit grows with the steps and the text in them, inside the cell's deadline |
+| `failed_step` and `executed` | A step is `NotSent` only when the answer proves it. Missing or contradictory reports are `unknown_outcome` |
+| Remote apps | `app.batch` on another machine is refused as `unsupported` before anything is sent |
+
+A press-key group used to answer `confirmed` for a step the driver gave no effect for. It now answers `unverifiable`, as a single key press does.
+
+## Verification
+
+- `cargo test -p goat2-host-cua`, `-p goat2-screen-cell`, `-p goat2-host-skills` and `-p goat2-host-mcp-catalog` pass, and clippy with `-D warnings` is clean.
+- `goat2-host-screen`: all pass except `direct_cdp::ops_wait::function::tests::a_function_wait_is_read_only_bounded_and_masked`, which fails the
+  same way with that crate at `3c7479401e` on this machine.
+- Discipline reports 0 findings. The only ratchet over its limit is `host-core-src-lines`, which this change does not touch.
+- NOT RUN: a live app on macOS, Windows or a real Linux desktop, workspace-wide tests and clippy, and CI.
