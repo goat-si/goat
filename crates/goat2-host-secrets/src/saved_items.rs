@@ -7,6 +7,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+
 use goat2_contracts::{SecretRequestKind, ThreadId, VaultChoiceSummary, VaultSkipReason};
 
 use crate::requests::{Clock, SecretValue, normalize_secret_origin};
@@ -45,6 +47,8 @@ pub struct SavedItems {
     open: OpenVault,
     allowed: ThreadMayUseVault,
     patience: Duration,
+    /// One lookup at a time. A key store that hangs holds one thread and not one for each try.
+    turn: Arc<Semaphore>,
 }
 
 impl SavedItems {
@@ -59,7 +63,14 @@ impl SavedItems {
             open,
             allowed,
             patience: OFFER_TIMEOUT,
+            turn: Arc::new(Semaphore::new(1)),
         }
+    }
+
+    /// The lookup keeps this until it ends, also when nobody waits for it any more.
+    async fn turn(&self) -> Option<OwnedSemaphorePermit> {
+        let turn = Arc::clone(&self.turn).acquire_owned();
+        tokio::time::timeout(self.patience, turn).await.ok()?.ok()
     }
 
     /// The items saved for `site_origin`. Nothing at all for a thread that may not use the Vault.
@@ -86,8 +97,12 @@ impl SavedItems {
         let Some(origin) = normalize_secret_origin(site) else {
             return Offer::skipped(VaultSkipReason::InsecureOrigin);
         };
+        let Some(turn) = self.turn().await else {
+            return Offer::skipped(VaultSkipReason::VaultLocked);
+        };
         let open = Arc::clone(&self.open);
         let listed = tokio::task::spawn_blocking(move || {
+            let _turn = turn;
             let mut entries = open()?.list()?;
             entries.retain(|entry| saved_for_origin(entry.domain.as_deref(), &origin));
             let choices = entries.into_iter().map(|entry| VaultChoiceSummary {
@@ -124,8 +139,10 @@ impl SavedItems {
             return Err(());
         }
         let origin = site_origin.and_then(normalize_secret_origin).ok_or(())?;
+        let turn = self.turn().await.ok_or(())?;
         let (open, id) = (Arc::clone(&self.open), id.to_owned());
         tokio::task::spawn_blocking(move || {
+            let _turn = turn;
             let vault = open().map_err(|_| ())?;
             let value = vault.resolve_for_origin(&id, &origin).map_err(|error| {
                 tracing::info!(reason = error.code(), "a picked Vault item was not used");

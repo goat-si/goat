@@ -154,17 +154,25 @@ async fn a_vault_that_does_not_open_in_time_does_not_hold_up_the_card() {
         locked
     );
 
+    let opened = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = Arc::clone(&opened);
     let (go, wait) = std::sync::mpsc::channel::<()>();
     let wait = std::sync::Mutex::new(wait);
     let mut slow = SavedItems::with_vault(
         Arc::new(move || {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let _ = wait.lock().unwrap().recv();
             Err(VaultError::Unavailable)
         }),
         allowed,
     );
     slow.patience = Duration::from_millis(20);
-    let offered = offer(&slow, SecretRequestKind::Secret, SITE).await;
+    let first = offer(&slow, SecretRequestKind::Secret, SITE).await;
+    let second = offer(&slow, SecretRequestKind::Secret, SITE).await;
+    let picked = slow.picked(&ThreadId::new("own"), "any", SITE).await;
     drop(go);
-    assert_eq!(offered, locked);
+    assert_eq!([first, second], [locked.clone(), locked]);
+    assert!(picked.is_err());
+    // The first one holds the only thread. It may not even have started on a busy machine.
+    assert!(opened.load(std::sync::atomic::Ordering::SeqCst) <= 1);
 }

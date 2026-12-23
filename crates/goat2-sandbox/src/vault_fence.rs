@@ -626,9 +626,9 @@ impl FencePlan {
         launcher: io::Result<PathBuf>,
     ) -> Result<(), FenceRefusal> {
         let launcher = launcher
-            .and_then(std::fs::canonicalize)
+            .and_then(|path| paths::real_path(&path))
             .map_err(|err| FenceRefusal::unsupported(format!("the launcher's own path: {err}")))?;
-        let host = std::fs::canonicalize(&self.host_program)
+        let host = paths::real_path(&self.host_program)
             .map_err(|err| FenceRefusal::unsupported(format!("the host's own path: {err}")))?;
         for (what, program) in [("launcher", &launcher), ("host", &host)] {
             if !self.protects(program) {

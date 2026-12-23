@@ -5,6 +5,8 @@ use std::io;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
+use super::paths::real_path;
+
 /// The folder of the terminal server's socket and logs, below the runtime folder and below the state folder.
 const TERMINAL_FOLDER: &str = "herdr-core";
 
@@ -71,10 +73,10 @@ pub struct InstallInputs<'a> {
 /// The paths for [super::FenceInputs::install_paths]. The whole installation is among them, so a version that an update
 /// adds later is protected too.
 pub fn install_paths(inputs: &InstallInputs<'_>, home: Option<&Path>) -> io::Result<Vec<PathBuf>> {
-    let home = home.map(std::fs::canonicalize).transpose()?;
+    let home = home.map(real_path).transpose()?;
     let mut roots: Vec<PathBuf> = Vec::new();
     for program in [inputs.host_program, inputs.launcher] {
-        let root = install_root(&std::fs::canonicalize(program)?);
+        let root = install_root(&real_path(program)?);
         if root.parent().is_none() || home.as_ref().is_some_and(|home| home.starts_with(&root)) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -86,8 +88,7 @@ pub fn install_paths(inputs: &InstallInputs<'_>, home: Option<&Path>) -> io::Res
         }
     }
     let links = (inputs.links.iter()).filter(|link| {
-        std::fs::canonicalize(link)
-            .is_ok_and(|real| roots.iter().any(|root| real.starts_with(root)))
+        real_path(link).is_ok_and(|real| roots.iter().any(|root| real.starts_with(root)))
     });
     let files = (inputs.files.iter()).filter(|file| file.is_file());
     let more: Vec<PathBuf> = links.chain(files).cloned().collect();

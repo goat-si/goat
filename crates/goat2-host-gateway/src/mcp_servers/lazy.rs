@@ -124,15 +124,16 @@ fn cache_digest<'a>(
 
 /// Reads the cache digest key of the host with this data dir, creating a random one (0600) when missing. Also makes
 /// the folder of the records. A key that lies beside them is removed and not taken over, because every program that
-/// reads the records could read it too. Records named with it are not found any more and are made again.
+/// reads the records could read it too. The records go first: with their names and the key, someone could test guesses for
+/// the secrets of a server. They are made again.
 pub fn load_or_create_cache_key(data_dir: &Path) -> io::Result<[u8; KEY_LEN]> {
     let records = data_dir.join(LAZY_CACHE_DIR);
     create_private_dir(&records)?;
-    match std::fs::remove_file(records.join(OLD_KEY_FILE)) {
-        Err(err) if err.kind() != io::ErrorKind::NotFound => {
-            tracing::warn!(error = %err.kind(), "the old MCP lazy cache key could not be removed");
-        }
-        _ => {}
+    let old_key = records.join(OLD_KEY_FILE);
+    if old_key.symlink_metadata().is_ok()
+        && let Err(err) = remove_records(&records).and_then(|()| std::fs::remove_file(&old_key))
+    {
+        tracing::warn!(error = %err.kind(), "the old MCP lazy cache key could not be removed");
     }
     let dir = &data_dir.join(KEY_DIR);
     create_private_dir(dir)?;
@@ -170,6 +171,19 @@ pub fn load_or_create_cache_key(data_dir: &Path) -> io::Result<[u8; KEY_LEN]> {
         }
         Err(err) => Err(err),
     }
+}
+
+fn remove_records(dir: &Path) -> io::Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.extension().is_some_and(|ext| ext == "json") {
+            match std::fs::remove_file(&path) {
+                Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err),
+                _ => {}
+            }
+        }
+    }
+    Ok(())
 }
 
 fn read_key(path: &Path) -> io::Result<Option<[u8; KEY_LEN]>> {
@@ -321,13 +335,16 @@ mod tests {
         let keys = dir.path().join("keys");
         std::fs::create_dir_all(&cache).unwrap();
         std::fs::write(cache.join("key"), [9; KEY_LEN]).unwrap();
+        std::fs::write(cache.join("0a1b.json"), "{}").unwrap();
         let first = load_or_create_cache_key(dir.path()).unwrap();
         assert_ne!(
             first, [9; KEY_LEN],
             "a key that agents could read is not used"
         );
         assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 0);
+        std::fs::write(cache.join("2c3d.json"), "{}").unwrap();
         assert_eq!(first, load_or_create_cache_key(dir.path()).unwrap());
+        assert!(cache.join("2c3d.json").exists(), "a record of the new key");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

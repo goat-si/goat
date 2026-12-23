@@ -8,7 +8,7 @@
 use std::io::{self, Read, Seek, Write};
 use std::net::TcpListener;
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -241,24 +241,43 @@ fn only_the_host_ports_are_closed() {
 
 #[test]
 fn a_data_folder_name_that_leads_into_another_one_shows_nothing() {
-    let fixture = Fixture::with(|home| {
-        for name in ["threads", "worktrees"] {
-            write(
-                &home.join(".goat2/claude-home").join(name).join("x"),
-                "canary",
-            );
-        }
-        std::os::unix::fs::symlink(".goat2/claude-home", home.join(".goat2-release")).unwrap();
-    });
-    let script = format!(
-        "cd {}\ncat .goat2-release/threads/x .goat2-release/worktrees/x .goat2/claude-home/threads/x\n\
-         echo bad > .goat2-release/worktrees/new\nrm .goat2-release\ncat .goat2/worktrees/w1/file",
-        fixture.home.display()
-    );
-    let output = fixture.run(&fixture.policy(&[1]), &script);
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "shown");
-    assert!(!fixture.data.join("claude-home/worktrees/new").exists());
-    assert!(fixture.home.join(".goat2-release").is_symlink());
+    for on_data_volume in [false, true] {
+        let fixture = Fixture::with(|home| {
+            for name in ["threads", "worktrees"] {
+                write(
+                    &home.join(".goat2/claude-home").join(name).join("x"),
+                    "canary",
+                );
+            }
+            let mut target = PathBuf::from(".goat2/claude-home");
+            if on_data_volume {
+                // The other name of the same folder.
+                let real = std::fs::canonicalize(home).unwrap().join(target);
+                target = Path::new("/System/Volumes/Data").join(real.strip_prefix("/").unwrap());
+                assert!(target.is_dir());
+            }
+            symlink(target, home.join(".goat2-release")).unwrap();
+        });
+        let hidden = fixture.data.join("claude-home/threads/x");
+        let meta = std::fs::metadata(&hidden).unwrap();
+        let script = format!(
+            "cd {}
+cat .goat2-release/threads/x .goat2-release/worktrees/x .goat2/claude-home/threads/x
+             cat .goat2/claude-home/worktrees/x /.vol/{}/{}
+             echo bad > .goat2-release/worktrees/new
+echo bad > .goat2/claude-home/worktrees/new
+             rm .goat2-release
+cat .goat2/worktrees/w1/file",
+            fixture.home.display(),
+            meta.dev(),
+            meta.ino(),
+        );
+        let output = fixture.run(&fixture.policy(&[1]), &script);
+        let said = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(said, "shown", "on the data volume: {on_data_volume}");
+        assert!(!fixture.data.join("claude-home/worktrees/new").exists());
+        assert!(fixture.home.join(".goat2-release").is_symlink());
+    }
 }
 
 #[test]

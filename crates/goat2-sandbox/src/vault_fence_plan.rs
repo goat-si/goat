@@ -5,7 +5,7 @@ use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use super::paths::{self, Found, can_be_replaced, is_missing, passed};
+use super::paths::{self, Found, can_be_replaced, holds, is_inside, is_missing, passed, real_path};
 use super::{
     FenceDataDir, FenceMount, FencePlan, FenceRefusal, FenceUnavailable, HiddenKind, HiddenPath,
     VaultFencePolicy,
@@ -130,7 +130,12 @@ pub(crate) fn plan_for_homes(
     {
         denied.insert(given.clone());
         let is_own = is_own(policy, given);
-        let (path, kind) = match find(given)? {
+        let found = match find(given) {
+            // It stays hidden with its data folder.
+            Err(_) if !is_own => continue,
+            found => found?,
+        };
+        let (path, kind) = match found {
             Found::Missing => continue,
             // A secret saved through this link later would appear in a place that cannot be hidden now.
             Found::BrokenLink(link) if is_secret && is_own => {
@@ -164,6 +169,7 @@ pub(crate) fn plan_for_homes(
         existing.insert(path, kind);
     }
     drop_overlaps(covers, &mut shown, &mut links, &denied, &own);
+    keep_own_writable(&shown, &mut links, &own);
     links.retain(|path, (target, read_only)| {
         own.contains(path) || !*read_only || !holds_home(target, homes)
     });
@@ -248,12 +254,12 @@ fn leading_elsewhere(policy: &VaultFencePolicy) -> Result<BTreeSet<usize>, Fence
     let mut out = BTreeSet::new();
     for (i, real, _) in found.iter().filter(|(i, _, is_link)| *i != 0 && *is_link) {
         let others = || found.iter().filter(|(other, ..)| other != i);
-        if others().any(|(_, other, _)| inside(real, other) || inside(other, real)) {
+        if others().any(|(_, other, _)| is_inside(real, other) || is_inside(other, real)) {
             out.insert(*i);
         }
     }
     if let Some((0, real, true)) = found.first()
-        && (found.iter()).any(|(i, other, _)| !out.contains(i) && inside(real, other))
+        && (found.iter()).any(|(i, other, _)| !out.contains(i) && is_inside(real, other))
     {
         return Err(FenceRefusal::unsupported(format!(
             "data folder {:?} is a link into another data folder",
@@ -330,7 +336,7 @@ fn entry_itself(given: &Path) -> Result<PathBuf, FenceRefusal> {
     let (Some(parent), Some(name)) = (given.parent(), given.file_name()) else {
         return Ok(given.to_path_buf());
     };
-    let parent = std::fs::canonicalize(parent).map_err(|err| cannot("resolve", parent, &err))?;
+    let parent = real_path(parent).map_err(|err| cannot("resolve", parent, &err))?;
     Ok(parent.join(name))
 }
 
@@ -366,10 +372,9 @@ fn pins(
 }
 
 fn holds_home(folder: &Path, homes: &[PathBuf]) -> bool {
-    homes.iter().any(|home| {
-        let real_home = std::fs::canonicalize(home);
-        home.starts_with(folder) || real_home.is_ok_and(|home| home.starts_with(folder))
-    })
+    homes
+        .iter()
+        .any(|home| holds(folder, home) || real_path(home).is_ok_and(|home| holds(folder, &home)))
 }
 
 /// Whether `path` is the folder of all threads in `data_dir`, or the whole folder of one thread. The host
@@ -463,7 +468,7 @@ fn visible_place(
         }
         return Ok(Some(Place::Folder(path)));
     }
-    match std::fs::canonicalize(&path) {
+    match real_path(&path) {
         Ok(target) => Ok(Some(Place::Link { path, target })),
         // Nothing to show.
         Err(err) if is_missing(&err) => Ok(None),
@@ -488,6 +493,26 @@ fn drop_overlaps(
     links.retain(|path, link| {
         let alone = BTreeMap::from([(path.clone(), link.clone())]);
         own.contains(path) || check_link_targets(covers, &folders, &alone, denied).is_ok()
+    });
+}
+
+/// Leave out links of other data folders whose target would make a writable folder of the host's own read-only. An agent
+/// can write to that target anyway.
+fn keep_own_writable(
+    shown: &BTreeMap<PathBuf, bool>,
+    links: &mut BTreeMap<PathBuf, (PathBuf, bool)>,
+    own: &BTreeSet<PathBuf>,
+) {
+    let writable: Vec<PathBuf> = (shown.iter())
+        .map(|(path, read_only)| (path, path, read_only))
+        .chain((links.iter()).map(|(path, (target, read_only))| (path, target, read_only)))
+        .filter(|(path, _, read_only)| !**read_only && own.contains(*path))
+        .map(|(_, folder, _)| folder.clone())
+        .collect();
+    links.retain(|path, (target, read_only)| {
+        own.contains(path)
+            || !*read_only
+            || !(writable.iter()).any(|own| holds(target, own) || holds(own, target))
     });
 }
 
@@ -530,13 +555,13 @@ fn check_link_targets(
     for (target, _) in links.values() {
         // Inside a data folder only a folder that is listed itself may be the target.
         if let Some(cover) = covers.iter().find(|cover| {
-            cover.starts_with(target) || (target.starts_with(cover) && !shown.contains_key(target))
+            holds(target, cover) || (target.starts_with(cover) && !shown.contains_key(target))
         }) {
             return Err(overlap(target, cover));
         }
         if let Some(hidden) = denied
             .iter()
-            .find(|hidden| hidden.starts_with(target) || target.starts_with(hidden))
+            .find(|hidden| holds(target, hidden) || target.starts_with(hidden))
         {
             return Err(overlap(target, hidden));
         }
@@ -707,7 +732,7 @@ fn find_hard_links(
         };
         if meta.is_symlink() {
             // The target is hidden only if it lies in a data folder and is not shown again.
-            let Ok(target) = std::fs::canonicalize(&path) else {
+            let Ok(target) = real_path(&path) else {
                 continue;
             };
             let is_hidden = data.covers.iter().any(|cover| target.starts_with(cover))
