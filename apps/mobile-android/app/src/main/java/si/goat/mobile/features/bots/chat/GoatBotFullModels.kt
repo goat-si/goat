@@ -387,8 +387,6 @@ data class GoatBotFullSnapshot(
     val goatBotHomeSupported: Boolean = true,
     /** Number of computers known for this bot; null while unknown (`MobileBotSuggested.tsx:45`). */
     val computersCount: Int? = null,
-    /** Projects of the bot's computer by repository key ("github.com/owner/name"), for links that open in the app. */
-    val repositories: Map<String, String> = emptyMap(),
     /** Routines list loaded without error (`MobileBotWork.tsx:527`). */
     val routinesKnown: Boolean = true,
     /** Why the routine list could not be read. The routines shown then are the last ones that were. */

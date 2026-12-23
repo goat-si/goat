@@ -421,7 +421,6 @@ internal class LiveGoatBotFullService(
             followUpDefault = LiveGoatBotParityCalls.followUpDefault(settingsService),
             availability = if (online) GoatBotAvailability.READY else GoatBotAvailability.OFFLINE,
             environmentId = route.effectiveEnvId,
-            repositories = botRepositories(runtime, route.effectiveEnvId),
             computersCount = ws.hosts.size,
             hiddenSuggestions = hiddenSuggestions.toSet(),
             taskSearchSupported = true,

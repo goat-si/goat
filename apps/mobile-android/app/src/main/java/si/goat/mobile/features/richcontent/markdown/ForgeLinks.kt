@@ -70,7 +70,9 @@ internal object ForgeLinks {
     /** The New Task catalog can leave the repository out; the project records behind it have it. */
     private fun repositoriesByProject(client: GoatCoreClient, environmentId: String): Map<String, String> {
         val listed = client.newTaskCatalog.value.projects.filter { it.environmentId == environmentId }.map { it.id to it.repositoryKey }
-        val records = LiveHostRuntimeRegistry.resolve(client)?.frames?.projectsForEnvironment(environmentId).orEmpty().map { it.id to it.repositoryKey }
+        // An archived project counts only when no other has the repository.
+        val records = LiveHostRuntimeRegistry.resolve(client)?.frames?.projectsForEnvironment(environmentId).orEmpty()
+            .sortedBy { it.archived }.map { it.id to it.repositoryKey }
         return (records + listed).mapNotNull { (id, key) -> normalized(key)?.let { id to it } }.toMap()
     }
 

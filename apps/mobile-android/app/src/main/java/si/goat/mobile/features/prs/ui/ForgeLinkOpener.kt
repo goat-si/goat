@@ -7,8 +7,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.platform.LocalContext
 import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.features.git.openPullRequestRoute
 import si.goat.mobile.features.prs.data.ForgeLinks
-import si.goat.mobile.features.prs.data.PullRequestAnchorRequests
 import si.goat.mobile.features.prs.detail.openExternalUrl
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
@@ -43,7 +43,5 @@ private fun openForgeLink(
         if (OUTSIDE_SCHEMES.any { url.startsWith(it, ignoreCase = true) }) openExternalUrl(context, url)
         return
     }
-    if (route is GoatRoute.PullRequest) PullRequestAnchorRequests.offer(route, url)
-    // A link to a place in the pull request that is already open moves to it instead of opening it again.
-    if (navigator.topRoute != route) navigator.push(route)
+    if (route is GoatRoute.PullRequest) navigator.openPullRequestRoute(route, url) else if (navigator.topRoute != route) navigator.push(route)
 }

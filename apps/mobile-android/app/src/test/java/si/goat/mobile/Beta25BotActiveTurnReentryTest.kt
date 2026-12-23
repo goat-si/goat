@@ -33,6 +33,7 @@ import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.ffi.RustThreadBaselineStore
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
+import si.goat.mobile.core.rpc.ThreadRunState
 import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.transport.PenChannel
@@ -84,6 +85,40 @@ class Beta25BotActiveTurnReentryTest {
     }
 
     // ---- R7: the page never takes back what came live after it was asked for ----
+
+    // ---- R4 of lane A7: the shared thread state holds a row for the answer that is being written, and the chat draws it once ----
+
+    @Test
+    fun r4_aReplyThatIsBeingWrittenShowsOnce() = runTest {
+        val pc = computer()
+        pc.pages = page(message(1, "u1", "user_message", "Hello"), started(2, "run-1"))
+        val chat = pc.openChat()
+        pc.text("a1", "Here is")
+        assertEquals(listOf("Hello", "Here is"), chat.texts())
+        pc.text("a1", " the answer")
+        assertEquals(listOf("Hello", "Here is the answer"), chat.texts())
+        chat.pullRefresh()
+        assertEquals("A page read meanwhile adds no second row", listOf("Hello", "Here is the answer"), chat.texts())
+        pc.lines(message(3, "a1", "assistant_message", "Here is the answer"))
+        assertEquals("The finished line takes its place", listOf("Hello", "Here is the answer"), chat.texts())
+        pc.lines(finished(4, "run-1"))
+        assertEquals(listOf("Hello", "Here is the answer"), chat.texts())
+        assertEquals(chat.snapshot().entries.size, chat.snapshot().entries.map { it.id }.toSet().size)
+    }
+
+    @Test
+    fun r4_twoRepliesOfOneTurnShowOnceEach() = runTest {
+        val pc = computer()
+        pc.pages = page(message(1, "u1", "user_message", "Hello"), started(2, "run-1"))
+        val chat = pc.openChat()
+        pc.text("a1", "First")
+        pc.text("a2", "Second")
+        assertEquals(listOf("Hello", "First", "Second"), chat.texts())
+        pc.lines(message(3, "a1", "assistant_message", "First"))
+        assertEquals(listOf("Hello", "First", "Second"), chat.texts())
+        pc.lines(message(4, "a2", "assistant_message", "Second"), finished(5, "run-1"))
+        assertEquals(listOf("Hello", "First", "Second"), chat.texts())
+    }
 
     @Test
     fun r7_aReplyAndTheEndOfTheRunSurviveAnOlderPage() = runTest {
@@ -208,11 +243,10 @@ class Beta25BotActiveTurnReentryTest {
         pc.lines(started(2, "run-1"))
         pc.hold("read_page")
         chat.pullRefresh()
-        // What a lost connection leaves behind. The replay repeats the start, and the client then assumes the run is over.
-        pc.client.runtime.threadFlows.getValue("$ENV::$THREAD").update { it?.copy(isStreaming = false) }
-        pc.lines(started(2, "run-1"))
         pc.lines(message(3, "a1", "assistant_message", "First part"))
         pc.toolStarted("t1", "run-1", command = "cargo test")
+        // What an old report of an idle thread leaves behind: the phone assumes that the run is over.
+        pc.assumeEnd()
         pc.answer("read_page", page(message(1, "u1", "user_message", "Hello"), started(2, "run-1")), keepHolding = true)
         assertEquals("The page and the live lines disagree, so the computer is asked once more", 1, pc.pending("read_page"))
         pc.lines(message(4, "a2", "assistant_message", "Second part"))
@@ -221,6 +255,22 @@ class Beta25BotActiveTurnReentryTest {
         assertEquals(listOf("Hello", "First part", "Second part"), chat.texts())
         assertTrue("The run is on", pc.client.runtime.threadFlows.getValue("$ENV::$THREAD").value?.runBoundaries?.last()?.finishedAtEpochMs == null)
         assertEquals(GoatBotLivePhase.WORKING, chat.phase())
+    }
+
+    /** The client takes back an end it guessed when more text comes. The end that a page brings is no guess any more. */
+    @Test
+    fun r7_lateTextDoesNotWakeARunWhoseEndIsOnThePage() = runTest {
+        val pc = computer()
+        pc.pages = page(message(1, "u1", "user_message", "Hello"), started(2, "run-1"))
+        val chat = pc.openChat()
+        pc.hold("read_page")
+        chat.pullRefresh()
+        pc.assumeEnd()
+        pc.lines(message(4, "u2", "user_message", "Next"))
+        pc.answer("read_page", page(message(1, "u1", "user_message", "Hello"), started(2, "run-1"), finished(3, "run-1")))
+        pc.text("a9", "late")
+        assertNull(chat.phase())
+        assertEquals(listOf("Hello", "Next"), chat.texts())
     }
 
     @Test
@@ -536,6 +586,8 @@ class Beta25BotActiveTurnReentryTest {
 
         fun lines(vararg lines: JSONObject) =
             emit(JSONObject().put("type", "thread_event_batch").put("threadId", THREAD).put("lines", JSONArray(lines.toList())))
+
+        fun assumeEnd() = client.runtime.threadFlows.getValue("$ENV::$THREAD").update { shown -> shown?.let { ThreadRunState.ended(it) { NOW_MS } } }
 
         fun text(itemId: String, text: String) =
             emit(JSONObject().put("type", "text_append").put("threadId", THREAD).put("itemId", itemId).put("streamKind", "assistant_text").put("text", text))

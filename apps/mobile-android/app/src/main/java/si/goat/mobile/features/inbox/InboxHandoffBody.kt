@@ -42,8 +42,8 @@ import si.goat.mobile.designsystem.components.GoatInboxError
 import si.goat.mobile.designsystem.theme.GoatRadius
 import si.goat.mobile.designsystem.theme.GoatTheme
 import java.net.URI
-import si.goat.mobile.features.richcontent.markdown.isWebLinkNeverFromAMessage
 import si.goat.mobile.features.bots.RoutedMarkdown
+import si.goat.mobile.features.richcontent.markdown.isWebLinkNeverFromAMessage
 
 /**
  * `S3-05` Two-Step Human Handoff Completion (`HumanHandoffCard.tsx:266-428` & iOS

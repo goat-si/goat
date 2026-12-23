@@ -86,7 +86,6 @@ import si.goat.mobile.features.bots.chat.goatBotQueueCalls
 import si.goat.mobile.features.bots.chat.goatBotRichContentScope
 import si.goat.mobile.features.bots.chat.resolveGoatBotAttachmentFromUri
 import si.goat.mobile.features.bots.editor.MemberBotEditorSheet
-import si.goat.mobile.features.bots.forgeLinkRoute
 import si.goat.mobile.features.bots.pool.BotHostStatusStore
 import si.goat.mobile.features.bots.proactive.BotBriefingHiddenItems
 import si.goat.mobile.features.bots.tab.BotsScreen
@@ -97,6 +96,8 @@ import si.goat.mobile.features.inbox.InboxScreen
 import si.goat.mobile.features.inbox.inboxFocusApprovalOptions
 import si.goat.mobile.features.library.projects.ApprovalCodec
 import si.goat.mobile.features.richcontent.LocalRichContentScope
+import si.goat.mobile.features.richcontent.RichContentScope
+import si.goat.mobile.features.richcontent.markdown.ForgeLinks
 import si.goat.mobile.features.settings.LiveSettingsSuiteRuntimeBindings
 import si.goat.mobile.features.settings.LiveSettingsSuiteService
 import si.goat.mobile.features.settings.M4CResult
@@ -382,6 +383,9 @@ class Beta25BotsConnectorsInboxTest {
 
     // ---- In-app pull request and issue links from a briefing ----
 
+    private val widgetsPullRequest =
+        GoatRoute.PullRequest(ENV, "proj-widgets", "Acme/Widgets", 42, host = "github.com", navigationUrl = "https://github.com/Acme/Widgets/pull/42")
+
     @Test
     fun links_aBriefingsPullRequestOpensInTheApp() = runTest {
         val live = attachLive()
@@ -392,7 +396,7 @@ class Beta25BotsConnectorsInboxTest {
         val ui = renderChat(live, navigator)
         ui.await("the briefing") { ui.has("CI is red") }
         ui.click("Open PR, CI is red")
-        assertEquals(GoatRoute.PullRequest(ENV, "proj-widgets", "Acme/Widgets", 42), navigator.topRoute)
+        assertEquals(widgetsPullRequest, navigator.topRoute)
         assertTrue("No browser", shadowOf(RuntimeEnvironment.getApplication()).nextStartedActivity == null)
     }
 
@@ -472,7 +476,7 @@ class Beta25BotsConnectorsInboxTest {
         live.emitReply("thr-main", 5, "Opened [the fix](https://github.com/Acme/Widgets/pull/42) and [the docs](https://docs.example/a).")
         ui.await("the reply") { ui.has("Opened") }
         ui.openLink("the fix")
-        assertEquals(GoatRoute.PullRequest(ENV, "proj-widgets", "Acme/Widgets", 42), navigator.topRoute)
+        assertEquals(widgetsPullRequest, navigator.topRoute)
         ui.openLink("the docs")
         val browser = shadowOf(RuntimeEnvironment.getApplication()).nextStartedActivity
         assertEquals("https://docs.example/a", browser?.dataString)
@@ -509,16 +513,41 @@ class Beta25BotsConnectorsInboxTest {
     }
 
     @Test
-    fun a04_onlyAKnownRepositorysPageOpensInTheApp() {
-        val known = mapOf("github.com/acme/widgets" to "p1", "gitlab.example.com/team/sub/app" to "p2")
-        fun route(url: String) = forgeLinkRoute(url, ENV, known)
-        assertEquals(GoatRoute.PullRequest(ENV, "p1", "Acme/Widgets", 42), route("https://github.com/Acme/Widgets/pull/42/files#diff-1"))
-        assertEquals(GoatRoute.PullRequest(ENV, "p2", "team/sub/app", 7), route("https://gitlab.example.com/team/sub/app/-/merge_requests/7"))
+    fun a04_onlyAKnownRepositorysPageOpensInTheApp() = runTest {
+        val live = attachLive()
+        fun project(id: String, key: String, archived: Boolean = false) = JSONObject().put("id", id).put("title", id).put("workspaceRoot", "/work/$id")
+            .put("archived", archived).put("repositoryIdentity", JSONObject().put("canonicalKey", key))
+        live.emit(
+            JSONObject().put("type", "projects").put(
+                "projects",
+                JSONArray().put(project("p0", "github.com/acme/widgets", archived = true)).put(project("p1", "github.com/acme/widgets"))
+                    .put(project("p2", "gitlab.example.com/team/sub/app")),
+            ).toString(),
+        )
+        val scope = RichContentScope(host = live.client, environmentId = ENV, threadId = null, machineLabel = "")
+        fun route(url: String) = ForgeLinks.route(scope, url)
+        val pull = "https://github.com/Acme/Widgets/pull/42/files#diff-1"
+        assertEquals("Not the archived project", GoatRoute.PullRequest(ENV, "p1", "Acme/Widgets", 42, "github.com", pull), route(pull))
+        val merge = "https://gitlab.example.com/team/sub/app/-/merge_requests/7"
+        assertEquals(GoatRoute.PullRequest(ENV, "p2", "team/sub/app", 7, "gitlab.example.com", merge), route(merge))
         assertEquals(GoatRoute.IssueDetail(ENV, "p2", "gitlab.example.com", "team/sub/app", 3), route("https://gitlab.example.com/team/sub/app/-/issues/3"))
         assertEquals(null, route("https://github.com/Acme/Widgets/issues"))
         assertEquals(null, route("https://github.com/other/repo/pull/1"))
         assertEquals("Another host with the same path", null, route("https://evil.example/acme/widgets/pull/42"))
         assertEquals(null, route("https://github.com@evil.example/acme/widgets/pull/42"))
+    }
+
+    @Test
+    fun a09_aPairingAddressInAMessageOpensNothing() = runTest {
+        val live = attachLive()
+        live.emitBot()
+        val ui = renderChat(live, navigatorWith())
+        live.emitUserMessage("thr-main", 5, "See https://goat.si/pair and https://docs.example/a")
+        ui.await("the message") { ui.has("See https") }
+        ui.act("Open https://goat.si/pair")
+        assertEquals(null, shadowOf(RuntimeEnvironment.getApplication()).nextStartedActivity)
+        ui.act("Open https://docs.example/a")
+        assertEquals("https://docs.example/a", shadowOf(RuntimeEnvironment.getApplication()).nextStartedActivity?.dataString)
     }
 
     // ---- D2-NEW-11, 25, 26 and 27: the work of a bot ----

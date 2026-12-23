@@ -52,9 +52,8 @@ import si.goat.mobile.features.bots.chat.GoatBotFullSnapshot
 import si.goat.mobile.features.bots.chat.GoatBotProactiveBriefing
 import si.goat.mobile.features.bots.chat.GoatBotProactiveBriefingItem
 import si.goat.mobile.features.bots.rememberBotText
-import si.goat.mobile.features.bots.ForgeLinkKind
 import si.goat.mobile.features.bots.LocalBotLinks
-import si.goat.mobile.features.bots.parseForgeLink
+import si.goat.mobile.features.richcontent.markdown.ForgeLinks
 
 private const val COLLAPSED_ITEMS = 3
 
@@ -166,9 +165,9 @@ private fun BriefingItem(
                 }, primary = true)
             }
             item.externalUrl?.let { url ->
-                val label = when (parseForgeLink(url)?.kind) {
-                    ForgeLinkKind.PULL_REQUEST -> text.of("Open PR", "PR 열기")
-                    ForgeLinkKind.ISSUE -> stringResource(R.string.b25_open_issue)
+                val label = when (ForgeLinks.parse(url)?.isIssue) {
+                    false -> text.of("Open PR", "PR 열기")
+                    true -> stringResource(R.string.b25_open_issue)
                     null -> stringResource(R.string.b25_open_link)
                 }
                 BotPill(label, {

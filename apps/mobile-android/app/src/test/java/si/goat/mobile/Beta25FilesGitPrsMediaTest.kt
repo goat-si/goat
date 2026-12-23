@@ -66,6 +66,7 @@ import si.goat.mobile.features.devtools.files.WorkspaceFileRichKind
 import si.goat.mobile.features.devtools.files.WorkspaceRichMediaState
 import si.goat.mobile.features.git.GitActionStateStore
 import si.goat.mobile.features.git.GitLiveSubscriptionStore
+import si.goat.mobile.features.git.openPullRequestRoute
 import si.goat.mobile.features.liveview.LiveViewHostRpc
 import si.goat.mobile.features.mcpapp.McpAppTestComposeHost
 import si.goat.mobile.features.media.studio.FleetRoutedMediaHostCalls
@@ -652,10 +653,28 @@ class Beta25FilesGitPrsMediaTest {
 
     @Test
     fun a21_aPullRequestOnAnotherHostIsAskedForThere() {
+        projects("github.com/goat-si/goat")
+        answerPullRequest()
+        mount(prRoute(5, "team/app").copy(host = "git.other.example")) {}
+        assertEquals("the host the link named", "git.other.example", sent("pull_request_get").last().getJSONObject("pullRequest").getString("host"))
         projects("git.example.com/team/app")
         answerPullRequest()
         mount(prRoute(5, "team/app")) {}
         assertEquals("git.example.com", sent("pull_request_get").last().getJSONObject("pullRequest").getString("host"))
+    }
+
+    @Test
+    fun a21_aLinkFromAMessageGoesToItsPlaceOnceAndBackStaysOnThePullRequest() {
+        answerPullRequest()
+        val route = prRoute().copy(host = "github.com", navigationUrl = "https://github.com/goat-si/goat/pull/700/files")
+        mount(route) {
+            navigator.openPullRequestRoute(route)
+            settle()
+            assertEquals(listOf(GoatRouteName.PullRequest, GoatRouteName.PullRequestFiles), navigator.stack.map { it.route.name })
+            navigator.goBack()
+            settle()
+            assertEquals("Files does not open again", listOf<GoatRoute>(route), navigator.stack.map { it.route })
+        }
     }
 
     @Test

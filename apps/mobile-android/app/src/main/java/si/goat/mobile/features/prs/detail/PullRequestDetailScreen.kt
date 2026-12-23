@@ -91,6 +91,7 @@ internal fun GoatDestinationRegistry.registerPullRequestDetailDestinations(
         ProvideForgeLinks(coreClient, prRoute.environmentId, prRoute.projectId) {
             PullRequestDetailRouteScreen(
                 target = PullRequestTarget.of(prRoute),
+                ownRoute = prRoute,
                 coreClient = coreClient,
                 draftStore = draftStore,
                 reviewDrafts = reviewDrafts ?: rememberPullRequestReviewDrafts(),
@@ -109,6 +110,8 @@ fun PullRequestDetailRouteScreen(
     coreClient: GoatCoreClient,
     draftStore: ThreadDraftStore,
     reviewDrafts: PullRequestReviewDraftStore? = null,
+    /** The route as it is on the stack, with the address it was opened by. */
+    ownRoute: GoatRoute.PullRequest = PullRequestRoutes.pullRequest(target),
 ) {
     val navigator = LocalGoatNavigator.current
     val context = LocalContext.current
@@ -127,7 +130,6 @@ fun PullRequestDetailRouteScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val catalog by coreClient.newTaskCatalog.collectAsStateWithLifecycle()
     val activeTarget = state.target
-    val ownRoute = remember(target) { PullRequestRoutes.pullRequest(target) }
     LaunchedEffect(target, activeTarget, state.detail, state.environment, catalog, navigator.stack) {
         if (navigator.stack.lastOrNull()?.route != ownRoute) return@LaunchedEffect
         val fallbackTarget = when {

@@ -135,6 +135,7 @@ import si.goat.mobile.features.threads.ThreadsShellMachineCounts
 import si.goat.mobile.features.threads.ThreadsTerminalClient
 import si.goat.mobile.features.threads.ThreadsTerminalSummary
 import si.goat.mobile.core.auth.Wave12GCloudCoreCalls
+import si.goat.mobile.features.bots.chat.GoatBotLibraryFile
 import si.goat.mobile.features.threads.WorkspaceRestoreMode
 import si.goat.mobile.features.threads.resolveThreadControlOperationsClient
 
@@ -384,6 +385,13 @@ internal class CutoverGatedGoatCoreClientDelegates(
         override suspend fun hideSuggestion(suggestionId: GoatBotSuggestionId) = gatedM4c { svc(it).hideSuggestion(suggestionId) }
         override suspend fun loadTaskPeek(taskId: String) = gatedM4c { svc(it).loadTaskPeek(taskId) }
         override suspend fun loadAvatarImage(url: String) = resolveClient()?.let { svc(it).loadAvatarImage(url) }
+        override suspend fun loadSavedSnapshot() = resolveClient()?.let { svc(it).loadSavedSnapshot() }
+        override suspend fun markVisited(threadId: String, visitedAtMillis: Long) { resolveClient()?.let { svc(it).markVisited(threadId, visitedAtMillis) } }
+        override suspend fun refreshSnapshot() = gatedM4c { svc(it).refreshSnapshot() }
+        override suspend fun renameChatTab(threadId: String, title: String) = gatedM4c { svc(it).renameChatTab(threadId, title) }
+        override suspend fun answerQuestionFreeform(messageId: String, text: String) = gatedM4c { svc(it).answerQuestionFreeform(messageId, text) }
+        override suspend fun loadBotFiles() = gatedM4c { svc(it).loadBotFiles() }
+        override suspend fun readBotFilePreview(file: GoatBotLibraryFile) = gatedM4c { svc(it).readBotFilePreview(file) }
         override fun observeUpdates(): Flow<Unit> = combine(cutoverState, resolvedClientFlow) { s, c -> s to c }
             .flatMapLatest { (s, c) -> if (isAllowed(s) && c != null) svc(c).observeUpdates() else flowOf() }
         override suspend fun refreshFromLocalState() = gatedM4c { svc(it).refreshFromLocalState() }

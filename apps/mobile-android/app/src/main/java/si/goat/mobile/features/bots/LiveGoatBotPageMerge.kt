@@ -28,8 +28,13 @@ internal object LiveGoatBotPageMerge {
         if (liveNewest <= page.maxSeq || shown.runBoundaries.isEmpty()) return Runs(onPage, page.hasOpenRun)
         val ends = page.runBoundaries.associate { it.runId to it.finishedAtEpochMs }
         val live = shown.runBoundaries.map { run ->
-            val wasAssumed = run.runId in ends && run.runId in endedBefore
-            run.copy(finishedAtEpochMs = ends[run.runId] ?: run.finishedAtEpochMs.takeUnless { wasAssumed })
+            val end = ends[run.runId]
+            when {
+                // The log has the end, so it is no guess that a late piece of text could take back.
+                end != null -> run.copy(finishedAtEpochMs = end, isEndGuessed = false)
+                run.runId in ends && run.runId in endedBefore -> run.copy(finishedAtEpochMs = null, isEndGuessed = false)
+                else -> run
+            }
         }
         // Sorted by their start. Only the last one can still be open.
         val runs = ThreadPageMerge.olderRuns(page.runBoundaries, live, isStreaming = true, nowMs = nowMs)
