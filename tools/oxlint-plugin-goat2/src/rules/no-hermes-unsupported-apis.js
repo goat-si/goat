@@ -1,8 +1,8 @@
 // @ts-check
 // goat2/no-hermes-unsupported-apis: code that runs on the phone uses only what React Native's Hermes engine has.
 //
-// Under apps/mobile/src, packages/goat2-client and packages/client-runtime (code the phone bundles) the rule
-// reports, unless feature-tested:
+// Under packages/goat2-client and packages/client-runtime (code the React Native app bundled until it was archived;
+// they stay usable on Hermes) the rule reports, unless feature-tested:
 //   - Intl members Hermes does not ship (Intl.Segmenter, Intl.PluralRules, Intl.ListFormat, ...);
 //   - globals React Native does not install (structuredClone, URLPattern);
 //   - WeakRef / FinalizationRegistry: Hermes has no FinalizationRegistry, so cleanup that waits on the garbage
@@ -11,9 +11,7 @@
 // A use is fine under typeof, in a branch that runs only when a typeof, "in" or presence test of the same API says it
 // exists (the consequent of a positive test, the alternate of a negative one, the right side of && or ||), after an
 // early exit taken when the API is missing, or with a "hermes-safe: <reason>" comment on its line or the line above
-// (the marker apps/mobile/src/hermesRuntimeSafety.test.ts also reads). Tests and .web.* files are skipped. The rule
-// is a per-file lint check; it does not replace that reachability test, which also covers URL.canParse,
-// Array.fromAsync and crypto.
+// Tests and .web.* files are skipped.
 // A member read (Intl.Segmenter, globalThis.structuredClone) only gives undefined where the API is missing, so the
 // rule reports it where that would throw: called, constructed or read through. When the read is stored in a local
 // (const C = (Intl as X).Segmenter) the rule checks the local's calls and constructions instead, and a test of the
@@ -27,7 +25,7 @@ import { enclosingReactFunction } from "../lib/react.js";
 /** @typedef {import("../lib/ast.js").RuleContext} RuleContext */
 
 const DEFAULTS = {
-  paths: ["apps/mobile/src/", "packages/goat2-client/", "packages/client-runtime/"],
+  paths: ["packages/goat2-client/", "packages/client-runtime/"],
   intl: ["Segmenter", "PluralRules", "RelativeTimeFormat", "ListFormat", "DurationFormat", "Locale", "DisplayNames"],
   globals: ["structuredClone", "URLPattern"],
   weakGlobals: ["WeakRef", "FinalizationRegistry"],

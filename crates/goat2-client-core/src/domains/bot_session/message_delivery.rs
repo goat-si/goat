@@ -1,4 +1,3 @@
-// Parity-Pair: packages/goat2-client/runtime/goatBot/rows.ts
 //! Whether the host has started on a person's bot message, or still keeps it in the queue
 //! (packages/client-runtime/src/goatBot/rows.ts, "unaccepted").
 //!

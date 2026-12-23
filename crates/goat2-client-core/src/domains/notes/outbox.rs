@@ -1,4 +1,3 @@
-// Parity-Pair: packages/goat2-client/runtime/notes/outbox.ts
 //! Rows of the durable note outbox and the rules that move them (`packages/goat2-client/runtime/notes/outbox.ts`).
 //!
 //! The caller stores the row a rule returns before it acts on it. Nothing here does I/O or reads a clock.

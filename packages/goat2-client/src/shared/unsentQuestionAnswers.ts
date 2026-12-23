@@ -23,20 +23,3 @@ export function sideChatCommandOverAnswer(input: {
   if (!input.sideChatAvailable || input.hasAttachmentsOrContext) return null;
   return parseSideChatCommand(input.answer.trim());
 }
-
-/** The question draft keys under `prefix` that hold attachments or chips for one of `requestIds`. */
-export function questionDraftKeysForRequests(
-  keys: Iterable<string>,
-  prefix: string,
-  requestIds: ReadonlySet<string>,
-): string[] {
-  return [...keys].flatMap((key) => {
-    if (!key.startsWith(prefix)) return [];
-    try {
-      const [requestId] = JSON.parse(decodeURIComponent(key.slice(prefix.length))) as unknown[];
-      return typeof requestId === "string" && requestIds.has(requestId) ? [key] : [];
-    } catch {
-      return [];
-    }
-  });
-}

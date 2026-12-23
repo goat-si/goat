@@ -237,16 +237,6 @@
       "reason": "The inputs differ in shape, so one vector file cannot drive both yet."
     },
     {
-      "tsPath": "packages/goat2-client/src/appState/notifications.ts",
-      "rustPath": "crates/goat2-client-core/src/notifications/router.rs",
-      "goldenFixture": null,
-      "intentionalDiffs": [
-        "Repeated alerts of a thread are joined for 15 s in TypeScript and 4 s in Rust.",
-        "TypeScript also caps bursts and escalates a held alert; the Rust router does neither."
-      ],
-      "reason": "The numbers are different policies for the two platforms."
-    },
-    {
       "tsPath": "packages/goat2-client/src/usageLimitRecovery.ts",
       "rustPath": "crates/goat2-client-core/src/feed_projection/usage_limit.rs",
       "goldenFixture": "crates/goat2-client-core/tests/fixtures/client-rules.json",
@@ -417,7 +407,8 @@
         "modelSelectionMatch"
       ],
       "intentionalDiffs": [
-        "Only the comparison of two selections is shared; option mapping between providers is Rust only."
+        "Rust treats fast mode off as unset; modelSelectionsEqual compares it as written.",
+        "Rust also maps options between providers."
       ]
     },
     {
@@ -439,15 +430,6 @@
         "Rust reads host envelopes from the text and names what each one is; TypeScript takes the sender from the message's own fields."
       ],
       "reason": "The old automation prefix, the one rule on the text both have, is held by legacyAutomation in runtime-rules.json."
-    },
-    {
-      "tsPath": "packages/goat2-client/runtime/goatBot/rows.ts",
-      "rustPath": "crates/goat2-client-core/src/domains/bot_session/message_delivery.rs",
-      "goldenFixture": null,
-      "intentionalDiffs": [
-        "TypeScript reads one flag from the projected item; Rust follows the log lines of the queue."
-      ],
-      "reason": "The queue rules under both are held by queue-fold.json."
     },
     {
       "tsPath": "packages/goat2-client/src/shared/threadSearch.ts",
@@ -500,20 +482,13 @@
     {
       "tsPath": "packages/goat2-client/runtime/state/gitActions.ts",
       "rustPath": "crates/goat2-client-core/src/domains/prs/gates.rs",
-      "goldenFixture": null,
-      "intentionalDiffs": [
-        "TypeScript returns English labels and hints; Rust returns typed blocks that the apps translate."
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/runtime-rules.json",
+      "goldenSections": [
+        "defaultBranchConfirmation"
       ],
-      "reason": "The decisions are the same but the answers have no common form yet."
-    },
-    {
-      "tsPath": "packages/goat2-client/runtime/notes/outbox.ts",
-      "rustPath": "crates/goat2-client-core/src/domains/notes/outbox.rs",
-      "goldenFixture": null,
       "intentionalDiffs": [
-        "TypeScript keeps the sent copy in the row; Rust keeps a flag and the store holds the sent version."
-      ],
-      "reason": "The stored rows differ, and TypeScript decodes them with Effect Schema."
+        "Only the confirmation before an action on the default branch is shared; the other Rust gates have no copy in goat2-client."
+      ]
     },
     {
       "tsPath": "packages/goat2-client/runtime/scheduledTasks/scheduleLabel.ts",

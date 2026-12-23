@@ -21,28 +21,7 @@ export const DENSE_GRAPH_NODES = {
   agentLabelWidth: 62,
   agentLabelHeight: 10,
 } as const;
-/**
- * Node radii, touch margins and the one-line label box below each machine in the compact graph.
- * At the caps compactGraphLimits gives, no two of these boxes overlap.
- */
-export const COMPACT_GRAPH_NODES = {
-  machineRadius: 16,
-  machineHitSlop: 2,
-  agentRadius: 10,
-  agentHitSlop: 2,
-  labelWidth: 72,
-  labelHeight: 22,
-} as const;
 
-/** The compact graph's height for a width: taller than wide on phones, so labels have room. */
-export function compactGraphHeight(width: number): number {
-  return width >= 600 ? 420 : Math.min(440, Math.max(300, Math.round(width * 1.1)));
-}
-
-/** Phones and tablets: below 390 pt five machines fit with their labels, above it six. */
-export function compactGraphLimits(width: number) {
-  return { machines: width < 390 ? 5 : 6, agents: 3, compact: true } as const;
-}
 /**
  * Vertical room between the orbits: a machine's radius and two label lines plus an
  * agent's radius and attention ring, so a node directly above or below never collides.

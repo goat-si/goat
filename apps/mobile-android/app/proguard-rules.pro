@@ -1,6 +1,6 @@
 # GOAT 2 Native Android R8 / ProGuard rules
 # Preserves JNI symbols and UniFFI JNA bindings matching apps/mobile/app.config.ts:452-456
-# and apps/mobile/modules/goat-pen-rs/android/consumer-rules.pro.
+# and native/android/libs/goat-pen-core/consumer-rules.pro.
 
 -dontwarn kotlin.MustUseReturnValues
 -dontwarn java.awt.**

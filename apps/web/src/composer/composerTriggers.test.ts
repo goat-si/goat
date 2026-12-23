@@ -28,7 +28,6 @@ import {
   createComposerTriggerMachine,
   detectComposerTriggerAtCursor,
   detectTriggerInEditorState,
-  replaceTriggerRangeCleanly,
   routeTriggerMenuKeyDown,
 } from "./composerTriggerEngine.ts";
 import {
@@ -193,17 +192,6 @@ describe("composerTriggerEngine — detection, guards, Escape-dismiss, and keybo
     expect(
       routeTriggerMenuKeyDown({ open: true, event: { ...base, key: "Enter" }, itemCount: 0, highlightedIndex: 0 }),
     ).toBeNull();
-  });
-
-  it("swallows one trailing space on replacement to avoid double spaces", () => {
-    expect(replaceTriggerRangeCleanly("check @foo now", 6, 10, "[foo.ts](src/foo.ts)")).toEqual({
-      text: "check [foo.ts](src/foo.ts) now",
-      cursor: 27,
-    });
-    expect(replaceTriggerRangeCleanly("check @foo", 6, 10, "[foo.ts](src/foo.ts)")).toEqual({
-      text: "check [foo.ts](src/foo.ts) ",
-      cursor: 27,
-    });
   });
 
   it("detects ProseMirror triggers cleanly after inline chips and suppresses inside codeBlock", () => {

@@ -1,13 +1,25 @@
 {
   "description": "Rules that packages/goat2-client/runtime (runtime/clientRulesGolden.test.ts) and crates/goat2-client-core (tests/runtime_rules_golden.rs) must answer the same. GOAT2_UPDATE_GOLDEN=1 on the TypeScript test rewrites expect; a case with rustExpect is a recorded difference and difference says why.",
   "sections": {
+    "defaultBranchConfirmation": [
+      {"name":"commit on the default branch","input":{"action":"commit","isDefaultBranch":true},"expect":false},
+      {"name":"commit","input":{"action":"commit","isDefaultBranch":false},"expect":false},
+      {"name":"push on the default branch","input":{"action":"push","isDefaultBranch":true},"expect":true},
+      {"name":"push","input":{"action":"push","isDefaultBranch":false},"expect":false},
+      {"name":"create_pr on the default branch","input":{"action":"create_pr","isDefaultBranch":true},"expect":true},
+      {"name":"create_pr","input":{"action":"create_pr","isDefaultBranch":false},"expect":false},
+      {"name":"commit_push on the default branch","input":{"action":"commit_push","isDefaultBranch":true},"expect":true},
+      {"name":"commit_push","input":{"action":"commit_push","isDefaultBranch":false},"expect":false},
+      {"name":"commit_push_pr on the default branch","input":{"action":"commit_push_pr","isDefaultBranch":true},"expect":true},
+      {"name":"commit_push_pr","input":{"action":"commit_push_pr","isDefaultBranch":false},"expect":false}
+    ],
     "modelSelectionMatch": [
       {"name":"same","input":{"left":{"instanceId":"codex","model":"gpt"},"right":{"instanceId":"codex","model":"gpt"}},"expect":true},
       {"name":"other model","input":{"left":{"instanceId":"codex","model":"gpt"},"right":{"instanceId":"codex","model":"other"}},"expect":false},
       {"name":"other provider","input":{"left":{"instanceId":"codex","model":"gpt"},"right":{"instanceId":"claude","model":"gpt"}},"expect":false},
       {"name":"option order","input":{"left":{"instanceId":"codex","model":"gpt","options":[{"id":"reasoningEffort","value":"high"},{"id":"tier","value":"fast"}]},"right":{"instanceId":"codex","model":"gpt","options":[{"id":"tier","value":"fast"},{"id":"reasoningEffort","value":"high"}]}},"expect":true},
       {"name":"other value","input":{"left":{"instanceId":"codex","model":"gpt","options":[{"id":"reasoningEffort","value":"high"}]},"right":{"instanceId":"codex","model":"gpt","options":[{"id":"reasoningEffort","value":"low"}]}},"expect":false},
-      {"name":"fast mode off is unset","input":{"left":{"instanceId":"codex","model":"gpt","options":[{"id":"fastMode","value":false}]},"right":{"instanceId":"codex","model":"gpt"}},"expect":true},
+      {"name":"fast mode off is unset","input":{"left":{"instanceId":"codex","model":"gpt","options":[{"id":"fastMode","value":false}]},"right":{"instanceId":"codex","model":"gpt"}},"expect":false,"rustExpect":true,"difference":"Intended: Rust treats fast mode off as unset, because one client sends it and another leaves it out."},
       {"name":"fast mode on","input":{"left":{"instanceId":"codex","model":"gpt","options":[{"id":"fastMode","value":true}]},"right":{"instanceId":"codex","model":"gpt"}},"expect":false},
       {"name":"another switch off is not unset","input":{"left":{"instanceId":"codex","model":"gpt","options":[{"id":"thinking","value":false}]},"right":{"instanceId":"codex","model":"gpt"}},"expect":false},
       {"name":"missing option","input":{"left":{"instanceId":"codex","model":"gpt","options":[{"id":"reasoningEffort","value":"high"}]},"right":{"instanceId":"codex","model":"gpt"}},"expect":false},

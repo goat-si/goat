@@ -206,7 +206,7 @@ describe("settled section sorting", () => {
 describe("settled sort fallbacks", () => {
   it("parses each full-sort row once and retains the original invalid and tie semantics", async () => {
     const { sortSettledSidebarThreads } = await import("./sidebarProjects.ts");
-    const { toSortableTimestamp } = await import("@goat2/client-runtime/state/thread-sort");
+    const { toSortableTimestamp } = await import("@goat2/client/thread-sort");
     const rows = Array.from({ length: 5000 }, (_, i) => ({
       id: "id-" + String(i).padStart(5, "0"),
       createdAt: new Date(1_700_000_000_000 + ((i * 3571) % 5000) * 1000).toISOString(),

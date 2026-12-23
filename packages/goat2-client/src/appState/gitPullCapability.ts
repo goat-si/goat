@@ -2,12 +2,6 @@ import { createOwnedFlags } from "../capability.ts";
 
 /** Live, fail-closed host capability, scoped to the active connection. */
 const flags = createOwnedFlags<boolean>({ notifyClaim: "always" });
-export function subscribeGitPullCapability(listener: () => void): () => void {
-  return flags.subscribe(listener);
-}
-export function getGitPullCapability(environmentId: string): boolean {
-  return flags.read(environmentId) === true;
-}
 export function registerGitPullCapability(environmentId: string, owner: object): void {
   flags.claim(environmentId, owner, false);
 }

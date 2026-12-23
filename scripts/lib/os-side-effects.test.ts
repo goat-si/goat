@@ -15,7 +15,7 @@ test("prompting and surprising OS APIs count in production TS, Rust, Swift and G
 test("comments, Rust test modules, tests, mobile and Go test harnesses do not count", () => {
   assert.deepEqual(rules("apps/desktop/src/a.ts", "// shell.openExternal(url)\n/* app.focus({ steal: true }) */\nconst s = 'x';\n"), []);
   assert.deepEqual(rules("crates/a/src/lib.rs", "#[cfg(test)]\nmod tests { fn t() { let _ = Ipv4Addr::UNSPECIFIED; } }\n"), []);
-  for (const file of ["apps/desktop/src/a.test.ts", "apps/mobile/src/a.ts", "pen/internal/x/x_test.go", "pen/internal/logintest/cmd/main.go", "crates/a/tests/a.rs"]) {
+  for (const file of ["apps/desktop/src/a.test.ts", "pen/internal/x/x_test.go", "pen/internal/logintest/cmd/main.go", "crates/a/tests/a.rs"]) {
     assert.equal(isOsSideEffectSource(file), false, file);
   }
 });

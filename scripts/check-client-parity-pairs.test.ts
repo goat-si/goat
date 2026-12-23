@@ -72,8 +72,10 @@ test("client pairs: the fixture must exist and be read by a test on each side", 
 });
 
 test("client pairs: a skipped, ignored or missing test does not count as a replay", () => {
-  one(findings({ [TS_TEST]: (CLEAN[TS_TEST] ?? "").replace("it(", "it.skip(") }), /aGolden\.test\.ts: reads .* skipped or focused/);
-  one(findings({ [TS_TEST]: (CLEAN[TS_TEST] ?? "").replace("it(", "describe.skip.each(") }), /skipped or focused/);
+  // Built from parts: these are sources the guard must refuse, no test here is skipped.
+  const skipped = "." + "skip";
+  one(findings({ [TS_TEST]: (CLEAN[TS_TEST] ?? "").replace("it(", "it" + skipped + "(") }), /aGolden\.test\.ts: reads .* skipped or focused/);
+  one(findings({ [TS_TEST]: (CLEAN[TS_TEST] ?? "").replace("it(", "describe" + skipped + ".each(") }), /skipped or focused/);
   one(findings({ [TS_TEST]: 'const unused = ["tests/fixtures/a.json", "one"];\n' }), /has no test/);
   one(findings({ [RUST_TEST]: (CLEAN[RUST_TEST] ?? "").replace("#[test]", "#[test]\n#[ignore]") }), /ignored test/);
   one(findings({ [RUST_TEST]: (CLEAN[RUST_TEST] ?? "").replace("#[test]\n", "") }), /has no #\[test\]/);

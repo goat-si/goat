@@ -10,12 +10,6 @@ export function setRemotePanelCapability(environmentId: string, owner: object, s
 export function clearRemotePanelCapability(environmentId: string, owner: object): void {
   flags.release(environmentId, owner);
 }
-export function remotePanelCapability(environmentId: string | null): boolean {
-  return environmentId !== null && flags.read(environmentId) === true;
-}
-export function subscribeRemotePanelCapability(listener: () => void): () => void {
-  return flags.subscribe(listener);
-}
 
 /**
  * host_status.remoteSideChatFork of each paired GOAT 2 session: that host forks a thread of another machine there
@@ -27,12 +21,6 @@ export function setRemoteSideChatForkCapability(environmentId: string, owner: ob
 }
 export function clearRemoteSideChatForkCapability(environmentId: string, owner: object): void {
   sideChatForkFlags.release(environmentId, owner);
-}
-export function remoteSideChatForkCapability(environmentId: string | null): boolean {
-  return environmentId !== null && sideChatForkFlags.read(environmentId) === true;
-}
-export function subscribeRemoteSideChatForkCapability(listener: () => void): () => void {
-  return sideChatForkFlags.subscribe(listener);
 }
 
 /**
@@ -46,10 +34,4 @@ export function setRemoteThreadCommandsCapability(environmentId: string, owner: 
 }
 export function clearRemoteThreadCommandsCapability(environmentId: string, owner: object): void {
   threadCommandFlags.release(environmentId, owner);
-}
-export function remoteThreadCommandsCapability(environmentId: string | null): boolean {
-  return environmentId !== null && threadCommandFlags.read(environmentId) === true;
-}
-export function subscribeRemoteThreadCommandsCapability(listener: () => void): () => void {
-  return threadCommandFlags.subscribe(listener);
 }

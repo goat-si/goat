@@ -1,4 +1,3 @@
-// Parity-Pair: packages/goat2-client/src/appState/notifications.ts
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use serde::{Deserialize, Serialize};
