@@ -52,7 +52,11 @@ final class LiveBotChatFeed: @unchecked Sendable {
 
     var isOpen: Bool { lock.withLock { hasPage } }
 
-    func pageAsked() { lock.withLock { reply.pageAsked() } }
+    /// A page is asked for. One that shares the request of an earlier read can be older than what this feed heard, so another
+    /// read follows it.
+    func pageAsked(sharesEarlierRead: Bool) {
+        if sharesEarlierRead { reload() } else { lock.withLock { reply.pageAsked() } }
+    }
 
     /// The first page, with the reply as it is now. What arrives from here on waits for the stream.
     func open(_ snapshot: GoatBotChatSnapshot) -> GoatBotChatSnapshot {
@@ -165,7 +169,7 @@ final class LiveBotChatFeed: @unchecked Sendable {
     private static func number(_ value: Any?) -> UInt64? { (value as? UInt64) ?? (value as? NSNumber)?.uint64Value }
 }
 
-/// The message each thread wrote last, as far as the phone heard. It may be finished by now.
+/// The message whose text each thread sent last. It may be finished by now.
 final class LiveBotOpenMessages: @unchecked Sendable {
     private static let maxThreads = 64
     private let lock = NSLock()
@@ -181,15 +185,6 @@ final class LiveBotOpenMessages: @unchecked Sendable {
         }
     }
 
-    /// "item_started": the computer tells about a message before its text, also while its chat is not on screen.
-    func note(_ frame: [String: Any], environmentID: String) {
-        guard let item = frame["item"] as? [String: Any], (item["type"] as? String)?.lowercased() == "assistant_message",
-              let itemID = LiveGoatCoreClientBotSettingsStore.nonEmpty(item["id"]),
-              let threadID = LiveGoatCoreClientBotSettingsStore.nonEmpty(frame["threadId"]) else { return }
-        let nodeID = LiveGoatCoreClientBotSettingsStore.nonEmpty((frame["machine"] as? [String: Any])?["nodeId"])
-        note(itemID, environmentID: nodeID ?? environmentID, threadID: threadID)
-    }
-
     func itemID(environmentIDs: [String], threadID: String) -> String? {
         lock.withLock { environmentIDs.reversed().lazy.compactMap { self.itemIDs[Self.key($0, threadID)] }.first }
     }
@@ -202,6 +197,7 @@ final class LiveBotChatFeeds: @unchecked Sendable {
     let messages = LiveBotOpenMessages()
     private let lock = NSLock()
     private var waiting: [LiveBotChatFeed] = []
+    private var pageReads: [String: Int] = [:]
     /// Chats with a load that lost its feed to a later one.
     private var overlapped: Set<String> = []
     private var names: [String: [String: String]] = [:]
@@ -227,12 +223,28 @@ final class LiveBotChatFeeds: @unchecked Sendable {
         }
     }
 
+    /// True when the chat's page is already being read. Equal reads share one request (performSingleFlightReadRPC).
+    func beginPageRead(chatID: String, environmentID: String) -> Bool {
+        lock.withLock {
+            let key = Self.chatKey(environmentID, chatID), running = pageReads[key] ?? 0
+            pageReads[key] = running + 1
+            return running > 0
+        }
+    }
+
+    func endPageRead(chatID: String, environmentID: String) {
+        lock.withLock {
+            let key = Self.chatKey(environmentID, chatID), left = (pageReads[key] ?? 1) - 1
+            pageReads[key] = left > 0 ? left : nil
+        }
+    }
+
     /// True once after two loads of the chat ran at the same time: one of them has no feed, so it may have missed a change.
     func takeOverlap(botID: String, chatID: String) -> Bool {
         lock.withLock { overlapped.remove(Self.chatKey(botID, chatID)) != nil }
     }
 
-    private static func chatKey(_ botID: String, _ chatID: String) -> String { "\(botID)|\(chatID)" }
+    private static func chatKey(_ owner: String, _ chatID: String) -> String { "\(owner)|\(chatID)" }
 
     func drop(_ feed: LiveBotChatFeed) {
         lock.withLock { waiting.removeAll { $0 === feed } }

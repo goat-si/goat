@@ -195,6 +195,33 @@ final class Build26BotLiveReplyTests: XCTestCase {
         XCTAssertEqual(model.rows.map(\.text), ["All done", "Next"])
     }
 
+    /// The page brought the message before any of its pieces came.
+    func testAMessageThatThePageHadFirstShowsOnce() {
+        var reply = GoatBotLiveReply()
+        let model = chat()
+        reply.merge(page([row("m1", "All done")], running: false)).forEach(model.apply)
+        XCTAssertEqual(reply.receive(piece("All ", at: 0), now: Date()), [])
+        XCTAssertEqual(reply.receive(piece("done", at: 4), now: Date()), [])
+        XCTAssertEqual(reply.receive(piece("", at: 8, final: true), now: Date()), [])
+        XCTAssertEqual(model.rows.map(\.text), ["All done"])
+        XCTAssertFalse(model.turnRunning)
+    }
+
+    func testTheSameWordsAsTheAnswerBeforeStay() {
+        var reply = GoatBotLiveReply()
+        let model = chat()
+        reply.merge(page([row("m1", "Done.")])).forEach(model.apply)
+        reply.receive(piece("Done.", at: 0, item: "m2"), now: Date()).forEach(model.apply)
+        reply.merge(page([row("m1", "Done.")])).forEach(model.apply)
+        XCTAssertEqual(model.rows.map(\.id), ["m1", "m2"])
+        reply.receive(piece("", at: 5, item: "m2", final: true), now: Date()).forEach(model.apply)
+        reply.merge(page([row("m1", "Done.")])).forEach(model.apply)
+        XCTAssertEqual(model.rows.map(\.id), ["m1", "m2"])
+        // The same words in a new row are this reply under another id.
+        reply.merge(page([row("m1", "Done."), row("user-notified:9", "Done.")])).forEach(model.apply)
+        XCTAssertEqual(model.rows.map(\.id), ["m1", "user-notified:9"])
+    }
+
     /// Older computers use an item id again in a later run. The earlier answer stays as it is.
     func testAReplyNeverOverwritesAFinishedMessage() {
         var reply = GoatBotLiveReply()

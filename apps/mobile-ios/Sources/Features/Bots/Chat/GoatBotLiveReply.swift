@@ -17,6 +17,7 @@ struct GoatBotLiveReply {
     /// A reply that ended after the page that is on its way was asked for.
     private struct Ended {
         let row: GoatBotChatRow
+        let rowsBefore: Set<String>
         /// The page asked for next has the message: a reply ends with a line of the log.
         var isInNextPage = false
     }
@@ -35,22 +36,19 @@ struct GoatBotLiveReply {
     /// The page says no turn runs. Another piece shows the reply again.
     private var isLeftOver = false
     private var knownRowIDs: Set<String> = []
-    private var finishedRowIDs: Set<String> = []
+    /// The finished messages on the last page, by row.
+    private var finishedTexts: [String: String] = [:]
+    /// The finished messages that were there when the reply began. The same words in one of them are an earlier answer.
+    private var rowsBefore: Set<String> = []
     private var ended: [Ended] = []
-    /// The page brought this message before its last pieces came. They add nothing.
-    private var endedByPage: String?
 
     /// Whether the text can stand in a page that was just read.
     var isReadable: Bool { itemID != nil && !text.isEmpty && !isHidden && !isLeftOver && (isShown || (!isIncomplete && !isSilent)) }
     private var isSilent: Bool { GoatBotPageProjection.isSuppressedStreamingBotText(text) }
 
     mutating func receive(_ piece: GoatBotReplyPiece, now: Date) -> [GoatBotStreamEvent] {
-        if let endedByPage, piece.itemID == endedByPage {
-            if piece.isFinal { self.endedByPage = nil }
-            return []
-        }
         var events: [GoatBotStreamEvent] = []
-        if !piece.text.isEmpty {
+        if !piece.text.isEmpty, !isOnPage(piece) {
             let id = piece.itemID ?? itemID ?? Self.tailID
             if id != itemID {
                 events += finish()
@@ -64,6 +62,13 @@ struct GoatBotLiveReply {
         }
         if piece.isFinal { events += finish() }
         return events
+    }
+
+    /// Whether the page brought the finished message before this piece of it came. A piece with other words belongs to a new
+    /// message with a used id.
+    private func isOnPage(_ piece: GoatBotReplyPiece) -> Bool {
+        guard let id = piece.itemID, id != itemID, let finished = finishedTexts[id] else { return false }
+        return Self.dropping(piece.offset ?? 0, from: finished).hasPrefix(piece.text)
     }
 
     private mutating func place(_ piece: GoatBotReplyPiece) -> [GoatBotStreamEvent] {
@@ -96,12 +101,15 @@ struct GoatBotLiveReply {
         knownRowIDs = LiveGoatCoreClient.reconcileStreamStateAfterSnapshot(
             currentActiveRowID: itemID == nil ? nil : rowID, currentActiveRowUTF16: length, snapshot: snapshot
         ).knownRowIDs
-        finishedRowIDs = Set(snapshot.rows.filter { $0.kind == .bot && !$0.isStreaming }.map(\.id))
+        finishedTexts = Dictionary(snapshot.rows.filter { $0.kind == .bot && !$0.isStreaming }.map { ($0.id, $0.text) }) { $1 }
         var page = snapshot
         var place = page.rows.lastIndex { $0.kind == .bot && $0.isStreaming }
-        let lastWords = place == nil ? Self.trimmed(page.rows.last(where: { $0.kind == .bot })?.text) : nil
+        let last = place == nil ? page.rows.last { $0.kind == .bot } : nil
+        func isLast(_ words: String, _ before: Set<String>) -> Bool {
+            last.map { !before.contains($0.id) && Self.trimmed($0.text) == Self.trimmed(words) } ?? false
+        }
         ended.removeAll {
-            $0.isInNextPage || isHidden || finishedRowIDs.contains($0.row.id) || lastWords == Self.trimmed($0.row.text)
+            $0.isInNextPage || isHidden || finishedTexts[$0.row.id] != nil || isLast($0.row.text, $0.rowsBefore)
         }
         if !ended.isEmpty {
             // A stand-in row is one of these, or the reply that is added below.
@@ -112,10 +120,9 @@ struct GoatBotLiveReply {
             place = nil
         }
         guard let itemID else { return [.snapshot(page)] }
-        if rowID == itemID, finishedRowIDs.contains(itemID) {
+        if rowID == itemID, finishedTexts[itemID] != nil {
             // The page has the finished message.
             page.rows.removeAll { $0.id == Self.tailID }
-            endedByPage = itemID
             end()
             return [.snapshot(page)]
         }
@@ -127,7 +134,7 @@ struct GoatBotLiveReply {
             let gone: [GoatBotStreamEvent] = wasShown && isHidden ? [.removeRow(rowID: rowID)] : []
             return gone + [.snapshot(page)]
         }
-        if let lastWords, lastWords == Self.trimmed(text) {
+        if isLast(text, rowsBefore) {
             // The page has these words under another id. More of the reply shows it again.
             isShown = false
             return [.snapshot(page)]
@@ -143,10 +150,10 @@ struct GoatBotLiveReply {
 
     private mutating func begin(_ id: String, now: Date) {
         end()
-        endedByPage = nil
         itemID = id
         rowID = id
-        let taken = finishedRowIDs.union(ended.map(\.row.id))
+        rowsBefore = Set(finishedTexts.keys)
+        let taken = rowsBefore.union(ended.map(\.row.id))
         while taken.contains(rowID) { rowID += "#live" }
         startedAt = now
     }
@@ -154,7 +161,7 @@ struct GoatBotLiveReply {
     private mutating func finish() -> [GoatBotStreamEvent] {
         defer { end() }
         guard isShown else { return [] }
-        ended.append(Ended(row: GoatBotChatRow(id: rowID, kind: .bot, text: text, createdAt: startedAt)))
+        ended.append(Ended(row: GoatBotChatRow(id: rowID, kind: .bot, text: text, createdAt: startedAt), rowsBefore: rowsBefore))
         return [.finishRow(rowID: rowID)]
     }
 

@@ -401,8 +401,7 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
     /// One read of the chat's newest page and what goes with it.
     func readBotChat(botID: String, chatID: String, feed: LiveBotChatFeed) async throws -> GoatBotChatSnapshot {
         let target = try confirmedBotTarget(botID, thread: chatID)
-        feed.pageAsked()
-        let pageJSON = try await loadBotPage(target, chatID: chatID)
+        let pageJSON = try await loadBotPage(target, chatID: chatID, feed: feed)
         let confirmed = try confirmedBotTarget(botID, thread: chatID)
         feed.setTarget(confirmed)
         let envSnap = frames.botSettings.snapshot(for: confirmed.transportEnvironmentID)

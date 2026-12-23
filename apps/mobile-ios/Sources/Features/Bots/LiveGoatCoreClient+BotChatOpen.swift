@@ -32,8 +32,11 @@ extension LiveGoatCoreClient {
     }
 
     /// The newest page, and the subscription after it. The first page of a chat is short; `chatEvents` asks for the rest.
-    func loadBotPage(_ target: ConfirmedBotTarget, chatID: String) async throws -> String? {
+    func loadBotPage(_ target: ConfirmedBotTarget, chatID: String, feed: LiveBotChatFeed) async throws -> String? {
         let environmentID = target.transportEnvironmentID
+        let chats = frames.botSettings.botChats
+        feed.pageAsked(sharesEarlierRead: chats.beginPageRead(chatID: chatID, environmentID: environmentID))
+        defer { chats.endPageRead(chatID: chatID, environmentID: environmentID) }
         let key = Self.threadSubscriptionKey(rawThreadID: chatID, remoteNodeID: target.remoteMachine?.nodeID)
         let isFirst = lock.withLock { subscribedThreadsByEnv[environmentID]?.contains(key) != true }
         let limit = isFirst ? Self.firstPageLimit : ThreadHistoryPageMerger.defaultPageLimit

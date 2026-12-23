@@ -222,21 +222,6 @@ final class Build26BotLiveChatTests: XCTestCase {
         model.cancelAllTasks()
     }
 
-    /// The message began while the chat was away: the phone knows it only from the computer's note.
-    func testAReplyThatBeganWhileAwayIsAskedFor() async throws {
-        for relayed in [false, true] {
-            let host = try await Build26LiveHost(relayed: relayed)
-            host.lines = [host.userLine, host.runStarted]
-            host.emit(#"{"type":"thread_caught_up","subId":"sub-7","threadId":"bot-chat"\#(host.machine)}"#)
-            host.emit(#"{"type":"item_started","subId":"sub-7","threadId":"bot-chat"\#(host.machine),"item":{"id":"item-9","runId":"run-1","type":"assistant_message","text":""}}"#)
-            _ = try await host.client.goatBotLoadChat(botID: host.botID, chatID: "bot-chat")
-            XCTAssertEqual(host.bridge.rawFramesSent.filter { $0.text.contains("resync_item") && $0.text.contains("item-9") }.count, 1, "relayed=\(relayed)")
-            host.append(#""type":"item.completed","runId":"run-1","item":{"id":"item-9","type":"assistant_message","text":"Done"}"#)
-            _ = try await host.client.goatBotLoadChat(botID: host.botID, chatID: "bot-chat")
-            XCTAssertEqual(host.bridge.rawFramesSent.filter { $0.text.contains("resync_item") }.count, 1, "relayed=\(relayed): the page has it")
-        }
-    }
-
     /// Pull to refresh while the chat still loads: each load keeps what arrived for it.
     func testTwoLoadsAtOnceLoseNoEvent() async throws {
         let host = try await Build26LiveHost(relayed: false)
@@ -257,6 +242,31 @@ final class Build26BotLiveChatTests: XCTestCase {
         let reader = Task { for try await event in second { if case .snapshot(let snapshot) = event { snapshots.value.append(snapshot) } } }
         defer { reader.cancel() }
         await expect("The end of the turn went to the other load") { snapshots.value.last?.turnRunning == false }
+    }
+
+    /// Two reads of the same page share one request, so a refresh can get a page from before it was asked for.
+    func testARefreshDuringAReadDoesNotKeepAnOldPage() async throws {
+        for relayed in [false, true] {
+            let host = try await Build26LiveHost(relayed: relayed)
+            host.lines = [host.userLine, host.runStarted]
+            let client = host.client, botID = host.botID
+            _ = try await client.goatBotLoadChat(botID: botID, chatID: "bot-chat")
+            let first = client.goatBotChatEvents(botID: botID, chatID: "bot-chat")
+            let firstReader = Task { for try await _ in first {} }
+            host.pageDelay = 0.4
+            let readsBefore = host.reads
+            host.append(#""type":"item.completed","runId":"run-1","item":{"id":"tool-1","type":"command_execution","command":"make"}"#)
+            await expect { host.reads == readsBefore + 1 }
+            host.append(#""type":"run.finished","runId":"run-1","outcome":"completed""#)
+            let refreshed = try await client.goatBotLoadChat(botID: botID, chatID: "bot-chat")
+            XCTAssertTrue(refreshed.turnRunning, "relayed=\(relayed): the page is from before the end")
+            let snapshots = Build24Box<[GoatBotChatSnapshot]>([])
+            let second = client.goatBotChatEvents(botID: botID, chatID: "bot-chat")
+            firstReader.cancel()
+            let reader = Task { for try await event in second { if case .snapshot(let snapshot) = event { snapshots.value.append(snapshot) } } }
+            await expect("relayed=\(relayed): the chat stays busy") { snapshots.value.last?.turnRunning == false }
+            reader.cancel()
+        }
     }
 
     private func expect(_ message: String = "", line: UInt = #line, _ condition: () -> Bool) async {
