@@ -8266,6 +8266,10 @@
           "$ref": "#/$defs/ProjectOpened",
           "description": "`open_project_folder`: the folder's project and whether this command created it."
         },
+        "providerAccounts": {
+          "$ref": "#/$defs/ProviderAccounts",
+          "description": "Result of patch_provider_accounts: the driver's account settings right after the edit."
+        },
         "publishRepository": {
           "$ref": "#/$defs/PublishRepositoryResult",
           "description": "Result of `publish_repository`. Absent-only; null is invalid."
@@ -23587,6 +23591,50 @@
       },
       "required": [
         "status"
+      ],
+      "type": "object"
+    },
+    "ProviderAccounts": {
+      "description": "The account settings of one driver right after a patch_provider_accounts edit.",
+      "properties": {
+        "defaultInstanceId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProviderInstanceId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The account new work uses when it names none: the person's choice, else the driver's first account.\nAbsent when there is neither."
+        },
+        "displayName": {
+          "description": "The new name after set_display_name. Absent when it was cleared and for the other edits.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "driver": {
+          "type": "string"
+        },
+        "order": {
+          "items": {
+            "$ref": "#/$defs/ProviderInstanceId"
+          },
+          "type": "array"
+        },
+        "paused": {
+          "items": {
+            "$ref": "#/$defs/ProviderInstanceId"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "driver",
+        "order",
+        "paused"
       ],
       "type": "object"
     },
@@ -41957,6 +42005,10 @@
         },
         "mobileRoutineCrud": {
           "description": "This host lets a paired owner phone create, edit and delete scheduled tasks and\nrotate a webhook routine's token (`create_scheduled_task`, `update_scheduled_task`\nbeyond `enabled`, `delete_scheduled_task`, `rotate_scheduled_task_webhook_token`\nwith `orchestration:operate` and `settings:write`). Phones offer those controls only\nwhen this is true. Omitted when false, which is also what a host before it sends.",
+          "type": "boolean"
+        },
+        "multiAccountSettings": {
+          "description": "True when this host answers patch_provider_accounts, for its own accounts and for those of another\nmachine. Omitted when false, as a host before this field sends.",
           "type": "boolean"
         },
         "multiFolderThreads": {

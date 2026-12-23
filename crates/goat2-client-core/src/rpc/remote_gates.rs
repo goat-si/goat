@@ -61,6 +61,9 @@ pub struct RemoteCommandGateFlags {
     /// Rewind, branch switch and checkpoint restore of a thread on another machine.
     #[serde(default)]
     pub remote_conversation_branching: bool,
+    /// The host answers patch_provider_accounts; None before a status, Some(false) from an older host.
+    #[serde(default)]
+    pub multi_account_settings_supported: Option<bool>,
 }
 
 impl RemoteCommandGateFlags {
@@ -82,6 +85,7 @@ impl RemoteCommandGateFlags {
             remote_bots: false,
             remote_skills_mcp: false,
             remote_conversation_branching: false,
+            multi_account_settings_supported: None,
         }
     }
 
@@ -103,6 +107,7 @@ impl RemoteCommandGateFlags {
             remote_bots: true,
             remote_skills_mcp: true,
             remote_conversation_branching: true,
+            multi_account_settings_supported: Some(true),
         }
     }
 
@@ -129,6 +134,7 @@ impl RemoteCommandGateFlags {
             remote_bots: flag("remoteBots"),
             remote_skills_mcp: flag("remoteSkillsMcp"),
             remote_conversation_branching: flag("remoteConversationBranching"),
+            multi_account_settings_supported: Some(flag("multiAccountSettings")),
         }
     }
 
@@ -509,6 +515,9 @@ pub fn remote_settings_capability_block(
         } else {
             None
         };
+    }
+    if method == "patch_provider_accounts" {
+        return gate(flags.multi_account_settings_supported == Some(true));
     }
     if is_remote_provider_setup_command(method) {
         return gate(flags.remote_provider_setup);

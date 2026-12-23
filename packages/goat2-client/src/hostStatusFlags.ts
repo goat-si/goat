@@ -92,6 +92,9 @@ export interface HostStatusFlags {
   /** host_status.remoteConversationBranching: the host forwards rewind_branch, switch_branch, checkpoint_restore and
    * checkpoint_redo of a thread on another machine. */
   readonly remoteConversationBranchingSupported: boolean | null;
+  /** host_status.multiAccountSettings: the host answers patch_provider_accounts, for its own accounts and for those of
+   * another machine; null before a status, false from an older host. */
+  readonly multiAccountSettingsSupported: boolean | null;
   /** host_status.pullRequestMethods: the pull request methods the host serves; empty without a status. */
   readonly pullRequestMethods: ReadonlySet<string>;
 }
@@ -162,6 +165,7 @@ export function readHostStatusFlags(status: object | null | undefined, event: Ho
     threadFindSupported: known("threadFind"),
     conversationBranchingSupported: known("conversationBranching"),
     remoteConversationBranchingSupported: nullable("remoteConversationBranching"),
+    multiAccountSettingsSupported: known("multiAccountSettings"),
     pullRequestMethods: new Set(event === "status" && Array.isArray(methods) ? methods.filter((m): m is string => typeof m === "string") : []),
   };
 }

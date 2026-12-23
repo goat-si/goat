@@ -416,6 +416,23 @@ pub async fn ui_remote_settings(
     if goat2_host_peer::remote_settings::is_provider_flow_frame(&frame) {
         return Box::pin(ui_remote_provider_flow(host, machine, frame)).await;
     }
+    // An account edit has its own peer message.
+    if let goat2_contracts::ClientFrame::PatchProviderAccounts {
+        client_request_id,
+        driver,
+        edit,
+        ..
+    } = frame
+    {
+        return Box::pin(ui_remote_patch_provider_accounts(
+            host,
+            machine,
+            client_request_id,
+            driver,
+            edit,
+        ))
+        .await;
+    }
     let mutating = crate::ws::remote_settings::is_mutating_settings_frame(&frame);
     let surface = if goat2_host_peer::remote_settings::is_live_access_frame(&frame) {
         RemoteMachineSurface::LiveAccess
@@ -652,6 +669,30 @@ pub async fn ui_remote_patch_provider_instance(
     .await
 }
 
+/// Send one account edit to the machine that owns the accounts. A machine without
+/// [goat2_host_peer::peer::MESH_CAP_MULTI_ACCOUNT_SETTINGS] is refused as remote_outdated before anything is
+/// sent. The answer is that machine's CommandValue, with providerAccounts.
+pub async fn ui_remote_patch_provider_accounts(
+    host: &Host,
+    machine: &MachineRef,
+    client_request_id: String,
+    driver: String,
+    edit: goat2_contracts::ProviderAccountEdit,
+) -> Result<(Value, MachineRef), goat2_contracts::CommandError> {
+    ui_remote_settings_rpc(
+        host,
+        machine,
+        PeerRpcBody::UiPatchProviderAccounts {
+            client_request_id,
+            driver,
+            edit,
+        },
+        true,
+        RemoteMachineSurface::ProviderAccounts,
+    )
+    .await
+}
+
 pub(super) async fn ui_remote_settings_rpc(
     host: &Host,
     machine: &MachineRef,
@@ -729,6 +770,8 @@ pub(super) enum RemoteMachineSurface {
     ProviderFlows,
     /// Settings > Storage (`UiSettings`, [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_STORAGE]).
     Storage,
+    /// One account edit ([goat2_host_peer::peer::MESH_CAP_MULTI_ACCOUNT_SETTINGS]).
+    ProviderAccounts,
 }
 
 impl RemoteMachineSurface {
@@ -774,6 +817,9 @@ impl RemoteMachineSurface {
             Self::CodexHooks => format!(
                 "{label} runs an older GOAT 2; update it to manage its Codex hooks from this machine"
             ),
+            Self::ProviderAccounts => format!(
+                "{label} runs an older GOAT 2; update it to change its provider accounts from this machine"
+            ),
             Self::ProviderFlows => format!(
                 "{label} runs an older GOAT 2; update it to install or sign in to providers there from this machine"
             ),
@@ -807,6 +853,7 @@ impl RemoteMachineSurface {
             Self::LiveAccess => client.supports_live_access,
             Self::ProviderFlows => client.supports_ui_remote_provider_flows,
             Self::Storage => client.supports_ui_remote_storage,
+            Self::ProviderAccounts => client.supports_multi_account_settings,
         }
     }
 }

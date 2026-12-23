@@ -59,6 +59,15 @@ pub enum PeerRpcBody {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         code_mode: Option<goat2_contracts::ProviderCodeMode>,
     },
+    /// One change to this machine's account settings from another machine
+    /// ([crate::peer::MESH_CAP_MULTI_ACCOUNT_SETTINGS]). This machine applies it to its present settings, so
+    /// edits from several machines never undo each other. Sent only to a peer with the capability, since an
+    /// older one refuses the operation. Requires [crate::peer::PeerCapability::ManageSettings] (full peers only).
+    UiPatchProviderAccounts {
+        client_request_id: String,
+        driver: String,
+        edit: goat2_contracts::ProviderAccountEdit,
+    },
     /// A person's provider step on this machine from another one
     /// ([crate::peer::MESH_CAP_UI_REMOTE_PROVIDER_FLOWS]): install, sign-in, sign-out or the ACP
     /// registry, run here with this machine's own CLI and credential store. Closed allowlist;

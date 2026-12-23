@@ -6,7 +6,9 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use goat2_contracts::{ClientFrame, CommandError, ProviderCodeMode, ProviderInstanceId, ThreadId};
+use goat2_contracts::{
+    ClientFrame, CommandError, ProviderAccountEdit, ProviderCodeMode, ProviderInstanceId, ThreadId,
+};
 use serde_json::Value;
 
 pub use goat2_host_ports::ws::*;
@@ -64,6 +66,14 @@ pub trait WsRemoteSurface: Send + Sync + 'static {
         instance_id: ProviderInstanceId,
         enabled: Option<bool>,
         code_mode: Option<ProviderCodeMode>,
+    ) -> Result<Value, CommandError>;
+
+    async fn execute_peer_patch_provider_accounts(
+        &self,
+        host: &Host,
+        client_request_id: String,
+        driver: String,
+        edit: ProviderAccountEdit,
     ) -> Result<Value, CommandError>;
 }
 
@@ -146,7 +156,9 @@ pub mod remote_projects {
 }
 
 pub mod remote_settings {
-    use goat2_contracts::{ClientFrame, CommandError, ProviderCodeMode, ProviderInstanceId};
+    use goat2_contracts::{
+        ClientFrame, CommandError, ProviderAccountEdit, ProviderCodeMode, ProviderInstanceId,
+    };
     use serde_json::Value;
 
     use crate::core::Host;
@@ -190,6 +202,17 @@ pub mod remote_settings {
                 enabled,
                 code_mode,
             )
+            .await
+    }
+
+    pub(crate) async fn execute_peer_patch_provider_accounts(
+        host: &Host,
+        client_request_id: String,
+        driver: String,
+        edit: ProviderAccountEdit,
+    ) -> Result<Value, CommandError> {
+        host.ws_remote()?
+            .execute_peer_patch_provider_accounts(host, client_request_id, driver, edit)
             .await
     }
 }

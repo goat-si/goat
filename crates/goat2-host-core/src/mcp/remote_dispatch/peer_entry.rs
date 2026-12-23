@@ -366,6 +366,19 @@ pub(super) fn route_peer_rpc_body<'a>(
         PeerRpcBody::UiSettings { frame } => Box::pin(handle_peer_rpc_ui_settings(
             host, peer, access, req_id, frame,
         )),
+        PeerRpcBody::UiPatchProviderAccounts {
+            client_request_id,
+            driver,
+            edit,
+        } => Box::pin(handle_peer_rpc_patch_accounts(
+            host,
+            peer,
+            access,
+            req_id,
+            client_request_id,
+            driver,
+            edit,
+        )),
         PeerRpcBody::UiProjects { frame } => Box::pin(handle_peer_rpc_ui_projects(
             host, peer, access, req_id, frame,
         )),
@@ -426,6 +439,44 @@ pub(super) fn route_peer_rpc_body<'a>(
             }
         }),
         body => Box::pin(handle_peer_rpc_body(host, peer, req_id, body, access)),
+    }
+}
+
+/// One change to this machine's account settings from another machine.
+async fn handle_peer_rpc_patch_accounts(
+    host: &Host,
+    peer: &Peer,
+    access: Option<&Arc<PeerAccess>>,
+    req_id: String,
+    client_request_id: String,
+    driver: String,
+    edit: goat2_contracts::ProviderAccountEdit,
+) -> PeerRpcResponse {
+    if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::ManageSettings)) {
+        return PeerRpcResponse::err(
+            req_id,
+            ErrorCode::PermissionDenied,
+            "not_allowed",
+            "Peer is not permitted to manage settings on this machine",
+            false,
+        );
+    }
+    let reply = crate::ws::remote_settings::execute_peer_patch_provider_accounts(
+        host,
+        client_request_id,
+        driver,
+        edit,
+    )
+    .await;
+    match serde_json::to_value(reply) {
+        Ok(value) => PeerRpcResponse::ok(req_id, value),
+        Err(_) => PeerRpcResponse::err(
+            req_id,
+            ErrorCode::UnknownOutcome,
+            "unknown_outcome",
+            "The account edit result could not be encoded",
+            true,
+        ),
     }
 }
 

@@ -66,6 +66,7 @@ pub fn peer_rpc_audit_metadata(body: &PeerRpcBody) -> PeerRpcAuditMeta {
         PeerRpcBody::UiSettings { .. } => "ui_settings".to_owned(),
         PeerRpcBody::UiProjects { .. } => "ui_projects".to_owned(),
         PeerRpcBody::UiPatchProviderInstance { .. } => "ui_patch_provider_instance".to_owned(),
+        PeerRpcBody::UiPatchProviderAccounts { .. } => "ui_patch_provider_accounts".to_owned(),
         PeerRpcBody::UiProviderFlow { .. } => "ui_provider_flow".to_owned(),
         PeerRpcBody::OpencodexChildSync { .. } => "opencodex_child_sync".to_owned(),
         PeerRpcBody::OpencodexChildLink { .. } => "opencodex_child_link".to_owned(),
