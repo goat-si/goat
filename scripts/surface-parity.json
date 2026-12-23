@@ -541,6 +541,16 @@
           ]
         }
       },
+      "pen/protocol/vectors/fleet-reset.json": {
+        "consumers": {
+          "go": [
+            "pen/internal/login/fleet_reset_test.go"
+          ],
+          "rust": [
+            "crates/goat2-pen-proto/tests/proto_fleet_reset.rs"
+          ]
+        }
+      },
       "pen/protocol/vectors/http1-malformed.json": {
         "consumers": {
           "ts": [
