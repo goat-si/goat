@@ -29,13 +29,17 @@ tokens, control order and `INV-01..INV-10` stay as they are.
 | Menu names for machines, devices or pairing | `src/i18n/night.ts` and the steps in `src/lib/seo.ts` |
 | Thread store and its model and permission history, terminal core, Pen 2 key exchange | `how.chapters` in `src/i18n/night.ts`. Each chapter links to its source file on `goat2`, so a moved file is a dead link. |
 | The supported agents | `src/lib/night/agents.ts` |
+| The account deletion flow, its menu names or what it removes | `accountDeletion` in `src/i18n/en.ts` and `ko.ts` |
+| Phone setup steps, or a link from an app to `/phone/#ios-pairing` or `/privacy-policy/#operator` | `src/i18n/phone.ts`, and keep those anchors |
+| The files in `docs/user-guides` | `GUIDES_2` in `src/lib/links.ts` |
 | The face outline or eye projection | `src/lib/night/goat.ts`, `src/scripts/night/face.ts` |
 
 ## Before publishing a site change
 
 1. Read the site's `DESIGN.md` and answer its SITE checks.
-2. Run `npm test`, `npx astro check` and `npm run build` there.
-3. Look at the home, download and how-it-works pages in Korean and English at 1440, 390 and 320 px, with reduced motion,
-   and with the release feed failing.
+2. Run `npm run build`, `npm test` and `npx astro check` there, in that order. The tests read the build.
+3. Look at every page you changed in Korean and English at 1440, 768, 390 and 320 px and with reduced motion. For the
+   home and download pages, also make the release feed fail.
 4. Check every technical sentence against this repository. A measured number needs its conditions beside it.
-5. Deploy only with the owner's go-ahead, as the site's README describes.
+5. Privacy, terms and deletion text states what the code does. Ask the owner before adding a promise.
+6. Deploy only with the owner's go-ahead, as the site's README describes.
