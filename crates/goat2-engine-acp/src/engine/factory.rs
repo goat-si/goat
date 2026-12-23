@@ -8,6 +8,7 @@ impl AcpEngineFactory {
             flavor,
             resolver: None,
             tool_output_sink: None,
+            threads_dir: None,
             timeouts: AcpTimeouts::default(),
             client_version: env!("CARGO_PKG_VERSION").to_owned(),
             mcp_bridge: McpBridgeCommand::locate(),
@@ -142,6 +143,12 @@ impl AcpEngineFactory {
         sink: goat2_engine_api::output_cap::ToolOutputSink,
     ) -> Self {
         self.tool_output_sink = Some(sink);
+        self
+    }
+
+    /// Where the host keeps its thread folders (`threads/<id>`).
+    pub fn with_threads_dir(mut self, dir: PathBuf) -> Self {
+        self.threads_dir = Some(dir);
         self
     }
 

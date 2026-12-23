@@ -656,6 +656,15 @@ async fn the_wait_never_holds_back_a_needed_compaction() {
     compact_with(&coordinator, &runner, budget(112_000, 128_000, None, 1_000)).await;
     assert_eq!(runner.call_count(), 2);
 
+    // A small window, where the threshold keeps no reserve.
+    let coordinator = PreCompactionCoordinator::with_clock(ManualClock::new());
+    let runner = StubRunner::ok(Some(15_000), Some(13_800));
+    compact_with(&coordinator, &runner, budget(15_000, 16_000, None, 0)).await;
+    compact_with(&coordinator, &runner, budget(13_900, 16_000, None, 0)).await;
+    assert_eq!(runner.call_count(), 1);
+    compact_with(&coordinator, &runner, budget(14_100, 16_000, None, 0)).await;
+    assert_eq!(runner.call_count(), 2);
+
     // Compacted some other way in between: the old result says nothing any more.
     let coordinator = PreCompactionCoordinator::with_clock(ManualClock::new());
     let runner = StubRunner::ok(Some(880_000), Some(860_000));

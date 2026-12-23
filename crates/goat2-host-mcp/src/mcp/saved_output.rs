@@ -2,9 +2,8 @@
 //! what the cut envelope leaves out ([super::outbound::tool_result_with_saved]).
 //!
 //! Only an agent of a thread on this machine gets a file: an outside client or a remote caller could
-//! not open it and learns no path. Memory text never goes to a file, because forgetting a memory does
-//! not look there. Screen cells answer what is on the person's screen, which GOAT never stores
-//! ([goat2_contracts::TurnItem::redact_screen_tool]), so they get no file either.
+//! not open it and learns no path. Private answers get none ([is_private_path]), and neither does a
+//! code cell that may hold one.
 
 use std::collections::HashSet;
 
@@ -14,12 +13,13 @@ use goat2_host_ports::untrusted::{ModelTrustTier, UntrustedPart, frame_untrusted
 use super::outbound::SavedOutput;
 use super::*;
 
-/// The threads whose code cells may hold memory text. A cell's globals stay for the thread's later
-/// cells, so a thread stays in here until the host stops, which ends the cells too.
+/// The threads whose code cells may hold a private answer. Screen and code cells of a thread run in one
+/// process and its globals stay for later cells, so a thread stays in here until the host stops, which
+/// ends that process too.
 #[derive(Clone, Default)]
-pub(super) struct MemoryThreads(Arc<std::sync::Mutex<HashSet<ThreadId>>>);
+pub(super) struct PrivateThreads(Arc<std::sync::Mutex<HashSet<ThreadId>>>);
 
-impl MemoryThreads {
+impl PrivateThreads {
     pub(super) fn add(&self, thread: &ThreadId) {
         self.0
             .lock()
@@ -35,14 +35,56 @@ impl MemoryThreads {
     }
 }
 
-pub(super) fn is_memory_path(path: &str) -> bool {
-    path.starts_with("memory.")
+/// Answers GOAT keeps out of its files on purpose: memory text (forgetting a memory does not look here),
+/// what is on the person's screen ([goat2_contracts::TurnItem::redact_screen_tool]) and the reply to a
+/// request sent with a secret ([goat2_host_ports::mcp::secret_fetch]).
+pub(super) fn is_private_path(path: &str) -> bool {
+    path.starts_with("memory.") || matches!(path, "screen.run" | "secret.fetch")
 }
 
-/// A journal step that may have put memory text into a cell. A stored value can come from any earlier
-/// cell of the thread, one before a host restart included.
-pub(super) fn step_may_hold_memory(path: &str) -> bool {
-    is_memory_path(path) || path == "goat.load"
+/// A journal step that may have put a private answer into a cell. A stored value can come from any
+/// earlier cell of the thread, one before a host restart included.
+pub(super) fn step_may_hold_private(path: &str) -> bool {
+    is_private_path(path) || path == "goat.load"
+}
+
+/// Texts of at least this many bytes with line breaks are written as lines of their own.
+const LINES_FROM_BYTES: usize = 1024;
+
+/// The answer as a file an agent searches and slices by line: indented JSON, then each long text of it
+/// verbatim under its JSON pointer. The flag says whether the file is JSON alone.
+fn readable(mut value: Value) -> Option<(String, bool)> {
+    let mut texts = Vec::new();
+    lift_long_texts(&mut value, String::new(), &mut texts);
+    let mut out = serde_json::to_string_pretty(&value).ok()?;
+    for (pointer, text) in &texts {
+        out.push_str(&format!(
+            "\n\n--- {pointer} ({} bytes) ---\n{text}",
+            text.len()
+        ));
+    }
+    Some((out, texts.is_empty()))
+}
+
+fn lift_long_texts(value: &mut Value, pointer: String, texts: &mut Vec<(String, String)>) {
+    match value {
+        Value::String(text) if text.len() >= LINES_FROM_BYTES && text.contains('\n') => {
+            let note = format!("[below: {pointer}]");
+            texts.push((pointer, std::mem::replace(text, note)));
+        }
+        Value::Array(items) => {
+            for (index, item) in items.iter_mut().enumerate() {
+                lift_long_texts(item, format!("{pointer}/{index}"), texts);
+            }
+        }
+        Value::Object(map) => {
+            for (key, item) in map.iter_mut() {
+                let key = key.replace('~', "~0").replace('/', "~1");
+                lift_long_texts(item, format!("{pointer}/{key}"), texts);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// How an untrusted answer is framed, for its file to carry the same frame.
@@ -55,13 +97,12 @@ impl Service {
     /// The thread that gets a file for an over-cap answer of `path`, if one may be written.
     pub(super) fn saving_thread(&self, grant: &McpGrant, path: &str) -> Option<ThreadId> {
         let outside = grant.client.is_some();
-        let memory = is_memory_path(path)
-            || (path == "code.run" && self.memory_threads.contains(&grant.thread_id));
-        let screen = path == "screen.run";
-        (!outside && !memory && !screen).then(|| grant.thread_id.clone())
+        let private = is_private_path(path)
+            || (path == "code.run" && self.private_threads.contains(&grant.thread_id));
+        (!outside && !private).then(|| grant.thread_id.clone())
     }
 
-    /// Writes the whole answer (indented JSON, or a plain text as it is) without secrets.
+    /// Writes the whole answer ([readable], or a plain text as it is) without secrets.
     pub(super) async fn save_output(
         &self,
         thread: ThreadId,
@@ -77,14 +118,19 @@ impl Service {
             let mut value = value;
             host.redact_untrusted_value(&mut value);
             goat2_secret_redaction::redact_json_credentials(&mut value);
-            let (mut text, extension) = match value {
-                Value::String(text) => (text, "txt"),
-                other => (serde_json::to_string_pretty(&other).ok()?, "json"),
+            let (mut text, json_alone) = match value {
+                Value::String(text) => (text, false),
+                other => readable(other)?,
             };
             if let Some(Frame { call_id, tier }) = frame {
                 let part = [UntrustedPart::Json(&text)];
                 text = frame_untrusted_tool_output(&call_id, &path, &part, tier);
             }
+            let extension = if json_alone && !untrusted {
+                "json"
+            } else {
+                "txt"
+            };
             let digest = format!("{:x}", Sha256::digest(text.as_bytes()));
             let name = format!("{}-{}.{extension}", path.replace('.', "-"), &digest[..16]);
             host.write_tool_output(&thread, &name, &text)
@@ -95,5 +141,42 @@ impl Service {
             path: file.display().to_string(),
             untrusted,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_texts_become_lines_and_everything_else_stays_json() {
+        let log = "줄 \"하나\"\n🚀 두울\n".repeat(100);
+        let one_line = "x".repeat(5_000);
+        let value = json!({"a/b": [{"log": log}], "short": "a\nb", "wide": one_line, "n": 7});
+        let (text, json_alone) = readable(value).unwrap();
+        assert!(!json_alone);
+        let (head, body) = text.split_once("\n\n--- /a~1b/0/log ").unwrap();
+        let head: Value = serde_json::from_str(head).unwrap();
+        assert_eq!(head["a/b"][0]["log"], "[below: /a~1b/0/log]");
+        assert_eq!((&head["short"], &head["n"]), (&json!("a\nb"), &json!(7)));
+        assert_eq!(head["wide"], one_line);
+        assert_eq!(body, format!("({} bytes) ---\n{log}", log.len()));
+
+        let small = json!({"status": "ok"});
+        let (text, json_alone) = readable(small.clone()).unwrap();
+        assert!(json_alone);
+        assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), small);
+    }
+
+    #[test]
+    fn private_answers_are_known_in_calls_and_in_the_journal() {
+        for path in ["memory.read", "memory.search", "screen.run", "secret.fetch"] {
+            assert!(
+                is_private_path(path) && step_may_hold_private(path),
+                "{path}"
+            );
+        }
+        assert!(step_may_hold_private("goat.load") && !is_private_path("goat.load"));
+        assert!(!step_may_hold_private("thread.read") && !step_may_hold_private("goat.store"));
     }
 }

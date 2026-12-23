@@ -319,6 +319,7 @@ async fn supervise(
             && let Some(terminal) = locked(&inner).terminals.get_mut(&number)
         {
             terminal.buffer.truncated = true;
+            terminal.buffer.incomplete = true;
         }
     }
     if let Some(inner) = inner.upgrade()
@@ -575,10 +576,8 @@ impl ClientTerminals {
         let files = self.files.clone();
         Ok(async move {
             let (output, cut) = match (plain, whole) {
-                (None, Some((held, gone))) => {
-                    let text = String::from_utf8_lossy(&held).into_owned();
-                    let ended = exit_status.is_some();
-                    answer(text, gone, ended, files, &saved, &number).await
+                (None, Some(held)) => {
+                    answer(held, exit_status.is_some(), files, &saved, &number).await
                 }
                 (plain, _) => (plain.unwrap_or_default(), false),
             };

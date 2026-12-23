@@ -380,8 +380,8 @@ impl GoatCallPort for ServiceGoatCallPort {
             resolved.and_then(|e| e["path"].as_str()).unwrap_or(path)
         };
 
-        if super::saved_output::is_memory_path(canonical_path) {
-            self.service.memory_threads.add(&self.caller.thread_id);
+        if super::saved_output::is_private_path(canonical_path) {
+            self.service.private_threads.add(&self.caller.thread_id);
         }
 
         let inner_args_summary = self.format_inner_args_summary(&args);
@@ -753,9 +753,9 @@ pub(super) async fn execute_code_run(
     if journal
         .completed_steps_meta(caller.thread_id.as_str(), &lineage_id)
         .iter()
-        .any(|step| super::saved_output::step_may_hold_memory(&step.path))
+        .any(|step| super::saved_output::step_may_hold_private(&step.path))
     {
-        service.memory_threads.add(&caller.thread_id);
+        service.private_threads.add(&caller.thread_id);
     }
 
     let duration_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;

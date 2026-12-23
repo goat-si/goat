@@ -138,13 +138,69 @@ fn the_first_bytes_outlive_the_retained_output() {
     let mut buffer = OutputBuffer::new(10).keeping_head(4);
     buffer.append(b"ab".to_vec());
     buffer.append(b"cdefghij".to_vec());
-    assert_eq!(buffer.held(), (b"abcdefghij".to_vec(), 0));
+    let held = |buffer: &OutputBuffer| {
+        let held = buffer.held();
+        (held.bytes, held.gone)
+    };
+    assert_eq!(held(&buffer), (b"abcdefghij".to_vec(), 0));
     buffer.append(b"klm".to_vec());
     // The start left the retained output and is still whole with it.
-    assert_eq!(buffer.held(), (b"abcdefghijklm".to_vec(), 0));
+    assert_eq!(held(&buffer), (b"abcdefghijklm".to_vec(), 0));
     buffer.append(b"nopq".to_vec());
-    let (held, gone) = buffer.held();
+    let (bytes, gone) = held(&buffer);
     assert_eq!(gone, 3);
-    assert_eq!(held, b"abcd\n[... 3 bytes not kept ...]\nhijklmnopq");
+    assert_eq!(bytes, b"abcd\n[... 3 bytes not kept ...]\nhijklmnopq");
     assert_eq!(buffer.read(), "hijklmnopq");
+}
+
+/// Lines of ten bytes past the retained output: the answer counts what was dropped before it too.
+#[tokio::test]
+async fn counts_cover_what_was_not_kept() {
+    let mut buffer = OutputBuffer::new(100_000).keeping_head(ANSWER_HEAD_BYTES);
+    for number in 0..50_000 {
+        buffer.append(format!("{number:09}\n").into_bytes());
+    }
+    let (saved, number) = (OnceCell::new(), "1");
+    let (text, cut) = answer(buffer.held(), false, None, &saved, number).await;
+    assert!(cut);
+    let shown: Vec<&str> = text.lines().filter(|line| !line.starts_with('[')).collect();
+    assert_eq!(
+        (shown[0], shown[shown.len() - 1]),
+        ("000000000", "000049999")
+    );
+    let omitted = 50_000 - shown.len();
+    let counts = format!(
+        "[... {} bytes ({omitted} lines) omitted of 500000 bytes (50000 lines",
+        omitted * 10
+    );
+    assert!(text.contains(&counts), "{counts} not in the marker");
+}
+
+#[tokio::test]
+async fn a_file_of_output_whose_reading_stopped_is_not_called_full() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let folder = dir.path().to_path_buf();
+    let files = OutputFiles {
+        thread: ThreadId::from("thr_1"),
+        sink: Arc::new(move |_, name, text| {
+            goat2_engine_api::output_cap::write_spill(&folder, name, text.as_bytes()).ok()
+        }),
+        redaction: Arc::new(ToolRedaction::new(SECRET, None)),
+        session: "s".to_owned(),
+    };
+    let mut buffer = OutputBuffer::new(1_000_000).keeping_head(ANSWER_HEAD_BYTES);
+    buffer.append(vec![b'x'; 100_000]);
+    let (whole, _) = answer(
+        buffer.held(),
+        true,
+        Some(files.clone()),
+        &OnceCell::new(),
+        "1",
+    )
+    .await;
+    assert!(whole.contains("Full output, secrets removed: "));
+    buffer.incomplete = true;
+    let (stopped, _) = answer(buffer.held(), true, Some(files), &OnceCell::new(), "2").await;
+    assert!(!stopped.contains("Full output"));
+    assert!(stopped.contains("Output until reading stopped after the exit"));
 }

@@ -108,6 +108,7 @@ fn host_factory(
 ) -> AcpEngineFactory {
     AcpEngineFactory::new(flavor)
         .with_attachment_resolver(attachment_resolver(data_dir))
+        .with_threads_dir(data_dir.join("threads"))
         .with_probe_config(probe)
 }
 

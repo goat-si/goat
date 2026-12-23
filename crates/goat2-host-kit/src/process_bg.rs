@@ -267,11 +267,13 @@ impl HeadTailBuffer {
         let tail_slice: Vec<u8> = self.tail.iter().copied().collect();
         let tail_start = skip_leading_utf8_continuation(&tail_slice);
         let tail_str = String::from_utf8_lossy(&tail_slice[tail_start..]);
-        format!(
-            "{head_str}\n\n[... {} bytes omitted ...]\n\n{tail_str}",
-            self.omitted_bytes
-        )
+        format!("{head_str}{}{tail_str}", dropped_marker(self.omitted_bytes))
     }
+}
+
+/// What [HeadTailBuffer::render] puts where bytes were dropped.
+fn dropped_marker(bytes: u64) -> String {
+    format!("\n\n[... {bytes} bytes omitted ...]\n\n")
 }
 
 /// `output` (a [HeadTailBuffer::render]ed snapshot, redacted) within `max_bytes`: a third for the start,
@@ -281,7 +283,15 @@ pub fn fit_output(output: &str, max_bytes: usize, dropped: u64) -> (String, u64)
     let head = max_bytes / 3;
     match cut_middle(output, head, max_bytes - head) {
         Some(cut) => {
-            let omitted = (cut.omitted_bytes as u64).saturating_add(dropped);
+            // The earlier marker stands for the dropped bytes: count those, not its text.
+            let earlier = dropped_marker(dropped);
+            let left_out = &output[cut.head.len()..output.len() - cut.tail.len()];
+            let marker = if dropped > 0 && left_out.contains(&earlier) {
+                earlier.len()
+            } else {
+                0
+            };
+            let omitted = ((cut.omitted_bytes - marker) as u64).saturating_add(dropped);
             let gap = if cut.head.is_empty() || cut.head.ends_with('\n') {
                 ""
             } else {

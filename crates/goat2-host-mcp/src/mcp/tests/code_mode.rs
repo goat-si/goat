@@ -236,7 +236,7 @@ impl CodeModeMockHost {
             listen_sessions: Arc::new(ListenSessionTracker::default()),
             event_bus: crate::mcp::events::global_mcp_event_bus().clone(),
             exec_approval_gate: Arc::new(crate::mcp::exec_approval_gate::McpExecApprovalGate::new()),
-            memory_threads: MemoryThreads::default(),
+            private_threads: PrivateThreads::default(),
             producer_entry: None,
         }
     }
@@ -3167,4 +3167,26 @@ async fn a_stored_value_loaded_after_a_restart_counts_as_memory() {
         cell_may_save(&host, &svc, json!({"code": "return globalThis.kept;"})).await;
     assert_eq!(value["value"], "memory text");
     assert!(!may_save);
+}
+
+/// Screen and code cells of a thread share a process, and a reply to a request sent with a secret may
+/// hold a new one: neither reaches a file through a later code cell.
+#[tokio::test]
+async fn screen_content_and_secret_replies_in_a_cell_never_go_to_a_file() {
+    let plain = json!({"code": "return globalThis.page;"});
+    let host = CodeModeMockHost::new();
+    let svc = host.service();
+    let grant = host.grant("claude").unwrap();
+    assert!(cell_may_save(&host, &svc, plain.clone()).await.1);
+    let breaker = crate::mcp::circuit_breaker::McpCircuitBreaker::default();
+    let screen = json!({"code": "globalThis.page = 'what is on the screen'"});
+    svc.call(&breaker, grant, "screen.run", screen).await;
+    assert!(!cell_may_save(&host, &svc, plain.clone()).await.1);
+
+    let svc = host.service();
+    let fetch = r#"
+try { await goat.call("secret.fetch", {url: "https://example.com", method: "GET"}); } catch {}
+return 1;"#;
+    assert!(cell_may_save(&host, &svc, plain).await.1);
+    assert!(!cell_may_save(&host, &svc, json!({"code": fetch})).await.1);
 }

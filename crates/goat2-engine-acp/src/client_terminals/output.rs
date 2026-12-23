@@ -24,8 +24,25 @@ pub(super) struct OutputBuffer {
     /// The first bytes of the output that left `chunks`, at most `head_limit`.
     head: Vec<u8>,
     head_limit: usize,
-    /// Every byte that left `chunks`.
-    trimmed: usize,
+    /// Bytes that left `chunks` and are not in `head`, and the line breaks among them.
+    gone: usize,
+    gone_lines: usize,
+    /// Reading stopped before the output ended: something the command left behind held its pipe.
+    pub(super) incomplete: bool,
+}
+
+/// What a terminal still holds of its output.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Held {
+    /// The start, a note for what is gone after it, and the end.
+    pub(super) bytes: Vec<u8>,
+    pub(super) gone: usize,
+    pub(super) gone_lines: usize,
+    pub(super) incomplete: bool,
+}
+
+fn gap(gone: usize) -> String {
+    format!("\n[... {gone} bytes not kept ...]\n")
 }
 
 impl OutputBuffer {
@@ -37,7 +54,9 @@ impl OutputBuffer {
             limit,
             head: Vec::new(),
             head_limit: 0,
-            trimmed: 0,
+            gone: 0,
+            gone_lines: 0,
+            incomplete: false,
         }
     }
 
@@ -67,10 +86,12 @@ impl OutputBuffer {
             let Some(head) = self.chunks.front_mut() else {
                 break;
             };
-            let gone = &head[..head.len().min(remaining)];
+            let leaving = &head[..head.len().min(remaining)];
             let room = self.head_limit - self.head.len();
-            self.head.extend_from_slice(&gone[..gone.len().min(room)]);
-            self.trimmed += gone.len();
+            let (kept, gone) = leaving.split_at(leaving.len().min(room));
+            self.head.extend_from_slice(kept);
+            self.gone += gone.len();
+            self.gone_lines += gone.iter().filter(|b| **b == b'\n').count();
             if head.len() <= remaining {
                 remaining -= head.len();
                 self.bytes -= head.len();
@@ -101,19 +122,22 @@ impl OutputBuffer {
         String::from_utf8_lossy(&all[start..]).into_owned()
     }
 
-    /// Everything still held, the kept start included, and how many bytes between it and the rest are
-    /// gone.
-    pub(super) fn held(&self) -> (Vec<u8>, usize) {
-        let gone = self.trimmed - self.head.len();
+    /// Everything still held, the kept start included.
+    pub(super) fn held(&self) -> Held {
         let mut all = Vec::with_capacity(self.head.len() + self.bytes + 64);
         all.extend_from_slice(&self.head);
-        if gone > 0 {
-            all.extend_from_slice(format!("\n[... {gone} bytes not kept ...]\n").as_bytes());
+        if self.gone > 0 {
+            all.extend_from_slice(gap(self.gone).as_bytes());
         }
         for chunk in &self.chunks {
             all.extend_from_slice(chunk);
         }
-        (all, gone)
+        Held {
+            bytes: all,
+            gone: self.gone,
+            gone_lines: self.gone_lines,
+            incomplete: self.incomplete,
+        }
     }
 }
 
@@ -130,13 +154,14 @@ pub(super) struct OutputFiles {
 
 /// An output as the agent gets it, and whether it was cut.
 pub(super) async fn answer(
-    text: String,
-    gone: usize,
+    held: Held,
     ended: bool,
     files: Option<OutputFiles>,
     saved: &OnceCell<Option<String>>,
     number: &str,
 ) -> (String, bool) {
+    let gone = held.gone;
+    let text = String::from_utf8_lossy(&held.bytes).into_owned();
     if cut_middle(&text, ANSWER_HEAD_BYTES, ANSWER_TAIL_BYTES).is_none() {
         return (text, gone > 0);
     }
@@ -150,17 +175,32 @@ pub(super) async fn answer(
     };
     let note = match (&path, ended) {
         (Some(path), _) if gone > 0 => {
-            format!("Secrets removed, {gone} bytes of the middle were not kept: {path}")
+            format!("Output without {gone} bytes of its middle, secrets removed: {path}")
+        }
+        (Some(path), _) if held.incomplete => {
+            format!("Output until reading stopped after the exit, secrets removed: {path}")
         }
         (Some(path), _) => format!("Full output, secrets removed: {path}"),
         (None, false) if files.is_some() => {
-            "The command still runs; ask again after it exits for a file with the full output."
+            "The command still runs; ask again after it exits for a file with its output."
                 .to_owned()
         }
         (None, _) => "The omitted part was not saved.".to_owned(),
     };
     match cut_middle(&text, ANSWER_HEAD_BYTES, ANSWER_TAIL_BYTES) {
-        Some(cut) => (cut.render(&note), true),
+        Some(mut cut) => {
+            if gone > 0 {
+                // The gap lies in the omitted part. Count what is gone, not the note that stands for it.
+                let note_bytes = gap(gone).len();
+                for bytes in [&mut cut.original_bytes, &mut cut.omitted_bytes] {
+                    *bytes = *bytes - note_bytes + gone;
+                }
+                for lines in [&mut cut.original_lines, &mut cut.omitted_lines] {
+                    *lines = (*lines + held.gone_lines).saturating_sub(2);
+                }
+            }
+            (cut.render(&note), true)
+        }
         None => (text.as_str().to_owned(), gone > 0),
     }
 }

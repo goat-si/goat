@@ -105,6 +105,13 @@ pub fn cut_middle(text: &str, head_max: usize, tail_max: usize) -> Option<Middle
     })
 }
 
+/// The folder [write_spill] uses below a thread's folder.
+pub fn spill_dir(thread_dir: &Path) -> PathBuf {
+    SPILL_DIR
+        .iter()
+        .fold(thread_dir.to_path_buf(), |dir, part| dir.join(part))
+}
+
 /// Writes `bytes` as `name` into the spill folder of the thread folder `thread_dir`, private to the user,
 /// then removes the oldest files over [MAX_SPILL_FILES] and [MAX_SPILL_TOTAL_BYTES]. The caller holds the
 /// thread store's write gate and removed secrets before. The thread folder is never made here, so a

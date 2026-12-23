@@ -253,7 +253,12 @@ impl AcpEngineFactory {
                         None => terminals,
                     }
                 });
-        let skill_read_roots = collect_skill_read_roots(&spec.skills);
+        let mut skill_read_roots = collect_skill_read_roots(&spec.skills);
+        if let Some(threads) = self.threads_dir.as_ref().filter(|_| !self.text_generation) {
+            // Resolved at each read, so the folder may come later.
+            let thread = threads.join(spec.thread_id.as_str());
+            skill_read_roots.push(goat2_engine_api::output_cap::spill_dir(&thread));
+        }
         let shared = Arc::new(Shared {
             flavor: Arc::clone(&flavor),
             provider_instance_key: spec.engine.provider_instance_id.to_string(),

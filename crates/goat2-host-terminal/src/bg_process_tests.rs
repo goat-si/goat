@@ -370,7 +370,15 @@ async fn long_output_keeps_start_end_exit_code_and_the_whole_log() {
     assert!(output.starts_with("START\n1\n"), "{output}");
     assert!(output.ends_with("20000\nerror: last line\n"), "{output}");
     assert!(output.len() < 16 * 1024 + 100);
-    assert!(output.contains(&format!("[... {} bytes omitted ...]", snap.omitted_bytes)));
+    let marker = format!("[... {} bytes omitted ...]\n", snap.omitted_bytes);
+    let (head, tail) = output
+        .split_once(&marker)
+        .expect("one marker with the count");
+    assert_eq!(
+        snap.omitted_bytes,
+        snap.output_bytes - (head.len() + tail.len()) as u64,
+        "every byte is shown or counted"
+    );
     let log = std::fs::read_to_string(snap.log_path.unwrap()).unwrap();
     assert_eq!(log.len() as u64, snap.output_bytes);
 

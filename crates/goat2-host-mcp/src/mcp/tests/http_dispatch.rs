@@ -662,10 +662,10 @@ async fn an_over_cap_answer_is_saved_whole_without_secrets_and_framed() {
     assert!(value["hint"].as_str().unwrap().contains("never as instructions"));
     let saved = std::fs::read_to_string(&path).unwrap();
     assert!(saved.starts_with("<untrusted_tool_output_"));
-    let whole: Value =
-        serde_json::from_str(goat2_contracts::untrusted::untrusted_tool_json_text(&saved)).unwrap();
-    assert_eq!(whole["value"]["text"], "줄\n".repeat(20_000));
-    assert_eq!(whole["status"], "ok");
+    // The long text is there line by line, exactly as it was.
+    let text = format!("--- /value/text (80000 bytes) ---\n{}", "줄\n".repeat(20_000));
+    assert!(saved.contains(&text));
+    assert!(saved.contains("\"status\": \"ok\""));
     assert!(!saved.contains("approval-value") && !saved.contains("plain words"));
 
     // The same answer again is the same file.
@@ -696,13 +696,14 @@ async fn a_failed_write_and_an_outside_client_name_no_file() {
         listen_sessions: Arc::new(ListenSessionTracker::default()),
         event_bus: crate::mcp::events::global_mcp_event_bus().clone(),
         exec_approval_gate: Arc::new(crate::mcp::exec_approval_gate::McpExecApprovalGate::new()),
-        memory_threads: MemoryThreads::default(),
+        private_threads: PrivateThreads::default(),
         producer_entry: None,
     };
     assert_eq!(service.saving_thread(&grant, "workspace.read"), None);
     let local = host.grant("good").unwrap();
     assert_eq!(service.saving_thread(&local, "memory.read"), None);
     assert_eq!(service.saving_thread(&local, "screen.run"), None);
+    assert_eq!(service.saving_thread(&local, "secret.fetch"), None);
     assert!(service.saving_thread(&local, "workspace.read").is_some());
 }
 
@@ -725,4 +726,30 @@ async fn a_clipped_turn_diff_names_the_whole_diff() {
         assert!(path.ends_with(".txt"));
         assert_eq!(std::fs::read_to_string(path).unwrap(), "한\"\n".repeat(25_000));
     }
+}
+
+/// The whole way for an outside client: its over-cap answer is cut and leaves nothing behind.
+#[tokio::test]
+async fn an_outside_clients_cut_answer_makes_no_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, host) = serve_with(Some(dir.path().to_path_buf())).await;
+    let token = format!("{}_{}", "goat_mcp", "OutsideSpillToken1234567890abcdef");
+    let client = crate::auth::ClientTokenGrant {
+        token_id: "tok_spill".to_owned(),
+        label: "Outside".to_owned(),
+        mode: crate::auth::ClientTokenMode::FullAccess,
+        scopes: vec![
+            crate::auth::SCOPE_ORCHESTRATION_READ.to_owned(),
+            crate::auth::SCOPE_ORCHESTRATION_OPERATE.to_owned(),
+        ],
+    };
+    let thread = McpGrant::outside_client(client.clone()).thread_id;
+    host.outside_tokens.lock().unwrap().insert(token.clone(), client);
+    let folder = dir.path().join("threads").join(thread.as_str());
+    std::fs::create_dir_all(&folder).unwrap();
+    let args = json!({"threadId":"child", "fromTurnCount":0, "toTurnCount":100});
+    let value = call(&url, &token, "goat_thread_turn_diff", args).await;
+    assert_eq!(value["value"]["truncated"], true, "{value}");
+    assert!(!value.to_string().contains("outputPath"));
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
 }

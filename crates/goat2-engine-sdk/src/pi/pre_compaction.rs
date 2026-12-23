@@ -315,13 +315,18 @@ struct CompactedTo {
 
 impl CompactedTo {
     /// Whether another compaction would only repeat this one: the context grew by less than a
-    /// twentieth of the same window, and the turn with its answer still fits.
+    /// twentieth of the same window, and the turn with its answer still fits. A small window keeps
+    /// an eighth for the answer here too: waiting must not fill it.
     fn still_holds(&self, budget: &TurnBudget) -> bool {
         let window = budget.usage.context_window;
         let needed = budget.needed_tokens();
+        let answer = match budget.answer_reserve() {
+            0 => window / 8,
+            reserve => reserve,
+        };
         self.window == window
             && needed < self.tokens.saturating_add(window / 20)
-            && needed.saturating_add(budget.answer_reserve()) <= window
+            && needed.saturating_add(answer) <= window
     }
 }
 
