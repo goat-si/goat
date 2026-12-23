@@ -1,5 +1,7 @@
 package si.goat.mobile
 
+import android.graphics.Bitmap
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import androidx.activity.ComponentActivity
@@ -47,6 +49,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
@@ -59,13 +62,19 @@ import si.goat.mobile.features.bots.chat.GoatBotApprovalKind
 import si.goat.mobile.features.bots.chat.GoatBotApprovalOptions
 import si.goat.mobile.features.bots.chat.GoatBotApprovalRequest
 import si.goat.mobile.features.bots.chat.GoatBotChatScreen
+import si.goat.mobile.features.bots.chat.GoatBotDelivery
+import si.goat.mobile.features.bots.chat.GoatBotDraftAttachment
+import si.goat.mobile.features.bots.chat.GoatBotEntry
 import si.goat.mobile.features.bots.chat.GoatBotFullService
 import si.goat.mobile.features.bots.chat.GoatBotFullSnapshot
 import si.goat.mobile.features.bots.chat.GoatBotFullViewModel
 import si.goat.mobile.features.bots.chat.GoatBotUserText
 import si.goat.mobile.features.bots.chat.GoatBotWorkKind
 import si.goat.mobile.features.bots.chat.GoatBotWorkSection
+import si.goat.mobile.features.bots.chat.canReturnToComposer
+import si.goat.mobile.features.bots.chat.goatBotQueueCalls
 import si.goat.mobile.features.bots.chat.goatBotRichContentScope
+import si.goat.mobile.features.bots.chat.resolveGoatBotAttachmentFromUri
 import si.goat.mobile.features.bots.forgeLinkRoute
 import si.goat.mobile.features.bots.proactive.BotBriefingHiddenItems
 import si.goat.mobile.features.bots.tab.BotsScreen
@@ -92,6 +101,7 @@ import si.goat.mobile.features.settings.machines.SettingsEnvironmentDetailScreen
 import si.goat.mobile.features.settings.pages.SettingsControlIds
 import si.goat.mobile.features.settings.pages.SettingsMutation
 import si.goat.mobile.features.settings.pages.SettingsSubScreen
+import si.goat.mobile.features.threads.attach.COMPOSER_MAX_IMAGE_BYTES
 import si.goat.mobile.features.threads.list.ThreadListSettingsStore
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
@@ -100,6 +110,7 @@ import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.navigation.LocalGoatNavigator
+import si.goat.mobile.features.threads.ServerQueueAndHoldStore
 
 /** Beta .25 lane A6: bots, connectors and Inbox, driven through the real services and pages against a fake computer. */
 @OptIn(ExperimentalCoroutinesApi::class, ExperimentalComposeUiApi::class)
@@ -120,6 +131,7 @@ class Beta25BotsConnectorsInboxTest {
     fun tearDown() {
         openUi?.close()
         BotBriefingHiddenItems.resetForTests()
+        ServerQueueAndHoldStore.clearAllForTests()
         LiveSettingsSuiteRuntimeBindings.liveViewHttp = null
         LiveSettingsSuiteRuntimeBindings.updateScope(SettingsScope())
         RustPreferencesStoreAdapter.resetForTests()
@@ -573,6 +585,90 @@ class Beta25BotsConnectorsInboxTest {
         assertEquals("Resume", chat("cua_3", "Paused, you used the screen").first().second)
     }
 
+    // ---- D2-NEW-07: large photos ----
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun d2new07_aPhotoOverTheLimitIsMadeSmaller() = runTest {
+        val random = java.util.Random(7)
+        val pixels = IntArray(2100 * 2100) { random.nextInt() or (0xFF shl 24) }
+        val photo = File(RuntimeEnvironment.getApplication().cacheDir, "big.png")
+        photo.outputStream().use { Bitmap.createBitmap(pixels, 2100, 2100, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, it) }
+        assertTrue("The test needs a photo over 10 MB: ${photo.length()}", photo.length() > COMPOSER_MAX_IMAGE_BYTES)
+        val result = resolveGoatBotAttachmentFromUri(RuntimeEnvironment.getApplication(), Uri.fromFile(photo), true, null, UnconfinedTestDispatcher(testScheduler))
+        assertEquals(null, result.errorMessage)
+        val attachment = result.attachment!!
+        assertTrue("${attachment.sizeBytes}", attachment.sizeBytes in 1..COMPOSER_MAX_IMAGE_BYTES)
+        assertEquals("image/jpeg" to "big.jpg", attachment.mimeType to attachment.name)
+    }
+
+    // ---- D2-NEW-21: files written offline ----
+
+    @Test
+    fun d2new21_aMessageWithAFileWaitsOnThePhoneWhileTheComputerIsAway() = runTest {
+        val live = attachLive()
+        live.emitBot()
+        val viewModel = botViewModel(live)
+        live.disconnect()
+        settle()
+        val note = File(RuntimeEnvironment.getApplication().filesDir, "plan.txt").apply { writeText("plan") }
+        viewModel.addAttachments(listOf(GoatBotDraftAttachment("a1", "plan.txt", "text/plain", 4, uriString = Uri.fromFile(note).toString(), isImage = false)))
+        viewModel.updateComposer("Read this when you are back")
+        assertTrue("Send must be offered", viewModel.uiState.value.canSubmit)
+        viewModel.send()
+        settle()
+        val kept = JSONObject(live.bridge.outbox.single().payloadJson)
+        assertEquals("Read this when you are back", kept.getJSONObject("params").getString("text"))
+        assertEquals("plan.txt", kept.getJSONArray("pendingAttachments").getJSONObject(0).getString("name"))
+        assertEquals("", viewModel.uiState.value.composerText)
+        assertTrue(viewModel.uiState.value.attachments.isEmpty())
+        val row = viewModel.uiState.value.snapshot!!.entries.filterIsInstance<GoatBotEntry.User>().single()
+        assertEquals(GoatBotDelivery.QUEUED to listOf("plan.txt"), row.delivery to row.attachments.map { it.name })
+    }
+
+    // ---- D2-NEW-22: a message the computer holds ----
+
+    @Test
+    fun d2new22_aQueuedMessageIsEditedInPlace() = runTest {
+        val live = attachLive()
+        live.emitBot()
+        val viewModel = botViewModel(live)
+        live.emitQueued("inp-1", "Later please")
+        settle()
+        val queued = viewModel.uiState.value.snapshot!!.entries.filterIsInstance<GoatBotEntry.User>().single { it.text == "Later please" }
+        assertEquals(GoatBotDelivery.QUEUED, queued.delivery)
+        assertTrue("Edit is offered", queued.canReturnToComposer)
+        viewModel.editFailedMessage(queued.id)
+        settle()
+        assertEquals("Later please", viewModel.uiState.value.composerText)
+        assertEquals(queued.id, viewModel.uiState.value.editingQueuedId)
+        assertTrue("The message keeps its place and its files", live.sent("cancel_queued").isEmpty())
+        viewModel.updateComposer("Later, but carefully")
+        viewModel.send()
+        settle()
+        val sent = live.sent("edit_queued").single()
+        assertEquals("inp-1" to "Later, but carefully", sent.getString("inputId") to sent.getString("text"))
+        assertTrue("It is no new message", live.sent("send_input").isEmpty())
+        assertEquals("", viewModel.uiState.value.composerText)
+    }
+
+    @Test
+    fun d2new22_aRefusedEditKeepsTheWords() = runTest {
+        val live = attachLive()
+        live.emitBot()
+        val viewModel = botViewModel(live)
+        live.emitQueued("inp-1", "Later please")
+        settle()
+        viewModel.editFailedMessage(viewModel.uiState.value.snapshot!!.entries.last { it is GoatBotEntry.User }.id)
+        settle()
+        live.refuse += "edit_queued"
+        viewModel.updateComposer("Changed")
+        viewModel.send()
+        settle()
+        assertEquals("Changed", viewModel.uiState.value.composerText)
+        assertTrue("${viewModel.uiState.value.actionErrorMessage}", !viewModel.uiState.value.actionErrorMessage.isNullOrBlank())
+    }
+
     // ---- BO-14: bot search ----
 
     @Test
@@ -615,6 +711,14 @@ class Beta25BotsConnectorsInboxTest {
             .put("options", JSONArray().put(option("mon", "Monday")).put(option("fri", "Friday")))
         return request("q1", "question", "Two questions") { getJSONObject("pending").put("questions", JSONArray().put(region).put(days)) }
     }
+
+    private fun settle() = repeat(12) { shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(50)) }
+
+    private fun botViewModel(live: Live): GoatBotFullViewModel =
+        GoatBotFullViewModel(service = live.chat(), queueCalls = goatBotQueueCalls(live.client)).also {
+            it.load()
+            settle()
+        }
 
     private fun workRow(threadId: String, title: String, state: String) = JSONObject().put("workKey", title.lowercase()).put("threadId", threadId)
         .put("title", title).put("state", state).put("since", "2026-12-23T08:00:00Z")
@@ -768,6 +872,20 @@ class Beta25BotsConnectorsInboxTest {
                 .put("kind", "question").put("summary", text).put("options", JSONArray().put(JSONObject().put("id", "eu").put("label", option)))
             emit(JSONObject().put("type", "thread_event_batch").put("threadId", threadId).put("lines", JSONArray().put(line)).toString())
         }
+
+        fun disconnect() = bridge.emitChange(
+            NativeClientChange(
+                NativeChangeKind.SOCKET_STATE_CHANGED, environmentId = ENV, socketId = socketId, connected = false,
+                attachmentEpoch = 1L, closeCode = 1006, revision = 2L,
+            ),
+        )
+
+        /** A run is on, and the computer holds a message until it ends. */
+        fun emitQueued(inputId: String, text: String) = emit(
+            """{"type":"thread_event_batch","threadId":"thr-main","lines":[
+                {"seq":2,"type":"run.started","runId":"run-1","at":"2026-12-23T08:00:00Z"},
+                {"seq":3,"type":"input.accepted","inputId":"$inputId","text":"$text","mode":"followup","at":"2026-12-23T08:00:01Z"}]}""",
+        )
 
         fun emitLines(threadId: String, vararg seqs: Long) {
             val lines = seqs.joinToString(",") { seq ->

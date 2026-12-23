@@ -1,6 +1,5 @@
 package si.goat.mobile.features.bots.chat
 
-import si.goat.mobile.features.threads.detail.ComposerContextDisplay
 import si.goat.mobile.features.threads.detail.ComposerContextWireCodec
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -21,8 +20,6 @@ import si.goat.mobile.features.threads.ComposerSelection
 import si.goat.mobile.features.threads.detail.ComposerDispatchMode
 import si.goat.mobile.features.threads.find.ConversationFindMatch
 import si.goat.mobile.features.settings.FailClosedM4CBiometricAuthorizer
-import si.goat.mobile.core.auth.CoreActionResult
-import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.features.settings.M4CBiometricAuthorizer
 import si.goat.mobile.features.settings.M4CBiometricOutcome
 import si.goat.mobile.features.settings.M4CResult
@@ -59,6 +56,9 @@ class GoatBotFullViewModel(
     internal val routineEdits = RoutineEdits(service, viewModelScope, writeMutex, { uiState.value.snapshot }) { applySnapshot(it) }
     private val filesController = GoatBotFilesController(service, viewModelScope, { _uiState.value }, ::edit)
     private val homeTasksController = GoatBotHomeTaskController(service, viewModelScope, { _uiState.value }, ::edit)
+    private val waitingMessages = GoatBotWaitingMessages(
+        service, viewModelScope, writeMutex, queueCalls, discardedEntryIds, { _uiState.value }, ::edit, { applySnapshot(it) }, ::pullRefresh,
+    )
     private val historyRefreshController = GoatBotHistoryRefreshController(
         service, viewModelScope, loadGeneration, snapshotEpoch, { _uiState.value }, ::edit,
         replaceLoadJob = { job -> loadJob?.cancel(); loadJob = job },
@@ -175,7 +175,7 @@ class GoatBotFullViewModel(
 
     fun send() {
         val state = _uiState.value
-        if (state.isSending || !state.canSubmit) return
+        if (state.isSending || !state.canSubmit || waitingMessages.saveEdit()) return
         val text = state.composerText
         val staged = state.attachments
         val clearing = staged.isEmpty() && GoatBotComposerRules.isClearCommand(text)
@@ -503,69 +503,13 @@ class GoatBotFullViewModel(
 
     fun selectFollowUpMode(mode: ComposerDispatchMode) = edit { it.copy(followUpChoice = mode) }
 
-    /** Retries a failed/queued user message (`GoatBotUserBubble` Retry parity). */
-    fun retryMessage(entryId: String) {
-        val state = _uiState.value
-        if (state.isSending || state.snapshot?.isOnline != true) return
-        val target = state.snapshot?.entries?.filterIsInstance<GoatBotEntry.User>()
-            ?.firstOrNull { it.id == entryId } ?: return
-        val trimmed = target.text.trim()
-        if (trimmed.isEmpty()) return
-        // A message still in the outbox is tried again under its own request id, so the host cannot take it twice.
-        if (GoatBotQueueCalls.isOnThisPhone(entryId) && queueCalls != null) return onQueue(entryId, queueCalls.retry) { pullRefresh() }
-        edit { it.copy(isSending = true, actionErrorMessage = null) }
-        viewModelScope.launch {
-            try {
-                writeMutex.withLock {
-                    when (val result = service.sendMessage(trimmed)) {
-                        is M4CResult.Failure -> edit { it.copy(actionErrorMessage = result.error.message) }
-                        is M4CResult.Success -> {
-                            discardedEntryIds.add(entryId)
-                            applySnapshot(result.value)
-                        }
-                    }
-                }
-            } finally {
-                edit { it.copy(isSending = false) }
-            }
-        }
-    }
+    fun retryMessage(entryId: String) = waitingMessages.retry(entryId)
 
-    /** Moves a failed/queued user message back into the composer for editing (`GoatBotUserBubble` Edit parity). */
-    fun editFailedMessage(entryId: String) {
-        val state = _uiState.value
-        val target = state.snapshot?.entries?.filterIsInstance<GoatBotEntry.User>()
-            ?.firstOrNull { it.id == entryId && it.canReturnToComposer } ?: return
-        if (state.composerText.isNotBlank() || state.attachments.isNotEmpty()) {
-            edit { it.copy(draftOccupiedAlertVisible = true) }
-            return
-        }
-        withdraw(target) {
-            discardedEntryIds.add(entryId)
-            edit { it.copy(composerText = ComposerContextDisplay.forDraft(target.text), actionErrorMessage = null) }
-        }
-    }
+    fun editFailedMessage(entryId: String) = waitingMessages.edit(entryId)
 
-    /** Discards a failed/queued user message from the transcript (`GoatBotUserBubble` Discard parity). */
-    fun discardMessage(entryId: String) {
-        val target = _uiState.value.snapshot?.entries?.firstOrNull { it.id == entryId } as? GoatBotEntry.User
-        withdraw(target) { if (discardedEntryIds.add(entryId)) edit { it } }
-    }
+    fun cancelQueuedEdit() = waitingMessages.cancelEdit()
 
-    /** Takes a waiting message out of its queue before [then]. It stays on screen when that fails, because it will go out. */
-    private fun withdraw(target: GoatBotEntry.User?, then: () -> Unit) {
-        val waits = target != null && (target.delivery == GoatBotDelivery.QUEUED || GoatBotQueueCalls.isOnThisPhone(target.id))
-        if (waits && queueCalls != null) onQueue(target!!.id, queueCalls.cancel, then) else then()
-    }
-
-    private fun onQueue(entryId: String, call: suspend (threadId: String, entryId: String) -> CoreActionResult, then: () -> Unit) {
-        val snap = _uiState.value.snapshot ?: return
-        val threadId = HostScopedThreadId.format(snap.environmentId, snap.activeThreadId ?: return)
-        viewModelScope.launch {
-            val failure = GoatBotQueueCalls.failure(call(threadId, entryId))
-            if (failure == null) then() else showActionError(failure)
-        }
-    }
+    fun discardMessage(entryId: String) = waitingMessages.discard(entryId)
 
     /** Quotes a message into the composer as a Markdown blockquote without clobbering typed text (`B18-BOT-03`). */
     fun quoteMessage(text: String) {

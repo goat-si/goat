@@ -603,7 +603,9 @@ enum class GoatBotComposerMenuAction(
 /** Resolves available `+` menu actions per RN availability rules (`GoatBotComposerMenu.tsx:37-82`). */
 object GoatBotComposerMenuResolver {
     fun actions(snapshot: GoatBotFullSnapshot?): List<GoatBotComposerMenuAction> {
-        if (snapshot == null || !snapshot.isOnline) return emptyList()
+        if (snapshot == null) return emptyList()
+        val writesOffline = !snapshot.isOnline && snapshot.keepsUnsent("", 0)
+        if (!snapshot.isOnline && !writesOffline) return emptyList()
         return buildList {
             if (snapshot.attachmentsSupported) {
                 add(GoatBotComposerMenuAction.PHOTO_LIBRARY)
@@ -612,6 +614,7 @@ object GoatBotComposerMenuResolver {
                     add(GoatBotComposerMenuAction.CHOOSE_FILES)
                 }
             }
+            if (writesOffline) return@buildList
             add(GoatBotComposerMenuAction.NEW_ROUTINE)
             if (snapshot.canResetSession) {
                 add(GoatBotComposerMenuAction.RESET_SESSION)

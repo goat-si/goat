@@ -8,4 +8,6 @@
     <string name="b25_bots_search_clear">ボットの検索を消去</string>
     <string name="b25_bots_search_none">一致するボットはありません。</string>
     <string name="b25_bot_mode_direct_only">権限モードを変更するには、このコンピュータに直接接続してください。</string>
+    <string name="b25_bot_editing_queued">待機中のメッセージを編集中</string>
+    <string name="b25_bot_editing_cancel">キャンセル</string>
 </resources>

@@ -311,8 +311,8 @@ private fun GoatBotComposerBarContent(
     val availableModels = slice.availableModels
     val hasModelPicker = selectedModel != null && availableModels.isNotEmpty()
     val showModelChip = selectedModel != null
-    val showPlusButton = slice.composerMenuActions.isNotEmpty() ||
-        (!canSend && slice.attachmentsSupported)
+    val showPlusButton = !slice.editsQueued &&
+        (slice.composerMenuActions.isNotEmpty() || (!canSend && slice.attachmentsSupported))
     val stopLabel = if (slice.isStoppingRun) {
         "Stopping ${slice.botName}'s current turn"
     } else {
@@ -360,10 +360,11 @@ private fun GoatBotComposerBarContent(
         val hasDraft = slice.composerText.isNotBlank() || slice.attachments.isNotEmpty()
         val dictationActive = voiceTranscriber != null &&
             isGoatBotDictationActive(slice.environmentId, slice.activeThreadId)
-        val onPasteImages = ingestPastedUris.takeIf { canSend && slice.attachmentsSupported && !dictationActive }
+        val onPasteImages = ingestPastedUris.takeIf { slice.canAttach && !dictationActive }
         val hasExtras = slice.attachments.isNotEmpty() || triggers.targetBot != null
         BotTypedApprovalHint(typedApproval.word(slice.composerText, hasExtras))
         slice.followUpMode?.let { GoatBotFollowUpModeRow(it, viewModel::selectFollowUpMode) }
+        if (slice.editsQueued) GoatBotQueuedEditRow(viewModel::cancelQueuedEdit)
 
         GoatComposerCapsule(
             modifier = Modifier.fillMaxWidth(),
@@ -375,7 +376,7 @@ private fun GoatBotComposerBarContent(
                         actions = slice.composerMenuActions.filter {
                             it != GoatBotComposerMenuAction.TAKE_PHOTO || Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
                         },
-                        disabled = !canSend,
+                        disabled = !canSend && !slice.canAttach,
                         onAction = { action ->
                             when (action) {
                                 GoatBotComposerMenuAction.PHOTO_LIBRARY -> {

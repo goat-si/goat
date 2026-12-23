@@ -460,7 +460,7 @@ internal class LiveGoatBotFullService(
             librarySupported = cachedLibrarySupported,
             libraryTruncated = cachedLibraryTruncated,
             memoryNotes = cachedNotes,
-            attachmentsSupported = rawTid != null && hasDirectHub,
+            attachmentsSupported = rawTid != null && (hasDirectHub || (!route.isRemoteHub && transport != null && uploader != null)),
             canResetSession = rawTid != null && canRelay,
             canResetBotMemory = canRelay,
             activeRunId = activeRunId,

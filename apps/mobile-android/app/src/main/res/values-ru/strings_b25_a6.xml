@@ -8,4 +8,6 @@
     <string name="b25_bots_search_clear">Очистить поиск ботов</string>
     <string name="b25_bots_search_none">Нет ботов, соответствующих запросу.</string>
     <string name="b25_bot_mode_direct_only">Чтобы изменить режим разрешений, подключитесь к этому компьютеру напрямую.</string>
+    <string name="b25_bot_editing_queued">Изменение сообщения в очереди</string>
+    <string name="b25_bot_editing_cancel">Отмена</string>
 </resources>

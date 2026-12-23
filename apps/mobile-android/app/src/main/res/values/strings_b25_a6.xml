@@ -8,4 +8,6 @@
     <string name="b25_bots_search_clear">Clear bot search</string>
     <string name="b25_bots_search_none">No bots match your search.</string>
     <string name="b25_bot_mode_direct_only">Connect to this computer directly to change the permission mode.</string>
+    <string name="b25_bot_editing_queued">Editing a queued message</string>
+    <string name="b25_bot_editing_cancel">Cancel</string>
 </resources>

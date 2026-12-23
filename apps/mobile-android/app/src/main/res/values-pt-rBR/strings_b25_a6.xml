@@ -8,4 +8,6 @@
     <string name="b25_bots_search_clear">Limpar pesquisa de bots</string>
     <string name="b25_bots_search_none">Nenhum bot corresponde à pesquisa.</string>
     <string name="b25_bot_mode_direct_only">Conecte-se diretamente a este computador para mudar o modo de permissão.</string>
+    <string name="b25_bot_editing_queued">Editando uma mensagem na fila</string>
+    <string name="b25_bot_editing_cancel">Cancelar</string>
 </resources>

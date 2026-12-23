@@ -8,4 +8,6 @@
     <string name="b25_bots_search_clear">Effacer la recherche de bots</string>
     <string name="b25_bots_search_none">Aucun bot ne correspond à votre recherche.</string>
     <string name="b25_bot_mode_direct_only">Connectez-vous directement à cet ordinateur pour changer le mode d’autorisation.</string>
+    <string name="b25_bot_editing_queued">Modification d’un message en attente</string>
+    <string name="b25_bot_editing_cancel">Annuler</string>
 </resources>

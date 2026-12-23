@@ -834,7 +834,7 @@ class Beta22BotsAndNotesTest {
         fun row(id: String, delivery: GoatBotDelivery, files: List<GoatBotUserAttachment> = emptyList()) =
             GoatBotEntry.User(id, "Hi", 1L, delivery, attachments = files).canReturnToComposer
         assertTrue(row("outbox-1", GoatBotDelivery.QUEUED) && row("m1", GoatBotDelivery.FAILED))
-        assertFalse("The phone does not know the files of a message the host holds", row("inp-1", GoatBotDelivery.QUEUED))
+        assertTrue("The host changes the text of a message it holds and keeps its files", row("inp-1", GoatBotDelivery.QUEUED, listOf(file)))
         assertFalse(row("outbox-1", GoatBotDelivery.QUEUED, listOf(file)) || row("m1", GoatBotDelivery.FAILED, listOf(file)))
     }
 

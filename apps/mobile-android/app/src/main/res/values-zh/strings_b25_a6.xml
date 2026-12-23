@@ -8,4 +8,6 @@
     <string name="b25_bots_search_clear">清除机器人搜索</string>
     <string name="b25_bots_search_none">没有匹配的机器人。</string>
     <string name="b25_bot_mode_direct_only">要更改权限模式，请直接连接到这台电脑。</string>
+    <string name="b25_bot_editing_queued">正在编辑排队的消息</string>
+    <string name="b25_bot_editing_cancel">取消</string>
 </resources>
