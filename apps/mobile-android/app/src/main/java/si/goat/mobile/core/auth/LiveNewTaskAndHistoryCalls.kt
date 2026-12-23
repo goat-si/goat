@@ -151,7 +151,7 @@ internal class LiveNewTaskAndHistoryCalls(
     }
 
     val newTaskCatalog: StateFlow<NewTaskCatalog> = combine(
-        runtime.workspaceFlow, runtime.frames.projectsVersion, runtime.newTaskCatalogFlow, lastProjectFlow, 
+        runtime.workspaceFlow, runtime.frames.projectsVersion, runtime.newTaskCatalogFlow, lastProjectFlow,
         combine(fleetProjectsVersion, defaults.version, runtime.frames.usageAndCatalog.providersVersion.onEach { NewTaskModelLists.changed() }) { a, b, _ -> a + b },
     ) { workspace, _, runtimeCatalog, lastProject, _ ->
         buildNewTaskCatalog(workspace, runtimeCatalog, lastProject)

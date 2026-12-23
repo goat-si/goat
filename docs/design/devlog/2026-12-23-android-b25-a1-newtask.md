@@ -46,7 +46,6 @@ the composer token audit. All were confirmed in the code and by tests that faile
 - **Create branch** follows web: only for a Local draft on a paired computer, from the commit checked out there. A new worktree only
   chooses its base, and a relayed machine keeps its checkout.
 - **Pasted images** are read and shrunk off the main thread, and Send waits for them.
-
 - **"Add existing folder" needs a folder path.** A bare title would make a new project there.
 
 ## Known limits
@@ -70,7 +69,8 @@ the host refuses. `Beta25NewTaskPartsTest` has the parts.
 - `Beta24NewTaskDefaultMachineTest`: its fake models now describe their effort, as every host model does. An undescribed effort is no
   longer sent.
 - `AndroidTF5EWireAndWave11FTest`: the same change to its fake model.
-- Red after the first review: the eight new or extended tests failed 8 of 8 before their fixes.
+- Red after the first review: the eight new or extended tests failed 8 of 8 before their fixes. One of them first failed on a wrong machine
+  name, so it was run again with the old rule put back, and failed because "Add project" was on.
 - Full `:app:testPreviewDebugUnitTest` (JDK 17, one worker): 4036 tests, 0 failures, 13 skipped.
 - `check-native-mobile-ratchets.ts` 0 / 0 and `check-discipline.ts a609bec603 HEAD` 0 findings. The longest owned production file has
   790 lines.

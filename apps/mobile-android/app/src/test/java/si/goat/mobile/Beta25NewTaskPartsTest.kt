@@ -196,7 +196,7 @@ class Beta25NewTaskPartsTest {
         reading.countDown()
         added.await()
         val deadline = System.nanoTime() + 10_000_000_000L
-        while (!mayBeSent() && System.nanoTime() < deadline) Thread.sleep(5)
+        while (!mayBeSent() && System.nanoTime() < deadline) Thread.yield()
         assertTrue(mayBeSent())
         assertEquals(listOf("a.jpg"), store.get("r").attachments.map { it.name })
     }

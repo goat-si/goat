@@ -55,7 +55,7 @@ internal class Beta25TestScreen(content: @Composable () -> Unit) {
     /** Bounded: a debounce and work on a background dispatcher finish between frames. */
     fun settleUntil(done: () -> Boolean): Boolean {
         val deadline = System.nanoTime() + 10_000_000_000L
-        while (!done() && System.nanoTime() < deadline) { settle(); Thread.sleep(5) }
+        while (!done() && System.nanoTime() < deadline) { settle(); Thread.yield() }
         settle()
         return done()
     }
