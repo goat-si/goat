@@ -38,7 +38,14 @@ data class BotFaceInput(
     val away: Boolean = false,
     /** Since when the bot works, which decides between two bots that work. */
     val workingSinceMs: Long? = null,
-)
+) {
+    /** When the newest failure here happened. It tells one failure from the next. */
+    val failedAtMs: Long?
+        get() = listOfNotNull(
+            shell?.takeIf { it.status == ThreadFaceFacts.FAILED }?.runCompletedAtMs,
+            tasks?.takeIf { it.ended == BotFaceTaskOutcome.FAILED }?.endedAtMs,
+        ).maxOrNull()
+}
 
 /** What a face shows, how long it must stay, and when to ask again with no new data (`FfiBotFaceTrack`). */
 data class BotFaceTrack(val shown: BotFaceState, val lockedUntilMs: Long, val wakeAtMs: Long?)

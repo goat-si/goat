@@ -99,6 +99,21 @@ class BotFaceStatesTest {
         assertEquals(BotFaceTasks(active = 1), tasks(asks.copy(needsAttention = false)))
     }
 
+    @Test fun aWorkerThatJustEndedKeepsItsBotAwake() {
+        val old = card("session", "idle", "createdAt" to "2026-12-23T01:00:00.000Z")
+        val running = card("child", "running", "parent" to JSONObject().put("threadId", "session").put("via", "delegate_task"))
+        val ended = LiveGoatCoreClientCardsPolicy.applyThreadEventToCard(running, false, null, atMs + 1_000, atMs + 1_000)
+        assertEquals(atMs + 1_000, botFaceInput(old, listOf(ended), 0).shell?.createdAtMs)
+    }
+
+    @Test fun aFailureIsKnownByItsTime() {
+        val shell = BotFaceShell("failed", runCompletedAtMs = 5)
+        val tasks = BotFaceTasks(ended = BotFaceTaskOutcome.FAILED, endedAtMs = 9)
+        assertEquals(5L, BotFaceInput(shell = shell).failedAtMs)
+        assertEquals(9L, BotFaceInput(shell = shell, tasks = tasks).failedAtMs)
+        assertNull(BotFaceInput(shell = shell.copy(status = "completed"), tasks = tasks.copy(ended = BotFaceTaskOutcome.COMPLETED)).failedAtMs)
+    }
+
     @Test fun aWorkerOnAnotherComputerCounts() {
         val json = JSONObject().put("id", "remote").put("title", "remote").put("status", "failed").put("updatedAt", at)
             .put("launchedBy", JSONObject().put("threadId", "session").put("environmentId", "node-1").put("via", "delegate_task"))

@@ -21,6 +21,8 @@ internal data class BotFaceWish(
     val sinceMs: Long?,
     /** On screen, in the open tab, in the foreground, with animations on. */
     val canMove: Boolean,
+    /** When the newest failure happened, null when there is none or its time is not known. */
+    val failedAtMs: Long? = null,
 )
 
 /**
@@ -46,9 +48,11 @@ internal class BotFaceMotion(
         private set
     val picture = BotFacePicture()
 
-    /** The failed face has shaken its head, which it does once for a failure. */
-    var hasShaken by mutableStateOf(false)
-        private set
+    /** The failure this face has shaken its head for ([BotFaceWish.failedAtMs]). It does so once for each. */
+    private var shakenFor: Long? = null
+
+    /** The failure on screen had its shake. One without a time is taken for the same. */
+    val hasShaken: Boolean get() = shakenFor != null && (wish?.failedAtMs ?: shakenFor) == shakenFor
 
     /** A failed face stays as its shake left it, with its head down. The still picture of the state holds the head up. */
     var showsLastPicture by mutableStateOf(false)
@@ -76,14 +80,17 @@ internal class BotFaceMotion(
     fun update(next: BotFaceWish) {
         val last = wish
         if (next == last) return
+        // While the face stays failed, a new time is news about the same failure. A new run would have shown in between.
+        if (hasShaken && last?.state == BotFaceState.FAILED && next.state == BotFaceState.FAILED) shakenFor = next.failedAtMs ?: shakenFor
+        // Without times, work is what separates two failures.
+        val isAtWork = next.state == BotFaceState.WORKING || next.state == BotFaceState.READING
+        if (isAtWork && shakenFor == UNKNOWN_TIME) shakenFor = null
         wish = next
         if (next.sizeDp != last?.sizeDp) {
             rule = sizeRule(next.sizeDp)
             input { setSize(next.sizeDp) }
         }
         if (next.state != last?.state) {
-            // The same failure after a lost connection, or on a face that came back, is no new one.
-            if (next.state != BotFaceState.FAILED && next.state != BotFaceState.CONNECTING) hasShaken = false
             showsLastPicture = false
             input { setState(next.state) }
         }
@@ -203,10 +210,12 @@ internal class BotFaceMotion(
         val step = engine.step(passed.toDouble() / NANOS_PER_MS)
         step.frame?.let(::show)
         isResting = step.nextWakeMs > 0
-        if (step.nextWakeMs >= SETTLED_MS && wish?.state == BotFaceState.FAILED && !hasShaken) {
-            hasShaken = true
-            showsLastPicture = true
-            if (lastTouch == NEVER) ask()
+        val wish = wish
+        if (wish?.state == BotFaceState.FAILED) {
+            val isOver = step.nextWakeMs >= SETTLED_MS && !hasShaken
+            if (isOver) shakenFor = wish.failedAtMs ?: UNKNOWN_TIME
+            if (hasShaken) showsLastPicture = true
+            if (isOver && lastTouch == NEVER) ask()
         }
         return ceil(step.nextWakeMs).toLong()
     }
@@ -248,11 +257,12 @@ internal class BotFaceMotion(
     private class Look(val x: Float, val y: Float, val untilNanos: Long)
 
     companion object {
-        /** Keeps whether the failed face has shaken its head. */
-        fun saver(create: () -> BotFaceMotion): Saver<BotFaceMotion, Boolean> =
-            Saver(save = { it.hasShaken }, restore = { shaken -> create().also { it.hasShaken = shaken } })
+        /** Keeps for which failure the face has shaken its head. */
+        fun saver(create: () -> BotFaceMotion): Saver<BotFaceMotion, Long> =
+            Saver(save = { it.shakenFor }, restore = { failure -> create().also { it.shakenFor = failure } })
 
         private const val NEVER = Long.MIN_VALUE
+        private const val UNKNOWN_TIME = 0L
         private const val NANOS_PER_MS = 1_000_000L
         private const val NANOS_PER_SECOND = 1_000_000_000L
 

@@ -48,14 +48,15 @@ internal fun BotFace(
     modifier: Modifier = Modifier,
     sinceMs: Long? = null,
     cues: BotFaceCues? = null,
+    failedAtMs: Long? = null,
     overlay: DrawScope.(headInFaceUnits: android.graphics.RectF) -> Unit = {},
 ) {
     val still = remember(look.rig, state) { BotFaceLibrary.rest(look.rig, state) } ?: return
     val paint = remember(look, size) {
         BotFacePaint(look, size.value, checkNotNull(BotFaceLibrary.rest(look.rig, BotFaceState.IDLE)).bounds())
     }
-    // Saved, so a failed row that scrolls away and comes back does not shake its head again. It also outlives a time in
-    // which the face holds still because its computer is away.
+    // Saved, so a row that scrolls away and comes back knows for which failure it has shaken its head. It also outlives a
+    // time in which the face holds still because its computer is away.
     val motion = rememberSaveable(look.rig, seed, saver = BotFaceMotion.saver { BotFaceMotion(look.rig, seed) }) {
         BotFaceMotion(look.rig, seed)
     }
@@ -66,7 +67,7 @@ internal fun BotFace(
         }
         return
     }
-    MovingFace(motion, still, paint, state, size, place, modifier, sinceMs, cues, overlay)
+    MovingFace(motion, still, paint, state, size, place, modifier, sinceMs, cues, failedAtMs, overlay)
 }
 
 @Composable
@@ -80,6 +81,7 @@ internal fun MovingFace(
     modifier: Modifier = Modifier,
     sinceMs: Long? = null,
     cues: BotFaceCues? = null,
+    failedAtMs: Long? = null,
     overlay: DrawScope.(headInFaceUnits: android.graphics.RectF) -> Unit = {},
 ) {
     // A hidden tab, a page under another one and the background all hold their lifecycle below RESUMED.
@@ -88,7 +90,7 @@ internal fun MovingFace(
     var isOnScreen by remember { mutableStateOf(false) }
     val canMove = isOnScreen && !reduceMotion && lifecycle.isAtLeast(Lifecycle.State.RESUMED)
 
-    SideEffect { motion.update(BotFaceWish(state, size.value, place, sinceMs, canMove)) }
+    SideEffect { motion.update(BotFaceWish(state, size.value, place, sinceMs, canMove, failedAtMs)) }
     DisposableEffect(motion, cues) {
         cues?.face = motion
         onDispose { if (cues?.face === motion) cues.face = null }

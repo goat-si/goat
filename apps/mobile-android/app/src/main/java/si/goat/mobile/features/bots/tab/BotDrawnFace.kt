@@ -35,7 +35,7 @@ internal fun BotDrawnFace(
     cues: BotFaceCues? = null,
 ) = BotDrawnFace(
     shape, accent, size, seed, rememberBotFaceState(input), if (input.away) BotFacePlace.STILL else place,
-    modifier, input.workingSinceMs, cues,
+    modifier, input.workingSinceMs, cues, input.failedAtMs,
 )
 
 /** A face in a state the screen chooses. */
@@ -50,6 +50,7 @@ internal fun BotDrawnFace(
     modifier: Modifier = Modifier,
     sinceMs: Long? = null,
     cues: BotFaceCues? = null,
+    failedAtMs: Long? = null,
 ) {
     val colors = GoatTheme.colors
     val needsYou = state == BotFaceState.WAITING
@@ -59,7 +60,7 @@ internal fun BotDrawnFace(
         return
     }
     val look = remember(shape, accent, colors) { BotFaceLook(shape, accent, colors.foreground, colors.screen, colors.isDark) }
-    BotFace(look, seed, state, size, place, modifier, sinceMs, cues) { head ->
+    BotFace(look, seed, state, size, place, modifier, sinceMs, cues, failedAtMs) { head ->
         if (!needsYou) return@BotFace
         val unit = this.size.width / BotFacePaint.BOX
         needsYouDot(size, colors.attention, colors.screen, Offset((head.right - BotFacePaint.BOX_START) * unit, (head.top - BotFacePaint.BOX_START) * unit))

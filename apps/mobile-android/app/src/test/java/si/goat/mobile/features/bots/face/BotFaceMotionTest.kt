@@ -33,7 +33,8 @@ class BotFaceMotionTest {
 
     private fun wish(
         state: BotFaceState = BotFaceState.IDLE, sizeDp: Float = 96f, place: BotFacePlace = BotFacePlace.HERO, canMove: Boolean = true,
-    ) = BotFaceWish(state, sizeDp, place, sinceMs = null, canMove = canMove)
+        failedAtMs: Long? = null,
+    ) = BotFaceWish(state, sizeDp, place, sinceMs = null, canMove = canMove, failedAtMs = failedAtMs)
 
     private fun TestScope.start(motion: BotFaceMotion) {
         clock = backgroundScope.launch(screen) { motion.run() }
@@ -213,19 +214,61 @@ class BotFaceMotionTest {
         assertEquals(1, engines.live.size)
     }
 
-    @Test fun aLostConnectionIsNoNewFailure() = runTest {
-        val failed = wish(BotFaceState.FAILED, 34f, BotFacePlace.LIST)
-        val row = motion()
-        row.update(failed)
+    private fun row(state: BotFaceState, failedAtMs: Long? = null) = wish(state, 34f, BotFacePlace.LIST, failedAtMs = failedAtMs)
+
+    /** A row that has shaken its head for the failure at [failedAtMs]. */
+    private fun TestScope.shakenRow(failedAtMs: Long): BotFaceMotion = motion().also { row ->
+        row.update(row(BotFaceState.FAILED, failedAtMs))
         start(row)
         engines.live.single().restMs = 3_600_000.0
         repeat(4) { tick(16_666_667) }
+        assertTrue(engines.live.isEmpty())
+    }
+
+    @Test fun aLostConnectionIsNoNewFailure() = runTest {
+        val row = shakenRow(failedAtMs = 5)
         assertTrue(row.showsLastPicture)
-        row.update(wish(BotFaceState.CONNECTING, 34f, BotFacePlace.LIST))
+        row.update(row(BotFaceState.CONNECTING))
         assertFalse("the head comes up to connect", row.showsLastPicture)
-        row.update(failed)
+        row.update(row(BotFaceState.FAILED, 5))
         assertTrue(engines.live.isEmpty())
         assertFalse("the last picture is the connecting one", row.showsLastPicture)
+    }
+
+    @Test fun aComputerThatComesBackWithTheSameFailureIsNoNews() = runTest {
+        val row = shakenRow(failedAtMs = 5)
+        // Away, the face is a still one. Back, the state it had there shows for a moment.
+        row.leave()
+        row.update(row(BotFaceState.IDLE, 5))
+        row.update(row(BotFaceState.FAILED, 5))
+        assertTrue(engines.live.isEmpty())
+    }
+
+    @Test fun aFailureThatHappenedMeanwhileShakes() = runTest {
+        val row = shakenRow(failedAtMs = 5)
+        row.update(row(BotFaceState.CONNECTING))
+        row.update(row(BotFaceState.FAILED, 9))
+        assertEquals(BotFaceState.FAILED, engines.live.single().face)
+    }
+
+    @Test fun newsAboutTheSameFailureDoesNotShake() = runTest {
+        val row = shakenRow(failedAtMs = 5)
+        row.update(row(BotFaceState.FAILED, 7))
+        assertTrue(engines.live.isEmpty())
+        assertTrue(row.showsLastPicture)
+    }
+
+    @Test fun aTouchLeavesTheHeadOfAFailedFaceDown() = runTest {
+        val saver = BotFaceMotion.saver { motion() }
+        val back = checkNotNull(saver.restore(5))
+        back.update(wish(BotFaceState.FAILED, failedAtMs = 5))
+        assertFalse(back.showsLastPicture)
+        back.tap()
+        start(back)
+        engines.live.single().restMs = 3_600_000.0
+        repeat(200) { tick(16_666_667) }
+        assertTrue(engines.live.isEmpty())
+        assertTrue(back.showsLastPicture)
     }
 
     @Test fun aLookOutlivesTheEngineThatWasAskedForIt() = runTest {
@@ -261,7 +304,7 @@ class BotFaceMotionTest {
         failed.update(wish(BotFaceState.FAILED, 34f, BotFacePlace.LIST, canMove = false))
         failed.update(wish(BotFaceState.FAILED, 34f, BotFacePlace.LIST))
         assertTrue(engines.live.isEmpty())
-        failed.update(wish(BotFaceState.IDLE, 34f, BotFacePlace.LIST))
+        failed.update(wish(BotFaceState.WORKING, 34f, BotFacePlace.LIST))
         assertFalse(failed.hasShaken)
         failed.update(wish(BotFaceState.FAILED, 34f, BotFacePlace.LIST))
         assertEquals("failed", engines.live.single().seed)

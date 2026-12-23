@@ -56,6 +56,8 @@ internal fun botFaceInput(card: ThreadSummary?, workers: List<ThreadSummary>, wa
     val status = card?.faceStatus
     val hasEnded = status == ThreadFaceFacts.FAILED || status == ThreadFaceFacts.COMPLETED
     val tasks = botFaceTasks(workers)
+    // A run that just ended is a sign of life, although nobody knows yet how it ended.
+    val lastSignMs = workers.filter { it.isAheadOfItsCard }.maxOfOrNull { it.updatedEpochMs }
     return BotFaceInput(
         unansweredSinceMs = if (status == ThreadFaceFacts.QUEUED) card.face?.userMessageAtMs ?: card.updatedEpochMs else null,
         waitingCount = waitingCount,
@@ -66,7 +68,7 @@ internal fun botFaceInput(card: ThreadSummary?, workers: List<ThreadSummary>, wa
                 asksPerson = it.needsAttention,
                 runCompletedAtMs = if (hasEnded) it.face?.runCompletedAtMs ?: it.updatedEpochMs else null,
                 userMessageAtMs = it.face?.userMessageAtMs,
-                createdAtMs = it.face?.createdAtMs ?: it.updatedEpochMs.takeIf { at -> at > 0 },
+                createdAtMs = listOfNotNull(it.face?.createdAtMs ?: it.updatedEpochMs.takeIf { at -> at > 0 }, lastSignMs).maxOrNull(),
             )
         },
         tasks = tasks,
