@@ -91,7 +91,7 @@ object GoatBotEmptyStateResolver {
                 detail = state.loadState.message.takeIf { it.isNotBlank() },
             )
         }
-        if (availability == GoatBotAvailability.ERROR) {
+        if (availability == GoatBotAvailability.ERROR || snapshot?.historyFailed == true) {
             return GoatBotEmptyState.Error(
                 headline = GoatBotEmptyCopy.historyFailure(name),
                 detail = null,

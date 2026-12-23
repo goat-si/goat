@@ -5,7 +5,7 @@ import { environmentThreadDetails } from "../../state/threads";
 import {
   subagentGroupSummary,
   summarizeSubagentStatuses,
-} from "@goat2/client-runtime/state/subagent-display";
+} from "@goat2/client/runtime/state/subagentDisplay";
 import { memo, use, useState } from "react";
 import ChatMarkdown from "../ChatMarkdown";
 import { ChevronDownIcon } from "~/components/solar";

@@ -804,6 +804,8 @@ val isolatedComposeRobolectricPatterns = listOf(
     "si.goat.mobile.Beta23PrPerfSettingsTest",
     "si.goat.mobile.Beta23ThreadsTopCollapseParityTest",
     "si.goat.mobile.Beta24PushNotesPairingRemoteBranchTest",
+    "si.goat.mobile.Beta25IntegrationWiringTest",
+    "si.goat.mobile.Beta25LiveVoiceWebRTCTest",
     "si.goat.mobile.features.devtools.diff.Beta18DiffLiveSubsWidgetVisTest",
     "si.goat.mobile.features.liveview.Beta18DevicePreviewTest",
     "si.goat.mobile.features.voiceinput.Beta18LiveVoiceV2Test",

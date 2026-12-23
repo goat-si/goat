@@ -101,7 +101,7 @@ describe("ratchets scope & AST analyzer", () => {
     expect(isBudgetedFile("apps/web/src/components/chat/MessagesTimeline.tsx")).toBe(false);
     // The lifted GOAT 1 package files (formerly packages/v1/<pkg>) frozen in scripts/lifted-v1-package-files.json stay
     // outside the budget; a new or split file in those packages is budgeted.
-    for (const pkg of ["contracts", "shared", "client-runtime", "pen-protocol"]) {
+    for (const pkg of ["contracts", "shared", "pen-protocol"]) {
       const listed = [...LIFTED_V1_PACKAGE_FILES].find((file) => file.startsWith(`packages/${pkg}/`));
       expect(listed).toBeDefined();
       expect(isBudgetedFile(listed ?? "")).toBe(false);

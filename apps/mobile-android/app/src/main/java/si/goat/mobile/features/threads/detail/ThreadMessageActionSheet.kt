@@ -111,7 +111,7 @@ internal data class ThreadMessageActionTarget(
 
 /** A user message without the parts that are meant for the agent. */
 internal fun userMessageActionTarget(key: String, item: ThreadFeedItem, runId: String?) = ThreadMessageActionTarget(
-    key = key, item = item, isUser = true, rawMarkdown = ComposerContextDisplay.forCopy(item.body), runId = runId,
+    key = key, item = item, isUser = true, rawMarkdown = ComposerContextDisplay.forReading(item.body), runId = runId,
     editText = ComposerContextDisplay.forDraft(item.body),
 )
 

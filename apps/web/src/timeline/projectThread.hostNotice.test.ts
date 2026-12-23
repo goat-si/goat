@@ -2,7 +2,7 @@
 import { expect, it } from "vitest";
 import { line } from "../host/fakeHost.ts";
 import type { LogLine } from "../host/wire.ts";
-import { projectGoat2Thread } from "./projectThread.ts";
+import { projectGoat2Thread } from "./testing/projectGoat2Thread.ts";
 
 const notified = (seq: number, kind: "result" | "notice", text: string): LogLine =>
   line(seq, "2026-12-22T10:00:00.000Z", { type: "user.notified", runId: null, kind, text, source: "fixed" });

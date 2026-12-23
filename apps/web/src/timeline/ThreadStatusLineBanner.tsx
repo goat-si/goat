@@ -1,6 +1,6 @@
 import { useState, useSyncExternalStore, type ReactNode } from "react";
 import { ProviderInstanceId, RunId } from "@goat2/contracts";
-import { effectiveSnoozed } from "@goat2/client-runtime/state/thread-settled";
+import { effectiveSnoozed } from "@goat2/client/runtime/state/threadSettled";
 import { isThreadWokeUnseen, snoozeWakeLabel } from "@goat2/client/snooze-presets";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client.ts";

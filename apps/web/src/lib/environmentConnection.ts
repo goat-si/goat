@@ -25,12 +25,6 @@ export type ConnectionProfile =
   | { readonly _tag: "BearerConnectionProfile"; readonly authorization: string }
   | { readonly _tag: "SshConnectionProfile"; readonly target: DesktopSshEnvironmentTarget };
 
-export interface ConnectionRoute {
-  readonly target: ConnectionTarget;
-  readonly profile: Option.Option<ConnectionProfile>;
-  readonly enabled: boolean;
-}
-
 export interface ConnectionCatalogEntry {
   readonly target: ConnectionTarget;
   readonly profile: Option.Option<ConnectionProfile>;
@@ -53,29 +47,4 @@ export function connectionStatusTitle(connection: EnvironmentConnectionPresentat
 
 export function connectionStatusText(connection: EnvironmentConnectionPresentation): string {
   return connectionStatusTitle(connection);
-}
-
-/** The primary target has no alternate routes in GOAT 2. */
-export function connectionRoutes(_entry: ConnectionCatalogEntry): ReadonlyArray<ConnectionRoute> {
-  return [];
-}
-
-export function usableRoutes(_entry: ConnectionCatalogEntry): ReadonlyArray<ConnectionRoute> {
-  return [];
-}
-
-export function connectionRouteId(target: ConnectionTarget): string {
-  return target._tag + ":" + target.label;
-}
-
-export function connectionRouteKind(_route: ConnectionRoute): "primary" | "relay" | "ssh" | "hub-proxy" {
-  return "primary";
-}
-
-export function connectionRouteLabel(route: ConnectionRoute): string {
-  return route.target.label;
-}
-
-export function penRouteOwner(_connectionId: unknown): string | null {
-  return null;
 }

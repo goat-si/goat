@@ -1,6 +1,6 @@
 import type { GitReviewScope } from "~/lib/reviewScopes.ts";
-import type { ThreadStructureVisibleTurnItem } from "@goat2/client-runtime/state/models";
-import { turnItemDetailRevision } from "@goat2/client-runtime/work-log/item-detail";
+import type { ThreadStructureVisibleTurnItem } from "@goat2/client/runtime/state/models";
+import { turnItemDetailRevision } from "@goat2/client/runtime/work-log/itemDetail";
 import { scopedThreadKey } from "@goat2/client/scoped-refs";
 import type { RunId, ScopedThreadRef, ThreadId, TurnItemId } from "@goat2/contracts";
 import { create } from "zustand";

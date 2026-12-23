@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadWebLocale, setWebLocaleForTest } from '../i18n/index.ts';
 import { workSummaryList, workSummaryPhrase, workSummaryGoat, workSummaryGoatAction, workSummaryExtra, workSummarySentence } from '../i18n/workSummary.ts';
-import { summarizeToolGroup } from '../../../../packages/client-runtime/src/work-log/presentation.ts';
+import { summarizeToolGroup } from '@goat2/client/runtime/work-log/presentation';
 
 afterEach(() => setWebLocaleForTest(null));
 describe('localized GOAT tool summaries', () => {

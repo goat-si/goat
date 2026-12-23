@@ -68,6 +68,8 @@ data class GitThreadStatusSnapshot(
     val capabilities: GitThreadCapabilities = GitThreadCapabilities(),
     val repositoryHost: String? = null,
     val repositoryName: String? = null,
+    /** A publish to GitHub that stopped half way and can be resumed. */
+    val pendingPublish: GitPublishRequest? = null,
 )
 
 /** Branch ref filter matching RN `VcsListRefsInput.refKind`. */
@@ -117,7 +119,23 @@ data class GitStackedActionRequest(
     val commitMessage: String? = null,
     val featureBranch: Boolean = false,
     val filePaths: List<String>? = null,
+    /** What the person set for a new pull request; the computer writes what is left empty. */
+    val pullRequest: GitPullRequestDraft? = null,
 )
+
+/** The fields of a new pull request (goat2_contracts git_run_action prTitle, prBody, prBaseBranch, prDraft). */
+data class GitPullRequestDraft(
+    val title: String = "",
+    val body: String = "",
+    val baseBranch: String = "",
+    val isDraft: Boolean = false,
+) {
+    companion object {
+        const val MAX_TITLE = 512
+        const val MAX_BODY = 65_536
+        const val MAX_BRANCH = 256
+    }
+}
 
 /** Outcome of `vcsActionManager.runStackedAction` (`GitRunStackedActionResult`). */
 data class GitStackedActionOutcome(

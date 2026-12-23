@@ -440,17 +440,6 @@
       ]
     },
     {
-      "tsPath": "packages/goat2-client/src/appState/historySearch.ts",
-      "rustPath": "crates/goat2-client-core/src/domains/conversation_find/wire.rs",
-      "goldenFixture": "crates/goat2-client-core/tests/fixtures/client-rules.json",
-      "goldenSections": [
-        "constants"
-      ],
-      "intentionalDiffs": [
-        "The shortest query is two characters in TypeScript and two UTF-16 units in Rust, and only Rust cuts it at 200 units."
-      ]
-    },
-    {
       "tsPath": "packages/goat2-client/src/shared/threadSort.ts",
       "rustPath": "crates/goat2-client-core/src/workspace/filters.rs",
       "goldenFixture": null,
@@ -467,57 +456,6 @@
         "artifactPin",
         "constants"
       ]
-    },
-    {
-      "tsPath": "packages/goat2-client/src/shared/pullRequestQuery.ts",
-      "rustPath": "crates/goat2-client-core/src/domains/prs/query.rs",
-      "goldenFixture": "crates/goat2-client-core/tests/fixtures/client-rules.json",
-      "goldenSections": [
-        "pullRequestQuery"
-      ],
-      "intentionalDiffs": [
-        "Rust also reads the repo: and org: scopes of apps/web pullRequestSearch.logic.ts."
-      ]
-    },
-    {
-      "tsPath": "packages/goat2-client/runtime/state/gitActions.ts",
-      "rustPath": "crates/goat2-client-core/src/domains/prs/gates.rs",
-      "goldenFixture": "crates/goat2-client-core/tests/fixtures/runtime-rules.json",
-      "goldenSections": [
-        "defaultBranchConfirmation"
-      ],
-      "intentionalDiffs": [
-        "Only the confirmation before an action on the default branch is shared; the other Rust gates have no copy in goat2-client."
-      ]
-    },
-    {
-      "tsPath": "packages/goat2-client/runtime/scheduledTasks/scheduleLabel.ts",
-      "rustPath": "crates/goat2-client-core/src/domains/bot_session/projections.rs",
-      "goldenFixture": null,
-      "intentionalDiffs": [
-        "TypeScript adds the time zone and translated words; Rust gives English without a zone."
-      ],
-      "reason": "The label texts differ on purpose."
-    },
-    {
-      "tsPath": "packages/goat2-client/src/shared/scheduledTaskRun.ts",
-      "rustPath": "crates/goat2-client-core/src/domains/bot_session/projections.rs",
-      "goldenFixture": "crates/goat2-client-core/tests/fixtures/client-rules.json",
-      "goldenSections": [
-        "runStatus"
-      ],
-      "intentionalDiffs": [
-        "Rust also trims and lowercases the status and reads succeeded as completed; TypeScript handles succeeded only for old tasks without a last run."
-      ]
-    },
-    {
-      "tsPath": "packages/goat2-client/runtime/scheduledTasks/botRoutines.ts",
-      "rustPath": "crates/goat2-client-core/src/domains/bot_session/store.rs",
-      "goldenFixture": null,
-      "intentionalDiffs": [
-        "Rust also lists the routines of a bot's other chat tabs; TypeScript lists one thread's."
-      ],
-      "reason": "The selection rule differs on purpose."
     },
     {
       "tsPath": "packages/goat2-client/src/terminalBinaryFrame.ts",
@@ -580,11 +518,6 @@
   ],
   "counterpartElsewhere": [
     {
-      "rustPath": "crates/goat2-client-core/src/indexes/card.rs",
-      "counterpart": "packages/client-runtime/src/goat2/threadRegistry.ts",
-      "reason": "card-indexes.json holds the two together while client-runtime is being retired. Drift: childCardViewEqual compares persistencePausedRunId, view_equal does not, so a child row on the phone is not told when only the persistence pause changes. The fix adds the field to ChildCard in core and to its UniFFI record in goat2-client-ffi and changes the generated Swift and Kotlin bindings."
-    },
-    {
       "rustPath": "crates/goat2-client-core/src/steer_order.rs",
       "counterpart": "packages/contracts-rs/src/steerOrder.ts",
       "reason": "The order rule lives with the contracts; steerOrderGolden.test.ts in goat2-client runs the shared vectors through it."
@@ -593,6 +526,16 @@
       "rustPath": "crates/goat2-client-core/src/composer_subagent/child_kind.rs",
       "counterpart": "apps/web/src/sidebar/cardShell.ts",
       "reason": "The subagent and launched-thread fold is app code on the web; goat2-client has no copy."
+    },
+    {
+      "rustPath": "crates/goat2-client-core/src/domains/prs/gates.rs",
+      "counterpart": "apps/web/src/forge/gitActions.logic.ts",
+      "reason": "The confirmation before an action on the default branch is app code on the web (requiresDefaultBranchConfirmation); goat2-client has no copy. native-rules.json holds the Rust answers."
+    },
+    {
+      "rustPath": "crates/goat2-client-core/src/domains/conversation_find/wire.rs",
+      "counterpart": "apps/web/src/historySearch/historySearch.ts",
+      "reason": "The history page sizes are app code on the web; goat2-client has no copy. native-rules.json holds the Rust values."
     }
   ]
 }

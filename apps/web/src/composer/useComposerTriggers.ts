@@ -11,6 +11,7 @@ import type {
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import {
   createAppChipAttrs,
+  createBotChipAttrs,
   createCapabilityChipAttrs,
   createMentionChipAttrs,
   createModelChipAttrs,
@@ -32,6 +33,7 @@ import type {
   SkillSourceKind,
 } from "./composerCatalogTypes.ts";
 import { parseMentionQuery } from "./mentionSections.ts";
+import { isTriggerAtPromptStart } from "./composerSkillSlashSources.ts";
 import { recordMentionPick } from "./mentionUsageStore.ts";
 import type {
   ComposerEditorHandle,
@@ -80,6 +82,8 @@ export interface UseComposerTriggersInput {
   readonly onForkThread?: (() => void) | undefined;
   readonly onClearSession?: (() => void) | undefined;
   readonly onOpenBoard?: (() => void) | undefined;
+  /** Bot chat: a bot picked at the start of the message becomes its recipient. Absent, every bot pick is a chip. */
+  readonly onAddressBot?: ((bot: { readonly botId: string; readonly name: string }) => void) | undefined;
   readonly onOpenComputerUseSettings?: ((settingsAction?: string) => void) | undefined;
   readonly onOpenStatusSheet?: ((snapshot: ComposerStatusSnapshot) => void) | undefined;
   readonly statusSnapshotOverride?: Partial<ComposerStatusSnapshot> | null | undefined;
@@ -141,6 +145,7 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
     onForkThread,
     onClearSession,
     onOpenBoard,
+    onAddressBot,
     onOpenComputerUseSettings,
     onOpenStatusSheet,
     statusSnapshotOverride,
@@ -308,6 +313,7 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
     onForkThread,
     onClearSession,
     onOpenBoard,
+    onAddressBot,
     onInteractionModeChange,
     onOpenComputerUseSettings,
     onOpenStatusSheet,
@@ -337,6 +343,7 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
       onForkThread,
       onClearSession,
       onOpenBoard,
+      onAddressBot,
       onInteractionModeChange,
       onOpenComputerUseSettings,
       onOpenStatusSheet,
@@ -440,6 +447,21 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
           attrs: createTabChipAttrs(item.tabId, item.title, item.url),
         });
         break;
+      case "bot": {
+        recordMentionPick(item.id, latchQuery);
+        // At the start of a bot chat's message the bot is who it goes to; anywhere else it is only named.
+        const address = stateRef.current.onAddressBot;
+        if (address && isTriggerAtPromptStart(current)) {
+          editor?.clearTrigger(current);
+          address({ botId: item.botId, name: item.label });
+          break;
+        }
+        editor?.replaceTriggerWithChip(current, {
+          type: "composer-bot",
+          attrs: createBotChipAttrs({ botId: item.botId, threadId: item.threadId, name: item.label }),
+        });
+        break;
+      }
       case "thread":
         recordMentionPick(item.id, latchQuery);
         editor?.replaceTriggerWithChip(current, {

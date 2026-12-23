@@ -17,7 +17,6 @@ State: `real` = has working code, `stub` = placeholder, `legacy` = superseded, t
 | ~~`apps/server`~~ | - | removed `5d9368c` | - | gone |
 | `packages/contracts` | TS | `@goat2/contracts`: the lifted v1 Effect Schema contracts (formerly `packages/v1/contracts`, Stage 3 PR-4) | F | real, keep until UI only needs contracts-rs |
 | `packages/shared` | TS | `@goat2/shared`: lifted v1 shared helpers (formerly `packages/v1/shared`) | F | real |
-| `packages/client-runtime` | TS | `@goat2/client-runtime`: lifted v1 client runtime used by mobile (formerly `packages/v1/client-runtime`) | F | real |
 | `packages/pen-protocol` | TS | `@goat2/pen-protocol`: Pen wire + client (formerly `packages/v1/pen-protocol`) | F | real |
 | `packages/provider-icons` | TS | Real provider marks from v1 + `ProviderChip` | F | real |
 | `packages/runtime-stamp` | TS | RuntimeStamp schema | F | real |

@@ -1,5 +1,9 @@
 package si.goat.mobile.features.prs.detail
 
+import si.goat.mobile.features.prs.ui.ProvideForgeLinks
+import si.goat.mobile.features.prs.data.PullRequestAnchorRequests
+import si.goat.mobile.features.prs.data.PullRequestAnchor
+import si.goat.mobile.features.prs.ui.pullRequestTranslator
 import androidx.compose.ui.res.stringResource
 import si.goat.mobile.R
 
@@ -84,12 +88,15 @@ internal fun GoatDestinationRegistry.registerPullRequestDetailDestinations(
 ) {
     register(GoatRouteName.PullRequest) { route ->
         val prRoute = route as GoatRoute.PullRequest
-        PullRequestDetailRouteScreen(
-            target = PullRequestTarget.of(prRoute),
-            coreClient = coreClient,
-            draftStore = draftStore,
-            reviewDrafts = reviewDrafts ?: rememberPullRequestReviewDrafts(),
-        )
+        ProvideForgeLinks(coreClient, prRoute.environmentId, prRoute.projectId) {
+            PullRequestDetailRouteScreen(
+                target = PullRequestTarget.of(prRoute),
+                ownRoute = prRoute,
+                coreClient = coreClient,
+                draftStore = draftStore,
+                reviewDrafts = reviewDrafts ?: rememberPullRequestReviewDrafts(),
+            )
+        }
     }
 }
 
@@ -103,6 +110,8 @@ fun PullRequestDetailRouteScreen(
     coreClient: GoatCoreClient,
     draftStore: ThreadDraftStore,
     reviewDrafts: PullRequestReviewDraftStore? = null,
+    /** The route as it is on the stack, with the address it was opened by. */
+    ownRoute: GoatRoute.PullRequest = PullRequestRoutes.pullRequest(target),
 ) {
     val navigator = LocalGoatNavigator.current
     val context = LocalContext.current
@@ -121,7 +130,6 @@ fun PullRequestDetailRouteScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val catalog by coreClient.newTaskCatalog.collectAsStateWithLifecycle()
     val activeTarget = state.target
-    val ownRoute = remember(target) { PullRequestRoutes.pullRequest(target) }
     LaunchedEffect(target, activeTarget, state.detail, state.environment, catalog, navigator.stack) {
         if (navigator.stack.lastOrNull()?.route != ownRoute) return@LaunchedEffect
         val fallbackTarget = when {
@@ -135,9 +143,32 @@ fun PullRequestDetailRouteScreen(
         }
         if (fallbackTarget != null && fallbackTarget != target) {
             val replacement = PullRequestRoutes.pullRequest(fallbackTarget)
-            if (navigator.canDraw(replacement)) navigator.replace(replacement)
+            if (navigator.canDraw(replacement)) {
+                PullRequestAnchorRequests.move(ownRoute, replacement)
+                navigator.replace(replacement)
+            }
         }
     }
+    val anchorRequests by PullRequestAnchorRequests.pending.collectAsStateWithLifecycle()
+    val linkAnchor = anchorRequests[ownRoute]
+    LaunchedEffect(linkAnchor, navigator.topRoute == ownRoute) {
+        if (navigator.topRoute != ownRoute) return@LaunchedEffect
+        when (linkAnchor) {
+            is PullRequestAnchor.Code -> {
+                PullRequestAnchorRequests.done(ownRoute)
+                val files = PullRequestRoutes.files(activeTarget, linkAnchor.commit)
+                if (navigator.canDraw(files)) navigator.push(files)
+            }
+            PullRequestAnchor.Checks -> {
+                viewModel.selectTab(PullRequestDetailTab.OVERVIEW)
+                PullRequestAnchorRequests.done(ownRoute)
+            }
+            PullRequestAnchor.Commits, is PullRequestAnchor.Timeline -> viewModel.selectTab(PullRequestDetailTab.ACTIVITY)
+            null -> Unit
+        }
+    }
+    // A place that never loaded is forgotten with the screen, so a later visit does not jump there.
+    DisposableEffect(ownRoute) { onDispose { PullRequestAnchorRequests.done(ownRoute) } }
     val detailHost = remember(state.detail?.url) { changeRequestHost(state.detail?.url) }
     BindPullRequestDetailSubscription(
         coreClient = coreClient,
@@ -264,6 +295,8 @@ fun PullRequestDetailRouteScreen(
                 refreshGeneration = state.refreshGeneration,
                 modifier = mod,
                 header = header,
+                linkAnchor = linkAnchor,
+                onLinkShown = { PullRequestAnchorRequests.done(ownRoute) },
             )
         },
         guideTabContent = { detail, mod, header ->
@@ -325,6 +358,7 @@ internal fun PullRequestDetailScreen(
     onForgeAction: (PullRequestForgeActionKind) -> Unit = {},
     onConfirmForgeAction: () -> Unit = {},
 ) {
+    val tr = pullRequestTranslator()
     val colors = GoatTheme.colors
     val overviewListState = rememberLazyListState()
     var filesJumpPending by remember(state.target) { mutableStateOf(false) }
@@ -348,25 +382,25 @@ internal fun PullRequestDetailScreen(
     Box(modifier = modifier.fillMaxSize().background(colors.screen)) {
         Column(Modifier.fillMaxSize()) {
             PullRequestCardHeader(
-                title = state.headerTitle,
+                title = tr(state.headerTitle),
                 subtitle = state.headerSubtitle,
                 onBack = onBack,
                 actions = {
                     inlineActions.forEach { action ->
                         PullRequestCircleButton(
                             icon = headerActionIcon(action.id),
-                            contentDescription = action.title,
+                            contentDescription = tr(action.title),
                             enabled = action.enabled,
                             onClick = { onHeaderAction(action.id) },
                         )
                     }
                     PullRequestMenuButton(
-                        contentDescription = "More actions",
+                        contentDescription = tr("More actions"),
                         items = overflowActions.map { action ->
                             PullRequestMenuItem(
                                 id = action.id.name,
-                                title = action.title,
-                                subtitle = action.subtitle,
+                                title = tr(action.title),
+                                subtitle = action.subtitle?.let(tr),
                                 enabled = action.enabled,
                                 destructive = action.destructive,
                                 checked = action.checked,
@@ -405,7 +439,7 @@ internal fun PullRequestDetailScreen(
                         LazyColumn(modifier = Modifier.fillMaxSize()) {
                             item {
                                 PullRequestEmptyState(
-                                    title = "Couldn't load this ${state.terminology.singular}",
+                                    title = tr("Couldn't load this ${state.terminology.singular}"),
                                     detail = state.errorMessage ?: stringResource(R.string.artifacts_try_again_moment),
                                     actionLabel = if (!state.isUnavailable) stringResource(R.string.action_retry) else null,
                                     onAction = if (!state.isUnavailable) onRefresh else null,
@@ -508,8 +542,8 @@ internal fun PullRequestDetailScreen(
         AlertDialog(
             onDismissRequest = onDismissConfirmDialog,
             containerColor = colors.card,
-            title = { Text(confirm.title, style = MaterialTheme.typography.titleLarge, color = colors.foreground) },
-            text = { Text(confirm.message, style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted) },
+            title = { Text(tr(confirm.title), style = MaterialTheme.typography.titleLarge, color = colors.foreground) },
+            text = { Text(tr(confirm.message), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted) },
             dismissButton = {
                 TextButton(onClick = onDismissConfirmDialog) {
                     Text(stringResource(R.string.action_cancel), style = MaterialTheme.typography.labelLarge, color = colors.foregroundMuted)
@@ -518,7 +552,7 @@ internal fun PullRequestDetailScreen(
             confirmButton = {
                 TextButton(onClick = onConfirmDialog) {
                     Text(
-                        text = confirm.confirmLabel,
+                        text = tr(confirm.confirmLabel),
                         style = MaterialTheme.typography.labelLarge,
                         color = if (confirm.destructive) colors.danger else colors.foreground,
                     )
@@ -531,8 +565,8 @@ internal fun PullRequestDetailScreen(
         AlertDialog(
             onDismissRequest = onDismissAlert,
             containerColor = colors.card,
-            title = { Text(alert.title, style = MaterialTheme.typography.titleLarge, color = colors.foreground) },
-            text = { Text(alert.message, style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted) },
+            title = { Text(tr(alert.title), style = MaterialTheme.typography.titleLarge, color = colors.foreground) },
+            text = { Text(tr.phrase(alert.message), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted) },
             confirmButton = {
                 TextButton(onClick = onDismissAlert) {
                     Text(stringResource(R.string.action_ok), style = MaterialTheme.typography.labelLarge, color = colors.foreground)

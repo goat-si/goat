@@ -1,7 +1,6 @@
 package si.goat.mobile.features.richcontent.markdown
 
-import android.content.Intent
-import android.net.Uri
+import si.goat.mobile.features.richcontent.RichContentWebLinks
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.width
@@ -14,6 +13,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
@@ -27,6 +27,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CoroutineScope
 import si.goat.mobile.R
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.features.richcontent.LocalRichContentScope
@@ -64,6 +65,7 @@ internal fun MarkdownText(
     val allowFileLinks = canOpenMarkdownFileLinks(navigator, scope)
     val mathEnabled = LocalDocumentMathRendering.current ?: scope?.mathRenderingEnabled ?: true
     var unavailableThread by remember { mutableStateOf<ThreadLinkTarget?>(null) }
+    val lookups = rememberCoroutineScope()
     val annotated = remember(text, inline, colors, allowFileLinks, navigator, scope, mathEnabled, tableCell) {
         val inlineColors = InlineMarkdownColors(colors.link, colors.foreground, colors.groupedCard)
         val canOpenThreadLink = { threadId: String -> navigator.canOpenThreadLink(threadId, scope?.environmentId) }
@@ -87,7 +89,7 @@ internal fun MarkdownText(
             )
         }
         withClickableLinks(if (tableCell) MarkdownTableLineBreaks.apply(parsed) else parsed) { href ->
-            openMarkdownLink(context, navigator, scope, href) { target -> unavailableThread = target }
+            openMarkdownLink(context, navigator, scope, href, lookups) { target -> unavailableThread = target }
         }
     }
     val content: @Composable (Modifier) -> Unit = { contentModifier -> InlineMarkdownText(annotated, style, contentModifier) }
@@ -182,15 +184,15 @@ private fun openMarkdownLink(
     navigator: GoatNavigator,
     scope: RichContentScope?,
     href: String,
+    lookups: CoroutineScope,
     onThreadUnavailable: (ThreadLinkTarget) -> Unit,
 ) {
-    if (href.startsWith("http://", ignoreCase = true) || href.startsWith("https://", ignoreCase = true)) {
-        runCatching {
-            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(href)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        }
+    if (RichContentWebLinks.isWeb(href)) {
+        val openInApp = scope?.onOpenWebLink ?: { url -> ForgeLinks.open(navigator, scope, url) }
+        if (!openInApp(href)) RichContentWebLinks.openBrowser(context, href)
         return
     }
-    openInAppMarkdownLink(navigator, scope, href, onThreadUnavailable)
+    openInAppMarkdownLink(navigator, scope, href, lookups, onThreadUnavailable)
 }
 
 /**
@@ -203,6 +205,8 @@ internal fun openInAppMarkdownLink(
     navigator: GoatNavigator,
     scope: RichContentScope?,
     href: String,
+    /** Where a search for a shortened file name runs. Without one the path opens as written. */
+    lookups: CoroutineScope? = null,
     onThreadUnavailable: (ThreadLinkTarget) -> Unit,
 ): Boolean {
     val threadId = parseThreadLinkHref(href)
@@ -221,19 +225,11 @@ internal fun openInAppMarkdownLink(
         }
         return navigator.selectDetail(threadLinkRoute(target.ref.threadId, target.ref.environmentId))
     }
-    val appLink = GoatDeepLink.parse(href)
+    val appLink = messageAppLink(href)
     if (appLink != null) {
         return navigator.canOpenLink(appLink) && navigator.open(appLink)
     }
-    if (canOpenMarkdownFileLinks(navigator, scope)) {
-        val route = resolveMarkdownFileLinkRoute(
-            href = href,
-            environmentId = scope?.environmentId,
-            threadId = scope?.threadId,
-        )
-        if (route != null) {
-            return navigator.navigate(route)
-        }
-    }
+    if (ForgeLinks.open(navigator, scope, href)) return true
+    if (scope != null && canOpenMarkdownFileLinks(navigator, scope)) return MarkdownFileTargets.open(navigator, scope, href, lookups)
     return false
 }

@@ -50,7 +50,7 @@ class ThreadViewModel(
     private val scope: CoroutineScope,
     draftStore: ThreadDraftStore? = null,
     private val resolveComposerText: (ComposerAttachText) -> String = ::composerTextWithoutResources,
-    private val includeLegacyPresentationRows: Boolean = true,
+    includeLegacyPresentationRows: Boolean = true,
     private val stopUnresponsiveDelayMs: Long = DEFAULT_STOP_UNRESPONSIVE_DELAY_MS,
     private val forceStopAdvertised: () -> Boolean = { threadForceStopAdvertised(coreClient, threadId) },
     clockMs: () -> Long = System::currentTimeMillis,
@@ -59,16 +59,6 @@ class ThreadViewModel(
     private val triggerCoordinator = ThreadComposerTriggerCoordinator(threadId, coreClient, scope, clockMs)
 
     private data class CacheInvalidation(val seq: Long, val reason: String)
-
-    private data class LegacyPresentationKey(
-        val items: List<ThreadFeedItem>,
-        val runBoundaries: List<ThreadRunBoundary>,
-        val isStreaming: Boolean,
-        val expandedRunFoldIds: Set<String>,
-        val expandedWorkGroupIds: Set<String>,
-        val expandedSubagentGroupIds: Set<String>,
-        val expandedToolCallIds: Set<String>,
-    )
 
     /** Reactive cache-invalidation signal; retained snapshot lives outside observed StateFlow. */
     private val invalidation = MutableStateFlow<CacheInvalidation?>(null)
@@ -81,8 +71,7 @@ class ThreadViewModel(
     private var lastProcessedInvalidationSeq: Long = 0L
     private var cacheInvalidationReason: String? = null
 
-    private var cachedPresentationKey: LegacyPresentationKey? = null
-    private var cachedPresentationRows: List<ThreadFeedPresentationRow> = emptyList()
+    private val legacyRows = ThreadLegacyPresentationRows(isIncluded = includeLegacyPresentationRows)
     private var cachedSubagentItems: List<ThreadFeedItem>? = null
     private var cachedSubagentRunBoundaries: List<ThreadRunBoundary>? = null
     private var cachedSubagentStreaming: Boolean = false
@@ -90,8 +79,7 @@ class ThreadViewModel(
 
     internal var combineEvalCountForTests: Int = 0
         private set
-    internal var presentationProjectionCountForTests: Int = 0
-        private set
+    internal val presentationProjectionCountForTests: Int get() = legacyRows.projectionCount
 
     private val chrome = MutableStateFlow(ThreadChromeUiState())
 
@@ -176,7 +164,7 @@ class ThreadViewModel(
         lastStreamingRunId = if (isStreaming) activeRunId else null
         val localStopPhase = if (isStreaming && stopPhaseTurnEpoch == streamingTurnEpoch) chromeState.runStopPhase else ThreadRunStopPhase.NONE
         val activeStopPhase = if (isStreaming) ThreadTurnControl.stopPhase(localStopPhase, chromeState.card, activeRunId) else localStopPhase
-        val presentationRows = projectPresentationRows(items, runBoundaries, isStreaming, draft)
+        val presentationRows = legacyRows.project(items, runBoundaries, isStreaming, draft)
         val subagentPill = if (
             (cachedSubagentItems === items || cachedSubagentItems == items) &&
             (cachedSubagentRunBoundaries === runBoundaries || cachedSubagentRunBoundaries == runBoundaries) &&
@@ -243,38 +231,6 @@ class ThreadViewModel(
         },
     )
 
-    private fun projectPresentationRows(
-        items: List<ThreadFeedItem>,
-        runBoundaries: List<ThreadRunBoundary>,
-        isStreaming: Boolean,
-        draft: ThreadDraftEntry,
-    ): List<ThreadFeedPresentationRow> {
-        if (!includeLegacyPresentationRows) return emptyList()
-        val key = LegacyPresentationKey(
-            items = items,
-            runBoundaries = runBoundaries,
-            isStreaming = isStreaming,
-            expandedRunFoldIds = draft.expandedRunFoldIds,
-            expandedWorkGroupIds = draft.expandedWorkGroupIds,
-            expandedSubagentGroupIds = draft.expandedSubagentGroupIds,
-            expandedToolCallIds = draft.expandedToolCallIds,
-        )
-        if (key == cachedPresentationKey) return cachedPresentationRows
-        presentationProjectionCountForTests += 1
-        return buildThreadFeedPresentation(
-            itemsNewestFirst = items,
-            runBoundaries = runBoundaries,
-            isStreaming = isStreaming,
-            expandedRunFoldIds = draft.expandedRunFoldIds,
-            expandedWorkGroupIds = draft.expandedWorkGroupIds,
-            expandedSubagentGroupIds = draft.expandedSubagentGroupIds,
-            expandedToolCallIds = draft.expandedToolCallIds,
-        ).also {
-            cachedPresentationKey = key
-            cachedPresentationRows = it
-        }
-    }
-
     /** Reactively clears the retained snapshot on confirmed thread deletion or host switch. */
     fun invalidateCachedSnapshot(reason: String = say(ThreadNotice.THREAD_GONE)) {
         invalidation.value = CacheInvalidation(seq = invalidationSeq.incrementAndGet(), reason = reason)
@@ -286,7 +242,8 @@ class ThreadViewModel(
         chrome.update { it.copy(isRetryingLoad = false, loadErrorMessage = reason) }
     }
 
-    fun updateDraftText(value: String) = updateDraftText(value, cursor = value.length)
+    /** Typing goes on at the end of the text. The threads a message refers to come after it. */
+    fun updateDraftText(value: String) = updateDraftText(value, cursor = ThreadMentionDraft.of(value).body.length)
 
     fun updateDraftText(value: String, cursor: Int) {
         val safeCursor = cursor.coerceIn(0, value.length)
@@ -306,6 +263,11 @@ class ThreadViewModel(
         chrome.update { it.copy(cursorOffset = safeCursor, dismissedPopoverTrigger = null) }
         triggerCoordinator.onActiveTriggerChanged(detectActiveComposerTrigger(text, safeCursor))
     }
+
+    internal val modelSwitchHold = ThreadModelSwitchHold(
+        // Without a connection nobody knows whether the turn ended.
+        scope, uiState.map { it.isStreaming || it.isOffline || !it.hasSnapshot }, ::applyComposerSelection,
+    )
 
     fun dismissPromptSuggestion() {
         val (envId, rawTid) = triggerCoordinator.resolveEnvironmentAndRawThreadId()
@@ -329,7 +291,16 @@ class ThreadViewModel(
             if (row.action != ComposerTriggerAction.CLEAR) replaceActiveTrigger("", trailingSpace = false)
             handlePopoverAction(row.action, onOpenBoard, onOpenThread); return
         }
-        replaceActiveTrigger(row.insertText, trailingSpace = false)
+        if (row.contextRecord is ComposerContextWireRecord.Thread) addThreadMention(row.insertText)
+        else replaceActiveTrigger(row.insertText, trailingSpace = false)
+    }
+
+    /** The reference joins the chips above the text, and the typed trigger goes. */
+    private fun addThreadMention(link: String) {
+        replaceActiveTrigger("", trailingSpace = false)
+        val draft = ThreadMentionDraft.of(store.get(threadId).draftText)
+        val next = ThreadMentionDraft.compose(draft.body, draft.chips + ThreadMentionDraft.of(link).chips, draft.comments)
+        updateDraftText(next, cursor = (chrome.value.cursorOffset ?: draft.body.length).coerceAtMost(draft.body.length))
     }
 
     private fun replaceActiveTrigger(replacement: String, trailingSpace: Boolean = false) {
@@ -375,6 +346,7 @@ class ThreadViewModel(
     }
 
     private fun runClearAction(clearAttachments: Boolean) {
+        if (triggerCoordinator.isRelayedThread()) return showFeedback(resolveComposerText(ComposerAttachText.Res(R.string.b25_clear_relayed)))
         launchGuarded(ThreadNotice.CLEAR_FAILED) {
             val (res, message) = executeThreadClearRpc(coreClient, threadId)
             if (res == null || res == CoreActionResult.Accepted) {
@@ -509,7 +481,6 @@ class ThreadViewModel(
         onOpenBoard: (() -> Unit)? = null,
         onOpenThread: ((String) -> Unit)? = null,
         onOpenUsage: (() -> Unit)? = null,
-        onSubmitFeedback: ((String?) -> Unit)? = null,
     ) {
         if (!scope.isActive) return
         val currentState = uiState.value
@@ -524,20 +495,14 @@ class ThreadViewModel(
             dispatchSideChatSend(sideChatCmd.prompt, onOpenThread)
             return
         }
-        val isCodex = isCodexSelection(currentState)
         val intercept = resolveComposerSendIntercept(
             text = draftNow.draftText,
             attachmentCount = draftNow.attachments.size,
             usageLimitsOffered = true,
             inThread = !isSideChat,
             boardOffered = chrome.value.hasBoard,
-            feedbackOffered = isCodex,
         )
         if (intercept != null) {
-            if (intercept is ComposerSendIntercept.Feedback && currentState.isOffline) {
-                showFeedback(say(ThreadNotice.FEEDBACK_OFFLINE))
-                return
-            }
             if (intercept !is ComposerSendIntercept.Clear) clearDraftTextPreservingAttachments()
             when (intercept) {
                 ComposerSendIntercept.Status -> openStatusSheet()
@@ -551,13 +516,6 @@ class ThreadViewModel(
                     launchGuarded(ThreadNotice.USAGE_FAILED) {
                         val summary = loadCompactUsageSummaryForStatus(coreClient) ?: ThreadContextUsageCopy.usageUnavailable()
                         chrome.update { it.copy(statusUsageSummary = summary) }
-                    }
-                }
-                is ComposerSendIntercept.Feedback -> if (onSubmitFeedback != null) {
-                    onSubmitFeedback(intercept.reason)
-                } else {
-                    launchGuarded(ThreadNotice.FEEDBACK_FAILED) {
-                        showFeedback(dispatchCodexFeedbackCommand(coreClient, threadId, intercept.reason, isCodex))
                     }
                 }
             }
@@ -660,7 +618,14 @@ class ThreadViewModel(
         job.invokeOnCompletion { cause -> if (cause != null) store.finishSend(threadId, reservation, clearDraftIfUnchanged = false) }
     }
 
+    /** Sends the pick, or holds it while the running turn belongs to another provider. */
     fun updateComposerSelection(selection: ComposerSelection) {
+        val state = uiState.value
+        if (modelSwitchHold.holds(selection, state.composerSelection, state.isStreaming)) return dismissModelPicker()
+        applyComposerSelection(selection)
+    }
+
+    private fun applyComposerSelection(selection: ComposerSelection) {
         launchGuarded(ThreadNotice.MODEL_FAILED) {
             val result = coreClient.updateComposerSelection(threadId, selection)
             chrome.update { it.copy(showModelPickerSheet = false) }

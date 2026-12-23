@@ -44,6 +44,7 @@ import si.goat.mobile.features.threads.newtask.NewTaskFlowHolder
 import si.goat.mobile.features.threads.newtask.NewTaskFlowStore
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.features.richcontent.markdown.isWebLinkNeverFromAMessage
 
 internal tailrec fun Context.findComponentActivity(): ComponentActivity? = when (this) {
     is ComponentActivity -> this
@@ -326,7 +327,9 @@ internal fun sharePullRequestLink(context: Context, pr: PullRequestDetail) {
     }
 }
 
+/** The text of a pull request comes from anyone, so it may not open pairing either. */
 internal fun openExternalUrl(context: Context, url: String) {
+    if (isWebLinkNeverFromAMessage(url)) return
     runCatching {
         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }

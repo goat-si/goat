@@ -1,7 +1,7 @@
 # @goat2/client
 
-Platform-neutral GOAT 2 client core shared by the Web/Desktop UI (`apps/web`) and
-`packages/client-runtime`. Its core (`src/`) depends only on `@goat2/contracts-rs`, and its
+Platform-neutral GOAT 2 client core of the Web/Desktop UI (`apps/web`); the native apps use
+`crates/goat2-client-core`. Its core (`src/`) depends only on `@goat2/contracts-rs`, and its
 runtime zone (`runtime/`) also on `@goat2/contracts` (see Zones below): no DOM, Electron, React or React Native. Each
 client plugs its own socket into the ports in `src/ports.ts`.
 
@@ -86,10 +86,10 @@ Zones (Part 13 P13-M1/M2, devlog `docs/design/devlog/2026-12-13-p13-m1m2-goat2-c
   `goat2-client-impure-imports` = 0.
 - **Zone B, `runtime/`** (`@goat2/client/runtime/<path>`, one module per subpath through the `./runtime/*` export, no
   barrel): may also import `effect`, `@goat2/contracts` and `@goat2/client/<subpath>`, never DOM, React, React Native,
-  Electron, `@goat2/shared` or `@goat2/client-runtime`. It builds with its own `runtime/tsconfig.json` (`lib:
+  Electron or `@goat2/shared`. It builds with its own `runtime/tsconfig.json` (`lib:
   ["ESNext"]`, `types: []`); `runtime/webGlobals.d.ts` declares the WHATWG globals `@goat2/contracts` reads, with a
   pinned member list. Ratchet `goat2-client-runtime-zone-impure-imports` = 0.
-- Pure `packages/client-runtime` files move here in batches; each old path keeps a one-line
-  `export * from "@goat2/client/..."` forwarder so callers keep their imports, and `client-runtime-nonshim-prod-files`
-  counts down. An `@goat2/shared` module a moving file needs moves the same way, to `src/shared/` or
+- `packages/client-runtime`, where much of `runtime/` came from, is deleted (devlog
+  `docs/design/devlog/2026-12-23-client-runtime-wave-b-delete.md`); ratchet `client-runtime-nonshim-prod-files` = 0 keeps
+  it that way. An `@goat2/shared` module that code here needs moves to `src/shared/` or
   `runtime/shared/` (P13-M3, devlog `docs/design/devlog/2026-12-13-p13-m3-goat2-client-wave2.md`).

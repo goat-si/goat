@@ -1,5 +1,6 @@
 package si.goat.mobile.features.adaptive
 
+import si.goat.mobile.navigation.GoatThreadTarget
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.ContentTransform
@@ -157,7 +158,9 @@ internal fun AdaptiveSplitHost(
                         .background(colors.screen)
                         .adaptiveSplitPaneDropTarget(
                             handoff = controller.dragDropHandoff,
-                            enabled = projection.overlays.isEmpty() && !railExpanded,
+                            // Only an open thread takes a drop. A pane that ignores it must not invite one.
+                            enabled = projection.overlays.isEmpty() && !railExpanded &&
+                                (projection.detail.lastOrNull()?.route as? GoatRoute.Thread)?.target is GoatThreadTarget.Existing,
                         ),
                 ) {
                     DetailColumn(navigator, router, holder, projection, panes, hubConnected, newThread, hasOpaqueOverlay, homeContent)

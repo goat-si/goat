@@ -8,7 +8,7 @@ import {
   shownLaunchChildren,
   type LaunchFold,
   type LaunchFoldThread,
-} from "@goat2/client-runtime/state/launch-fold";
+} from "@goat2/client/runtime/state/launchFold";
 
 const EXPANDED_KEY = "goat:sidebar:launch-groups-expanded";
 const ExpandedRecord = Schema.Record(Schema.String, Schema.Boolean);

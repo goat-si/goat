@@ -2323,12 +2323,12 @@ async fn a_persons_mention_reaches_a_remote_launch_only_from_an_unrestricted_ori
     .await;
     let mention = |id: &ThreadId, key: &str| ClientFrame::SendInput {
         machine: None,
-        context_records: Some(vec![goat2_contracts::ComposerContextRecord::Thread {
-            mention_id: "thread_1".into(),
-            thread_id: "thr_mentioned".into(),
-            title: Some("JOAT2GOAT".into()),
-            machine: None,
-        }]),
+        context_records: Some(vec![goat2_contracts::ComposerContextRecord::thread(
+            "thread_1",
+            "thr_mentioned",
+            Some("JOAT2GOAT"),
+            None,
+        )]),
         req_id: format!("r-{key}"),
         client_request_id: key.into(),
         thread_id: id.clone(),
@@ -5705,15 +5705,15 @@ async fn remote_thread_context_reads_remote_same_id_thread_and_fails_closed() {
         }
     };
 
-    let remote_record = goat2_contracts::ComposerContextRecord::Thread {
-        mention_id: "thread_1".into(),
-        thread_id: shared_id.as_str().to_owned(),
-        title: Some("Remote deploy on Mac Studio".into()),
-        machine: Some(MachineRef {
+    let remote_record = goat2_contracts::ComposerContextRecord::thread(
+        "thread_1",
+        shared_id.as_str().to_owned(),
+        Some("Remote deploy on Mac Studio"),
+        Some(MachineRef {
             node_id: "peer-b".into(),
             name: "Mac Studio".into(),
         }),
-    };
+    );
 
     // 1. Full peer: agent gets the remote thread's content labelled with Mac Studio, NEVER local.
     let tid_full = peer_a
@@ -5830,12 +5830,12 @@ async fn remote_thread_context_reads_remote_same_id_thread_and_fails_closed() {
     peer_a.fake.finish_turn(&tid_offline, "ok");
 
     // 4. Local record (machine: None) keeps today's local behavior unchanged.
-    let local_record = goat2_contracts::ComposerContextRecord::Thread {
-        mention_id: "thread_local".into(),
-        thread_id: shared_id.as_str().to_owned(),
-        title: Some("Local thread on MacBook Pro".into()),
-        machine: None,
-    };
+    let local_record = goat2_contracts::ComposerContextRecord::thread(
+        "thread_local",
+        shared_id.as_str().to_owned(),
+        Some("Local thread on MacBook Pro"),
+        None,
+    );
     let tid_local = peer_a
         .host
         .command(start_with_records(

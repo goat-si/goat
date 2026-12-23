@@ -792,24 +792,6 @@ export function PanelSectionCount({ label, count, children }: { label: ReactNode
 }
 
 // @paper-parts-segment 51
-/** 2R-1 0.0.1.1.1.0.1.3.2 */
-export function TaskRow({ icon, title, meta, root }: { icon: ReactNode; title: ReactNode; meta: ReactNode; root: El }) {
-  return (
-    <div {...root} style={{ alignItems: 'center', borderRadius: '6px', boxSizing: 'border-box', display: 'flex', flexShrink: 0, gap: '10px', height: '44px', paddingInline: '8px' }}>
-      {icon}
-      <div style={{ boxSizing: 'border-box', display: 'flex', flexBasis: '0%', flexDirection: 'column', flexGrow: '1', minWidth: '0px' }}>
-        <div style={{ boxSizing: 'border-box', color: 'var(--goat2-ink, #0D0D0D)', display: '-webkit-box', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '13px', lineHeight: '16px', overflow: 'hidden', textOverflow: 'ellipsis', WebkitBoxOrient: 'vertical', WebkitLineClamp: '1', whiteSpace: 'pre' }}>
-          {title}
-        </div>
-        <div style={{ boxSizing: 'border-box', color: 'var(--goat2-muted, #5D5D5D)', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px' }}>
-          {meta}
-        </div>
-      </div>
-    </div>
-  );
-}
-
-// @paper-parts-segment 52
 /** 2R-1 0.0.1.1.1.0.1.3.2.0 */
 export function TaskDoneIcon() {
   return (
@@ -819,7 +801,7 @@ export function TaskDoneIcon() {
   );
 }
 
-// @paper-parts-segment 53
+// @paper-parts-segment 52
 /** 2R-1 0.0.1.1.1.0.1.3.1.0 */
 export function TaskRunningIcon() {
   return (
@@ -830,7 +812,7 @@ export function TaskRunningIcon() {
   );
 }
 
-// @paper-parts-segment 54
+// @paper-parts-segment 53
 /** 2R-1 0.0.1.1.1.0.1.4 */
 export function RoutinesSection({ extra }: { extra: ReactNode }) {
   return (
