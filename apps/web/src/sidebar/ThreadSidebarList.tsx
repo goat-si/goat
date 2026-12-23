@@ -10,7 +10,7 @@ import { goat2PerfHook } from "../host/perfHook.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import { cardSnoozed } from "../host/cardSnooze.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
-import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useRenderPhase } from "../lib/renderPhase.ts";
 import { useLatestRef } from "../lib/useLatest.ts";
 import { usePublishFoldedOutOfSight } from "./useFoldedOutOfSight.ts";
@@ -630,9 +630,10 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
 
   const renderedRoots = [...priorityWindow.shown, ...pinnedWindow.shown, ...activeRows, ...shelf.rendered, ...visibleSnoozed];
   const itemsKey = renderedRoots.map(keyOf).join("\n") + (props.foldOpen ? "+" : "-");
-  // One motion instance for the list's lifetime (a stable ref callback), so each update animates from the last layout.
+  // One motion instance for the list's lifetime (a ref callback held in state: it reads only the anchor and the motion
+  // ref, both fixed for the list's lifetime), so each update animates from the last layout.
   const [launchAnchor] = useState(createLaunchScrollAnchor);
-  const attachList = useCallback((node: HTMLUListElement | null) => {
+  const [attachList] = useState(() => (node: HTMLUListElement | null) => {
     if (!node) return;
     launchAnchor.restorePlain(node);
     const created = createSidebarListMotion(node);
@@ -642,7 +643,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
       created.dispose();
       if (motion.current === created) motion.current = null;
     };
-  }, [launchAnchor]);
+  });
   useLayoutEffect(() => {
     motion.current?.update(true);
   }, [itemsKey]);

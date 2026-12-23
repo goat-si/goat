@@ -1,5 +1,5 @@
 import type { CloudRunCard } from "@goat2/client-runtime/state/cloud-task";
-import { worktreeSetupAgentStarted } from "@goat2/client-runtime/worktree-setup";
+import { worktreeSetupAgentStarted } from "@goat2/client/runtime/worktreeSetup";
 import type { RunId, WorktreeSetupSnapshot } from "@goat2/contracts";
 import { workLogEntryIsToolLike, type WorkLogEntry } from "../../session-logic";
 import type { TimelineLatestRun } from "../../components/chat/timelineLatestRun";

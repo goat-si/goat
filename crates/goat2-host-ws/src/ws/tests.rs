@@ -8318,6 +8318,68 @@ async fn browser_owner_metadata_is_never_forwarded() {
     }
 }
 
+/// #7090: host_status advertises screenRelayCapUpdate and same-connection same-epoch
+/// desktop_screen_attach updates tabs_unavailable in place without detaching live requests.
+#[tokio::test]
+async fn screen_relay_in_place_cap_update_advertised_and_non_destructive() {
+    let (_dir, host, url) = setup().await;
+    *host.test_host_status.lock().unwrap() = Some(host_status_fixture());
+    host.screen_relay.set_environment("env".into());
+    let credential = host.screen_relay.credential_for_host_json().to_owned();
+    let mut desktop = connect(&url).await;
+    write(
+        &mut desktop,
+        json!({"type":"subscribe_host_status","subId":"hs"}),
+    )
+    .await;
+    let status = read_until(&mut desktop, |f| f["type"] == "host_status").await;
+    assert_eq!(status["screenRelay"], true);
+    assert_eq!(status["screenRelayCapUpdate"], true);
+
+    let epoch = "0123456789abcdef0123456789abcdef";
+    write(
+        &mut desktop,
+        json!({"type":"desktop_screen_attach","reqId":"a1","version":2,"epoch":epoch,"relayCredential":credential,"capabilities":["blocked_browser_hosts"]}),
+    )
+    .await;
+    assert_eq!(
+        read_until(&mut desktop, |f| f["type"] == "command_result"
+            && f["reqId"] == "a1")
+        .await["ok"],
+        true
+    );
+    assert!(host.screen_relay.tabs_available());
+
+    // Same connection + same epoch updates capabilities in place without detaching.
+    write(
+        &mut desktop,
+        json!({"type":"desktop_screen_attach","reqId":"a2","version":2,"epoch":epoch,"relayCredential":credential,"capabilities":["blocked_browser_hosts","tabs_unavailable"]}),
+    )
+    .await;
+    assert_eq!(
+        read_until(&mut desktop, |f| f["type"] == "command_result"
+            && f["reqId"] == "a2")
+        .await["ok"],
+        true
+    );
+    assert!(host.screen_relay.is_attached());
+    assert!(!host.screen_relay.tabs_available());
+
+    // Recovering clears tabs_unavailable in place.
+    write(
+        &mut desktop,
+        json!({"type":"desktop_screen_attach","reqId":"a3","version":2,"epoch":epoch,"relayCredential":credential,"capabilities":["blocked_browser_hosts"]}),
+    )
+    .await;
+    assert_eq!(
+        read_until(&mut desktop, |f| f["type"] == "command_result"
+            && f["reqId"] == "a3")
+        .await["ok"],
+        true
+    );
+    assert!(host.screen_relay.tabs_available());
+}
+
 /// P3-S relay: desktop_screen_attach is answered from the raw frame, credential first and
 /// then version (a missing credential is not_authorized, never a parse error), and nothing of
 /// the frame is echoed. Replies count only from the attached connection, and a newer attach

@@ -1,5 +1,5 @@
 import "../i18n/groups/boardSlash.ts";
-import { webT } from "../i18n/index.ts";
+import { webT, type WebLocale } from "../i18n/index.ts";
 // Pure skill and slash-command suggestion builders for GOAT 2 composer triggers ($ and /, Web-S2/S3).
 // Adapted from GOAT v1 apps/web/src/components/chat/useComposerMenuItems.ts and
 // composerSlashCommandSearch.ts (@916b5ccc1b2, MIT; docs/PROVENANCE.md).
@@ -502,11 +502,13 @@ export function buildSlashCommandItems(input: {
   readonly boardAvailable?: boolean | undefined;
   readonly secretAvailable?: boolean | undefined;
   readonly interactionModeEnabled?: boolean | undefined;
+  /** The language of the descriptions (the page locale when absent). */
+  readonly locale?: WebLocale | undefined;
 }): ReadonlyArray<ComposerSlashCommandTriggerItem> {
   const all: ComposerSlashCommandTriggerItem[] = [];
   if (input.interactionModeEnabled) {
-    all.push({ id: "slash:plan", kind: "slash-command", category: "Commands", command: "plan", label: "/plan", description: webT("composer.slashPlan") });
-    all.push({ id: "slash:default", kind: "slash-command", category: "Commands", command: "default", label: "/default", description: webT("composer.slashBuild") });
+    all.push({ id: "slash:plan", kind: "slash-command", category: "Commands", command: "plan", label: "/plan", description: webT("composer.slashPlan", undefined, input.locale) });
+    all.push({ id: "slash:default", kind: "slash-command", category: "Commands", command: "default", label: "/default", description: webT("composer.slashBuild", undefined, input.locale) });
   }
   if (input.sideChatAvailable) {
     all.push({
@@ -515,7 +517,7 @@ export function buildSlashCommandItems(input: {
       category: "Commands",
       command: "side",
       label: "/side",
-      description: webT("composer.slashSide"),
+      description: webT("composer.slashSide", undefined, input.locale),
     });
   }
   all.push({
@@ -524,7 +526,7 @@ export function buildSlashCommandItems(input: {
     category: "Commands",
     command: "model",
     label: "/model",
-    description: webT("composer.slashModel"),
+    description: webT("composer.slashModel", undefined, input.locale),
   });
   if (input.canFork) {
     all.push({
@@ -533,7 +535,7 @@ export function buildSlashCommandItems(input: {
       category: "Commands",
       command: "fork",
       label: "/fork",
-      description: webT("composer.slashFork"),
+      description: webT("composer.slashFork", undefined, input.locale),
     });
   }
   if (input.canClear) {
@@ -543,7 +545,7 @@ export function buildSlashCommandItems(input: {
       category: "Commands",
       command: "clear",
       label: "/clear",
-      description: webT("composer.slashClear"),
+      description: webT("composer.slashClear", undefined, input.locale),
     });
   }
   if (input.boardAvailable) {
@@ -553,7 +555,7 @@ export function buildSlashCommandItems(input: {
       category: "Commands",
       command: "board",
       label: "/board",
-      description: webT("boardSlash.description"),
+      description: webT("boardSlash.description", undefined, input.locale),
     });
   }
   all.push({
@@ -562,7 +564,7 @@ export function buildSlashCommandItems(input: {
     category: "Commands",
     command: "status",
     label: "/status",
-    description: webT("composer.slashStatus"),
+    description: webT("composer.slashStatus", undefined, input.locale),
   });
 
   if (input.secretAvailable) {
@@ -629,6 +631,7 @@ export function buildProviderSlashCommandItems(input: {
   readonly providerDriver: string;
   readonly query: string;
   readonly isAtPromptStart: boolean;
+  readonly locale?: WebLocale | undefined;
 }): ReadonlyArray<ComposerProviderSlashCommandTriggerItem> {
   const { providerSlashCommands, visibleSkillNames, providerDriver, query, isAtPromptStart } =
     input;
@@ -647,7 +650,7 @@ export function buildProviderSlashCommandItems(input: {
     command,
     provider: providerDriver,
     label: `/${command.name}`,
-    description: command.description ?? command.input?.hint ?? webT("composer.providerCommand"),
+    description: command.description ?? command.input?.hint ?? webT("composer.providerCommand", undefined, input.locale),
   }));
 
   const positionFiltered = slashCommandItemsForPromptPosition(items, isAtPromptStart);
@@ -712,6 +715,8 @@ export function buildSlashMenuItems(input: {
   readonly providerSlashCommands?: ReadonlyArray<ServerProviderSlashCommand> | null | undefined;
   readonly compactSlashCommandAvailable?: boolean | undefined;
   readonly deliveredBuiltInSkills?: ReadonlyArray<string> | null | undefined;
+  /** The language of the command descriptions (the page locale when absent). */
+  readonly locale?: WebLocale | undefined;
 }): ReadonlyArray<
   ComposerSlashCommandTriggerItem | ComposerProviderSlashCommandTriggerItem | ComposerSkillTriggerItem
 > {
@@ -727,6 +732,7 @@ export function buildSlashMenuItems(input: {
     boardAvailable: input.boardAvailable,
     secretAvailable: input.secretAvailable,
     interactionModeEnabled: input.interactionModeEnabled,
+    locale: input.locale,
   });
 
   const allSkills: ComposerSkillTriggerItem[] = input.showSkillsInSlashMenu
@@ -757,6 +763,7 @@ export function buildSlashMenuItems(input: {
     providerDriver: input.providerDriver ?? "provider",
     query: normalizedQuery,
     isAtPromptStart,
+    locale: input.locale,
   });
 
   if (!input.showSkillsInSlashMenu) {

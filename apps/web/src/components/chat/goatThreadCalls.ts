@@ -1,7 +1,7 @@
 import {
   resolveGoatMcpItemCall,
   resolveGoatMcpShippedToolId,
-} from "@goat2/shared/goatMcpToolPresentation";
+} from "@goat2/client/runtime/shared/goatMcpToolPresentation";
 
 import type { OrchestrationV2TurnItem } from "@goat2/contracts";
 

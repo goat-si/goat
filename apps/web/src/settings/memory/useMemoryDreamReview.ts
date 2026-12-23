@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useHostContext } from "../../host/HostProvider.tsx";
+import { useStableCallback } from "../../lib/useLatest.ts";
 import {
   type MemoryDreamPendingApproval,
   type MemoryStatusSnapshot,
@@ -42,8 +43,9 @@ export function useMemoryDreamReview(scopedClient?: RemoteMemoryClient | null): 
   // Proposals the last status frame announced; null until the next ready frame must reload.
   const loadedKey = useRef<string | null>(null);
 
-  // Kept by hand: the memory status subscription below depends on it (a new identity would resubscribe).
-  const reload = useCallback(async () => {
+  // One identity for the hook's lifetime: the memory status subscription below resubscribes on client and transport
+  // only (its deps), and every call reads the latest of both.
+  const reload = useStableCallback(async () => {
     const seq = ++requestSeq.current;
     const outcome = await memoryDreamPending(client, transport);
     if (requestSeq.current !== seq) return;
@@ -57,7 +59,7 @@ export function useMemoryDreamReview(scopedClient?: RemoteMemoryClient | null): 
       setError(null);
     }
     setLoading(false);
-  }, [client, transport]);
+  });
 
   // oxlint-disable-next-line goat/react-effect-budget -- Refresh the staged proposal from host commands when live memory status announces a different set of proposals.
   useEffect(() => {
@@ -72,7 +74,7 @@ export function useMemoryDreamReview(scopedClient?: RemoteMemoryClient | null): 
       loadedKey.current = key;
       void reload();
     });
-  }, [client, reload]);
+  }, [client, transport, reload]);
 
   const resolve = async (approve: boolean) => {
     const expectedRunId = proposal?.runId;

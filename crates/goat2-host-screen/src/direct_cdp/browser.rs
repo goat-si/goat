@@ -306,7 +306,7 @@ impl Browser {
             thread_key: thread_key.to_owned(),
             ephemeral,
             grants,
-            _proxy: proxy,
+            _proxy: Some(proxy),
         });
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.contexts.insert(id, context.clone());
@@ -588,6 +588,7 @@ impl Browser {
                     emulation: None,
                     world: None,
                     pierced_closed_nodes: Default::default(),
+                    oopif: Default::default(),
                     pending_file_chooser: None,
                     screenshot_scale: None,
                     op_lock: Arc::new(tokio::sync::Mutex::new(())),
