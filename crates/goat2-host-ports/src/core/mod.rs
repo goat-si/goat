@@ -40,6 +40,8 @@ pub mod instructions_framing;
 /// Stdio MCP servers that start on first use (moved from goat2-host-core, host free).
 pub mod mcp_lazy;
 pub mod mcp_ops;
+/// Signed handles and answers of the MCP terminal tools (moved from goat2-host-core, host free).
+pub mod mcp_terminal;
 pub mod persistence;
 pub mod phone_wait_request;
 /// Bounded PR discovery rechecks and fingerprint scheduling (moved from goat2-host-core, host free).
