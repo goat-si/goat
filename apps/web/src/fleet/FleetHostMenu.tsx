@@ -3,20 +3,10 @@ import { createPortal } from "react-dom";
 import { useWebT } from "../i18n/index.ts";
 import { v1PortalRoot } from "../popup/base-ui/portalRoot.ts";
 import type { FleetHostControlMode } from "./fleetHelpers";
-
-const FONT = '"SF Pro", system-ui, sans-serif';
+import { fleetText as textStyle } from "./fleetType.ts";
 const INK = "var(--goat2-ink, #0D0D0D)";
 const MUTED = "var(--goat2-muted, #5D5D5D)";
 const FAINT = "var(--goat2-faint, #8F8F8F)";
-
-const textStyle = (size: number, line: number, color: string, weight?: number): CSSProperties => ({
-  boxSizing: "border-box",
-  color,
-  fontFamily: FONT,
-  fontSize: size,
-  lineHeight: `${line}px`,
-  ...(weight === undefined ? {} : { fontWeight: weight, fontVariationSettings: `"wght" ${weight}` }),
-});
 
 interface MenuCoords {
   readonly right: number;

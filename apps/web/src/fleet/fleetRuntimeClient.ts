@@ -3,6 +3,7 @@
 // Tailscale-only opt-in proxy routing, OpenCodex 1st-class env isolation, and fail-closed CLI Proxy validation.
 import { useSyncExternalStore } from "react";
 import { resolveHostHttpConfig, type FleetHostHttpConfig } from "./fleetControlClient.ts";
+import { asRecord, asNonEmptyString as asString } from "~/lib/records.ts";
 
 export type TailscaleProbeState = "running" | "stopped" | "missing";
 export type TailscaleStatusReason =
@@ -148,16 +149,6 @@ function authHeaders(token: string, jsonBody = false): Record<string, string> {
   if (token.length > 0) headers.Authorization = `Bearer ${token}`;
   if (jsonBody) headers["Content-Type"] = "application/json";
   return headers;
-}
-
-function asRecord(value: unknown): Record<string, unknown> | null {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
-
-function asString(value: unknown): string | null {
-  return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
 }
 
 export function parseFleetRuntimeStatus(raw: unknown): FleetRuntimeStatusPayload | null {

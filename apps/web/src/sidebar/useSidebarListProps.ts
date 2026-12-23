@@ -1,5 +1,7 @@
-import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import { useRenderPhase } from "../lib/renderPhase.ts";
+import { useLatestRef } from "../lib/useLatest.ts";
+import { useDocumentListener } from "../hooks/useGlobalListener.ts";
 import { SIDEBAR_CARDS_INTERVAL_MS, SidebarCardsFlushContext } from "../threads/useSidebarCards.ts";
 import { useLocalNodeId } from "../state/fleetSnapshot.ts";
 import type { ThreadSidebarListProps } from "./ThreadSidebarList.tsx";
@@ -18,21 +20,14 @@ export function useListProps(props: ThreadSidebarListProps): ShownProps {
   const [hidden, setHidden] = useState(() => typeof document !== "undefined" && document.visibilityState === "hidden");
   // When the visible list last took new cards (declared before the visibility effect that writes it).
   const shownAt = useRef(0);
-  useEffect(() => {
-    // When the window shows again the rest of the app draws first; the list takes its new cards in a task of its own
-    // (the interval timer), so the return is two shorter tasks instead of one long one (mesh-30 return phase).
-    const update = () => {
-      const nowHidden = document.visibilityState === "hidden";
-      if (!nowHidden) shownAt.current = performance.now();
-      setHidden(nowHidden);
-    };
-    document.addEventListener("visibilitychange", update);
-    return () => document.removeEventListener("visibilitychange", update);
-  }, []);
-  const latest = useRef(props);
-  useLayoutEffect(() => {
-    latest.current = props;
+  // When the window shows again the rest of the app draws first; the list takes its new cards in a task of its own
+  // (the interval timer), so the return is two shorter tasks instead of one long one (mesh-30 return phase).
+  useDocumentListener("visibilitychange", () => {
+    const nowHidden = document.visibilityState === "hidden";
+    if (!nowHidden) shownAt.current = performance.now();
+    setHidden(nowHidden);
   });
+  const latest = useLatestRef(props);
   const wrappers = useRef(new Map<string, (...args: never[]) => unknown>());
   const held = useRef<ThreadSidebarListProps | null>(null);
   // Set by the timer: the interval is up, take the pending cards (whatever the clock says; a frozen test clock included).

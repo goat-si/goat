@@ -5,7 +5,7 @@ import { useSyncExternalStore } from "react";
 import type { TemporaryWebSessionAlert, TemporaryWebSessionRow } from "@goat2/contracts-rs";
 import { resolveHostHttpConfig, type FleetHostHttpConfig } from "../fleet/fleetControlClient.ts";
 import type { HostClient } from "../host/client.ts";
-import { asRecord, asString } from "./cloudAccountCodec.ts";
+import { asNonEmptyString as asString, asRecord } from "~/lib/records.ts";
 import type { FetchLike } from "./cloudAccountApi.ts";
 
 export type WebSessionRevokeStatus = "revoked" | "pending_revoke";

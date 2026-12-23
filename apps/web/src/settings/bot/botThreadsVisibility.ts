@@ -2,18 +2,10 @@
 // off by default. Off keeps the Threads list as before (bot conversations stay in Bots); on lists them in Threads too.
 // The Threads list reads it through useShowBotConversationsInThreads (threads/ThreadMode.tsx listCardsOf).
 import { useSyncExternalStore } from "react";
+import { windowLocalStorage as storage } from "~/lib/browserStorage.ts";
 
 export const SHOW_BOT_CONVERSATIONS_KEY = "goat2:threads:show-bot-conversations";
 const CHANGE_EVENT = "goat2:show-bot-conversations-changed";
-
-function storage(): Storage | null {
-  try {
-    return typeof window === "undefined" ? null : window.localStorage;
-  } catch {
-    // Storage access can throw (privacy mode, sandboxed frames): the setting then reads as off.
-    return null;
-  }
-}
 
 export function readShowBotConversationsInThreads(): boolean {
   try {

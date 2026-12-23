@@ -3,18 +3,10 @@
 // holds the switch. Owner 2026-12-09: on by default on desktop/web, as on mobile (GoatBotCollapsibleBubble); turning it
 // off is kept as "0", so an unset key, or no storage at all, reads as on.
 import { useSyncExternalStore } from "react";
+import { windowLocalStorage as storage } from "~/lib/browserStorage.ts";
 
 export const FOLD_LONG_BOT_ANSWERS_KEY = "goat2:bot-chat:fold-long-answers";
 const CHANGE_EVENT = "goat2:fold-long-bot-answers-changed";
-
-function storage(): Storage | null {
-  try {
-    return typeof window === "undefined" ? null : window.localStorage;
-  } catch {
-    // Storage access can throw (privacy mode, sandboxed frames): the setting then reads as on, the default.
-    return null;
-  }
-}
 
 export function readFoldLongBotAnswers(): boolean {
   try {

@@ -1,6 +1,8 @@
 import type { BotPendingWakeItem, BotWaitItem, BotWaitsSnapshot } from "@goat2/contracts-rs";
 import type { HostClient } from "../../host/client.ts";
 import type { CommandBody, CommandError, CommandResult, CommandValue } from "../../host/wire.ts";
+import { isRecord } from "~/lib/records.ts";
+import { isUnsupportedCommand, isDisconnectedResult } from "~/host/commandResultKinds.ts";
 
 /**
  * Host commands the active-waits panel needs. HostClient satisfies this, and tests can pass a fake.
@@ -72,10 +74,6 @@ export function truncateWaitTarget(value: string, limit = WAIT_TARGET_DISPLAY_LI
   return value.slice(0, head) + "…" + value.slice(value.length - tail);
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
 function asId(value: unknown): string | null {
   return typeof value === "string" && value.trim().length > 0 ? value : null;
 }
@@ -89,34 +87,6 @@ function optionalText(value: unknown): string | undefined {
 function failureMessage(error: CommandError | undefined): { readonly message: string } | Record<string, never> {
   const message = error?.message?.trim();
   return message ? { message } : {};
-}
-
-function isUnsupportedCommand(result: CommandResult): boolean {
-  const code = String(result.error?.code ?? "");
-  const reason = result.error?.reason ?? "";
-  const message = result.error?.message ?? "";
-  return (
-    code === "bad_frame" ||
-    code === "unsupported" ||
-    code === "unsupported_command" ||
-    code === "not_available" ||
-    code === "unimplemented" ||
-    reason === "unsupported" ||
-    reason === "unsupported_command" ||
-    reason === "not_available" ||
-    reason === "unimplemented" ||
-    reason === "bad_frame" ||
-    /not a valid [a-z0-9_]+ frame/i.test(message) ||
-    /unsupported command/i.test(message) ||
-    /unknown command/i.test(message) ||
-    /unknown variant/i.test(message)
-  );
-}
-
-function isDisconnectedResult(result: CommandResult): boolean {
-  const code = String(result.error?.code ?? "");
-  const reason = result.error?.reason ?? "";
-  return code === "not_connected" || code === "disconnected" || reason === "not_connected" || reason === "disconnected";
 }
 
 function parseWait(raw: unknown): BotWaitItem | null {

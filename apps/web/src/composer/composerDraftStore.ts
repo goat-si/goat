@@ -17,6 +17,7 @@ import {
   unwrapLargePasteIntoText,
   type LargePasteChip,
 } from "./largePaste.ts";
+import { getLocalStorageSafe } from "~/lib/browserStorage.ts";
 
 export const COMPOSER_DRAFTS_STORAGE_KEY = "goat2:composer-drafts:v1";
 export const NEW_THREAD_DRAFT_KEY = "__new_thread__";
@@ -40,20 +41,6 @@ export const EMPTY_COMPOSER_DRAFT: ComposerDraftEntry = Object.freeze({
   largePastes: Object.freeze([]),
   updatedAt: 0,
 });
-
-function getLocalStorageSafe(): Storage | null {
-  try {
-    if (typeof window !== "undefined" && window.localStorage) {
-      return window.localStorage;
-    }
-    if (typeof localStorage !== "undefined") {
-      return localStorage;
-    }
-  } catch {
-    // SecurityError or restricted storage context
-  }
-  return null;
-}
 
 function sanitizeLargePasteChip(raw: unknown): LargePasteChip | null {
   if (typeof raw !== "object" || raw === null) return null;

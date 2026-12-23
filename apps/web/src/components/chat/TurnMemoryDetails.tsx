@@ -17,6 +17,7 @@ import { findHistoryAddress } from "../../timeline/hostItems.ts";
 import { threadKey, threadKeyParts } from "../../host/threadIdentity.ts";
 import { recallActivity } from "./recallActivity.ts";
 import { isImeComposingEvent } from "../../ui-state/ime.ts";
+import { asRecord, asNonEmptyString as readString } from "~/lib/records.ts";
 export { useTimelineThreadId, createTurnMemoryViewScheduler, TurnMemoryHiddenContext };
 export { selectTimelineMemoryKeys } from "./turnMemoryVisibility.ts";
 
@@ -76,16 +77,6 @@ function scopeMemoryThread(sourceThreadId: string, timelineThreadId: string | nu
   if (threadKeyParts(sourceThreadId)) return sourceThreadId;
   const owner = timelineThreadId && threadKeyParts(timelineThreadId);
   return owner ? threadKey(sourceThreadId, { nodeId: owner.nodeId }) : sourceThreadId;
-}
-
-function asRecord(value: unknown): Record<string, unknown> | null {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
-
-function readString(value: unknown): string | null {
-  return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
 }
 
 function readScopeLabel(scope: unknown): string | null {

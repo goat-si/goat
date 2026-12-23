@@ -34,6 +34,7 @@ import {
 } from "./spaces.ts";
 
 import { SPACES_STORAGE_KEY } from "./spacesStorageKey.ts";
+import { asRecord as record } from "~/lib/records.ts";
 
 export { SPACES_STORAGE_KEY };
 export const SPACES_SCHEMA = "goat.spaces";
@@ -64,10 +65,6 @@ export function serializeSpaces(state: SpacesState): string {
       lastFocusedAt: space.lastFocusedAt,
     })),
   });
-}
-
-function record(value: unknown): Record<string, unknown> | null {
-  return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
 }
 
 function parseSpace(value: unknown): MuxSpace | null {

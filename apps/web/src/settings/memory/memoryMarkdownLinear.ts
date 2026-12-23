@@ -4,6 +4,7 @@ import {
   NextCharIndex,
   type LinearScanMeter,
 } from "@goat2/client/linear-text";
+import { isLineTerminator, hasBefore } from "~/lib/markdownScan.ts";
 
 export interface LinearMemoryMatch {
   readonly full: string;
@@ -15,10 +16,6 @@ export type LinearMemoryReplacer = (match: LinearMemoryMatch) => string;
 
 function visit(meter: LinearScanMeter | undefined): void {
   if (meter) meter.steps += 1;
-}
-
-function isLineTerminator(ch: string): boolean {
-  return ch === "\n" || ch === "\r" || ch === "\u2028" || ch === "\u2029";
 }
 
 interface TrailingContent {
@@ -85,10 +82,6 @@ export function matchMemoryHeading(text: string, meter?: LinearScanMeter): Linea
   if (hashEnd === 0 || text.charAt(hashEnd) === "#") return null;
   const content = matchTrailingContent(text, hashEnd, meter);
   return content ? anchoredMatch(text, [text.slice(0, hashEnd), content.value]) : null;
-}
-
-function hasBefore(found: number, end: number): boolean {
-  return found !== -1 && found < end;
 }
 
 /**

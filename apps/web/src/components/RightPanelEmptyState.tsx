@@ -10,8 +10,6 @@ import {
 } from "~/components/solar";
 import {
   type KeyboardEvent as ReactKeyboardEvent,
-  useEffect,
-  useEffectEvent,
   useState,
 } from "react";
 import { cn } from "~/lib/utils";
@@ -19,6 +17,7 @@ import { Button } from "~/components/ui/button";
 import { Kbd } from "~/components/ui/kbd";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "~/components/ui/menu";
 import { isImeComposingEvent } from "~/ui-state/ime";
+import { useWindowListener } from "~/hooks/useGlobalListener";
 import { DisabledReasonTooltip } from "./RightPanelSurfaceMenuItem";
 import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
 import { BoardGlyph } from "~/board/BoardGlyph";
@@ -139,7 +138,7 @@ export function RightPanelEmptyState(props: {
   const highlightIndex =
     availableActions.length === 0 ? -1 : Math.min(highlight, availableActions.length - 1);
 
-  const handleShortcut = useEffectEvent((event: KeyboardEvent) => {
+  useWindowListener("keydown", (event) => {
     const action = surfaceShortcutActionForKey(availableActions, event);
     if (!action) return;
     if (document.querySelector(LAUNCHER_SHORTCUT_BLOCKING_LAYERS)) return;
@@ -148,12 +147,7 @@ export function RightPanelEmptyState(props: {
     event.preventDefault();
     event.stopPropagation();
     action.onClick();
-  });
-  useEffect(() => {
-    const handler = (event: KeyboardEvent) => handleShortcut(event);
-    window.addEventListener("keydown", handler, true);
-    return () => window.removeEventListener("keydown", handler, true);
-  }, []);
+  }, { capture: true });
 
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (event.defaultPrevented || isImeComposingEvent(event) || event.metaKey || event.ctrlKey || event.altKey) return;

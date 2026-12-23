@@ -2,11 +2,11 @@
 // live preview & agent device access (DeviceSettingsScreen), plus paired mobile devices & QR pairing (DevicesSection).
 // Device config belongs to the host this app is connected to, so the page edits that machine; another machine picked
 // in the scope selector gets a notice until device settings reach other machines.
-import { Suspense, useEffect, useState, type CSSProperties } from "react";
-import type { Project } from "@goat2/contracts-rs";
+import { Suspense, useState, type CSSProperties } from "react";
 import { LazyRouteBoundary, LazyRouteLoaded } from "../components/LazyRouteBoundary.tsx";
 import { DeviceSettingsScreen, V1Boundary, type V1DeviceSettingsTarget } from "../surfaces.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
+import { useProjectTitles } from "../host/useProjectTitles.ts";
 import { useWebT } from "../i18n/index.ts";
 import { DevicesSection } from "./DevicesSection.tsx";
 import { PhoneUseSetupDialog } from "./setup/PhoneUseSetupDialog.tsx";
@@ -74,14 +74,6 @@ export function deviceSettingsTarget(scope: ResolvedSettingsMachineScope | null)
       // Not offered on this page (SETTINGS_SINGLE_ENVIRONMENT_PATHS); the connected host is the one it can edit.
       return { kind: "local" };
   }
-}
-
-function useProjectTitles(): Readonly<Record<string, string>> {
-  const client = useOptionalHostClient();
-  const [projects, setProjects] = useState<ReadonlyArray<Project>>([]);
-  // oxlint-disable-next-line goat/react-effect-budget -- subscribe to the host's projects feed for override row names
-  useEffect(() => (client ? client.watchProjects((feed) => setProjects(feed.projects)) : undefined), [client]);
-  return Object.fromEntries(projects.map((project) => [project.id, project.title]));
 }
 
 export function DevicesSettingsMain({ onOpenFleetControlCenter }: { readonly onOpenFleetControlCenter?: (() => void) | undefined } = {}) {

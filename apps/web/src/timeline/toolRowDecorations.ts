@@ -14,6 +14,7 @@ import {
 } from "@goat2/contracts-rs";
 import type { LogLine } from "../host/wire.ts";
 import { ItemIdOwners } from "./itemKeys.ts";
+import { isRecord } from "~/lib/records.ts";
 
 export interface ToolRowDecoration {
   readonly autoReview?: AutoReviewDecision;
@@ -33,10 +34,6 @@ const GOAT_CALL_TOOL_RE =
   /^(?:(?:mcp[-_]{1,2})?goat(?:__|[-_.:/ ]|\s*·\s*)|goat-\S+_)?goat_call$/iu;
 
 const GENERIC_SCREEN_TITLES = new Set(["screen tool", "goat_screen_run"]);
-
-function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function nonEmptyString(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;

@@ -1,45 +1,11 @@
 import { useWebLocale, useWebT } from "../i18n/index.ts";
-import { useLayoutEffect, useState } from "react";
 import type { TimestampFormat } from "@goat2/contracts";
 import type { QuotaWindowItem } from "@goat2/usage-model";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
-import { barColor, PaceIcon } from "../components/usage/UsageLimits";
-import { observeResize } from "../lib/observeResize";
+import { barColor, PaceIcon, usePaceMark } from "../components/usage/UsageLimits";
 import { cn } from "../lib/utils";
 import { formatUpcomingTimestamp } from "../timestampFormat";
 import { asV1DriverKind, providerColorForDriver } from "./usageData";
-
-// The tick sits in a transparent clip-path slot cut from the bar so rounded bar ends stay crisp
-// and translucent backgrounds show cleanly through the gap.
-function paceMarkStyles(timeLeft: number | null) {
-  if (timeLeft === null) return null;
-  const at = `clamp(3px, ${timeLeft}%, calc(100% - 3px))`;
-  const left = `calc(${at} - 3px)`;
-  const right = `calc(${at} + 3px)`;
-  const near = "-1px";
-  const far = "calc(100% + 1px)";
-  return {
-    tick: { left: at },
-    gap: {
-      clipPath: `polygon(${near} ${near}, ${left} ${near}, ${left} ${far}, ${right} ${far}, ${right} ${near}, ${far} ${near}, ${far} ${far}, ${near} ${far})`,
-    },
-  };
-}
-
-function usePaceMark(timeLeft: number | null) {
-  const [bar, setBar] = useState<HTMLElement | null>(null);
-  const [roomy, setRoomy] = useState(false);
-
-  // ratchet-allow react-effect-hooks -- observe bar width for pace tick visibility
-  useLayoutEffect(() => {
-    if (!bar) return;
-    const measure = () => setRoomy(bar.getBoundingClientRect().width >= 6);
-    measure();
-    return observeResize(bar, measure);
-  }, [bar]);
-
-  return [setBar, roomy ? paceMarkStyles(timeLeft) : null] as const;
-}
 
 export interface QuotaWindowRowProps {
   readonly driver: string;

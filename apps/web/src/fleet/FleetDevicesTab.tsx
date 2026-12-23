@@ -1,10 +1,10 @@
 // Unified Fleet -> Devices tab (#260 Section 2): composes Physical iOS & Android Devices + Agent Device Access
 // (shared DeviceSettingsScreen) and Paired Mobile Devices (shared DevicesSection) without duplicating logic.
-import { Suspense, useEffect, useLayoutEffect, useState, type CSSProperties } from "react";
-import type { Project } from "@goat2/contracts-rs";
+import { Suspense, useLayoutEffect, type CSSProperties } from "react";
 import { LazyRouteBoundary, LazyRouteLoaded } from "../components/LazyRouteBoundary.tsx";
 import { DeviceSettingsScreen, setV1Location, V1Boundary } from "../surfaces.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
+import { useProjectTitles } from "../host/useProjectTitles.ts";
 import { useWebT } from "../i18n/index.ts";
 import { DevicesSection } from "../settings/DevicesSection.tsx";
 import { SETTINGS_DEVICES_PATH, SETTINGS_PROVIDERS_PATH } from "../settings/SettingsMode.tsx";
@@ -25,14 +25,6 @@ const PLANNED_BOX: CSSProperties = {
   fontSize: 13,
   color: MUTED,
 };
-
-function useProjectTitles(): Readonly<Record<string, string>> {
-  const client = useOptionalHostClient();
-  const [projects, setProjects] = useState<ReadonlyArray<Project>>([]);
-  // oxlint-disable-next-line goat/react-effect-budget -- subscribe to the host's projects feed for device override row names
-  useEffect(() => (client ? client.watchProjects((feed) => setProjects(feed.projects)) : undefined), [client]);
-  return Object.fromEntries(projects.map((project) => [project.id, project.title]));
-}
 
 export function FleetDevicesTab() {
   const tr = useWebT();

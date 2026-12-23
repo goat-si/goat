@@ -7,6 +7,7 @@ import type { CodeRunInnerCall } from "@goat2/contracts-rs";
 import { ChevronRightIcon } from "../solar";
 import { cn } from "../../lib/utils";
 import { ToolRowDecorationsContext } from "../../timeline/toolRowDecorations.ts";
+import { isRecord } from "~/lib/records.ts";
 
 /** Path chips shown on the collapsed line before the `+N` chip; keeps the line from wrapping. */
 const MAX_INLINE_CHIPS = 3;
@@ -78,10 +79,6 @@ const NUMBER_KEYS = ["number", "prNumber", "pr", "pullRequest", "pullRequestNumb
 const QUERY_KEYS = ["query", "q", "pattern", "search"] as const;
 const NAME_KEYS = ["title", "name", "label", "branch", "path", "file", "filePath", "command", "cwd"] as const;
 const ID_KEYS = ["threadId", "taskId", "projectId", "artifactId", "handoffId", "scheduledTaskId", "id"] as const;
-
-function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function parseArgs(text: string): Readonly<Record<string, unknown>> | undefined {
   try {

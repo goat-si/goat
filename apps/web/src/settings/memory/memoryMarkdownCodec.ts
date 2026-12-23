@@ -10,17 +10,10 @@ import {
   matchMemoryListItem,
   replaceMemoryImages,
 } from "./memoryMarkdownLinear.ts";
+import { escapeHtml } from "~/lib/markdownScan.ts";
 
 /** Code block language that marks the file's leading YAML frontmatter inside the editor. */
 export const FRONTMATTER_LANGUAGE = "frontmatter";
-
-function escapeHtml(raw: string): string {
-  return raw
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
-}
 
 function renderInlineMarkdownToHtml(raw: string): string {
   // Extract inline code spans and image syntax first so formatting tokens inside them stay literal.

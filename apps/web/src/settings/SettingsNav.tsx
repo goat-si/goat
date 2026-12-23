@@ -2,6 +2,7 @@
 // Uses unified 1.75px monochrome SVG glyphs, bilingual `/` & `⌘K` search, and calm consumer-desktop rhythm.
 import { useEffect, useRef, useState, type ComponentType, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { useLatestRef } from "../lib/useLatest.ts";
+import { useWindowListener } from "../hooks/useGlobalListener.ts";
 import { scrollToSettingsTarget, setV1Location } from "../surfaces.ts";
 import { XIcon } from "../solarEntry.ts";
 import { FAINT, INK, MUTED, text } from "../providers/ui.tsx";
@@ -262,49 +263,45 @@ export function SettingsNav({
   const canonicalActivePath = resolvedActive.kind === "settings" ? resolvedActive.canonicalPath : path;
 
   // "/" or Cmd/Ctrl+K focuses settings search; "Escape" returns to the previous workspace when not editing or inside a modal.
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || isImeComposingEvent(e)) return;
-      const target = e.target;
-      if (target instanceof Element && target.closest("[data-keybinding-capture]") !== null) return;
-      const inEditable =
-        target instanceof Element &&
-        Boolean(target.closest("input, textarea, select, [contenteditable=true]"));
-      const hasOpenOverlay =
-        escapeOwnedAbove(target) ||
-        Boolean(document.querySelector('[data-sidebar-overlay="true"]'));
-      const escapeOwnedBySettingsBanner =
-        target instanceof Element && target.closest('[data-settings-escape-owner="true"]') !== null;
-      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k" && !hasOpenOverlay) {
-        e.preventDefault();
-        e.stopPropagation();
-        input.current?.focus();
-        input.current?.select();
-        return;
-      }
-      if (e.key === "/" && !e.metaKey && !e.ctrlKey && !e.altKey && !inEditable && !hasOpenOverlay) {
-        e.preventDefault();
-        input.current?.focus();
-        return;
-      }
-      if (
-        e.key === "Escape" &&
-        !e.metaKey &&
-        !e.ctrlKey &&
-        !e.altKey &&
-        !e.shiftKey &&
-        !inEditable &&
-        !hasOpenOverlay &&
-        !escapeOwnedBySettingsBanner &&
-        returnRef.current
-      ) {
-        e.preventDefault();
-        returnRef.current.onReturn();
-      }
-    };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, []);
+  useWindowListener("keydown", (e) => {
+    if (e.defaultPrevented || isImeComposingEvent(e)) return;
+    const target = e.target;
+    if (target instanceof Element && target.closest("[data-keybinding-capture]") !== null) return;
+    const inEditable =
+      target instanceof Element &&
+      Boolean(target.closest("input, textarea, select, [contenteditable=true]"));
+    const hasOpenOverlay =
+      escapeOwnedAbove(target) ||
+      Boolean(document.querySelector('[data-sidebar-overlay="true"]'));
+    const escapeOwnedBySettingsBanner =
+      target instanceof Element && target.closest('[data-settings-escape-owner="true"]') !== null;
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k" && !hasOpenOverlay) {
+      e.preventDefault();
+      e.stopPropagation();
+      input.current?.focus();
+      input.current?.select();
+      return;
+    }
+    if (e.key === "/" && !e.metaKey && !e.ctrlKey && !e.altKey && !inEditable && !hasOpenOverlay) {
+      e.preventDefault();
+      input.current?.focus();
+      return;
+    }
+    if (
+      e.key === "Escape" &&
+      !e.metaKey &&
+      !e.ctrlKey &&
+      !e.altKey &&
+      !e.shiftKey &&
+      !inEditable &&
+      !hasOpenOverlay &&
+      !escapeOwnedBySettingsBanner &&
+      returnRef.current
+    ) {
+      e.preventDefault();
+      returnRef.current.onReturn();
+    }
+  }, { capture: true });
 
   const isSearching = query.trim().length > 0;
   const results = isSearching ? searchSettingsNav(query) : [];

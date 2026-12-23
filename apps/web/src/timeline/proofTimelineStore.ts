@@ -2,6 +2,7 @@
 // Handles authenticated fetching of `/api/control/proofs/{threadId}` and bounded object-URL
 // frame previews with automatic timer and URL.revokeObjectURL cleanup on last unsubscribe.
 import { hostAuthToken, hostHttpBase } from "../host/hostHttpBase.ts";
+import { isRecord } from "~/lib/records.ts";
 
 export type ProofSurface = "browser" | "desktop" | "phone";
 export type ProofChapterOutcome =
@@ -74,10 +75,6 @@ export interface ProofTimelineFetchDeps {
 }
 
 const DEFAULT_PLAY_STEP_MS = 1_200;
-
-function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function parseProofList(raw: unknown): ReadonlyArray<ProofTimelineRecord> {
   if (!isRecord(raw) || !Array.isArray(raw.proofs)) return [];

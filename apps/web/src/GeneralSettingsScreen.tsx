@@ -17,8 +17,9 @@ import {
   type TimestampFormat,
 } from "@goat2/contracts/settings";
 import { useGT } from "gt-react";
-import { useEffect, useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { useOptionalHostClient } from "./host/HostProvider.tsx";
+import { useHostCapability } from "./host/hostCapabilityHook.ts";
 import { useWebT, type WebTranslationKey } from "./i18n/index.ts";
 import {
   SettingResetButton,
@@ -99,12 +100,8 @@ function GeneralDisplaySection({ host }: { readonly host: HostGeneralSettingsSta
   const webT = useWebT();
   const timestampFormat = useClientSettings((s) => s.timestampFormat);
   const client = useOptionalHostClient();
-  const [keepAwakeSupported, setKeepAwakeSupported] = useState<boolean | null>(null);
-  useEffect(() => {
-    // Unknown until this host's host_status answers; the reason shows only on an explicit false.
-    setKeepAwakeSupported(null);
-    return client?.watchKeepAwakeCapability(setKeepAwakeSupported);
-  }, [client]);
+  // Unknown until this host's host_status answers; the reason shows only on an explicit false.
+  const keepAwakeSupported = useHostCapability(client, "keepAwakeWhileAgentsWork");
   return (
     <SettingsSection id="general" title={webT("settings.section.general")}>
       <ToolCallVisibilityRow />

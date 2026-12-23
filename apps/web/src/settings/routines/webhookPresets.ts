@@ -7,6 +7,7 @@ import {
   type WebhookFilterOp,
   type WebhookFilterValue,
 } from "@goat2/client/scheduled-task-webhook";
+import { isRecord } from "~/lib/records.ts";
 
 export { removeWebhookFilterDraft, webhookFilterDrafts };
 export type { WebhookFilterDraft, WebhookFilterOp, WebhookFilterValue };
@@ -464,10 +465,6 @@ export function formatBearerAuthHeader(token: string | null | undefined, masked 
   if (typeof token !== "string" || token.trim().length === 0) return "Authorization: Bearer <token>";
   const shown = masked ? maskWebhookSecret(token) : token;
   return "Authorization: Bearer " + shown;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 function hasOwnKey(record: Record<string, unknown>, key: string): boolean {

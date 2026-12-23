@@ -5,6 +5,7 @@ import {
   trailingRunStart,
   type LinearScanMeter,
 } from "@goat2/client/linear-text";
+import { isLineTerminator, isAsciiLetter, hasBefore } from "~/lib/markdownScan.ts";
 
 export interface LinearMarkdownMatch {
   readonly full: string;
@@ -18,10 +19,6 @@ type MatchAt = (start: number) => number | null;
 
 function visit(meter: LinearScanMeter | undefined): void {
   if (meter) meter.steps += 1;
-}
-
-function isLineTerminator(ch: string): boolean {
-  return ch === "\n" || ch === "\r" || ch === "\u2028" || ch === "\u2029";
 }
 
 interface TrailingContent {
@@ -204,10 +201,6 @@ function delimiters(text: string, meter: LinearScanMeter | undefined): Delimiter
   };
 }
 
-function hasBefore(found: number, end: number): boolean {
-  return found !== -1 && found < end;
-}
-
 function replaceMatches(
   text: string,
   findFrom: (from: number) => LinearMarkdownMatch | null,
@@ -369,10 +362,6 @@ export function replaceMarkdownLinks(
     },
     replacer,
   );
-}
-
-function isAsciiLetter(ch: string): boolean {
-  return (ch >= "a" && ch <= "z") || (ch >= "A" && ch <= "Z");
 }
 
 function isTagNameChar(ch: string): boolean {

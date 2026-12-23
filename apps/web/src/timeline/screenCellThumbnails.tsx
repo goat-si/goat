@@ -17,6 +17,7 @@ import type { ExpandedImagePreview } from "../components/chat/ExpandedImagePrevi
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { mintThreadAssetUrl, sanitizeMediaUrl } from "./assetUrl.ts";
 import { useTimelineThreadId } from "./threadContext.ts";
+import { asRecord as record } from "~/lib/records.ts";
 
 /** Most thumbnails one row shows (goat2-contracts SCREEN_CELL_MAX_IMAGES). */
 export const SCREEN_CELL_MAX_IMAGES = 4;
@@ -63,11 +64,6 @@ export function latestComputerUseItems(lines: ReadonlyArray<LogLine>): ReadonlyA
   const result = Object.freeze([...latest.values()]);
   computerUseItemsCache.set(lines, result);
   return result;
-}
-
-function record(value: unknown): Record<string, unknown> | null {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? value as Record<string, unknown> : null;
 }
 
 // Only the result/error envelope is host-authored. Never inspect its user-controlled value.

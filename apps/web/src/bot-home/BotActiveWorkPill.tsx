@@ -6,10 +6,7 @@ import { useWebT } from "../i18n/index.ts";
 import { observeVisibleAnimation } from "../lib/visibleAnimation.ts";
 import type { BotActiveWorkItem } from "./botActiveWork.ts";
 import { SlackLogo } from "./BotChromeChips.tsx";
-
-function prefersReducedMotion(): boolean {
-  return typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-}
+import { prefersReducedMotion } from "~/lib/reducedMotion.ts";
 
 export function BotActiveWorkPill({ items, onOpenTask, onOpenWork }: {
   readonly items: readonly BotActiveWorkItem[];

@@ -2,6 +2,7 @@
 // host's public text; a physical iPhone and iPad discovery failure also keeps the recovery id the host
 // names (issue 5564: `recovery` in the 503 body, `details.recovery` over Pen 2). Only allowlisted ids pass.
 import * as Cause from "effect/Cause";
+import { isRecord } from "~/lib/records.ts";
 
 /** Recovery steps a host may name for physical iPhone and iPad discovery; any other value is ignored. */
 export const PHYSICAL_IOS_RECOVERIES = ["usbmuxd_unreachable"] as const;
@@ -23,10 +24,6 @@ export class DeviceRequestError extends Error {
     this.code = code;
     this.recovery = recovery;
   }
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function nonEmpty(value: unknown): string | null {

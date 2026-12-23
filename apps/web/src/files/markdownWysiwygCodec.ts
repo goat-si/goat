@@ -15,6 +15,7 @@ import {
   replaceMarkdownLinks,
   replaceRawInlineHtml,
 } from "./markdownWysiwygLinear";
+import { escapeHtml } from "~/lib/markdownScan.ts";
 
 export type RawMarkdownBlockKind = "table" | "mermaid" | "html" | "math" | "callout" | "raw";
 
@@ -41,14 +42,6 @@ export function splitMarkdownFrontmatter(markdown: string): MarkdownEnvelope {
     return { frontmatter, body, eol, hasTrailingNewline };
   }
   return { frontmatter: "", body: normalized, eol, hasTrailingNewline };
-}
-
-function escapeHtml(raw: string): string {
-  return raw
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
 }
 
 function encodeRawAttr(raw: string): string {

@@ -106,18 +106,7 @@ export interface LivePictureSource {
 }
 
 /** Whether the document is visible; a backgrounded or minimized window streams nothing (v1 PreviewSessionThumbnail.tsx:28-36). */
-export function useDocumentVisible(docArg?: Document): boolean {
-  const doc = docArg === undefined ? (typeof document === "undefined" ? undefined : document) : docArg;
-  return useSyncExternalStore(
-    (onChange) => {
-      if (!doc) return () => {};
-      doc.addEventListener("visibilitychange", onChange);
-      return () => doc.removeEventListener("visibilitychange", onChange);
-    },
-    () => (doc ? doc.visibilityState === "visible" : true),
-    () => true,
-  );
-}
+export { useDocumentVisible } from "../hooks/useDocumentVisible.ts";
 
 export interface LivePreviewTarget {
   readonly cardId?: string | undefined;

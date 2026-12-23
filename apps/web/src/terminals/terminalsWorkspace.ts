@@ -17,6 +17,7 @@ import {
   type MuxPaneNode,
   type TerminalPaneContent,
 } from "@goat2/client";
+import { isRecord } from "~/lib/records.ts";
 
 /** One terminal: its owner thread (host key), the PTY id, its machine ("local" for this one) and its start folder. */
 export interface TerminalRef {
@@ -238,8 +239,6 @@ export const TERMINALS_WORKSPACE_VERSION = 1;
 export function serializeTerminalsWorkspace(state: TerminalsWorkspaceState): string {
   return JSON.stringify({ version: TERMINALS_WORKSPACE_VERSION, ...state });
 }
-
-const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
 /** Reads a stored workspace; anything invalid (or a tab whose layout does not parse) is dropped, never thrown. */
 export function parseTerminalsWorkspace(raw: string | null | undefined): TerminalsWorkspaceState {

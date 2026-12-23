@@ -3,6 +3,7 @@ import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import type { PullRequestDiffRevision, PullRequestReviewCommentDraft } from "@goat2/contracts-rs";
 import { resolveStorage } from "../../lib/storage";
+import { isRecord as record } from "~/lib/records.ts";
 
 export type PendingReviewComment = PullRequestReviewCommentDraft & { readonly id: string; readonly sourceRevision: PullRequestDiffRevision };
 export type ReviewMoveSource = { readonly kind: "comment" | "working"; readonly revision: PullRequestDiffRevision; readonly signature: string; readonly id?: string };
@@ -25,9 +26,7 @@ function withGroup(groups: State["groups"], key: string, group: ReviewGroup): St
   if (!group.comments.length && !group.summary && !group.working) delete next[key]; else next[key] = group;
   return next;
 }
-export const sameReviewRevision = (a: PullRequestDiffRevision, b: PullRequestDiffRevision) => a.baseSha === b.baseSha && a.headSha === b.headSha;
-const record = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
-const line = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+export const sameReviewRevision = (a: PullRequestDiffRevision, b: PullRequestDiffRevision) => a.baseSha === b.baseSha && a.headSha === b.headSha;const line = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 function position(value: unknown): boolean {
   if (!record(value)) return false;
   if (value.kind === "added") return line(value.newLine);

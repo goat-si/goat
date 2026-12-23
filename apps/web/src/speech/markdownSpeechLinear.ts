@@ -6,6 +6,7 @@ import {
   trailingRunStart,
   type LinearScanMeter,
 } from "@goat2/client/linear-text";
+import { isLineTerminator, isAsciiLetter } from "~/lib/markdownScan.ts";
 
 export interface LinearSpeechMatch {
   readonly full: string;
@@ -19,16 +20,8 @@ function visit(meter: LinearScanMeter | undefined): void {
   if (meter) meter.steps += 1;
 }
 
-function isAsciiLetter(ch: string): boolean {
-  return (ch >= "a" && ch <= "z") || (ch >= "A" && ch <= "Z");
-}
-
 function isAsciiWord(ch: string): boolean {
   return isAsciiLetter(ch) || (ch >= "0" && ch <= "9") || ch === "_";
-}
-
-function isLineTerminator(ch: string): boolean {
-  return ch === "\n" || ch === "\r" || ch === "\u2028" || ch === "\u2029";
 }
 
 function asciiTokenAt(text: string, start: number, token: string, meter?: LinearScanMeter): boolean {
