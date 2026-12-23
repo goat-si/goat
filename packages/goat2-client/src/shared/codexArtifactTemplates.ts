@@ -1,3 +1,4 @@
+// Parity-Pair: crates/goat2-client-markdown/src/codex_directives.rs
 const CODEX_ARTIFACT_TEMPLATE_KINDS = [
   "document",
   "presentation",

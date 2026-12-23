@@ -1,3 +1,4 @@
+// Parity-Pair: crates/goat2-client-core/src/notifications/router.rs
 // Host-owned cross-surface notification settings and mobile client presence over the GOAT 2 phone socket: the
 // method names, result shapes and presence frame the phone and the session share. Paired phones may read
 // `subscribe_settings` and write the local fields below via `update_settings` when holding

@@ -1,3 +1,4 @@
+// Parity-Pair: packages/goat2-client/src/threadSync.ts
 //! Stateless `ThreadCaughtUp` & pre-fork `InheritedHistory` pagination projector (`P0-10`, `P0-11`).
 
 use super::FeedProjectionError;

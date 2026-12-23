@@ -1,3 +1,4 @@
+// Parity-Pair: packages/goat2-client/src/terminalBinaryFrame.ts
 //! Binary framing (`T1`, capability `terminal_ws.binary/1`) for raw terminal PTY output,
 //! streaming UTF-8 decoding across split multi-byte chunk boundaries, legacy JSON fallback,
 //! and canonical `ClientFrame::TerminalInput` encoding (`#6884`).

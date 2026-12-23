@@ -1,3 +1,4 @@
+// Parity-Pair: crates/goat2-client-core/src/domains/prs/query.rs
 /** The list filters a query can carry (the contract's PullRequestListFilters). */
 interface PullRequestListFilters {
   readonly draft?: "only" | "hide" | undefined;

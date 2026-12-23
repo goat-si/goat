@@ -1,3 +1,5 @@
+// Parity-Pair: crates/goat2-client-core/src/rpc/remote_gates.rs
+// Parity-Pair: crates/goat2-client-core/src/rpc/remote_gates_tables.rs
 // Remote command gates (Part 3 Wave 6A, from the web host client): which commands naming another machine this host
 // forwards, by the host_status remote* flags, and the refusal a client gives before sending one an older host would run
 // on itself. The refusal texts that are translated are built by the caller (errors).

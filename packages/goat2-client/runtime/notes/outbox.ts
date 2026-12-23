@@ -1,3 +1,4 @@
+// Parity-Pair: crates/goat2-client-core/src/domains/notes/outbox.rs
 import type { EnvironmentId, NoteDocument, NotesWriteInput } from "@goat2/contracts";
 import {
   NoteDocument as NoteDocumentSchema,

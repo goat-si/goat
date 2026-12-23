@@ -1,3 +1,4 @@
+// Parity-Pair: crates/goat2-client-core/src/domains/bot_session/store.rs
 import type { ScheduledTask, ScheduledTaskId, ThreadId } from "@goat2/contracts";
 import { scheduledTaskRunPresentation } from "@goat2/client/scheduled-task-run";
 import { formatTimeUntil, scheduleLabel } from "./scheduleLabel.ts";
