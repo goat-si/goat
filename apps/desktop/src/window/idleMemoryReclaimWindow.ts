@@ -149,11 +149,10 @@ export function createIdleMemoryReclaim<E extends ReclaimIpcEvent>(options: Idle
 
   const collectGarbage = async (entry: Pick<Entry, "contents" | "pending">): Promise<boolean> => {
     const { contents } = entry;
-    if (contents.isDestroyed()) return false;
     const flushed = await ask(entry, "flush-caches", RECLAIM_FLUSH_TIMEOUT_MS);
-    // The window may have closed while the page was asked.
+    // The window may have closed before or while the page was asked.
     if (contents.isDestroyed()) return false;
-    if (flushed === null) options.log("idle reclaim: the page did not flush its caches within " + RECLAIM_FLUSH_TIMEOUT_MS + " ms, collecting without it");
+    if (flushed === null) options.log("idle reclaim: cache flush unanswered");
     const debuggerApi = contents.debugger;
     // Another part of the app may hold this page's debugger: use it and leave it attached.
     const owned = !debuggerApi.isAttached();

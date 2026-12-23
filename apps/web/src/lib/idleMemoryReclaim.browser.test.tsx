@@ -150,6 +150,7 @@ it("frees the font probe canvas and creates a new one on the next probe", async 
   isFontFamilyAvailable("Courier New");
   expect(canvasesMade()).toBe(afterFirst + 1);
 });
+
 it("answers the desktop app's flush only after a view the pass changed ran its effect cleanup", async () => {
   // Outside act(): React's own scheduler decides when the render and the cleanup run, as in the app.
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false;

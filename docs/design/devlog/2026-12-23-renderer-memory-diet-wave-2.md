@@ -83,7 +83,7 @@ page holds one million small objects in a view that the reclaim pass suspends.
 |---|---|---|
 | baseline module | sample, GC | 44.8 -> 43.3 MiB |
 | this change | sample, flush, pass, effect cleanup, answer (2 ms), GC | 50.0 -> 1.4 MiB |
-| page that never answers | sample, flush, 250 ms, GC | collected, logged |
+| page that never answers | sample, flush, 250 ms, GC | collected, "cache flush unanswered" in the log |
 
 The watchdog line in the same run: `workingSet=553 MiB, privateBytes=71 MiB (3 of 5 processes)`, with
 `Browser 153/31`, `Tab 99/21`, `Tab 90/18`, and `GPU 131/?` and `Network Service 80/?` unknown.

@@ -87,7 +87,7 @@ export const DEFAULT_WATCHDOG_THRESHOLDS: LowMemoryWatchdogThresholds = Object.f
 
 /** Memory growth since the last trigger that counts as worse pressure. */
 const WORSE_GROWTH_RATIO = 1.25;
-/** How long the log line of a trigger waits for private memory readings. */
+/** How long the log line of a trigger, and a request to a window, waits for private memory readings. */
 const PRIVATE_BYTES_WAIT_MS = 500;
 const LEVEL_RANK: Readonly<Record<DesktopMemoryWatchdogSeverity, number>> = { normal: 0, warning: 1, critical: 2 };
 
@@ -201,8 +201,9 @@ export function createWindowPrivateBytesReader<E extends { readonly sender: unkn
   const pending = new Map<number, { readonly sender: unknown; readonly settle: (bytes: number | null) => void }>();
   return {
     read(report: (pid: number, bytes: number) => void): Promise<unknown> {
-      // The reader before this one stopped listening: a window that never answered must not leave its request behind.
-      for (const request of [...pending.values()]) request.settle(null);
+      const drops: Array<() => void> = [];
+      // A window that never answers must not leave its request behind.
+      const timer = setTimeout(() => drops.forEach((drop) => drop()), PRIVATE_BYTES_WAIT_MS);
       return Promise.all(
         ports.windows().map(({ sender, pid, send }) => new Promise<void>((resolve) => {
           const id = --seq;
@@ -212,13 +213,14 @@ export function createWindowPrivateBytesReader<E extends { readonly sender: unkn
             resolve();
           };
           pending.set(id, { sender, settle });
+          drops.push(() => settle(null));
           try {
             send({ id, op: "private-bytes" });
           } catch {
             settle(null);
           }
         })),
-      );
+      ).finally(() => clearTimeout(timer));
     },
     answer(event: E, payload: unknown): void {
       const { id, privateBytes } = (typeof payload === "object" && payload !== null ? payload : {}) as { id?: unknown; privateBytes?: unknown };

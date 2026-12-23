@@ -576,7 +576,7 @@ export function buildLateDesktopSubsystems(
   const watchdog = m.createLowMemoryWatchdog({
     enabled: m.lowMemoryWatchdogEnabled(process.env),
     readAppMetrics: () => app.getAppMetrics(),
-    readPrivateBytes: (report) => Promise.all([
+    readPrivateBytes: (report) => Promise.allSettled([
       process.getProcessMemoryInfo().then((memory) => report(process.pid, memory.private * 1024)),
       windowPrivateBytes.read(report),
     ]),

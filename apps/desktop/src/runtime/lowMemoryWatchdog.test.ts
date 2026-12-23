@@ -413,6 +413,23 @@ describe("Desktop H-23 low-memory watchdog", () => {
     assert.deepEqual(seen, [[21, 5 * MiB]], "a value that is no size stays unknown");
   });
 
+  it("keeps overlapping private reads apart, and lets go of a window that never answers", async () => {
+    const sent: number[] = [];
+    const page = { name: "page" };
+    const reader = createWindowPrivateBytesReader<{ sender: unknown }>({
+      windows: () => [{ sender: page, pid: 21, send: ({ id }) => void sent.push(id) }],
+      trusted: () => true,
+    });
+    const seen: string[] = [];
+    const first = reader.read((_pid, bytes) => void seen.push("first " + bytes));
+    const second = reader.read((_pid, bytes) => void seen.push("second " + bytes));
+    reader.answer({ sender: page }, { id: sent[0], privateBytes: 1 });
+    await first;
+    await second;
+    reader.answer({ sender: page }, { id: sent[1], privateBytes: 2 });
+    assert.deepEqual(seen, ["first 1"], "the unanswered request ended with its time limit");
+  });
+
   it("is wired to Electron's metrics, main's own private bytes and the windows' preloads", () => {
     const source = readFileSync(new URL("../mainSubsystemInstall.ts", import.meta.url), "utf8");
     assert.match(source, /readAppMetrics: \(\) => app\.getAppMetrics\(\)/u);

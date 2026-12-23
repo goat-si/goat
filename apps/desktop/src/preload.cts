@@ -705,27 +705,18 @@ if (hostTrusted) {
   ipcRenderer.on("goat2:renderer-memory-probe", (_event: unknown, request: unknown) => {
     const { id, op } = (typeof request === "object" && request !== null ? request : {}) as { id?: unknown; op?: unknown };
     if (typeof id !== "number") return;
-    if (op === "flush-caches") {
-      void Promise.allSettled([...memoryFlushListeners].map(async (listener) => listener()))
-        .then(() => ipcRenderer.send("goat2:renderer-memory-sample", { id }));
-      return;
-    }
-    if (op === "private-bytes") {
-      void process.getProcessMemoryInfo().then(
-        (memory) => ipcRenderer.send("goat2:renderer-memory-sample", { id, privateBytes: memory.private * 1024 }),
-        () => ipcRenderer.send("goat2:renderer-memory-sample", { id }),
-      );
-      return;
-    }
+    const answer = (values: object): void => ipcRenderer.send("goat2:renderer-memory-sample", { id, ...values });
+    if (op === "flush-caches") return void Promise.allSettled([...memoryFlushListeners].map(async (listener) => listener())).then(() => answer({}));
+    if (op === "private-bytes") return void process.getProcessMemoryInfo().then((memory) => answer({ privateBytes: memory.private * 1024 }), () => answer({}));
     try {
       if (op === "clear-web-cache") webFrame.clearCache();
       const heap = process.getHeapStatistics();
       let webCacheReclaimableBytes = 0;
       for (const kind of Object.values(webFrame.getResourceUsage())) webCacheReclaimableBytes += Math.max(0, kind.size - kind.liveSize);
-      ipcRenderer.send("goat2:renderer-memory-sample", { id, heapUsedBytes: heap.usedHeapSize * 1024, heapTotalBytes: heap.totalHeapSize * 1024,
+      answer({ heapUsedBytes: heap.usedHeapSize * 1024, heapTotalBytes: heap.totalHeapSize * 1024,
         blinkAllocatedBytes: process.getBlinkMemoryInfo().allocated * 1024, webCacheReclaimableBytes });
     } catch {
-      ipcRenderer.send("goat2:renderer-memory-sample", { id });
+      answer({});
     }
   });
 }

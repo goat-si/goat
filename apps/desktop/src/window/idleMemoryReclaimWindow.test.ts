@@ -218,14 +218,14 @@ describe("idle memory reclaim window wiring", () => {
     assert.equal(probes[1]?.op, "flush-caches");
     await clock.advance(RECLAIM_FLUSH_TIMEOUT_MS - 1);
     assert.deepEqual(debuggerCalls, []);
-    // Neither another window's page nor a subframe can end the wait.
+    // A subframe cannot end the wait.
     reclaim.sample({ sender: contents, senderFrame: { name: "iframe" } }, { id: probes[1]?.id });
     await clock.settle();
     assert.deepEqual(debuggerCalls, []);
     await clock.advance(1);
     const collected = ["attach", "HeapProfiler.collectGarbage", "Memory.purgeMemory", "detach"];
     assert.deepEqual(debuggerCalls, collected);
-    assert.match(lines.join("\n"), /did not flush its caches within 250 ms/u);
+    assert.match(lines.join("\n"), /idle reclaim: cache flush unanswered/u);
     reclaim.sample(page, { id: probes[1]?.id });
     reclaim.sample(page, { id: probes[2]?.id, ...lightSample });
     assert.equal(await work, 1);
