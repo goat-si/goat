@@ -50,17 +50,38 @@ All additions are optional fields or a new read action, so older clients and hos
 5. **Connected count.** Connectors that are `connected` and `healthy` plus connected channels.
 
 ## Decisions
-- The desktop layout keeps the rail, a list column and the chat as the detail pane. The list column carries the new header, shelf, list and dock, so nothing is a stretched phone screen.
-- Computers and Channels stay reachable: host status in the header opens Machines, channels are entries in App Connections.
-- An entry that needs the person's own OAuth client opens its setup form. A one-click Authorize would fail there.
-- Files owned by the 3D bot face lane are not edited. Faces are used as they are, with no plate behind them and no loading indicator beside them. The working pulse next to roster faces becomes text.
+- The desktop layout keeps the rail, a list column and the chat as the detail pane. The list column carries the new header, shelf, list and dock, so nothing is a stretched phone screen. On a narrow window it opens as a 300 px sheet.
+- Computers stay reachable from the owner line, channels from App Connections. The Connect Hub block is gone.
+- The main bot always leads the shelf and cannot be unpinned. Three bots show, the rest sit behind Show more. A home with one bot has no shelf.
+- A row's state leads its preview in words ("Working · 3/5 checks passing"). The face already marks a bot that needs the person, so no second dot is drawn.
+- App Connections opens from the top of Bot Home (beside New bot) and from the dock. Both carry a dot when an app the person had connected needs a new sign-in.
+- Files owned by the 3D bot face lane are not edited. Faces are used as they are, with no plate behind them and no loading indicator beside them.
+
+### Google sign-in and data
+- GOAT has no approved Google client yet, so Google apps start with a setup page for the person's own client. `StarterCatalogEntry.managedOauthClient` switches the same page to one click. No host sets it today.
+- The host's `googleAiTransfer` answer (per bot, then per provider, then for the computer) decides the question before Google opens. The policy picks the rule, the reason picks the words of a refusal. An unknown policy asks the fuller question, an unknown reason refuses without naming one.
+- When the host decides, its consent route must accept the agreement before anything else is sent. A refusal, an old route or an offline host connects nothing. A host that sends no `googleAiTransfer` yet has no consent route: this window asks and remembers the answer itself.
+- The host policy, its consent route and its paid-key route land in a separate change. Until then the window's question is disclosure only.
+- `ownClientIds` holds catalog ids such as `google-calendar`, never OAuth client ids.
+- Google sign-in asks for named scopes per app plus `openid` and `email`. Neither an earlier sign-in nor a tool's request for more can widen them.
+
+## What can connect today
+Checked on 2026-12-23 against each service's own sign-in discovery. Nobody completed a real sign-in in this work.
+
+| App | State |
+|---|---|
+| Notion | One click reaches the service's own sign-in page |
+| Linear, Sentry, Supabase, Cloudflare | One-click flow, not opened in a browser here |
+| Gmail, Calendar, Drive, Docs, Sheets, Slides | Needs the person's own Google client. Sign-in was refused before this change because the issuer in Google's two documents differs by a trailing slash |
+| Figma | Unavailable: client registration answers 403 |
+| Apple apps | Unavailable: the helper package is not published |
+| GitHub, Slack, Discord, Telegram | Set up in Settings |
 
 ## Work cycles
-1. Host and contract: `list_bot_rooms`, `topic`, `featured`, `recommendedIds`, tests.
-2. Bot Home: host pins with one-time move, unread, rooms, header, shelf, dock.
-3. App Connections view: categories, sections, real actions, search, every state.
-4. Real browser captures in Light and Dark, Korean and English, wide and narrow, large text. Fix what they show, capture again.
-5. Full checks, independent review, final evidence.
+1. Host and contract. Done.
+2. App Connections: list, app pages, every state, both entry buttons. Done. Two capture rounds.
+3. Bot Home: owner line, shelf on host pins, list with shared conversations and unread marks, search, dock. Done. Three capture rounds (shelf wrapping, doubled marks, English times under Korean, one-letter names at 390 px).
+4. Merge of `goat2` at `a6f83724d8`, full checks, independent review.
 
 ## Active Branches/SHAs
 | Branch | Scope | Tip |
