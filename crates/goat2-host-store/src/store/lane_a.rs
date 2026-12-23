@@ -63,12 +63,12 @@ impl ThreadStore for LaneAStore {
         self.store.restore_thread_dir(id, staged_dir)
     }
 
-    fn connector_purge_files(
+    fn prepare_connector_purge(
         &self,
         id: &ThreadId,
         purge: &ConnectorPurge,
-    ) -> StoreResult<Vec<String>> {
-        self.store.connector_purge_files(id, purge)
+    ) -> StoreResult<(Vec<String>, goat2_thread_store::Asked)> {
+        self.store.prepare_connector_purge(id, purge)
     }
 
     fn purge_connector_data(

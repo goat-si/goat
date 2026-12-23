@@ -56,12 +56,9 @@ impl McpOAuthApi for McpOAuthBroker {
 
     async fn revoke(&self, server: &str) -> Result<(), McpOAuthErrorCode> {
         // The confirmed disconnect calls the broker itself. This is every other sign-out.
-        let noted = self
-            .note_unpurged(server)
+        self.note_unpurged(server)
             .map_err(|_| McpOAuthErrorCode::Store)?;
-        let result = McpOAuthBroker::revoke(self, server).await;
-        self.still_signed_in(noted, &result);
-        result
+        McpOAuthBroker::revoke(self, server).await
     }
 
     async fn revoke_account(
@@ -69,12 +66,9 @@ impl McpOAuthApi for McpOAuthBroker {
         server: &str,
         account_id: Option<&str>,
     ) -> Result<(), McpOAuthErrorCode> {
-        let noted = self
-            .note_unpurged(server)
+        self.note_unpurged(server)
             .map_err(|_| McpOAuthErrorCode::Store)?;
-        let result = McpOAuthBroker::revoke_account(self, server, account_id).await;
-        self.still_signed_in(noted, &result);
-        result
+        McpOAuthBroker::revoke_account(self, server, account_id).await
     }
 
     fn save_sealed_connector_secret(
@@ -127,18 +121,5 @@ impl McpOAuthApi for McpOAuthBroker {
 
     fn watch_changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
         Some(McpOAuthBroker::watch_changes(self))
-    }
-}
-
-impl McpOAuthBroker {
-    /// A sign-out that failed left the connector as it was, so its note goes.
-    fn still_signed_in(&self, noted: Option<&str>, result: &Result<(), McpOAuthErrorCode>) {
-        if let (Some(id), Err(code)) = (noted, result)
-            && *code != McpOAuthErrorCode::NotHttpServer
-            && let Some(svc) = self.connectors_service()
-            && let Err(error) = svc.google_purges.clear_unpurged(id)
-        {
-            tracing::warn!(%error, "a failed sign-out is still noted as signed out");
-        }
     }
 }

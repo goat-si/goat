@@ -132,14 +132,16 @@ GOAT's tools.
 
 ## Files
 
-| Area | Change |
+| Area | What it holds |
 |---|---|
-| `crates/goat2-contracts/src/google_disconnect.rs` | New: ids, paths, request and response types, call recognition, tombstone helpers |
-| `crates/goat2-thread-store/src/google_ephemeral.rs` | New: outputs that never reach the disk; two call sites in `blob.rs` |
-| `crates/goat2-thread-store/src/store/connector_purge.rs` | New: line rules and the folder rewrite |
-| `crates/goat2-host-store`, `goat2-host-search`, `goat2-host-core` | Additive trait method, search rows, client reset |
-| `crates/goat2-host-ws/src/google_disconnect/` | New: routes, affected set, run and journal |
-| `crates/goat2-client-core/src/contract_verify/http.rs` | Two phone routes with the connector scopes |
+| `crates/goat2-contracts/src/google_disconnect.rs` | Connector ids, paths, request and answer types, recognition of a connector's rows, tombstone |
+| `crates/goat2-thread-store/src/purge_rules.rs`, `store/connector_purge.rs`, `copied_log.rs` | Line rules, the rewrite of a thread folder, the log of a deleted thread's copy |
+| `crates/goat2-host-connectors/src/google_ledger.rs`, `google_scope.rs`, `google_purge.rs` | The access record, the affected set, the journal and what outlives it |
+| `crates/goat2-host-ports/src/google_disconnect/` | The disconnect itself, written against the `PurgeHost` trait |
+| `crates/goat2-host-core/src/google_disconnect.rs`, `core/actor/google_purge.rs` | The host's side of that trait and the fence |
+| `crates/goat2-host-ws/src/google_disconnect_http.rs` | Both routes on the local and the phone router, and the support flag |
+| `crates/goat2-engine-{codex,claude,acp}` | Removal of one engine session |
+| `crates/goat2-memory`, `goat2-host-memory`, `goat2-host-search` | Memory entries and search rows of affected threads |
 
 Not touched: `apps/web`, `apps/mobile-*`, `catalog.rs`, `oauth/flow.rs`, `oauth/discovery.rs`, the AI transfer policy and the memory
 harvester.
@@ -157,7 +159,7 @@ harvester.
 
 ## Record
 
-- `goat-discipline` is not installed on this machine. The rules in the brief were followed.
+- `goat-discipline` and the `cxc` command are not installed on this machine. The rules in the brief were followed, and this file is the phase record.
 
 ## Revision 2 (after audit round 1, verdict FAIL)
 
@@ -226,76 +228,49 @@ Also adopted: `pending_cleanup` lives in a file of its own and does not block si
 database was free, never a process list. `VACUUM` is tested on a copy made by the exact Codex version. The preview
 reports sessions of timed-out forks, sessions forked in the terminal UI, and other GOAT data folders that share the engine home.
 
-## Build record
+## Revision 4 (after the final review of the code, round 1)
 
-### Work item 1: outputs that never reach the disk, and the rewrite of one thread
+Two independent reviews of `a66cbdffe8` failed it with 7 P0 and 10 P1. This section wins over the ones above.
 
-Done:
-
-- `goat2-contracts` recognises the six connectors in every tool-name form the engines write, and holds the tombstone's marker
-  and text.
-- The store and the actor drop output, input, title, summary and metadata of a Google row. The actor does it before images
-  are written.
-- OpenCode (v1 and v2) and Muse keep a Google tool as a tool row whatever its name contains.
-- `Store::connector_purge_files` lists the blobs to remove, `Store::purge_connector_data` rewrites the folder, and
-  `Store::scrub_card_index` clears old pages from the card index.
-
-Not reachable yet: nothing calls the three store methods until work items 2 and 3. A row whose tool name was lost still
-keeps its output until the ledger signal (B4) exists.
-
-**Correction, same day.** The first commit recognised `gmail.search` and rejected `gmail_goat.search`. GOAT gives every
-connector's server the suffix `_goat` (`goat_mcp_provider_name`), so the barrier would not have worked for a real call. The
-tests passed because their names were invented. Now only names with the suffix count, one constant is used by both sides,
-and a test in `goat2-host-gateway` builds the names with the real function. A plain `gmail.*` tool is a server the person
-set up in the engine. It is not GOAT's connector and is never purged.
-
-Checks on 2026-12-23, Linux, synthetic data:
-
-| Check | Result |
+| Finding | Decision |
 |---|---|
-| `cargo test -p goat2-thread-store` | 500 passed |
-| `cargo test -p goat2-contracts --lib` | 236 passed |
-| `cargo test -p goat2-engine-opencode --lib project` | 18 passed |
-| `cargo test -p goat2-engine-sdk --lib muse` | 61 passed. Needs `cargo build -p goat2-engine-sdk --bins` first |
-| Clippy with `-D warnings`: contracts and thread-store (all targets), engine-sdk and engine-opencode (lib) | Clean |
-| `cargo check -p goat2-host-core` | Clean |
-| `pnpm check:ratchets`, `pnpm check:parity` | Clean |
+| A person's turn within a minute of a run counted as GOAT's | Codex needs a turn id GOAT logged. Time counts only for the copies a fork makes, against the source's runs. Claude's turn id now holds the prompt's uuid. Any other Claude message needs a run and an `entrypoint` that is not `cli`. What cannot be told is kept and reported |
+| Codex databases in `sqlite_home` were skipped | All state folders of the instance are searched. An unreadable one is an error and is tried again |
+| "Not found" counted as removed | It is reported as kept with `not_found`, because the home folder can have changed |
+| Engine sessions of deleted conversations stayed silently | They are read from the recovery copy into the journal. A conversation only the ledger knows is in `uncertainThreads` |
+| Every line of a deleted thread had the thread's creation time, so conversations it wrote to earlier lost their answers | The copy's own log is read, with its line numbers and times |
+| Claude's question ids are the question | Question, option and answer keys get neutral names. A chosen answer goes, since its words are the agent's. Typed words stay |
+| Claude reads long results back from `tool-results` | Such a row is stripped in every run of a thread that called a connector |
+| A Google server under another name was not recognised | The gateway refuses it and names the catalogue connector |
+| A planted child id could delete another Antigravity session | A child must be in GOAT's log and pass the same check, else nothing of that conversation goes |
+| A fork or restore that had begun could pass the fence | Both hold a lock that the disconnect waits for after it wrote the fence |
+| Uncertain threads and the result of a resumed purge were lost | The journal holds the first, and the next preview returns the second as `lastResult` |
+| Saved long tool outputs stayed | `tool-output/<thread>` is deleted. Boards are named in the preview |
+| The fence was open when the connector service could not start | A journal file then fences every thread |
 
-The purge test cuts the work short after every single file replacement, reopens the store, checks that the thread reads
-and that no message of the person is missing, then finishes the purge. Before a purge the canary is asserted to be in the
-log segments, blob pack, torn tail, `card.json` and card index, so the search that finds none afterwards is known to work.
+### Ordinary sign-out, and when new connections may open
 
-- NOT RUN: tests of `goat2-host-core` for the actor change, which has only been compiled so far.
-- Clippy with three jobs was killed for lack of memory on this machine (15 GB). One job works.
+Shipped phone apps still have a plain sign-out button, and they open new Google connections on one snapshot field alone.
 
-### Work item 2, first part: the access ledger
+- Only `POST /api/connectors/google-disconnect-purge` with `confirmPurge: true` deletes conversation data. Every other sign-out or
+  removal deletes nothing and leaves a durable note.
+- The note is `googleDataPendingPurge` in the connectors snapshot and in the sign-in status, which is also the answer to a sign-out. The
+  removal answers `purged: false` and `remainingDataPendingPurge`. Only a confirmed purge clears the note. Signing in again does not.
+- `googleDisconnectPurgeSupported` is true only when the host has the disconnect, `WsHost::google_ai_transfer_enforced` says that the
+  AI transfer choice is enforced, and the client sent `clientCapabilities=googleDisconnectPreview`. The second is false until the
+  policy lane implements it, so this host answers false to every client.
 
-Done: `GoogleAccessLedger` in `goat2-host-connectors` keeps one durable entry per connector and thread, with the log's last line
-at the first request. The gateway writes it for `tools/call`, `resources/read` and `prompts/get` right before the request leaves,
-and the approved draft path does the same. When the entry cannot be written, the request is not sent. Requests that policy
-refuses leave no entry.
+### Limits a person should know
 
-Two choices differ from Revision 3 or widen the range:
+- A plain sign-out is noted for a connector that is installed or was called, also when it may hold no data. The preview then says how much
+  there is.
+- Conversations on OpenCode, Muse and other ACP agents from before the access record began are listed as uncertain when they hold a tool row
+  without a server name, whether or not Google was involved.
+- A Claude session from before this change is deleted only if its transcript names what started each message. That field was not checked
+  against an installed Claude Code.
+- A Google server a person set up in an engine, outside GOAT, is not covered.
 
-- The entry has no session generation. The line number alone sets the start, and the actor already drops items of an older
-  generation.
-- A request that the connector rejects after it was sent (for example 401) still leaves an entry, so the thread counts as affected.
+## Verification
 
-| Check on 2026-12-23 | Result |
-|---|---|
-| `cargo test -p goat2-host-connectors` | 40 passed |
-| `cargo test -p goat2-host-mcp --lib oauth` | 77 passed |
-| Clippy with `-D warnings` for both crates, all targets | Clean |
-| `cargo check -p goat2-host-core` | Clean |
+Linux, synthetic data in temporary folders. RESULTS_PLACEHOLDER
 
-Open in work item 2: the ledger signal to the actor (B4), the affected set across threads, the journal, the purge fence and
-the terminal UI mark (B6).
-
-## Phase record
-
-| Phase | State |
-|---|---|
-| Plan | Written 2026-12-23. The `cxc` command is not installed here, so this file is the record |
-| Audit | Round 1 (Opus 5.6, high): FAIL with 2 P0 and 10 P1. Revision 2 answered each. Round 2: FAIL with 6 blocking items, all fixes adopted in Revision 3 |
-| Build | Work item 1 done, item 2 started, items 3 and 4 open |
-| Check, Review | Not started |

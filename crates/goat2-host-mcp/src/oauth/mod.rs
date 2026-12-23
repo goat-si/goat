@@ -262,24 +262,28 @@ impl McpOAuthBroker {
     }
 
     /// An ordinary sign-out or removal of `server` deletes nothing. Record that its data stays, when it is a
-    /// Google Workspace connector that is installed or that a thread called. Returns the connector if
-    /// that is new.
-    pub fn note_unpurged(&self, server: &str) -> Result<Option<&'static str>, String> {
+    /// Google Workspace connector that is installed or that a thread called. It is written before the
+    /// sign-out and stays when that fails half-way: only a confirmed disconnect clears it.
+    pub fn note_unpurged(&self, server: &str) -> Result<(), String> {
         let Some(svc) = self.connectors_service() else {
-            return Ok(None);
+            return if self.connectors_init_failed()
+                && goat2_contracts::google_workspace_connector(server).is_some()
+            {
+                Err("the connector service is not available".to_owned())
+            } else {
+                Ok(())
+            };
         };
         let record = svc.registry.get(server);
         let preset = record.as_ref().and_then(|r| r.catalog_preset_id.as_deref());
         let Some(id) = goat2_contracts::google_workspace_connector(preset.unwrap_or(server)) else {
-            return Ok(None);
+            return Ok(());
         };
         if record.is_none() && svc.google_access.threads(id).is_empty() {
-            return Ok(None);
+            return Ok(());
         }
-        let new = svc
-            .google_purges
-            .note_unpurged(id, &goat2_host_kit::util::now_rfc3339())?;
-        Ok(new.then_some(id))
+        svc.google_purges
+            .note_unpurged(id, &goat2_host_kit::util::now_rfc3339())
     }
 
     /// Whether `url` is a Google Workspace connector's server that `server` reaches under another name.

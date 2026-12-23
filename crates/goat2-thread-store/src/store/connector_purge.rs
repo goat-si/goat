@@ -13,7 +13,7 @@ use serde_json::Value;
 use super::cold::BlobRefs;
 use super::*;
 use crate::blob::pack;
-use crate::purge_rules::{ConnectorPurge, Rules};
+use crate::purge_rules::{Asked, ConnectorPurge, Rules};
 
 /// What [Store::purge_connector_data] changed.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -131,14 +131,15 @@ impl Rewrite<'_> {
 }
 
 impl Store {
-    /// The files in `blobs/` that only lines this purge changes use: outputs, long texts, images
-    /// and attachments of removed rows. Nothing is changed. The caller records the names before it
-    /// calls [Self::purge_connector_data], because the rewritten lines no longer name them.
-    pub fn connector_purge_files(
+    /// The files in `blobs/` that only lines this purge changes use (outputs, long texts, images and
+    /// attachments of removed rows), and the questions it replaces. Nothing is changed. The caller
+    /// records both before it calls [Self::purge_connector_data], because the rewritten lines no
+    /// longer name them.
+    pub fn prepare_connector_purge(
         &self,
         id: &ThreadId,
         purge: &ConnectorPurge,
-    ) -> Result<Vec<String>> {
+    ) -> Result<(Vec<String>, Asked)> {
         let entry = self.held_for_purge(id)?;
         let mut slot = lock(&entry);
         self.ensure_ready(&mut slot)?;
@@ -175,11 +176,12 @@ impl Store {
             }
         }
         let kept = rewrite.kept.names();
-        Ok(names.into_iter().filter(|n| !kept.contains(n)).collect())
+        let files = names.into_iter().filter(|n| !kept.contains(n)).collect();
+        Ok((files, rewrite.rules.asked))
     }
 
     /// Rewrite the thread's folder as `purge` says and remove `files`
-    /// ([Self::connector_purge_files]). Refused while a run is active. Running it again with the
+    /// ([Self::prepare_connector_purge]). Refused while a run is active. Running it again with the
     /// same arguments is safe and finishes a purge that was cut short.
     pub fn purge_connector_data(
         &self,

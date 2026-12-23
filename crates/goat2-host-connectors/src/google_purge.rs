@@ -16,6 +16,7 @@ use goat2_contracts::{
     KeptEngineSessionReason, ThreadId, google_workspace_connector,
 };
 use goat2_engine_api::SessionHistory;
+use goat2_thread_store::Asked;
 use serde::{Deserialize, Serialize};
 
 const FOLDER: &str = "connector-purge";
@@ -76,6 +77,12 @@ pub struct PurgeThread {
     pub new_epoch: Epoch,
     /// The blobs to delete, by name.
     pub files: Vec<String>,
+    /// What the rewrite must know of the questions asked, in case it is cut short.
+    #[serde(default)]
+    pub asked: Asked,
+    /// Whether the title repeats the one of the thread this was forked from.
+    #[serde(default)]
+    pub inherited_title: bool,
     /// Engine sessions that held the data.
     pub engine_sessions: Vec<EngineSession>,
     /// The log, its blobs and its search rows are done.
@@ -124,6 +131,8 @@ pub struct PurgeJournals {
     /// Read-held while a thread is forked or restored, which can make a new thread out of old text. A
     /// disconnect takes it for writing after it put up a fence, so what began earlier has finished.
     pub changes: tokio::sync::RwLock<()>,
+    /// How many disconnects of each connector have finished since the host started.
+    finished: Mutex<BTreeMap<String, u64>>,
     /// Held by the one disconnect or cleanup that runs.
     pub running: tokio::sync::Mutex<()>,
 }
@@ -152,6 +161,7 @@ impl PurgeJournals {
             results: Mutex::new(results),
             unpurged: Mutex::new(unpurged),
             changes: tokio::sync::RwLock::default(),
+            finished: Mutex::default(),
             running: tokio::sync::Mutex::default(),
         })
     }
@@ -222,20 +232,19 @@ impl PurgeJournals {
     }
 
     /// Record that `connector` is signed out while its data stays. Only a disconnect takes this back.
-    /// Returns whether it is new.
-    pub fn note_unpurged(&self, connector: &str, at: &str) -> Result<bool, String> {
+    pub fn note_unpurged(&self, connector: &str, at: &str) -> Result<(), String> {
         let mut held = self.unpurged.lock().unwrap_or_else(|e| e.into_inner());
         if held.contains_key(connector) {
-            return Ok(false);
+            return Ok(());
         }
         let mut next = held.clone();
         next.insert(connector.to_owned(), at.to_owned());
         self.write(UNPURGED_FILE, &next)?;
         *held = next;
-        Ok(true)
+        Ok(())
     }
 
-    /// The data of `connector` is gone, or it was not signed out after all.
+    /// The data of `connector` is gone.
     pub fn clear_unpurged(&self, connector: &str) -> Result<(), String> {
         let mut held = self.unpurged.lock().unwrap_or_else(|e| e.into_inner());
         if held.contains_key(connector) {
@@ -307,6 +316,18 @@ impl PurgeJournals {
         self.remove(&format!("{connector}.json"))?;
         held.remove(connector);
         Ok(())
+    }
+
+    /// Count a disconnect that removed everything.
+    pub fn count_finished(&self, connector: &str) {
+        let mut finished = self.finished.lock().unwrap_or_else(|e| e.into_inner());
+        *finished.entry(connector.to_owned()).or_default() += 1;
+    }
+
+    /// How many disconnects of `connector` have finished since the host started.
+    pub fn finished(&self, connector: &str) -> u64 {
+        let finished = self.finished.lock().unwrap_or_else(|e| e.into_inner());
+        finished.get(connector).copied().unwrap_or_default()
     }
 
     pub fn pending(&self) -> PendingCleanup {
@@ -393,6 +414,8 @@ mod tests {
                     old_epoch: Epoch::new("old"),
                     new_epoch: Epoch::new("new"),
                     files: vec!["a.json".into()],
+                    asked: Asked::default(),
+                    inherited_title: false,
                     engine_sessions: Vec::new(),
                     done: false,
                 },

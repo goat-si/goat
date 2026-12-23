@@ -81,6 +81,8 @@ fn purge_of(store: &Store, start: Option<u64>) -> ConnectorPurge {
         new_epoch: Epoch::new("11111111-2222-4333-8444-555555555555"),
         epochs: BTreeMap::new(),
         engine_sessions: BTreeSet::new(),
+        inherited_title: false,
+        asked: Default::default(),
     }
 }
 
@@ -215,7 +217,7 @@ fn a_purge_removes_every_copy_and_keeps_what_the_person_wrote() {
     }
 
     let untouched = snapshot(dir.path());
-    let files = store.connector_purge_files(&t, &purge).unwrap();
+    let (files, _) = store.prepare_connector_purge(&t, &purge).unwrap();
     assert_eq!(snapshot(dir.path()), untouched, "listing changes nothing");
     assert_eq!(files.len(), 6 * 2);
 
@@ -256,7 +258,7 @@ fn a_purge_cut_short_at_any_file_leaves_a_readable_thread_and_can_be_finished() 
         let start = fill(&store);
         let before = store.read_after(&t, 0).unwrap();
         let purge = purge_of(&store, Some(start));
-        let files = store.connector_purge_files(&t, &purge).unwrap();
+        let (files, _) = store.prepare_connector_purge(&t, &purge).unwrap();
         testing::set_faults(
             &store,
             Faults {
@@ -319,7 +321,13 @@ fn a_fork_of_a_purged_thread_is_relinked_and_keeps_its_own_history() {
     let before = store.read_after(&t, 0).unwrap();
     let mut purge = purge_of(&store, None);
     purge.epochs.insert(tid("source"), (old, new.clone()));
-    assert!(store.connector_purge_files(&t, &purge).unwrap().is_empty());
+    assert!(
+        store
+            .prepare_connector_purge(&t, &purge)
+            .unwrap()
+            .0
+            .is_empty()
+    );
     store.purge_connector_data(&t, &purge, &[]).unwrap();
     drop(store);
 

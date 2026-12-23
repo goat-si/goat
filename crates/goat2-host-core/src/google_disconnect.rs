@@ -27,11 +27,17 @@ mod tests;
 const RESUME_EVERY: Duration = Duration::from_secs(15 * 60);
 
 impl Host {
-    /// Whether an unfinished disconnect holds this thread. When the connector service did not open, its
+    /// Whether an unfinished disconnect holds this thread, or the one it is a side chat of, whose log each
+    /// of its turns reads. When the connector service did not open, its
     /// journals cannot be asked, so every thread is held while one is there.
     pub(crate) fn purge_fences(&self, id: &ThreadId) -> bool {
         match self.inner.mcp.connectors() {
-            Some(svc) => svc.google_purges.fences(id),
+            Some(svc) if svc.google_purges.all().is_empty() => false,
+            Some(svc) => {
+                let main = self.inner.store.card(id).and_then(|card| card.side_chat_of);
+                svc.google_purges.fences(id)
+                    || main.is_some_and(|main| svc.google_purges.fences(&main))
+            }
             None => PurgeJournals::left_in(&self.options().data_dir),
         }
     }

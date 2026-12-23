@@ -272,6 +272,28 @@ fn session_history(
     history
 }
 
+/// Whether a fork has the title GOAT makes of its source's (`<title> fork`). When the source is gone, any
+/// title of that form counts.
+fn has_inherited_title(
+    lines: &[LogLine],
+    lines_of: &dyn Fn(&ThreadId) -> Option<Vec<LogLine>>,
+) -> bool {
+    let Some(LogEvent::ThreadCreated(created)) = lines.first().map(|line| &line.event) else {
+        return false;
+    };
+    let (Some(fork), Some(title)) = (&created.forked_from, created.title.strip_suffix(" fork"))
+    else {
+        return false;
+    };
+    lines_of(&fork.thread_id).is_none_or(|source| {
+        source.iter().any(|line| match &line.event {
+            LogEvent::ThreadCreated(e) => e.title == title,
+            LogEvent::ThreadChanged(e) => e.title.as_deref() == Some(title),
+            _ => false,
+        })
+    })
+}
+
 /// Write the final threads, last lines, epochs, sessions and files into the journal.
 pub(super) fn fix(
     store: &dyn ThreadStore,
@@ -293,6 +315,7 @@ pub(super) fn fix(
                 sessions_since(&id, &lines, affected.start_seq, &history)
             })
             .unwrap_or_default();
+        let inherited_title = has_inherited_title(&lines, &|id| scan.lines(store, id));
         journal.threads.insert(
             id,
             PurgeThread {
@@ -302,6 +325,8 @@ pub(super) fn fix(
                 old_epoch: card.epoch,
                 new_epoch: Epoch::new(uuid::Uuid::new_v4().to_string()),
                 files: Vec::new(),
+                asked: Default::default(),
+                inherited_title,
                 engine_sessions,
                 done: false,
             },
@@ -333,11 +358,12 @@ pub(super) fn fix(
         .collect();
     let ids: Vec<ThreadId> = journal.threads.keys().cloned().collect();
     for id in ids {
-        let files = store
-            .connector_purge_files(&id, &connector_purge(journal, &id))
+        let (files, asked) = store
+            .prepare_connector_purge(&id, &connector_purge(journal, &id))
             .map_err(|e| format!("thread {id}: {e}"))?;
         if let Some(thread) = journal.threads.get_mut(&id) {
             thread.files = files;
+            thread.asked = asked;
         }
     }
     journal.phase = PurgePhase::Fenced;
@@ -351,6 +377,8 @@ pub(super) fn connector_purge(journal: &PurgeJournal, id: &ThreadId) -> Connecto
         start_seq: thread.start_seq,
         cutoff_seq: thread.cutoff_seq,
         new_epoch: thread.new_epoch.clone(),
+        inherited_title: thread.inherited_title,
+        asked: thread.asked.clone(),
         epochs: journal
             .threads
             .iter()

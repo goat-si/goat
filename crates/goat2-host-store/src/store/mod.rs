@@ -38,10 +38,12 @@ pub use goat2_thread_store::CardStatusCounts;
 #[cfg(any(test, feature = "test-support"))]
 pub use goat2_thread_store::Faults as StoreFaults;
 pub use goat2_thread_store::FlushWaker as StoreFlushWaker;
+/// Removing a connector's data from a thread (lane A `Store::purge_connector_data`).
+pub use goat2_thread_store::{
+    Asked, ConnectorPurge, ConnectorPurgeReport, read_copied_log, sqlite_space,
+};
 /// Cold storage of idle threads (lane A `Store::compact_cold_thread`).
 pub use goat2_thread_store::{ColdPolicy, ColdReport};
-/// Removing a connector's data from a thread (lane A `Store::purge_connector_data`).
-pub use goat2_thread_store::{ConnectorPurge, ConnectorPurgeReport, read_copied_log, sqlite_space};
 pub use goat2_thread_store::{Result as StoreResult, StartupReport, StoreError};
 use goat2_thread_store::{Store, StoreOptions};
 
@@ -254,12 +256,13 @@ pub trait ThreadStore: Send + Sync + 'static {
             "staged thread restore is not supported by this store",
         )))
     }
-    /// The blobs only lines this purge changes use (lane A `Store::connector_purge_files`).
-    fn connector_purge_files(
+    /// The blobs only lines this purge changes use, and the questions it replaces (lane A
+    /// `Store::prepare_connector_purge`).
+    fn prepare_connector_purge(
         &self,
         _id: &ThreadId,
         _purge: &ConnectorPurge,
-    ) -> StoreResult<Vec<String>> {
+    ) -> StoreResult<(Vec<String>, Asked)> {
         Err(no_purge())
     }
     /// Rewrite the thread without the connector's data (lane A `Store::purge_connector_data`).

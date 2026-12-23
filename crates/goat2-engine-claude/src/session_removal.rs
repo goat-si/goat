@@ -95,12 +95,16 @@ fn sent_by_goat(entry: &Value, removal: &SessionRemoval) -> Option<bool> {
         return Some(true);
     }
     // A message GOAT sent into a running turn, or a session from before turn ids named the prompt.
-    // Claude Code notes what started it, and `cli` is its terminal app.
+    // Claude Code notes what started it, and GOAT gives its own launches a name of their own. The
+    // person's terminal and editor have others.
     let entrypoint = entry["entrypoint"].as_str()?;
     let at = chrono::DateTime::parse_from_rfc3339(entry["timestamp"].as_str()?)
         .ok()?
         .timestamp_millis();
-    Some(entrypoint != "cli" && (history.during_run(at) || history.during_inherited_run(at)))
+    Some(
+        entrypoint == crate::launch::CLAUDE_ENTRYPOINT
+            && (history.during_run(at) || history.during_inherited_run(at)),
+    )
 }
 
 /// Whether GOAT sent every message in the transcript. None when a line cannot be read or one of them
@@ -174,7 +178,7 @@ mod tests {
     }
 
     fn message(at: &str, text: &str) -> String {
-        json!({"type": "user", "timestamp": at, "entrypoint": "sdk-cli",
+        json!({"type": "user", "timestamp": at, "entrypoint": "goat2",
                "message": {"role": "user", "content": text}})
         .to_string()
     }
@@ -244,7 +248,7 @@ mod tests {
             .join(format!("projects/-synthetic-project/{GOAT}.jsonl"));
         for text in [
             "{",
-            r#"{"type":"user","entrypoint":"sdk-cli","message":{"content":"no time"}}"#,
+            r#"{"type":"user","entrypoint":"goat2","message":{"content":"no time"}}"#,
             r#"{"type":"user","timestamp":"2026-12-23T10:01:00Z","message":{"content":"by whom"}}"#,
         ] {
             fs::write(&path, text).unwrap();
@@ -269,16 +273,16 @@ mod tests {
         let told = |entry: &Value| sent_by_goat(entry, &removal);
         assert_eq!(told(&json!({"uuid": "known"})), Some(true));
         assert_eq!(
-            told(&entry("steer", "2026-12-23T10:01:00Z", "sdk-cli")),
+            told(&entry("steer", "2026-12-23T10:01:00Z", "goat2")),
             Some(true)
         );
-        // The person's own terminal, also during a run, and half a minute after one.
+        // The person's own terminal and editor, also during a run, and half a minute after one.
+        for client in ["cli", "claude-vscode", "sdk-cli"] {
+            let theirs = entry("x", "2026-12-23T10:01:00Z", client);
+            assert_eq!(told(&theirs), Some(false), "{client}");
+        }
         assert_eq!(
-            told(&entry("x", "2026-12-23T10:01:00Z", "cli")),
-            Some(false)
-        );
-        assert_eq!(
-            told(&entry("x", "2026-12-23T10:05:30Z", "sdk-cli")),
+            told(&entry("x", "2026-12-23T10:05:30Z", "goat2")),
             Some(false)
         );
         assert_eq!(

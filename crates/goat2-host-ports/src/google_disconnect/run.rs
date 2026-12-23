@@ -57,7 +57,7 @@ impl GoogleDisconnect {
             return;
         };
         for journal in svc.google_purges.all() {
-            if let Err(refusal) = self.confirmed(&svc, &journal.connector_id).await {
+            if let Err(refusal) = self.go_on(&svc, &journal.connector_id).await {
                 tracing::warn!(connector = %journal.connector_id, message = %refusal.message,
                     "a connector disconnect is still unfinished");
             }
@@ -73,25 +73,33 @@ impl GoogleDisconnect {
         }
     }
 
+    /// Go on with a disconnect that has a journal. When it finished while this waited, the connector may
+    /// be in use again, so nothing is started.
+    async fn go_on(&self, svc: &Arc<ConnectorService>, connector: &str) -> Result<(), Refusal> {
+        let _one = svc.google_purges.running.lock().await;
+        self.finish_others(svc, connector).await?;
+        match svc.google_purges.get(connector) {
+            Some(journal) => self.finish_purge(svc, journal).await.map(drop),
+            None => Ok(()),
+        }
+    }
+
+    /// The person confirmed the disconnect. `finished` is [PurgeJournals::finished] when they did.
     async fn confirmed(
         &self,
         svc: &Arc<ConnectorService>,
         connector: &str,
+        finished: u64,
     ) -> Result<GoogleDisconnectResult, Refusal> {
         let purges = &svc.google_purges;
         let _one = purges.running.lock().await;
-        // A half-rewritten thread has its new epoch fixed already. It is finished before another
-        // disconnect gives the same thread a different one.
-        for other in purges.all() {
-            if other.connector_id != connector && other.phase == PurgePhase::Fenced {
-                self.finish_purge(svc, other).await.map_err(|_| {
-                    Refusal::new(
-                        Reason::NotAvailable,
-                        "Another connector is still being disconnected. Try again once that is done.",
-                    )
-                })?;
-            }
+        // The same disconnect ran while this waited, and this confirmation was for that data.
+        if purges.finished(connector) != finished
+            && let Some(result) = purges.last_result(connector)
+        {
+            return Ok(result);
         }
+        self.finish_others(svc, connector).await?;
         let journal = match purges.get(connector) {
             Some(journal) => journal,
             None => {
@@ -116,6 +124,26 @@ impl GoogleDisconnect {
         self.finish_purge(svc, journal).await
     }
 
+    /// A half-rewritten thread has its new epoch fixed already. It is finished before the disconnect of
+    /// `connector` gives the same thread a different one.
+    async fn finish_others(
+        &self,
+        svc: &Arc<ConnectorService>,
+        connector: &str,
+    ) -> Result<(), Refusal> {
+        for other in svc.google_purges.all() {
+            if other.connector_id != connector && other.phase == PurgePhase::Fenced {
+                self.finish_purge(svc, other).await.map_err(|_| {
+                    Refusal::new(
+                        Reason::NotAvailable,
+                        "Another connector is still being disconnected. Try again once that is done.",
+                    )
+                })?;
+            }
+        }
+        Ok(())
+    }
+
     async fn finish_purge(
         &self,
         svc: &Arc<ConnectorService>,
@@ -133,9 +161,13 @@ impl GoogleDisconnect {
             .clear_unpurged(&journal.connector_id)
             .map_err(unfinished)?;
         purges.finish(&journal.connector_id).map_err(unfinished)?;
-        for id in journal.threads.keys() {
-            // Messages the person sent meanwhile start now.
-            self.0.wake(id);
+        purges.count_finished(&journal.connector_id);
+        // Messages the person sent meanwhile start now, in these threads and in their side chats.
+        for card in self.0.store().cards() {
+            let held = |id: &ThreadId| journal.threads.contains_key(id);
+            if held(&card.id) || card.side_chat_of.as_ref().is_some_and(held) {
+                self.0.wake(&card.id);
+            }
         }
         Ok(result)
     }
@@ -225,6 +257,8 @@ impl GoogleDisconnect {
                             old_epoch: card.epoch.clone(),
                             new_epoch: card.epoch,
                             files: Vec::new(),
+                            asked: Default::default(),
+                            inherited_title: false,
                             engine_sessions: Vec::new(),
                             done: false,
                         },
@@ -376,7 +410,8 @@ impl GoogleDisconnect {
         if pending.store {
             let store = self.0.store().clone();
             pending.store =
-                !blocking(move || store.scrub_after_purge().map_err(|e| e.to_string())).await?;
+                // An error (a full disk, a lock) leaves old pages like a busy file does: try again.
+                !blocking(move || Ok(store.scrub_after_purge().unwrap_or(false))).await?;
         }
         let mut kept = Vec::new();
         let mut again = Vec::new();
@@ -537,7 +572,8 @@ impl GoogleDisconnectApi for GoogleDisconnect {
         let svc = self.connectors()?;
         let connector = known(&svc, connector_id)?;
         let host = self.clone();
-        tokio::spawn(async move { host.confirmed(&svc, connector).await })
+        let finished = svc.google_purges.finished(connector);
+        tokio::spawn(async move { host.confirmed(&svc, connector, finished).await })
             .await
             .map_err(unfinished)?
     }

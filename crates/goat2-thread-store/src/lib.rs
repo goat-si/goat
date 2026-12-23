@@ -55,7 +55,7 @@ pub use limit_auto_resume::{
     LIMIT_AUTO_RESUME_FILE, LimitAutoResumeError, LimitAutoResumeHold, LimitAutoResumeQueue,
     NewLimitAutoResumeHold,
 };
-pub use purge_rules::ConnectorPurge;
+pub use purge_rules::{Asked, ConnectorPurge};
 pub use store::{
     Appended, CardFilter, CardStatusCounts, CardUpdate, CardsRead, ColdPolicy, ColdReport,
     ConnectorPurgeReport, Faults, FlushWaker, IndexOutcome, LOCK_WAIT, Page, Problem, Repaired,

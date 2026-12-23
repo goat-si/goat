@@ -66,7 +66,9 @@ impl McpOAuthBroker {
                     let is_managed_connector = connectors.as_ref().is_some_and(|svc| {
                         svc.registry.get(name).is_some() || svc.registry.is_corrupt(name)
                     }) || goat2_host_ports::connectors::catalog::find_catalog_entry(name).is_some();
-                    (has_oauth || is_managed_connector).then(|| name.clone())
+                    // The gateway refuses Google's servers under any other name.
+                    let is_google = goat2_contracts::google_connector_of_url(url).is_some();
+                    (has_oauth || is_managed_connector || is_google).then(|| name.clone())
                 }
                 McpServerConfig::Stdio { .. } => None,
             })

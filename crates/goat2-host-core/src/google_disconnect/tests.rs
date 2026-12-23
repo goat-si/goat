@@ -464,6 +464,8 @@ async fn a_running_thread_is_stopped_and_only_a_persons_message_waits() {
                 old_epoch: Epoch::new("e"),
                 new_epoch: Epoch::new("e"),
                 files: Vec::new(),
+                asked: Default::default(),
+                inherited_title: false,
                 engine_sessions: Vec::new(),
                 done: false,
             },
@@ -622,6 +624,16 @@ async fn a_message_from_before_the_data_leaves_its_reader_alone() {
 async fn a_disconnect_waits_for_a_fork_that_has_begun() {
     let f = Fixture::new();
     let connectors = f.connectors().clone();
+    // The source got an automatic title from the data.
+    let titled = ThreadChanged {
+        title: Some(CANARY.into()),
+        title_source: Some(Some(TitleSource::Auto)),
+        ..Default::default()
+    };
+    let store = &f.host.inner.store;
+    store
+        .append(&id("mail"), vec![LogEvent::ThreadChanged(Box::new(titled))])
+        .unwrap();
     let begun = connectors.google_purges.changes.read().await;
     let host = f.host.clone();
     let purge = tokio::spawn(async move { host.purge("gmail").await });
@@ -629,30 +641,31 @@ async fn a_disconnect_waits_for_a_fork_that_has_begun() {
         !connectors.google_purges.all().is_empty()
     })
     .await;
-    // The fork appears only now, with a copy of the data.
-    let store = &f.host.inner.store;
+    // The forks appear only now, with a copy of the data. A person named the second one.
     let source = store.card(&id("mail")).unwrap();
-    store
-        .create(
-            &id("late"),
-            ThreadCreated {
-                forked_from: Some(ForkedFrom {
-                    thread_id: id("mail"),
-                    epoch: Some(source.epoch),
-                    seq: source.applied_seq,
-                    run_id: None,
-                }),
-                engine_ref: Some(session("late")),
-                ..created(&format!("{CANARY} fork"))
-            },
-        )
-        .unwrap();
+    for (name, title) in [
+        ("late", format!("{CANARY} fork")),
+        ("named", "KEEP my fork".into()),
+    ] {
+        let fork = ThreadCreated {
+            forked_from: Some(ForkedFrom {
+                thread_id: id("mail"),
+                epoch: Some(source.epoch.clone()),
+                seq: source.applied_seq,
+                run_id: None,
+            }),
+            engine_ref: Some(session(name)),
+            ..created(&title)
+        };
+        store.create(&id(name), fork).unwrap();
+    }
     assert!(!purge.is_finished());
     drop(begun);
     purge.await.unwrap().unwrap();
     assert_eq!(f.files_with(CANARY), Vec::<PathBuf>::new());
     let removed = f.engine.removed_sessions();
     assert!(removed.iter().any(|r| r.session.id == "session-late"));
+    assert_eq!(store.card(&id("named")).unwrap().title, "KEEP my fork");
     f.host.shutdown().await;
 }
 
@@ -723,5 +736,93 @@ async fn an_ordinary_sign_out_deletes_nothing_and_says_so_until_the_disconnect()
     let oauth: Arc<dyn McpOAuthApi> = f.host.inner.mcp.oauth().unwrap().clone();
     let _ = oauth.revoke("gmail").await;
     assert!(unpurged().is_empty());
+    f.host.shutdown().await;
+}
+
+/// The person connected again after the disconnect finished. A resume that was waiting must not start
+/// another one, and neither must a second click on the same confirmation.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_new_confirmation_starts_a_disconnect() {
+    let f = Fixture::new();
+    f.install("gmail");
+    let purges = &f.connectors().google_purges;
+    let journal = PurgeJournal {
+        connector_id: "gmail".into(),
+        servers: vec!["gmail".into()],
+        confirmed_at: crate::util::now_rfc3339(),
+        phase: PurgePhase::Confirmed,
+        threads: BTreeMap::new(),
+        deleted: BTreeMap::new(),
+        uncertain: BTreeSet::new(),
+    };
+    purges.put(journal).unwrap();
+    let running = purges.running.lock().await;
+    let host = f.host.clone();
+    let resume = tokio::spawn(async move { host.resume_google_purges().await });
+    // discipline-allow: test-fixed-sleep lets the resume reach the lock, and passing early proves less
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    // Another request finished it and the connector is in use again.
+    purges.finish("gmail").unwrap();
+    let before = f.log("mail");
+    drop(running);
+    resume.await.unwrap();
+    assert_eq!(f.log("mail"), before);
+    assert_eq!(f.installed("gmail"), (true, true));
+    assert!(f.engine.removed_sessions().is_empty());
+
+    // Two requests for one confirmation run once.
+    let running = purges.running.lock().await;
+    let clicks = [0, 1].map(|_| {
+        let host = f.host.clone();
+        tokio::spawn(async move { host.purge("gmail").await })
+    });
+    // discipline-allow: test-fixed-sleep lets both requests reach the lock, and passing early proves less
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    drop(running);
+    for click in clicks {
+        assert_eq!(click.await.unwrap().unwrap().purged_threads, 3);
+    }
+    assert_eq!(f.engine.removed_sessions().len(), 3);
+    f.host.shutdown().await;
+}
+
+/// Each turn of a side chat reads the main thread, so it waits as well.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_side_chat_waits_while_its_main_thread_is_cleared() {
+    let f = Fixture::new();
+    let store = &f.host.inner.store;
+    let side = ThreadCreated {
+        side_chat_of: Some(id("mail")),
+        ..created("side")
+    };
+    store.create(&id("side"), side).unwrap();
+    assert!(!f.host.purge_fences(&id("side")));
+    let card = store.card(&id("mail")).unwrap();
+    let held = PurgeThread {
+        start_seq: None,
+        since: String::new(),
+        cutoff_seq: 0,
+        old_epoch: card.epoch.clone(),
+        new_epoch: card.epoch,
+        files: Vec::new(),
+        asked: Default::default(),
+        inherited_title: false,
+        engine_sessions: Vec::new(),
+        done: false,
+    };
+    f.connectors()
+        .google_purges
+        .put(PurgeJournal {
+            connector_id: "gmail".into(),
+            servers: Vec::new(),
+            confirmed_at: crate::util::now_rfc3339(),
+            phase: PurgePhase::Confirmed,
+            threads: BTreeMap::from([(id("mail"), held)]),
+            deleted: BTreeMap::new(),
+            uncertain: BTreeSet::new(),
+        })
+        .unwrap();
+    assert!(f.host.purge_fences(&id("side")) && f.host.purge_fences(&id("mail")));
+    assert!(!f.host.purge_fences(&id("plain")));
     f.host.shutdown().await;
 }

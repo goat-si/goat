@@ -472,12 +472,12 @@ impl ThreadStore for SearchingStore {
         Ok(card)
     }
 
-    fn connector_purge_files(
+    fn prepare_connector_purge(
         &self,
         id: &ThreadId,
         purge: &crate::store::ConnectorPurge,
-    ) -> StoreResult<Vec<String>> {
-        self.inner.connector_purge_files(id, purge)
+    ) -> StoreResult<(Vec<String>, crate::store::Asked)> {
+        self.inner.prepare_connector_purge(id, purge)
     }
 
     fn purge_connector_data(
