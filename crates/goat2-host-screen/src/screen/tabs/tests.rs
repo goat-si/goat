@@ -5178,6 +5178,12 @@ async fn host_tabs_validates_drag_path_steps_observe_selector_and_scroll_conflic
     }
 }
 
+fn rendered_row(element: &Value) -> String {
+    let mut row = String::new();
+    super::render_element_body(&mut row, element);
+    row
+}
+
 #[test]
 fn b4_render_element_body_annotates_file_inputs_without_changing_non_file_elements() {
     let file_el = json!({
@@ -5185,26 +5191,20 @@ fn b4_render_element_body_annotates_file_inputs_without_changing_non_file_elemen
         "name": "Choose File",
         "field": { "kind": "file", "filled": false }
     });
-    assert_eq!(
-        super::render_element_body(&file_el),
-        "button (type=file) \"Choose File\""
-    );
+    assert_eq!(rendered_row(&file_el), "button (type=file) \"Choose File\"");
 
     let normal_button = json!({
         "role": "button",
         "name": "Submit"
     });
-    assert_eq!(
-        super::render_element_body(&normal_button),
-        "button \"Submit\""
-    );
+    assert_eq!(rendered_row(&normal_button), "button \"Submit\"");
 
     let text_field = json!({
         "role": "textbox",
         "name": "Email",
         "field": { "kind": "email", "filled": false }
     });
-    assert_eq!(super::render_element_body(&text_field), "textbox \"Email\"");
+    assert_eq!(rendered_row(&text_field), "textbox \"Email\"");
 }
 
 #[test]
@@ -5215,7 +5215,7 @@ fn render_element_body_shows_an_empty_fields_placeholder_after_its_name() {
         "field": { "kind": "email", "filled": false, "placeholder": "name@example.com" }
     });
     assert_eq!(
-        super::render_element_body(&hinted),
+        rendered_row(&hinted),
         "textbox \"Email\" placeholder=\"name@example.com\""
     );
     let unnamed = json!({
@@ -5223,7 +5223,7 @@ fn render_element_body_shows_an_empty_fields_placeholder_after_its_name() {
         "field": { "kind": "search", "filled": false, "placeholder": "Search docs" }
     });
     assert_eq!(
-        super::render_element_body(&unnamed),
+        rendered_row(&unnamed),
         "searchbox placeholder=\"Search docs\""
     );
 }
@@ -5235,7 +5235,7 @@ fn render_element_body_places_state_tokens_before_element_label_for_truncation_s
         "name": "Submit Order",
         "states": ["disabled"]
     });
-    let rendered = super::render_element_body(&disabled_btn);
+    let rendered = rendered_row(&disabled_btn);
     assert_eq!(rendered, "button [disabled] \"Submit Order\"");
 
     let checked_box = json!({
@@ -5244,7 +5244,7 @@ fn render_element_body_places_state_tokens_before_element_label_for_truncation_s
         "states": ["checked", "disabled"],
         "field": {"required": true}
     });
-    let rendered_box = super::render_element_body(&checked_box);
+    let rendered_box = rendered_row(&checked_box);
     assert!(
         rendered_box.starts_with("checkbox [checked, disabled, required] \"A very long label"),
         "state tokens must precede the label so truncation never hides control state; got: {rendered_box}"
@@ -5258,7 +5258,7 @@ fn render_element_body_places_state_tokens_before_element_label_for_truncation_s
         "field": {"required": true}
     });
     assert_eq!(
-        super::render_element_body(&messy),
+        rendered_row(&messy),
         "checkbox [checked, disabled, required, focused, busy] \"Terms\""
     );
 }

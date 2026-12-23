@@ -685,6 +685,35 @@ pub enum ScreenTabRequest {
         #[schemars(with = "ScreenTabPollingMs")]
         polling_ms: Option<ScreenTabPollingMs>,
     },
+    /// Wait until the page's DOM stops changing (read only, counts only). quietMs without a change settles it; a
+    /// parsed page still changing after noisyCeilingMs answers noisy, and timeoutMs ends the wait.
+    DomSettle {
+        tab_ref: ScreenTabRef,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ScreenTabDomQuietMs")]
+        quiet_ms: Option<ScreenTabDomQuietMs>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ScreenTabDomCeilingMs")]
+        noisy_ceiling_ms: Option<ScreenTabDomCeilingMs>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ScreenTabDomSettleMs")]
+        timeout_ms: Option<ScreenTabDomSettleMs>,
+    },
     /// Wait for a download the tab started (each download answers one wait).
     WaitForDownload {
         tab_ref: ScreenTabRef,

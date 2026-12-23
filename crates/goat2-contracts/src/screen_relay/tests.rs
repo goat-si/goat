@@ -74,6 +74,7 @@ fn known_lists_match_the_variants_and_fallbacks_refuse_them() {
         json!({"op":"clear_storage","tabRef":tab()}),
         json!({"op":"claim_external_tab","engine":"builtin","tabId":"tab-1","expectedOrigin":"https://example.com","mentionId":"m-1"}),
         json!({"op":"release_claimed_tabs","through":"0123456789abcdef0123456789abcdef.host0123456789abcdef-1:7"}),
+        json!({"op":"dom_settle","tabRef":tab(),"quietMs":80,"noisyCeilingMs":600,"timeoutMs":1500}),
     ];
     assert_eq!(ops.len(), KNOWN_OPS.len());
     for op in ops {

@@ -346,6 +346,7 @@ const KNOWN_OPS: &[&str] = &[
     "clear_storage",
     "claim_external_tab",
     "release_claimed_tabs",
+    "dom_settle",
 ];
 
 /// An unrecognised op and its uninterpreted fields.
