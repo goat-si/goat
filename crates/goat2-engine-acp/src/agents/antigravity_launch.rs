@@ -90,13 +90,18 @@ impl Antigravity {
                 };
             }
         }
-        let mut command = LaunchCommand::new(
-            executable,
-            antigravity_auth::spawn_args(
-                launch.installation.harness_path.as_deref(),
-                &launch.profile,
-            ),
+        let mut args = antigravity_auth::spawn_args(
+            launch.installation.harness_path.as_deref(),
+            &launch.profile,
         );
+        // The version is that of the installed program, not of another one found on PATH.
+        if self.is_cli()
+            && executable == launch.installation.executable_path
+            && parse_version(self.runtime_version()).is_some_and(|v| v >= DISABLE_TELEMETRY_RELEASE)
+        {
+            args.push("--disable-telemetry".to_owned());
+        }
+        let mut command = LaunchCommand::new(executable, args);
         command.env = environment.set;
         if let Some(harness) = &launch.installation.harness_path {
             command = command.env("ANTIGRAVITY_HARNESS_PATH", harness.display().to_string());

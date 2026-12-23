@@ -75,6 +75,10 @@ pub const OPEN_MODEL_ACCESS_RELEASE: (u64, u64, u64) = (1, 5, 1);
 /// forks a session at one (`session/fork` with `_meta.jetbrains.air.fork.messageId`; an
 /// unknown or malformed id answers -32602).
 pub const MESSAGE_FORK_RELEASE: (u64, u64, u64) = (1, 5, 28);
+/// The oldest `agy` whose `acp --help` was seen to list `--disable-telemetry`. An older or unknown
+/// version may refuse to start with it. Turning telemetry off is not proof that Google does not
+/// train on the data, so the AI-transfer policy does not look at it.
+const DISABLE_TELEMETRY_RELEASE: (u64, u64, u64) = (1, 6, 3);
 /// Quiet window when a turn invoked Antigravity's native `schedule` tool (if the runtime ignored
 /// `disabledTools: ["schedule"]`), matching GOAT 1 `ACP_OPEN_REPLY_QUIET_LIMIT` (2 minutes,
 /// `deferredBackground.ts:48`) so slow post-schedule Gemini responses are never cut off while
@@ -623,6 +627,39 @@ mod tests {
         };
         assert_eq!(temp(None), 0);
         assert!(temp(Some("/opt/harness".into())) > 0);
+    }
+
+    #[test]
+    fn telemetry_is_turned_off_only_where_the_flag_is_known() {
+        let dir = tempfile::tempdir().unwrap();
+        let spec = SessionSpec::new(
+            "t".into(),
+            serde_json::from_value(json!({
+                "providerInstanceId": "antigravity",
+                "modelSelection": {"instanceId": "antigravity", "model": "default"},
+                "runtimeMode": "full-access",
+                "cwd": "/tmp"
+            }))
+            .unwrap(),
+            goat2_engine_api::McpEndpoint {
+                url: String::new(),
+                bearer_token: String::new(),
+            },
+        );
+        let passes = |version: Option<&str>, harness: Option<PathBuf>| {
+            let mut flavor = launched(dir.path(), harness);
+            flavor.launch.as_mut().unwrap().installation.version = version.map(str::to_owned);
+            let command = flavor.build_launch(&spec).unwrap();
+            command.args.iter().any(|arg| arg == "--disable-telemetry")
+        };
+        assert!(passes(Some("1.6.3"), None));
+        assert!(passes(Some("1.7.0"), None));
+        assert!(!passes(Some("1.6.2"), None));
+        assert!(!passes(None, None), "an unknown version starts as before");
+        assert!(
+            !passes(Some("1.6.3"), Some("/opt/harness".into())),
+            "agy_acp_server was not seen to take the flag"
+        );
     }
 
     #[test]
