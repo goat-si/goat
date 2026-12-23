@@ -56950,7 +56950,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "„%1$@“ wird auf %2$@ gelöscht. Wiederherstellen lässt er sich nur auf %3$@, falls dort eine Liste kürzlich gelöschter Threads geführt wird."
+            "value" : "„%1$@“ wird auf %2$@ gelöscht. Nur %3$@ kann den Thread wiederherstellen, falls dort eine Liste kürzlich gelöschter Threads geführt wird."
           }
         },
         "en" : {
@@ -56968,7 +56968,7 @@
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "« %1$@ » sera supprimé sur %2$@. Il ne peut être restauré que sur %3$@, si cette machine conserve une liste des fils récemment supprimés."
+            "value" : "« %1$@ » sera supprimé sur %2$@. Seule la machine %3$@ peut le restaurer si elle conserve une liste des fils récemment supprimés."
           }
         },
         "ja" : {
@@ -56986,7 +56986,7 @@
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "“%1$@” será excluída em %2$@. Só é possível restaurá-la em %3$@, se houver ali uma lista de conversas excluídas recentemente."
+            "value" : "“%1$@” será excluída em %2$@. Somente %3$@ pode restaurá-la, se mantiver uma lista de conversas excluídas recentemente."
           }
         },
         "ru" : {
@@ -157399,65 +157399,6 @@
         }
       }
     },
-    "source:its machine" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "seinem Computer"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "its machine"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "su equipo"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "sa machine"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "そのマシン"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "해당 기기"
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "sua máquina de origem"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "его компьютере"
-          }
-        },
-        "zh" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "其所在设备"
-          }
-        }
-      }
-    },
     "source:“%1$@” moves to Recently deleted. You can restore it for 7 days from Settings › Archived threads on this phone." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -171123,6 +171064,66 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "开放"
+          }
+        }
+      }
+    },
+    "source:“%1$@” is deleted on its machine. Only its machine can restore it, from its Recently deleted list if it keeps one." : {
+      "extractionState" : "manual",
+      "generatesSymbol" : false,
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "„%1$@“ wird auf dem zugehörigen Computer gelöscht. Nur dieser Computer kann den Thread wiederherstellen, falls dort eine Liste kürzlich gelöschter Threads geführt wird."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%1$@” is deleted on its machine. Only its machine can restore it, from its Recently deleted list if it keeps one."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "«%1$@» se elimina en su ordenador. Solo ese ordenador puede restaurarlo desde su lista de eliminados recientemente, si la tiene."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "« %1$@ » sera supprimé sur son ordinateur. Seul cet ordinateur peut le restaurer s’il conserve une liste des fils récemment supprimés."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "「%1$@」は、そのコンピューターで削除されます。最近削除した項目のリストがある場合、復元できるのはそのコンピューターだけです。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%1$@”이(가) 해당 컴퓨터에서 삭제됩니다. 최근 삭제 목록이 있는 경우 그 컴퓨터에서만 복원할 수 있습니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%1$@” será excluída no computador de origem. Somente esse computador pode restaurá-la, se mantiver uma lista de conversas excluídas recentemente."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Тред «%1$@» будет удалён на своём компьютере. Восстановить его можно только на этом компьютере, если там есть список недавно удалённых тредов."
+          }
+        },
+        "zh" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%1$@”将在其所在电脑上删除。只有那台电脑可以从“最近删除”列表中恢复它（如果保留了该列表）。"
           }
         }
       }
