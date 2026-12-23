@@ -3,7 +3,7 @@ import { EventEmitter } from "node:events";
 import { describe, it } from "node:test";
 import { readFileSync } from "node:fs";
 import type { RendererMemorySample } from "./idleMemoryReclaim.ts";
-import { createIdleMemoryReclaim, type ReclaimProbeRequest } from "./idleMemoryReclaimWindow.ts";
+import { createIdleMemoryReclaim, RECLAIM_FLUSH_TIMEOUT_MS, type ReclaimProbeRequest } from "./idleMemoryReclaimWindow.ts";
 
 const MiB = 1024 * 1024;
 
@@ -141,9 +141,14 @@ describe("idle memory reclaim window wiring", () => {
     reclaim.sample({ sender: contents, senderFrame: mainFrame }, { id: probes[0]?.id, ...heavySample });
     await clock.settle();
     await clock.settle();
+    assert.deepEqual(probes.map((p) => p.op), ["sample", "flush-caches"]);
+    assert.deepEqual(debuggerCalls, [], "the page drops its caches before the GC");
+    reclaim.sample({ sender: contents, senderFrame: mainFrame }, { id: probes[1]?.id });
+    await clock.settle();
+    await clock.settle();
     assert.deepEqual(debuggerCalls, ["attach", "HeapProfiler.collectGarbage", "Memory.purgeMemory", "detach"]);
-    assert.deepEqual(probes.map((p) => p.op), ["sample", "sample"]);
-    reclaim.sample({ sender: contents, senderFrame: mainFrame }, { id: probes[1]?.id, ...lightSample });
+    assert.deepEqual(probes.map((p) => p.op), ["sample", "flush-caches", "sample"]);
+    reclaim.sample({ sender: contents, senderFrame: mainFrame }, { id: probes[2]?.id, ...lightSample });
     await clock.settle();
     await clock.settle();
     assert.equal(clock.pending(), 0, "nothing stays armed after the reclaim");
@@ -160,6 +165,8 @@ describe("idle memory reclaim window wiring", () => {
     win.emit("blur");
     await clock.advance(20_000);
     reclaim.sample({ sender: contents, senderFrame: mainFrame }, { id: probes[0]?.id, ...heavySample });
+    await clock.settle();
+    reclaim.sample({ sender: contents, senderFrame: mainFrame }, { id: probes[1]?.id });
     await clock.settle();
     assert.deepEqual(debuggerCalls, ["HeapProfiler.collectGarbage", "Memory.purgeMemory"]);
   });
@@ -181,9 +188,11 @@ describe("idle memory reclaim window wiring", () => {
     await clock.advance(30_000);
     reclaim.sample({ sender: contents, senderFrame: mainFrame }, { id: probes[0]?.id, ...heavySample });
     await clock.settle();
+    reclaim.sample({ sender: contents, senderFrame: mainFrame }, { id: probes[1]?.id });
+    await clock.settle();
     await clock.settle();
     assert.deepEqual(debuggerCalls, ["attach", "HeapProfiler.collectGarbage", "Memory.purgeMemory", "detach"]);
-    reclaim.sample({ sender: contents, senderFrame: mainFrame }, { id: probes[1]?.id, ...lightSample });
+    reclaim.sample({ sender: contents, senderFrame: mainFrame }, { id: probes[2]?.id, ...lightSample });
     await clock.settle();
     await clock.settle();
     assert.doesNotMatch(lines.join("\n"), /without GC/u);
@@ -195,6 +204,48 @@ describe("idle memory reclaim window wiring", () => {
     const { answer } = answering(reclaim, probes, contents, mainFrame, () => lightSample);
     assert.equal(await answer(clock, reclaim.reclaimOnMemoryPressure("critical")), 1);
     assert.deepEqual(debuggerCalls, ["attach", "HeapProfiler.collectGarbage", "Memory.purgeMemory", "detach"]);
+  });
+
+  it("collects without the flush when the page does not answer it in time, and ignores a late answer", async () => {
+    const { clock, probes, lines, reclaim } = setup();
+    const { win, contents, mainFrame, debuggerCalls } = fakeWindow();
+    const page = { sender: contents, senderFrame: mainFrame };
+    reclaim.attach(win as never);
+    const work = reclaim.reclaimOnMemoryPressure("critical");
+    await clock.settle();
+    reclaim.sample(page, { id: probes[0]?.id, ...heavySample });
+    await clock.settle();
+    assert.equal(probes[1]?.op, "flush-caches");
+    await clock.advance(RECLAIM_FLUSH_TIMEOUT_MS - 1);
+    assert.deepEqual(debuggerCalls, []);
+    // Neither another window's page nor a subframe can end the wait.
+    reclaim.sample({ sender: contents, senderFrame: { name: "iframe" } }, { id: probes[1]?.id });
+    await clock.settle();
+    assert.deepEqual(debuggerCalls, []);
+    await clock.advance(1);
+    const collected = ["attach", "HeapProfiler.collectGarbage", "Memory.purgeMemory", "detach"];
+    assert.deepEqual(debuggerCalls, collected);
+    assert.match(lines.join("\n"), /did not flush its caches within 250 ms/u);
+    reclaim.sample(page, { id: probes[1]?.id });
+    reclaim.sample(page, { id: probes[2]?.id, ...lightSample });
+    assert.equal(await work, 1);
+    assert.deepEqual(debuggerCalls, collected);
+    assert.equal(clock.pending(), 0);
+  });
+
+  it("never attaches the debugger of a window that closed while its page was flushing", async () => {
+    const { clock, probes, reclaim } = setup();
+    const { win, contents, mainFrame, debuggerCalls } = fakeWindow();
+    reclaim.attach(win as never);
+    const work = reclaim.reclaimOnMemoryPressure("critical");
+    await clock.settle();
+    reclaim.sample({ sender: contents, senderFrame: mainFrame }, { id: probes[0]?.id, ...heavySample });
+    await clock.settle();
+    assert.equal(probes[1]?.op, "flush-caches");
+    contents.isDestroyed = () => true;
+    win.emit("closed");
+    await work;
+    assert.deepEqual(debuggerCalls, []);
   });
 
   it("clears the web cache under a warning only when there is something to give back", async () => {
