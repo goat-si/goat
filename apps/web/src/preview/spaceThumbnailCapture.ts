@@ -12,6 +12,7 @@ import {
   setSpacePreviewPrivate,
   setSpacePreviewThumbnail,
 } from "./spacePreviewModel";
+import { escapeAttr } from "~/lib/cssEscape.ts";
 
 export const SPACE_THUMBNAIL_MAX_WIDTH = 320;
 export const SPACE_THUMBNAIL_JPEG_QUALITY = 0.6;
@@ -54,11 +55,6 @@ interface CapturableNativeImage {
 interface CapturableWebviewElement extends HTMLElement {
   readonly capturePage?: () => Promise<CapturableNativeImage | null | undefined>;
   readonly executeJavaScript?: (code: string, userGesture?: boolean) => Promise<unknown>;
-}
-
-function escapeAttr(value: string): string {
-  if (typeof CSS !== "undefined" && typeof CSS.escape === "function") return CSS.escape(value);
-  return value.replaceAll("\\", "\\\\").replaceAll('"', '\\"');
 }
 
 function findCapturableWebview(runtimeTabId: string): CapturableWebviewElement | null {

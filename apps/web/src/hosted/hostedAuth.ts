@@ -18,6 +18,7 @@ import {
   validateHostedRelayOrigin,
   type HostedHostEntry,
 } from "./hostedRuntime.ts";
+import { asRecord, asNonEmptyString } from "~/lib/records.ts";
 
 export const DEFAULT_HOSTED_AUTH_ORIGIN = "https://auth.trygoat.ai";
 export const DEFAULT_HOSTED_RELAY_ORIGIN = "https://158-180-76-7.sslip.io";
@@ -105,20 +106,10 @@ export interface HostedAuthSnapshot {
 
 type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
-function defaultBrowserRandom(length: number): Uint8Array {
+export function defaultBrowserRandom(length: number): Uint8Array {
   const bytes = new Uint8Array(length);
   globalThis.crypto.getRandomValues(bytes);
   return bytes;
-}
-
-function asRecord(value: unknown): Record<string, unknown> | null {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
-
-function asNonEmptyString(value: unknown): string | null {
-  return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
 }
 
 function hostedSessionStorage(): Storage | null {

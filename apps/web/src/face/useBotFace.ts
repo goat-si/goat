@@ -3,7 +3,6 @@
 // (useGoatBotFaceMotion, :110-170: a face moves only while reading or working, on screen, in a visible tab, without
 // reduced motion, and only if it holds the page's one motion, header first, then list, then rail). v1's file also reads
 // a conversation's turn items for its session faces, which GOAT 2 passes in as the face input instead.
-import { deadlineStore } from "~/lib/clock.ts";
 import { advanceGoatBotFace, goatBotFaceKey, type GoatBotFaceInput } from "@goat2/client-runtime/goatBot/face";
 import {
   createFaceMotionArbiter,
@@ -16,11 +15,7 @@ import { type GoatBotFaceState } from "@goat2/client/bot-face-head";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { useReducedMotion } from "../hooks/useAppearancePrefs.ts";
-
-export function useDeadlinePassed(deadlineMs: number | null): boolean {
-  const store = deadlineStore(deadlineMs);
-  return useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
-}
+import { useDeadlinePassed } from "../hooks/useDeadline.ts";
 
 /**
  * The face to show. It re-reads the clock only when the inputs change or a hold, the finished

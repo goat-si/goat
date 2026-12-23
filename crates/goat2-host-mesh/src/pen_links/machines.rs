@@ -729,7 +729,10 @@ impl PenLinks {
         drop(held);
         match matches.len() {
             0 => Err(PeerStatusError::NotFound),
-            1 => Ok(matches.pop().expect("len 1")),
+            1 => match matches.pop() {
+                Some(machine) => Ok(machine),
+                None => Err(PeerStatusError::NotFound),
+            },
             _ => Err(PeerStatusError::Ambiguous),
         }
     }

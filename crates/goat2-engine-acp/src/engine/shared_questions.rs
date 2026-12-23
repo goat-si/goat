@@ -1,5 +1,7 @@
 //! Question items, extension questions, elicitation and pending-request cancels.
 
+use std::sync::PoisonError;
+
 use super::*;
 
 impl Shared {
@@ -140,7 +142,7 @@ impl Shared {
                         });
                         self.url_auth_waits
                             .lock()
-                            .expect("url auth waits")
+                            .unwrap_or_else(PoisonError::into_inner)
                             .push(wait.abort_handle());
                         return;
                     }

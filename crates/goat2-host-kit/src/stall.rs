@@ -19,7 +19,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -121,14 +121,17 @@ impl LogFile {
         {
             // Held by a test (bounded, so a test that never lets go cannot hang the writer).
             let (held, changed) = &*self.hold_writes;
-            let mut held = held.lock().expect("stall");
+            let mut held = held.lock().unwrap_or_else(PoisonError::into_inner);
             let deadline = Instant::now() + Duration::from_secs(10);
             while *held {
                 let left = deadline.saturating_duration_since(Instant::now());
                 if left.is_zero() {
                     break;
                 }
-                held = changed.wait_timeout(held, left).expect("stall").0;
+                held = changed
+                    .wait_timeout(held, left)
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .0;
             }
         }
         let Some((_, len)) = self.file.as_ref() else {
@@ -247,13 +250,21 @@ impl StallRecorder {
             }
         }
         if ms > 0 {
-            let mut recent = self.inner.recent.lock().expect("stall");
+            let mut recent = self
+                .inner
+                .recent
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
             recent.push_back((Instant::now(), ms, kind == "event_loop"));
             while recent.len() > KEEP {
                 recent.pop_front();
             }
         }
-        let mut sink = self.inner.sink.lock().expect("stall");
+        let mut sink = self
+            .inner
+            .sink
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         if matches!(*sink, LogSink::Unstarted(_))
             && let LogSink::Unstarted(log) = std::mem::replace(&mut *sink, LogSink::Stopped)
         {
@@ -342,7 +353,7 @@ impl StallRecorder {
     #[cfg(test)]
     fn hold_writes(&self, hold: bool) {
         let (held, changed) = &*self.inner.hold_writes;
-        *held.lock().expect("stall") = hold;
+        *held.lock().unwrap_or_else(PoisonError::into_inner) = hold;
         changed.notify_all();
     }
 
@@ -356,7 +367,7 @@ impl StallRecorder {
         self.inner
             .recent
             .lock()
-            .expect("stall")
+            .unwrap_or_else(PoisonError::into_inner)
             .iter()
             .filter(|(at, _, _)| *at >= since)
             .map(|(_, ms, _)| ms)
@@ -371,7 +382,7 @@ impl StallRecorder {
         self.inner
             .recent
             .lock()
-            .expect("stall")
+            .unwrap_or_else(PoisonError::into_inner)
             .iter()
             .filter(|(at, _, event_loop)| *event_loop && *at >= since)
             .map(|(_, ms, _)| *ms)

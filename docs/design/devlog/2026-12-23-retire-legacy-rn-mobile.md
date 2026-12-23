@@ -23,7 +23,7 @@ apps (`apps/mobile-ios`, `apps/mobile-android`), the Rust client core and the we
 
 The crate `goat2-pen-rs` had no dependents and is gone. Its two tests without a twin moved: the secret bypass of Z1
 compression to `crates/goat2-client-ffi/tests/zstd_secret_bypass.rs`, the acknowledgement window to
-`crates/goat2-mobile-transport/src/pen/client.rs`.
+`crates/goat2-mobile-transport/src/pen/client/recovery_tests.rs`.
 
 ## CI, release and ratchets
 

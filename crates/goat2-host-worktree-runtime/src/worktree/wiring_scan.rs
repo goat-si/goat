@@ -250,7 +250,7 @@ pub(super) async fn cleanup_unreferenced_refs(host: &crate::core::Host) -> (usiz
             if !host
                 .fork_cleanup_claims()
                 .lock()
-                .expect("fork cleanup claims")
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .is_empty()
             {
                 skipped += 1;

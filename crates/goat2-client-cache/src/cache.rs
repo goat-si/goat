@@ -12,6 +12,7 @@ use crate::error::CacheError;
 use crate::model::{
     CacheWrite, ConsistencyViolation, ReadClass, ScopeSnapshot, Stamped, WriteClass, WriteReceipt,
 };
+use crate::saved_page::limit_page_sizes;
 use crate::stats::TxTimes;
 use crate::writer::{Command, WriterCancel, WriterHandle};
 use crate::{
@@ -346,9 +347,10 @@ impl ClientCache {
         &self,
         generation: u64,
         class: WriteClass,
-        op: CacheWrite,
+        mut op: CacheWrite,
     ) -> Result<WriteReceipt, CacheError> {
         op.validate()?;
+        limit_page_sizes(&mut op);
         if generation > i64::MAX as u64 {
             return Err(CacheError::InvalidInput(format!(
                 "generation {generation} exceeds i64::MAX"
@@ -380,14 +382,60 @@ impl ClientCache {
         result.recv().unwrap_or(Err(CacheError::WriterGone))
     }
 
-    /// Baseline, deltas and cursor of one scope from one read transaction.
+    /// Baseline, deltas and cursor of one scope from one read transaction. A `Required` read of a thread also makes it the
+    /// last one to leave a full cache; the read does not wait for that.
     pub fn load_scope(
         &self,
         generation: u64,
         class: ReadClass,
         scope: &str,
     ) -> Result<Stamped<Option<ScopeSnapshot>>, CacheError> {
+        let read = self.read(generation, class, |conn| {
+            let snapshot = store::load_scope(conn, scope)?;
+            let is_behind = class == ReadClass::Required
+                && snapshot.is_some()
+                && store::is_behind_in_eviction_order(conn, scope)?;
+            Ok((snapshot, is_behind))
+        })?;
+        let (snapshot, is_behind) = read.value;
+        if is_behind {
+            self.touch(generation, scope);
+        }
+        Ok(Stamped {
+            generation: read.generation,
+            value: snapshot,
+        })
+    }
+
+    /// [Self::load_scope] without a change to the eviction order, for reads that do not show the thread.
+    pub fn peek_scope(
+        &self,
+        generation: u64,
+        class: ReadClass,
+        scope: &str,
+    ) -> Result<Stamped<Option<ScopeSnapshot>>, CacheError> {
         self.read(generation, class, |conn| store::load_scope(conn, scope))
+    }
+
+    /// Queues the refresh of a thread's place in the eviction order. It is optional work: skipped unless the cache is
+    /// active under `generation`, and waited for by a drain like any admitted write.
+    fn touch(&self, generation: u64, scope: &str) {
+        let sender = {
+            let mut st = lock(&self.shared.state);
+            if admit(&st, generation, false).is_err() {
+                return;
+            }
+            let Some(inner) = st.inner.as_ref() else {
+                return;
+            };
+            let sender = inner.writer.sender();
+            st.pending_writes += 1;
+            sender
+        };
+        let scope = scope.to_owned();
+        if sender.send(Command::Touch { generation, scope }).is_err() {
+            self.shared.maintenance_finished();
+        }
     }
 
     pub fn list_scopes(

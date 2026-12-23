@@ -304,11 +304,11 @@ pub fn changes_with_policy(
             vec![line],
         );
     }
-    if next.checks.is_some() && (next.head != w.cursor.head || next.checks != w.cursor.checks) {
-        let checks = detail
-            .checks
-            .as_ref()
-            .expect("checks represented by cursor");
+    // A cursor can carry checks over from an earlier read; only checks in this read are reported.
+    if next.checks.is_some()
+        && (next.head != w.cursor.head || next.checks != w.cursor.checks)
+        && let Some(checks) = detail.checks.as_ref()
+    {
         let required = checks.iter().any(|c| c.required == Some(true));
         let selected: Vec<_> = checks
             .iter()

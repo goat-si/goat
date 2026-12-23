@@ -22,6 +22,7 @@ use crate::slack::conversations::{SlackConversation, SlackConversationStore};
 use crate::slack::{SlackChannelManager, SlackInboundEvent, SlackIngestOutcome, SlackManagerError};
 use crate::slack_agent::{AgentState, ReplyLine, Target, unshown};
 use crate::slack_bridge::{conversation_of, short_hash};
+use crate::util::jstr;
 
 pub const SLACK_OAUTH_ACCESS_URL: &str = "https://slack.com/api/oauth.v2.access";
 pub const SLACK_OAUTH_KEY_NAME: &str = "slack-oauth-seal-key";
@@ -170,11 +171,6 @@ fn sanitize_err(raw: &str, secrets: &[&str]) -> String {
         &goat2_secret_redaction::redact_exact_needles(raw, secrets, r),
         secrets,
     )
-}
-fn jstr(v: &serde_json::Value, k: &str) -> Option<String> {
-    Some(v.get(k)?.as_str()?.trim())
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
 }
 
 pub async fn refresh_slack_oauth_token(

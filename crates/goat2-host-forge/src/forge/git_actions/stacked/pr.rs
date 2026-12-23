@@ -47,8 +47,16 @@ pub(super) async fn run_pr_step(
         )));
     }
 
-    let (base_branch, base_remote) = resolved_pr_base.expect("PR base resolved before mutation");
-    let (head_remote, head_branch) = pushed_head.expect("PR head pushed before creation");
+    let Some((base_branch, base_remote)) = resolved_pr_base else {
+        return Err(steps.fail(GitActionError::Precondition(
+            "The pull request base branch could not be resolved.".to_owned(),
+        )));
+    };
+    let Some((head_remote, head_branch)) = pushed_head else {
+        return Err(steps.fail(GitActionError::Precondition(
+            "Current branch has not been pushed. Push before creating a PR.".to_owned(),
+        )));
+    };
     if let Some(target) = input.validated_fork_target.as_ref()
         && let Err(err) = validate_fork_create(git, repo_root, target, &head_remote).await
     {

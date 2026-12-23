@@ -31,6 +31,7 @@ import { getActiveHostClient } from "../host/HostProvider.tsx";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { formatEnvironmentQueryError } from "./query";
 import { readDeviceRequestError } from "./deviceRequestError.ts";
+import { isRecord } from "~/lib/records.ts";
 
 export interface HostHttpConfig {
   readonly httpBase: string;
@@ -129,10 +130,6 @@ export function getActiveHostHttpConfig(): HostHttpConfig | null {
     httpBase: httpBase.replace(/\/+$/u, ""),
     token: hostAuthToken(),
   };
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 async function deviceHttpRequest<T>(

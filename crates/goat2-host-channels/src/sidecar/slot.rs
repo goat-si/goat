@@ -1,6 +1,6 @@
 //! Supervised pluggable HTTP+SSE external bot sidecar slot.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -132,7 +132,7 @@ struct SlotShared {
 
 impl SlotShared {
     fn summary(&self) -> SidecarSlotSummary {
-        let guard = self.state.lock().expect("sidecar state lock poisoned");
+        let guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         SidecarSlotSummary {
             id: self.config.slot_id.clone(),
             display_name: self.config.display_name.clone(),
@@ -158,7 +158,7 @@ impl SlotShared {
     where
         F: FnOnce(&mut SlotStateInner),
     {
-        let mut guard = self.state.lock().expect("sidecar state lock poisoned");
+        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         f(&mut guard);
         drop(guard);
         self.state_notify.notify_waiters();
@@ -214,14 +214,18 @@ impl SidecarSlot {
             tasks: tokio::sync::Mutex::new(None),
         });
 
-        let sse_handle = tokio::spawn(run_sse_loop(Arc::clone(&shared), event_tx, halt_rx.clone()));
-        let watchdog_handle = tokio::spawn(run_watchdog_loop(Arc::clone(&shared), halt_rx));
-
         {
-            let mut tasks = shared.tasks.try_lock().expect("fresh tasks lock");
+            // Taken before the tasks start, so an error here leaves none of them running.
+            let mut tasks = shared.tasks.try_lock().map_err(|_| {
+                SidecarError::Protocol("sidecar task registry lock was unexpectedly held".into())
+            })?;
             *tasks = Some(SlotTasks {
-                sse_handle,
-                watchdog_handle,
+                sse_handle: tokio::spawn(run_sse_loop(
+                    Arc::clone(&shared),
+                    event_tx,
+                    halt_rx.clone(),
+                )),
+                watchdog_handle: tokio::spawn(run_watchdog_loop(Arc::clone(&shared), halt_rx)),
             });
         }
 
@@ -286,7 +290,7 @@ impl SidecarSlot {
                 .shared
                 .state
                 .lock()
-                .expect("sidecar state lock poisoned");
+                .unwrap_or_else(PoisonError::into_inner);
             if matches!(
                 guard.state,
                 SidecarSlotState::Stopping | SidecarSlotState::Stopped
@@ -368,7 +372,7 @@ impl SidecarSlot {
                 .shared
                 .state
                 .lock()
-                .expect("sidecar state lock poisoned");
+                .unwrap_or_else(PoisonError::into_inner);
             if guard.state == SidecarSlotState::Stopped {
                 return Ok(());
             }
@@ -502,7 +506,7 @@ async fn run_sse_loop(
         }
 
         let last_seen_event_id = {
-            let guard = shared.state.lock().expect("sidecar state lock poisoned");
+            let guard = shared.state.lock().unwrap_or_else(PoisonError::into_inner);
             if guard.is_terminal() {
                 break;
             }
@@ -856,7 +860,7 @@ async fn run_sse_loop(
         }
 
         let (failures, server_retry_ms, terminal) = {
-            let guard = shared.state.lock().expect("sidecar state lock poisoned");
+            let guard = shared.state.lock().unwrap_or_else(PoisonError::into_inner);
             (
                 guard.consecutive_failures,
                 guard.server_retry_ms,

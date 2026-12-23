@@ -9,7 +9,7 @@ use goat2_mobile_transport::pen::client::{
     BUSY_MESSAGE, DEFAULT_WRITE_TIMEOUT, DialLegs, InboundBinaryOutcome, InboundBinaryProcessor,
     OutboundWsFrame, PassThroughBinaryProcessor, PenClientError, PenDialOptions, PenDialed,
     dial_pen_session_cached_over, dial_session_over, listed_session, refresh_direct_addrs,
-    send_inner_ws_message, splice_pen_stream, upgrade_inner_websocket_with_cancel,
+    send_inner_ws_message, splice_pen_stream,
 };
 use goat2_mobile_transport::pen::failback::{
     FailbackWatch, MoveFn, REDIAL_CLOSE_CODE, REDIAL_REASON,
@@ -33,6 +33,7 @@ use super::callback_dispatch::{
 };
 use super::direct_hints::CachedDial;
 use super::manager::{ManagerInner, SlotPhase, SocketSlot};
+use super::progress::upgrade_counted;
 use super::terminal_binary::{decode_inbound_binary_frame, observe_socket_text_grant};
 use super::{CLOSE_FLUSH_TIMEOUT, PenCloseEvent, PenPathKind};
 
@@ -273,13 +274,12 @@ pub(super) async fn run_socket_lifecycle(
         .timeout
         .saturating_sub(deadline_start.elapsed())
         .max(Duration::from_millis(250));
-    let ws = match upgrade_inner_websocket_with_cancel(
+    let ws = match upgrade_counted(
         duplex,
+        &slot,
         &dial_opts.node_id,
         &dial_opts.ws_path,
         upgrade_timeout,
-        &slot.cancel,
-        &slot.canceled_flag,
     )
     .await
     {
@@ -565,6 +565,7 @@ pub(super) async fn run_active_ws_session<S>(
                 WsMessage::Text(text_utf8) => {
                     let text = text_utf8.to_string();
                     inner_r.total_text_frames_in.fetch_add(1, Ordering::Relaxed);
+                    slot_r.inbound.frame_completed();
                     // Apply any `transport_negotiated` grant synchronously BEFORE reading the next frame.
                     {
                         let mut neg = slot_r.negotiation.lock().unwrap_or_else(|e| e.into_inner());
@@ -590,6 +591,7 @@ pub(super) async fn run_active_ws_session<S>(
                     inner_r
                         .total_binary_frames_in
                         .fetch_add(1, Ordering::Relaxed);
+                    slot_r.inbound.frame_completed();
                     let default_proc = PassThroughBinaryProcessor;
                     let proc_ref: &dyn InboundBinaryProcessor =
                         inner_r.binary_processor.as_deref().unwrap_or(&default_proc);
