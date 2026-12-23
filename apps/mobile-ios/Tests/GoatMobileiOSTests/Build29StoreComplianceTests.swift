@@ -17,7 +17,7 @@ struct Build29StoreComplianceTests {
 
     // MARK: - Privacy manifest
 
-    /// Disk space is the SQLite of the Rust core, which calls statfs, fstatfs and fstatvfs. The rest is Swift code.
+    /// Disk space is the Rust core: SQLite calls statfs and fstatfs, rustix fstatfs and fstatvfs. The rest is Swift code.
     @Test func privacyManifestDeclaresTheKnownRequiredReasonAPIs() throws {
         let manifest = try plist("Resources/PrivacyInfo.xcprivacy")
         #expect(manifest["NSPrivacyTracking"] as? Bool == false)
