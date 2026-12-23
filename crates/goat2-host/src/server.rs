@@ -135,7 +135,7 @@ pub async fn run_cli_from_env() -> crate::cli::CliOutput {
     run_cli(std::env::args().skip(1).collect()).await
 }
 
-pub use goat2_host_kit::net::{PortGuard, bind_exclusive};
+pub use goat2_host_kit::net::{PortGuard, bind_exclusive, with_tcp_nodelay};
 
 pub struct Running {
     pub host: Host,
@@ -150,7 +150,7 @@ pub struct Running {
     keep_awake_stop: tokio::sync::watch::Sender<bool>,
     keep_awake: tokio::task::JoinHandle<()>,
     port_guard: PortGuard,
-    agent_listener: agent_listener::AgentListener,
+    agent_listener: goat2_host_kit::agent_listener::AgentListener,
     snapshots: Arc<HostJsonSnapshots>,
     /// Keeps owned helper groups (phone daemon, speech worker) flowing into host.json (group_feed.rs).
     _owned_groups: goat2_engine_api::owned_groups::Subscription,
@@ -169,6 +169,11 @@ impl Running {
         &self,
     ) -> Option<goat2_host_screen::chrome_bridge::broker::ChromeBridgeBrokerHandle> {
         self.chrome_bridge.as_ref().map(|b| b.handle())
+    }
+
+    /// The MCP endpoint of agent sessions, on their own port.
+    pub fn agent_mcp_url(&self) -> &str {
+        &self.agent_listener.mcp_url
     }
 
     /// Stop engines and the server.
@@ -702,7 +707,7 @@ async fn start_inner(
     .merge(crate::assets::upload_router(host.attachment_uploads()))
     .merge(host.mcp_oauth_gateway_router());
     // Before the main server answers, so that a failure here leaves nothing running.
-    let agent_listener = agent_listener::AgentListener::start(for_agents.clone())?;
+    let agent_listener = goat2_host_kit::agent_listener::AgentListener::start(for_agents.clone())?;
     host.set_agent_mcp_url(agent_listener.mcp_url.clone());
     let app = Router::new()
         .merge(gateway_router)
@@ -863,21 +868,6 @@ async fn start_inner(
     })
 }
 
-fn enable_tcp_nodelay(tcp_stream: &mut tokio::net::TcpStream) {
-    if let Err(err) = tcp_stream.set_nodelay(true) {
-        tracing::debug!(%err, "failed to set TCP_NODELAY on accepted socket");
-    }
-}
-
-/// Enable TCP_NODELAY on each accepted connection.
-pub fn with_tcp_nodelay(
-    listener: tokio::net::TcpListener,
-) -> axum::serve::TapIo<tokio::net::TcpListener, fn(&mut tokio::net::TcpStream)> {
-    use axum::serve::ListenerExt as _;
-    listener.tap_io(enable_tcp_nodelay as fn(&mut tokio::net::TcpStream))
-}
-
-mod agent_listener;
 mod open_files;
 mod start_support;
 pub use open_files::*;

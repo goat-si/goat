@@ -6,19 +6,19 @@ use std::net::SocketAddr;
 
 use axum::Router;
 
-use super::{PortGuard, bind_exclusive, with_tcp_nodelay};
 use crate::http_guard::{HttpGuard, middleware};
+use crate::net::{PortGuard, bind_exclusive, with_tcp_nodelay};
 
-pub(super) struct AgentListener {
+pub struct AgentListener {
     /// The MCP endpoint of agent sessions.
-    pub(super) mcp_url: String,
+    pub mcp_url: String,
     server: tokio::task::JoinHandle<()>,
     port_guard: PortGuard,
 }
 
 impl AgentListener {
     /// Serves `routes` on a free port.
-    pub(super) fn start(routes: Router) -> Result<Self, String> {
+    pub fn start(routes: Router) -> Result<Self, String> {
         let (listener, port_guard) = bind_exclusive(0)?;
         let port = listener.local_addr().map_err(|e| e.to_string())?.port();
         let app = routes.layer(axum::middleware::from_fn_with_state(
@@ -39,7 +39,7 @@ impl AgentListener {
     }
 
     /// The port is free again when this returns.
-    pub(super) async fn stop(self) {
+    pub async fn stop(self) {
         self.server.abort();
         let _ = self.server.await;
         drop(self.port_guard);
