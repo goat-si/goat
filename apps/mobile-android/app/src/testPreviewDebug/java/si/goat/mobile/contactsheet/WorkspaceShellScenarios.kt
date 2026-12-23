@@ -173,7 +173,7 @@ internal class WorkspaceShellScenarios(
     private fun newThreadAndTheMachinePillGoThroughTheNavigator() {
         val controller = launch(null)
         // Bots: the header title is the machine pill (BotsTabScreen.tsx:761-774); it opens the fleet sheet.
-        ui.click("All machines, 3 of 3 online")
+        ui.click("All machines, 3 of 3 connected")
         ui.assertShows("cc-03 (Linux Builder)")
         ui.click("cc-03 (Linux Builder)")
         ui.assertShows("cc-03 (Linux Builder), ")

@@ -2,6 +2,7 @@
 // dimmed models (owner 2026-12-22). For this machine the button starts the sign-in or install and opens Settings >
 // Providers, where the flow continues. For another machine it only opens that machine's Settings > Providers, so the person
 // sees which machine changes before anything starts. A machine that can't be opened gets the reason and no button.
+import "../i18n/groups/providers.ts";
 import { useState } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
 import { localizeHostError } from "../i18n/hostErrors";

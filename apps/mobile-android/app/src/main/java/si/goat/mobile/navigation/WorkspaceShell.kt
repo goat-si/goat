@@ -81,6 +81,7 @@ import si.goat.mobile.features.library.memory.LibraryDestination
 import si.goat.mobile.features.library.memory.LibrarySearchState
 import si.goat.mobile.features.library.memory.LibraryTabHeaderTrailing
 import si.goat.mobile.features.threads.list.ThreadsInlineSearchRow
+import si.goat.mobile.features.settings.SettingsSuiteRoutes
 import si.goat.mobile.features.threads.list.ThreadsScreen
 import si.goat.mobile.features.threads.list.ThreadsTabFilter
 import si.goat.mobile.features.threads.list.ThreadsTabHeaderTitle
@@ -487,7 +488,14 @@ private fun BotsScopedHeaderTrailing(
         coreClient.workspace.map { it.hosts.isNotEmpty() }.distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = coreClient.workspace.value.hosts.isNotEmpty())
     if (hasHosts || tabs.bots.canPair()) {
-        BotsTabHeaderTrailing(tabs.bots.searchOpen, botsSearchToggle(coreClient, tabs.bots)) {
+        val apps by tabs.bots.connectApps.state.collectAsStateWithLifecycle()
+        val bots = tabs.bots
+        BotsTabHeaderTrailing(
+            searchOpen = bots.searchOpen,
+            onSearch = botsSearchToggle(coreClient, bots),
+            showReauthDot = apps.view.showReauthDot,
+            onConnectApps = if (hasHosts) ({ bots.connectAppsOpen = true }) else null,
+        ) {
             val roster = (coreClient as? GoatBotRosterClient)?.botRoster?.value ?: BotRosterSnapshot()
             tabs.bots.openNewBot(coreClient.workspace.value, roster)
         }
@@ -721,6 +729,7 @@ internal fun TabContentHost(
                 { openSettingsPage(navigator, GoatRouteName.SettingsEnvironments) }
             } else null,
             bottomClearance = LocalWorkspaceDockClearance.current,
+            onOpenSettings = { route -> openSettingsPage(navigator, SettingsSuiteRoutes.nameOf(route)) },
         )
 
         WorkspaceTab.THREADS -> ThreadsScreen(

@@ -409,6 +409,12 @@ pub async fn list_adb_device_entries() -> Option<Vec<AdbDeviceEntry>> {
     mark_duplicate_usb_tcp(&mut entries);
     Some(entries)
 }
+/// What the person does about a phone that has not allowed USB debugging for this computer.
+pub(super) fn unauthorized_note(serial: &str) -> String {
+    format!(
+        "Android device {serial} is unauthorized: unlock it and accept the \"Allow USB debugging\" prompt (or re-pair Wireless debugging)."
+    )
+}
 /// Diagnostics for adb entries GOAT cannot use yet, so an unauthorized or offline phone shows
 /// why it is missing instead of silently disappearing from the device list.
 pub fn adb_state_notes(entries: &[AdbDeviceEntry]) -> Vec<String> {
@@ -416,10 +422,7 @@ pub fn adb_state_notes(entries: &[AdbDeviceEntry]) -> Vec<String> {
         .iter()
         .filter_map(|e| match &e.state {
             AdbDeviceState::Device => None,
-            AdbDeviceState::Unauthorized => Some(format!(
-                "Android device {} is unauthorized: unlock it and accept the \"Allow USB debugging\" prompt (or re-pair Wireless debugging).",
-                e.serial
-            )),
+            AdbDeviceState::Unauthorized => Some(unauthorized_note(&e.serial)),
             AdbDeviceState::Offline => Some(format!(
                 "Android device {} is offline: reconnect the cable or Wi-Fi debugging, then refresh.",
                 e.serial

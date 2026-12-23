@@ -353,3 +353,32 @@ describe("GithubAppSignInCard", () => {
     expect(container.querySelector('[role="status"]')).not.toBeNull();
   });
 });
+
+describe("GithubAppSignInCard copy failures", () => {
+  it.each([
+    ["refused", { writeText: () => Promise.reject(new Error("denied")) }],
+    ["missing", undefined],
+  ])("says so beside the code when the clipboard is %s, until a copy works", async (_case, clipboard) => {
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: clipboard });
+    cleanups.push(() => Reflect.deleteProperty(navigator, "clipboard"));
+    const view = mount();
+    await view.answer(view.frames()[0]!, {
+      ...signedOut,
+      hosts: [
+        {
+          host: "github.com",
+          state: "pending",
+          prompt: { userCode: "WDJB-MJHT", verificationUri: "https://github.com/login/device", expiresAt: Date.now() + 900_000 },
+        },
+      ],
+    });
+    await act(async () => view.button("Copy code")?.click());
+    const alert = view.container.querySelector('[data-github-app-prompt] [role="alert"]');
+    expect(alert?.textContent).toBe("Could not copy. Select the code and copy it yourself.");
+
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: () => Promise.resolve() } });
+    await act(async () => view.button("Copy code")?.click());
+    expect(view.container.querySelector('[role="alert"]')).toBeNull();
+    expect(view.button("Copied")).not.toBeNull();
+  });
+});

@@ -275,6 +275,11 @@ export class FakeProactiveStore {
         slackEnabled: true,
         slackChannelIds: ["C08RELEASE", "C08INCIDENT", "C08SUPPORT"],
         channelsChosen: ["slack"],
+        watches: [
+          { id: "watch_outage", terms: ["outage", "rollback"], muted: false, addedAtMs: at(20) },
+          { id: "watch_feed", terms: ["release"], url: "https://example.com/blog/feed.xml", muted: false, addedAtMs: at(15), expiresAtMs: nowMs + 9 * 24 * 60 * 60_000 },
+          { id: "watch_hiring", terms: ["hiring"], muted: true, addedAtMs: at(10) },
+        ],
         channels: [
           { source: "slack", id: "C08RELEASE", connectionId: "studio", name: "releases", addedBy: "bot", addedAtMs: at(30) },
           { source: "slack", id: "C08INCIDENT", connectionId: "studio", name: "incidents", addedBy: "bot", addedAtMs: at(30) },
@@ -443,6 +448,27 @@ export class FakeProactiveStore {
           result: { status: this.statusSnapshot(settings, nowMs) },
           emitStatus: true,
         };
+      }
+
+      case "add_watch":
+      case "set_watch_muted":
+      case "remove_watch": {
+        const rules = settings.sources.watches ?? [];
+        if (action.action === "add_watch" && !action.url && action.terms.length === 0) {
+          return { ok: false, code: "invalid_request", message: "a rule needs words to watch or a web address" };
+        }
+        if (action.action !== "add_watch" && !rules.some((rule) => rule.id === action.watchId)) {
+          return { ok: false, code: "not_allowed", message: "no rule has that id" };
+        }
+        const { action: _kind, ...fields } = action;
+        const watches =
+          action.action === "add_watch"
+            ? [...rules, { ...(fields as Omit<typeof action, "action">), id: "watch_" + (nowMs + rules.length), muted: false, addedAtMs: nowMs }]
+            : action.action === "remove_watch"
+              ? rules.filter((rule) => rule.id !== action.watchId)
+              : rules.map((rule) => (rule.id === action.watchId ? { ...rule, muted: action.muted } : rule));
+        const next = { ...settings, sources: { ...settings.sources, watches } };
+        return { ok: true, result: { status: this.statusSnapshot(next, nowMs) }, nextSettings: next, emitStatus: true, emitSettings: true };
       }
 
       case "mute_source": {

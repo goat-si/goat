@@ -785,6 +785,16 @@ impl DeviceError {
         }
     }
 
+    /// The phone is attached, but its person has not allowed USB debugging for this computer.
+    pub fn android_unauthorized(device_id: &str) -> Self {
+        Self::operation_failed(
+            "open",
+            "device_unauthorized",
+            super::android_adb::unauthorized_note(device_id),
+            true,
+        )
+    }
+
     pub fn boot_failed(reason: impl Into<String>, message: impl Into<String>) -> Self {
         let reason = reason.into();
         let retryable = reason != "disk_space";

@@ -131,6 +131,26 @@ describe("pairing a phone without an account while connections on this network a
     expect(fake.phoneInviteCalls).toBe(0);
   });
 
+  it("asks again from an expired code's button when connections were turned off meanwhile, and makes no invite", async () => {
+    const { fake, container } = await mount(noAccount, (f) => {
+      f.servePhones();
+      f.serveLanConnections({ setting: true });
+    });
+    await click(container, "Pair a device");
+    expect(qr(container)).not.toBeNull();
+    const inviteId = fake["phoneInvite"]!.inviteId;
+    act(() => {
+      fake.serveLanConnections({ setting: false });
+      fake["endPhoneInvite"](inviteId, "expired");
+    });
+    await settle();
+    const made = fake.phoneInviteCalls;
+    await click(container, "Generate new code");
+    expect(offer(container)?.textContent).toContain(OFFER_TITLE);
+    expect(container.querySelector("[data-phone-invite-notice]")).toBeNull();
+    expect(fake.phoneInviteCalls).toBe(made);
+  });
+
   it("on Windows (relay only) says to sign in instead of offering the switch", async () => {
     const { fake, container } = await mount(noAccount, (f) => {
       f.servePhones({ relay: false });

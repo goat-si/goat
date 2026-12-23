@@ -4,6 +4,43 @@ import org.json.JSONObject
 import si.goat.mobile.features.settings.SettingsConnectorAccess
 import si.goat.mobile.features.settings.SettingsConnectorStatus
 
+/** How a person signs in to a catalog app (crates/goat2-contracts/src/connector.rs ConnectorAuthMode). */
+enum class ConnectorAuthMode(val wire: String) {
+    OAUTH_DCR("oauth_dcr"),
+    OAUTH_CIMD_OR_BYO("oauth_cimd_or_byo"),
+    OAUTH_BYO_CLIENT_ID("oauth_byo_client_id"),
+    LOCAL_STDIO("local_stdio"),
+    CHANNEL("first_party_channel"),
+    PHASE2("phase2_declarative"),
+    UNKNOWN(""),
+    ;
+
+    companion object {
+        fun of(wire: String?): ConnectorAuthMode = entries.firstOrNull { it.wire == wire?.trim()?.lowercase() } ?: UNKNOWN
+    }
+}
+
+/** The only secret slots a sign-in reads (crates/goat2-host-mcp/src/oauth/flow.rs). A value saved under any other name is never used. */
+internal object ConnectorSecretSlots {
+    const val OAUTH_CLIENT_ID = "oauth_client_id"
+    const val OAUTH_CLIENT_SECRET = "oauth_client_secret"
+}
+
+/** The Google Workspace apps of the catalog, for a computer that sends no catalog. */
+private val GOOGLE_WORKSPACE_IDS = setOf("gmail", "google-calendar", "google-drive", "google-docs", "google-sheets", "google-slides")
+
+/** True for a connector that reads Google Workspace data: by its catalog entry, or by an address on Google's own domain. */
+internal fun isGoogleWorkspaceConnector(id: String, category: String? = null, url: String? = null): Boolean {
+    val host = url?.let { runCatching { java.net.URI(it.trim()).host }.getOrNull() }?.lowercase().orEmpty()
+    return category == "google_workspace" || id.lowercase() in GOOGLE_WORKSPACE_IDS || host == "googleapis.com" || host.endsWith(".googleapis.com")
+}
+
+/** True for the address a Google sign-in ends on: Google repeats the scopes and names itself as the issuer. */
+internal fun isGoogleSignInReturn(address: String): Boolean {
+    val text = runCatching { java.net.URLDecoder.decode(address, "UTF-8") }.getOrDefault(address).lowercase()
+    return "googleapis.com/auth/" in text || "accounts.google.com" in text
+}
+
 /** What an approval of a held connector action covers (crates/goat2-contracts/src/connector.rs ApprovalDecisionScope). */
 enum class SettingsApprovalScope(val wire: String) {
     ONCE("once"),

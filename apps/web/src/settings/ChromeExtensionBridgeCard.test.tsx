@@ -204,6 +204,75 @@ describe("ChromeExtensionBridgeCard", () => {
     expect(container.textContent).toContain("Installed");
   });
 
+  it("asks before it uninstalls, names only the browsers this install owns, and forgets the question with the scope", async () => {
+    const [chrome, arc] = samplePayload().browsers;
+    if (!chrome || !arc) throw new Error("the sample has two browsers");
+    const installed = samplePayload({ browsers: [chrome, { ...arc, installed: true, ownedByOtherInstall: true }] });
+    let payload = installed;
+    let refuseInstall = false;
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      if (String(input).includes("/uninstall")) payload = samplePayload({ browsers: [{ ...chrome, installed: false, wrapperMatches: false }] });
+      else if (String(input).includes("/install")) {
+        if (refuseInstall) return jsonResp({ error: { code: "owned_by_other_install", message: "Arc is taken.", browsers: ["Arc"] } }, 409);
+        payload = installed;
+      }
+      return jsonResp(payload);
+    });
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    cleanup = () => {
+      act(() => root.unmount());
+      container.remove();
+    };
+    const settle = async () => { for (let i = 0; i < 6; i += 1) await Promise.resolve(); };
+    const show = (scopeGeneration: number) => act(async () => {
+      root.render(createElement(ChromeExtensionBridgeCard, { remoteMachineId: "mac-studio", isAllEnvironments: false, hostAvailable: true, scopeGeneration }));
+      await settle();
+    });
+    const click = (attribute: string) => act(async () => {
+      container.querySelector<HTMLButtonElement>("[" + attribute + "]")?.click();
+      await settle();
+    });
+    const question = () => container.querySelector("[data-chrome-bridge-uninstall-alert]");
+    const uninstalls = () => fetchSpy.mock.calls.filter(([input]) => String(input).includes("/uninstall"));
+
+    await show(301);
+    await click("data-chrome-bridge-uninstall");
+    expect(question()?.getAttribute("role")).toBe("alert");
+    expect(question()?.textContent).toContain("Google Chrome");
+    expect(question()?.textContent).not.toContain("Arc");
+    await click("data-chrome-bridge-uninstall-cancel");
+    expect(question()).toBeNull();
+    expect(document.activeElement?.hasAttribute("data-chrome-bridge-uninstall")).toBe(true);
+
+    // One question at a time: asking to uninstall answers an open takeover question with no.
+    refuseInstall = true;
+    await click("data-chrome-bridge-install");
+    expect(container.querySelector("[data-chrome-bridge-takeover-alert]")).not.toBeNull();
+    refuseInstall = false;
+    await click("data-chrome-bridge-uninstall");
+    expect(container.querySelector("[data-chrome-bridge-takeover-alert]")).toBeNull();
+    expect(question()).not.toBeNull();
+    await click("data-chrome-bridge-uninstall-cancel");
+
+    await click("data-chrome-bridge-uninstall");
+    await show(302);
+    expect(question()).toBeNull();
+    await show(301);
+    expect(question()).toBeNull();
+    expect(uninstalls()).toHaveLength(0);
+
+    await click("data-chrome-bridge-uninstall");
+    await click("data-chrome-bridge-uninstall-confirm");
+    expect(uninstalls()).toHaveLength(1);
+    expect(String(uninstalls()[0]?.[0])).toContain("?machine=mac-studio");
+    expect(question()).toBeNull();
+    await click("data-chrome-bridge-install");
+    expect(container.querySelector("[data-chrome-bridge-uninstall]")).not.toBeNull();
+    expect(question()).toBeNull();
+  });
+
   it("settles cleanly without re-subscribing in an infinite loop under React StrictMode", async () => {
     const fetchSpy = vi
       .spyOn(globalThis, "fetch")

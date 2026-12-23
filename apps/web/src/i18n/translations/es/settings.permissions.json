@@ -3,6 +3,7 @@
   "settings.permissions.computerUseLink.description": "Consulta el estado de uso compartido del asistente, los pasos de solución de problemas y los permisos de aplicaciones por hilo.",
   "settings.permissions.computerUseLink.open": "Abrir Uso del ordenador",
   "settings.permissions.computerUseLink.title": "Asistente de uso del ordenador y aplicaciones permitidas",
+  "settings.permissions.copyFailed": "No se pudo copiar. Selecciona el texto y cópialo tú.",
   "settings.permissions.disabled": "El uso del ordenador está desactivado en este host. Vuelve a activarlo en Ajustes › Uso del ordenador.",
   "settings.permissions.grant.granted": "Concedido",
   "settings.permissions.grant.missing": "No concedido",

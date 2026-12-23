@@ -16,6 +16,7 @@ fn sample_item(cause_key: &str) -> ProactiveBriefingItem {
         project_id: None,
         draft_id: None,
         why_surfaced: "CI failure on open PR".into(),
+        watch: None,
     }
 }
 

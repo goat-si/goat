@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
-import { formatPinnedWorktreeInstructions } from "@goat2/contracts-rs";
+import { formatPinnedWorktreeInstructions, type FleetSnapshot, type HostSettings, type MachineRef } from "@goat2/contracts-rs";
 import worktreeAgentRulesFixture from "../../../packages/contracts-rs/test/worktreeAgentRules.fixture.json";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -13,6 +13,8 @@ import type { ConnectionState, Transport } from "./host/transport.ts";
 import type { ClientFrame, HostFrame } from "./host/wire.ts";
 import { loadWebLocale, setWebLocaleForTest } from "./i18n/index.ts";
 import { SETTINGS_STORAGE_PATH } from "./settings/SettingsMode.tsx";
+import { DEFAULT_HOST_SETTINGS } from "./settings/scopedHostSettings.ts";
+import { SettingsScopeProvider } from "./settings/settingsScope.tsx";
 import { SETTINGS_GROUPS, settingsSection } from "./settings/SettingsNav.tsx";
 import { DiskUsageSection } from "./settings/storage/DiskUsageSection.tsx";
 import { WorktreeCleanupPreviewPanel } from "./settings/storage/WorktreeCleanupPreviewPanel.tsx";
@@ -109,6 +111,17 @@ function wireCleanupPort(client: HostClient) {
     const result = await client.updateStorageCleanupSettings(patch);
     if (!result.ok) throw new Error(result.error?.message ?? "Worktree cleanup settings failed.");
   });
+}
+
+/** The confirmation is portaled to the body, outside the rendered container. */
+const cleanupDialog = () => document.body.querySelector<HTMLElement>("[data-storage-cleanup-confirm]");
+const buttonIn = (root: ParentNode | null, label: string) =>
+  [...(root?.querySelectorAll("button") ?? [])].find((btn) => btn.textContent?.trim() === label);
+
+async function press(button: HTMLButtonElement | undefined) {
+  expect(button).toBeDefined();
+  await act(async () => { button?.click(); });
+  await flushUi();
 }
 
 async function renderStorageScreen(client: HostClient | null) {
@@ -371,10 +384,20 @@ describe("Settings › Storage (Neon W8)", () => {
     expect(deleteNow).toBeDefined();
     expect(deleteNow?.disabled).toBe(false);
 
-    await act(async () => {
-      deleteNow?.click();
-    });
-    await flushUi();
+    await press(deleteNow);
+    // Delete now only asks, naming the machine and the rules; Cancel sends nothing.
+    expect(cleanupDialog()?.textContent).toMatch(/Clean up worktrees on this (?:Mac|PC|computer)\?/);
+    // A screen reader reads the rules with the question.
+    const description = document.getElementById(cleanupDialog()?.getAttribute("aria-describedby") ?? "");
+    expect(description?.querySelectorAll("li").length).toBeGreaterThan(0);
+    expect(cleanupDialog()?.querySelectorAll("li").length).toBeGreaterThan(0);
+    expect(fake.received.some((frame) => frame.type === "run_storage_cleanup")).toBe(false);
+    await press(buttonIn(cleanupDialog(), "Cancel"));
+    await vi.waitFor(() => expect(cleanupDialog()).toBeNull());
+    expect(fake.received.some((frame) => frame.type === "run_storage_cleanup")).toBe(false);
+
+    await press(deleteNow);
+    await press(buttonIn(cleanupDialog(), "Delete now"));
 
     expect(fake.received).toContainEqual(
       expect.objectContaining({ type: "run_storage_cleanup" }),
@@ -408,8 +431,9 @@ describe("Settings › Storage (Neon W8)", () => {
     wireCleanupPort(client);
     const container = await renderStorageScreen(client);
     const button = () => [...container.querySelectorAll("button")].find((btn) => /^(Delete now|Deleting…)$/.test(btn.textContent?.trim() ?? ""));
-    await act(async () => { button()?.click(); });
-    await flushUi();
+    await press(button());
+    expect(fake.runs).toBe(0);
+    await press(buttonIn(cleanupDialog(), "Delete now"));
     expect(button()?.textContent?.trim()).toBe("Deleting…");
     expect(await client.respondWorktreeCleanupPreview({ previewId: "preview-demo", response: "seen" })).toMatchObject({ ok: false, error: { code: "unknown_outcome" } });
     await flushUi();
@@ -422,6 +446,144 @@ describe("Settings › Storage (Neon W8)", () => {
     expect(button()?.textContent?.trim()).toBe("Delete now");
     expect(container.textContent).not.toContain("No answer from the host yet");
     expect(fake.runs).toBe(1);
+  });
+
+  describe("cleanup confirmation scope and rules", () => {
+    const MAC_B: MachineRef = { nodeId: "node-mac-b", name: "Mac B" };
+    const MAC_C: MachineRef = { nodeId: "node-mac-c", name: "Mac C" };
+    const RULES = { ...DEFAULT_HOST_SETTINGS.storageCleanup, worktreeAfterDays: 30, worktreeOnMerge: true, worktreeCleanupPreview: false };
+
+    /** A home host with two more machines; records which machine each cleanup goes to. */
+    function scopedClient(settings: Partial<HostSettings> = {}, localOnline = true) {
+      const local: MachineRef = { nodeId: "node-mac-a", name: "Mac A" };
+      const row = (machine: MachineRef, path: "direct" | null, state: "online" | "offline" = "online") =>
+        ({ status: { machine, state, path, directRoute: null, lastSeenAt: null }, cached: false }) as FleetSnapshot["machines"][number];
+      const machines = [...(localOnline ? [row(local, null)] : []), row(MAC_B, "direct"), row(MAC_C, "direct")];
+      const live = { ...DEFAULT_HOST_SETTINGS, storageCleanup: RULES, ...settings };
+      const runs: Array<string> = [];
+      let snapshot = { connection: "open", everConnected: true };
+      const listeners = new Set<() => void>();
+      const capability = (cb: (value: boolean) => void) => { cb(true); return () => {}; };
+      const off = (cb: (value: boolean) => void) => { cb(false); return () => {}; };
+      const feed = { ready: true, report: null, run: null, refusal: null };
+      const client = {
+        getSnapshot: () => snapshot,
+        subscribe: (cb: () => void) => { listeners.add(cb); return () => listeners.delete(cb); },
+        setDocumentHidden: () => {},
+        hasRemoteSettingsCapability: () => true,
+        watchRemoteSettingsCapability: capability,
+        watchHostCapability: (_field: string, cb: (value: boolean) => void) => capability(cb),
+        watchHostStatus: (cb: (status: object) => void) => { cb({ remoteSettings: true, remoteStorage: true }); return () => {}; },
+        watchStorageMeasureCapability: off,
+        watchStorageCompactCapability: off,
+        watchFleet: (cb: (value: object) => void) => { cb({ snapshot: { machines }, unavailable: null }); return () => {}; },
+        watchSettings: (cb: (value: HostSettings) => void) => { cb(live); return () => {}; },
+        watchMachineSettings: (_machine: MachineRef, cb: (value: object) => void) => { cb({ status: "live", settings: live, error: null }); return () => {}; },
+        watchStorageCleanup: (cb: (value: object) => void) => { cb(feed); return () => {}; },
+        watchMachineStorageCleanup: (_machine: MachineRef, cb: (value: object) => void) => { cb(feed); return () => {}; },
+        runStorageCleanup: async (machine?: MachineRef) => { runs.push(machine?.name ?? "local"); return { type: "command_result", reqId: "run", ok: true, value: {} }; },
+      } as unknown as HostClient;
+      const connection = async (next: "open" | "connecting") => {
+        snapshot = { connection: next, everConnected: true };
+        await act(async () => { for (const cb of listeners) cb(); });
+        await flushUi();
+      };
+      return { client, runs, connection };
+    }
+
+    function mount(client: HostClient) {
+      const container = document.createElement("div");
+      document.body.appendChild(container);
+      const root = createRoot(container);
+      cleanupRender = () => { act(() => root.unmount()); container.remove(); };
+      const show = async (selectedMachineId: string | null) => {
+        await act(async () => {
+          root.render(
+            <HostProvider value={makeHostContext(client)}>
+              <V1I18n>
+                <SettingsScopeProvider pathname={SETTINGS_STORAGE_PATH} selectedMachineId={selectedMachineId} onSelectMachine={() => {}}>
+                  <StorageSettingsScreen diskUsageSection={null} renderWorktreeSection={() => null} previewPanel={null} />
+                </SettingsScopeProvider>
+              </V1I18n>
+            </HostProvider>,
+          );
+        });
+        await flushUi();
+      };
+      return { container, show };
+    }
+
+    it("names the selected machine, runs there, and stays closed after switching away and back", async () => {
+      const { client, runs } = scopedClient();
+      const { container, show } = mount(client);
+      await show(MAC_B.nodeId);
+      await press(buttonIn(container, "Delete now"));
+      expect(cleanupDialog()?.textContent).toContain("Clean up worktrees on Mac B?");
+      expect([...cleanupDialog()!.querySelectorAll("li")].map((li) => li.textContent)).toContain("Days without activity: 30 or more");
+
+      await show(MAC_C.nodeId);
+      await vi.waitFor(() => expect(cleanupDialog()).toBeNull());
+      await show(MAC_B.nodeId);
+      expect(cleanupDialog()).toBeNull();
+      expect(runs).toEqual([]);
+
+      await press(buttonIn(container, "Delete now"));
+      await press(buttonIn(cleanupDialog(), "Delete now"));
+      expect(runs).toEqual(["Mac B"]);
+    });
+
+    it("names the one machine a run goes to when no local machine is online and none is selected", async () => {
+      const { client, runs } = scopedClient({}, false);
+      const { container, show } = mount(client);
+      await show(null);
+      await press(buttonIn(container, "Delete now"));
+      const title = cleanupDialog()?.textContent ?? "";
+      await press(buttonIn(cleanupDialog(), "Delete now"));
+      expect(runs).toHaveLength(1);
+      expect(title).toContain(`Clean up worktrees on ${runs[0]}?`);
+    });
+
+    it("does not reopen after the connection drops and comes back", async () => {
+      const { client, runs, connection } = scopedClient();
+      const { container, show } = mount(client);
+      await show("node-mac-a");
+      await press(buttonIn(container, "Delete now"));
+      expect(cleanupDialog()).not.toBeNull();
+      await connection("connecting");
+      await connection("open");
+      expect(cleanupDialog()).toBeNull();
+      expect(runs).toEqual([]);
+    });
+
+    it.each([
+      ["any-local-files", true, "Worktrees with local files are kept."],
+      ["a-newer-rule", true, "Worktrees with local files are kept."],
+      ["uncommitted-changes", true, "saved in a snapshot first"],
+      ["uncommitted-changes", false, "Worktrees with edits or untracked files are kept."],
+      ["tracked-changes", false, "Only worktrees with edited tracked files are kept. New files are saved in a snapshot first."],
+    ])("says what happens to local files for %s with snapshots %s", async (worktreeKeepWhen, worktreeSnapshotChanges, line) => {
+      const { client } = scopedClient({ storageCleanup: { ...RULES, worktreeKeepWhen, worktreeSnapshotChanges, worktreeCleanupPreview: true } });
+      const { container, show } = mount(client);
+      await show(MAC_B.nodeId);
+      await press(buttonIn(container, "Delete now"));
+      expect(cleanupDialog()?.textContent).toContain(line);
+      expect(cleanupDialog()?.textContent).toContain("The cleanup preview is on.");
+    });
+
+    it("follows the machine's own cleanup override: its rules when custom, nothing to run when off", async () => {
+      const custom = scopedClient({ worktreeCleanup: { mode: "custom", rules: { ...RULES, worktreeAfterDays: 7, worktreeOnMerge: false } } });
+      const first = mount(custom.client);
+      await first.show(MAC_B.nodeId);
+      await press(buttonIn(first.container, "Delete now"));
+      expect(cleanupDialog()?.textContent).toContain("Days without activity: 7 or more");
+      expect(cleanupDialog()?.textContent).not.toContain("The pull request is merged");
+      cleanupRender?.();
+
+      const second = mount(scopedClient({ worktreeCleanup: { mode: "off" } }).client);
+      await second.show(MAC_B.nodeId);
+      expect(buttonIn(second.container, "Delete now")?.disabled).toBe(true);
+      expect(second.container.textContent).toContain("Cleanup is turned off for this machine");
+    });
   });
 
   it("renders v1's calm unavailable state without crashes or fake numbers when subscribe_settings answers not_available", async () => {

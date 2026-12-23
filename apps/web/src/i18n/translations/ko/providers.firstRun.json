@@ -1,0 +1,8 @@
+{
+  "providers.firstRun.addAll": "{count}개 모두 추가",
+  "providers.firstRun.browse": "모든 프로바이더 보기",
+  "providers.firstRun.introFound": "프로바이더는 Codex나 Claude처럼 GOAT가 대신 실행하는 코딩 에이전트예요. 이 {machineNoun}에서 다음을 찾았어요.",
+  "providers.firstRun.introNone": "프로바이더는 Codex나 Claude처럼 GOAT가 대신 실행하는 코딩 에이전트예요. 아직 이 {machineNoun}에서 찾지 못했어요.",
+  "providers.firstRun.introUnchecked": "프로바이더는 Codex나 Claude처럼 GOAT가 대신 실행하는 코딩 에이전트예요. 추가하면 GOAT가 설치 여부를 확인해요.",
+  "providers.firstRun.title": "아직 프로바이더가 없어요"
+}

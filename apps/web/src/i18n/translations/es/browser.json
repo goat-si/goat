@@ -4,6 +4,7 @@
   "browser.annotationOther": "{count} anotaciones",
   "browser.annotationsToSend": "Anotaciones de vista previa para enviar",
   "browser.ask": "Preguntar",
+  "browser.bridge.uninstallConfirm": "¿Desinstalar el puente? GOAT necesita su registro para usar las pestañas de tu navegador. Se eliminará para {browsers}. Los registros de otras instalaciones de GOAT se conservan.",
   "browser.captureFailed": "No se pudo tomar la captura",
   "browser.clipboardUnavailable": "API del portapapeles no disponible.",
   "browser.copied": "¡Copiado!",

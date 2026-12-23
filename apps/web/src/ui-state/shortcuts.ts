@@ -8,6 +8,7 @@ import { dispatchPreviewAction } from "../uiHelpersEntry.ts";
 import { isImeComposingEvent } from "./ime.ts";
 import { ESCAPE_OWNER_SELECTOR, isNonBlockingOverlay } from "./escapeStack.ts";
 import { BOT_TAB_COMMAND_OF, type BotTabCommand } from "./botTabCommands.ts";
+import { matchSplitPickerChord } from "../split/paneChords.ts";
 
 export type DailyShortcutAction =
   | { readonly type: "open_command_palette" }
@@ -19,6 +20,7 @@ export type DailyShortcutAction =
   | { readonly type: "toggle_diff" }
   | { readonly type: "toggle_right_panel" }
   | { readonly type: "maximize_right_panel" }
+  | { readonly type: "open_split_thread" }
   | { readonly type: "workspace_focus"; readonly direction: 1 | -1 }
   | { readonly type: "toggle_browser" }
   | { readonly type: "reopen_closed_view" }
@@ -342,6 +344,8 @@ export function resolveDailyShortcut(
       }
     }
     if (persistence) return { type: "toggle_persistence" };
+    // Cmd+Option+Backslash opens the bot home's split thread picker, unless the person bound the chord to something else.
+    if (!ctx.hasOverlay && !(event.ctrlKey && ctx.inTerminal) && matchSplitPickerChord(event, ctx.platform)) return { type: "open_split_thread" };
     // Preserve Cmd+\ convenience fallback for rightPanel.toggle while its binding is unchanged.
     if (
       !ctx.hasOverlay &&

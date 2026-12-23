@@ -267,8 +267,6 @@ P("NavButtons", B, TB + ".0.1", "M9 21L9 3", "toggle: object; back: object; forw
 P("Bell", B, TB + ".0.3", "M7.5 19C8", "button: object; count: ReactNode", slots={"1.0": "{count}"}, attrs={"0": "{...button}"})
 P("TopTitle", B, TB + ".1.0", "Reviewer", "face: ReactNode; name: ReactNode; button: object",
   slots={"0.0": "{face}"}, texts={"Reviewer": "{name}"}, attrs={"": "{...button}"})
-P("TopActions", B, TB + ".1.1", "M12 3v18", "split: object; share: object; panel: object; stamp: ReactNode",
-  attrs={"0": "{...split}", "1": "{...share}", "2": "{...panel}"}, before={"0": "{stamp}"})
 P("TopRight", B, TB + ".1", "space-between", "children: ReactNode", slots={"0": "{children}"}, drop=["1"])
 
 # Rail

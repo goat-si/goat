@@ -1,13 +1,17 @@
 // Model selection, runtime mode and plan mode of a thread column (split from ThreadMode.tsx).
 import { withoutPersistence } from "@goat2/client/persistence";
 import { useWelcomeDefault } from "../../onboarding/useWelcomeDefault.ts";
-import { useEffect, useEffectEvent, useState } from "react";
+import { createElement, useEffect, useEffectEvent, useState, type ComponentProps } from "react";
 import { firstHealthyProviderSelection, useLastUsedModelSelection, writePersistedLastUsedModel } from "../../surfaces.ts";
 import { useNewThreadTarget } from "../../surfaces.threadColumn.ts";
-import type { RuntimeModeKnown } from "@goat2/contracts-rs";
+import type { MachineRef, RuntimeModeKnown } from "@goat2/contracts-rs";
 import type { ThreadCard } from "../../host/wire.ts";
 import { startableSelection, useThreadModelChange, type Selection } from "../../providers/ModelChip.tsx";
+import { onDefaultAccount, takenForThread } from "../../providers/newChatAccount.ts";
 import { useProviderLock } from "../../providers/lock.ts";
+import { useDefaultAccounts } from "../../providers/accountView.ts";
+import { ThreadRateLimitRecovery } from "../../providers/deferredRateLimitRecovery.ts";
+import type { StatusBanners } from "../StatusBanners.tsx";
 import { interactionModeAvailable } from "../planMode.ts";
 import { selectionForMachine } from "../newThreadRemote.ts";
 import type { ThreadColumnRun, ThreadMachineArg, ThreadProviderEntries } from "./threadColumnHelpers.ts";
@@ -32,24 +36,51 @@ export function useThreadModelSelection({ card, newTarget, providerEntries }: {
   const lastUsedModel = useLastUsedModelSelection();
   const welcome = useWelcomeDefault();
   const savedDefault = welcome ? withoutPersistence(welcome) : null;
+  // The last-used model may have run on an account picked for one thread only; a new chat starts on the default account.
+  // The default chosen at setup names its account on purpose, so it stays as it is.
+  const accountView = useDefaultAccounts();
   const localNewChatFallback: Selection | null = newTarget.machine
     ? null
     : lastUsedModel && (providerEntries === null || startableSelection(lastUsedModel, providerEntries, null).ok)
-      ? lastUsedModel
+      ? onDefaultAccount(lastUsedModel, providerEntries, accountView)
       : savedDefault && (providerEntries === null || startableSelection(savedDefault, providerEntries, null).ok)
         ? savedDefault
-        : firstHealthyProviderSelection(providerEntries);
+        : firstHealthyProviderSelection(providerEntries, accountView, lastUsedModel?.instanceId ?? null);
   const newSelection =
     selectionForMachine(pickedNewSelection, selectionMachine, providerEntries, !card && newTarget.machine !== null, localNewChatFallback ?? savedDefault) ??
     (newTarget.machine ? null : localNewChatFallback);
   const displayedSelection = card ? modelChange.selection ?? card.engine.modelSelection : newSelection;
+  // New chats start from the model an open thread uses, but not on a costly account that was taken for that thread.
+  const rememberFromThread = (used: Selection) => {
+    if (card && !card.machine && !takenForThread(providerEntries, used.instanceId, accountView)) writePersistedLastUsedModel(used);
+  };
   const handleThreadModelChange = modelChange.change
     ? (next: Selection) => {
-        if (card && !card.machine) writePersistedLastUsedModel(next);
+        rememberFromThread(next);
         modelChange.change?.(next);
       }
     : null;
-  return { modelChange, providerLock, setNewSelection, newSelection, displayedSelection, handleThreadModelChange };
+  return { modelChange, providerLock, setNewSelection, newSelection, displayedSelection, handleThreadModelChange, rememberFromThread, usageMachine: (card ? card.machine : newTarget.machine) ?? null };
+}
+
+/** The model change a person can make in the composer, and the rate-limit bar, which makes the same change to another
+ * account. "change" is one value for both, so renderRateLimit stays the same while text streams. */
+export function useThreadModelPick({ change, locked, selection, entries, machine, running }: {
+  readonly change: ((selection: Selection) => void) | null;
+  /** The model cannot change now: Persistent keeps it while a turn runs. */
+  readonly locked: boolean;
+  readonly selection: Selection | null;
+  readonly entries: ThreadProviderEntries;
+  readonly machine: MachineRef | null;
+  readonly running: boolean;
+}) {
+  // A switch chosen in the bar while a turn runs: the model chip holds it until the turn ends.
+  const [accountSwitch, setAccountSwitch] = useState<Selection | null>(null);
+  const onChange = locked ? null : change;
+  const renderRateLimit: ComponentProps<typeof StatusBanners>["renderRateLimit"] = (item, openPicker) => createElement(ThreadRateLimitRecovery, {
+    label: item.label, detail: item.detail, selection, entries, machine, running, onDefer: setAccountSwitch, onChange, onOtherProvider: openPicker,
+  });
+  return { pickModel: change, modelLocked: locked, accountSwitch, renderRateLimit };
 }
 
 /** Runtime mode and plan mode of a thread column: a new thread's choice, or an open thread's mode applied from its next turn. */

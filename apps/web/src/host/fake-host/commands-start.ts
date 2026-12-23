@@ -12,6 +12,7 @@ import { type FakeThread,type RunFrame } from "./types.ts";
 import { fakeHostCounters,blankCard,demoWorkspace,updatedFakeBot } from "./helpers.ts";
 import { FakeHostFeeds } from "./feeds.ts";
 import { runFakeBotApiOp } from "./botApi.ts";
+import { fakeAccountPolicy, fakePatchProviderAccounts } from "./accounts.ts";
 
 /** The frame types runStartCommands answers. */
 export type StartCommandType =
@@ -290,9 +291,14 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
         if (!outcome) return this.unavailable("fake_host_unsupported", "unavailable", `The demo host does not serve ${frame.type}.`);
         return outcome.ok ? this.ok(outcome.value) : { type: "command_result", ok: false, error: outcome.error };
       }
-      // The demo host_status leaves multiAccountSettings out, so a client does not send this here.
-      case "patch_provider_accounts":
-        return this.unavailable("fake_host_unsupported", "unavailable", `The demo host does not serve ${frame.type}.`);
+      case "patch_provider_accounts": {
+        if (!this.world.providers) return this.unavailable("fake_host_unsupported", "unavailable", `The demo host does not serve ${frame.type}.`);
+        const patched = fakePatchProviderAccounts(this.settings, this.world.providers, frame.driver, frame.edit);
+        if (!patched.ok) return { type: "command_result", ok: false, error: { code: "failed_precondition", reason: patched.reason, message: patched.message, retryable: false } };
+        this.settings = patched.settings;
+        for (const subId of this.settingsSubs) this.emit({ type: "settings", subId, settings: this.settings, externalMcpInjectionEnabled: false });
+        return this.ok({ providerAccounts: patched.value });
+      }
       case "delete_provider_instance": {
         if (!this.world.providers) return this.unavailable("fake_host_unsupported", "unavailable", `The demo host does not serve ${frame.type}.`);
         if (!/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(frame.instanceId)) {
@@ -393,6 +399,7 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
         if (frame.sidebarAutoSettleOnMerge !== undefined) this.settings = { ...this.settings, sidebarAutoSettleOnMerge: frame.sidebarAutoSettleOnMerge };
         if (frame.sidebarAutoSettleKeepPullRequests !== undefined) this.settings = { ...this.settings, sidebarAutoSettleKeepPullRequests: frame.sidebarAutoSettleKeepPullRequests };
         if (frame.keepAwakeWhileAgentsWork !== undefined) this.settings = { ...this.settings, keepAwakeWhileAgentsWork: frame.keepAwakeWhileAgentsWork };
+        this.settings = { ...this.settings, ...fakeAccountPolicy(frame) };
         if (frame.providerOrder !== undefined) this.settings = { ...this.settings, providerOrder: [...frame.providerOrder] };
         if (frame.computerUseEnabled !== undefined) {
           this.settings = { ...this.settings, computerUseEnabled: frame.computerUseEnabled };

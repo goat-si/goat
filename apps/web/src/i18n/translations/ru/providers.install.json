@@ -1,0 +1,13 @@
+{
+  "providers.install.auto": "GOAT установит {name} за вас. Это займёт около минуты.",
+  "providers.install.downloading": "Загрузка {name}…",
+  "providers.install.downloadingPercent": "Загрузка {name}… {percent}%",
+  "providers.install.failed": "Не удалось установить {name}.",
+  "providers.install.manual": "Установите {name} и проверьте ещё раз.",
+  "providers.install.notInstalled": "{name} не установлен на этом {machinePrep}.",
+  "providers.install.reinstalling": "Переустановка",
+  "providers.install.unpacking": "Распаковка {name}…",
+  "providers.install.unpackingPercent": "Распаковка {name}… {percent}%",
+  "providers.install.verifying": "Проверка {name}…",
+  "providers.install.verifyingPercent": "Проверка {name}… {percent}%"
+}

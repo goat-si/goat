@@ -1,3 +1,4 @@
+import "../i18n/groups/providers.ts";
 import { useLatestRef } from "../lib/useLatest";
 import { localizeHostError } from "../i18n/hostErrors";
 // GOAT 2 seam: Right panel `Pull Request` detail tab (`surface.kind === "pull-request"`).

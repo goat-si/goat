@@ -1,5 +1,6 @@
 // What the automation ports need from the renderer, the tab's debugger session and the Manager, plus the thread key
 // to runtime tab id mapping and the agent tab caps (split out of ./AutomationPorts.ts, which re-exports every name).
+import type { ClickTargetState } from "./ClickTargetProbe.ts";
 import type { DesktopPreviewDownloadRecord, DesktopPreviewTabState } from "../previewContracts.ts";
 import type { ManagedPopupTabRecord } from "../PopupLifecycle.ts";
 import type { AgentInputInjectionOptions, RemoteInputEcho } from "../Input.ts";
@@ -119,7 +120,7 @@ export interface AutomationTabSource {
   runInPage?(runtimeTabId: string, expression: string, timeoutMs: number): Promise<InPageRun>;
   probeDraggableAtPoint?(runtimeTabId: string, x: number, y: number, timeoutMs?: number): Promise<{ readonly draggable: boolean; readonly text: string } | "devtools_open" | "unavailable" | null>;
   /** Read-only pre-click hit test (ClickTargetProbe.ts); point is in the target frame's viewport, else the node's center. */
-  probeClickTarget?(runtimeTabId: string, backendNodeId: number, opts?: { readonly frameId?: string; readonly point?: { readonly x: number; readonly y: number } }): Promise<"visible" | "not_in_viewport" | "occluded" | "unknown" | "devtools_open" | "unavailable" | null>;
+  probeClickTarget?(runtimeTabId: string, backendNodeId: number, opts?: { readonly frameId?: string; readonly point?: { readonly x: number; readonly y: number } }): Promise<ClickTargetState | "devtools_open" | "unavailable" | null>;
   fillSecretField?(runtimeTabId: string, backendNodeId: number | undefined, value: string, expectedOrigin: string, kind?: "secret" | "one_time_code", frameId?: string): Promise<"ok" | FillRefusal>;
   fillLoginFields?(runtimeTabId: string, backendNodeId: number | undefined, credentials: { readonly username?: string; readonly password?: string }, expectedOrigin: string, frameId?: string): Promise<DomFillOutcome | FillRefusal>;
   fillCardFields?(runtimeTabId: string, backendNodeId: number | undefined, card: { readonly number?: string; readonly expMonth?: string; readonly expYear?: string; readonly cvc?: string; readonly name?: string }, expectedOrigin: string, frameId?: string): Promise<DomFillOutcome | FillRefusal>;

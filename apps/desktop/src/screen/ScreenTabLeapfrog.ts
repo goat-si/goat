@@ -1,6 +1,7 @@
 // Browser 4.1 relay ops (2026-12-09): open_with_profile, wait_for_function, wait_for_download, pdf, export_har, route and
 // unroute. Every request is checked again here (defense in depth behind the host's contract types); the port methods
 // live in preview/automation/AutomationLeapfrogActions.ts and AutomationRoutes.ts.
+import { DOM_SETTLE_BOUNDS, DOM_SETTLE_DEFAULTS } from "@goat2/browser-core/shared/domSettle";
 import type { AgentTabRef, AutomationPort, AutomationReceipt } from "../preview/automation/AutomationPort.ts";
 import type { PdfOptions } from "../preview/automation/AutomationLeapfrogActions.ts";
 import type { RouteAction, RouteSpec } from "../preview/automation/AutomationRoutes.ts";
@@ -8,7 +9,7 @@ import { parseStorageKinds } from "../preview/automation/AutomationClearStorage.
 import type { ScreenTabOutcome } from "./ScreenTabVerify.ts";
 
 export const LEAPFROG_EFFECTING_OPS: ReadonlyArray<string> = ["open_with_profile", "route", "unroute", "clear_storage"];
-export const LEAPFROG_READ_OPS: ReadonlyArray<string> = ["wait_for_function", "wait_for_download", "pdf", "export_har"];
+export const LEAPFROG_READ_OPS: ReadonlyArray<string> = ["wait_for_function", "wait_for_download", "pdf", "export_har", "dom_settle"];
 
 /** Never set by a route (mirrors goat2-contracts SCREEN_TAB_ROUTE_FORBIDDEN_HEADERS and its sensitive name parts). */
 const FORBIDDEN_HEADERS = new Set(["authorization", "proxy-authorization", "cookie", "cookie2", "set-cookie", "set-cookie2", "host", "content-length", "transfer-encoding", "connection", "keep-alive", "upgrade", "te", "trailer", "origin", "referer"]);
@@ -138,6 +139,16 @@ export async function serveLeapfrogOp(input: {
       if (typeof expression !== "string" || expression.length === 0 || expression.length > 16_384 || !intIn(timeoutMs, 0, 30_000) || !intIn(pollingMs, 50, 2_000)) return refused("params_not_allowed");
       if (typeof port.waitForFunction !== "function") return refused("unsupported_op");
       return valueOrRefusal(await port.waitForFunction(tabRef, expression, { timeoutMs, pollingMs, deadlineAt: deadline }), maxReplyBytes);
+    }
+    case "dom_settle": {
+      const quietMs = request["quietMs"] ?? DOM_SETTLE_DEFAULTS.quietMs;
+      const noisyCeilingMs = request["noisyCeilingMs"] ?? DOM_SETTLE_DEFAULTS.noisyCeilingMs;
+      const timeoutMs = request["timeoutMs"] ?? DOM_SETTLE_DEFAULTS.timeoutMs;
+      if (!intIn(quietMs, ...DOM_SETTLE_BOUNDS.quietMs) || !intIn(noisyCeilingMs, ...DOM_SETTLE_BOUNDS.noisyCeilingMs) || !intIn(timeoutMs, ...DOM_SETTLE_BOUNDS.timeoutMs)) return refused("params_not_allowed");
+      if (quietMs > Math.min(noisyCeilingMs, timeoutMs)) return refused("params_not_allowed");
+      if (typeof port.domSettle !== "function") return refused("unsupported_op");
+      const result = await port.domSettle(tabRef, { quietMs, noisyCeilingMs, timeoutMs }, { deadlineAt: deadline });
+      return "kind" in result ? refused(result.reason) : { kind: "ok", value: result };
     }
     case "wait_for_download": {
       const { filename, urlIncludes } = request;

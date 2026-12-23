@@ -23,6 +23,7 @@ internal object ThreadMessageParseCache {
     private val prWatchLru = createLru<String, Any>()
     private val boardWakeLru = createLru<String, Any>()
     private val classifyLru = createLru<ClassifyKey, Any>()
+    private val replyLru = createLru<String, Any>()
 
     internal var remoteReportsParseCountForTests: Long = 0L
         private set
@@ -201,8 +202,18 @@ internal object ThreadMessageParseCache {
         return parsed
     }
 
+    /** What a person sees of a settled reply of a bot, or null when nothing. */
+    fun getOrReadReply(text: String, read: (String) -> String?): String? {
+        if (text.length > MAX_CACHED_CHARS) return read(text)
+        synchronized(lock) { replyLru[text]?.let { return if (it === NULL_SENTINEL) null else it as String } }
+        val shown = read(text)
+        synchronized(lock) { replyLru[text] = shown ?: NULL_SENTINEL }
+        return shown
+    }
+
     fun clear() {
         synchronized(lock) {
+            replyLru.clear()
             remoteReportsLru.clear()
             sanitizeLru.clear()
             prWatchLru.clear()
@@ -212,11 +223,12 @@ internal object ThreadMessageParseCache {
     }
 
     internal fun cachedEntryCountForTests(): Int = synchronized(lock) {
-        remoteReportsLru.size + sanitizeLru.size + prWatchLru.size + boardWakeLru.size + classifyLru.size
+        remoteReportsLru.size + sanitizeLru.size + prWatchLru.size + boardWakeLru.size + classifyLru.size + replyLru.size
     }
 
     internal fun clearForTests() {
         synchronized(lock) {
+            replyLru.clear()
             remoteReportsLru.clear()
             sanitizeLru.clear()
             prWatchLru.clear()
