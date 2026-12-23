@@ -661,6 +661,8 @@ impl CuaAppEngine {
             bound.elements_by_token = Some(guard_map);
             bound.frames = Some(frames);
             bound.frames_outdated = false;
+            // This read replaced the snapshot the revision belongs to.
+            bound.ax_revision = None;
             if let Some(sid) = state
                 .get("snapshot_id")
                 .and_then(Value::as_str)

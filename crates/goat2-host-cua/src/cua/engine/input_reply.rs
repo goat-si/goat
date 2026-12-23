@@ -483,6 +483,8 @@ pub(super) fn retire_driver_reads(bound: &mut BoundWindow) {
     bound.full_rows = None;
     bound.shown_tree = None;
     bound.last_tree = None;
+    bound.delta_base = None;
+    bound.ax_revision = None;
     bound.elements_by_token = None;
     bound.screenshots.clear();
     bound.latest_screenshot = None;
