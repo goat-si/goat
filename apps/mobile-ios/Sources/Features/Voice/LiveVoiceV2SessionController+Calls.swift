@@ -10,14 +10,29 @@ struct LiveVoiceCallParts {
     var chatTurns: (any LiveVoiceChatTurning)?
     var replySpeaker: (any LiveVoiceReplySpeaking)?
     var screenAwake: VoiceScreenAwake?
+    /// The voice service the person picked. Nil follows the usual order.
+    var chosenTransport: @MainActor () -> LiveVoiceV2Transport? = { LiveVoiceCallServiceStore.shared.service.transport }
 }
 
 // MARK: - GPT Live over WebRTC (codex_webrtc, openai_webrtc)
 
 extension LiveVoiceV2SessionController {
-    /// ChatGPT sign-in first, then an OpenAI key, as the web app picks them (liveVoiceCapabilities.ts), then Gemini and Grok.
+    /// The service the person picked, where the computer offers it. Otherwise ChatGPT sign-in first, then an OpenAI key, as the web app picks them (liveVoiceCapabilities.ts), then Gemini and Grok.
     /// Local speech comes last. Nil when the computer offers only connections this device cannot make.
-    nonisolated static func preferredOffer(for capabilities: LiveVoiceV2Capabilities?, hasWebRTC: Bool) -> LiveVoiceV2Offer? {
+    nonisolated static func preferredOffer(
+        for capabilities: LiveVoiceV2Capabilities?, hasWebRTC: Bool, chosen: LiveVoiceV2Transport? = nil
+    ) -> LiveVoiceV2Offer? {
+        if let chosen, let capabilities, capabilities.supportsTransport(chosen), hasWebRTC || !chosen.isWebRTC {
+            switch chosen {
+            case .codexWebrtc: return .codexWebrtc(offer: "")
+            case .openaiWebrtc: return .openaiWebrtc(offer: "")
+            case .geminiPcm, .xaiPcm, .localStt:
+                // The computer offers the picked service, so this can only choose that one.
+                return preferredPcmOffer(for: LiveVoiceV2Capabilities(
+                    features: capabilities.features, transports: [chosen], providers: capabilities.providers
+                ))
+            }
+        }
         if hasWebRTC, let capabilities {
             // The peer writes the real offer when the connection opens.
             if capabilities.supportsTransport(.codexWebrtc) { return .codexWebrtc(offer: "") }

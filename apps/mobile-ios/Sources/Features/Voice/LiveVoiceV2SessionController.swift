@@ -150,7 +150,9 @@ public final class LiveVoiceV2SessionController {
             discovered = fetched
         }
         guard !Task.isCancelled, isCurrent(token) else { return }
-        guard let offer = Self.preferredOffer(for: discovered, hasWebRTC: parts.makeRtcPeer(false) != nil) else {
+        guard let offer = Self.preferredOffer(
+            for: discovered, hasWebRTC: parts.makeRtcPeer(false) != nil, chosen: parts.chosenTransport()
+        ) else {
             // Read again on the next try: the person may have added a key since.
             capabilitiesByEnvironment.removeValue(forKey: target.environmentID)
             transitionToError(.connectionUnsupported, detail: nil)
@@ -378,7 +380,7 @@ public final class LiveVoiceV2SessionController {
             guard isCurrent(token) else { return }
             stopRtc()
             // Said before any offer, so another connection of this computer may still carry the call.
-            guard !isReconnect, let capabilities, let next = Self.preferredOffer(for: capabilities, hasWebRTC: false) else {
+            guard !isReconnect, let capabilities, let next = Self.preferredOffer(for: capabilities, hasWebRTC: false, chosen: parts.chosenTransport()) else {
                 await failSession(cause: .connectionUnsupported, detail: nil, token: token); return
             }
             activeOffer = next

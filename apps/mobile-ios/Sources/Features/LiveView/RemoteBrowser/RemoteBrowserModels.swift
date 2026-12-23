@@ -96,6 +96,8 @@ public struct RemoteBrowserControlState: Equatable, Sendable {
 public enum RemoteBrowserTabOwner: String, Equatable, Sendable {
     case agent
     case person
+    /// The computer cannot say who has the tab, or whether it is still open: its app is away (relay/tab_relay.rs).
+    case unknown
 }
 
 /// A selectable browser tab. It never carries the page title or URL (liveViewStatus.ts Rule 6).
@@ -120,6 +122,11 @@ public enum RemoteBrowserTabs {
         }
     }
 
+    /// The tabs to show. One the computer cannot vouch for stays only while it is on screen.
+    public static func shown(_ tabs: [RemoteBrowserTab], keeping activeId: String? = nil) -> [RemoteBrowserTab] {
+        tabs.filter { $0.owner != .unknown || $0.id == activeId }
+    }
+
     /// Keeps a still-open selection, otherwise falls back to the first tab.
     public static func resolveActive(_ tabs: [RemoteBrowserTab], selected: String?) -> String? {
         if let selected, tabs.contains(where: { $0.id == selected }) { return selected }
@@ -129,10 +136,10 @@ public enum RemoteBrowserTabs {
 
 public enum RemoteBrowserSurface: Equatable, Sendable {
     case browser, desktop
-    public var title: String { self == .browser ? "Browser" : "Desktop" }
-    public var stopLabel: String { self == .browser ? "Stop browser control" : "Stop screen control" }
-    public var textPlaceholder: String { self == .browser ? "Type into the browser..." : "Type text..." }
-    public var stopFailure: String { self == .browser ? "Could not stop browser control." : "Could not stop computer use." }
+    public var title: String { RemoteBrowserL10n.string(self == .browser ? .titleBrowser : .titleDesktop) }
+    public var stopLabel: String { RemoteBrowserL10n.string(self == .browser ? .stopBrowser : .stopDesktop) }
+    public var textPlaceholder: String { RemoteBrowserL10n.string(self == .browser ? .typeBrowser : .typeDesktop) }
+    public var stopFailure: String { RemoteBrowserL10n.string(self == .browser ? .stopFailedBrowser : .stopFailedDesktop) }
     public var stopReason: String {
         self == .browser ? "Browser control stop requested from mobile live view" : "Emergency stop requested from mobile live view"
     }
@@ -145,6 +152,8 @@ public enum RemoteBrowserUnavailableReason: Equatable, Sendable {
     case privacyCurtain
     case personInControl
     case stopped
+    /// The agent's run ended. Nothing was stopped, so there is nothing to resume.
+    case finished
     case tabClosed
     case waitingForTab
     case screenRecordingNotGranted
@@ -185,54 +194,47 @@ public enum RemoteBrowserUnavailableReason: Equatable, Sendable {
             "lock"
         case .personInControl: "person.crop.circle"
         case .stopped, .hostUnsupported, .remoteUnsupported: "slash.circle"
+        case .finished: "checkmark.circle"
         case .tabClosed, .waitingForTab: "globe"
         case .disconnected: "wifi.slash"
         case .loadFailed: "exclamationmark.triangle"
         }
     }
 
-    public var message: String {
-        switch self {
-        case .privacyCurtain: "Hidden for privacy while sensitive content is on screen."
-        case .personInControl: "A person is in control"
-        case .stopped: "Live view stopped."
-        case .tabClosed: "This tab was closed."
-        case .waitingForTab: "Waiting for browser tab..."
-        case .screenRecordingNotGranted: "Allow Screen Recording on the host to view live frames."
-        case .appNotApproved: "This app is not approved for the agent."
-        case .hostUnsupported: "Live browser view is not enabled on this host."
-        case .remoteUnsupported: "Update the paired host to view live frames from remote machines."
-        case .permissionDenied: "This device does not have permission to view live frames."
-        case .liveAccessOff: "This machine does not share its browser tabs with other devices."
-        case .liveAccessViewOnly:
-            "View only. This machine lets other devices watch its browser tabs but not control them."
-        case .liveAccessRevoked: "Live access on this machine changed. Open the live view again."
-        case .disconnected: "Browser viewer stopped. Reconnect to try again."
-        case .loadFailed: "Browser viewer could not load. Reconnect to try again."
+    public var message: String { message(for: .browser) }
+
+    public func message(for surface: RemoteBrowserSurface, locale: Locale = GoatL10n.activeLocale) -> String {
+        let desktop = surface == .desktop
+        let key: RemoteBrowserL10n.Key = switch self {
+        case .privacyCurtain: .curtain
+        case .personInControl: .personInControl
+        case .stopped: desktop ? .stoppedDesktop : .stoppedBrowser
+        case .finished: desktop ? .finishedDesktop : .finishedBrowser
+        case .tabClosed: desktop ? .noWindow : .tabClosed
+        case .waitingForTab: desktop ? .waitingWindow : .waitingTab
+        case .screenRecordingNotGranted: .screenRecording
+        case .appNotApproved: .appNotApproved
+        case .hostUnsupported: desktop ? .unsupportedDesktop : .unsupportedBrowser
+        case .remoteUnsupported: .unsupportedRemote
+        case .permissionDenied: .permissionDenied
+        case .liveAccessOff: desktop ? .offDesktop : .offBrowser
+        case .liveAccessViewOnly: desktop ? .viewOnlyDesktop : .viewOnlyBrowser
+        case .liveAccessRevoked: .accessChanged
+        case .disconnected: .reconnecting
+        case .loadFailed: .loadFailed
         }
+        return RemoteBrowserL10n.string(key, locale: locale)
     }
 
-    public func message(for surface: RemoteBrowserSurface) -> String {
-        guard surface == .desktop else { return message }
-        switch self {
-        case .stopped: return "Computer use stopped"
-        case .tabClosed: return "The window is closed."
-        case .waitingForTab: return "Waiting for the agent's window..."
-        case .hostUnsupported: return "Live view is not supported on this host."
-        case .liveAccessOff: return "This machine does not share its desktop with other devices."
-        case .liveAccessViewOnly: return "View only. This machine lets other devices watch its desktop but not control it."
-        default: return message
-        }
-    }
     public func symbolName(for surface: RemoteBrowserSurface) -> String {
-        if surface == .desktop && (self == .tabClosed || self == .waitingForTab) { return "desktopcomputer" }
+        if surface == .desktop, self == .tabClosed || self == .waitingForTab { return "desktopcomputer" }
         return symbolName
     }
 
     /// Reasons that disable Take control (BrowserPreviewRouteScreen controlBlockedByReason).
     public var blocksControl: Bool {
         switch self {
-        case .disconnected, .hostUnsupported, .remoteUnsupported, .permissionDenied, .stopped,
+        case .disconnected, .hostUnsupported, .remoteUnsupported, .permissionDenied, .stopped, .finished,
              .liveAccessOff, .liveAccessViewOnly, .liveAccessRevoked, .tabClosed:
             true
         default:

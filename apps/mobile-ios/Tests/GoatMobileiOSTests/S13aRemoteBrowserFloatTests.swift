@@ -3,7 +3,7 @@ import XCTest
 @testable import GoatMobileiOSCore
 
 final class S13aRemoteBrowserFloatTests: XCTestCase {
-    func testVisibilityAndThreadScopedSeenState() {
+    func testACardPerOpenTabWhileTheThreadIsInFront() {
         var model = RemoteBrowserThreadFloatModel()
         var input = RemoteBrowserThreadFloatInput(threadKey: "one")
         model.update(input)
@@ -13,12 +13,11 @@ final class S13aRemoteBrowserFloatTests: XCTestCase {
         XCTAssertEqual(model.cards.map(\.tabId), ["a"])
         input.tabs = []
         model.update(input)
-        XCTAssertEqual(model.cards.count, 1)
-        XCTAssertNil(model.cards[0].tabId)
+        XCTAssertTrue(model.cards.isEmpty, "nothing is open")
         input.threadKey = "two"
         model.update(input)
         XCTAssertTrue(model.cards.isEmpty)
-        input.hasBrowserWork = true
+        input.tabs = [.init(id: "b", owner: .agent)]
         model.update(input)
         XCTAssertEqual(model.cards.count, 1)
         input.focused = false
@@ -57,7 +56,7 @@ final class S13aRemoteBrowserFloatTests: XCTestCase {
         input.unavailable = [:]
         input.connected = false
         model.update(input)
-        XCTAssertTrue(model.cards.allSatisfy { $0.frame == nil && $0.cursor == nil })
+        XCTAssertTrue(model.cards.isEmpty)
         input.connected = true
         model.update(input)
         XCTAssertNil(model.cards[0].frame)
@@ -99,7 +98,7 @@ final class S13aRemoteBrowserFloatSnapshotTests: XCTestCase {
         input.machine = "Mac"
         model.update(input)
         for (name, palette, scheme) in [("light", GoatColorPalette.light, ColorScheme.light), ("dark", .dark, .dark)] {
-            let view = RemoteBrowserThreadFloat(model: model, onOpen: { _ in }, onRelease: { _ in })
+            let view = RemoteBrowserThreadFloat(model: model, onOpen: { _ in }, onRelease: { _ in }, onClose: { _ in })
                 .environment(\.goatPalette, palette)
                 .environment(\.colorScheme, scheme)
                 .environment(\.remoteBrowserHeadlessRender, true)

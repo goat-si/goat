@@ -63,9 +63,138 @@ public enum RNWorkspaceSurfaces {
     }
 }
 
-/// Exact RN `Chip.tsx` pill (`minHeight: 32`, `px: 12`, `py: 6`, `cornerRadius: 16`, `1px` border).
-struct RNCompactChip<Leading: View>: View {
+/// Sizes of every chip in a filter strip. Selection changes colors only.
+enum WorkspaceChipMetrics {
+    static let height: CGFloat = 34
+    static let horizontalPadding: CGFloat = 12
+    static let verticalPadding: CGFloat = 6
+    static let gap: CGFloat = 6
+    static let spacing: CGFloat = 8
+    static let labelSize: CGFloat = 14
+    static let iconSize: CGFloat = 14
+}
+
+/// The capsule of a chip. Its glass or fill covers the 34 pt pill and nothing around it.
+private struct WorkspaceChipPill: ViewModifier {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.reviewForceMaterialFallback) private var forcesOpaque
+    let isSelected: Bool
+    let isGlass: Bool
+
+    func body(content: Content) -> some View {
+        let shape = Capsule(style: .continuous)
+        let pill = content
+            .padding(.horizontal, WorkspaceChipMetrics.horizontalPadding)
+            .padding(.vertical, WorkspaceChipMetrics.verticalPadding)
+            .frame(minHeight: WorkspaceChipMetrics.height)
+        if isGlass, !isSelected, !forcesOpaque {
+            pill.workspaceFloatingGlass(palette, in: shape, interactive: true)
+        } else {
+            pill
+                .background(isSelected ? palette.primary.color : palette.card.color, in: shape)
+                .overlay(shape.strokeBorder(isSelected ? Color.clear : palette.border.color, lineWidth: GoatTokens.Layout.borderWidth))
+        }
+    }
+}
+
+/// The chip of a filter strip, the same for a Button and a Menu. The style draws the glass on the pill and then adds the clear
+/// 44 pt touch area: glass on the label of a Menu is stretched over that whole area on iOS 26.
+struct WorkspaceChipStyle: ButtonStyle {
+    var isSelected = false
+    var isGlass = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        WorkspaceChipBody(label: configuration.label, isPressed: configuration.isPressed, isSelected: isSelected, isGlass: isGlass)
+    }
+}
+
+private struct WorkspaceChipBody<Label: View>: View {
+    @Environment(\.isEnabled) private var isEnabled
+    let label: Label
+    let isPressed: Bool
+    let isSelected: Bool
+    let isGlass: Bool
+
+    var body: some View {
+        label
+            .modifier(WorkspaceChipPill(isSelected: isSelected, isGlass: isGlass))
+            .opacity(isEnabled ? (isPressed ? 0.72 : 1) : 0.45)
+            .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+            .contentShape(Rectangle())
+    }
+}
+
+extension View {
+    /// Draws a Menu as a chip.
+    func workspaceChipMenu(isSelected: Bool = false, isGlass: Bool = false) -> some View {
+        menuStyle(.button)
+            .buttonStyle(WorkspaceChipStyle(isSelected: isSelected, isGlass: isGlass))
+            .menuIndicator(.hidden)
+    }
+}
+
+/// What a chip says: an icon, a name, a count and a chevron. The pill comes from `WorkspaceChipStyle`.
+struct WorkspaceChipLabel<Leading: View>: View {
+    @Environment(\.goatPalette) private var palette
+    let label: String
+    var count: Int?
+    var isSelected = false
+    var trailingSymbol: String?
+    @ViewBuilder let leading: () -> Leading
+
+    var body: some View {
+        HStack(spacing: WorkspaceChipMetrics.gap) {
+            leading()
+            Text(label)
+                .goatScaledFont(size: WorkspaceChipMetrics.labelSize, weight: .medium)
+                .foregroundStyle(isSelected ? palette.primaryForeground.color : palette.foreground.color)
+                .lineLimit(1)
+                .goatTabularDigits()
+            if let count {
+                Text("\(count)")
+                    .goatScaledFont(size: WorkspaceChipMetrics.labelSize, weight: .medium)
+                    .foregroundStyle(isSelected ? palette.primaryForeground.color : palette.foregroundMuted.color)
+                    .goatTabularDigits()
+            }
+            if let trailingSymbol {
+                Image(systemName: trailingSymbol)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(isSelected ? palette.primaryForeground.color : palette.iconMuted.color)
+                    .accessibilityHidden(true)
+            }
+        }
+    }
+}
+
+extension WorkspaceChipLabel where Leading == EmptyView {
+    init(label: String, count: Int? = nil, isSelected: Bool = false, trailingSymbol: String? = nil) {
+        self.init(label: label, count: count, isSelected: isSelected, trailingSymbol: trailingSymbol) { EmptyView() }
+    }
+}
+
+extension WorkspaceChipLabel where Leading == WorkspaceChipIcon {
+    init(label: String, systemImage: String, count: Int? = nil, isSelected: Bool = false, trailingSymbol: String? = nil) {
+        self.init(label: label, count: count, isSelected: isSelected, trailingSymbol: trailingSymbol) {
+            WorkspaceChipIcon(systemImage: systemImage, isSelected: isSelected)
+        }
+    }
+}
+
+struct WorkspaceChipIcon: View {
+    @Environment(\.goatPalette) private var palette
+    let systemImage: String
+    let isSelected: Bool
+
+    var body: some View {
+        Image(systemName: systemImage)
+            .font(.system(size: WorkspaceChipMetrics.iconSize, weight: .medium))
+            .foregroundStyle(isSelected ? palette.primaryForeground.color : palette.iconMuted.color)
+            .accessibilityHidden(true)
+    }
+}
+
+/// The same chip as a plain view, for a label that opens nothing or a button with a style of its own (machine pills).
+struct RNCompactChip<Leading: View>: View {
     let label: String
     let isSelected: Bool
     let trailingSymbol: String?
@@ -91,45 +220,11 @@ struct RNCompactChip<Leading: View>: View {
     }
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
-        let label = chipLabel
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .frame(minHeight: 32)
-        Group {
-            if isGlass && !isSelected {
-                label.workspaceFloatingGlass(palette, in: shape, interactive: true)
-            } else {
-                label
-                    .background(isSelected ? palette.primary.color : palette.card.color)
-                    .clipShape(shape)
-                    .overlay(
-                        shape.strokeBorder(
-                            isSelected ? Color.clear : palette.border.color,
-                            lineWidth: GoatTokens.Layout.borderWidth
-                        )
-                    )
-            }
-        }
-        .opacity(isDisabled ? 0.45 : 1.0)
-        .frame(minHeight: GoatTokens.Layout.minTouchTarget)
-        .contentShape(Rectangle())
-    }
-
-    private var chipLabel: some View {
-        HStack(spacing: 6) {
-            leading()
-            Text(label)
-                .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(isSelected ? palette.primaryForeground.color : palette.foreground.color)
-                .lineLimit(1)
-            if let trailingSymbol {
-                Image(systemName: trailingSymbol)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(isSelected ? palette.primaryForeground.color : palette.iconMuted.color)
-                    .accessibilityHidden(true)
-            }
-        }
+        WorkspaceChipLabel(label: label, isSelected: isSelected, trailingSymbol: trailingSymbol, leading: leading)
+            .modifier(WorkspaceChipPill(isSelected: isSelected, isGlass: isGlass))
+            .opacity(isDisabled ? 0.45 : 1.0)
+            .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+            .contentShape(Rectangle())
     }
 }
 
