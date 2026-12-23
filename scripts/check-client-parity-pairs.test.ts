@@ -77,7 +77,7 @@ test("client pairs: a skipped, ignored or missing test does not count as a repla
   one(findings({ [TS_TEST]: (CLEAN[TS_TEST] ?? "").replace("it(", "it" + skipped + "(") }), /aGolden\.test\.ts: reads .* skipped or focused/);
   one(findings({ [TS_TEST]: (CLEAN[TS_TEST] ?? "").replace("it(", "describe" + skipped + ".each(") }), /skipped or focused/);
   one(findings({ [TS_TEST]: 'const unused = ["tests/fixtures/a.json", "one"];\n' }), /has no test/);
-  one(findings({ [RUST_TEST]: (CLEAN[RUST_TEST] ?? "").replace("#[test]", "#[test]\n#[ignore]") }), /ignored test/);
+  one(findings({ [RUST_TEST]: (CLEAN[RUST_TEST] ?? "").replace("#[test]", "#[test]\n#[" + "ignore]") }), /ignored test/);
   one(findings({ [RUST_TEST]: (CLEAN[RUST_TEST] ?? "").replace("#[test]\n", "") }), /has no #\[test\]/);
   one(findings({ [RUST_TEST]: (CLEAN[RUST_TEST] ?? "").replace('"one"', '"two"') }), /does not name section one/);
 });
