@@ -38,7 +38,10 @@ Baseline `2f3c2e15df`. Read in the source:
   the choice is a new conflict. After a deletion the file is written without a version only when the host says again that it is gone.
 - **Lost answers**: a repeated save that finds its own text on disk counts as saved.
 - **Drafts**: unsaved text is kept in memory until it is saved or discarded, because on iPad another file can take the screen's
-  place. It does not survive the end of the app.
+  place. It does not survive the end of the app. An editor puts itself back in the store with every unsaved change, so a screen that
+  is done with it cannot drop what is typed on another one.
+- **Full paths**: links in chat name files by their full path. One inside the known workspace folder is saved by its relative path.
+  Paths outside it, with ".." or with "~" stay read-only.
 - **Editor**: a plain text view without smart quotes, dashes or correction, which would change code. Text being composed in Korean or
   Japanese is never replaced.
 - **Open PDF is Quick Look already**, so a PDF gets only "Save or share" beside it.
@@ -48,7 +51,8 @@ Baseline `2f3c2e15df`. Read in the source:
   of the two lines is the same.
 - **Comments on a file** use the markup Web writes (`buildFileReviewComment`), so both read each other's comments.
 - **A line opens text**: HTML and SVG files opened at a line show their source. RN did this for Markdown and tables only.
-- **Links out of a downloaded page** need a tap and https. Scripts, redirects and frames still open nothing.
+- **Links out of a downloaded page** need a tap and https. WebKit gives a script's click the same navigation type as a touch, so a
+  listener in its own content world reports trusted clicks. One report opens that one link, within a second.
 - **Issue links** open in the browser. The native app has no issue screen yet.
 - **Layout**: without word wrap, short files stood in the middle of the screen. They now start at the top.
 
@@ -60,4 +64,19 @@ Baseline `2f3c2e15df`. Read in the source:
 
 ## Verification Proofs
 
-VERIFICATION_PLACEHOLDER
+At `88abe8b886`, on a Mac with iOS 27.3 simulators:
+
+- Red first, on the baseline sources: 7 probe tests fail (D4-NEW-04, DV-02, DV-03, DV-04, RP-08, NQ-05, I-21), and the drawn diff has
+  0 pixels in the color of type names in Light and Dark (D4-NEW-20). DV-02 and DV-03 call code the baseline does not have, so their
+  probes only show that the editor and the contents search are missing. DV-10, DV-12 and I-20 are new and have no baseline run.
+- Red first, on the state before the review fixes: the four tests for a page that clicks its own link, a save that ends on an old
+  screen, a save seen from another screen, and a file opened by its full path.
+- `swift build --build-tests`: 0 warnings, 0 errors.
+- `swift test`: 5,388 tests, 86 skipped, 2 failures. Both fail on the baseline too: Build24BotsTests
+  `testTheWorkDotStopsWhenTheAppGoesAway` and Build24IntegrationTests `testTheThreadsTabShowsNoMadeUpFace`.
+- GOAT2Native Debug Simulator build: succeeded, 0 warnings.
+- Simulator tests (Build26FilesReviewTests, Build26FileEditorTests, FileFullScreenPDFTests): 45 passed.
+- Native mobile ratchets 0 / 0, `pnpm check:ratchets` passed, discipline 0 findings.
+
+NOT RUN: the app paired to a host on a Simulator or a phone. The screens were drawn from the real views with a scripted host.
+NOT RUN: a touch on a link in a web preview on iOS. The click test uses a mouse click in the macOS build of the same view.
