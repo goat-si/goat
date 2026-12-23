@@ -125,7 +125,11 @@ impl PhoneAccessPolicy for HostPhoneAccessPolicy {
     }
 
     async fn ensure_android_phone_listed(&self, device_id: &str) {
-        self.devices.ensure_android_phone_listed(device_id).await;
+        // On its own task: a bind that stops waiting must not cut off a hub that is starting.
+        let (devices, device_id) = (Arc::clone(&self.devices), device_id.to_owned());
+        let relist =
+            tokio::spawn(async move { devices.ensure_android_phone_listed(&device_id).await });
+        let _ = relist.await;
     }
 
     async fn has_open_session(&self, thread: &ThreadId, device_id: &str) -> bool {

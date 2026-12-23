@@ -726,12 +726,18 @@ async fn handle_open<B: DeviceBackend + ?Sized>(
     if picked.is_err()
         && input.platform != Some(DevicePlatform::Ios)
         && let Some(device_id) = resolved_alias.as_deref()
-        && backend
+    {
+        let back = backend
             .await_android_phone(effective_host, device_id)
             .await
-            .map_err(map_device_error)?
-    {
-        picked = pick(&backend.state().await);
+            .map_err(map_device_error)?;
+        let state = backend.state().await;
+        if state.host_status == DeviceHostStatus::Disabled {
+            return Err(Box::new(device_support_disabled_error()));
+        }
+        if back {
+            picked = pick(&state);
+        }
     }
     let target = picked?;
     if target.paused == Some(true) {

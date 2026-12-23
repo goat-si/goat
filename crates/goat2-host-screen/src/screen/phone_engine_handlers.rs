@@ -62,24 +62,26 @@ impl Goat2PhoneEngine {
             }
         };
 
-        let descriptor = match discovered {
-            Some(devices) => devices.into_iter().find(|d| d.device_id == device_id),
-            None => self
-                .adapter
-                .list_devices()
-                .await
-                .into_iter()
-                .find(|d| d.device_id == device_id),
+        let devices = match discovered {
+            Some(devices) => devices,
+            None => self.adapter.list_devices().await,
         };
-        // The phone picked without an id may still be connecting, or not trust this computer.
-        let (device_id, descriptor) = match descriptor {
-            Some(picked) if !rebind::is_ready(&picked) => {
-                let (id, devices) = Box::pin(self.find_requested_phone(ctx, &device_id)).await?;
-                let ready = devices.into_iter().find(|d| d.device_id == id);
-                (id, ready)
-            }
-            other => (device_id, other),
+        let listed = |devices: &[DeviceDescriptor], id: &str| {
+            devices.iter().find(|d| d.device_id == id).cloned()
         };
+        let mut device_id = device_id;
+        let mut descriptor = listed(&devices, &device_id);
+        // The phone picked without an id may still be connecting, or not trust this computer: take another one that is
+        // ready, else wait for this one.
+        if descriptor.as_ref().is_some_and(|d| !rebind::is_ready(d)) {
+            let ready: Vec<_> = devices.into_iter().filter(rebind::is_ready).collect();
+            let (id, devices) = match select_preferred_device_id(&ready) {
+                Some(id) => (id, ready),
+                None => Box::pin(self.find_requested_phone(ctx, &device_id)).await?,
+            };
+            descriptor = listed(&devices, &id);
+            device_id = id;
+        }
         if let Some(device) = descriptor.as_ref() {
             self.relist_bound_phone(ctx, device).await;
         }

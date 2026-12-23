@@ -24,6 +24,12 @@ const REBIND_STEPS: [Duration; 5] = [
 /// The whole wait, listings included.
 const REBIND_BUDGET: Duration = Duration::from_secs(3);
 
+/// Kept back from the budget for the last listing, so slow listings shorten the last pause and never skip that look.
+const LAST_LOOK: Duration = Duration::from_millis(400);
+
+/// How long a bind waits for the host to list a returned phone again.
+const RELIST_BUDGET: Duration = Duration::from_secs(2);
+
 /// Cell time kept back so the refusal still reaches the agent before the cell ends.
 const REBIND_CELL_MARGIN: Duration = Duration::from_millis(500);
 
@@ -141,7 +147,8 @@ impl Goat2PhoneEngine {
         }
         let policy = self.access_policy();
         let listed = policy.ensure_android_phone_listed(&device.device_id);
-        let _ = tokio::time::timeout_at(cell_end(ctx), listed).await;
+        let end = (Instant::now() + RELIST_BUDGET).min(cell_end(ctx));
+        let _ = tokio::time::timeout_at(end, listed).await;
     }
 
     async fn expects_phone(&self, names: &[&str]) -> bool {
@@ -165,15 +172,20 @@ impl Goat2PhoneEngine {
     ) -> Result<Sighting, PhoneError> {
         let now = Instant::now();
         let end = (now + REBIND_BUDGET).min(cell_end(ctx));
+        let last_look = end.checked_sub(LAST_LOOK).unwrap_or(now);
         let mut last = Ok(first);
         for step in REBIND_STEPS {
-            let wake = Instant::now() + step;
-            if wake >= end {
+            let now = Instant::now();
+            if now >= last_look {
                 break;
             }
-            tokio::time::sleep_until(wake).await;
+            tokio::time::sleep_until((now + step).min(last_look)).await;
             let Ok(seen) = tokio::time::timeout_at(end, self.discover_requested(names)).await
             else {
+                // The newest look never answered, so nothing proves the phone is gone: keep its lease.
+                if let Ok(Sighting::Missing { complete }) = &mut last {
+                    *complete = false;
+                }
                 break;
             };
             // A person may have stopped phone use meanwhile.

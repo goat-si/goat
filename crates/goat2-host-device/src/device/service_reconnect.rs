@@ -19,6 +19,9 @@ pub(super) const RECONNECT_STEPS: [Duration; 5] = [
 /// one every open makes, with its own limits.
 const RECONNECT_BUDGET: Duration = Duration::from_secs(3);
 
+/// Kept back from the budget for the last look, so a slow adb shortens the last pause and never skips that look.
+const LAST_LOOK: Duration = Duration::from_millis(400);
+
 /// How long a phone that left the listing still counts as one that may come right back.
 const RECENTLY_LEFT: Duration = Duration::from_secs(30);
 
@@ -157,14 +160,21 @@ impl DeviceService {
                     Ok(false) => listing_error = None,
                     Err(err) => listing_error = Some(err),
                 }
+            } else {
+                listing_error = None;
             }
             let Some(step) = steps.next() else { break };
+            let left =
+                (deadline - LAST_LOOK).saturating_duration_since(tokio::time::Instant::now());
+            if left.is_zero() {
+                break;
+            }
             let pause = self
                 .reconnect_pause
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .clone();
-            pause(*step).await;
+            pause((*step).min(left)).await;
             if tokio::time::Instant::now() >= deadline || !self.is_enabled_and_active() {
                 break;
             }

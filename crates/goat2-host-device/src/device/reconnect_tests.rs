@@ -228,3 +228,23 @@ async fn turning_device_support_off_ends_the_wait() {
     );
     assert_eq!(f.pauses(), 1);
 }
+
+/// A listing that fails while adb is unreadable does not hide that the phone is gone in the end.
+#[tokio::test]
+async fn a_failed_listing_is_forgotten_once_adb_answers() {
+    let f = Fixture::new(vec![phone()]).await;
+    assert!(f.fake.hub().remove_device(PHONE));
+    f.svc.list(false, None).await.unwrap();
+    f.fake.android().fail_adb();
+    f.fake.crash_hub().await;
+    f.fake.fail_hub_starts(true);
+    f.on_pause(|_, fake, _| fake.android().set_adb_output(""));
+    let back = f.svc.await_android_phone(LOCAL_DEVICE_HOST_ID, PHONE).await;
+    assert!(!back.expect("adb answered that the phone is gone"));
+
+    // While adb stays unreadable, the caller learns why nothing could be listed.
+    f.fake.android().fail_adb();
+    f.on_pause(|_, _, _| {});
+    let back = f.svc.await_android_phone(LOCAL_DEVICE_HOST_ID, PHONE).await;
+    assert_eq!(back.unwrap_err().code, "device_host_unavailable");
+}

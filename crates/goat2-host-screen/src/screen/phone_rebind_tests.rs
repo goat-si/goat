@@ -15,6 +15,7 @@ use tokio::time::Instant;
 use super::*;
 
 const PHONE: &str = "R3CT00FAKE";
+const SIMULATOR: &str = "3F2504E0-4F89-41D3-9A0C-0305E82C3301";
 const THREAD: &str = "t-usb";
 const PLENTY: Duration = Duration::from_secs(60);
 
@@ -24,13 +25,26 @@ enum Row {
     Absent,
     Ready,
     State(&'static str),
+    /// An unauthorized phone next to a simulator that is ready.
+    UnauthorizedBesideSimulator,
+    /// The sidecar never answers.
+    Hangs,
 }
 
 fn devices(row: Row) -> Value {
     let transport = match row {
-        Row::Absent => return json!([]),
+        Row::Absent | Row::Hangs => return json!([]),
         Row::Ready => "adb_smart_socket_usb".to_owned(),
         Row::State(state) => format!("adb_smart_socket_usb:{state}"),
+        Row::UnauthorizedBesideSimulator => {
+            let mut both = devices(Row::State("unauthorized"));
+            both.as_array_mut().unwrap().push(json!({
+                "deviceId": SIMULATOR, "hostId": "local", "platform": "ios_simulator",
+                "name": "iPhone", "osVersion": "27", "transport": "simulator", "locked": null,
+                "orientation": "portrait", "scaleFactor": 3.0
+            }));
+            return both;
+        }
     };
     json!([{
         "deviceId": PHONE, "hostId": "local", "platform": "physical_android",
@@ -78,14 +92,30 @@ impl PhoneAccessPolicy for Policy {
 
 /// Answers the listings in order and repeats the last one.
 fn sidecar(expected: bool, script: &[Row]) -> Sidecar {
+    let mut script: VecDeque<Row> = script.iter().copied().collect();
+    sidecar_with(expected, Duration::ZERO, move || {
+        if script.len() > 1 {
+            script.pop_front().unwrap()
+        } else {
+            script[0]
+        }
+    })
+}
+
+/// Answers each listing with `next` after `latency` on the virtual clock.
+fn sidecar_with(
+    expected: bool,
+    latency: Duration,
+    mut next: impl FnMut() -> Row + Send + 'static,
+) -> Sidecar {
     let dir = tempfile::tempdir().unwrap();
     let sock = dir.path().join("usb.sock");
     let listener = UnixListener::bind(&sock).unwrap();
     let listings = Arc::new(Mutex::new(0));
     let releases = Arc::new(Mutex::new(0));
-    let mut script: VecDeque<Row> = script.iter().copied().collect();
     let (listed, released) = (listings.clone(), releases.clone());
     let server = tokio::spawn(async move {
+        let mut hung = Vec::new();
         while let Ok((stream, _)) = listener.accept().await {
             let (read_half, mut write_half) = stream.into_split();
             let mut line = String::new();
@@ -97,11 +127,12 @@ fn sidecar(expected: bool, script: &[Row]) -> Sidecar {
             let result = match req["method"].as_str().unwrap_or("") {
                 "list_devices" | "refresh_devices" => {
                     *listed.lock().unwrap() += 1;
-                    let row = if script.len() > 1 {
-                        script.pop_front().unwrap()
-                    } else {
-                        script[0]
-                    };
+                    tokio::time::advance(latency).await;
+                    let row = next();
+                    if matches!(row, Row::Hangs) {
+                        hung.push(write_half);
+                        continue;
+                    }
                     json!({ "devices": devices(row) })
                 }
                 "control" if req["params"]["action"] == "status" => json!({
@@ -284,4 +315,44 @@ async fn a_bind_without_an_id_reads_the_adb_state_too() {
         bound.value["device"]["transport"],
         json!("adb_smart_socket_usb")
     );
+}
+
+/// Slow listings use up the budget; the last look still happens near its end.
+#[tokio::test(start_paused = true)]
+async fn slow_listings_do_not_skip_the_last_look() {
+    let started = Instant::now();
+    let s = sidecar_with(true, Duration::from_millis(120), move || {
+        if started.elapsed() >= Duration::from_millis(2_500) {
+            Row::Ready
+        } else {
+            Row::Absent
+        }
+    });
+    s.bind(PHONE, PLENTY)
+        .await
+        .expect("back after two and a half seconds");
+    assert!(started.elapsed() <= Duration::from_millis(3_300));
+}
+
+/// A look that never answers proves nothing, so the lease stays, and the refusal does not ask the sidecar again.
+#[tokio::test(start_paused = true)]
+async fn a_look_that_hangs_ends_with_the_budget_and_keeps_the_lease() {
+    let s = sidecar(true, &[Row::Absent, Row::Absent, Row::Absent, Row::Hangs]);
+    let started = Instant::now();
+    let err = s.bind(PHONE, PLENTY).await.unwrap_err();
+    assert_eq!(err.code(), "device_not_found");
+    assert_eq!(s.releases(), 0);
+    assert!(
+        started.elapsed() <= Duration::from_millis(3_100),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+/// Without an id, a simulator that is ready wins over a phone that cannot be used.
+#[tokio::test(start_paused = true)]
+async fn a_bind_without_an_id_prefers_a_device_that_is_ready() {
+    let s = sidecar(false, &[Row::UnauthorizedBesideSimulator]);
+    let bound = s.bind("auto", PLENTY).await.unwrap();
+    assert_eq!(bound.value["deviceId"], json!(SIMULATOR));
 }

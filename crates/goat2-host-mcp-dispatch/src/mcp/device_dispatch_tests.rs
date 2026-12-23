@@ -111,6 +111,7 @@ struct MockBackend {
     /// What waiting for a missing phone ends with: the phone listed again, or a refusal.
     reconnect: Mutex<Option<Result<DeviceSummary, DeviceError>>>,
     awaited: Mutex<Vec<String>>,
+    support_off_on_await: AtomicBool,
     target_calls: AtomicUsize,
     close_calls: Mutex<Vec<DeviceCloseInput>>,
     state: Mutex<DeviceServiceState>,
@@ -133,6 +134,7 @@ impl MockBackend {
             open_calls: AtomicUsize::new(0),
             reconnect: Mutex::new(None),
             awaited: Mutex::new(Vec::new()),
+            support_off_on_await: AtomicBool::new(false),
             target_calls: AtomicUsize::new(0),
             close_calls: Mutex::new(Vec::new()),
             state: Mutex::new(sample_state(devices, sessions)),
@@ -192,6 +194,9 @@ impl DeviceBackend for MockBackend {
         device_id: &str,
     ) -> Result<bool, DeviceError> {
         self.awaited.lock().unwrap().push(device_id.to_owned());
+        if self.support_off_on_await.load(Ordering::SeqCst) {
+            self.state.lock().unwrap().host_status = DeviceHostStatus::Disabled;
+        }
         match self.reconnect.lock().unwrap().take() {
             Some(Ok(device)) => {
                 self.state.lock().unwrap().devices.push(device);
@@ -782,6 +787,17 @@ async fn device_open_waits_for_a_phone_the_listing_just_missed() {
     for backend in [&gone, &locked_out, &paused] {
         assert_eq!(backend.open_calls.load(Ordering::SeqCst), 0);
     }
+
+    // Device support turned off meanwhile is said as such.
+    let off = MockBackend::new(true, vec![], vec![]);
+    off.support_off_on_await.store(true, Ordering::SeqCst);
+    let args = json!({ "deviceId": "R3CT00FAKE" });
+    let err = handle_with_backend(&off, &caller, "device.open", args)
+        .await
+        .error()
+        .expect("support off")
+        .clone();
+    assert_eq!(err.reason, "device_support_disabled");
 
     // Nothing to wait for: a listed device, no id, or an iPhone.
     let listed = MockBackend::new(true, vec![phone()], vec![]);
