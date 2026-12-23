@@ -2,11 +2,14 @@
 //! - [`child_kind`] & [`nested_fold`]: Subagent vs Launched-Subthread classifier, cycle-safe nested
 //!   tree fold, and mixed fold summary counts.
 //! - [`turn_thread_cards`]: `TurnThreadCards` target extraction, lazy placement, and machine lookup.
+//! - [`feed_thread_titles`]: titles of other threads read from the loaded feed.
+//! - [`bot_address`]: the bot a typed `@name` means, Korean particles included.
 //! - [`composer_triggers`] & [`slash_router`]: UTF-16 safe `$`, `@`, `/`, `#` trigger parser,
 //!   CommonMark code detector, typed `/slash` catalog & send-intercept router.
 //! - [`context_serializer`] & [`context_envelope`]: Canonical `ComposerContextRecord` wire
 //!   validation/serialization (`context_links` reads and writes thread and app links) and `<goat_context version="1">` expander, extractor, and collapser.
 
+pub mod bot_address;
 pub mod child_kind;
 mod composer_file_links;
 pub mod composer_scoring;
@@ -14,6 +17,7 @@ pub mod composer_triggers;
 pub mod context_envelope;
 mod context_links;
 pub mod context_serializer;
+pub mod feed_thread_titles;
 pub mod nested_fold;
 pub mod slash_router;
 pub mod turn_thread_cards;
@@ -23,6 +27,11 @@ mod gap_tests;
 #[cfg(test)]
 mod tests;
 
+pub use bot_address::{
+    AddressableBot, KoreanAddress, TypedBotAddress, bot_chat_context_record, bot_mention_aliases,
+    bot_recipient_context_record, find_addressed_bot, format_bot_handle, korean_address,
+    read_typed_bot_address,
+};
 pub use child_kind::{
     EscapedLaunchChild, FoldedNestedChild, HostChildCounts, LaunchChildState, LaunchLift,
     LaunchUnfoldedSummary, MixedFoldSummary, OrganizedParentMode, SubagentOrigin,
@@ -54,6 +63,9 @@ pub use context_serializer::{
     ComposerContextRecordKind, ComposerSendPath, ComposerSendSerializeOptions,
     ExtractedGoatContext, PreparedComposerMessage, canonical_capability_uri,
     prepare_composer_message_for_send,
+};
+pub use feed_thread_titles::{
+    CrossThreadFeedEntry, FeedThreadName, FeedThreadTitleIndex, collect_cross_thread_targets,
 };
 pub use nested_fold::fold_nested_thread_tree;
 pub use slash_router::{build_slash_command_menu, route_submitted_slash_command};

@@ -1,3 +1,4 @@
+import { botMentionAliases } from "@goat2/client/bot-address";
 import { cardProjectLabel } from "@goat2/contracts-rs";
 import { webT, type WebLocale } from "../i18n/index.ts";
 // Unified `@` mention assembly bridging GOAT 2's pure ranking & section engines with live composer sources:
@@ -517,6 +518,8 @@ export function buildUnifiedAtMentionItems(
       id: `bot:${bot.botId}`,
       kind: "bot",
       primary: name,
+      // "@GOAT에게" still finds GOAT.
+      aliases: botMentionAliases(parsed.query, name, bot.botId),
       ...(purpose ? { secondary: [{ text: purpose, weight: SECONDARY_WEIGHT_DESCRIPTION }] } : {}),
       label: name,
       data: {
