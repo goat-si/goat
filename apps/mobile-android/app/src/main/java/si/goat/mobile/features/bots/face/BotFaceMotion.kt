@@ -26,7 +26,7 @@ internal data class BotFaceWish(
 )
 
 /**
- * The motion of one face. It asks [arbiter] for the screen's one motion, and has an engine only while it holds it.
+ * The motion of one face. It asks [arbiter] for the screen's one motion, and has the engine only while it holds it.
  * [run] is the clock. It stops while the engine rests. UI thread only.
  */
 @Stable
@@ -101,7 +101,7 @@ internal class BotFaceMotion(
     /** The face leaves the screen for good. */
     fun leave() {
         wish = null
-        arbiter.release(this)
+        arbiter.leave(this)
     }
 
     fun play(move: BotFaceMove) = input { play(move) }
@@ -146,8 +146,10 @@ internal class BotFaceMotion(
     override fun onMotionGranted() {
         val wish = wish ?: return
         val from = shown ?: wish.state
-        val opened = open(rig, seed, wish.sizeDp, from) ?: return
+        val opened = keptEngine(from, wish.sizeDp) ?: open(rig, seed, wish.sizeDp, from) ?: return
         if (from != wish.state) opened.setState(wish.state)
+        // A failed state starts with its shake. This face has done that, so it starts from the end of it.
+        if (wish.state == BotFaceState.FAILED && hasShaken) repeat(SHAKE_STEPS) { opened.advance(LONGEST_STEP_MS) }
         look?.let {
             val leftMs = (it.untilNanos - nanoTime()) / NANOS_PER_MS
             if (leftMs > 0) opened.lookAt(it.x, it.y, leftMs)
@@ -161,10 +163,24 @@ internal class BotFaceMotion(
     }
 
     override fun onMotionTaken() {
-        engine?.close()
+        engine?.let {
+            // Without a size it holds the still picture and forgets the moves it was in.
+            it.setSize(0f)
+            arbiter.keep(BotFaceArbiter.Kept(it, rig, seed, this, if (lastFrame == NEVER) nanoTime() else lastFrame))
+        }
         engine = null
         isHeld = false
         turn = 0
+    }
+
+    /** The engine this bot moved with last. It hears of the time in between and starts from the still picture. */
+    private fun keptEngine(from: BotFaceState, sizeDp: Float): BotFaceEngine? {
+        val kept = arbiter.takeKept(rig, seed) ?: return null
+        return kept.engine.apply {
+            advance((nanoTime() - kept.stoppedNanos).coerceAtLeast(0).toDouble() / NANOS_PER_MS)
+            setState(from)
+            setSize(sizeDp)
+        }
     }
 
     private fun ask() {
@@ -274,6 +290,12 @@ internal class BotFaceMotion(
 
         /** No state rests this long between two moves. */
         private const val SETTLED_MS = 120_000.0
+
+        /** The engine counts at most this much motion in one call. */
+        private const val LONGEST_STEP_MS = 50.0
+
+        /** 3 s, in which a shake is over and the head is at rest. */
+        private const val SHAKE_STEPS = 60
     }
 }
 

@@ -56,11 +56,11 @@ class BotFaceMotionTest {
     @Test fun aNewEngineGivesItsPictureBeforeTheFirstStep() = runTest {
         val motion = motion()
         motion.update(wish())
-        assertEquals(listOf("frame"), engines.live.single().calls)
+        assertEquals(listOf("frame"), engines.moving.single().calls)
         assertEquals(1L, motion.pictures)
         start(motion)
         tick(16_666_667)
-        assertEquals(listOf(0.0), engines.live.single().steps)
+        assertEquals(listOf(0.0), engines.moving.single().steps)
     }
 
     @Test fun everyScreenRateDrawsAtMostTheRateOfTheSize() = runTest {
@@ -75,7 +75,7 @@ class BotFaceMotionTest {
             val period = 1_000_000_000L / hz
             // Two seconds, with frame times that wander by 0.2 ms.
             repeat(hz * 2) { tick(period + if (it % 2 == 0) 200_000 else -200_000) }
-            val perSecond = engines.live.single().steps.size / 2.0
+            val perSecond = engines.moving.single().steps.size / 2.0
             assertEquals("$hz Hz at $sizeDp dp", expected.toDouble(), perSecond, 1.0)
             motion.leave()
             clock?.cancel()
@@ -88,7 +88,7 @@ class BotFaceMotionTest {
         motion.update(wish())
         start(motion)
         tick(16_666_667)
-        val engine = engines.live.single()
+        val engine = engines.moving.single()
         engine.restMs = 1_500.0
         tick(16_666_667)
         val drawn = motion.pictures
@@ -105,7 +105,7 @@ class BotFaceMotionTest {
         motion.update(wish())
         start(motion)
         tick(16_666_667)
-        val engine = engines.live.single()
+        val engine = engines.moving.single()
         engine.restMs = 60_000.0
         tick(16_666_667)
         repeat(30) { tick(16_666_667) }
@@ -116,13 +116,13 @@ class BotFaceMotionTest {
         assertTrue(tick(16_666_667))
     }
 
-    @Test fun losingTheScreenClosesTheEngineAndEndsTheClock() = runTest {
+    @Test fun losingTheScreenStopsTheEngineAndEndsTheClock() = runTest {
         val motion = motion()
         motion.update(wish())
         start(motion)
         tick(16_666_667)
         motion.update(wish(canMove = false))
-        assertTrue(engines.live.isEmpty())
+        assertTrue(engines.moving.isEmpty())
         assertEquals(0, motion.turn)
         tick(16_666_667)
         assertFalse(tick(16_666_667))
@@ -133,15 +133,62 @@ class BotFaceMotionTest {
         val motion = motion()
         motion.update(wish())
         motion.leave()
-        assertTrue(engines.live.isEmpty())
+        assertTrue(engines.unclosed.isEmpty())
         assertEquals(null, arbiter.owner)
+    }
+
+    @Test fun leavingAfterItStoppedClosesTheEngineToo() {
+        val motion = motion()
+        motion.update(wish())
+        motion.update(wish(canMove = false))
+        assertEquals(1, engines.unclosed.size)
+        motion.leave()
+        assertTrue(engines.unclosed.isEmpty())
+    }
+
+    @Test fun aFaceThatComesBackGoesOnWithItsEngineFromTheStillPicture() {
+        val motion = motion()
+        motion.update(wish())
+        val engine = engines.moving.single()
+        motion.update(wish(canMove = false))
+        assertTrue(engines.moving.isEmpty())
+        engine.calls.clear()
+        nanos += 1_000_000_000
+        motion.update(wish())
+        assertEquals(listOf("advance 1000", "state IDLE", "size 96.0", "frame"), engine.calls)
+        assertEquals(1, engines.opened.size)
+    }
+
+    @Test fun anotherPlaceOfTheSameBotGoesOnWithTheEngine() {
+        val row = motion()
+        val header = motion()
+        row.update(wish(BotFaceState.WORKING, 34f, BotFacePlace.LIST))
+        header.update(wish(BotFaceState.WORKING, 34f, BotFacePlace.HEADER))
+        assertEquals(1, engines.opened.size)
+        row.leave()
+        assertEquals("the header still uses it", 1, engines.moving.size)
+        header.leave()
+        assertTrue(engines.unclosed.isEmpty())
+    }
+
+    @Test fun theScreenKeepsOneEngine() {
+        val first = motion("first")
+        val second = motion("second")
+        first.update(wish())
+        first.update(wish(canMove = false))
+        second.update(wish())
+        assertEquals(listOf("second"), engines.unclosed.map { it.seed })
+        second.update(wish(canMove = false))
+        first.update(wish())
+        assertEquals(listOf("first"), engines.unclosed.map { it.seed })
     }
 
     @Test fun manyFacesHaveOneEngine() {
         val faces = List(100) { motion("bot $it") }
         faces.forEach { it.update(wish(sizeDp = 34f, place = BotFacePlace.LIST)) }
-        assertEquals(1, engines.live.size)
-        assertEquals("bot 99", engines.live.single().seed)
+        assertEquals(1, engines.moving.size)
+        assertEquals("bot 99", engines.moving.single().seed)
+        assertEquals(1, engines.unclosed.size)
     }
 
     @Test fun stillPlacesAndSmallFacesNeverMove() {
@@ -156,7 +203,7 @@ class BotFaceMotionTest {
         working.update(wish(BotFaceState.WAITING))
         sleeper.update(wish(BotFaceState.SLEEPING))
         sleeper.update(wish(BotFaceState.WORKING))
-        val engine = engines.live.single()
+        val engine = engines.moving.single()
         assertEquals("sleeper", engine.seed)
         assertEquals(listOf("state WORKING", "frame"), engine.calls)
     }
@@ -166,9 +213,9 @@ class BotFaceMotionTest {
         val idle = motion("idle")
         working.update(wish(BotFaceState.WORKING))
         idle.update(wish(BotFaceState.IDLE))
-        assertEquals("working", engines.live.single().seed)
+        assertEquals("working", engines.moving.single().seed)
         idle.dragStart()
-        val engine = engines.live.single()
+        val engine = engines.moving.single()
         assertEquals("idle", engine.seed)
         assertEquals(listOf("frame", "dragStart"), engine.calls)
     }
@@ -179,16 +226,16 @@ class BotFaceMotionTest {
         working.update(wish(BotFaceState.WORKING))
         idle.update(wish(BotFaceState.IDLE))
         idle.dragStart()
-        engines.live.single().restMs = 60_000.0
+        engines.moving.single().restMs = 60_000.0
         start(idle)
         // A finger that holds still is still a touch.
         repeat(300) { tick(16_666_667) }
-        assertEquals("idle", engines.live.single().seed)
+        assertEquals("idle", engines.moving.single().seed)
         idle.dragEnd()
         repeat(174) { tick(16_666_667) }
-        assertEquals("idle", engines.live.single().seed)
+        assertEquals("idle", engines.moving.single().seed)
         repeat(12) { tick(16_666_667) }
-        assertEquals("working", engines.live.single().seed)
+        assertEquals("working", engines.moving.single().seed)
     }
 
     @Test fun aFailedRowThatScrollsBackDoesNotShakeAgain() = runTest {
@@ -202,16 +249,16 @@ class BotFaceMotionTest {
         val row = motion()
         row.update(failed)
         start(row)
-        engines.live.single().restMs = 3_600_000.0
+        engines.moving.single().restMs = 3_600_000.0
         repeat(4) { tick(16_666_667) }
         val back = scrolledBack(row)
         back.update(failed)
-        assertTrue(engines.live.isEmpty())
+        assertTrue(engines.moving.isEmpty())
         assertFalse("it has no picture of its own yet", back.showsLastPicture)
         // Work since then makes the next failure a new one.
         back.update(wish(BotFaceState.WORKING, 34f, BotFacePlace.LIST))
         back.update(failed)
-        assertEquals(1, engines.live.size)
+        assertEquals(1, engines.moving.size)
     }
 
     private fun row(state: BotFaceState, failedAtMs: Long? = null) = wish(state, 34f, BotFacePlace.LIST, failedAtMs = failedAtMs)
@@ -220,9 +267,9 @@ class BotFaceMotionTest {
     private fun TestScope.shakenRow(failedAtMs: Long): BotFaceMotion = motion().also { row ->
         row.update(row(BotFaceState.FAILED, failedAtMs))
         start(row)
-        engines.live.single().restMs = 3_600_000.0
+        engines.moving.single().restMs = 3_600_000.0
         repeat(4) { tick(16_666_667) }
-        assertTrue(engines.live.isEmpty())
+        assertTrue(engines.moving.isEmpty())
     }
 
     @Test fun aLostConnectionIsNoNewFailure() = runTest {
@@ -231,7 +278,7 @@ class BotFaceMotionTest {
         row.update(row(BotFaceState.CONNECTING))
         assertFalse("the head comes up to connect", row.showsLastPicture)
         row.update(row(BotFaceState.FAILED, 5))
-        assertTrue(engines.live.isEmpty())
+        assertTrue(engines.moving.isEmpty())
         assertFalse("the last picture is the connecting one", row.showsLastPicture)
     }
 
@@ -241,20 +288,20 @@ class BotFaceMotionTest {
         row.leave()
         row.update(row(BotFaceState.IDLE, 5))
         row.update(row(BotFaceState.FAILED, 5))
-        assertTrue(engines.live.isEmpty())
+        assertTrue(engines.moving.isEmpty())
     }
 
     @Test fun aFailureThatHappenedMeanwhileShakes() = runTest {
         val row = shakenRow(failedAtMs = 5)
         row.update(row(BotFaceState.CONNECTING))
         row.update(row(BotFaceState.FAILED, 9))
-        assertEquals(BotFaceState.FAILED, engines.live.single().face)
+        assertEquals(BotFaceState.FAILED, engines.moving.single().face)
     }
 
     @Test fun newsAboutTheSameFailureDoesNotShake() = runTest {
         val row = shakenRow(failedAtMs = 5)
         row.update(row(BotFaceState.FAILED, 7))
-        assertTrue(engines.live.isEmpty())
+        assertTrue(engines.moving.isEmpty())
         assertTrue(row.showsLastPicture)
     }
 
@@ -265,9 +312,9 @@ class BotFaceMotionTest {
         assertFalse(back.showsLastPicture)
         back.tap()
         start(back)
-        engines.live.single().restMs = 3_600_000.0
+        engines.moving.single().restMs = 3_600_000.0
         repeat(200) { tick(16_666_667) }
-        assertTrue(engines.live.isEmpty())
+        assertTrue(engines.moving.isEmpty())
         assertTrue(back.showsLastPicture)
     }
 
@@ -276,14 +323,15 @@ class BotFaceMotionTest {
         motion.update(wish())
         motion.lookAt(0f, -1f, 5_000)
         motion.update(wish(canMove = false))
-        assertTrue(engines.live.isEmpty())
+        assertTrue(engines.moving.isEmpty())
         nanos += 1_000_000_000
         motion.update(wish())
-        assertTrue("look 0.0 -1.0" in engines.live.single().calls)
+        assertTrue("look 0.0 -1.0" in engines.moving.single().calls)
         motion.update(wish(canMove = false))
+        engines.unclosed.single().calls.clear()
         nanos += 5_000_000_000
         motion.update(wish())
-        assertFalse("it is over", "look 0.0 -1.0" in engines.live.single().calls)
+        assertFalse("it is over", "look 0.0 -1.0" in engines.moving.single().calls)
     }
 
     @Test fun aFailedFacePlaysOnceAndGivesTheMotionUp() = runTest {
@@ -291,22 +339,22 @@ class BotFaceMotionTest {
         val failed = motion("failed")
         row.update(wish(BotFaceState.IDLE, 34f, BotFacePlace.LIST))
         failed.update(wish(BotFaceState.FAILED, 34f, BotFacePlace.LIST))
-        assertEquals("failed", engines.live.single().seed)
+        assertEquals("failed", engines.moving.single().seed)
         start(failed)
         repeat(4) { tick(16_666_667) }
-        engines.live.single().restMs = 3_600_000.0
+        engines.moving.single().restMs = 3_600_000.0
         repeat(4) { tick(16_666_667) }
-        assertEquals("row", engines.live.single().seed)
+        assertEquals("row", engines.moving.single().seed)
         assertTrue("the head stays down", failed.hasShaken)
 
         // Coming back on screen is not a new failure.
         row.leave()
         failed.update(wish(BotFaceState.FAILED, 34f, BotFacePlace.LIST, canMove = false))
         failed.update(wish(BotFaceState.FAILED, 34f, BotFacePlace.LIST))
-        assertTrue(engines.live.isEmpty())
+        assertTrue(engines.moving.isEmpty())
         failed.update(wish(BotFaceState.WORKING, 34f, BotFacePlace.LIST))
         assertFalse(failed.hasShaken)
         failed.update(wish(BotFaceState.FAILED, 34f, BotFacePlace.LIST))
-        assertEquals("failed", engines.live.single().seed)
+        assertEquals("failed", engines.moving.single().seed)
     }
 }
