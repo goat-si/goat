@@ -26,12 +26,12 @@ import { writeReleaseChecksums } from "./release-checksums.ts";
 import { writeReleaseDeltas } from "./release-deltas.ts";
 import { desktopFeedExpiresAt, desktopFeedSerial, signDesktopFeed, validateDesktopFeedMinOs, type SignableDesktopFeedManifest } from "./desktop-feed.ts";
 import { checkRegularFile, verifyCuaDriverFiles } from "./cua-artifacts.ts";
-import { type SignedCtx, findAppleDoubleEntries, readXmlDict, runSignedCheck, verifyHostLauncherBundle, verifyTeamCodeSign } from "./verify-mac-signing.ts";
+import { type SignedCtx, findAppleDoubleEntries, readXmlDict, runSignedCheck, verifyHostLauncherBundle, verifyNestedEntitlements, verifyTeamCodeSign } from "./verify-mac-signing.ts";
 import { type AuthenticodeExpectation, checkAuthenticodeScope, parseAuthenticodeScopes, parseTrust } from "./windows-signing.ts";
 import { extractWindowsZip, inspectWindowsZip } from "./windows-zip.ts";
 
 export { parseXmlPlist } from "./release-types.ts";
-export { checkEntitlementsProblems, checkInfoPlistProblems } from "./verify-binary-format.ts";
+export { checkEntitlementsProblems, checkInfoPlistProblems, checkNestedEntitlementsProblems } from "./verify-binary-format.ts";
 
 const REPO_SLUG_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/u;
 const CROSS_TARGETS: ReadonlyArray<{ readonly platform: CrossPlatform; readonly arch: CrossArch }> = [
@@ -114,6 +114,8 @@ async function verifyAppBundle(
     else if (ctx.requireSigning) for (const issue of issues) ctx.problems.push(`${label}: entitlements: ${issue}`);
     else ctx.checks.push(`unsigned/unverified: ${label}: entitlements`);
   }
+
+  await verifyNestedEntitlements(ctx, appPath, infoRes.ok ? infoRes.dict : null, label);
 
   const resBinDir = join(appPath, "Contents", "Resources", "bin");
   try {

@@ -22,7 +22,31 @@ Baseline `goat2` at `3a9bd6149d`. Findings come from reading the source (inferre
 - Plan review round 1 (independent, Opus 5.6 high): GO-WITH-FIXES, no P0, five P1, all accepted.
 - Camera access goes to the main app only. A host that runs as a launchd service is not covered in this PR, because its need is inferred and untested.
 
+## macOS camera boundary
+macOS shows the screen of an iPhone or iPad on USB (iOS and iPadOS 17 to 26) as a camera, so capture needs camera access.
+
+| Question | Answer | Basis |
+|---|---|---|
+| Who captures | A small tool that the phone daemon starts. The daemon is started by `goat2-host` | Read in source |
+| Who macOS asks about, app-started host | The GOAT app. `Host.app` execs `goat2-host` in place and nothing on the way disclaims | Launcher source read, attribution inferred |
+| Who macOS asks about, host run as a service | `goat2-host` itself, which has neither usage text nor entitlement. Not covered here: the panel shows snapshots | Inferred |
+| What the app needs | `NSCameraUsageDescription`, and the camera entitlement where the hardened runtime is on (certificate signing) | Apple documentation |
+| Who else may use the grant | Commands run by terminals and coding agents, as with the microphone. The usage text says so | Same attribution |
+
+- The entitlement is in `entitlements.mac.plist`, for the main executable only. Electron's default helper used the same file and now has its own, without the camera.
+- `verify-electron-fuses.ts` lists every Mach-O file in a built app and refuses the camera key on all but the main executable. The release verifier runs the same list on the signed DMG and ZIP.
+- Without a permission handler, a page in GOAT's own window could open the camera. `appWindowPermissions.ts` refuses that and leaves voice input and tab recording alone.
+- A site in the built-in browser still asks per site. Whether macOS then gives it the camera is untested.
+
 ## Verification Proofs
+macOS camera part:
+- `node --test scripts/verify-electron-fuses.test.ts scripts/release/verify-mac-signing.test.ts scripts/release/verify-mac-nested-entitlements.test.ts scripts/release/verify-release-artifacts.test.ts scripts/release/verify-mac-compile-cache.test.ts` -> 53 passed, 0 failed. One test signs a bundle with `codesign` and reads it back.
+- Electron 45.7.0 with fake capture devices: without the handler a page got audio, video and tab capture. With it, video gave `NotAllowedError`, and audio and tab capture still worked.
+- The new check on an installed, signed Nightly app: 31 files, no issue.
+
+Web part:
+- Device panel, stream client and ticket tests -> 323 passed. `pnpm typecheck`, `check:i18n` (9 languages, 0 missing) and `check:frontend` -> exit 0.
+
 Rust host part, on the branch after merging `goat2` at `090a479ac6`:
 - `cargo test -p goat2-host-device -p goat2-phone` -> 423 and 253 passed, 0 failed, 1 ignored.
 - `cargo clippy -p goat2-host-device -p goat2-phone --all-targets -- -D warnings` -> exit 0.
@@ -34,4 +58,4 @@ NOT RUN: physical iPhone, iPad, Simulator, emulator and ADB devices, the camera 
 ## Open Gaps
 - A stopped hub, daemon or sidecar is logged when the next request notices it, not at the moment it exits.
 - A hung adb can add up to 10 s to one Android listing.
-- Whether macOS charges camera use to the app or to a service-run host is inferred and needs a live check.
+- Whether macOS charges camera use to the app is inferred. It needs a live check with a signed build and an iPhone or iPad on iOS 17 to 26, including whether the first frames are black before the person answers.

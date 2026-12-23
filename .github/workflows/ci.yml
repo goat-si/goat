@@ -1233,7 +1233,7 @@ jobs:
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: pnpm check:ratchets
 
-      # Part 10-01 Desktop binary integrity: 4-plist minimal macOS entitlements (0% disable-library-validation),
+      # Part 10-01 Desktop binary integrity: 5-plist minimal macOS entitlements (0% disable-library-validation),
       # 6 @electron/fuses security locks + Decision B1 RunAsNode, and ASAR integrity verifier (~0.3 s).
       - name: Verify Electron fuses and macOS entitlements (scripts/verify-electron-fuses.ts)
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}

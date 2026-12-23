@@ -1049,9 +1049,9 @@ plist_set NSCalendarsFullAccessUsageDescription "Commands you run in GOAT 2 may 
 plist_set NSCalendarsWriteOnlyAccessUsageDescription "Commands you run in GOAT 2 may need to add events to your calendars." "$INFO"
 plist_set NSMicrophoneUsageDescription "GOAT 2 uses this Mac's microphone for commands run by terminals and coding agents. After you allow access, those commands can record without asking again." "$INFO"
 plist_set LSMinimumSystemVersion "13.5" "$INFO"
-# Lifted from v1 scripts/mac-after-pack.ts:27-32: Electron's default Info.plist declares camera usage,
-# which GOAT never claims (verified by scripts/release/verify-release-artifacts.ts).
-plist "Delete :NSCameraUsageDescription" "$INFO" 2>/dev/null || true
+# macOS shows an iPhone or iPad on USB (iOS and iPadOS 17 to 26) as a camera, and charges the capture tool the host
+# starts to this app. The last sentence is as true here as for the microphone: the grant covers those commands too.
+plist_set NSCameraUsageDescription "GOAT 2 uses camera access to show the screen of an iPhone or iPad connected by USB (iOS or iPadOS 17 to 26). After you allow access, commands run by terminals and coding agents can also use the camera without asking again." "$INFO"
 # Links to the app's own origin (goat2-dev://app/..., goat2-nightly://app/..., or goat2://app/...) open in this app (apps/desktop/src/main.ts).
 plist "Delete :CFBundleURLTypes" "$INFO" 2>/dev/null || true
 plist "Add :CFBundleURLTypes array" "$INFO"
@@ -1173,7 +1173,7 @@ elif [[ $RELEASE_KEY_REQUIRED == 1 ]]; then
   exit 1
 fi
 
-echo "==> Stage 1: macOS pre-signing (@electron/osx-sign + goat2-host, ${SIGN_IDENTITY_ARG:-release Developer ID auto}, 4-plist minimal entitlements)"
+echo "==> Stage 1: macOS pre-signing (@electron/osx-sign + goat2-host, ${SIGN_IDENTITY_ARG:-release Developer ID auto}, 5-plist minimal entitlements)"
 SIGN_APP_ARGS=("$APP")
 if [[ "$SIGN_IDENTITY_ARG" == "-" ]]; then
   SIGN_APP_ARGS+=(--ad-hoc)
@@ -1283,7 +1283,7 @@ for PEN_NAME in ${PEN_BIN:+goat2-pen} ${PEN_RUST_BIN:+goat2-pen-rust}; do
   fi
 done
 
-echo "==> verifying Electron fuses, ASAR integrity, and 4-plist minimal entitlements"
+echo "==> verifying Electron fuses, ASAR integrity, and 5-plist minimal entitlements"
 VERIFY_FUSES_ARGS=(--app "$APP")
 [[ "$GOAT2_DEV_INSPECT" == "1" ]] && VERIFY_FUSES_ARGS+=(--allow-dev-inspect)
 node scripts/verify-electron-fuses.ts "${VERIFY_FUSES_ARGS[@]}"

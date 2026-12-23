@@ -504,16 +504,25 @@ export function checkInfoPlistProblems(
   if (info["GOAT2Dirty"] !== false) problems.push(`GOAT2Dirty must be false (got ${String(info["GOAT2Dirty"])})`);
   const mic = info["NSMicrophoneUsageDescription"];
   if (typeof mic !== "string" || mic.trim().length === 0) problems.push("missing NSMicrophoneUsageDescription");
-  if ("NSCameraUsageDescription" in info) problems.push("declares forbidden NSCameraUsageDescription");
+  const camera = info["NSCameraUsageDescription"];
+  if (typeof camera !== "string" || !/iPhone or iPad/u.test(camera)) {
+    problems.push("NSCameraUsageDescription must say the camera is for the screen of an iPhone or iPad");
+  }
   return problems;
 }
 
+/** The main app executable's entitlements. Every other file in the bundle goes through checkNestedEntitlementsProblems. */
 export function checkEntitlementsProblems(entitlements: Record<string, unknown>): string[] {
   const problems: string[] = [];
   if (entitlements[AUDIO_INPUT_ENT] !== true) problems.push(`missing or false ${AUDIO_INPUT_ENT}`);
-  if (CAMERA_ENT in entitlements) problems.push(`claims forbidden ${CAMERA_ENT}`);
+  if (entitlements[CAMERA_ENT] !== true) problems.push(`missing or false ${CAMERA_ENT}`);
   if (DISABLE_LIB_VAL_ENT in entitlements) problems.push(`claims forbidden ${DISABLE_LIB_VAL_ENT}`);
   return problems;
+}
+
+/** Any signed file inside the app other than its main executable: the camera is not its to claim. */
+export function checkNestedEntitlementsProblems(entitlements: Record<string, unknown>): string[] {
+  return [CAMERA_ENT, DISABLE_LIB_VAL_ENT].filter((key) => key in entitlements).map((key) => `claims forbidden ${key}`);
 }
 
 export function validateMacZipListingEntries(

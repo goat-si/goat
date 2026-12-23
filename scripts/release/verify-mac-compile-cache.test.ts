@@ -87,6 +87,7 @@ function makeInfoPlistXml(version: string, sha: string, bundleId: string, asarHa
   <key>GOAT2Commit</key><string>${sha}</string>
   <key>GOAT2Dirty</key><false/>
   <key>NSMicrophoneUsageDescription</key><string>Mic</string>
+  <key>NSCameraUsageDescription</key><string>Shows the screen of an iPhone or iPad connected by USB.</string>
   ${macAsarIntegrityPlistEntry(asarHash)}
 </dict></plist>`;
 }
@@ -95,6 +96,7 @@ const VALID_ENTITLEMENTS_XML = `<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
   <key>com.apple.security.cs.allow-jit</key><true/>
   <key>com.apple.security.device.audio-input</key><true/>
+  <key>com.apple.security.device.camera</key><true/>
 </dict></plist>`;
 
 async function seedMacDir(dir: string): Promise<void> {
@@ -161,7 +163,7 @@ function mockMacVerifyRunner(cacheMode: "valid" | "missing-chunk" | "stray" | "w
       return { exitCode: 0, stdout: "", stderr: `CodeDirectory v=20500 flags=0x10000(runtime)\nAuthority=Developer ID Application: GOAT Inc. (${GOAT2_APPLE_TEAM_ID})\nTeamIdentifier=${GOAT2_APPLE_TEAM_ID}\n` };
     }
     if (program === "codesign" && args[0] === "-d" && args[1] === "--entitlements") {
-      return { exitCode: 0, stdout: VALID_ENTITLEMENTS_XML, stderr: "" };
+      return { exitCode: 0, stdout: (args.at(-1) ?? "").endsWith(".app") ? VALID_ENTITLEMENTS_XML : "", stderr: "" };
     }
     if (program === "plutil") {
       const plistPath = args[args.length - 1] ?? "";
