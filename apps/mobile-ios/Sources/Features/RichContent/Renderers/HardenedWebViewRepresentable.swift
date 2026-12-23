@@ -23,6 +23,11 @@ final class LiveHtmlWebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDele
     var onMcpAppMessage: ((McpAppBridgeMessage) -> Void)?
     var onProcessTerminated: () -> Void
     var onRuntimeError: ((String) -> Void)?
+    var onSizeRefused: ((RichRustSizeRefusal) -> Void)?
+    /// The shared core's answer for an artifact. It decides on the size; the page itself is put together here.
+    var artifactEnvelope: (String, GoatColorPalette, ColorScheme) -> String? = {
+        RustRichContentBridge.artifactEnvelope(html: $0, palette: $1, colorScheme: $2)
+    }
 
     private var rulesInstalled: Bool = false
     private var rulesFailed: Bool = false
@@ -169,6 +174,12 @@ final class LiveHtmlWebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDele
                     }
                     webView.load(URLRequest(url: uri))
                 } else if isDocument {
+                    // Refused is refused: building the page here anyway would go around the limit.
+                    if let answer = self.artifactEnvelope(capturedFragment, capturedPalette, capturedScheme),
+                       let refusal = RustRichContentBridge.decodeSizeRefusal(answer) {
+                        self.onSizeRefused?(refusal)
+                        return
+                    }
                     let page = LiveHtmlDocumentBuilder.buildArtifactDocument(
                         html: capturedFragment, palette: capturedPalette, colorScheme: capturedScheme
                     )
@@ -435,6 +446,7 @@ struct HardenedWebViewRepresentable: UIViewRepresentable {
     let onMcpAppMessage: ((McpAppBridgeMessage) -> Void)?
     let onProcessTerminated: () -> Void
     var onRuntimeError: ((String) -> Void)? = nil
+    var onSizeRefused: ((RichRustSizeRefusal) -> Void)? = nil
 
     func makeCoordinator() -> LiveHtmlWebViewCoordinator {
         LiveHtmlWebViewCoordinator(
@@ -497,6 +509,7 @@ struct HardenedWebViewRepresentable: UIViewRepresentable {
         coordinator.onMcpAppMessage = onMcpAppMessage
         coordinator.onProcessTerminated = onProcessTerminated
         coordinator.onRuntimeError = onRuntimeError
+        coordinator.onSizeRefused = onSizeRefused
 
         coordinator.sync(
             webView: webView,
@@ -538,6 +551,7 @@ struct HardenedWebViewRepresentable: NSViewRepresentable {
     let onMcpAppMessage: ((McpAppBridgeMessage) -> Void)?
     let onProcessTerminated: () -> Void
     var onRuntimeError: ((String) -> Void)? = nil
+    var onSizeRefused: ((RichRustSizeRefusal) -> Void)? = nil
 
     func makeCoordinator() -> LiveHtmlWebViewCoordinator {
         LiveHtmlWebViewCoordinator(
@@ -592,6 +606,7 @@ struct HardenedWebViewRepresentable: NSViewRepresentable {
         coordinator.onMcpAppMessage = onMcpAppMessage
         coordinator.onProcessTerminated = onProcessTerminated
         coordinator.onRuntimeError = onRuntimeError
+        coordinator.onSizeRefused = onSizeRefused
 
         coordinator.sync(
             webView: webView,

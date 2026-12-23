@@ -68,7 +68,7 @@ final class Build26ArtifactHtmlTests: XCTestCase {
         await viewer.settle()
         XCTAssertNil(viewer.find(WKWebView.self), "half a page must not be shown as the page")
         XCTAssertFalse(viewer.model.showSource)
-        try viewer.clickThroughTheCard { viewer.model.showSource }
+        try viewer.clickDownTheScreen { viewer.model.showSource }
         XCTAssertTrue(viewer.model.showSource)
     }
 
@@ -232,6 +232,45 @@ final class Build26ArtifactHtmlTests: XCTestCase {
         XCTAssertEqual(tail?.lowercased(), GoatColorPalette.light.foreground.hexString.lowercased() + "mine")
     }
 
+    // MARK: - The shared core's limit
+
+    /// The core refuses a text: the page is not built here instead, and the notice stands in its place.
+    func testARefusalOfTheCoreIsNotWorkedAround() async throws {
+        func load(_ answer: String?) async -> (refusal: RichRustSizeRefusal?, loaded: Bool) {
+            var refusal: RichRustSizeRefusal?
+            let coordinator = LiveHtmlWebViewCoordinator(
+                mode: .liveHtml, sourceURL: nil, bridgeSecret: "s3cret", allowedFrameDomains: [], mcpChannel: nil, onHeightChange: { _ in },
+                onReady: {}, onOpenExternalURL: nil, onMcpAppMessage: nil, onProcessTerminated: {})
+            coordinator.onSizeRefused = { refusal = $0 }
+            coordinator.artifactEnvelope = { _, _, _ in answer }
+            coordinator.markContentRulesReadyWithoutNetworkBlock()
+            let web = WKWebView(frame: .zero)
+            coordinator.sync(webView: web, fragment: "<!doctype html><p>x</p>", sourceURL: nil, palette: .light, colorScheme: .light,
+                             mode: .liveHtml, isFinal: true, fullscreen: true, reloadGeneration: 0, isDocument: true)
+            return (refusal, web.isLoading)
+        }
+        let refused = await load(#"{"schemaVersion":1,"ok":false,"error":{"code":"too_large","message":"m","actualBytes":1300000,"maxBytes":1048576}}"#)
+        XCTAssertEqual(refused.refusal, RichRustSizeRefusal(actualBytes: 1_300_000, maxBytes: 1_048_576))
+        XCTAssertFalse(refused.loaded, "no page of our own instead")
+        for answer in [nil, #"{"schemaVersion":1,"ok":true,"data":{"html":"<p>x</p>","csp":""}}"#, #"{"schemaVersion":1,"ok":false,"error":{"code":"invalid_json","message":"m"}}"#] {
+            let taken = await load(answer)
+            XCTAssertNil(taken.refusal)
+            XCTAssertTrue(taken.loaded)
+        }
+    }
+
+    func testARefusalShowsTheNoticeAndItsSource() async throws {
+        let viewer = try await ArtifactViewerHost(html: Self.stickyPage)
+        defer { viewer.close() }
+        let web = try await viewer.webView()
+        let coordinator = try XCTUnwrap(web.navigationDelegate as? LiveHtmlWebViewCoordinator)
+        coordinator.onSizeRefused?(RichRustSizeRefusal(actualBytes: 1_300_000, maxBytes: 1_048_576))
+        await viewer.settle()
+        XCTAssertNil(viewer.find(WKWebView.self))
+        try viewer.clickDownTheScreen { viewer.model.showSource }
+        XCTAssertTrue(viewer.model.showSource)
+    }
+
     // MARK: - Pages
 
     private static func window(_ host: NSView) -> NSWindow {
@@ -261,6 +300,30 @@ final class Build26ArtifactHtmlTests: XCTestCase {
     #endif
 
     // MARK: - Rules
+
+    /// Without the surface the core would keep the limit of a visual in a chat.
+    func testTheCoreIsAskedForAnArtifact() throws {
+        func options(_ json: String?) throws -> [String: Any] {
+            try XCTUnwrap(JSONSerialization.jsonObject(with: Data(XCTUnwrap(json).utf8)) as? [String: Any])
+        }
+        XCTAssertEqual(try options(RustRichContentBridge.artifactOptions(palette: .light, colorScheme: .light))["surface"] as? String, "artifact-document")
+        let inline = RustRichContentBridge.encodeLiveHtmlOptions(
+            mode: .liveHtml, palette: .light, colorScheme: .light, bridgeSecret: "", fontScale: 1, fullscreen: false, compact: false,
+            isFinal: true, includeIsolatedBridgeScript: true)
+        XCTAssertNil(try options(inline)["surface"])
+    }
+
+    func testARefusalIsReadWithItsSizesInEitherPlace() {
+        let sizes = RichRustSizeRefusal(actualBytes: 9, maxBytes: 5)
+        for json in [#"{"schemaVersion":1,"ok":false,"error":{"code":"too_large","message":"m","exceededLimit":true,"actualBytes":9,"maxBytes":5}}"#,
+                     #"{"schemaVersion":1,"ok":false,"exceededLimit":true,"actualBytes":9,"maxBytes":5,"error":{"code":"too_large","message":"m"}}"#] {
+            XCTAssertEqual(RustRichContentBridge.decodeSizeRefusal(json), sizes)
+        }
+        XCTAssertEqual(RustRichContentBridge.decodeSizeRefusal(#"{"schemaVersion":1,"ok":false,"error":{"code":"too_large"}}"#),
+                       RichRustSizeRefusal(actualBytes: nil, maxBytes: nil))
+        XCTAssertNil(RustRichContentBridge.decodeSizeRefusal(#"{"schemaVersion":1,"ok":false,"error":{"code":"invalid_json"}}"#))
+        XCTAssertNil(RustRichContentBridge.decodeSizeRefusal("not json"))
+    }
 
     func testNothingShortensAPage() {
         let html = Self.longText + "<script>tail()</script>"
@@ -382,9 +445,9 @@ private final class ArtifactViewerHost {
         return view.subviews.lazy.compactMap { find(type, in: $0) }.first
     }
 
-    /// Clicks down the content card, above the bottom bar with its own Source button, until `done`.
-    func clickThroughTheCard(until done: () -> Bool) throws {
-        for y in stride(from: CGFloat(110), to: host.bounds.height - 120, by: 12) {
+    /// Clicks down the screen, above the bottom bar with its own Source button, until `done`.
+    func clickDownTheScreen(until done: () -> Bool) throws {
+        for y in stride(from: CGFloat(40), to: host.bounds.height - 120, by: 12) {
             for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
                 window.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(
                     with: type, location: CGPoint(x: 80, y: host.bounds.height - y), modifierFlags: [],

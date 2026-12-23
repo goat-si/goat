@@ -234,6 +234,8 @@ public struct LiveHtmlWebView: View {
     @State private var isReady: Bool = false
     @State private var crashRecovery = LiveHtmlCrashRecovery()
     @State private var runtimeError: String?
+    /// The shared core refused this text as too large.
+    @State private var sizeRefusal: (fragment: String, sizes: RichRustSizeRefusal)?
     @State private var touchGate = LiveHtmlTouchGate()
     @State private var isExpandedSheetPresented = false
     @State private var reloadGeneration: Int = 0
@@ -317,17 +319,22 @@ public struct LiveHtmlWebView: View {
 
     public var body: some View {
         if sourceURL == nil, LiveHtmlOversizeNotice.isOversized(fragment, byteLimit: byteLimit) {
-            oversizeNotice
+            oversizeNotice()
+        } else if let sizeRefusal, sizeRefusal.fragment == fragment {
+            // Found out by a page that already fills the screen, so the notice brings its own margin.
+            oversizeNotice(sizeRefusal.sizes)
+                .padding(16)
+                .frame(maxHeight: .infinity, alignment: .top)
         } else {
             visual
         }
     }
 
     @ViewBuilder
-    private var oversizeNotice: some View {
+    private func oversizeNotice(_ refusal: RichRustSizeRefusal? = nil) -> some View {
         let notice = LiveHtmlOversizeNotice(
             title: displayTitle(locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)),
-            source: fragment, byteLimit: byteLimit, onShowSource: onShowSource
+            source: fragment, bytes: refusal?.actualBytes, byteLimit: refusal?.maxBytes ?? byteLimit, onShowSource: onShowSource
         )
         if chromeStyle == .card, !fullscreen {
             notice
@@ -421,7 +428,8 @@ public struct LiveHtmlWebView: View {
                             runtimeError = message
                         }
                     },
-                    onRuntimeError: { runtimeError = $0 }
+                    onRuntimeError: { runtimeError = $0 },
+                    onSizeRefused: { sizeRefusal = (fragment, $0) }
                 )
                 // Recreate WKWebView + WKWebViewConfiguration whenever mode/sourceURL/reloadGeneration changes
                 // so construction-only rules (static SVG vs interactive vs asset URI vs MCP relay) always match.

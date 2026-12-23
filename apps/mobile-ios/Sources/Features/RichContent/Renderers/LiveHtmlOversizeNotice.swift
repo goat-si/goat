@@ -7,6 +7,8 @@ struct LiveHtmlOversizeNotice: View {
     @Environment(\.locale) private var locale
     let title: String
     let source: String
+    /// The size to name; nil names the size of the source.
+    var bytes: Int?
     let byteLimit: Int
     /// Set where the screen has a source view of its own. Without one the source opens in a sheet.
     let onShowSource: (() -> Void)?
@@ -30,7 +32,7 @@ struct LiveHtmlOversizeNotice: View {
                 Text(ArtifactL10n.string(.previewTooLarge, locale: effectiveLocale))
                     .font(.subheadline.weight(GoatL10n.fontWeight(for: .medium, locale: effectiveLocale)))
                     .foregroundStyle(palette.foreground.color)
-                Text(Self.detail(bytes: source.utf8.count, byteLimit: byteLimit, locale: effectiveLocale))
+                Text(Self.detail(bytes: bytes ?? source.utf8.count, byteLimit: byteLimit, locale: effectiveLocale))
                     .font(.footnote)
                     .foregroundStyle(palette.foregroundMuted.color)
             }
