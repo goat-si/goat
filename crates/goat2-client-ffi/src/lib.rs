@@ -38,6 +38,7 @@ pub mod dpop_signer_ffi;
 mod engine;
 mod error;
 mod fleet_ffi;
+pub mod inbox_requests_ffi;
 mod indexes;
 pub mod internal_delivery_ffi;
 mod listener;
@@ -114,6 +115,7 @@ pub use dpop_signer_ffi::{
 pub use engine::ClientCoreEngine;
 pub use error::ClientCoreError;
 pub use fleet_ffi::*;
+pub use inbox_requests_ffi::*;
 pub use indexes::{CardIndexes, child_list_key};
 pub use listener::{ActivityListener, ChangeListener, ListenerError};
 pub use pen_outbox_ffi::*;

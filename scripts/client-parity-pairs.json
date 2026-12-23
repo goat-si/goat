@@ -673,6 +673,49 @@
       "intentionalDiffs": [
         "Rust also has the phone layout, its pin changes and hidden bots, which only the native apps show (bot-roster-native.json)."
       ]
+    },
+    {
+      "tsPath": "packages/goat2-client/src/testing/inboxFleet.ts",
+      "rustPath": "crates/goat2-client-core/src/inbox_requests/fleet.rs",
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/inbox-requests.json",
+      "goldenSections": [
+        "fleet"
+      ],
+      "intentionalDiffs": [
+        "Rust keeps the lists in a store and reads them from JSON; TypeScript is given the decoded lists.",
+        "Rust also reads an item without the fields that the wire contract requires."
+      ]
+    },
+    {
+      "tsPath": "packages/goat2-client/src/inboxRequests.ts",
+      "rustPath": "crates/goat2-client-core/src/inbox_requests/matcher.rs",
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/inbox-requests.json",
+      "goldenSections": [
+        "requestKind",
+        "ownerOnlyRequest",
+        "matchRequest"
+      ],
+      "intentionalDiffs": [
+        "Rust also folds the open requests out of a thread's log lines; TypeScript has them from deriveThread.ts."
+      ]
+    },
+    {
+      "tsPath": "packages/goat2-client/src/testing/inboxRequestState.ts",
+      "rustPath": "crates/goat2-client-core/src/inbox_requests/actions.rs",
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/inbox-requests.json",
+      "goldenSections": [
+        "availableActions",
+        "actionCommand"
+      ]
+    },
+    {
+      "tsPath": "packages/goat2-client/src/testing/inboxRequestState.ts",
+      "rustPath": "crates/goat2-client-core/src/inbox_requests/state.rs",
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/inbox-requests.json",
+      "goldenSections": [
+        "answerFailure",
+        "transitions"
+      ]
     }
   ],
   "counterpartElsewhere": [
