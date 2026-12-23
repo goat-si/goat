@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use super::actions::{AppFacts, channel_action, reconsent_hash};
-use super::google::{self, Transfer};
+use super::google::{self, Transfers};
 use super::query::{ConnectAppLocalState, ConnectAppsQuery};
 use super::state::{HostState, connector_state, with_local};
 use super::taxonomy;
@@ -77,6 +77,8 @@ pub(super) fn project(
         .collect()
     };
 
+    let unknown = Transfers::default();
+    let google = snapshot.map_or(&unknown, |s| &s.google);
     ConnectAppsProjection {
         machine: snapshot
             .map(|s| ConnectAppsMachine {
@@ -99,6 +101,8 @@ pub(super) fn project(
         categories,
         sections,
         items: shown,
+        google_ai_transfer: google.for_bot(query.bot_id.as_deref()).clone(),
+        google_ai_transfer_per_provider: google.per_provider.clone(),
         skipped_record_count: snapshot.map_or(0, |s| s.skipped),
     }
 }
@@ -216,7 +220,7 @@ fn app_item(
     let transfer = if is_google {
         snapshot.google.for_bot(query.bot_id.as_deref()).clone()
     } else {
-        Transfer::not_google()
+        google::not_google()
     };
     ConnectAppItem {
         id: id.to_owned(),
@@ -252,8 +256,8 @@ fn app_item(
         google_ai_transfer_fingerprint: transfer.fingerprint,
         google_ai_transfer_provider_instance_id: transfer.provider_instance_id,
         google_ai_transfer_reason: transfer.reason,
-        can_attest_paid_gemini_key: transfer.can_attest_paid_key,
-        paid_gemini_key_attested: transfer.paid_key_attested,
+        can_attest_paid_gemini_key: transfer.can_attest_paid_gemini_key,
+        paid_gemini_key_attested: transfer.paid_gemini_key_attested,
         accounts: connector.map(|c| c.accounts.clone()).unwrap_or_default(),
         approval: approval
             .filter(|_| host.state == ConnectAppState::PendingApproval)
@@ -291,7 +295,7 @@ fn channel_item(
     let local: Option<ConnectAppLocalState> = query.local_states.get(&key).copied();
     let (state, state_reason) = with_local(host, local);
     let known = taxonomy::known(platform);
-    let transfer = Transfer::not_google();
+    let transfer = google::not_google();
     ConnectAppItem {
         id: platform.to_owned(),
         kind: ConnectAppKind::Channel,
@@ -322,8 +326,8 @@ fn channel_item(
         google_ai_transfer_fingerprint: transfer.fingerprint,
         google_ai_transfer_provider_instance_id: transfer.provider_instance_id,
         google_ai_transfer_reason: transfer.reason,
-        can_attest_paid_gemini_key: transfer.can_attest_paid_key,
-        paid_gemini_key_attested: transfer.paid_key_attested,
+        can_attest_paid_gemini_key: transfer.can_attest_paid_gemini_key,
+        paid_gemini_key_attested: transfer.paid_gemini_key_attested,
         accounts: Vec::new(),
         approval: None,
         reconsent_surface_hash: None,

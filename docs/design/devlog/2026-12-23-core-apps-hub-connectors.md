@@ -41,6 +41,7 @@ work phase. Done when every check in "Verification Proofs" passes and the review
 | `.../domains/connectors/wire.rs` | Tolerant snapshot reader |
 | `.../domains/connectors/query.rs` | Query reader |
 | `.../domains/connectors/types.rs` | Output types |
+| `.../domains/connectors/google.rs` | Consent rule for Google data and AI models |
 | `.../domains/connectors/state.rs` | State rules |
 | `.../domains/connectors/actions.rs` | Actions and client setup |
 | `.../domains/connectors/taxonomy.rs` | Topic and capability codes for known catalog IDs |
@@ -101,8 +102,25 @@ every list of actions is empty.
 - Recommended uses `recommendedIds` without installed apps. If nothing is left it takes featured apps, then other apps that
   are not installed, six at most.
 - Search ignores case. Every word has to appear in the name, ID, topic, a capability code or a tool the app has shown.
-- `requiresGoogleAiTransferConsent` is true for the six Google Workspace apps in every state, and for a custom server that
-  points at one of their hosts. Requested by the launching thread on 2026-12-23.
+
+### Fields added while the work ran
+
+The launching thread relayed these from the host and Web lanes on 2026-12-23. The host contract did not have them at the
+baseline. All are optional and absent on older hosts.
+
+| Snapshot field | Rule in the core |
+|---|---|
+| `googleAiTransfer` | Consent rule for the computer. Missing, unknown or `none` becomes `personal_plan_confirm`. `commercial_or_api_confirm` and `local_only` count only with `providerId` and `planTier`. `free_gemini_blocked` always stands |
+| `googleAiTransferPerBot` | Used when the query names a `botId`. A bot without an entry follows the computer. An entry that cannot be read becomes `personal_plan_confirm` |
+| `googleAiTransferPerProvider` | Returned by key under the same rules |
+| `canAttestPaidGeminiKey`, `paidGeminiKeyAttested` | The first is true only while the policy is `free_gemini_blocked`. Neither changes the policy |
+| `catalog[].managedOauthClient` | GOAT's own client signs the app in, so no setup is needed |
+| `catalog[].unavailableReason` | No connect or install, never recommended, and no sign-in request before a first sign-in |
+| `ownClientIds` | Connector IDs with a saved client ID, so no setup is needed |
+| `reviewTools` | Returned with `needs_reconsent` |
+
+`requiresGoogleAiTransferConsent` is true for the six Google Workspace apps in every state, and for a custom server that points
+at one of their hosts. `googleAiTransferPolicy` says which consent it is, and is `none` for every other app.
 
 ## Decisions
 

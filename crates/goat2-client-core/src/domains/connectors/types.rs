@@ -1,6 +1,8 @@
 //! What a Connect Apps screen draws. Every value is a code, an ID, a count or a name the host sent. Each app
 //! translates the codes itself, so nothing here is display text.
 
+use std::collections::BTreeMap;
+
 use serde::Serialize;
 
 /// The one state a person sees for an app.
@@ -168,6 +170,23 @@ pub struct GoogleAiTransferFingerprint {
     pub plan_tier: Option<String>,
 }
 
+/// The Google consent rule for one AI provider.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GoogleAiTransferState {
+    pub policy: GoogleAiTransferPolicy,
+    /// `None` when the host names no plan. Then ask every time.
+    pub fingerprint: Option<GoogleAiTransferFingerprint>,
+    /// `providerInstanceId` for the host's paid key route.
+    pub provider_instance_id: Option<String>,
+    /// The host's code for its choice, such as `unknown_provider_or_plan`.
+    pub reason: Option<String>,
+    /// Offer the paid key statement. Only ever true while the policy is `FreeGeminiBlocked`.
+    pub can_attest_paid_gemini_key: bool,
+    /// The host has the statement. The policy alone decides what is allowed.
+    pub paid_gemini_key_attested: bool,
+}
+
 /// What a person has to enter before sign-in can start.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -229,15 +248,11 @@ pub struct ConnectAppItem {
     /// Google Workspace app, in every state.
     pub requires_google_ai_transfer_consent: bool,
     pub google_ai_transfer_policy: GoogleAiTransferPolicy,
-    /// `None` when the host names no plan. Then ask every time.
+    /// The next fields are the parts of [GoogleAiTransferState] for this app.
     pub google_ai_transfer_fingerprint: Option<GoogleAiTransferFingerprint>,
-    /// `providerInstanceId` for the host's paid key route.
     pub google_ai_transfer_provider_instance_id: Option<String>,
-    /// The host's code for its choice, such as `unknown_provider_or_plan`.
     pub google_ai_transfer_reason: Option<String>,
-    /// Offer the paid key statement. Only ever true while the policy is `FreeGeminiBlocked`.
     pub can_attest_paid_gemini_key: bool,
-    /// The host has the statement. The policy alone decides what is allowed.
     pub paid_gemini_key_attested: bool,
     pub accounts: Vec<ConnectAppAccount>,
     pub approval: Option<ConnectAppApproval>,
@@ -333,6 +348,11 @@ pub struct ConnectAppsProjection {
     pub categories: Vec<ConnectAppsCategoryCount>,
     pub sections: Vec<ConnectAppsSection>,
     pub items: Vec<ConnectAppItem>,
+    /// The rule for the bot in the query, or for the computer.
+    pub google_ai_transfer: GoogleAiTransferState,
+    /// Rules of other providers by the host's key, such as `live-voice:openai`. One without an entry follows
+    /// `google_ai_transfer`.
+    pub google_ai_transfer_per_provider: BTreeMap<String, GoogleAiTransferState>,
     /// Records left out because they have no usable ID.
     pub skipped_record_count: usize,
 }

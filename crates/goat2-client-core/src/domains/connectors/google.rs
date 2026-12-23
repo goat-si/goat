@@ -7,7 +7,9 @@ use std::collections::BTreeMap;
 
 use serde_json::{Map, Value};
 
-use super::types::{GoogleAiTransferFingerprint, GoogleAiTransferPolicy as Policy};
+use super::types::{
+    GoogleAiTransferFingerprint, GoogleAiTransferPolicy as Policy, GoogleAiTransferState as State,
+};
 use super::wire::{CatalogEntry, Connector, is_true, string};
 
 /// Longest reason code passed on.
@@ -43,46 +45,34 @@ pub(super) fn is_google_workspace(
         })
 }
 
-/// What one Google Workspace app has to ask.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Transfer {
-    pub policy: Policy,
-    pub fingerprint: Option<GoogleAiTransferFingerprint>,
-    pub provider_instance_id: Option<String>,
-    pub reason: Option<String>,
-    pub can_attest_paid_key: bool,
-    pub paid_key_attested: bool,
-}
-
-impl Transfer {
-    /// The rule for a host that says nothing usable.
-    const fn unknown() -> Self {
-        Self {
-            policy: Policy::PersonalPlanConfirm,
-            fingerprint: None,
-            provider_instance_id: None,
-            reason: None,
-            can_attest_paid_key: false,
-            paid_key_attested: false,
-        }
-    }
-
-    pub const fn not_google() -> Self {
-        let mut transfer = Self::unknown();
-        transfer.policy = Policy::None;
-        transfer
+/// The rule for a host that says nothing usable.
+const fn unknown() -> State {
+    State {
+        policy: Policy::PersonalPlanConfirm,
+        fingerprint: None,
+        provider_instance_id: None,
+        reason: None,
+        can_attest_paid_gemini_key: false,
+        paid_gemini_key_attested: false,
     }
 }
 
-/// The policy for the computer, and for bots that use another provider.
+pub(super) const fn not_google() -> State {
+    let mut state = unknown();
+    state.policy = Policy::None;
+    state
+}
+
+/// The rule for the computer, for bots that use another provider, and for providers outside a bot.
 pub(super) struct Transfers {
-    machine: Transfer,
-    per_bot: BTreeMap<String, Transfer>,
+    machine: State,
+    per_bot: BTreeMap<String, State>,
+    pub per_provider: BTreeMap<String, State>,
 }
 
 impl Transfers {
     /// A bot without an entry of its own follows the computer.
-    pub fn for_bot(&self, bot_id: Option<&str>) -> &Transfer {
+    pub fn for_bot(&self, bot_id: Option<&str>) -> &State {
         bot_id
             .and_then(|id| self.per_bot.get(id))
             .unwrap_or(&self.machine)
@@ -90,22 +80,32 @@ impl Transfers {
 }
 
 pub(super) fn parse(root: &Map<String, Value>) -> Transfers {
-    Transfers {
-        machine: transfer(root.get("googleAiTransfer")),
-        // An entry that cannot be read stays in the map. Following the computer instead could loosen the rule.
-        per_bot: root
-            .get("googleAiTransferPerBot")
+    // An entry that cannot be read stays in its map. Following the computer instead could loosen the rule.
+    let by_key = |key: &str| {
+        root.get(key)
             .and_then(Value::as_object)
             .into_iter()
             .flatten()
-            .map(|(bot, state)| (bot.clone(), transfer(Some(state))))
-            .collect(),
+            .map(|(id, state)| (id.clone(), transfer(Some(state))))
+            .collect()
+    };
+    Transfers {
+        machine: transfer(root.get("googleAiTransfer")),
+        per_bot: by_key("googleAiTransferPerBot"),
+        per_provider: by_key("googleAiTransferPerProvider"),
     }
 }
 
-fn transfer(state: Option<&Value>) -> Transfer {
+/// Without a snapshot nothing is known.
+impl Default for Transfers {
+    fn default() -> Self {
+        parse(&Map::new())
+    }
+}
+
+fn transfer(state: Option<&Value>) -> State {
     let Some(state) = state.and_then(Value::as_object) else {
-        return Transfer::unknown();
+        return unknown();
     };
     let provider_id = string(state, "providerId");
     let plan_tier = string(state, "planTier");
@@ -117,7 +117,7 @@ fn transfer(state: Option<&Value>) -> Transfer {
         _ => Policy::PersonalPlanConfirm,
     };
     let host_fingerprint = string(state, "fingerprint");
-    Transfer {
+    State {
         policy,
         fingerprint: (host_fingerprint.is_some() || plan_known).then(|| {
             GoogleAiTransferFingerprint {
@@ -134,8 +134,8 @@ fn transfer(state: Option<&Value>) -> Transfer {
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
         }),
-        can_attest_paid_key: policy == Policy::FreeGeminiBlocked
+        can_attest_paid_gemini_key: policy == Policy::FreeGeminiBlocked
             && is_true(state, "canAttestPaidGeminiKey"),
-        paid_key_attested: is_true(state, "paidGeminiKeyAttested"),
+        paid_gemini_key_attested: is_true(state, "paidGeminiKeyAttested"),
     }
 }

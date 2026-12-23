@@ -22,7 +22,7 @@ pub use types::{
     ConnectAppKind, ConnectAppSetup, ConnectAppSetupKind, ConnectAppState, ConnectAppStateReason,
     ConnectAppsCategoryCount, ConnectAppsEmptyReason, ConnectAppsMachine, ConnectAppsProjection,
     ConnectAppsSection, ConnectAppsSectionKind, ConnectAppsStatus, ConnectAppsView,
-    GoogleAiTransferFingerprint, GoogleAiTransferPolicy,
+    GoogleAiTransferFingerprint, GoogleAiTransferPolicy, GoogleAiTransferState,
 };
 
 /// Version of the JSON this module returns.
