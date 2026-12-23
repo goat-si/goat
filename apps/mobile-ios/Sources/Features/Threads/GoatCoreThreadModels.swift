@@ -331,6 +331,8 @@ public struct ThreadMessageItem: Identifiable, Sendable, Equatable, Hashable {
     public let scheduledTaskId: String?
     /// Whether this message steered a running turn, or a steer cut this reply off; nil for every other message.
     public let steer: ThreadMessageSteer?
+    /// The thread the host recorded as this input's sender. The message text never supplies it.
+    public var senderThreadID: String?
 
     public init(
         id: String,
@@ -404,7 +406,13 @@ public struct ThreadMessageItem: Identifiable, Sendable, Equatable, Hashable {
             proposedPlan: proposedPlan ?? self.proposedPlan,
             attachments: attachments, inlineAttachmentIDs: inlineAttachmentIDs,
             inputAttribution: inputAttribution, scheduledTaskId: scheduledTaskId, steer: steer ?? self.steer
-        )
+        ).sent(byThread: senderThreadID)
+    }
+
+    func sent(byThread threadID: String?) -> ThreadMessageItem {
+        var copy = self
+        copy.senderThreadID = threadID
+        return copy
     }
 }
 

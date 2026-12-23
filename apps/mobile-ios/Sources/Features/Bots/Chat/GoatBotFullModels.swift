@@ -122,6 +122,8 @@ public enum GoatBotChatRowKind: Sendable, Equatable, Hashable {
     case htmlRender(GoatBotHtmlRenderRef)
     /// The conversation started over here. The row id says who cleared it (SessionClearedDividerRow.tsx).
     case sessionCleared
+    /// What another bot wrote into this chat.
+    case peer(GoatBotPeerUpdate)
 }
 
 public struct GoatBotChatRow: Identifiable, Sendable, Equatable, Hashable {
@@ -243,6 +245,7 @@ public func goatBotFeedItems(_ rows: [GoatBotChatRow], calendar: Calendar) -> [G
         let first = stamp
             || previous.isPersonSide != row.isPersonSide
             || previous.kind == .sessionCleared || row.kind == .sessionCleared
+            || previous.isPeer || row.isPeer
             || !(gap <= GoatBotFeedRules.groupGap)
             || proactiveStart
         breaks.append((stamp, first))
@@ -267,7 +270,7 @@ public func goatBotChatListItems(
     unreadFirstRowID: String? = nil,
     unreadCount: Int = 0
 ) -> [GoatBotChatListItem] {
-    let base = goatBotFeedItems(rows, calendar: calendar)
+    let base = goatBotFeedItems(goatBotFoldingPeerRows(rows), calendar: calendar)
     var out: [GoatBotChatListItem] = []
     out.reserveCapacity(base.count + (unreadFirstRowID != nil && unreadCount > 0 ? 1 : 0))
     for item in base {

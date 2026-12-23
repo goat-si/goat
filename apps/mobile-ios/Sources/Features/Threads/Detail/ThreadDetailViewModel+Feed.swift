@@ -598,7 +598,7 @@ extension ThreadDetailViewModel {
             inlineAttachmentIDs: message.inlineAttachmentIDs,
             inputAttribution: message.inputAttribution,
             scheduledTaskId: message.scheduledTaskId, steer: message.steer
-        )
+        ).sent(byThread: message.senderThreadID)
     }
 
     static func preservingLocalPreviews(

@@ -434,6 +434,6 @@ extension ThreadMessageItem {
             secretRequest: secretRequest, humanHandoff: humanHandoff, usageLimitRecovery: usageLimitRecovery, proposedPlan: proposedPlan,
             attachments: attachments, inlineAttachmentIDs: inlineAttachmentIDs,
             inputAttribution: inputAttribution, scheduledTaskId: scheduledTaskId, steer: steer
-        )
+        ).sent(byThread: senderThreadID)
     }
 }

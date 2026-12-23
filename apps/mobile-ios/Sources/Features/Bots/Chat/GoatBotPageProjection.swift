@@ -13,7 +13,8 @@ enum GoatBotPageProjection {
         activeMarkdownOverride: String?,
         botID: String,
         chatID: String,
-        canOperate: Bool, runningItems: [LiveRunningToolItem] = [], cardRun: GoatBotCardRun? = nil
+        canOperate: Bool, runningItems: [LiveRunningToolItem] = [], cardRun: GoatBotCardRun? = nil,
+        peerBot: (String) -> CrossThreadBot? = { _ in nil }
     ) -> GoatBotChatSnapshot {
         let prepared = preparePage(pageJSON: pageJSON)
         let rawEntries = prepared.entries
@@ -40,6 +41,7 @@ enum GoatBotPageProjection {
         var sawRunLifecycle = false
         var hiddenCompletedIndices: Set<Int> = []
         let approvalCardsByItemID = approvalCards(in: rawEntries)
+        let agentSenders = agentSenders(in: rawEntries)
 
         func isRunAnswered(_ runID: String?) -> Bool {
             guard let runID, knownRunIDs.contains(runID), let wm = runWatermarks[runID] else { return false }
@@ -345,7 +347,12 @@ enum GoatBotPageProjection {
             case "input.accepted":
                 let inputID = nonEmpty(entry["inputId"]) ?? nonEmpty(entry["id"])
                 if let inputID, coveredInputIDs.contains(inputID) || suppressedInputIDs.contains(inputID) || cancelledInputIDs.contains(inputID) { continue }
-                guard isPersonInput(entry) else { continue }
+                guard isPersonInput(entry) else {
+                    if let row = peerRow(entry, sender: inputID.flatMap { agentSenders[$0] }, peerBot: peerBot, edited: inputID.flatMap { editedTextByInputID[$0] }, id: {
+                        uniqueRowID(inputID ?? "in-\(index)", seq: LiveGoatCoreClientProjections.uint64Value(entry["seq"]), index: index)
+                    }, at: resolvedDate) { rows.append(row) }
+                    continue
+                }
                 let rawText = inputID.flatMap({ editedTextByInputID[$0] }) ?? (entry["text"] as? String) ?? ""
                 let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
                 if isBotInternalNoticeText(text) { continue }
@@ -399,9 +406,11 @@ enum GoatBotPageProjection {
                 switch itemType {
                 case "user_message":
                     let msgID = nonEmpty(nested["messageId"]) ?? itemID
-                    if !isPersonInput(nested)
-                        || nonPersonInputIDs.contains(msgID) || nonPersonInputIDs.contains(itemID)
-                        || cancelledInputIDs.contains(msgID) || cancelledInputIDs.contains(itemID) {
+                    if cancelledInputIDs.contains(msgID) || cancelledInputIDs.contains(itemID) { continue }
+                    if !isPersonInput(nested) || nonPersonInputIDs.contains(msgID) || nonPersonInputIDs.contains(itemID) {
+                        if let row = peerRow(nested, sender: agentSenders[msgID] ?? agentSenders[itemID], peerBot: peerBot, edited: editedTextByInputID[msgID], id: {
+                            uniqueRowID(msgID, seq: seq, index: index)
+                        }, at: itemDate) { rows.append(row) }
                         continue
                     }
                     let rawText = editedTextByInputID[msgID] ?? editedTextByInputID[itemID] ?? (nested["text"] as? String) ?? ""
@@ -550,17 +559,7 @@ enum GoatBotPageProjection {
         let hasOpenRun = activeRunID != nil
         if let activeMarkdownOverride, let trimmed = trimmedStreamingOverride, !trimmed.isEmpty,
            !(sawRunLifecycle && !hasOpenRun), !isRunAnswered(activeRunID), !isPlaceholder(trimmed) {
-            let lastBotMatches = rows.last(where: { $0.kind == .bot })?.text
-                .trimmingCharacters(in: .whitespacesAndNewlines) == trimmed
-            if let lastStreamingIdx = rows.lastIndex(where: { $0.kind == .bot && $0.isStreaming }) {
-                rows[lastStreamingIdx].text = activeMarkdownOverride
-            } else if !lastBotMatches {
-                let anchoredDate = rows.last?.createdAt ?? fallbackNow
-                rows.append(GoatBotChatRow(
-                    id: "streaming-tail", kind: .bot, text: activeMarkdownOverride,
-                    createdAt: anchoredDate, isStreaming: true
-                ))
-            }
+            appendStreamingTail(activeMarkdownOverride, trimmed: trimmed, now: fallbackNow, to: &rows)
         }
 
         appendSynthesizedQueuedRows(

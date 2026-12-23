@@ -69,6 +69,8 @@ struct GoatBotChatFeedRows: View {
         switch row.kind {
         case .sessionCleared:
             SessionClearedDividerView(entryID: row.id)
+        case .peer(let update):
+            GoatBotPeerUpdateRowView(row: row, update: update, viewModel: viewModel)
         case .bot:
             GoatBotBotReplyView(
                 row: row,

@@ -16,7 +16,8 @@ extension LiveGoatCoreClient {
         )
         guard !page.lines.isEmpty, let pageJSON = Self.pageJSON(page, chatID: chatID) else { return nil }
         let projected = GoatBotPageProjection.project(
-            pageJSON: pageJSON, activeMarkdownOverride: nil, botID: botID, chatID: chatID, canOperate: false
+            pageJSON: pageJSON, activeMarkdownOverride: nil, botID: botID, chatID: chatID, canOperate: false,
+            peerBot: peerBots(ofBot: botID, environmentID: environmentID)
         )
         guard !projected.rows.isEmpty else { return nil }
         return GoatBotChatSnapshot(

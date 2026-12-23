@@ -361,7 +361,7 @@ extension LiveGoatCoreClient: SentAttachmentLoading {
             inlineAttachmentIDs: message.inlineAttachmentIDs,
             inputAttribution: message.inputAttribution,
             scheduledTaskId: message.scheduledTaskId
-        )
+        ).sent(byThread: message.senderThreadID)
     }
 
     static func isSentAttachmentAssetPath(_ path: String) -> Bool {

@@ -26,6 +26,8 @@ public struct ThreadFeedTurnThreadTarget: Identifiable, Sendable, Equatable, Has
     /// Source tool item ID when output was omitted so `TurnThreadCardsView` can lazily fetch `get_turn_item` for `peerNodeId`/`host`.
     public let pendingSourceItemID: String?
     public let pendingSourceRunID: String?
+    /// What the turn sent there, and the bot it reached.
+    public let sent: CrossThreadSend?
 
     public var id: String {
         "\(machineNodeID ?? machineName ?? ""):\(threadID)"
@@ -34,12 +36,12 @@ public struct ThreadFeedTurnThreadTarget: Identifiable, Sendable, Equatable, Has
     public init(
         threadID: String, title: String? = nil, via: Via = .launch, machineNodeID: String? = nil,
         machineName: String? = nil, modelLabel: String? = nil, placed: Bool = false,
-        pendingSourceItemID: String? = nil, pendingSourceRunID: String? = nil
+        pendingSourceItemID: String? = nil, pendingSourceRunID: String? = nil, sent: CrossThreadSend? = nil
     ) {
         self.threadID = threadID; self.title = title; self.via = via
         self.machineNodeID = machineNodeID; self.machineName = machineName
         self.modelLabel = modelLabel; self.placed = placed
-        self.pendingSourceItemID = pendingSourceItemID; self.pendingSourceRunID = pendingSourceRunID
+        self.pendingSourceItemID = pendingSourceItemID; self.pendingSourceRunID = pendingSourceRunID; self.sent = sent
     }
 }
 
@@ -103,10 +105,16 @@ public enum TurnThreadCardsProjector {
         let host: String? = (via == .send || nodeID != nil) ? (nonEmptyString(first["host"]) ?? nonEmptyString((first["machine"] as? [String: Any])?["name"])) : nil
         let title = (via == .send || threadIDs.count > 1) ? nil : (nonEmptyString(inputObj?["title"]) ?? nonEmptyString(first["title"]))
         let placed = !outputOmitted
+        let rows = records + ((outputMeta?["threads"] as? [[String: Any]]) ?? [])
+        func sent(to threadID: String) -> CrossThreadSend? {
+            guard via == .send else { return nil }
+            return CrossThreadSend.read(record: rows.first { nonEmptyString($0["threadId"]) == threadID } ?? [:], args: inputObj)
+        }
         return threadIDs.map {
             ThreadFeedTurnThreadTarget(
                 threadID: $0, title: title, via: via, machineNodeID: nodeID, machineName: host,
-                modelLabel: nil, placed: placed, pendingSourceItemID: placed ? nil : itemID, pendingSourceRunID: placed ? nil : runID
+                modelLabel: nil, placed: placed, pendingSourceItemID: placed ? nil : itemID, pendingSourceRunID: placed ? nil : runID,
+                sent: sent(to: $0)
             )
         }
     }
@@ -161,7 +169,7 @@ public enum TurnThreadCardsProjector {
         return ThreadFeedTurnThreadTarget(
             threadID: target.threadID, title: target.title ?? nonEmptyString(matched["title"]), via: target.via,
             machineNodeID: nodeID ?? target.machineNodeID, machineName: host ?? target.machineName,
-            modelLabel: target.modelLabel, placed: true, pendingSourceItemID: nil, pendingSourceRunID: nil
+            modelLabel: target.modelLabel, placed: true, pendingSourceItemID: nil, pendingSourceRunID: nil, sent: target.sent
         )
     }
 
@@ -267,7 +275,8 @@ public enum TurnThreadCardsProjector {
             modelLabel: lhs.modelLabel ?? rhs.modelLabel,
             placed: placedBy != nil,
             pendingSourceItemID: pendingItem,
-            pendingSourceRunID: pendingRun
+            pendingSourceRunID: pendingRun,
+            sent: CrossThreadSend.merged(lhs.sent, rhs.sent)
         )
     }
 
@@ -363,8 +372,15 @@ extension ThreadFeedTurnThreadCard {
         ThreadFeedTurnThreadCard(
             threadID: threadID, title: title, childKind: childKind, via: via, hostLabel: hostLabel, nodeID: nodeID,
             modelLabel: modelLabel, status: status, excerpt: excerpt, placed: placed,
-            pendingSourceItemID: pendingSourceItemID, resolvedScopedThreadID: resolvedScopedThreadID
+            pendingSourceItemID: pendingSourceItemID, resolvedScopedThreadID: resolvedScopedThreadID, sent: sent
         )
+    }
+
+    /// How the card names its thread's machine, best first. One nil means the machine of the thread around it.
+    func machineHints(in context: TurnThreadCardsContext) -> [String?] {
+        let named = [nodeID, hostLabel].compactMap(CrossThreadText.trimmed)
+        let here = [context.machineNodeID, context.environmentID, context.machineName].compactMap(CrossThreadText.trimmed)
+        return named.isEmpty || named.contains(where: here.contains) ? [nil] : named
     }
 
     /// The thread a tap opens: the listed one, else where the card's machine and the thread around it place it.
@@ -398,7 +414,7 @@ extension TurnThreadCardsExtractor {
             ThreadFeedTurnThreadCard(
                 threadID: target.threadID, title: target.title, childKind: .subthread,
                 via: target.via == .send ? .send : .launch, hostLabel: target.machineName, nodeID: target.machineNodeID,
-                modelLabel: target.modelLabel, placed: target.placed, pendingSourceItemID: target.pendingSourceItemID
+                modelLabel: target.modelLabel, placed: target.placed, pendingSourceItemID: target.pendingSourceItemID, sent: target.sent
             )
         }
     }

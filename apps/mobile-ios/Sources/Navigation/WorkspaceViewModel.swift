@@ -129,7 +129,7 @@ public final class WorkspaceViewModel {
     public internal(set) var loadPhase: WorkspaceLoadPhase = .idle
     public internal(set) var machines: [MachineSummary] = []
     public internal(set) var activeMachine: MachineSummary?
-    public internal(set) var bots: [BotRosterItem] = []
+    public internal(set) var bots: [BotRosterItem] = [] { didSet { builtBotIndex = nil } }
     public internal(set) var threads: [ThreadSummary] = []
     public internal(set) var inboxItems: [InboxDecisionItem] = []
     public internal(set) var needsYouCount: Int = 0
@@ -187,6 +187,15 @@ public final class WorkspaceViewModel {
     }
 
     internal func invalidateDeliveryThreadIndex() { builtDeliveryThreadIndex = nil }
+    @ObservationIgnored private var builtBotIndex: CrossThreadBotIndex?
+    /// Which bot a thread belongs to. Like `deliveryThreadIndex`, reading it observes nothing.
+    internal var crossThreadBotIndex: CrossThreadBotIndex {
+        if let builtBotIndex { return builtBotIndex }
+        guard let snapshot = _latestSnapshot else { return .empty }
+        let built = CrossThreadBotIndex(bots: snapshot.bots)
+        builtBotIndex = built
+        return built
+    }
     @ObservationIgnored internal var workspaceGeneration: UInt64 = 0
     internal var currentWorkspaceGeneration: UInt64 { workspaceGeneration }
     @ObservationIgnored internal var snapshotCommitGeneration: UInt64 = 0
@@ -504,12 +513,16 @@ public final class WorkspaceViewModel {
             },
             resolveDeliveryThread: { [weak self] targetThreadID, machineHint in
                 guard let self else { return nil }
-                return ThreadDeliveryTargetResolver.resolve(
+                var target = ThreadDeliveryTargetResolver.resolve(
                     threadID: targetThreadID,
                     machine: machineHint,
                     index: self.deliveryThreadIndex,
                     currentEnvironmentID: resolvedMachineID
                 )
+                target?.bot = self.crossThreadBotIndex.bot(
+                    ofThread: targetThreadID, machine: machineHint, currentEnvironmentID: resolvedMachineID, machines: self.deliveryThreadIndex
+                )
+                return target
             }
         )
         created.opening.titleSeed = { [weak self] in self?.threadTitleSeed(threadID: threadID, machineID: resolvedMachineID) }

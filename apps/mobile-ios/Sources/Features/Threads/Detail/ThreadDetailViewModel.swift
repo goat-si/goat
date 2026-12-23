@@ -88,6 +88,7 @@ public final class ThreadDetailViewModel {
     /// Counts detail requests (load, refresh, stop, resume) in the order they start.
     var snapshotRequestCounter: UInt64 = 0
     var feedUpdateGeneration: UInt64 = 0
+    @ObservationIgnored var heldFeedTitles: (key: String, index: CrossThreadTitleIndex)?
     /// The request number of the newest snapshot whose outbox was applied; older snapshots do not replace it.
     var lastAppliedOutboxRequest: UInt64 = 0
     private let fixedPreferences: ComposerPreferences?

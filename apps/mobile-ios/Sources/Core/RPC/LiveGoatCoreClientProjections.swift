@@ -394,7 +394,7 @@ enum LiveGoatCoreClientProjections {
             }
             let latestAnswerExcerpt = BotStatusLine.sanitizedRosterExcerpt(rawExcerpt)
 
-            return BotRosterItem(
+            var item = BotRosterItem(
                 id: profile.id,
                 name: profile.name,
                 roleSummary: profile.roleSummary,
@@ -409,6 +409,8 @@ enum LiveGoatCoreClientProjections {
                 latestAnswerExcerpt: latestAnswerExcerpt,
                 face: profile.face
             )
+            item.chatThreadIDs = profile.openRawThreadIDs
+            return item
         }
     }
 
