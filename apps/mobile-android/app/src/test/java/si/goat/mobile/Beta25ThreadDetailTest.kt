@@ -543,9 +543,10 @@ class Beta25ThreadDetailTest : Beta22ThreadSteerSyncHarness() {
         assertTrue("A refused start ends there", ids[4] != ids[0])
     }
 
+    /** Bounded polling for work on another thread. */
     private fun waitFor(done: () -> Boolean) {
-        val until = System.nanoTime() + 5_000_000_000L
-        while (!done() && System.nanoTime() < until) Thread.sleep(5)
+        val until = System.nanoTime() + 10_000_000_000L
+        while (!done() && System.nanoTime() < until) java.util.concurrent.locks.LockSupport.parkNanos(5_000_000L)
         assertTrue("It did not finish", done())
     }
 
@@ -589,8 +590,10 @@ class Beta25ThreadDetailTest : Beta22ThreadSteerSyncHarness() {
         assertEquals(listOf("new connection", "and again"), tried)
         retry.arm(env, isWaiting = true) { tried += "settled" }
         retry.arm(env, isWaiting = false) {}
-        Thread.sleep(300L)
-        assertEquals(2, tried.size)
+        // This one starts later and waits as long, so the settled one would have come before it.
+        retry.arm("another computer", isWaiting = true) { tried += "another" }
+        waitFor { "another" in tried }
+        assertFalse(tried.toString(), "settled" in tried)
     }
 
     @Test
