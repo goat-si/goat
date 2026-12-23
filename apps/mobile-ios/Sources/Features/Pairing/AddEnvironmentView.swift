@@ -34,14 +34,14 @@ public struct AddEnvironmentView: View {
     public var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                let face = viewModel.isFirstConnection ? room.face : nil
                 VStack(spacing: 0) {
                     if let face { PairingGuideFace(viewModel: viewModel, size: face) }
                     AddEnvironmentContent(viewModel: viewModel, onOpenSettings: openSettings, hasFace: face != nil) { card in
-                        room.measure(
-                            cardEnd: card.maxY + Self.contentTop, width: card.width, text: textSize,
-                            isStart: viewModel.showsOnlyTheStart, isDecided: viewModel.isFirstConnection
-                        )
+                        decide(proxy) {
+                            $0.measure(
+                                .init(end: card.end + Self.contentTop, width: card.width, text: card.text), isDecided: viewModel.isFirstConnection
+                            )
+                        }
                     }
                     .padding(.horizontal, 16)
                     .padding(.top, Self.contentTop)
@@ -52,15 +52,12 @@ public struct AddEnvironmentView: View {
             .background {
                 // The keyboard covers the page and does not make it smaller, so it does not send the face away.
                 Color.clear
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { room.screen = $0 }
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                        decide(proxy) { $0.screen = height }
+                    }
                     .ignoresSafeArea(.keyboard)
             }
             .scrollDismissesKeyboard(.interactively)
-            .onChange(of: viewModel.isFirstConnection ? Greeting(face: room.face, width: room.width, text: room.text) : nil) { old, new in
-                // The page kept its place in the old layout, which can put the face under the top bar.
-                guard old != nil, new?.face != nil, !viewModel.isTyping else { return }
-                proxy.scrollTo(Self.pageAnchor, anchor: .top)
-            }
             .onChange(of: viewModel.scrollRequest) { _, request in
                 guard let request else { return }
                 switch request.target {
@@ -150,8 +147,23 @@ public struct AddEnvironmentView: View {
         }
     }
 
-    /// What the greeting face was decided with.
-    private struct Greeting: Equatable { let face: CGFloat?; let width: CGFloat; let text: DynamicTypeSize? }
+    /// Nil leaves the face out. Large text hides it at once, before the cards have their new places. The card of a link that
+    /// opened the page needs the room until the person answers it.
+    private var face: CGFloat? {
+        viewModel.isFirstConnection && viewModel.incomingLink == nil && !textSize.isAccessibilitySize ? room.face : nil
+    }
+
+    /// Decides the face again. The page kept its place in the old layout, which can put the face under the top bar, so it goes
+    /// back to the top after the new one, but not under a person who types.
+    private func decide(_ proxy: ScrollViewProxy, _ change: (inout PairingGuideFace.Room) -> Void) {
+        var next = room
+        change(&next)
+        guard next != room else { return }
+        let isNews = next.place != room.place || next.face != room.face
+        room = next
+        guard isNews, viewModel.isFirstConnection else { return }
+        Task { if face != nil, !viewModel.isTyping { proxy.scrollTo(Self.pageAnchor, anchor: .top) } }
+    }
 
     private func openSettings() {
         #if canImport(UIKit) && !os(macOS)
@@ -170,32 +182,35 @@ public struct AddEnvironmentView: View {
 /// The screen's sections in RN order. Split from the container so headless renders can draw it without a scroll view.
 struct AddEnvironmentContent: View {
     static let manualAnchor = "pairing-advanced"
-    static let page = "pairing-page"
+    static let ways = "pairing-ways"
     @Environment(\.goatPalette) private var palette
     @Bindable var viewModel: PairingViewModel
     let onOpenSettings: () -> Void
     var hasFace = false
-    /// Where the scan card is on the page.
-    var onScanCard: (CGRect) -> Void = { _ in }
+    /// Where the scan card is below the first way to sign in.
+    var onScanCard: (PairingGuideFace.Place) -> Void = { _ in }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 26) {
             IncomingPenLinkCard(viewModel: viewModel)
             PairingViewCard(viewModel: viewModel, onOpenSettings: onOpenSettings, hasFace: hasFace)
-            if let accountCard = viewModel.accountCard {
-                CloudAccountCardView(viewModel: accountCard, isDisabled: viewModel.accountCardDisabled)
-            }
-            VStack(alignment: .leading, spacing: 8) {
-                PairingScanCard(viewModel: viewModel, onOpenSettings: onOpenSettings, onPlace: onScanCard)
-                hint(viewModel.scanHint)
-                if viewModel.cameraAvailable {
-                    hint(PairingCopy.cameraOnlyOnTap)
+            VStack(alignment: .leading, spacing: 26) {
+                if let accountCard = viewModel.accountCard {
+                    CloudAccountCardView(viewModel: accountCard, isDisabled: viewModel.accountCardDisabled)
                 }
-                hint(PairingCopy.tailscaleNote)
-                if viewModel.showsNoAccountNote {
-                    hint(PairingCopy.noAccountNote)
+                VStack(alignment: .leading, spacing: 8) {
+                    PairingScanCard(viewModel: viewModel, onOpenSettings: onOpenSettings, onPlace: onScanCard)
+                    hint(viewModel.scanHint)
+                    if viewModel.cameraAvailable {
+                        hint(PairingCopy.cameraOnlyOnTap)
+                    }
+                    hint(PairingCopy.tailscaleNote)
+                    if viewModel.showsNoAccountNote {
+                        hint(PairingCopy.noAccountNote)
+                    }
                 }
             }
+            .coordinateSpace(.named(Self.ways))
             PairingNotificationCard(viewModel: viewModel, onOpenSettings: onOpenSettings)
             PairedMachinesSection(viewModel: viewModel)
             if let error = viewModel.errorMessage {
@@ -207,7 +222,6 @@ struct AddEnvironmentContent: View {
             PairingManualSection(viewModel: viewModel)
                 .id(Self.manualAnchor)
         }
-        .coordinateSpace(.named(Self.page))
     }
 
     private func hint(_ text: String) -> some View {

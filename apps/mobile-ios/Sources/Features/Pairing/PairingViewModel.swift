@@ -54,8 +54,14 @@ public final class PairingViewModel: Identifiable {
     var pairedMachinesLoaded = false
     /// No computer was paired when this page opened. It stays so until the page closes, so the first one can be greeted.
     public private(set) var isFirstConnection = false
-    /// A field on the page has the cursor.
-    @ObservationIgnored var isTyping = false
+    enum Field { case code, link }
+    /// The fields of the page that have the cursor.
+    @ObservationIgnored private var typing: Set<Field> = []
+    var isTyping: Bool { !typing.isEmpty }
+
+    func setTyping(_ isTyping: Bool, in field: Field) {
+        if isTyping { typing.insert(field) } else { typing.remove(field) }
+    }
 
     public private(set) var pairingReady = false
     public private(set) var machines: [MachineSummary] = []
@@ -224,6 +230,8 @@ public final class PairingViewModel: Identifiable {
     /// Loads the saved machines and hub; actions stay disabled until both are known (ConnectionsNewRouteScreen.tsx:105-131).
     public func load() async {
         cameraPermission = services.camera.currentStatus()
+        // The card of the link is there before the rest of the page is ready, so nothing moves when the link was read.
+        if route.penDeepLink != nil { incomingLink = .loading }
         machines = (try? await client.loadMachines()) ?? []
         // The greeting face comes with the moment the buttons start to work, so none of them moves under a finger.
         let mayBeFirst = machines.isEmpty && route.routeFor == nil
@@ -249,9 +257,6 @@ public final class PairingViewModel: Identifiable {
     func noteFirstConnection() {
         isFirstConnection = pairingReady && route.routeFor == nil && machines.isEmpty && pairedMachines.isEmpty && pairedMachinesError == nil
     }
-
-    /// No pairing makes the cards above the scan card taller.
-    var showsOnlyTheStart: Bool { displayedPenView == nil && penError == nil }
 
     /// Leaving the screen ends every attempt; a Pen attempt in progress is cancelled (ConnectionsNewRouteScreen.tsx:247-255).
     public func teardown() {

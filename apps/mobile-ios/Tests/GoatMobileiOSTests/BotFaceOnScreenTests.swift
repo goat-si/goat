@@ -358,9 +358,9 @@ final class BotFaceOnScreenTests: XCTestCase {
         static let pro = Phone(name: "17 Pro", size: CGSize(width: 402, height: 874), top: 62, bottom: 34)
     }
 
-    private func pairing(camera: SpyCameraAccess = .init()) -> PairingViewModel {
+    private func pairing(camera: SpyCameraAccess = .init(), link: String? = nil) -> PairingViewModel {
         let model = PairingViewModel(
-            client: SpyPairingClient(), identity: .from(infoDictionary: nil, bundleIdentifier: nil), route: .init(intent: .hub),
+            client: SpyPairingClient(), identity: .from(infoDictionary: nil, bundleIdentifier: nil), route: .init(intent: .hub, penDeepLink: link),
             services: PairingServices(
                 pen: UnattachedPenPairingService(), approvalScan: PairingApprovalScan.notWired, camera: camera,
                 clipboard: SpyClipboard(), hubStore: SpyHubStore(), isNetworkOffline: { false }
@@ -448,6 +448,10 @@ final class BotFaceOnScreenTests: XCTestCase {
             if pairs { model.penView = .code("123456") }
             await pass(0.4)
             XCTAssertEqual(greeting, 96, "Pairs: \(pairs)")
+            screen.text = .xLarge
+            await pass(0.4)
+            XCTAssertNotNil(greeting, "The card with the code does not count. Pairs: \(pairs)")
+            XCTAssertEqual(greeting, 96, "Pairs: \(pairs)")
             screen.text = .accessibility1
             await waitUntilPolled("large text needs the room. Pairs: \(pairs)") { self.greeting == nil }
             screen.text = .large
@@ -455,9 +459,21 @@ final class BotFaceOnScreenTests: XCTestCase {
             hold(.se)
             await waitUntilPolled("the window got smaller. Pairs: \(pairs)") { self.greeting == nil }
             hold(.pro)
-            model.penView = nil
             await waitUntilPolled("there is room again. Pairs: \(pairs)") { self.greeting == 96 }
+            if pairs { model.penView = .paired(machineNodeId: nil) }
+            await waitUntilPolled("it is there for the end. Pairs: \(pairs)") { !pairs || self.moving.first?.state == .finished }
         }
+    }
+
+    /// The card of the link needs the room. The face comes when the person answers it, with the card of the pairing.
+    func testTheGreetingFaceComesAfterTheLinkThatOpenedThePage() async {
+        let model = pairing(link: "x")
+        await open(model, on: .pro)
+        XCTAssertNotNil(model.incomingLink)
+        XCTAssertNil(greeting)
+        model.cancelIncomingLink()
+        model.penView = .dialling(replacing: false)
+        await waitUntilPolled("it connects") { self.greeting == 96 && self.moving.first?.state == .connecting }
     }
 
     func testThePageGoesBackToTheTopWhenTheFaceIsDecidedAgain() async throws {
@@ -465,15 +481,16 @@ final class BotFaceOnScreenTests: XCTestCase {
         await open(model, on: .pro)
         func page() throws -> UIScrollView { try XCTUnwrap(views(UIScrollView.self).max { $0.bounds.height < $1.bounds.height }) }
         func offset() throws -> CGFloat { try page().contentOffset.y + page().adjustedContentInset.top }
-        try page().contentOffset.y += 90
+        // The face stays in sight, because it stands still where nobody sees it.
+        try page().contentOffset.y += 40
         await pass(0.2)
-        XCTAssertEqual(try offset(), 90, accuracy: 1)
-        model.isTyping = true
+        XCTAssertEqual(try offset(), 40, accuracy: 1)
+        model.setTyping(true, in: .link)
         hold(.mini)
         await waitUntilPolled("the face got smaller") { self.greeting == 72 }
         await pass(0.3)
         XCTAssertGreaterThan(try offset(), 20, "Nothing moves under a person who types")
-        model.isTyping = false
+        model.setTyping(false, in: .link)
         hold(.pro)
         await waitUntilPolled("the face got larger") { self.greeting == 96 }
         await waitUntilPolled("the page is at the top") { ((try? offset()) ?? 99) < 1 }

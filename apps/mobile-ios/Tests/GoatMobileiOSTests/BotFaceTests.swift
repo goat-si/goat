@@ -235,10 +235,10 @@ final class BotFaceTests: XCTestCase {
     func testTheGuideLeavesTheScanCardOnTheScreen() {
         func face(_ card: CGFloat, _ text: DynamicTypeSize = .large) -> CGFloat? {
             var room = PairingGuideFace.Room(screen: 700)
-            room.measure(cardEnd: card, width: 360, text: text, isStart: true, isDecided: false)
+            room.measure(.init(end: card, width: 360, text: text), isDecided: false)
             return room.face
         }
-        XCTAssertNil(face(0), "Not measured yet")
+        XCTAssertNil(PairingGuideFace.Room(screen: 700).face, "Not measured yet")
         XCTAssertEqual(face(596), 96)
         XCTAssertEqual(face(597), 72)
         XCTAssertEqual(face(622), 72)
@@ -248,15 +248,25 @@ final class BotFaceTests: XCTestCase {
 
     func testTheGuideStaysWhileTheSignInCardGrows() {
         var room = PairingGuideFace.Room(screen: 700)
-        room.measure(cardEnd: 590, width: 360, text: .large, isStart: true, isDecided: false)
-        room.measure(cardEnd: 680, width: 360, text: .large, isStart: false, isDecided: true)
+        func measure(_ end: CGFloat, width: CGFloat = 360, _ text: DynamicTypeSize = .large) {
+            room.measure(.init(end: end, width: width, text: text), isDecided: room.place != nil)
+        }
+        measure(590)
+        measure(680)
         XCTAssertEqual(room.face, 96, "The sign-in card shows an error")
-        room.measure(cardEnd: 680, width: 360, text: .xxxLarge, isStart: false, isDecided: true)
+        measure(680, .xxxLarge)
         XCTAssertNil(room.face, "The person picked larger text")
-        room.measure(cardEnd: 610, width: 360, text: .xxxLarge, isStart: true, isDecided: true)
-        XCTAssertEqual(room.face, 72, "The error is gone")
-        room.measure(cardEnd: 590, width: 360, text: .xxxLarge, isStart: true, isDecided: true)
-        XCTAssertEqual(room.face, 72, "Nothing new")
+        measure(610, width: 400, .xxxLarge)
+        XCTAssertEqual(room.face, 72, "The page got wider")
+    }
+
+    func testTypingIsKeptForEachField() {
+        let model = pairing()
+        model.setTyping(true, in: .link)
+        model.setTyping(false, in: .code)
+        XCTAssertTrue(model.isTyping, "The code field went away")
+        model.setTyping(false, in: .link)
+        XCTAssertFalse(model.isTyping)
     }
 }
 

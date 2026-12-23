@@ -44,7 +44,7 @@ struct PairingManualSection: View {
                     text: Binding(get: { viewModel.penLinkInput }, set: { viewModel.penLinkChanged($0) }),
                     isURL: true,
                     onSubmit: { Task { await viewModel.submitPenLink() } },
-                    onTyping: { viewModel.isTyping = $0 }
+                    onTyping: { viewModel.setTyping($0, in: .link) }
                 )
             }
             PairingPillButton(title: "Pair with link", tone: .primary, isDisabled: viewModel.penLinkSubmitDisabled) {

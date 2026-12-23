@@ -10,31 +10,29 @@ struct PairingGuideFace: View {
     /// The space above the face. A jump goes a little higher and ends below the title.
     static func top(of size: CGFloat) -> CGFloat { size / 12 }
 
-    /// How large the face can be with the ways to sign in and the whole scan card still on the screen below it. "Paste pairing
-    /// link" may be cut at the edge, which also shows that the page goes on.
-    struct Room {
-        var screen: CGFloat = 0
-        /// Where the scan card ends on the page without the face.
-        private(set) var card: CGFloat = 0
-        private(set) var width: CGFloat = 0
-        private(set) var text: DynamicTypeSize?
-        private var isOfTheStart = false
+    /// Where the scan card is below the first way to sign in, and the text size it was laid out with.
+    struct Place: Equatable {
+        let end, width: CGFloat
+        let text: DynamicTypeSize
+    }
 
-        /// Once the face is decided, only another page width or text size is news, also while the person scans or pairs. A sign-in
-        /// that makes its card taller is not, so nothing jumps meanwhile. A size decided next to a sign-in is decided again when
-        /// that is over.
-        mutating func measure(cardEnd: CGFloat, width: CGFloat, text: DynamicTypeSize, isStart: Bool, isDecided: Bool) {
-            guard width != self.width || text != self.text || isStart && !(isDecided && isOfTheStart) else { return }
-            card = cardEnd
-            self.width = width
-            self.text = text
-            isOfTheStart = isStart
+    /// How large the face can be with the ways to sign in and the whole scan card still on the screen below it. "Paste pairing
+    /// link" may be cut at the edge, which also shows that the page goes on. The cards of a running pairing do not count.
+    struct Room: Equatable {
+        var screen: CGFloat = 0
+        private(set) var place: Place?
+
+        /// Once the face is decided, only another page width or text size is news. A sign-in card that shows an error is not, so
+        /// nothing jumps while the person signs in.
+        mutating func measure(_ place: Place, isDecided: Bool) {
+            guard !isDecided || place.width != self.place?.width || place.text != self.place?.text else { return }
+            self.place = place
         }
 
         /// Nil when no size fits.
         var face: CGFloat? {
-            guard card > 0, text?.isAccessibilitySize != true else { return nil }
-            return PairingGuideFace.sizes.first { card + $0 + PairingGuideFace.top(of: $0) <= screen }
+            guard let place, !place.text.isAccessibilitySize else { return nil }
+            return PairingGuideFace.sizes.first { place.end + $0 + PairingGuideFace.top(of: $0) <= screen }
         }
     }
 
