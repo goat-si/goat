@@ -10,6 +10,7 @@ import AppKit
 /// sandboxed web view (HTML and SVG), native chart, markdown, or source for the other kinds.
 struct ArtifactContentView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.openURL) private var openURL
     let model: ArtifactViewerModel
     let connected: Bool
     let connecting: Bool
@@ -59,7 +60,8 @@ struct ArtifactContentView: View {
                     isFinal: true,
                     chromeStyle: .card,
                     title: title,
-                    slotID: "artifact:" + (model.currentVersion?.versionId ?? model.route.artifactID)
+                    slotID: "artifact:" + (model.currentVersion?.versionId ?? model.route.artifactID),
+                    onOpenExternalURL: { openURL($0) }
                 )
             case .chart:
                 NativeChartCardView(rawJSON: text, title: title, isFinal: true)
@@ -68,6 +70,8 @@ struct ArtifactContentView: View {
                     // RN GoatBotMarkdown with no follow-up, prefill or thread (ArtifactsBrowser.tsx:726-732): cards with
                     // their own intents only; the host's buttons render disabled.
                     .environment(\.genUiHost, GenUiHostActions())
+            case .mermaid:
+                MermaidDiagramView(source: text, slotID: "artifact:" + (model.currentVersion?.versionId ?? model.route.artifactID))
             case .source:
                 ArtifactSourceTextView(text: text, kind: kind, title: title)
             }
@@ -166,6 +170,7 @@ struct ArtifactViewerSheet: View {
                 case .share: shareRows
                 case .more: moreRows
                 case .versions: versionRows
+                case .edit: EmptyView()
                 }
                 if let error = model.actionError {
                     Text(error).foregroundStyle(palette.foreground.color)
@@ -200,6 +205,7 @@ struct ArtifactViewerSheet: View {
         case .share: return GoatL10n.string(.actionShare, locale: effectiveLocale)
         case .more: return "More"
         case .versions: return "Versions"
+        case .edit: return ArtifactL10n.string(.editText, locale: effectiveLocale)
         }
     }
 
@@ -272,6 +278,9 @@ struct ArtifactViewerSheet: View {
             .disabled(!model.writable || busy)
             Button(GoatL10n.string(.actionCancel, locale: effectiveLocale)) { model.confirmDelete = false }
         } else {
+            Button(ArtifactL10n.string(.editText, locale: effectiveLocale)) { model.beginEditing() }
+                .disabled(!model.canEditText)
+                .accessibilityIdentifier("artifact-edit-text")
             Button("Rename") { model.beginRename() }
                 .disabled(!model.writable || busy)
             Button(model.artifact?.starred == true ? "Unstar" : "Star") { Task { await model.performStar() } }

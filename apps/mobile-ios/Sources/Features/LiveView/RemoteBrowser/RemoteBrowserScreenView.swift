@@ -7,6 +7,8 @@ import SwiftUI
 public struct RemoteBrowserScreenView: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.locale) private var locale
+    private var language: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
     @Bindable private var viewModel: RemoteBrowserViewModel
     private let onClose: (() -> Void)?
     private let managesLifecycle: Bool
@@ -70,6 +72,10 @@ public struct RemoteBrowserScreenView: View {
                     }
                     if viewModel.showsTabMenu {
                         tabsMenu
+                    } else if viewModel.canOpenPage, !viewModel.showsOpenPage {
+                        RemoteBrowserIconButton(symbol: "plus", label: RemoteBrowserL10n.string(.newTab, locale: language), floating: true) {
+                            viewModel.requestNewTab()
+                        }
                     }
                 }
             }
@@ -89,6 +95,11 @@ public struct RemoteBrowserScreenView: View {
                 }
             }
             .pickerStyle(.inline)
+            if viewModel.canOpenPage {
+                Button { viewModel.requestNewTab() } label: {
+                    Label(RemoteBrowserL10n.string(.newTab, locale: language), systemImage: "plus")
+                }
+            }
             if viewModel.showsCloseActiveTab {
                 Divider()
                 Button(role: .destructive) {
@@ -156,7 +167,9 @@ public struct RemoteBrowserScreenView: View {
         case let .failed(message):
             statusView(symbol: "exclamationmark.triangle", message: message)
         case .live:
-            if let frame = viewModel.frame, viewModel.unavailableReason == nil {
+            if viewModel.showsOpenPage {
+                openPagePrompt
+            } else if let frame = viewModel.frame, viewModel.unavailableReason == nil {
                 RemoteBrowserViewportView(
                     image: viewModel.frameImage,
                     frameWidth: frame.width,
@@ -174,6 +187,26 @@ public struct RemoteBrowserScreenView: View {
                 loadingIndicator
             }
         }
+    }
+
+    /// The first page of a thread. The address field below takes it.
+    private var openPagePrompt: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "globe")
+                .font(.system(size: 24, weight: .regular))
+                .foregroundStyle(palette.iconMuted.color)
+                .accessibilityHidden(true)
+            Text(RemoteBrowserL10n.string(.openPage, locale: language))
+                .font(.headline)
+                .foregroundStyle(palette.foreground.color)
+            Text(RemoteBrowserL10n.string(.openPageHint, locale: language))
+                .font(.system(size: 15))
+                .foregroundStyle(palette.foregroundMuted.color)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 320)
+        }
+        .padding(.horizontal, 24)
+        .accessibilityElement(children: .combine)
     }
 
     private var loadingIndicator: some View {
