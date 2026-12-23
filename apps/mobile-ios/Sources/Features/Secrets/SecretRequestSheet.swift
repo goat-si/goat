@@ -63,7 +63,7 @@ struct SecretRequestSheet: View {
 
     private var checkedSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            heading(SecretVaultL10n.pick("GOAT이 확인한 정보", "Checked by GOAT"))
+            heading(SecretVaultL10n.pick("GOAT가 확인한 정보", "Checked by GOAT"))
             VStack(alignment: .leading, spacing: 12) {
                 fact(SecretVaultL10n.pick("종류", "Type"), kindName)
                 if let origin = card.siteOrigin { fact(SecretVaultL10n.pick("사이트", "Site"), origin, isCode: true) }
@@ -99,7 +99,8 @@ struct SecretRequestSheet: View {
                 heading(SecretVaultL10n.pick("저장된 항목", "Saved"))
                 ForEach(choices) { choice in
                     row(symbol: "key", title: choice.name, subtitle: [choice.username, choice.origin].compactMap { $0 }.joined(separator: " · ")) {
-                        Task { if await flow.send(choice, seen: route) { dismiss() } }
+                        let seen = route
+                        Task { if await flow.send(choice, seen: seen) { dismiss() } }
                     }
                 }
                 ForEach(ready) { item in
@@ -108,6 +109,7 @@ struct SecretRequestSheet: View {
                         guard !isLocked, viewModel.openSecretRequestIDs.contains(card.decisionID),
                               let value = viewModel.secretStore.readyValue(item.id) else { return }
                         form.wrappedValue.value = value
+                        form.wrappedValue.readyID = item.id
                     }
                 }
             }
@@ -153,7 +155,7 @@ struct SecretRequestSheet: View {
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 12)
-        .background(palette.sheet.color.ignoresSafeArea())
+        .background(palette.card.color.ignoresSafeArea())
         .overlay(alignment: .top) { Rectangle().fill(palette.hairlineColor).frame(height: GoatTokens.Layout.hairlineWidth) }
     }
 
@@ -166,8 +168,9 @@ struct SecretRequestSheet: View {
         let submission = form.wrappedValue.submission(kind)
         // After a failed save, the next tap sends without saving only if the person turned the toggle off.
         let name = savesToVault ? SecretRequestForm.vaultName(for: card.label) : nil
+        let seen = route
         Task {
-            if await flow.send(submission, saveAs: name, seen: route) { dismiss() }
+            if await flow.send(submission, saveAs: name, seen: seen) { dismiss() }
             else if flow.notice == .saveRefused { savesToVault = false }
         }
     }

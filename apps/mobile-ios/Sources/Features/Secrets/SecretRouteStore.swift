@@ -7,7 +7,7 @@ enum SecretRouteState: Sendable, Equatable {
     /// The host does not report connections yet. Input stays usable and the text claims nothing.
     case notReported
     /// A hub could read the value. The person may decide to trust it for this request.
-    case hubUnconfirmed(hub: String?, trusted: Bool)
+    case hubUnconfirmed(hub: String?, id: String, trusted: Bool)
     case reported(SecretIntake)
     /// The check itself failed, so nothing is known. This is not an older host.
     case failed
@@ -23,10 +23,13 @@ enum SecretRouteState: Sendable, Equatable {
         switch self {
         case .checking, .failed, .originMismatch: true
         case .notReported: false
-        case .hubUnconfirmed(_, let trusted): !trusted
+        case .hubUnconfirmed(_, _, let trusted): !trusted
         case .reported(let intake): [.unverified, .directUnpinnedSas].contains(intake.route.tier)
         }
     }
+
+    /// Nobody between this phone and the machine can read the value, as far as the host reported.
+    var isProtected: Bool { tier.map { $0.tone == .neutral } ?? false }
 
     var allowsPhoneVaultSave: Bool {
         if case .reported(let intake) = self { return intake.allowsPhoneVaultSave }
@@ -41,21 +44,24 @@ final class SecretRouteStore {
     static let shared = SecretRouteStore()
 
     private var states: [String: SecretRouteState] = [:]
-    private var answered: [String: (choice: String?, fileTtlSeconds: Int?)] = [:]
+    private struct Answer { let choice: String?, fileTtlSeconds: Int?, isProtected: Bool }
+    private var answered: [String: Answer] = [:]
     @ObservationIgnored private var trustedHubs: Set<String> = []
     @ObservationIgnored private var generations: [String: Int] = [:]
 
     func state(_ key: String) -> SecretRouteState? { states[key] }
 
-    /// "Trust hub and unlock", for this request only.
+    /// "Trust hub and unlock", for this request and this hub only.
     func trustHub(_ key: String) {
-        guard case .hubUnconfirmed(let hub, _)? = states[key] else { return }
-        trustedHubs.insert(key)
-        states[key] = .hubUnconfirmed(hub: hub, trusted: true)
+        guard case .hubUnconfirmed(let hub, let id, _)? = states[key] else { return }
+        trustedHubs.insert("\(key)\n\(id)")
+        states[key] = .hubUnconfirmed(hub: hub, id: id, trusted: true)
     }
 
     /// What this phone knows about an answered request, for its receipt.
-    func recordAnswer(_ requestID: String, choice: String?, fileTtlSeconds: Int?) { answered[requestID] = (choice, fileTtlSeconds) }
+    func recordAnswer(_ requestID: String, choice: String?, fileTtlSeconds: Int?, isProtected: Bool = false) {
+        answered[requestID] = Answer(choice: choice, fileTtlSeconds: fileTtlSeconds, isProtected: isProtected)
+    }
 
     /// What the timeline may say about a finished request. "Entered" needs the host's confirmation.
     func receipt(for card: ThreadSecretRequestCard, machine: String) -> SecretReceiptKind? {
@@ -67,7 +73,7 @@ final class SecretRouteStore {
             if let origin = card.siteOrigin { return .entered(origin: origin) }
         }
         if card.delivery?.lowercased() == "file" { return .fileReadable(ttlSeconds: known?.fileTtlSeconds ?? card.vault?.fileTtlSeconds) }
-        return .delivered(machine: machine, origin: card.siteOrigin)
+        return .delivered(machine: machine, origin: card.siteOrigin, isProtected: known?.isProtected ?? false)
     }
 
     /// `details` is the request's own report. It can only make the result stricter than the connection's.
@@ -82,7 +88,7 @@ final class SecretRouteStore {
         do {
             switch try await load() {
             case .intake(let intake): next = .reported(intake)
-            case .hubUnconfirmed(let hub): next = .hubUnconfirmed(hub: hub, trusted: trustedHubs.contains(key))
+            case .hubUnconfirmed(let hub, let id): next = .hubUnconfirmed(hub: hub, id: id, trusted: trustedHubs.contains("\(key)\n\(id)"))
             case .notReported, nil:
                 if let route = details?.route {
                     next = .reported(SecretIntakeCapability.deliverable(SecretIntake(
@@ -95,6 +101,8 @@ final class SecretRouteStore {
         } catch {
             next = .failed
         }
+        // Typed on a phone, a value always travels. "Only on this device" is not a claim this screen may repeat.
+        if case .reported(let intake) = next, intake.route.tier == .local { next = .notReported }
         if case .reported(let intake) = next, (details?.origins ?? []).union(intake.origin.map { [$0] } ?? []).count > 1 {
             next = .originMismatch
         } else if (details?.origins.count ?? 0) > 1 {
@@ -108,6 +116,6 @@ final class SecretRouteStore {
     func forget(_ key: String) {
         states[key] = nil
         generations[key] = nil
-        trustedHubs.remove(key)
+        trustedHubs = trustedHubs.filter { !$0.hasPrefix("\(key)\n") }
     }
 }

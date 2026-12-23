@@ -5,34 +5,38 @@ enum VaultSaveResult: Sendable, Equatable {
     case saved(id: String, name: String)
     case nameTaken
     case refused
+    /// Nothing was sent, because the checked connection is gone.
+    case routeMoved
     case uncertain
 }
 
+/// The connection that was checked is no longer the one a call would use. Nothing was sent.
+struct SecretRouteMoved: Error {}
+
 /// Vault calls for one request of a thread. They go to the thread's machine, as `answerThreadSecretRequest` does.
 protocol SecretVaultActionsClient: Sendable {
-    func openSecretIntake(threadID: String, requestID: String) async throws -> SecretIntakeReply
-    func answerThreadSecretRequest(threadID: String, requestID: String, choice: VaultChoiceItem) async throws
-    func createVaultSecret(threadID: String, name: String, marker: String, value: SecretBytes) async -> VaultSaveResult
+    func openSecretIntake(threadID: String, requestID: String) async throws -> SecretIntakeCheck
+    func answerThreadSecretRequest(
+        threadID: String, requestID: String, submission: InboxSecretSubmission, expectedKind: InboxSecretRequestKind, pin: SecretRoutePin?
+    ) async throws
+    func answerThreadSecretRequest(threadID: String, requestID: String, choice: VaultChoiceItem, pin: SecretRoutePin?) async throws
+    func createVaultSecret(threadID: String, name: String, marker: String, value: SecretBytes, pin: SecretRoutePin?) async -> VaultSaveResult
     /// The entry that carries `marker`. It throws when the host could not list its entries.
-    func findVaultSecret(threadID: String, marker: String) async throws -> (id: String, name: String)?
+    func findVaultSecret(threadID: String, marker: String, pin: SecretRoutePin?) async throws -> (id: String, name: String)?
 }
 
 extension LiveGoatCoreClient: SecretVaultActionsClient {
-    func openSecretIntake(threadID: String, requestID: String) async throws -> SecretIntakeReply {
+    func openSecretIntake(threadID: String, requestID: String) async throws -> SecretIntakeCheck {
         let target = try resolveReadPageTarget(threadID: threadID, machineID: nil)
-        return try await openIntake(
-            environmentID: target.transportEnvironmentID, threadID: target.wireThreadID, requestID: requestID, machine: target.remoteMachineWire
-        )
-    }
-
-    private func openIntake(environmentID: String, threadID: String, requestID: String, machine: [String: Any]?) async throws -> SecretIntakeReply {
         let method = "open_secret_intake", capability = SecretIntakeCapability.shared
+        let environmentID = target.transportEnvironmentID, machine = target.remoteMachineWire
         // A composite key names a machine behind its hub.
         let relay = TerminalLauncherLogic.parseRemoteMachineKey(environmentID)
         let hubID = relay?.environmentId ?? environmentID
-        let targetID = (machine?["nodeId"] as? String) ?? relay?.nodeId ?? environmentID
+        let targetID = target.remoteMachineNodeID ?? relay?.nodeId ?? environmentID
         let viaHub = machine != nil || relay != nil
-        var payload: [String: Any] = ["threadId": threadID, "requestId": requestID]
+        let pin = SecretRoutePin(environmentID: environmentID, nodeID: target.remoteMachineNodeID, socketID: secretSocketID(environmentID))
+        var payload: [String: Any] = ["threadId": target.wireThreadID, "requestId": requestID]
         if let machine { payload["machine"] = machine }
         let params = LiveGoatCoreClientProjections.encodeJSON(payload)
         // A core that cannot route the call to another machine would report that machine as offline.
@@ -40,17 +44,24 @@ extension LiveGoatCoreClient: SecretVaultActionsClient {
             method, paramsJSON: params, gateFlags: frames.catalog.effectiveRemoteCommandGateFlags(for: hubID)
         )
         guard capability.isAdvertised(by: hubID), canRoute else {
-            return capability.replyWithoutReport(
+            let reply = capability.replyWithoutReport(
                 machineIDs: [targetID] + [frames.catalog.transportEnvironmentID(forLocalNodeID: targetID)].compactMap { $0 },
-                viaHub: viaHub, hub: viaHub ? GoatMachineNameDirectory.shared.name(for: hubID) : nil
+                viaHub: viaHub, hub: viaHub ? GoatMachineNameDirectory.shared.name(for: hubID) : nil, hubID: hubID
             )
+            return SecretIntakeCheck(reply: reply, pin: pin)
         }
         let raw = try await performCanonicalRPCWithStructuredError(
-            environmentID: environmentID, method: method, paramsJSON: params, clientRequestID: UUID().uuidString, timeoutMs: 10_000
+            environmentID: environmentID, method: method, paramsJSON: params, clientRequestID: UUID().uuidString, timeoutMs: 10_000,
+            expectedSocketID: pin.socketID
         )
         let intake = try Self.parseSecretIntake(raw)
         capability.remember(targetID)
-        return .intake(SecretIntakeCapability.deliverable(intake))
+        return SecretIntakeCheck(reply: .intake(SecretIntakeCapability.deliverable(intake, viaHub: viaHub)), pin: pin)
+    }
+
+    private func secretSocketID(_ environmentID: String) -> String? {
+        let hubID = TerminalLauncherLogic.parseRemoteMachineKey(environmentID)?.environmentId
+        return lock.withLock { socketIDByEnv[environmentID] ?? hubID.flatMap { socketIDByEnv[$0] } }
     }
 
     static func parseSecretIntake(_ raw: String?) throws -> SecretIntake {
@@ -66,46 +77,62 @@ extension LiveGoatCoreClient: SecretVaultActionsClient {
                             origin: SecretVaultDetails.canonicalOrigin(intake["origin"] as? String))
     }
 
-    func answerThreadSecretRequest(threadID: String, requestID: String, choice: VaultChoiceItem) async throws {
+    func answerThreadSecretRequest(
+        threadID: String, requestID: String, submission: InboxSecretSubmission, expectedKind: InboxSecretRequestKind, pin: SecretRoutePin?
+    ) async throws {
+        try await sendSecretCall("answer_secret_request", threadID: threadID, fields: [
+            "requestId": requestID, "answer": try Self.encodeThreadSecretRequestAnswer(submission: submission, expectedKind: expectedKind),
+        ], namesThread: true, pin: pin)
+    }
+
+    func answerThreadSecretRequest(threadID: String, requestID: String, choice: VaultChoiceItem, pin: SecretRoutePin?) async throws {
         try await sendSecretCall("answer_secret_request", threadID: threadID, fields: [
             "requestId": requestID, "answer": Self.encodeVaultReferenceAnswer(choice),
-        ], namesThread: true)
+        ], namesThread: true, pin: pin)
     }
 
     static func encodeVaultReferenceAnswer(_ choice: VaultChoiceItem) -> [String: Any] {
         ["type": "reference", "reference": ["provider": choice.provider, "reference": choice.id]]
     }
 
-    func createVaultSecret(threadID: String, name: String, marker: String, value: SecretBytes) async -> VaultSaveResult {
+    /// Reasons with which the host says that it stored nothing. Any other error leaves the outcome open.
+    static let refusedSaveReasons: Set<String> = ["invalid_name", "invalid_request", "resource_exhausted", "not_available"]
+
+    func createVaultSecret(threadID: String, name: String, marker: String, value: SecretBytes, pin: SecretRoutePin?) async -> VaultSaveResult {
         do {
             let raw = try await sendSecretCall("create_secret", threadID: threadID, fields: [
                 "name": name, "scope": "global", "description": marker, "value": value.text,
-            ])
+            ], pin: pin)
             guard let entry = Self.secretEntries(raw).first else { return .uncertain }
             return .saved(id: entry.id, name: entry.name)
         } catch let error as LiveStructuredRPCError {
-            return error.reason == "already_exists" ? .nameTaken : .refused
+            if error.reason == "already_exists" { return .nameTaken }
+            return Self.refusedSaveReasons.contains(error.reason) ? .refused : .uncertain
+        } catch is SecretRouteMoved {
+            return .routeMoved
         } catch {
             return .uncertain
         }
     }
 
-    func findVaultSecret(threadID: String, marker: String) async throws -> (id: String, name: String)? {
-        let raw = try await sendSecretCall("list_secrets", threadID: threadID, fields: [:])
+    func findVaultSecret(threadID: String, marker: String, pin: SecretRoutePin?) async throws -> (id: String, name: String)? {
+        let raw = try await sendSecretCall("list_secrets", threadID: threadID, fields: [:], pin: pin)
         return Self.secretEntries(raw).first { $0.description == marker }.map { ($0.id, $0.name) }
     }
 
     @discardableResult
     private func sendSecretCall(
-        _ method: String, threadID: String, fields: [String: Any], namesThread: Bool = false
+        _ method: String, threadID: String, fields: [String: Any], namesThread: Bool = false, pin: SecretRoutePin?
     ) async throws -> String? {
         let target = try resolveReadPageTarget(threadID: threadID, machineID: nil)
+        if let pin, target.transportEnvironmentID != pin.environmentID || target.remoteMachineNodeID != pin.nodeID
+            || (pin.socketID != nil && secretSocketID(pin.environmentID) != pin.socketID) { throw SecretRouteMoved() }
         var payload = fields
         if namesThread { payload["threadId"] = target.wireThreadID }
         if let machine = target.remoteMachineWire { payload["machine"] = machine }
         return try await performCanonicalRPCWithStructuredError(
             environmentID: target.transportEnvironmentID, method: method,
-            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(payload), clientRequestID: UUID().uuidString
+            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(payload), clientRequestID: UUID().uuidString, expectedSocketID: pin?.socketID
         )
     }
 
@@ -129,22 +156,30 @@ extension CutoverGatedGoatCoreClient: SecretVaultActionsClient {
         return vault
     }
 
-    func openSecretIntake(threadID: String, requestID: String) async throws -> SecretIntakeReply {
-        guard underlying is any SecretVaultActionsClient else { return .notReported }
+    func openSecretIntake(threadID: String, requestID: String) async throws -> SecretIntakeCheck {
+        guard underlying is any SecretVaultActionsClient else { return SecretIntakeCheck(reply: .notReported) }
         return try await vault().openSecretIntake(threadID: threadID, requestID: requestID)
     }
 
-    func answerThreadSecretRequest(threadID: String, requestID: String, choice: VaultChoiceItem) async throws {
-        try await vault().answerThreadSecretRequest(threadID: threadID, requestID: requestID, choice: choice)
+    func answerThreadSecretRequest(
+        threadID: String, requestID: String, submission: InboxSecretSubmission, expectedKind: InboxSecretRequestKind, pin: SecretRoutePin?
+    ) async throws {
+        try await vault().answerThreadSecretRequest(
+            threadID: threadID, requestID: requestID, submission: submission, expectedKind: expectedKind, pin: pin
+        )
     }
 
-    func createVaultSecret(threadID: String, name: String, marker: String, value: SecretBytes) async -> VaultSaveResult {
+    func answerThreadSecretRequest(threadID: String, requestID: String, choice: VaultChoiceItem, pin: SecretRoutePin?) async throws {
+        try await vault().answerThreadSecretRequest(threadID: threadID, requestID: requestID, choice: choice, pin: pin)
+    }
+
+    func createVaultSecret(threadID: String, name: String, marker: String, value: SecretBytes, pin: SecretRoutePin?) async -> VaultSaveResult {
         guard let vault = try? await vault() else { return .refused }
-        return await vault.createVaultSecret(threadID: threadID, name: name, marker: marker, value: value)
+        return await vault.createVaultSecret(threadID: threadID, name: name, marker: marker, value: value, pin: pin)
     }
 
-    func findVaultSecret(threadID: String, marker: String) async throws -> (id: String, name: String)? {
-        try await vault().findVaultSecret(threadID: threadID, marker: marker)
+    func findVaultSecret(threadID: String, marker: String, pin: SecretRoutePin?) async throws -> (id: String, name: String)? {
+        try await vault().findVaultSecret(threadID: threadID, marker: marker, pin: pin)
     }
 }
 
@@ -156,21 +191,29 @@ extension DeferredLiveGoatCoreClient: SecretVaultActionsClient {
         return vault
     }
 
-    func openSecretIntake(threadID: String, requestID: String) async throws -> SecretIntakeReply {
-        guard let vault = resolveForPenPairing() as? any SecretVaultActionsClient else { return .notReported }
+    func openSecretIntake(threadID: String, requestID: String) async throws -> SecretIntakeCheck {
+        guard let vault = resolveForPenPairing() as? any SecretVaultActionsClient else { return SecretIntakeCheck(reply: .notReported) }
         return try await vault.openSecretIntake(threadID: threadID, requestID: requestID)
     }
 
-    func answerThreadSecretRequest(threadID: String, requestID: String, choice: VaultChoiceItem) async throws {
-        try await vault().answerThreadSecretRequest(threadID: threadID, requestID: requestID, choice: choice)
+    func answerThreadSecretRequest(
+        threadID: String, requestID: String, submission: InboxSecretSubmission, expectedKind: InboxSecretRequestKind, pin: SecretRoutePin?
+    ) async throws {
+        try await vault().answerThreadSecretRequest(
+            threadID: threadID, requestID: requestID, submission: submission, expectedKind: expectedKind, pin: pin
+        )
     }
 
-    func createVaultSecret(threadID: String, name: String, marker: String, value: SecretBytes) async -> VaultSaveResult {
+    func answerThreadSecretRequest(threadID: String, requestID: String, choice: VaultChoiceItem, pin: SecretRoutePin?) async throws {
+        try await vault().answerThreadSecretRequest(threadID: threadID, requestID: requestID, choice: choice, pin: pin)
+    }
+
+    func createVaultSecret(threadID: String, name: String, marker: String, value: SecretBytes, pin: SecretRoutePin?) async -> VaultSaveResult {
         guard let vault = try? vault() else { return .refused }
-        return await vault.createVaultSecret(threadID: threadID, name: name, marker: marker, value: value)
+        return await vault.createVaultSecret(threadID: threadID, name: name, marker: marker, value: value, pin: pin)
     }
 
-    func findVaultSecret(threadID: String, marker: String) async throws -> (id: String, name: String)? {
-        try await vault().findVaultSecret(threadID: threadID, marker: marker)
+    func findVaultSecret(threadID: String, marker: String, pin: SecretRoutePin?) async throws -> (id: String, name: String)? {
+        try await vault().findVaultSecret(threadID: threadID, marker: marker, pin: pin)
     }
 }

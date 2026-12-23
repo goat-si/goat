@@ -5,6 +5,16 @@ import Foundation
 extension ThreadDetailViewModel {
     var secretStore: PendingComposerSecretsStore { .shared }
 
+    var rewindSecretScope: String { "\(draftKey)|rewind" }
+
+    /// A queued message as the composer shows it. Its tokens are chips.
+    func queuedEditText(_ text: String) -> String { ThreadUserMessageText.draft(SentSecretReferences.split(text).body) }
+
+    static var chipsNeedMessage: String {
+        SecretVaultL10n.pick("비공개 키는 일반 메시지에만 붙일 수 있어요. 키를 빼거나 따로 보내 주세요.",
+                             "A private key can only go with a normal message. Remove it, or send it separately.")
+    }
+
     /// While a queued message is edited, the chips are the ones it was queued with.
     var composerSecretChips: [PendingComposerSecretChip] {
         editingQueuedEntry == nil ? secretStore.chips(in: draftKey) : []
@@ -14,12 +24,9 @@ extension ThreadDetailViewModel {
     /// It is the draft plus one placeholder per chip. A key never becomes part of it unless the person agreed to exactly this text.
     func preparedSecretText(_ rawDraft: String) -> String? {
         let text = rawDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        if ComposerSecretScanner.containsSecret(text), !ComposerSecretState.shared.takeApproval(for: text, in: draftKey) {
-            ComposerSecretState.shared.warn(draftKey)
-            return nil
-        }
+        guard ComposerSecretState.shared.allowsText(text, in: draftKey) else { return nil }
         if let entry = editingQueuedEntry {
-            return SentSecretReferences.joined(text, trailing: SentSecretReferences.split(entry.text).trailing)
+            return SentSecretReferences.joined(text, trailing: SentSecretReferences.references(in: entry.text, missingFrom: text))
         }
         let chips = secretStore.chips(in: draftKey)
         guard !chips.isEmpty else { return text }
@@ -65,7 +72,10 @@ extension ThreadDetailViewModel {
         guard editingQueuedEntry == nil else { return nil }
         let matches = ComposerSecretScanner.matches(in: text)
         guard !matches.isEmpty else { return nil }
-        if matches.count == 1, let match = matches.first, let request = pasteTargetRequest {
+        // A paste that was only the key leaves nothing to type.
+        let onlyKey = matches.count == 1 && text.trimmingCharacters(in: .whitespacesAndNewlines) == String(text[matches[0].range])
+        if onlyKey, let match = matches.first, let request = pasteTargetRequest,
+           SecretRequestDraftStore.shared.form(scope: draftKey, requestID: request).value.isEmpty {
             var form = SecretRequestDraftStore.shared.form(scope: draftKey, requestID: request)
             form.value = String(text[match.range])
             SecretRequestDraftStore.shared.setForm(form, scope: draftKey, requestID: request)
@@ -73,8 +83,6 @@ extension ThreadDetailViewModel {
             return .attached
         }
         let clean = keepPrivate(text, matches: matches)
-        // A paste that was only the key leaves nothing to type.
-        let onlyKey = matches.count == 1 && text.trimmingCharacters(in: .whitespacesAndNewlines) == String(text[matches[0].range])
         return onlyKey ? .attached : .replace(clean)
     }
 
@@ -95,10 +103,13 @@ extension ThreadDetailViewModel {
 
     // MARK: - Typed keys
 
-    /// "Keep private": the typed key becomes a chip, and the text keeps its name.
+    /// "Keep private": the typed key becomes a chip, and the text keeps its name. A queued message cannot wait with a key.
     func keepTypedSecretsPrivate() {
         ComposerSecretState.shared.dismissWarning(draftKey)
-        guard editingQueuedEntry == nil else { return }
+        guard editingQueuedEntry == nil else {
+            draftText = ComposerSecretScanner.replacingSecrets(in: draftText) { $0.suggestedName }
+            return
+        }
         draftText = keepPrivate(draftText, matches: ComposerSecretScanner.matches(in: draftText))
     }
 

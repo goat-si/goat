@@ -17,14 +17,12 @@ struct SecretRequestDockCard: View {
     private static let visibleChoices = 2
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Image(systemName: "lock").font(.system(size: 14, weight: .medium)).accessibilityHidden(true)
-                Text(card.label).goatScaledFont(size: 16, weight: .semibold).lineLimit(1)
-                Spacer(minLength: 0)
-            }
-            .foregroundStyle(palette.foreground.color)
-            .accessibilityAddTraits(.isHeader)
+        VStack(alignment: .leading, spacing: 7) {
+            Text(card.label)
+                .goatScaledFont(size: 16, weight: .semibold)
+                .lineLimit(1)
+                .foregroundStyle(palette.foreground.color)
+                .accessibilityAddTraits(.isHeader)
             VStack(alignment: .leading, spacing: 2) {
                 Text([card.siteOrigin, machine].compactMap { $0 }.joined(separator: " · "))
                     .goatScaledFont(size: 12, design: .monospaced)
@@ -42,7 +40,8 @@ struct SecretRequestDockCard: View {
                 SecretPillButton(title: SecretVaultL10n.pick("거절", "Decline"), isDisabled: isBusy || !card.canRespond, action: onDecline)
             }
         }
-        .padding(12)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(ThreadRNFeedStyle.cardAlt(for: palette).color))
         .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.hairlineWidth))
@@ -92,7 +91,7 @@ struct SecretRequestDock: View {
     init(viewModel: ThreadDetailViewModel, card: ThreadSecretRequestCard) {
         self.viewModel = viewModel
         self.card = card
-        _flow = State(initialValue: SecretRequestFlow(actions: viewModel.secretActions(for: card)))
+        _flow = State(initialValue: viewModel.secretFlow(for: card))
     }
 
     private var routeKey: String { viewModel.secretRouteKey(card.decisionID) }
@@ -103,17 +102,24 @@ struct SecretRequestDock: View {
             card: card, route: route, machine: viewModel.secretMachineName,
             isBusy: flow.isSending || viewModel.isDecisionBusy(card.decisionID),
             onChoice: { choice in
-                Task { if await !flow.send(choice, seen: route), flow.notice != nil { isSheetPresented = true } }
+                let seen = route
+                Task { if await !flow.send(choice, seen: seen), flow.notice != nil { isSheetPresented = true } }
             },
             onReview: { isSheetPresented = true },
             onDecline: { Task { if await !flow.decline(), flow.notice != nil { isSheetPresented = true } } },
             onTakeOver: takeOver
         )
-        .task(id: card.decisionID) { await viewModel.checkSecretRoute(card) }
+        // A check that failed while the computer was away runs again once it is back.
+        .task(id: "\(card.decisionID)|\(viewModel.isMachineOffline)") { await viewModel.checkSecretRoute(card) }
         .onChange(of: ComposerSecretState.shared.requestedSheet, initial: true) { _, key in
             guard key == routeKey else { return }
             ComposerSecretState.shared.requestedSheet = nil
             isSheetPresented = true
+        }
+        // The sheet goes with its dock, so the thread says why an open form vanished.
+        .onDisappear {
+            guard isSheetPresented, !flow.isAnswered, !viewModel.openSecretRequestIDs.contains(card.decisionID) else { return }
+            viewModel.sendErrorMessage = SecretVaultL10n.notice(.answeredElsewhere)
         }
         .sheet(isPresented: $isSheetPresented, onDismiss: reopenFlow) {
             SecretRequestSheet(viewModel: viewModel, card: card, flow: flow, onTakeOver: takeOver)
@@ -123,7 +129,7 @@ struct SecretRequestDock: View {
     /// Closing the sheet ends its flow: a call in flight may finish, but no answer follows it.
     private func reopenFlow() {
         flow.close()
-        flow = SecretRequestFlow(actions: viewModel.secretActions(for: card))
+        flow = viewModel.secretFlow(for: card)
     }
 
     /// Handing back happens on the live browser screen itself.

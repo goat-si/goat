@@ -37,11 +37,18 @@ value goes, and keeps a key pasted into a message out of the conversation. This 
   Face ID or Touch ID. Nothing calls it yet: sealing starts when the host accepts envelopes, and until then a route behind a
   hub that claims sealing stays locked.
 - The six digit check has no code source on the phone yet, so such a route stays locked and the sheet says why.
+- A value goes over the exact connection that was checked. If the machine is reached another way by then, nothing is sent.
+  Trust in a hub counts for that hub and that request only, and a hub may not call its own hop protected.
+- VITE_ and NEXT_PUBLIC_ variables are public by design and are never treated as keys, even with a private key inside.
+- The new task screen, the bot chat and Edit message ask the same two questions before a key goes out as text. They have no
+  chips, so there the key can only be taken out. No draft file holds a key.
 - Fields for keys leave the content type unset. Only sign-in and one-time code fields name one.
 
 ## Verification
 
 - The scanner's timing test found that KEY=value handling read the rest of the text again for each sign. It now decides on
-  the first 256 bytes of a value, and 8 times the text takes less than 20 times as long for nine repeated patterns.
+  the first 256 bytes of a value.
+- The first code review (Claude Opus 5.6) found three P1s: the new task screen and Edit message sent keys without asking, and
+  trust given to one hub carried over to another. All three and its P2s are fixed with regression tests.
 - A test for a message with only a chip was added after the Android review: the button showed Stop during a run.
 - Results, reviews and checks that were not run are in the pull request.

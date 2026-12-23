@@ -88,7 +88,7 @@ extension ThreadDetailViewModel {
             stashedDraftBeforeQueuedEdit = draftText
         }
         editingQueuedEntry = entry
-        draftText = ThreadUserMessageText.draft(SentSecretReferences.split(entry.text).body)
+        draftText = queuedEditText(entry.text)
         requestComposerFocus()
     }
 
@@ -97,7 +97,7 @@ extension ThreadDetailViewModel {
         editingQueuedEntry = nil
         let stashed = stashedDraftBeforeQueuedEdit
         stashedDraftBeforeQueuedEdit = nil
-        if draftText == ThreadUserMessageText.draft(SentSecretReferences.split(entry.text).body) {
+        if draftText == queuedEditText(entry.text) {
             draftText = stashed ?? ""
         } else {
             addReviewComments(from: stashed ?? "")
@@ -209,6 +209,10 @@ extension ThreadDetailViewModel {
             return false
         }
         if let side = ComposerSideChatCommand.parse(rawDraft) {
+            guard composerSecretChips.isEmpty else {
+                sendErrorMessage = Self.chipsNeedMessage
+                return false
+            }
             await startSideChat(side)
             return false
         }
@@ -355,6 +359,7 @@ extension ThreadDetailViewModel {
         trimmed: String,
         attachments: [ComposerAttachmentItem]
     ) async -> Bool {
+        let secretIDs = outgoingSecretIDs
         isSending = true
         sendErrorMessage = nil
         pinDraftAttachments(attachments)
@@ -373,7 +378,7 @@ extension ThreadDetailViewModel {
             // The outbox entry keeps the files pinned from here (outboxEntries didSet).
             locallyQueuedOutboxEntries.append(LocallyQueuedOutboxEntry(entry: entry, queuedAfter: snapshotRequestCounter))
             outboxEntries.append(entry)
-            secretsHeldBack(outgoingSecretIDs)
+            secretsHeldBack(secretIDs)
             return true
         } catch {
             restoreFailedDraft(rawDraft: rawDraft, attachments: attachments, error: error)

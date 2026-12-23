@@ -105,7 +105,8 @@ struct InboxExpandedBody: View {
                     .goatScaledFont(size: 12)
                     .foregroundStyle(palette.danger.color)
             }
-            if presentation == .row {
+            // A secret's own button opens the thread already.
+            if presentation == .row, item.kind != .secret || routes.answerSecretRequest == nil {
                 // RN secondary text link (InboxTabScreen.tsx:1574-1584); Focus has its own Open thread button.
                 Button(action: onOpenThread) {
                     Text(GoatL10n.string(.threadsOpen, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))

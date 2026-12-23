@@ -257,6 +257,7 @@ public final class ComposerDraftStore: @unchecked Sendable {
     }
 
     public func setDraft(_ text: String, attachments: [ComposerAttachmentItem], for key: String, now: Date = Date(), pruneUnlisted: Bool = true) {
+        let text = ComposerSecretScanner.redactedForStorage(text)
         let (shouldSchedule, pendingCopies, shouldPrune) = lock.withLock { () -> (Bool, [ComposerAttachmentItem], Bool) in
             let awaitsFile = !isHydrated || _hydrationFailed
             if awaitsFile { touchedKeysBeforeHydration.insert(key) }

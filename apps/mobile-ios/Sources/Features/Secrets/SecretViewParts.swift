@@ -36,7 +36,7 @@ struct SecretRouteRow: View {
 
     @ViewBuilder private var action: some View {
         switch state {
-        case .hubUnconfirmed(_, false):
+        case .hubUnconfirmed(_, _, false):
             SecretTextButton(title: SecretVaultL10n.trustHub(), action: onTrustHub)
         case .failed, .reported:
             if state == .failed || state.tier == .unverified {
@@ -125,8 +125,8 @@ enum SecretInputKind {
 
     var keyboard: UIKeyboardType {
         switch self {
-        case .oneTimeCode, .number: .numberPad
-        case .username, .password, .plain: .asciiCapable
+        case .number: .numberPad
+        case .username, .password, .oneTimeCode, .plain: .asciiCapable
         }
     }
     #endif
@@ -146,7 +146,7 @@ struct SecretEntryField: View {
         HStack(spacing: 4) {
             field
                 .textFieldStyle(.plain)
-                .goatScaledFont(size: 16, design: isMasked ? .monospaced : .default)
+                .goatScaledFont(size: 16, design: isMasked && !text.isEmpty ? .monospaced : .default)
                 .monospacedDigit()
                 .foregroundStyle(palette.foreground.color)
                 .autocorrectionDisabled()
@@ -156,7 +156,7 @@ struct SecretEntryField: View {
                     Image(systemName: isRevealed ? "eye.slash" : "eye")
                         .font(.system(size: 14, weight: .medium))
                         .foregroundStyle(palette.iconMuted.color)
-                        .frame(width: 36, height: GoatTokens.Layout.minTouchTarget)
+                        .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -164,13 +164,13 @@ struct SecretEntryField: View {
             }
             if offersPaste {
                 SecretPasteControlView { text = $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                    .frame(width: 40, height: 34)
+                    .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
             }
         }
         .padding(.leading, 14)
-        .padding(.trailing, offersPaste ? 6 : 14)
+        .padding(.trailing, offersPaste ? 3 : 14)
         .frame(minHeight: 50)
-        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(ThreadRNFeedStyle.customAnswerInputBg(for: palette).color))
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(palette.card.color))
         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.hairlineWidth))
         .privacySensitive()
     }

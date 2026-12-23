@@ -8,20 +8,22 @@ struct ComposerSecretChipStrip: View {
 
     var body: some View {
         let chips = viewModel.composerSecretChips
-        let queued = viewModel.editingQueuedEntry.map { SentSecretReferences.names(in: SentSecretReferences.split($0.text).trailing) } ?? []
+        let queued = viewModel.editingQueuedEntry.map { SentSecretReferences.names(in: $0.text) } ?? []
         if !chips.isEmpty || !queued.isEmpty {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
                     ForEach(chips) { chip in
                         HStack(spacing: 0) {
-                            Button { explained = chip.id } label: { SecretLockLabel(name: chip.name) }
+                            Button { explained = chip.id } label: {
+                                SecretLockLabel(name: chip.name).frame(minHeight: GoatTokens.Layout.minTouchTarget).contentShape(Rectangle())
+                            }
                                 .buttonStyle(.plain)
                                 .popover(isPresented: Binding(get: { explained == chip.id }, set: { if !$0 { explained = nil } })) { explanation(chip) }
                             Button { viewModel.secretStore.remove(chip.id, from: viewModel.draftKey) } label: {
                                 Image(systemName: "xmark")
                                     .font(.system(size: 10, weight: .semibold))
                                     .foregroundStyle(palette.iconMuted.color)
-                                    .frame(width: 28, height: GoatTokens.Layout.minTouchTarget)
+                                    .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
@@ -65,26 +67,47 @@ struct ComposerSecretSupport: ViewModifier {
             .sheet(isPresented: Binding(get: { state.addSheetScope == scope }, set: { if !$0 { state.addSheetScope = nil } })) {
                 ComposerAddSecretSheet(store: viewModel.secretStore, scope: scope)
             }
-            .alert(SecretVaultL10n.pasteWarningTitle(), isPresented: shows(.found)) {
-                if viewModel.editingQueuedEntry == nil {
-                    Button(SecretVaultL10n.pick("비공개로 두기", "Keep private")) { viewModel.keepTypedSecretsPrivate() }
-                }
-                Button(SecretVaultL10n.pick("글로 보내기", "Send as text")) { Task { state.askAgain(scope) } }
-                Button(SecretVaultL10n.pick("취소", "Cancel"), role: .cancel) { state.dismissWarning(scope) }
-            } message: { Text(SecretVaultL10n.pasteWarningBody()) }
-            .alert(SecretVaultL10n.pasteConfirmTitle(), isPresented: shows(.confirm)) {
-                Button(SecretVaultL10n.pick("키를 글로 보내기", "Send the key as text"), role: .destructive) {
-                    viewModel.approveTypedSecrets()
-                    onSend()
-                }
-                Button(SecretVaultL10n.pick("취소", "Cancel"), role: .cancel) { state.dismissWarning(scope) }
-            } message: { Text(SecretVaultL10n.pasteConfirmBody()) }
+            .modifier(SecretTextWarning(
+                scope: scope, keepsPrivate: viewModel.editingQueuedEntry == nil, text: { viewModel.draftText },
+                onHide: { viewModel.keepTypedSecretsPrivate() }, onSend: onSend
+            ))
             .onAppear { viewModel.enterSecretScope() }
             .onDisappear { viewModel.leaveSecretScope() }
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active { viewModel.enterSecretScope() } else if phase == .background { viewModel.leaveSecretScope() }
             }
             .onChange(of: viewModel.openSecretRequestIDs) { _, open in SecretRequestDraftStore.shared.keepOnly(open, in: scope) }
+    }
+}
+
+/// The two steps before a key goes out as text. Every composer uses this one.
+struct SecretTextWarning: ViewModifier {
+    let scope: String
+    /// Whether the key can stay on this phone as a chip. Composers without chips can only take it out of the text.
+    var keepsPrivate = false
+    let text: () -> String
+    let onHide: () -> Void
+    let onSend: () -> Void
+
+    private var state: ComposerSecretState { .shared }
+
+    func body(content: Content) -> some View {
+        content
+            .alert(SecretVaultL10n.pasteWarningTitle(), isPresented: shows(.found)) {
+                Button(keepsPrivate ? SecretVaultL10n.pick("비공개로 두기", "Keep private") : SecretVaultL10n.pick("키 지우기", "Remove the key")) {
+                    state.dismissWarning(scope)
+                    onHide()
+                }
+                Button(SecretVaultL10n.pick("글로 보내기", "Send as text")) { Task { state.askAgain(scope) } }
+                Button(SecretVaultL10n.pick("취소", "Cancel"), role: .cancel) { state.dismissWarning(scope) }
+            } message: { Text(SecretVaultL10n.pasteWarningBody(keepsPrivate: keepsPrivate)) }
+            .alert(SecretVaultL10n.pasteConfirmTitle(), isPresented: shows(.confirm)) {
+                Button(SecretVaultL10n.pick("키를 글로 보내기", "Send the key as text"), role: .destructive) {
+                    state.approve(text().trimmingCharacters(in: .whitespacesAndNewlines), in: scope)
+                    onSend()
+                }
+                Button(SecretVaultL10n.pick("취소", "Cancel"), role: .cancel) { state.dismissWarning(scope) }
+            } message: { Text(SecretVaultL10n.pasteConfirmBody()) }
     }
 
     private func shows(_ step: ComposerSecretState.Warning) -> Binding<Bool> {

@@ -6,6 +6,13 @@ enum SecretVaultL10n {
         GoatL10n.isKoreanLocale(locale) ? ko : en
     }
 
+    /// The Korean particle after a name: 맥북과, 스튜디오와. Latin names keep the shared text's form.
+    static func particle(_ name: String, _ afterVowel: String, _ afterConsonant: String) -> String {
+        guard let last = name.unicodeScalars.last?.value else { return afterVowel }
+        let endsInConsonant = (0xAC00...0xD7A3).contains(last) ? (last - 0xAC00) % 28 != 0 : [48, 49, 51, 54, 55, 56].contains(last)
+        return name + (endsInConsonant ? afterConsonant : afterVowel)
+    }
+
     // MARK: Route
 
     struct RouteCopy: Equatable { let badge: String; let detail: String? }
@@ -20,17 +27,17 @@ enum SecretVaultL10n {
             copy("이 기기 안에서만 처리돼요", "Processed on this device only",
                  "외부 네트워크를 거치지 않고 이 기기 내부에서만 처리돼요.", "It never leaves this device.")
         case .directEncrypted:
-            copy("\(machine)와 암호화해 직접 연결됨", "Encrypted direct to \(machine)",
-                 "중계 서버 없이 \(machine)와 직접 암호화 연결되어 있어요.", "Connected to \(machine) with no relay in between.")
+            copy("\(particle(machine, "와", "과")) 암호화해 직접 연결됨", "Encrypted direct to \(machine)",
+                 "중계 서버 없이 \(particle(machine, "와", "과")) 직접 암호화 연결되어 있어요.", "Connected to \(machine) with no relay in between.")
         case .penRelaySealed:
             copy("\(machine)만 열 수 있어요 · 중계 경유", "Sealed for \(machine) · via relay",
                  "GOAT 중계 서버를 지나지만 일회용 봉투로 잠겨 \(machine)만 열 수 있어요. 서버는 연결 시각, IP, 패딩된 크기만 볼 수 있어요.",
                  "It passes a GOAT relay, sealed so that only \(machine) can open it. The relay sees the time, IP address and padded size.")
         case .hubForwardedSealed:
-            copy("\(hub)는 전달만 하고 \(machine)만 열어요", "Forwarded via \(hub) · sealed for \(machine)",
-                 "\(hub)는 암호화된 봉투를 전달할 뿐 내용을 열 수 없어요.", "\(capitalized(hub)) passes on a sealed envelope and cannot open it.")
+            copy("\(particle(hub, "는", "은")) 전달만 하고 \(machine)만 열어요", "Forwarded via \(hub) · sealed for \(machine)",
+                 "\(particle(hub, "는", "은")) 암호화된 봉투를 전달할 뿐 내용을 열 수 없어요.", "\(capitalized(hub)) passes on a sealed envelope and cannot open it.")
         case .hubWebRelayed:
-            copy("\(hub)를 신뢰할 때만 입력하세요", "Only enter if you trust \(hub)",
+            copy("\(particle(hub, "를", "을")) 신뢰할 때만 입력하세요", "Only enter if you trust \(hub)",
                  "이 웹 화면을 제공한 \(hub)도 신뢰할 수 있는 경우에만 입력하세요.", "\(capitalized(hub)) serves this page and could read what you enter.")
         case .directUnpinnedSas:
             copy("6자리 안전 번호 확인 필요", "Verify 6-digit safety code",
@@ -48,7 +55,7 @@ enum SecretVaultL10n {
             RouteCopy(badge: pick("연결을 확인하는 중", "Checking the connection", locale), detail: nil)
         case .notReported:
             RouteCopy(badge: pick("연결 보안 정보를 호스트가 보고하지 않았어요", "Connection details not reported by host", locale), detail: nil)
-        case .hubUnconfirmed(let hub, let trusted):
+        case .hubUnconfirmed(let hub, _, let trusted):
             RouteCopy(
                 badge: trusted
                     ? route(.hubWebRelayed, machine: machine, hub: hub, locale: locale).badge
@@ -102,9 +109,11 @@ enum SecretVaultL10n {
 
     static func receipt(_ kind: SecretReceiptKind, locale: Locale = GoatL10n.activeLocale) -> String {
         switch kind {
-        case .delivered(let machine, let origin?):
+        case .delivered(let machine, let origin?, false):
+            pick("\(origin)에 쓸 수 있도록 \(machine)에 전달했어요.", "Delivered to \(machine) for \(origin).", locale)
+        case .delivered(let machine, let origin?, true):
             pick("\(origin)에 쓸 수 있도록 \(machine)에 안전하게 전달했어요.", "Delivered securely to \(machine) for \(origin).", locale)
-        case .delivered(let machine, nil):
+        case .delivered(let machine, nil, _):
             pick("\(machine)에 전달했어요.", "Delivered to \(machine).", locale)
         case .entered(let origin):
             pick("\(origin)에 입력했어요. GOAT에 보관한 값은 지웠어요.", "Entered on \(origin). The temporary value was erased.", locale)
@@ -125,7 +134,7 @@ enum SecretVaultL10n {
         switch notice {
         case .routeChanged: pick("연결 보호 수준이 바뀌어 전송을 멈췄어요. 다시 확인해 주세요.", "Connection protection changed, so sending stopped. Review and confirm again.", locale)
         case .routeLocked: pick("안전한 연결을 확인할 때까지 보낼 수 없어요.", "Nothing can be sent until the connection is verified.", locale)
-        case .answeredElsewhere: pick("이 요청은 이미 끝났어요. 아무것도 보내지 않았어요.", "This request is already closed. Nothing more was sent.", locale)
+        case .answeredElsewhere: pick("이 요청은 이미 끝났어요. 더 보낸 것은 없어요.", "This request is already closed. Nothing more was sent.", locale)
         case .sendFailed: pick("전달됐는지 확인하지 못했어요. 입력한 값은 그대로 있으니 다시 시도해 주세요.", "Delivery could not be confirmed. Your entry is still here, so you can try again.", locale)
         case .saveRefused: pick("금고에 저장하지 못했어요. 저장하지 않고 한 번만 보낼 수 있어요.", "It could not be saved to the vault. You can still send it once.", locale)
         case .saveUncertain: pick("금고에 저장됐는지 확인하지 못했어요. 다시 확인하거나 저장 없이 한 번만 보내세요.", "The vault save could not be confirmed. Check again, or send it once without saving.", locale)
@@ -135,8 +144,11 @@ enum SecretVaultL10n {
     // MARK: Paste warning and privacy
 
     static func pasteWarningTitle(_ locale: Locale = GoatL10n.activeLocale) -> String { pick("메시지에 키가 들어 있어요", "This message contains a key", locale) }
-    static func pasteWarningBody(_ locale: Locale = GoatL10n.activeLocale) -> String {
-        pick("그대로 보내면 AI와 대화 기록에 키가 남아요. 비공개로 두면 이름만 보내요.", "Sent as text, the key reaches the AI and stays in the conversation. Kept private, only its name is sent.", locale)
+    static func pasteWarningBody(keepsPrivate: Bool = true, _ locale: Locale = GoatL10n.activeLocale) -> String {
+        guard keepsPrivate else {
+            return pick("그대로 보내면 AI와 대화 기록에 키가 남아요. 지우면 글에는 이름만 남아요.", "Sent as text, the key reaches the AI and stays in the conversation. Removing it leaves only its name.", locale)
+        }
+        return pick("그대로 보내면 AI와 대화 기록에 키가 남아요. 비공개로 두면 이름만 보내요.", "Sent as text, the key reaches the AI and stays in the conversation. Kept private, only its name is sent.", locale)
     }
     static func pasteConfirmTitle(_ locale: Locale = GoatL10n.activeLocale) -> String { pick("키를 글로 보낼까요?", "Send the key as text?", locale) }
     static func pasteConfirmBody(_ locale: Locale = GoatL10n.activeLocale) -> String {

@@ -18,7 +18,7 @@ final class ComposerSecretScannerTests: XCTestCase {
             ("google-aq-key", "GOOGLE_API_KEY", "AQ." + body(20)), ("google-oauth-token", "GOOGLE_OAUTH_TOKEN", "ya29.a0." + body(20)),
             ("slack-token", "SLACK_TOKEN", "xoxb-" + body(10)), ("goat-mcp-token", "GOAT_MCP_TOKEN", "goat_mcp_" + body(20)),
             ("goat-share-token", "GOAT_SHARE_TOKEN", "g2s1." + body(6) + "." + body(6)), ("aws-access-key", "AWS_ACCESS_KEY", "AKIA" + upper),
-            ("stripe-key", "STRIPE_KEY", "sk_live_" + body(20)), ("huggingface-token", "HF_TOKEN", "hf_" + body(20)),
+            ("goat-public-webhook-token", "GOAT_WEBHOOK_TOKEN", "whpub_" + body(20)), ("stripe-key", "STRIPE_KEY", "sk_live_" + body(20)), ("huggingface-token", "HF_TOKEN", "hf_" + body(20)),
             ("npm-token", "NPM_TOKEN", "npm_" + body(20)), ("pypi-token", "PYPI_TOKEN", "pypi-" + body(20)),
             ("groq-api-key", "GROQ_API_KEY", "gsk_" + body(20)), ("perplexity-api-key", "PERPLEXITY_API_KEY", "pplx-" + body(20)),
             ("linear-api-key", "LINEAR_API_KEY", "lin_api_" + body(20)), ("jwt", "JWT_TOKEN", "eyJ" + body(8) + "." + body(8) + "." + body(8)),
@@ -84,6 +84,23 @@ final class ComposerSecretScannerTests: XCTestCase {
         XCTAssertEqual(ComposerSecretScanner.matches(in: "VITE_A_KEY=\(key)\nB_KEY=\(key)").map(\.suggestedName), ["B_KEY"])
     }
 
+    func testPasswordsInAddressesAndJSON() {
+        let address = "postgres://app:" + body(9) + "@db.example.com/main"
+        XCTAssertEqual(ComposerSecretScanner.replacingSecrets(in: address) { $0.suggestedName }, "postgres://app:URL_PASSWORD@db.example.com/main")
+        let pair = #"{"apiKey": "\#(body(12))", "count": 3}"#
+        XCTAssertEqual(ComposerSecretScanner.replacingSecrets(in: pair) { $0.suggestedName }, #"{"apiKey": "apiKey", "count": 3}"#)
+        for text in ["https://a.com:8080/x@y", "https://a.com/a:b@c", "ssh://git@github.com/x", "postgres://app:$PASS@db", #"{"token": 3}"#,
+                     #"{"apiKey": "<your key here>"}"#, #"{"title": "a long title 123"}"#, "12:30 회의"] {
+            XCTAssertFalse(ComposerSecretScanner.containsSecret(text), text)
+        }
+    }
+
+    func testOrdinaryWordsStayInSavedDrafts() {
+        for text in ["npm_config_registry", "hf_transformers", "pypi-publish", "sk-loading"] {
+            XCTAssertEqual(ComposerSecretScanner.redactedForStorage(text), text)
+        }
+    }
+
     func testAKeyIsNeverUsedAsAName() {
         let key = "sk-" + body(20), other = "ghp_" + body(20)
         let found = ComposerSecretScanner.matches(in: "\(other)=\(key)")
@@ -125,7 +142,7 @@ final class ComposerSecretScannerTests: XCTestCase {
     }
 
     func testTimeGrowsWithTheTextOnly() {
-        let patterns = ["sk-a ", "eyJaaaaa.", "-----BEGIN PRIVATE" + " KEY-----\nAAAA\n", "a=", "token=", "API_KEY = ", "Bearer ", "xoxb-", "ya29.a."]
+        let patterns = ["sk-a ", "eyJaaaaa.", "-----BEGIN PRIVATE" + " KEY-----\nAAAA\n", "a=", "token=", "API_KEY = ", "Bearer ", "xoxb-", "ya29.a.", "a://a:", "\"token\":\"a", "https://"]
         for pattern in patterns {
             func best(_ size: Int) -> Double {
                 let text = String(repeating: pattern, count: size / pattern.utf8.count)
@@ -135,8 +152,9 @@ final class ComposerSecretScannerTests: XCTestCase {
                     return Double((ContinuousClock.now - start).components.attoseconds) / 1e18 + Double((ContinuousClock.now - start).components.seconds)
                 }.min() ?? 0
             }
-            let small = best(8 * 1024), large = best(64 * 1024)
-            XCTAssertLessThan(large, max(small, 0.001) * 20, pattern)
+            // 16 times the text: about 16 times the time, where a rescan would take 256 times. The rest is room for a busy machine.
+            let small = best(4 * 1024), large = best(64 * 1024)
+            XCTAssertLessThan(large, max(small, 0.0002) * 64, pattern)
         }
     }
 }

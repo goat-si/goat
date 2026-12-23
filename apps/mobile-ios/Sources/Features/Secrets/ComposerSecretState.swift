@@ -31,6 +31,13 @@ final class ComposerSecretState {
         warnings[scope] = nil
     }
 
+    /// True when the text holds no key, or the person agreed to send exactly this text. Otherwise the warning opens.
+    func allowsText(_ text: String, in scope: String) -> Bool {
+        guard ComposerSecretScanner.containsSecret(text), !takeApproval(for: text, in: scope) else { return true }
+        warn(scope)
+        return false
+    }
+
     /// Uses the approval up.
     func takeApproval(for text: String, in scope: String) -> Bool { approved.removeValue(forKey: scope)?.text == text }
 }

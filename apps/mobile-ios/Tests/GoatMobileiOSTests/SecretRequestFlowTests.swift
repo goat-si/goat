@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import GoatMobileiOSCore
 
@@ -32,19 +33,24 @@ final class SecretRequestFlowTests: XCTestCase {
         var routeGate: Gate?
         var createGate: Gate?
 
+        let ledger = SecretSaveLedger()
+        var pin: SecretRoutePin?
+        var usedPins: [SecretRoutePin?] = []
+
         func flow() -> SecretRequestFlow {
             SecretRequestFlow(actions: SecretRequestActions(
-                checkRoute: { await self.routeGate?.pass(); return self.route },
-                answer: { if let error = self.answerError { throw error }; self.answers.append($0) },
-                answerChoice: { if let error = self.answerError { throw error }; self.choices.append($0) },
-                create: { name, _, _ in
+                checkRoute: { await self.routeGate?.pass(); return SecretRouteCheck(state: self.route, pin: self.pin) },
+                answer: { self.usedPins.append($1); if let error = self.answerError { throw error }; self.answers.append($0) },
+                answerChoice: { self.usedPins.append($1); if let error = self.answerError { throw error }; self.choices.append($0) },
+                create: { name, _, _, pin in
+                    self.usedPins.append(pin)
                     self.created.append(name)
                     await self.createGate?.pass()
                     return self.createResults.isEmpty ? .refused : self.createResults.removeFirst()
                 },
-                find: { _ in self.finds += 1; return self.found },
+                find: { _, _ in self.finds += 1; return self.found },
                 isStillOpen: { self.isOpen }
-            ))
+            ), key: "r", ledger: ledger)
         }
     }
 
@@ -52,6 +58,21 @@ final class SecretRequestFlowTests: XCTestCase {
 
     private func reported(_ tier: SecretRouteTrustTier, save: Bool = false, machine: String = "mac") -> SecretRouteState {
         .reported(SecretIntake(route: SecretRouteTrust(tier: tier, targetMachine: machine), allowsPhoneVaultSave: save, fileTtlSeconds: nil))
+    }
+
+    func testTheDockCardStaysCompact() throws {
+        let choices = (1...3).map { VaultChoiceItem(id: "sec_\($0)", name: "npm \($0)", username: "release-bot") }
+        let card = ThreadSecretRequestCard(
+            decisionID: "r", label: "npm sign-in", requestKind: .login, siteOrigin: "https://www.npmjs.com",
+            vault: SecretVaultDetails(fieldKind: .login, choices: choices)
+        )
+        let view = SecretRequestDockCard(
+            card: card, route: reported(.penRelaySealed), machine: "mac", isBusy: false,
+            onChoice: { _ in }, onReview: {}, onDecline: {}, onTakeOver: {}
+        )
+        let image = try XCTUnwrap(ImageRenderer(content: view.frame(width: 370)).cgImage)
+        XCTAssertGreaterThan(image.height, 120)
+        XCTAssertLessThanOrEqual(CGFloat(image.height), SecretRequestDockCard.maxHeight)
     }
 
     func testSendsOnceOnAnOlderHost() async {
@@ -156,6 +177,40 @@ final class SecretRequestFlowTests: XCTestCase {
         XCTAssertEqual(host.finds, 2)
     }
 
+    func testReopeningTheSheetNeverSavesTwice() async {
+        let host = Host(), gate = Gate()
+        host.createGate = gate
+        host.route = reported(.directEncrypted, save: true)
+        host.createResults = [.uncertain]
+        let first = host.flow()
+        let send = Task { await first.send(submission, saveAs: "KEY", seen: host.route) }
+        await gate.waitForArrival()
+        first.close()
+        let second = host.flow()
+        _ = await second.send(submission, saveAs: "KEY", seen: host.route)
+        XCTAssertEqual(second.notice, .saveUncertain, "the first save is still running")
+        gate.open()
+        _ = await send.value
+        _ = await second.send(submission, saveAs: "KEY", seen: host.route)
+        XCTAssertEqual(host.created, ["KEY"])
+        XCTAssertTrue(host.answers.isEmpty)
+    }
+
+    func testEveryCallUsesTheConnectionThatWasChecked() async {
+        let host = Host()
+        host.pin = SecretRoutePin(environmentID: "hub-a", nodeID: "mac", socketID: "s1")
+        host.route = reported(.directEncrypted, save: true)
+        host.createResults = [.saved(id: "sec_1", name: "KEY")]
+        let sent = await host.flow().send(submission, saveAs: "KEY", seen: host.route)
+        XCTAssertTrue(sent)
+        XCTAssertEqual(host.usedPins, [host.pin, host.pin])
+        host.answerError = SecretRouteMoved()
+        let flow = host.flow()
+        let moved = await flow.send(submission, saveAs: nil, seen: host.route)
+        XCTAssertFalse(moved)
+        XCTAssertEqual(flow.notice, .routeChanged)
+    }
+
     func testARefusedSaveOffersSendOnce() async {
         let host = Host()
         host.route = reported(.local, save: true)
@@ -183,12 +238,19 @@ final class SecretRequestFlowTests: XCTestCase {
         let failed = await store.check("k", details: nil) { throw GoatCoreError.transportBackpressure }
         XCTAssertEqual(failed, .failed)
         XCTAssertEqual(store.state("k"), .failed)
-        let hub = await store.check("h", details: nil) { .hubUnconfirmed(hub: "hub-1") }
+        let hub = await store.check("h", details: nil) { .hubUnconfirmed(hub: "office", id: "a") }
         XCTAssertTrue(hub.locksInput)
         store.trustHub("h")
-        let trusted = await store.check("h", details: nil) { .hubUnconfirmed(hub: "hub-1") }
+        let trusted = await store.check("h", details: nil) { .hubUnconfirmed(hub: "office", id: "a") }
         XCTAssertFalse(trusted.locksInput)
         XCTAssertEqual(store.state("h"), trusted)
+        let other = await store.check("h", details: nil) { .hubUnconfirmed(hub: "office", id: "b") }
+        XCTAssertTrue(other.locksInput, "trust in one hub says nothing about another one of the same name")
+        XCTAssertNotEqual(other, trusted)
+        let local = await store.check("l", details: nil) {
+            .intake(SecretIntake(route: SecretRouteTrust(tier: .local), allowsPhoneVaultSave: true, fileTtlSeconds: nil))
+        }
+        XCTAssertEqual(local, .notReported, "a value typed on a phone never stays on the computer")
         let own = await store.check("k", details: SecretVaultDetails(route: SecretRouteTrust(tier: .unverified))) { .notReported }
         XCTAssertTrue(own.locksInput)
     }

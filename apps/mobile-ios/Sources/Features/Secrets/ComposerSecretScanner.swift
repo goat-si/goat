@@ -86,6 +86,7 @@ enum ComposerSecretScanner {
         Rule("slack-token", "SLACK_TOKEN", ["xoxe.xox", "xox"].flatMap { stem in "abceprs".map { "\(stem)\($0)-" } } + ["xapp-"],
              before: isWord, body: { isAlnum($0) || $0 == dash }, 10),
         Rule("goat-mcp-token", "GOAT_MCP_TOKEN", ["goat_mcp_"], before: isWord, body: isToken, 20),
+        Rule("goat-public-webhook-token", "GOAT_WEBHOOK_TOKEN", ["whpub_"], before: isWord, body: isToken, 20),
         Rule("aws-access-key", "AWS_ACCESS_KEY", ["AKIA", "ASIA"], before: isAlnum, body: { isDigit($0) || isUpper($0) }, 16, exact: true),
         Rule("stripe-key", "STRIPE_KEY", ["sk_live_", "rk_live_"], before: isWord, body: isAlnum, 20),
         Rule("huggingface-token", "HF_TOKEN", ["hf_"], before: isWord, body: isAlnum, 20),
@@ -114,6 +115,10 @@ enum ComposerSecretScanner {
                 let step = assignment(bytes, at: index, after: found.last?.end ?? 0, unfinished: unfinished)
                 if let match = step.match { found.append(match) }
                 index = max(step.next, index + 1)
+            } else if bytes[index] == colon {
+                let match = userInfo(bytes, at: index) ?? jsonPair(bytes, at: index, unfinished: unfinished)
+                if let match { found.append(match) }
+                index = max(match?.end ?? 0, index + 1)
             } else if starts.contains(bytes[index]), let match = token(bytes, at: index, unfinished: unfinished) {
                 found.append(match)
                 index = match.end
@@ -159,7 +164,9 @@ enum ComposerSecretScanner {
                 let bodyStart = start + prefix.count
                 let limit = rule.exact ? min(bytes.count, bodyStart + rule.minimum) : bytes.count
                 var end = run(bytes, bodyStart, limit: limit, rule.body)
-                guard end - bodyStart >= (unfinished ? min(rule.minimum, unfinishedMinimum) : rule.minimum) else { continue }
+                if end - bodyStart < rule.minimum {
+                    guard unfinished, end - bodyStart >= unfinishedMinimum, looksRandom(bytes[bodyStart..<end]) else { continue }
+                }
                 if rule.dotted { end = dottedParts(bytes, end) }
                 return Found(id: rule.id, name: rule.name, start: start, end: end)
             }
@@ -306,6 +313,48 @@ enum ComposerSecretScanner {
         return (Found(id: "secret-assignment", name: ownName, start: valueStart, end: end), end)
     }
 
+    /// The password in `scheme://user:password@host`.
+    private static func userInfo(_ bytes: [UInt8], at sign: Int) -> Found? {
+        guard hasPrefix(bytes, sign, "://"), sign >= 2 else { return nil }
+        var scheme = sign
+        while scheme > 0, sign - scheme < 32, isAlnum(bytes[scheme - 1]) || "+.-".utf8.contains(bytes[scheme - 1]) { scheme -= 1 }
+        guard sign - scheme >= 2, isUpper(bytes[scheme]) || isLower(bytes[scheme]) else { return nil }
+        func isPart(_ byte: UInt8) -> Bool { byte > space && !"/?#@\"'<>`\\,;&()[]{}|".utf8.contains(byte) }
+        let user = run(bytes, sign + 3, limit: min(bytes.count, sign + 131)) { isPart($0) && $0 != colon }
+        guard user < bytes.count, bytes[user] == colon else { return nil }
+        let end = run(bytes, user + 1, isPart)
+        guard end > user + 1, end + 1 < bytes.count, bytes[end] == UInt8(ascii: "@"),
+              isWord(bytes[end + 1]) || ".[-".utf8.contains(bytes[end + 1]) else { return nil }
+        // Variables and placeholders are not passwords.
+        guard !"$<%*".utf8.contains(bytes[user + 1]) else { return nil }
+        return Found(id: "url-userinfo", name: "URL_PASSWORD", start: user + 1, end: end)
+    }
+
+    /// The value of `"apiKey": "value"`.
+    private static func jsonPair(_ bytes: [UInt8], at sign: Int, unfinished: Bool) -> Found? {
+        func isGap(_ byte: UInt8) -> Bool { isBlank(byte) || byte == 10 || byte == 13 }
+        var nameEnd = sign
+        while nameEnd > 0, sign - nameEnd < 8, isGap(bytes[nameEnd - 1]) { nameEnd -= 1 }
+        guard nameEnd > 1, bytes[nameEnd - 1] == 34 else { return nil }
+        nameEnd -= 1
+        var nameStart = nameEnd
+        while nameStart > 0, nameEnd - nameStart <= 128, isToken(bytes[nameStart - 1]) { nameStart -= 1 }
+        guard nameEnd > nameStart, nameStart > 0, bytes[nameStart - 1] == 34 else { return nil }
+        let raw = String(decoding: bytes[nameStart..<nameEnd], as: UTF8.self)
+        let folded = raw.lowercased().filter { $0 != "_" && $0 != "-" }
+        guard credentialEndings.contains(where: folded.hasSuffix) else { return nil }
+        let quote = run(bytes, sign + 1, limit: min(bytes.count, sign + 9), isGap)
+        guard quote + 1 < bytes.count, bytes[quote] == 34 else { return nil }
+        let start = quote + 1, name = raw.replacingOccurrences(of: "-", with: "_"), ownName = isValidName(name) ? name : nil
+        if starts.contains(bytes[start]), let match = token(bytes, at: start, unfinished: unfinished) {
+            return Found(id: match.id, name: ownName ?? match.name, start: match.start, end: match.end)
+        }
+        func isValue(_ byte: UInt8) -> Bool { byte != 34 && byte != 10 && byte != 13 }
+        let judged = run(bytes, start, limit: min(bytes.count, start + 256), isValue)
+        guard isLikelyValue(bytes[start..<judged], namedLikeAVariable: true) else { return nil }
+        return Found(id: "json-secret-pair", name: ownName ?? "SECRET", start: start, end: run(bytes, judged, isValue))
+    }
+
     private static func isLikelyValue(_ value: ArraySlice<UInt8>, namedLikeAVariable: Bool) -> Bool {
         guard value.count >= 8, let first = value.first else { return false }
         // Variables, placeholders and references are not values.
@@ -318,7 +367,12 @@ enum ComposerSecretScanner {
 
     // MARK: - Bytes
 
-    private static let equals = UInt8(ascii: "="), dash = UInt8(ascii: "-"), dot = UInt8(ascii: "."), space = UInt8(ascii: " ")
+    /// A word such as `npm_config` is not the start of a key.
+    private static func looksRandom(_ body: ArraySlice<UInt8>) -> Bool {
+        body.contains(where: isDigit) || (body.contains(where: isUpper) && body.contains(where: isLower))
+    }
+
+    private static let equals = UInt8(ascii: "="), colon = UInt8(ascii: ":"), dash = UInt8(ascii: "-"), dot = UInt8(ascii: "."), space = UInt8(ascii: " ")
 
     private static func isDigit(_ byte: UInt8) -> Bool { byte >= 48 && byte <= 57 }
     private static func isUpper(_ byte: UInt8) -> Bool { byte >= 65 && byte <= 90 }

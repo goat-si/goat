@@ -167,6 +167,54 @@ final class ComposerSecretFlowTests: XCTestCase {
         ComposerSecretState.shared.requestedSheet = nil
     }
 
+    func testAPasteWithOtherWordsOrIntoAFilledFormStaysInTheComposer() async throws {
+        let vm = try await loadedViewModel([ThreadSecretRequestCard(decisionID: "r2", label: "OpenAI key")])
+        let card = try XCTUnwrap(ThreadPendingRequests.secretRequests(in: vm.messages).first)
+        await vm.checkSecretRoute(card)
+        XCTAssertEqual(vm.handlePastedText("\(key) 는 스테이징용", selectionLength: 0), .replace("API_KEY 는 스테이징용"))
+        var form = SecretRequestForm()
+        form.value = "typed"
+        SecretRequestDraftStore.shared.setForm(form, scope: vm.draftKey, requestID: "r2")
+        XCTAssertEqual(vm.handlePastedText(key, selectionLength: 0), .attached)
+        XCTAssertEqual(SecretRequestDraftStore.shared.form(scope: vm.draftKey, requestID: "r2").value, "typed")
+        XCTAssertEqual(vm.composerSecretChips.count, 2)
+        SecretRequestDraftStore.shared.clear(scope: vm.draftKey, requestID: "r2")
+    }
+
+    func testAComposerKeyServesOneRequest() async throws {
+        let card = ThreadSecretRequestCard(decisionID: "r3", label: "Key")
+        let vm = try await loadedViewModel([card])
+        let chip = vm.secretStore.add(name: "K", value: key, to: vm.draftKey)
+        vm.secretStore.markDispatched([chip.id], in: vm.draftKey, openRequestIDs: [])
+        var form = SecretRequestForm()
+        form.value = key
+        form.readyID = chip.id
+        SecretRequestDraftStore.shared.setForm(form, scope: vm.draftKey, requestID: "r3")
+        let sent = await vm.secretFlow(for: card).send(form.submission(.value), saveAs: nil, seen: .notReported)
+        XCTAssertTrue(sent)
+        XCTAssertNil(vm.secretStore.readyValue(chip.id))
+        XCTAssertTrue(vm.secretStore.readySecrets(in: vm.draftKey, requestID: "later", kind: .value).isEmpty)
+    }
+
+    func testAnEditKeepsReferencesInsideTheText() async throws {
+        let vm = try await loadedViewModel()
+        vm.beginEditingQueuedMessage(OutboxMessageEntry(id: "q2", threadID: "thr-ios-scaffold", text: "Use vault:NPM_TOKEN to publish"))
+        XCTAssertEqual(vm.draftText, "Use NPM_TOKEN to publish")
+        XCTAssertEqual(vm.preparedSecretText("Use NPM_TOKEN to ship"), "Use NPM_TOKEN to ship\n\nvault:NPM_TOKEN")
+        XCTAssertEqual(vm.preparedSecretText("vault:NPM_TOKEN"), "vault:NPM_TOKEN")
+        vm.cancelEditingQueuedMessage()
+    }
+
+    func testASideChatIsNotSentWithoutItsKey() async throws {
+        let vm = try await loadedViewModel()
+        _ = vm.handlePastedText(key, selectionLength: 0)
+        vm.draftText = "/side check this"
+        let sent = await vm.sendDraft()
+        XCTAssertFalse(sent)
+        XCTAssertEqual(vm.sendErrorMessage, ThreadDetailViewModel.chipsNeedMessage)
+        XCTAssertEqual(vm.composerSecretChips.count, 1)
+    }
+
     func testAPasteDoesNotFillALoginOrALockedRequest() async throws {
         let locked = SecretVaultDetails(route: SecretRouteTrust(tier: .unverified))
         for card in [ThreadSecretRequestCard(decisionID: "l", label: "Site", requestKind: .login), ThreadSecretRequestCard(decisionID: "u", label: "Key", vault: locked)] {
@@ -181,7 +229,7 @@ final class ComposerSecretFlowTests: XCTestCase {
     func testAnswersGoToTheThreadOnceAndErrorsNeverQuoteTheValue() async throws {
         let card = ThreadSecretRequestCard(decisionID: "r1", label: "Key", siteOrigin: "https://a.com")
         let vm = try await loadedViewModel([card])
-        let flow = SecretRequestFlow(actions: vm.secretActions(for: card))
+        let flow = vm.secretFlow(for: card)
         client.failsAnswers = true
         let failed = await flow.send(InboxSecretSubmission(value: key), saveAs: nil, seen: .notReported)
         XCTAssertFalse(failed)
@@ -199,9 +247,9 @@ final class ComposerSecretFlowTests: XCTestCase {
         XCTAssertEqual(store.receipt(for: saved, machine: "mac"), .delivered(machine: "mac", origin: "https://a.com"))
         let filled = ThreadSecretRequestCard(decisionID: "r", label: "Key", siteOrigin: "https://a.com", resolutionLabel: "Saved", vault: SecretVaultDetails(filled: true))
         XCTAssertEqual(store.receipt(for: filled, machine: "mac"), .entered(origin: "https://a.com"))
-        store.recordAnswer("r", choice: "Work", fileTtlSeconds: nil)
+        store.recordAnswer("r", choice: "Work", fileTtlSeconds: nil, isProtected: true)
         XCTAssertEqual(store.receipt(for: filled, machine: "mac"), .vaultItemUsed(name: "Work", machine: "mac"))
-        XCTAssertEqual(store.receipt(for: saved, machine: "mac"), .delivered(machine: "mac", origin: "https://a.com"))
+        XCTAssertEqual(store.receipt(for: saved, machine: "mac"), .delivered(machine: "mac", origin: "https://a.com", isProtected: true))
         XCTAssertNil(store.receipt(for: ThreadSecretRequestCard(decisionID: "r", label: "Key"), machine: "mac"))
         XCTAssertEqual(store.receipt(for: ThreadSecretRequestCard(decisionID: "x", label: "Key", resolutionLabel: "Declined"), machine: "mac"), .skipped(label: "Key"))
     }
@@ -254,8 +302,8 @@ final class ComposerSecretFlowTests: XCTestCase {
     func testAMachineThatStopsReportingIsLocked() throws {
         let (capability, cleanup) = try makeCapability()
         defer { cleanup() }
-        XCTAssertEqual(capability.replyWithoutReport(machineIDs: ["mac"], viaHub: false, hub: nil), .notReported)
-        XCTAssertEqual(capability.replyWithoutReport(machineIDs: ["mac"], viaHub: true, hub: "hub"), .hubUnconfirmed(hub: "hub"))
+        XCTAssertEqual(capability.replyWithoutReport(machineIDs: ["mac"], viaHub: false, hub: nil, hubID: "h"), .notReported)
+        XCTAssertEqual(capability.replyWithoutReport(machineIDs: ["mac"], viaHub: true, hub: "hub", hubID: "h"), .hubUnconfirmed(hub: "hub", id: "h"))
         capability.record(["type": "host_status", "secretIntake": true], environmentID: "mac")
         XCTAssertTrue(capability.isAdvertised(by: "mac"))
         capability.record(["type": "hello"], environmentID: "mac")
@@ -263,7 +311,7 @@ final class ComposerSecretFlowTests: XCTestCase {
         capability.record(["type": "host_status"], environmentID: "mac")
         XCTAssertFalse(capability.isAdvertised(by: "mac"))
         for viaHub in [true, false] {
-            guard case .intake(let intake) = capability.replyWithoutReport(machineIDs: ["node", "mac"], viaHub: viaHub, hub: nil) else { return XCTFail("not locked") }
+            guard case .intake(let intake) = capability.replyWithoutReport(machineIDs: ["node", "mac"], viaHub: viaHub, hub: nil, hubID: "h") else { return XCTFail("not locked") }
             XCTAssertEqual(intake.route.tier, .unverified)
         }
     }
@@ -274,6 +322,10 @@ final class ComposerSecretFlowTests: XCTestCase {
         XCTAssertFalse(SecretIntakeCapability.deliverable(sealed).allowsPhoneVaultSave)
         let direct = SecretIntake(route: SecretRouteTrust(tier: .penRelaySealed), allowsPhoneVaultSave: false, fileTtlSeconds: nil)
         XCTAssertEqual(SecretIntakeCapability.deliverable(direct), direct)
+        for tier in SecretRouteTrustTier.allCases {
+            let claimed = SecretIntakeCapability.deliverable(SecretIntake(route: SecretRouteTrust(tier: tier), allowsPhoneVaultSave: false, fileTtlSeconds: nil), viaHub: true)
+            XCTAssertNotEqual(claimed.route.tier.tone, .neutral, "a hub may not call its own hop protected")
+        }
     }
 }
 

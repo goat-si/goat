@@ -98,6 +98,8 @@ struct SecretRequestForm: Equatable, CustomStringConvertible, CustomReflectable 
     var username = ""
     var setupKey = ""
     var card: [String: String] = [:]
+    /// The composer key the value came from. It is dropped once it was used.
+    var readyID: UUID?
 
     var description: String { "<redacted>" }
     var customMirror: Mirror { Mirror(self, children: [:]) }

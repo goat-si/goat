@@ -141,6 +141,11 @@ struct NewTaskDraftComposer: View {
                 externalMutationRevision &+= 1
             }
         }
+        .modifier(SecretTextWarning(
+            scope: viewModel.secretScope, text: { viewModel.text },
+            onHide: { viewModel.text = ComposerSecretScanner.replacingSecrets(in: viewModel.text) { $0.suggestedName } },
+            onSend: { Task { await viewModel.send() } }
+        ))
         .modifier(
             NewTaskDraftAttachmentPickers(
                 viewModel: viewModel,

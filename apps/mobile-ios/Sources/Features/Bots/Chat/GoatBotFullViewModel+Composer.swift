@@ -202,6 +202,8 @@ extension GoatBotFullViewModel {
         chatCanSend ? !composerMenuItems.isEmpty : bot?.acceptsAttachments == true
     }
 
+    var secretScope: String { "bot-chat:\(chatID ?? "")" }
+
     public func send() { send(followUp: nil) }
 
     func send(followUp: ComposerFollowUpBehavior?) {
@@ -211,7 +213,8 @@ extension GoatBotFullViewModel {
             Task { await resetSession() }
             return
         }
-        guard canSubmit, enqueueMessage(text, attachments: attachments, followUp: followUp) else { return }
+        guard canSubmit, ComposerSecretState.shared.allowsText(text, in: secretScope) else { return }
+        guard enqueueMessage(text, attachments: attachments, followUp: followUp) else { return }
         composerText = ""
         attachments = []
     }

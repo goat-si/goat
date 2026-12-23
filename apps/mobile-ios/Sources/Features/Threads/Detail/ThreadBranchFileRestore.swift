@@ -208,7 +208,9 @@ extension ThreadDetailViewModel {
     @discardableResult
     func sendRewindEdit() async -> ThreadBranchSwitchResult? {
         let state = branchState
-        guard canSendRewindEdit, let runID = state.pendingRewindRunID else { return nil }
+        guard canSendRewindEdit, let runID = state.pendingRewindRunID,
+              ComposerSecretState.shared.allowsText(state.rewindEditedText.trimmingCharacters(in: .whitespacesAndNewlines), in: rewindSecretScope)
+        else { return nil }
         let plan = state.fileRestore.usablePlan
         let result = await rewindBranch(targetRunID: runID, newText: state.rewindEditedText, restoring: plan)
         if result == nil, let plan, state.isRestorePlanStale, state.pendingRewindRunID == runID {

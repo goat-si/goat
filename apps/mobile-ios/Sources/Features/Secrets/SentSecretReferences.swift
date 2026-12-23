@@ -33,6 +33,13 @@ enum SentSecretReferences {
         return (String(text[..<start]).trimmingCharacters(in: .whitespacesAndNewlines), paragraph.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
+    /// The tokens of a queued message that its edited text no longer holds. The edit shows them as names.
+    static func references(in text: String, missingFrom edited: String) -> String {
+        let kept = Set(tokens(in: edited).map(\.source))
+        var seen: Set<String> = []
+        return tokens(in: text).map(\.source).filter { !kept.contains($0) && seen.insert($0).inserted }.joined(separator: " ")
+    }
+
     static func joined(_ body: String, trailing: String) -> String {
         [body, trailing].filter { !$0.isEmpty }.joined(separator: "\n\n")
     }
@@ -41,9 +48,11 @@ enum SentSecretReferences {
         guard text.contains("[secret:") || text.contains("vault:") else { return [] }
         let code = ComposerContextSerializer.closedCodeRanges(in: text)
         var found: [Token] = [], cursor = text.startIndex
+        // Each marker is searched again only after it was passed, so many tokens stay cheap.
+        var secret = text.range(of: "[secret:"), vault = text.range(of: "vault:")
         while cursor < text.endIndex {
-            let rest = text[cursor...]
-            let secret = rest.range(of: "[secret:"), vault = rest.range(of: "vault:")
+            if let next = secret, next.lowerBound < cursor { secret = text[cursor...].range(of: "[secret:") }
+            if let next = vault, next.lowerBound < cursor { vault = text[cursor...].range(of: "vault:") }
             guard let start = [secret, vault].compactMap({ $0 }).min(by: { $0.lowerBound < $1.lowerBound }) else { break }
             cursor = start.upperBound
             let name = text[start.upperBound...].prefix { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_") }

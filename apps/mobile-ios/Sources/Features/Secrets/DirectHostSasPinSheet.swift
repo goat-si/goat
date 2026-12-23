@@ -9,6 +9,13 @@ struct DirectHostSasPinSheet: View {
     @Binding var state: DirectSasVerificationState
 
     var body: some View {
+        ScrollView { content }
+            .scrollBounceBehavior(.basedOnSize)
+            .background(palette.sheet.color.ignoresSafeArea())
+            .secretPrivacyCover()
+    }
+
+    private var content: some View {
         VStack(alignment: .leading, spacing: 18) {
             Text(SecretVaultL10n.pick("안전 번호 확인", "Check the safety code"))
                 .goatScaledFont(size: 20, weight: .semibold)
@@ -24,11 +31,11 @@ struct DirectHostSasPinSheet: View {
                 }
                 SecretPillButton(title: SecretVaultL10n.pick("번호가 달라요", "They are different"), fillsWidth: true) { state = .mismatch }
             case .mismatch:
-                note(SecretVaultL10n.pick("다른 기기에 연결됐을 수 있어요. 아무것도 입력하지 말고 \(machine)를 다시 페어링하세요.",
+                note(SecretVaultL10n.pick("다른 기기에 연결됐을 수 있어요. 아무것도 입력하지 말고 \(SecretVaultL10n.particle(machine, "를", "을")) 다시 페어링하세요.",
                                           "You may be connected to a different machine. Enter nothing, and pair \(machine) again."))
                 close
             case .unavailable:
-                note(SecretVaultL10n.pick("이 폰에는 비교할 번호가 없어요. 설정 > 기기에서 \(machine)를 다시 페어링하면 입력할 수 있어요.",
+                note(SecretVaultL10n.pick("이 폰에는 비교할 번호가 없어요. 설정 > 기기에서 \(SecretVaultL10n.particle(machine, "를", "을")) 다시 페어링하면 입력할 수 있어요.",
                                           "This phone has no code to compare. Pair \(machine) again in Settings > Machines to enter secrets."))
                 close
             case .confirmed:
@@ -37,9 +44,7 @@ struct DirectHostSasPinSheet: View {
             }
         }
         .padding(24)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(palette.sheet.color.ignoresSafeArea())
-        .secretPrivacyCover()
+        .frame(maxWidth: .infinity, alignment: .topLeading)
     }
 
     private var close: some View {

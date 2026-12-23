@@ -218,6 +218,7 @@ extension GoatBotFullViewModel {
 
     /// The host writes a message to another bot into that bot's chat only, so its row leaves this one once it is sent.
     private func sendAddressed(_ text: String, to target: GoatBotComposerTarget) {
+        guard ComposerSecretState.shared.allowsText(composerText.trimmingCharacters(in: .whitespacesAndNewlines), in: secretScope) else { return }
         guard !text.isEmpty || !attachments.isEmpty, enqueueMessage(text, attachments: attachments, to: target) else { return }
         composerText = ""
         attachments = []

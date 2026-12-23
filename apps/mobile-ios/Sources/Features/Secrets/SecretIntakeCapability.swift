@@ -13,8 +13,20 @@ enum SecretIntakeReply: Sendable, Equatable {
     case intake(SecretIntake)
     /// A directly connected host that predates the call.
     case notReported
-    /// A hub passes the value on, and nothing confirms that only the target can read it.
-    case hubUnconfirmed(hub: String?)
+    /// A hub passes the value on, and nothing confirms that only the target can read it. `id` tells hubs of one name apart.
+    case hubUnconfirmed(hub: String?, id: String)
+}
+
+/// The exact connection a check used. Later calls go over this one or not at all.
+struct SecretRoutePin: Sendable, Equatable {
+    let environmentID: String
+    let nodeID: String?
+    let socketID: String?
+}
+
+struct SecretIntakeCheck: Sendable {
+    let reply: SecretIntakeReply
+    var pin: SecretRoutePin?
 }
 
 /// Which machines report connections (`host_status.secretIntake`). A machine that did once must keep doing so:
@@ -51,16 +63,17 @@ final class SecretIntakeCapability: @unchecked Sendable {
     func isKnown(_ machine: String) -> Bool { lock.withLock { (defaults.stringArray(forKey: Self.storageKey) ?? []).contains(machine) } }
 
     /// The decision without a report from the host.
-    func replyWithoutReport(machineIDs: [String], viaHub: Bool, hub: String?) -> SecretIntakeReply {
+    func replyWithoutReport(machineIDs: [String], viaHub: Bool, hub: String?, hubID: String) -> SecretIntakeReply {
         if machineIDs.contains(where: isKnown) {
             return .intake(SecretIntake(route: SecretRouteTrust(tier: .unverified), allowsPhoneVaultSave: false, fileTtlSeconds: nil))
         }
-        return viaHub ? .hubUnconfirmed(hub: hub) : .notReported
+        return viaHub ? .hubUnconfirmed(hub: hub, id: hubID) : .notReported
     }
 
-    /// This build cannot seal a value for a machine behind a hub, so the hub would read it. The route may not claim otherwise.
-    static func deliverable(_ intake: SecretIntake) -> SecretIntake {
-        guard intake.route.tier == .hubForwardedSealed else { return intake }
+    /// This build cannot seal a value for a machine behind a hub, so the hub would read it. `viaHub` comes from this phone's
+    /// own connection. Behind a hub no report may claim a protected route, whatever it calls it.
+    static func deliverable(_ intake: SecretIntake, viaHub: Bool = false) -> SecretIntake {
+        guard intake.route.tier == .hubForwardedSealed || (viaHub && intake.route.tier.tone == .neutral) else { return intake }
         let route = SecretRouteTrust(tier: .unverified, targetMachine: intake.route.targetMachine, hubName: intake.route.hubName)
         return SecretIntake(route: route, allowsPhoneVaultSave: false, fileTtlSeconds: intake.fileTtlSeconds, origin: intake.origin)
     }

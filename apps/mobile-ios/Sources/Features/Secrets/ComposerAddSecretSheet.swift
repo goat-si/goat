@@ -20,6 +20,16 @@ struct ComposerAddSecretSheet: View {
     }
 
     var body: some View {
+        ScrollView { content }
+            .scrollBounceBehavior(.basedOnSize)
+            .background(palette.sheet.color.ignoresSafeArea())
+            .secretPrivacyCover()
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+            .onChange(of: name) { _, typed in moveKeyOutOfName(typed) }
+    }
+
+    private var content: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text(SecretVaultL10n.pick("비공개 키 추가", "Add a private key"))
                 .goatScaledFont(size: 20, weight: .semibold)
@@ -43,12 +53,6 @@ struct ComposerAddSecretSheet: View {
             SecretPillButton(title: SecretVaultL10n.pick("메시지에 추가", "Add to message"), isPrimary: true, isDisabled: !canAdd, fillsWidth: true, action: add)
         }
         .padding(24)
-        .frame(maxHeight: .infinity, alignment: .top)
-        .background(palette.sheet.color.ignoresSafeArea())
-        .secretPrivacyCover()
-        .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.visible)
-        .onChange(of: name) { _, typed in moveKeyOutOfName(typed) }
     }
 
     private var isNameRefused: Bool { !trimmedName.isEmpty && !ComposerSecretScanner.isValidName(trimmedName) }

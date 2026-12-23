@@ -2,7 +2,7 @@ import Foundation
 
 /// The demo launch adds one open sign-in request and one sent message with a lock chip, so the secret screens can be seen.
 extension PreviewGoatCoreClient {
-    static let secretDemoThreadID = "thr-ci-nightly"
+    static let secretDemoThreadID = "thr-pen-route"
 
     static func addingSecretDemo(
         to messages: [String: [ThreadMessageItem]], arguments: [String] = ProcessInfo.processInfo.arguments
@@ -43,8 +43,11 @@ extension PreviewGoatCoreClient: SecretVaultActionsClient {
         route: SecretRouteTrust(tier: .penRelaySealed), allowsPhoneVaultSave: false, fileTtlSeconds: 3_600
     ))
 
-    func openSecretIntake(threadID: String, requestID: String) async throws -> SecretIntakeReply { Self.intake }
-    func answerThreadSecretRequest(threadID: String, requestID: String, choice: VaultChoiceItem) async throws {}
-    func createVaultSecret(threadID: String, name: String, marker: String, value: SecretBytes) async -> VaultSaveResult { .refused }
-    func findVaultSecret(threadID: String, marker: String) async throws -> (id: String, name: String)? { nil }
+    func openSecretIntake(threadID: String, requestID: String) async throws -> SecretIntakeCheck { SecretIntakeCheck(reply: Self.intake) }
+    func answerThreadSecretRequest(
+        threadID: String, requestID: String, submission: InboxSecretSubmission, expectedKind: InboxSecretRequestKind, pin: SecretRoutePin?
+    ) async throws {}
+    func answerThreadSecretRequest(threadID: String, requestID: String, choice: VaultChoiceItem, pin: SecretRoutePin?) async throws {}
+    func createVaultSecret(threadID: String, name: String, marker: String, value: SecretBytes, pin: SecretRoutePin?) async -> VaultSaveResult { .refused }
+    func findVaultSecret(threadID: String, marker: String, pin: SecretRoutePin?) async throws -> (id: String, name: String)? { nil }
 }

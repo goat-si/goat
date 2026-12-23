@@ -12,16 +12,35 @@ enum SecretFlowNotice: Sendable, Equatable {
     case saveUncertain
 }
 
-/// The host calls of one request, bound to its thread and request when the sheet opens.
+struct SecretRouteCheck {
+    let state: SecretRouteState
+    var pin: SecretRoutePin?
+}
+
+/// The host calls of one request, bound to its thread and request when the sheet opens. A call with a pin goes over the
+/// connection that was checked, or fails before anything is sent.
 @MainActor
 struct SecretRequestActions {
-    var checkRoute: () async -> SecretRouteState
-    var answer: (InboxSecretSubmission) async throws -> Void
-    var answerChoice: (VaultChoiceItem) async throws -> Void
-    var create: (_ name: String, _ marker: String, _ value: SecretBytes) async -> VaultSaveResult
-    var find: (_ marker: String) async throws -> (id: String, name: String)?
+    var checkRoute: () async -> SecretRouteCheck
+    var answer: (InboxSecretSubmission, SecretRoutePin?) async throws -> Void
+    var answerChoice: (VaultChoiceItem, SecretRoutePin?) async throws -> Void
+    var create: (_ name: String, _ marker: String, _ value: SecretBytes, _ pin: SecretRoutePin?) async -> VaultSaveResult
+    var find: (_ marker: String, _ pin: SecretRoutePin?) async throws -> (id: String, name: String)?
     /// The request still waits for an answer, and the screen still shows its thread.
     var isStillOpen: () -> Bool
+}
+
+/// The vault save of each request. It outlives the sheet, so closing and opening it again cannot save twice.
+@MainActor
+@Observable
+final class SecretSaveLedger {
+    static let shared = SecretSaveLedger()
+    private var states: [String: SecretRequestFlow.SaveState] = [:]
+
+    subscript(key: String) -> SecretRequestFlow.SaveState {
+        get { states[key] ?? .idle }
+        set { states[key] = newValue == .idle ? nil : newValue }
+    }
 }
 
 /// Sends one answer. The route the person saw is pinned at the tap and checked again right before anything leaves the phone.
@@ -36,27 +55,39 @@ final class SecretRequestFlow {
     }
 
     private(set) var isSending = false
-    private(set) var saveState: SaveState = .idle
+    /// The answer went out from here, so the request's end needs no explanation.
+    private(set) var isAnswered = false
     var notice: SecretFlowNotice?
     @ObservationIgnored private let actions: SecretRequestActions
+    @ObservationIgnored private let key: String
+    @ObservationIgnored private let ledger: SecretSaveLedger
     @ObservationIgnored private var isClosed = false
 
-    init(actions: SecretRequestActions) { self.actions = actions }
+    private(set) var saveState: SaveState {
+        get { ledger[key] }
+        set { ledger[key] = newValue }
+    }
+
+    init(actions: SecretRequestActions, key: String, ledger: SecretSaveLedger) {
+        self.actions = actions
+        self.key = key
+        self.ledger = ledger
+    }
 
     /// The sheet is gone. A call in flight may finish, but nothing follows it.
     func close() { isClosed = true }
 
     func send(_ submission: InboxSecretSubmission, saveAs name: String?, seen route: SecretRouteState) async -> Bool {
-        await run(seen: route) {
+        await run(seen: route) { pin in
             if let name, route.allowsPhoneVaultSave, let value = submission.value {
-                guard await self.save(name: name, value: value) else { return false }
+                guard await self.save(name: name, value: value, pin: pin) else { return false }
             }
-            return await self.deliver { try await self.actions.answer(submission) }
+            return await self.deliver { try await self.actions.answer(submission, pin) }
         }
     }
 
     func send(_ choice: VaultChoiceItem, seen route: SecretRouteState) async -> Bool {
-        await run(seen: route) { await self.deliver { try await self.actions.answerChoice(choice) } }
+        await run(seen: route) { pin in await self.deliver { try await self.actions.answerChoice(choice, pin) } }
     }
 
     /// Declining sends no secret, so a locked route does not stop it.
@@ -64,10 +95,10 @@ final class SecretRequestFlow {
         guard !isSending else { return false }
         isSending = true
         defer { isSending = false }
-        return await deliver { try await self.actions.answer(InboxSecretSubmission(declined: true)) }
+        return await deliver { try await self.actions.answer(InboxSecretSubmission(declined: true), nil) }
     }
 
-    private func run(seen route: SecretRouteState, _ work: () async -> Bool) async -> Bool {
+    private func run(seen route: SecretRouteState, _ work: (SecretRoutePin?) async -> Bool) async -> Bool {
         guard !isSending else { return false }
         guard !route.locksInput else {
             notice = .routeLocked
@@ -78,11 +109,11 @@ final class SecretRequestFlow {
         defer { isSending = false }
         let current = await actions.checkRoute()
         guard mayContinue() else { return false }
-        guard current == route else {
+        guard current.state == route else {
             notice = .routeChanged
             return false
         }
-        return await work()
+        return await work(current.pin)
     }
 
     private func mayContinue() -> Bool {
@@ -98,7 +129,12 @@ final class SecretRequestFlow {
         guard mayContinue() else { return false }
         do {
             try await send()
+            isAnswered = true
+            saveState = .idle
             return true
+        } catch is SecretRouteMoved {
+            notice = .routeChanged
+            return false
         } catch {
             notice = actions.isStillOpen() && !Self.isClosedRequest(error) ? .sendFailed : .answeredElsewhere
             return false
@@ -111,27 +147,34 @@ final class SecretRequestFlow {
     }
 
     /// True when the answer may follow: the value is in the vault.
-    private func save(name: String, value: String) async -> Bool {
+    private func save(name: String, value: String, pin: SecretRoutePin?) async -> Bool {
         switch saveState {
         case .saved: return true
-        case .uncertain(let marker): return await confirmSave(marker: marker)
+        case .uncertain(let marker): return await confirmSave(marker: marker, pin: pin)
         case .idle: break
         }
         let marker = "GOAT iPhone \(UUID().uuidString.lowercased())"
         let bytes = SecretBytes(value)
         for attempt in 1...4 {
             guard mayContinue() else { return false }
-            switch await actions.create(attempt == 1 ? name : "\(name)_\(attempt)", marker, bytes) {
+            // Unclear until the host says otherwise, also for a sheet that is opened again meanwhile.
+            saveState = .uncertain(marker: marker)
+            switch await actions.create(attempt == 1 ? name : "\(name)_\(attempt)", marker, bytes, pin) {
             case .saved(_, let savedName):
                 saveState = .saved(name: savedName)
                 return mayContinue()
             case .nameTaken:
+                saveState = .idle
                 continue
             case .refused:
+                saveState = .idle
                 notice = .saveRefused
                 return false
+            case .routeMoved:
+                saveState = .idle
+                notice = .routeChanged
+                return false
             case .uncertain:
-                saveState = .uncertain(marker: marker)
                 notice = .saveUncertain
                 return false
             }
@@ -140,8 +183,8 @@ final class SecretRequestFlow {
         return false
     }
 
-    private func confirmSave(marker: String) async -> Bool {
-        guard let found = try? await actions.find(marker) else {
+    private func confirmSave(marker: String, pin: SecretRoutePin?) async -> Bool {
+        guard let found = try? await actions.find(marker, pin) else {
             notice = .saveUncertain
             return false
         }

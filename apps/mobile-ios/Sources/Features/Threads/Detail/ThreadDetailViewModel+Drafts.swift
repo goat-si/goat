@@ -9,7 +9,11 @@ extension ThreadDetailViewModel {
         draftPersistenceError = draftStore?.lastWriteError
         guard let record = draftStore?.draft(for: draftKey) else { return }
         isRestoringDraft = true
-        defer { isRestoringDraft = false }
+        defer {
+            isRestoringDraft = false
+            // A draft from an earlier build may hold a key. Saving it again takes the key out of the file.
+            if ComposerSecretScanner.redactedForStorage(record.text) != record.text { persistDraft() }
+        }
         draftText = record.text
         stagedAttachments = record.attachmentItems.filter { item in
             guard let url = URL(string: item.localURI), url.isFileURL else { return false }
@@ -20,7 +24,7 @@ extension ThreadDetailViewModel {
     func persistDraft() {
         guard !isRestoringDraft, let draftStore else { return }
         // Until the thread (and so its outbox) has loaded, a save never prunes saved copies an outbox entry may read.
-        draftStore.setDraft(ComposerSecretScanner.redactedForStorage(draftText), attachments: stagedAttachments, for: draftKey, pruneUnlisted: hasAppliedDetail)
+        draftStore.setDraft(draftText, attachments: stagedAttachments, for: draftKey, pruneUnlisted: hasAppliedDetail)
         draftPersistenceError = draftStore.lastWriteError
     }
 

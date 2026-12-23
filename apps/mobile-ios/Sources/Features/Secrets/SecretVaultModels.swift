@@ -144,7 +144,8 @@ public struct SecretVaultDetails: Sendable, Hashable, Codable {
 
 /// What a finished request may claim. "Entered" needs the host's confirmation.
 public enum SecretReceiptKind: Sendable, Equatable {
-    case delivered(machine: String, origin: String?)
+    /// `isProtected` only when the connection was reported as one nobody in between can read.
+    case delivered(machine: String, origin: String?, isProtected: Bool = false)
     case entered(origin: String)
     case vaultItemUsed(name: String, machine: String)
     case fileReadable(ttlSeconds: Int?)
