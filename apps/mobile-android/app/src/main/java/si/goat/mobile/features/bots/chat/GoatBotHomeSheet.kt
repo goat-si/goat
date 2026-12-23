@@ -105,10 +105,12 @@ internal fun goatBotFaceEntry(
         !isMember -> "goat"
         else -> derived!!.shape
     }
-    val resolvedColor = if (!isMember) {
-        null
-    } else {
-        BotFaceContractBridge.isExplicitHexColor(avatarColor) ?: derived!!.accentHex
+    // A saved face has the ink the roster gives it (botAvatarColor). Only a bot without one gets its colour from its id.
+    val savedColor = BotFaceContractBridge.isExplicitHexColor(avatarColor)
+    val resolvedColor = when {
+        !isMember -> null
+        trimmedAvatar.isNotEmpty() -> savedColor
+        else -> savedColor ?: derived!!.accentHex
     }
     return BotRosterEntry(
         id = stableId,

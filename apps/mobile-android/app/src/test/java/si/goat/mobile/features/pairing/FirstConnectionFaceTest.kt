@@ -43,10 +43,12 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
+import si.goat.mobile.features.bots.face.BotFaceState
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.pairing.flow.PairingRouteParams
 import si.goat.mobile.features.pairing.flow.PairingRouteScreen
 import si.goat.mobile.features.pairing.flow.PairingRouteUiState
+import si.goat.mobile.features.pairing.flow.greeting
 import si.goat.mobile.features.pairing.flow.isReachingComputer
 import si.goat.mobile.features.pairing.pairing.PairingConnectionsSnapshot
 import si.goat.mobile.features.pairing.pairing.PairingHost
@@ -172,6 +174,19 @@ class FirstConnectionFaceTest {
         machines.complete(found())
         settle()
         assertTrue(face() != null)
+    }
+
+    @Test fun noStepOfPairingFindsTheFaceAsleep() {
+        fun face(state: PairingRouteUiState, isAwake: Boolean = false, hasCelebrated: Boolean = false) = state.greeting(isAwake, hasCelebrated)
+        assertEquals(BotFaceState.SLEEPING, face(PairingRouteUiState()))
+        assertEquals(BotFaceState.IDLE, face(PairingRouteUiState(), isAwake = true))
+        // On a near network the code comes before the greeting is over.
+        assertEquals(BotFaceState.CONNECTING, face(PairingRouteUiState(penView = PenPairingView.Dialling(false))))
+        assertEquals(BotFaceState.IDLE, face(PairingRouteUiState(penView = PenPairingView.Code("482913"))))
+        assertEquals(BotFaceState.CONNECTING, face(PairingRouteUiState(penView = PenPairingView.Checking(0))))
+        assertEquals(BotFaceState.FINISHED, face(PairingRouteUiState(penView = PenPairingView.Paired("device"))))
+        assertEquals(BotFaceState.IDLE, face(PairingRouteUiState(penView = PenPairingView.Paired("device")), hasCelebrated = true))
+        assertEquals(BotFaceState.IDLE, face(PairingRouteUiState(penView = PenPairingView.Refused("no"))))
     }
 
     @Test fun onlyTheStepsThatReachTheComputerWait() {

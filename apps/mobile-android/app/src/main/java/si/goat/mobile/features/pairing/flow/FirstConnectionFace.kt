@@ -106,6 +106,17 @@ internal fun FirstConnectionHero(state: PairingRouteUiState, isUsingPage: Boolea
 internal val PairingRouteUiState.isReachingComputer: Boolean
     get() = isSubmitting || penView is PenPairingView.Dialling || penView == PenPairingView.Requesting || penView is PenPairingView.Checking
 
+/** Pairing has begun, so nobody finds the face asleep, however early the first step comes. */
+internal val PairingRouteUiState.hasBegunPairing: Boolean get() = isSubmitting || penView != null
+
+/** While both show the code, the face is awake and looks at the field for it (section 3.6). */
+internal fun PairingRouteUiState.greeting(isAwake: Boolean, hasCelebrated: Boolean): BotFaceState = when {
+    isReachingComputer -> BotFaceState.CONNECTING
+    penView is PenPairingView.Paired && !hasCelebrated -> BotFaceState.FINISHED
+    !isAwake && !hasBegunPairing -> BotFaceState.SLEEPING
+    else -> BotFaceState.IDLE
+}
+
 /**
  * GOAT greets the person who connects a first computer (docs/design/2026-12-23-bot-face-3d-prd.md section 3.6). It wakes
  * up once, looks down at what the person uses, waits while the phone connects, and hops and spins when that worked.
@@ -114,8 +125,8 @@ internal val PairingRouteUiState.isReachingComputer: Boolean
 private fun FirstConnectionFace(state: PairingRouteUiState, isUsingPage: Boolean, modifier: Modifier) {
     val reduceMotion = rememberSystemReduceMotionEnabled()
     var isAwake by rememberSaveable { mutableStateOf(reduceMotion) }
-    LaunchedEffect(Unit) {
-        if (!isAwake) delay(ASLEEP_MS)
+    LaunchedEffect(state.hasBegunPairing) {
+        if (!isAwake && !state.hasBegunPairing) delay(ASLEEP_MS)
         isAwake = true
     }
     val isPaired = state.penView is PenPairingView.Paired
@@ -125,12 +136,7 @@ private fun FirstConnectionFace(state: PairingRouteUiState, isUsingPage: Boolean
         delay(JOY_MS)
         hasCelebrated = true
     }
-    val shown = when {
-        state.isReachingComputer -> BotFaceState.CONNECTING
-        isPaired && !hasCelebrated -> BotFaceState.FINISHED
-        !isAwake -> BotFaceState.SLEEPING
-        else -> BotFaceState.IDLE
-    }
+    val shown = state.greeting(isAwake, hasCelebrated)
     val cues = remember { BotFaceCues() }
     val looksDown = isUsingPage || state.penView is PenPairingView.Code
     LaunchedEffect(looksDown, shown) {

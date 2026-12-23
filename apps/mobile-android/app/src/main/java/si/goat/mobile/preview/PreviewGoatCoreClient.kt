@@ -222,6 +222,7 @@ class PreviewGoatCoreClient private constructor(
                     ?: GoatBotFullFixtures.BOT_NAME
                 previewRoutineService(GoatBotFullFixtures.snapshot(System.currentTimeMillis()).copy(
                     botName = botName, isMember = botId != null, environmentId = rosterEnvironmentId ?: "env-studio",
+                    avatar = previewBotRoster().entries.firstOrNull { it.id == botId }?.avatar.orEmpty(),
                 ), settingsSuite, botId)
             }
         }
