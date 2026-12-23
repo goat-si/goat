@@ -249,6 +249,21 @@ final class ConnectAppsSignInTests: XCTestCase {
         XCTAssertNotNil(model.signIn.attempt, "the guide stays open")
     }
 
+    func testTheSessionWaitsForTheSheetToGo() async {
+        let presence = ConnectorSheetPresence()
+        presence.isUp = true
+        var opened = false
+        let session = Task { await presence.waitUntilGone(atMost: .seconds(30)); opened = true }
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertFalse(opened)
+        presence.isUp = false
+        await session.value
+        XCTAssertTrue(opened)
+        presence.isUp = true
+        await presence.waitUntilGone(atMost: .milliseconds(40))
+        XCTAssertTrue(presence.isUp, "a sheet that never reports back does not block the sign-in for good")
+    }
+
     // MARK: Google's question before the sign-in
 
     func testGoogleOpensNothingBeforeThePersonAgrees() async {
