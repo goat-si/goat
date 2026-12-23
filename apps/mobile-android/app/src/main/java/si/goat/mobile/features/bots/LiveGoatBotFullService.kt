@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.withIndex
 import org.json.JSONObject
 import si.goat.mobile.features.bots.LiveGoatBotFullSupport.withRoute
 import si.goat.mobile.features.bots.chat.BotRoutineContext
@@ -173,11 +174,8 @@ internal class LiveGoatBotFullService(
         currentRawThreadId(route, profile)?.also { lastThread = route.effectiveEnvId to it }
 
     private fun currentRawThreadId(route: BotTargetRoute, profile: LiveBotProfile?): String? {
-        activeChatTabThreadId?.takeIf { it.isNotBlank() }?.let { return LiveGoatBotFullSupport.stripRawThreadId(it) }
-        profile?.session?.takeIf { it.isNotBlank() }?.let { return LiveGoatBotFullSupport.stripRawThreadId(it) }
+        namedRawThreadId(route, profile)?.let { return it }
         val ws = runtime.workspaceFlow.value
-        val matchedBot = LiveGoatBotFullSupport.matchWorkspaceBot(ws.bots, botId, route.effectiveEnvId)
-        matchedBot?.sessionThreadId?.takeIf { it.isNotBlank() }?.let { return LiveGoatBotFullSupport.stripRawThreadId(it) }
         // The thread list may name another chat of the bot first, so the one that was open wins.
         lastThread?.takeIf { profile == null && it.first == route.effectiveEnvId }?.let { return it.second }
         val botKey = resolvedBotId(route, profile)
@@ -185,6 +183,13 @@ internal class LiveGoatBotFullService(
             (route.effectiveEnvId == null || it.environmentId == route.effectiveEnvId) && it.botId == botKey
         }?.let { LiveGoatBotFullSupport.stripRawThreadId(it.id) }
     }
+
+    /** The chat that was picked, or the one the bot itself names. */
+    private fun namedRawThreadId(route: BotTargetRoute, profile: LiveBotProfile?): String? = (
+        activeChatTabThreadId?.takeIf { it.isNotBlank() }
+            ?: profile?.session?.takeIf { it.isNotBlank() }
+            ?: LiveGoatBotFullSupport.matchWorkspaceBot(runtime.workspaceFlow.value.bots, botId, route.effectiveEnvId)?.sessionThreadId?.takeIf { it.isNotBlank() }
+        )?.let(LiveGoatBotFullSupport::stripRawThreadId)
 
     /** A chat is named after its thread, which carries the bot's own name until it gets another (botChatTabs.ts). */
     private fun buildOpenTabs(profile: LiveBotProfile?): List<GoatBotChatTab> {
@@ -269,14 +274,18 @@ internal class LiveGoatBotFullService(
         return loadSnapshotInternal(forceReadPage = true)
     }
 
-    private suspend fun loadSnapshotInternal(forceReadPage: Boolean): M4CResult<GoatBotFullSnapshot> {
+    private suspend fun loadSnapshotInternal(forceReadPage: Boolean): M4CResult<GoatBotFullSnapshot> = coroutineScope {
         val route = resolveRoute()
         val transport = route.transportEnvId
         val connected = transport != null && runtime.isDirectlyConnected(transport)
         val directHubEnv = LiveGoatBotRouting.resolveDirectHubEnvironmentId(route, runtime)
+        // A Hub behind this computer can take long to list its bots. The chat it named last is followed meanwhile.
+        val expectedTid = if (connected && route.isRemoteHub) namedRawThreadId(route, cachedRemoteProfile(route)) else null
+        val expectedThread = expectedTid?.let { async { openThread(route, it, forceReadPage) } }
         val profile = resolveProfile(route, refreshRemote = route.isRemoteHub && connected)
         val botKey = resolvedBotId(route, profile)
         val rawTid = activeRawThreadId(route, profile)
+        if (rawTid != expectedTid) expectedThread?.cancel()
         if (rawTid != null) {
             activeScopedThreadFlow.value = HostScopedThreadId.format(route.effectiveEnvId, rawTid)
         }
@@ -284,7 +293,7 @@ internal class LiveGoatBotFullService(
         if (!connected && rawTid != null) openThread(route, rawTid, forceReadPage)
         if (connected) {
             coroutineScope {
-                val threadDeferred = rawTid?.let { async { openThread(route, it, forceReadPage) } }
+                val threadDeferred = if (rawTid == expectedTid) expectedThread else rawTid?.let { async { openThread(route, it, forceReadPage) } }
                 if (directHubEnv == null) {
                     cachedNotes = emptyList()
                     work.forgetLedger()
@@ -321,7 +330,7 @@ internal class LiveGoatBotFullService(
             }
         }
         if (connected && rawTid != null && pages.showsNewest(HostScopedThreadId.format(route.effectiveEnvId, rawTid))) readMarks.retry(route, rawTid)
-        return M4CResult.Success(buildSnapshot(route, profile))
+        M4CResult.Success(buildSnapshot(route, profile))
     }
 
     private fun buildSnapshot(
@@ -715,7 +724,9 @@ internal class LiveGoatBotFullService(
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    override fun observeUpdates(): Flow<Unit> = activeScopedThreadFlow.flatMapLatest { scopedKey ->
+    override fun observeUpdates(): Flow<Unit> = activeScopedThreadFlow.withIndex().flatMapLatest { (index, scopedKey) ->
+        // After a change of chat the state found there is news as well: it may have moved before this listened to it.
+        fun Flow<*>.news(): Flow<Unit> = (if (index > 0) this else drop(1)).map { }
         val rawActiveId = scopedKey?.let(LiveGoatBotFullSupport::stripRawThreadId)
         val envId = scopedKey?.let { HostScopedThreadId.parse(it).environmentId.ifBlank { null } } ?: rosterEnvironmentId
         val activeWorkFlow = runtime.workspaceFlow.map { LiveGoatBotFullSupport.activeWorkSignature(it.threads, botId ?: "goat", rawActiveId, envId) }.distinctUntilChanged().drop(1).map { Unit }
@@ -724,9 +735,9 @@ internal class LiveGoatBotFullService(
             runtime.frames.fleetVersion.drop(1).map { Unit }, runtime.frames.usageAndCatalog.providersVersion.drop(1).map { Unit }, activeWorkFlow, runtime.frames.botWorkByBotKey.drop(1).map { Unit }, runtime.frames.proactiveStatusByEnv.drop(1).map { Unit },
         )
         if (scopedKey != null) {
-            base.add(runtime.threadFlows.getOrPut(scopedKey) { MutableStateFlow(runtime.defaultThreadSnapshot(scopedKey)) }.drop(1).map { Unit })
-            base.add(ServerQueueAndHoldStore.observe(scopedKey).drop(1).map { Unit })
-            base.add(runtime.streamingDeltaFlows.getOrPut(scopedKey) { MutableStateFlow("") }.drop(1).map { Unit })
+            base.add(runtime.threadFlows.getOrPut(scopedKey) { MutableStateFlow(runtime.defaultThreadSnapshot(scopedKey)) }.news())
+            base.add(ServerQueueAndHoldStore.observe(scopedKey).news())
+            base.add(runtime.streamingDeltaFlows.getOrPut(scopedKey) { MutableStateFlow("") }.news())
         }
         merge(*base.toTypedArray())
     }

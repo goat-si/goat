@@ -343,7 +343,10 @@ internal object LiveGoatBotFullSupport {
                             if (errText.isNotBlank()) {
                                 projected.add(GoatBotEntry.Bot(item.id, errText, ts, tone = GoatBotBotTone.FAILURE))
                             }
-                        } else if (tool.additions != null || tool.deletions != null || tool.commandOrPath.isNotBlank()) {
+                        } else if (tool.additions != null || tool.deletions != null || tool.commandOrPath.isNotBlank() ||
+                            // Whatever runs is work, also without a path. Reasoning is not a tool (mobileBotLiveStatus.ts NON_TOOL_ITEM_TYPES).
+                            (tool.status == ToolCallStatus.RUNNING && !item.isReasoning)
+                        ) {
                             projected.add(
                                 GoatBotEntry.WorkLog(
                                     id = "tool-${item.id}",

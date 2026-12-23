@@ -7,6 +7,7 @@ import java.time.ZoneId
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -87,7 +88,8 @@ class GoatBotFullViewModel(
             )
         }
         loadJob?.cancel()
-        loadJob = viewModelScope.launch {
+        // Known as the running load before its first update arrives.
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
             if (!keepSnapshot) {
                 val saved = service.loadSavedSnapshot()
                 if (saved != null && generation == loadGeneration.get()) edit { it.copy(loadState = GoatBotLoadState.Loaded(saved)) }
@@ -122,6 +124,9 @@ class GoatBotFullViewModel(
                 }
             }
         }
+        loadJob = job
+        ensureLiveUpdatesStarted()
+        job.start()
     }
 
     suspend fun loadAvatarImage(url: String): ByteArray? = service.loadAvatarImage(url)
@@ -130,21 +135,21 @@ class GoatBotFullViewModel(
         if (updatesJob?.isActive == true) return
         updatesJob = viewModelScope.launch {
             service.observeUpdates().collect {
-                if (writeMutex.isLocked || loadJob?.isActive == true) return@collect
                 // Observe without bumping loadGeneration so passive live ticks never discard
                 // in-flight load() or loadOlderHistory() RPCs.
-                val observedLoadGen = loadGeneration.get()
-                val observedEpoch = snapshotEpoch.get()
-                val refreshed = service.refreshFromLocalState()
-                if (writeMutex.isLocked || loadJob?.isActive == true ||
-                    observedLoadGen != loadGeneration.get() ||
-                    observedEpoch != snapshotEpoch.get()
-                ) {
+                var refreshed: M4CResult<GoatBotFullSnapshot>
+                do {
+                    // What was applied meanwhile can lack this update, and this one can lack what was applied.
+                    val observedEpoch = snapshotEpoch.get()
+                    refreshed = service.refreshFromLocalState()
+                } while (observedEpoch != snapshotEpoch.get())
+                val nextSnap = (refreshed as? M4CResult.Success)?.value
+                if (writeMutex.isLocked || loadJob?.isActive == true) {
+                    if (nextSnap != null) edit { it.withConversationOf(nextSnap, isWriting = writeMutex.isLocked) }
                     return@collect
                 }
                 val current = _uiState.value
                 val prevSnap = current.snapshot
-                val nextSnap = (refreshed as? M4CResult.Success)?.value
                 val currentlyHealthy = prevSnap != null &&
                     prevSnap.isOnline &&
                     prevSnap.availability == GoatBotAvailability.READY &&
