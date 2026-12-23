@@ -231,8 +231,17 @@ const __enqueue = (method, arg) => new Promise((resolve, reject) => {
   __queued.push({ method, arg, resolve, reject, bindingKey: __referenceKeys.get(arg.targetRef) });
 });
 const __LIST_TAB_SUMMARY_KEYS = ['title', 'owner', 'loading', 'canGoBack', 'canGoForward', 'controller', 'navPhase', 'surfaceGeneration', 'kept', 'keptReason', 'isPopup', 'openerTabId', 'adopted', 'hidden'];
+// What an entry of screen.listTabs() also says about its tab: which browser holds it, and who opened it. A query cannot
+// choose by these, so they are taken only beside the entry's tabId.
+const __LIST_TAB_PLACE_KEYS = ['engine', 'backend', 'profile', 'origin', 'openedBy', 'externalTabId', 'isActive', 'pinned', 'windowMinimized', 'agentOwned'];
 const __tabQuery = (query) => {
   if (typeof query === 'string') return /^[a-z][a-z0-9+.-]*:/i.test(query) ? { url: query } : { tabId: query };
+  const listed = query !== null && typeof query === 'object' && typeof query.tabId === 'string' && query.tabId.length > 0 &&
+    __LIST_TAB_PLACE_KEYS.some((key) => query[key] !== undefined);
+  if (listed) {
+    __only('tab query', query, ['tabId', 'url', ...__LIST_TAB_SUMMARY_KEYS, ...__LIST_TAB_PLACE_KEYS]);
+    return { tabId: query.tabId };
+  }
   const checked = __only('tab query', query, ['tabId', 'url', 'mentionId', 'identity', ...__LIST_TAB_SUMMARY_KEYS]);
   const hasSummaryKey = __LIST_TAB_SUMMARY_KEYS.some((key) => checked[key] !== undefined);
   if (hasSummaryKey) {

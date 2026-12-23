@@ -7,7 +7,8 @@ use std::sync::Arc;
 
 const CASES: &str = include_str!("testdata/wait_cases.json");
 
-// The slow request sleeps on a thread of its own, so it stays open while the wait runs.
+// The slow request hands its worker's other tasks on before it sleeps. A plain sleep could hold up the opening of the tab
+// until the request had ended.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn waits_answer_the_shared_cases() {
     let Some(port) = port_or_skip() else { return };
@@ -17,8 +18,10 @@ async fn waits_answer_the_shared_cases() {
     let slow_ms = contract["slowMs"].as_u64().unwrap();
     let server = Server::start(Arc::new(move |path: &str| {
         if path == slow {
-            // discipline-allow: test-fixed-sleep the open request itself is what networkIdle must wait for
-            std::thread::sleep(std::time::Duration::from_millis(slow_ms));
+            tokio::task::block_in_place(|| {
+                // discipline-allow: test-fixed-sleep the open request itself is what networkIdle must wait for
+                std::thread::sleep(std::time::Duration::from_millis(slow_ms));
+            });
         }
         let body = pages[path].as_str().unwrap_or("done").to_owned();
         ("text/html".to_owned(), Vec::new(), body)
