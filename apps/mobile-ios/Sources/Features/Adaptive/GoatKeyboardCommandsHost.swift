@@ -50,6 +50,20 @@ struct AdaptiveWorkspaceKeyboardHost: View {
     }
 }
 
+/// Whether an input method is composing text in the focused field, such as Japanese before it is confirmed.
+@MainActor
+enum GoatTextComposition {
+    static var isActive: Bool {
+        #if canImport(UIKit) && os(iOS)
+        let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
+        guard let input = windows.first(where: \.isKeyWindow)?.goatFirstResponder as? any UITextInput else { return false }
+        return input.markedTextRange != nil
+        #else
+        return false
+        #endif
+    }
+}
+
 // iOS hardware keyboard host: port of origin/goat2:apps/mobile/modules/goat-native-controls/ios/GoatKeyboardCommandsModule.swift
 // (UIKeyCommand table, IME marked-text guard, first-responder reclaim). macOS renders an empty view.
 

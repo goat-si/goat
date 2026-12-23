@@ -231,6 +231,7 @@ public enum GoatAppDestinations {
         // New thread draft and NewTask routes (lane S8c, Stack.tsx:820-891).
         let newTaskFlow = NewTaskDestinations.register(into: registry, workspace: workspace)
         registerProjectsAndQueue(into: registry, workspace: workspace)
+        registerIssueDetail(into: registry, workspace: workspace)
         // The iPad files column beside a draft's file reads the draft project's files.
         workspace.draftFilesContext = { [weak newTaskFlow] in
             newTaskFlow.flatMap { NewTaskFilesRouteSupport.filesContext(for: $0) }

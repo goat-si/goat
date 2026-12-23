@@ -17,6 +17,8 @@ public final class UsageViewModel {
     public private(set) var isRefreshing = false
     public private(set) var isLoading = false
     public private(set) var loadError: String?
+    /// Computers whose last limits refresh failed.
+    private var limitsRefreshFailedIDs: Set<String> = []
     public private(set) var resetCreditStatus: String?
     public private(set) var resetCreditIsError = false
     public private(set) var resettingAccountID: String?
@@ -91,6 +93,11 @@ public final class UsageViewModel {
         if selectedPeer != nil { return [] }
         guard let selectedEnvironmentIDs else { return snapshot.environments }
         return snapshot.environments.filter { selectedEnvironmentIDs.contains($0.id) }
+    }
+
+    /// Names of the shown computers whose limits are old because they could not check again (RN `failedLabels`).
+    public var limitsRefreshFailedLabels: [String] {
+        selectedEnvironments.filter { limitsRefreshFailedIDs.contains($0.id) }.map(\.label)
     }
 
     public var merged: UsageMergedSeries {
@@ -425,7 +432,7 @@ public final class UsageViewModel {
         peerReloadTask = nil
         activeRangeReloadToken = nil
         now = clock()
-        await reload(service, refreshing: true)
+        await reload(service, refreshing: true, checksLimits: tab == .limits)
     }
 
     public func dismissResetCreditStatus() {
@@ -502,7 +509,8 @@ public final class UsageViewModel {
         }
     }
 
-    private func reload(_ service: any UsageServiceProtocol, refreshing: Bool) async {
+    /// `checksLimits` first asks the shown computers to check their providers, so the read that follows has new limits.
+    private func reload(_ service: any UsageServiceProtocol, refreshing: Bool, checksLimits: Bool = false) async {
         guard !Task.isCancelled else { return }
         reloadGeneration += 1
         let generation = reloadGeneration
@@ -512,6 +520,11 @@ public final class UsageViewModel {
             isLoading = true
         }
         do {
+            if checksLimits {
+                let targets = selectedEnvironments.filter(\.connected).map { UsageLimitsRefreshTarget(id: $0.id, label: $0.label) }
+                let failed = try await service.refreshLimits(on: targets)
+                if generation == reloadGeneration { limitsRefreshFailedIDs = limitsRefreshFailedIDs.subtracting(targets.map(\.id)).union(failed) }
+            }
             let result = try await service.loadUsage(window: window, forceRefresh: refreshing)
             guard !Task.isCancelled, generation == reloadGeneration else {
                 if generation == reloadGeneration {

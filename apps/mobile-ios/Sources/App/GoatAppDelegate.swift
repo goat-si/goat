@@ -305,6 +305,7 @@ public final class GoatAppDelegate: NSObject, UIApplicationDelegate {
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
         GoatAppBootstrap.configureSharedURLCache()
+        _ = GoatDeviceFamily.isPad
         _ = bootstrap.crashCaptureManager.start()
         LiveStreamDiagnosticsStore.install()
         let inBackground = application.applicationState == .background
@@ -369,6 +370,18 @@ public final class GoatAppDelegate: NSObject, UIApplicationDelegate {
         }
         #endif
         return true
+    }
+
+    /// A quick action that launches the app, or opens a new window, arrives here. Later ones go to the scene delegate.
+    public func application(
+        _ application: UIApplication,
+        configurationForConnecting connectingSceneSession: UISceneSession,
+        options: UIScene.ConnectionOptions
+    ) -> UISceneConfiguration {
+        guard connectingSceneSession.role == .windowApplication else { return connectingSceneSession.configuration }
+        let configuration = UISceneConfiguration(name: nil, sessionRole: connectingSceneSession.role)
+        configuration.delegateClass = GoatQuickActionSceneDelegate.self
+        return configuration
     }
 
     public func application(

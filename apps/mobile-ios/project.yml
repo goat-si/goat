@@ -92,6 +92,7 @@ targets:
       Release: Configs/Dev.xcconfig
     sources:
       - path: Sources/AppEntry
+      - path: Resources/Assets.xcassets
       - path: Resources/Localizable.xcstrings
       - path: Resources/LinkIcons
         type: folder
@@ -118,6 +119,7 @@ targets:
       Release: Configs/ProductionCutover.xcconfig
     sources:
       - path: Sources/AppEntry
+      - path: Resources/Assets.xcassets
       - path: Resources/Localizable.xcstrings
       - path: Resources/LinkIcons
         type: folder
@@ -144,6 +146,7 @@ targets:
       Release: Configs/DevCutover.xcconfig
     sources:
       - path: Sources/AppEntry
+      - path: Resources/Assets.xcassets
       - path: Resources/Localizable.xcstrings
       - path: Resources/LinkIcons
         type: folder

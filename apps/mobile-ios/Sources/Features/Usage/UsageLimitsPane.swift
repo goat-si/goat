@@ -31,7 +31,7 @@ struct UsageLimitsPane: View {
         let shownPeers = sections.filter { viewModel.selectedPeer != nil || !$0.readings.isEmpty }
         let emptyPeers = viewModel.selectedPeer == nil ? sections.filter(\.readings.isEmpty).map(\.peer) : []
         Group {
-            if let message = viewModel.limitsMessage, accounts.isEmpty, shownPeers.isEmpty, emptyPeers.isEmpty {
+            if let message = viewModel.limitsMessage, accounts.isEmpty, shownPeers.isEmpty, emptyPeers.isEmpty, viewModel.limitsRefreshFailedLabels.isEmpty {
                 ScrollView {
                     VStack(spacing: 24) {
                         UsageTabPicker(viewModel: viewModel)
@@ -63,6 +63,7 @@ struct UsageLimitsPane: View {
                                 .listRowBackground(palette.card.color)
                         }
                     }
+                    UsageLimitsRefreshNotice(labels: viewModel.limitsRefreshFailedLabels, locale: effectiveLocale)
                     ForEach(accounts) { account in
                         Section {
                             if let action = usageAccountAction(account: account, environmentIDs: viewModel.selectedEnvironmentIDs.map { $0.sorted() }, canOpen: canOpenUsageAccount(), onOpen: onOpenUsageAccount) {

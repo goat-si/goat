@@ -375,7 +375,8 @@ public struct WidgetSharedActivitySnapshot: Codable, Equatable, Hashable, Sendab
     }
 
     public func isExpired(at now: Date) -> Bool {
-        now >= expiresAt
+        // Date <= and >= can be missing from the Foundation of an iOS 27.2 beta, and < is safe (TrunkDateComparisonTests).
+        !(now < expiresAt)
     }
 
     /// Returns the activity content with in-flight rows projected to `.stale` once expired.

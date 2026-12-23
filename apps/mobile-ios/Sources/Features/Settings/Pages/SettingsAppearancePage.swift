@@ -62,6 +62,7 @@ public struct SettingsAppearancePage: View {
             } header: {
                 sectionHeader(SettingsL10n.pair(en: "Computer theme", ko: "컴퓨터 테마", locale: effectiveLocale))
             }
+            SettingsAppearanceAccessibilitySection(model: model, locale: effectiveLocale)
             if model.showsAgentThemeReset {
                 Section {
                     Button { Task { await model.resetAgentTheme() } } label: {

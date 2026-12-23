@@ -191,6 +191,8 @@ struct CutoverTargetsIdentityTests {
             #expect(block.contains("Debug: \(spec.xcconfig)"))
             #expect(block.contains("Release: \(spec.xcconfig)"))
             #expect(block.contains("CODE_SIGN_ENTITLEMENTS: \(spec.entitlements)"))
+            // Without the catalog the target builds with no app icon.
+            #expect(block.contains("- path: Resources/Assets.xcassets"), "\(spec.target) has no asset catalog")
 
             let xcconfigText = try String(contentsOf: Self.mobileIOSRoot.appendingPathComponent(spec.xcconfig), encoding: .utf8)
             let settings = Self.parseXcconfig(xcconfigText)
