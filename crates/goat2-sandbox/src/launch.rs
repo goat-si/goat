@@ -1,5 +1,21 @@
 //! The host side of `goat2-sandbox-exec --status-fd` (see the launcher binary).
 
+/// Whether the dynamic loader reads this variable. It would act in the launcher before the launcher puts up anything.
+fn is_loader_key(key: &std::ffi::OsStr) -> bool {
+    let key = key.as_encoded_bytes();
+    key.starts_with(b"LD_") || key.starts_with(b"DYLD_") || key == b"GLIBC_TUNABLES"
+}
+
+/// Remove the loader's variables from a command that starts `goat2-sandbox-exec`, inherited ones and set ones. Call it
+/// after everything else was set.
+pub fn scrub_loader_env(command: &mut std::process::Command) {
+    let set = command.get_envs().map(|(key, _)| key.to_os_string());
+    let keys: Vec<_> = set.chain(std::env::vars_os().map(|(key, _)| key)).collect();
+    for key in keys.iter().filter(|key| is_loader_key(key)) {
+        command.env_remove(key);
+    }
+}
+
 /// Whether `goat2-sandbox-exec` got as far as exec'ing the program (`--status-fd`).
 #[derive(Debug)]
 pub struct LaunchStatus(Option<std::io::PipeReader>);
@@ -76,5 +92,25 @@ impl LaunchStatus {
             (false, b"") => Err("the sandbox launcher exited before starting the program".into()),
             (_, text) => Err(String::from_utf8_lossy(text).trim().to_owned()),
         }
+    }
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_loader_gets_nothing_from_the_environment() {
+        let mut command = std::process::Command::new("/usr/bin/env");
+        for key in [
+            "LD_PRELOAD",
+            "LD_LIBRARY_PATH",
+            "DYLD_INSERT_LIBRARIES",
+            "GLIBC_TUNABLES",
+        ] {
+            command.env(key, "planted");
+        }
+        command.env("LDFLAGS", "kept").env("PLAIN", "kept");
+        super::scrub_loader_env(&mut command);
+        let output = String::from_utf8(command.output().unwrap().stdout).unwrap();
+        assert!(!output.contains("planted"), "{output}");
+        assert!(output.contains("LDFLAGS=kept") && output.contains("PLAIN=kept"));
     }
 }

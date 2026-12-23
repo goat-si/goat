@@ -112,6 +112,8 @@ pub use vault_fence::{
     FencePlan, FenceRefusal, FenceStatus, FenceUnavailable, FolderIdentity, HiddenKind, HiddenPath,
     SandboxMode, VAULT_FENCE_POLICY_VERSION, VaultFencePolicy,
 };
+#[cfg(unix)]
+pub use vault_fence::{InstallInputs, install_paths, prepare_terminal_folders, terminal_folders};
 pub use windows::{
     AppContainerPlan, CAPABILITY_INTERNET_CLIENT, CAPABILITY_PRIVATE_NETWORK_CLIENT_SERVER,
     CapabilitySid, DEFAULT_PLANNING_APP_CONTAINER_SID, JobObjectLimitsPlan, PathAccessMask,
@@ -130,7 +132,7 @@ pub use windows::{
 };
 
 #[cfg(unix)]
-pub use launch::LaunchStatus;
+pub use launch::{LaunchStatus, scrub_loader_env};
 #[cfg(unix)]
 pub use limits::{
     apply_rlimits, clear_process_environment, close_extra_fds, read_policy_bytes_from_fd,

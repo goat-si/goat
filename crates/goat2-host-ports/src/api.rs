@@ -119,6 +119,17 @@ pub enum SealedSender {
     },
 }
 
+impl SealedSender {
+    /// Whether this is certainly a device of the person whose Vault this is: the window of this computer or a paired
+    /// phone. Only those see which saved items fit a request, and only those may pick one.
+    pub fn may_pick_saved_item(&self) -> bool {
+        match self {
+            Self::LocalWindow | Self::Phone { .. } => true,
+            Self::WebSession | Self::Browser => false,
+        }
+    }
+}
+
 /// What the WebSocket module needs from the host.
 #[async_trait]
 pub trait WsHost: Send + Sync + 'static {

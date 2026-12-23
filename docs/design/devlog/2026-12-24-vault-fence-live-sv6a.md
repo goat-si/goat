@@ -1,0 +1,72 @@
+# Vault fence repairs and saved items (SV-6A)
+
+## Goal
+
+Repair the findings of the second review of the Vault fence, and let a person answer an agent's secret request with an item
+they saved before. No agent runs behind the fence yet, and no session reports `FenceStatus::Enforced`. That is SV-6B.
+
+Base: `3c7479401e`. Paths are below `crates/`.
+
+## What changed in the fence
+
+- **Links between data folders.** A name such as `~/.goat2-release` that leads into another data folder, or to a folder above
+  one, is hidden itself, and nothing below it is shown. The host's own folder is refused when it leads into another one.
+- **Terminal socket.** The policy names the `herdr-core` folders, and the launcher refuses when one is missing, a link or
+  another user's. The host passes its own socket path to `hc server start` and `restart`. It ignores a `socket` in
+  `~/.config/herdr-core/config.toml` that lies outside those folders, also after a restart.
+- **Installation.** `install_paths` protects the whole install folder, so a version that an update adds during a session cannot
+  be changed. A link that starts a host counts only when it leads into the installation.
+- **Planted files.** Links and files in data folders other than the host's own can no longer stop later sessions. What cannot
+  be shown stays hidden. The host's own folder still refuses.
+- **Second names.** The launcher refuses when the host or the launcher has a hard link that the agent could write to.
+- **Loader variables.** `LD_*`, `DYLD_*` and `GLIBC_TUNABLES` are removed before the launcher starts. `workflow.run` uses this now.
+- **macOS.** Reading and inspecting the memory of other programs through task ports is denied too.
+- The launcher is looked for beside the real host program first, also when the host was started through a link.
+
+## What changed in the host
+
+- **Port for agents.** Agent sessions get a loopback port of their own. It serves the MCP endpoint, the gateway of external
+  MCP servers and upload addresses, and nothing else. The main port stays open to agents until SV-6B.
+- **Memory.** Release builds turn off core dumps, `/proc` access (Linux) and debuggers (macOS) when the host starts. Before,
+  this waited for the first Vault key.
+- **MCP cache key.** It lies in `keys/mcp-lazy.key`. The old one is deleted and not reused, because agents could read it.
+- **Saved items.** `open_secret_intake` answers with `vaultChoices` and `vaultSkip`. An answer with the provider `local_vault` is
+  resolved for the exact site of the request.
+
+## Decisions
+
+- Saved item names are only in the reply to `open_secret_intake`. The request is in the thread's log, which agents can read.
+- Only the window of this computer and paired phones are offered items or may pick one. A linked machine, a temporary web
+  session and a browser behind a proxy may not. Otherwise a linked machine could choose which saved value an agent gets.
+- The vault holds one value per item, so sign-ins, cards and codes get `field_kind` and no items.
+- A thread without `personalVaults` is offered nothing and gets nothing.
+- The lookup has two seconds. After that the reply says `vault_locked`, because the card stays locked until it arrives.
+- `cache` stays hidden as a whole. Shown to every session, one agent could change the cached tool list of another. On-demand
+  MCP servers get a folder per session in SV-6B.
+- The starter commit `e47f225c89` was read and not merged. Only its listener is used. Its crash dump code repeated
+  `goat2-host-secrets/src/process_hardening.rs`. Its engine start waits for SV-6B, because it records Enforced as soon as the
+  launcher answers.
+
+## Known limits
+
+- The apps show saved items only when the host announces `host_status.secretIntake`. It does not yet. SV-5 connects that and
+  makes the phone apps read the two fields.
+- An agent that is not fenced can read the token in `host.json`, connect as the window of this computer and answer its own
+  request. Picking an item is as safe as typing one until SV-6B closes that.
+- In a data folder that is not the host's own, a secret saved later through a link that led nowhere when the session started
+  can be visible to that session. A refusal there would let an agent stop every later session.
+- An `HC_SOCKET` in the host's own environment still counts. SV-6B must refuse the fence when it lies outside the required folders.
+- A person who set another `socket` in `config.toml` gets a new terminal server at the usual place. Terminals in the old one keep
+  running there, and GOAT does not list them.
+
+## Proofs
+
+- macOS 26.6.2 arm64 (mac-studio), live: see "Checks".
+- The live tests did not work on this Mac at first. launchd holds back jobs that start on load, and Rosetta is missing. The
+  tests now ask launchd for the start and name the processor type, so that the unfenced control works.
+- Tests that failed before the fix: a link into another data folder, a link above the own folder, the own folder inside another
+  one, and planted files.
+
+## Checks
+
+RESULTS_PENDING

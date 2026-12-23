@@ -379,3 +379,58 @@ fn fake_host(data_dir: &std::path::Path) -> HostConfig {
         owner_id: None,
     }
 }
+
+/// Agents reach their tools on their own port and nothing else there, so the main port can be closed to them.
+#[tokio::test]
+async fn the_agent_listener_serves_what_agents_need_and_nothing_else() {
+    let dir = super::test_support::private_tempdir();
+    let running = start(fake_host(dir.path())).await.unwrap();
+    let main = format!("http://127.0.0.1:{}", running.ready.port);
+    let agents = running.agent_listener.mcp_url.clone();
+    let agents = agents.strip_suffix("/mcp").unwrap().to_owned();
+    assert_ne!(agents, main);
+    let client = reqwest::Client::new();
+    let status = async |base: &str, path: &str| {
+        let sent = client.get(format!("{base}{path}")).bearer_auth("t").send();
+        sent.await.unwrap().status().as_u16()
+    };
+    for path in ["/mcp", "/mcp/gateway/x", "/api/attachments/upload/x"] {
+        assert_eq!(
+            status(&agents, path).await,
+            status(&main, path).await,
+            "{path}"
+        );
+    }
+    // Known there: the upload address only takes PUT and POST.
+    assert_eq!(status(&agents, "/api/attachments/upload/x").await, 405);
+    assert_ne!(status(&agents, "/mcp").await, 404);
+    for path in [
+        "/ws",
+        "/health",
+        "/diagnostics",
+        "/help/docs",
+        "/api/account/status",
+        "/api/connectors/snapshot",
+        "/api/fleet/drain-state",
+        "/v1/bots/b/messages",
+    ] {
+        assert_ne!(
+            status(&main, path).await,
+            404,
+            "{path} exists on the main port"
+        );
+        assert_eq!(status(&agents, path).await, 404, "{path}");
+    }
+    let from_elsewhere = async |base: &str| {
+        let sent = client
+            .get(format!("{base}/mcp"))
+            .header("host", "evil.example")
+            .send();
+        sent.await.unwrap().status()
+    };
+    let refused = from_elsewhere(&agents).await;
+    assert!(refused.is_client_error());
+    assert_eq!(refused, from_elsewhere(&main).await);
+    running.shutdown().await;
+    assert!(client.get(format!("{agents}/mcp")).send().await.is_err());
+}

@@ -15,7 +15,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use goat2_sandbox::{FenceDataDir, FenceInputs, FenceUnavailable, VaultFencePolicy};
+use goat2_sandbox::{
+    FenceDataDir, FenceInputs, FenceUnavailable, VaultFencePolicy, prepare_terminal_folders,
+};
 
 #[path = "support/userns.rs"]
 mod userns;
@@ -71,6 +73,7 @@ impl Fixture {
             .arg(install.join("goat2-sandbox-exec"))
             .status();
         assert!(copied.unwrap().success());
+        write(&install.join("goat2-host"), "program");
         let runtime = home.join("run");
         for file in [
             "secrets/a.bin",
@@ -111,6 +114,9 @@ impl Fixture {
         VaultFencePolicy::for_host(&FenceInputs {
             data_dirs: &self.recorded,
             install_paths: std::slice::from_ref(&self.install),
+            host_program: &self.install.join("goat2-host"),
+            terminal_folders: &prepare_terminal_folders(&self.home, Some(&self.runtime), None)
+                .unwrap(),
             home: Some(&self.home),
             runtime_dir: Some(&self.runtime),
             state_home: None,

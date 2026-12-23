@@ -496,7 +496,7 @@ pub(crate) fn normalized_binding_origin(domain: Option<&str>) -> String {
 }
 
 /// See [ManagedSecretsVault::resolve_for_origin].
-fn saved_for_origin(domain: Option<&str>, canonical_origin: &str) -> bool {
+pub(crate) fn saved_for_origin(domain: Option<&str>, canonical_origin: &str) -> bool {
     if normalize_secret_origin(canonical_origin).as_deref() != Some(canonical_origin) {
         return false;
     }

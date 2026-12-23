@@ -8,24 +8,29 @@ without asking a person. Until every item below is closed, no session may report
 Baseline: `55e680687c`. Paths are below `crates/`, and `dispatch` means `goat2-host-mcp-dispatch/src`. All of it comes from
 reading code, unless it says otherwise.
 
+Ticked items are done in SV-6A. See [its entry](2026-12-24-vault-fence-live-sv6a.md). The rest is SV-6B.
+
 ## 1. Open findings in the fence itself
 
 From the second security review of `9c2ac23346`.
 
-- [ ] **High.** A link planted as another data folder, for example `~/.goat2-release` to `~/.goat2/claude-home`, gets the
+- [x] **High.** A link planted as another data folder, for example `~/.goat2-release` to `~/.goat2/claude-home`, gets the
   allowlist, so parts of a hidden folder are shown again (`goat2-sandbox/src/vault_fence_plan.rs:77,210`). Hide the link and
   allow nothing below it when it leads into another data folder.
-- [ ] **High.** GOAT's terminal socket can appear during a session, when `herdr-core` did not exist at the start or when
+- [x] **High.** GOAT's terminal socket can appear during a session, when `herdr-core` did not exist at the start or when
   the agent sets another path in `~/.config/herdr-core/config.toml`. Make both folders first, refuse without them, and
   start the terminal server with a fixed path.
-- [ ] **High.** An update adds a new version folder that a running agent can change. Protect the whole install prefix and
-  end fenced sessions before links are switched.
-- [ ] A planted link or file can make every later session refuse.
-- [ ] The launcher trusts `LD_*`, `DYLD_*` and `GLIBC_TUNABLES`. The host has to remove them.
-- [ ] A hard link to the launcher or host stays writable.
-- [ ] macOS: also deny `mach-task-read` and `mach-task-inspect` for other processes, and test a real read.
+- [x] **High.** An update adds a new version folder that a running agent can change. Protect the whole install prefix.
+- [ ] End fenced sessions before an update switches links. On Linux the switch also removes the protection of the link in a
+  running session.
+- [x] A planted link or file can make every later session refuse.
+- [x] The launcher trusts `LD_*`, `DYLD_*` and `GLIBC_TUNABLES`. The host has to remove them.
+- [x] A hard link to the launcher or host stays writable.
+- [x] macOS: also deny `mach-task-read` and `mach-task-inspect` for other processes.
+- [ ] macOS: test a real read of another program's memory.
 - [ ] No CI job starts a fenced program on Linux. One with `GOAT2_REQUIRE_USERNS=1` is needed.
-- [ ] `resolve_launcher_binary` does not resolve links, so a host started through `~/.local/bin` may not find the launcher.
+- [x] `resolve_launcher_binary` does not resolve links, so a host started through `~/.local/bin` may not find the launcher.
+- [ ] Refuse the fence when the host's own `HC_SOCKET` lies outside the required folders.
 
 ## 2. Ways to make the host act for a fenced agent
 
@@ -52,6 +57,7 @@ From the second security review of `9c2ac23346`.
 | 19 | external MCP servers | `goat2-host-mcp/src/mcp/stdio_pool/transport.rs:34` | an approved server runs without a fence (suspected) | decide |
 | 20 | `workflow.run` with `loopback_only` | `goat2-host-projects/src/workflow_access.rs:18` | the host's port | refuse the host's ports |
 | 21 | `html.render`, `html.preview` with `path` | `goat2-host-assets/src/html_render/mod.rs:460` | HTML and images in other data folders | refuse those paths |
+| 22 | no tool | `~/.zshrc`, `~/Library/LaunchAgents`, `~/.config/systemd/user` | a file the agent writes runs later without a fence | decide |
 
 Places where several fixes fit:
 
@@ -69,13 +75,15 @@ Not checked: Windows, the desktop app's own browser, helper ports of `device.*`,
   into another data folder, record all of them once with `FenceDataDir::record_all`, and ask the launcher once whether this
   machine can fence. Keep only an answer about the machine, never one about a path.
 - [ ] Before each session: make `artifacts` in the thread folder, `agent-downloads` and the provider home.
-- [ ] Give agents a loopback listener that serves only MCP, and deny the main port. Attachment upload addresses need a place
-  there too.
-- [ ] Keep the host's memory out of crash dumps.
+- [x] Give agents a loopback listener that serves only MCP and attachment upload addresses.
+- [ ] Deny the main port. Device tools still return addresses on it (`dispatch/mcp/device_dispatch.rs:797`).
+- [x] Keep the host's memory out of crash dumps.
 - [ ] Restart a session whose access mode changes.
 - [ ] macOS: Claude signs in through the Keychain, which the fence blocks. Report such sessions as unavailable.
-- [ ] Move `cache/mcp-lazy/key`, so that `cache` can be shown.
-- [ ] Let people pick a saved item for a request. No host sends the list or resolves `local_vault` yet.
+- [x] Move `cache/mcp-lazy/key`.
+- [ ] Give each session a cache folder of its own for on-demand MCP servers. `cache` itself stays hidden, because one agent
+  could change what another session reads there.
+- [x] Let people pick a saved item for a request.
 
 Shipping the launcher also makes `workflow.run` work in packaged builds. It failed before, unless a launcher was on the
 `PATH`. On macOS a run with `loopback_only` and no port list can reach the host's port (route 20). A list of ports may name
