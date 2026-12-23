@@ -1003,3 +1003,105 @@ fn app_press_forwards_destructive_approval_and_rejects_non_boolean() {
         "{out}"
     );
 }
+
+const SHEET_TARGET: &str = r#"{"id":"t1","kind":"tab","environmentId":"env","runId":"run","turnId":"turn","generation":1}"#;
+
+fn answer(p: &mut Process, method: &str, value: Value) -> Value {
+    let call = p.next();
+    assert_eq!(call["method"], method, "{call}");
+    p.send(
+        json!({"t":"reply","cellId":call["cellId"],"callId":call["callId"],"result":{"v":value}}),
+    );
+    call
+}
+
+#[test]
+fn a_contact_sheet_names_the_cells_screenshots_with_their_labels() {
+    let target: Value = serde_json::from_str(SHEET_TARGET).unwrap();
+    for (captures, labels) in [
+        ("[a, b]", [None, None]),
+        (
+            "[{ shot: a, label: 'small' }, { shot: b }]",
+            [Some("small"), None],
+        ),
+        ("{ small: a, wide: b }", [Some("small"), Some("wide")]),
+    ] {
+        let mut p = Process::new();
+        p.cell(
+            "sheet",
+            &format!("const tab = await screen.tab(); const a = await tab.screenshot(); const b = await tab.screenshot(); return await screen.contactSheet({captures}, {{ columns: 2 }})"),
+            false,
+            deadline(5000),
+        );
+        answer(&mut p, "select_tab", json!({"targetRef": target}));
+        for name in ["img_a", "img_b"] {
+            answer(
+                &mut p,
+                "screenshot",
+                json!({"imageRef": name, "observationId": "o", "regionId": name}),
+            );
+        }
+        let call = answer(
+            &mut p,
+            "contact_sheet",
+            json!({"imageRef": "img_s", "clickable": false}),
+        );
+        let wanted: Vec<Value> = ["img_a", "img_b"]
+            .iter()
+            .zip(labels)
+            .map(|(name, label)| match label {
+                Some(label) => json!({"imageRef": name, "label": label}),
+                None => json!({"imageRef": name}),
+            })
+            .collect();
+        assert_eq!(call["args"], json!([{"columns": 2, "captures": wanted}]));
+        let out = p.next();
+        assert_eq!(out["status"], "completed", "{out}");
+        assert_eq!(out["value"]["imageRef"], "img_s");
+    }
+}
+
+#[test]
+fn a_repeated_screenshot_reads_as_one_line_and_its_points_still_work() {
+    let target: Value = serde_json::from_str(SHEET_TARGET).unwrap();
+    let mut p = Process::new();
+    p.cell(
+        "same",
+        "const tab = await screen.tab(); const shot = await tab.screenshot({ dedupe: true }); screen.emitImage(shot); await tab.click([5, 6]); let sheet; try { await screen.contactSheet([shot]) } catch (e) { sheet = e.code } return { shot, sheet }",
+        false,
+        deadline(5000),
+    );
+    answer(&mut p, "select_tab", json!({"targetRef": target}));
+    let shot = answer(
+        &mut p,
+        "screenshot",
+        json!({"unchanged": "unchanged (hash=h1)", "hash": "h1", "observationId": "o", "regionId": "r9", "width": 10, "height": 10}),
+    );
+    assert_eq!(shot["args"][0]["dedupe"], true);
+    let click = answer(&mut p, "click", json!({}));
+    assert_eq!(click["args"][0]["point"]["regionId"], "r9", "{click}");
+    assert_eq!(click["args"][0]["point"]["x"], 5);
+    let out = p.next();
+    assert_eq!(out["status"], "completed", "{out}");
+    assert_eq!(
+        out["value"],
+        json!({"shot": {"unchanged": "unchanged (hash=h1)"}, "sheet": "invalid_argument"})
+    );
+}
+
+#[test]
+fn a_long_console_ends_with_its_last_line_and_carries_every_line_for_the_host() {
+    let mut p = Process::new();
+    p.cell(
+        "log",
+        "for (let n = 0; n < 200; n++) console.log('line ' + n); return 1",
+        false,
+        deadline(5000),
+    );
+    let out = p.next();
+    let shown = out["console"].as_array().unwrap();
+    assert_eq!(shown[0], "line 0", "{out}");
+    assert_eq!(shown[shown.len() - 1], "line 199");
+    assert_eq!(out["consoleTruncated"], true);
+    assert_eq!(out["consoleAll"].as_array().unwrap().len(), 200);
+}

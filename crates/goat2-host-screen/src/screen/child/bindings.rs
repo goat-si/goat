@@ -49,6 +49,14 @@ pub(in crate::screen) struct Bindings {
     pub(super) phones: std::collections::HashMap<String, StoredPhoneRef>,
     /// Tab targetRefs minted this turn ([crate::screen::tabs]).
     pub(in crate::screen) tabs: std::collections::HashMap<String, crate::screen::tabs::StoredTab>,
+    /// Scale of the newest capture of each real tab, shared by every binding of it.
+    pub(in crate::screen) tab_scales:
+        std::collections::HashMap<String, crate::screen::tabs::TabScale>,
+    /// Hash of each capture of the current cell, by imageRef, and of every picture the agent got.
+    pub(super) shot_hashes: std::collections::HashMap<String, String>,
+    pub(super) shown_shots: std::collections::HashSet<String>,
+    /// Whole text of the current cell's page reads that did not fit, by observation id.
+    pub(in crate::screen) long_reads: Vec<(String, String)>,
     /// Maps minted tab targetRef id -> desktop tabId for `ScreenTargetLabel.tab_id` attribution.
     pub(super) tab_ids: std::collections::HashMap<String, String>,
     /// Cursor targets touched in the active turn for cell settlement and run cancellation cleanup.

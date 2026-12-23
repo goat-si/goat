@@ -200,6 +200,8 @@ export interface CapturePngResult {
   readonly dpr?: number;
   readonly pageScaleFactor?: number;
   readonly visualViewport?: { readonly offsetX: number; readonly offsetY: number; readonly scale: number; readonly width: number; readonly height: number };
+  /** For a region: where it lies in the whole capture, in this picture's pixels. */
+  readonly source?: import("../screencastCrop.ts").CaptureSource;
   readonly mimeType: "image/png" | "image/jpeg";
 }
 
@@ -347,6 +349,8 @@ export interface AutomationPort extends AutomationInspectPort, AutomationWitness
     reason?: string,
     options?: { readonly deadlineAt?: number },
   ): Promise<{ readonly receipt: AutomationReceipt; readonly kept?: true; readonly reason?: string }>;
+  /** The document a tab shows now (new after a navigation), or null when the ref is not live. */
+  surfaceOf?(ref: AgentTabRef): number | null;
   /** Reads live tab status with masked URL and title. */
   tabStatus(ref: AgentTabRef): Promise<AgentTabSummary | AutomationRefusal>;
   readTabFavicon?(ref: AgentTabRef): { readonly origin: string; readonly dataUrl: string } | null;

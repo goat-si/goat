@@ -213,6 +213,24 @@ impl Ticket {
         self.images.clone()
     }
 
+    /// Takes the whole texts of the cell's page reads that were shortened, by observation id.
+    pub fn long_reads(&self) -> impl Fn() -> Vec<(String, String)> + Send + Sync + use<> {
+        let thread = self.thread.clone();
+        move || {
+            let mut table = thread.bindings.lock().unwrap_or_else(|e| e.into_inner());
+            std::mem::take(&mut table.long_reads)
+        }
+    }
+
+    /// Records which pictures of the finished cell reached the agent (screenshot `dedupe`).
+    pub fn attached_recorder(&self) -> impl Fn(&[super::app_port::AppImage]) + Send + Sync + use<> {
+        let thread = self.thread.clone();
+        move |images| {
+            let mut table = thread.bindings.lock().unwrap_or_else(|e| e.into_inner());
+            table.note_attached(images.iter().map(|image| image.image_ref.as_str()));
+        }
+    }
+
     /// What the cell's calls did, for its row's action label.
     pub fn actions(&self) -> Arc<Mutex<CellActions>> {
         self.actions.clone()
