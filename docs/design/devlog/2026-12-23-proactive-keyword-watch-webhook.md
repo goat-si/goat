@@ -164,3 +164,10 @@ GO with them, with no further round, if the tests pass.
   checked by the host and are not repeated in the tool's schema.
 - NOT RUN: web browser tests (13 files), because Playwright's browser is not installed on `cc-01`. The screenshots were taken
   from the prototype demo host with the installed Chrome.
+- Final checks, 2026-12-23. Tests and Clippy (`--all-targets`, warnings denied) passed for all 13 changed crates on `187dcafabb`.
+  So did fmt, ratchets, parity, discipline, the typechecks, 2,237 web unit tests and 3,372 client tests.
+- The per-crate runs missed one test. `goat2-host --test mcp_schedule` still let a worker thread create a webhook routine. It now
+  expects the refusal. With it, these `goat2-host` suites pass: `code_mode`, `mcp_schedule`, `phone_ws`, `remote_dispatch_pen2`,
+  `remote_settings`, `remote_settings_mcp`, `tailnet_peers_ws`, `worktree_restore`.
+- NOT RUN: the other `goat2-host` suites and its full Clippy run, workspace-wide and release builds, and tests on the merge with
+  current `goat2`.
