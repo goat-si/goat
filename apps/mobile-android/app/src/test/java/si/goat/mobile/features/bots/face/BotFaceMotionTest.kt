@@ -318,6 +318,26 @@ class BotFaceMotionTest {
         assertTrue(back.showsLastPicture)
     }
 
+    /** The shaken head of a hero that the person taps, up to the middle of the move. */
+    @Test fun aFailedFaceThatStopsInTheMiddleOfAMoveKeepsThePictureOfItsEnd() = runTest {
+        val face = motion()
+        face.update(wish(BotFaceState.FAILED, failedAtMs = 5))
+        start(face)
+        engines.moving.single().restMs = 3_600_000.0
+        repeat(4) { tick(16_666_667) }
+        assertTrue(face.showsLastPicture)
+        face.tap()
+        start(face)
+        val engine = engines.moving.single()
+        engine.restMs = 0.0
+        repeat(4) { tick(16_666_667) }
+        engine.calls.clear()
+        face.update(wish(BotFaceState.FAILED, failedAtMs = 5, canMove = false))
+        assertTrue(face.showsLastPicture)
+        assertEquals("the move ends first", listOf("frame", "size 0.0"), engine.calls.takeLast(2))
+        assertTrue(engine.calls.count { it == "advance 50" } * 50 >= 3_000)
+    }
+
     @Test fun aLookOutlivesTheEngineThatWasAskedForIt() = runTest {
         val motion = motion()
         motion.update(wish())
