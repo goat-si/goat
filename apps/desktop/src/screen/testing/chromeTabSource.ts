@@ -1,10 +1,10 @@
 // The tab source AutomationPorts reads, on real Chrome targets, for tests of the Desktop browser path without Electron.
 // The page reads are the ones Manager.ts makes; its Electron-only parts (guests, input, popups) are left out.
-import type { DesktopPreviewTabState } from "../preview/previewContracts.ts";
-import { createAutomationDomHelpers, type LiveSession } from "../preview/automation/AutomationDomHelpers.ts";
-import { createInPageRunner } from "../preview/automation/AutomationPageWitness.ts";
-import { runtimeTabIdFor, type AgentTabRenderer, type AutomationTabSource } from "../preview/automation/AutomationPortsContract.ts";
-import { SNAPSHOT_STYLES, type AxNode, type DomSnapshot, type FrameTreeNode } from "../preview/automation/ObservationDraftBuilder.ts";
+import type { DesktopPreviewTabState } from "../../preview/previewContracts.ts";
+import { createAutomationDomHelpers, type LiveSession } from "../../preview/automation/AutomationDomHelpers.ts";
+import { createInPageRunner } from "../../preview/automation/AutomationPageWitness.ts";
+import { runtimeTabIdFor, type AgentTabRenderer, type AutomationTabSource } from "../../preview/automation/AutomationPortsContract.ts";
+import { SNAPSHOT_STYLES, type AxNode, type DomSnapshot, type FrameTreeNode } from "../../preview/automation/ObservationDraftBuilder.ts";
 import type { ChromePage, TestChrome } from "./chromeBrowser.ts";
 
 export function createChromeTabSource(chrome: TestChrome) {

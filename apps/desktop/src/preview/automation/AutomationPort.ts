@@ -276,8 +276,8 @@ export interface AutomationPort extends AutomationInspectPort, AutomationWitness
   claimPersonTab?(requestId: string, claim: import("./AutomationPersonTabs.ts").PersonTabClaim): ReturnType<AutomationPort["selectTab"]>;
   /** A run ended: gives back every tab claimed by a request up to and including through. False for an unreadable id. */
   releaseClaimedTabs?(through: string): boolean;
-  /** Gives one claimed tab back to the person now; it stays open. */
-  releasePersonTab?(ref: AgentTabRef): void;
+  /** Gives the person back a tab or popup they opened, which stays open; false when this one is the agent's own. */
+  releasePersonTab?(ref: AgentTabRef): boolean;
   /** Wakes the tab when it hibernated for idleness and waits (bounded by deadlineAt) for its page; a no-op otherwise. */
   wakeAgentTab?(ref: AgentTabRef, deadlineAt?: number): Promise<void>;
   /**

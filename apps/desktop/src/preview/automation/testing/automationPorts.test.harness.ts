@@ -45,6 +45,7 @@ export function harness(
     readonly partition?: string | null | ((id: string) => string | null);
     /** Managed popups of any tab, read on every call. */
     readonly popups?: () => ReadonlyArray<ManagedPopupTabRecord>;
+    readonly evaluateExpression?: Parameters<typeof createAutomationPorts>[0]["tabs"]["evaluateExpression"];
     readonly egress?: Parameters<typeof createAutomationPorts>[0]["egress"];
     /** Answers fillSecret; without it the build has none. */
     readonly fillSecretField?: Parameters<typeof createAutomationPorts>[0]["tabs"]["fillSecretField"];
@@ -71,6 +72,8 @@ export function harness(
   let navigateFails = false;
   /** Runs inside the fake debugger's send; a returned promise is the command's answer. */
   let onSend: ((method: string) => Promise<unknown> | void) | undefined;
+  /** Runs while a page helper reads which document the tab shows. */
+  let onDocRead: (() => void) | undefined;
   /** Main drops the renderer request: its deadline passed before it could be sent (Manager.rendererDeadline). */
   let rendererLate = false;
   let next = 0;
@@ -135,6 +138,7 @@ export function harness(
       giveDialogsBack: (id) => void calls.push(`dialogs ${id}`),
       restoreForPerson: (id) => void calls.push(`restore ${id}`),
       ...(opts.popups ? { listPopups: (opener) => (opts.popups?.() ?? []).filter((popup) => opener === undefined || popup.openerTabId === opener), getPopup: (id) => opts.popups?.().find((popup) => popup.tabId === id) } : {}),
+      ...(opts.evaluateExpression ? { evaluateExpression: opts.evaluateExpression, mainFrameLoaderId: async () => { await flush(); onDocRead?.(); return "loader"; }, mainFrameHistoryEntryId: async () => 1 } : {}),
       ...(opts.fillSecretField ? { fillSecretField: opts.fillSecretField } : {}),
       ...("partition" in opts ? { guestPartition: (id) => (typeof opts.partition === "function" ? opts.partition(id) : opts.partition ?? null) } : {}),
     },
@@ -178,6 +182,7 @@ export function harness(
     setNavigateExpires: (value: boolean) => (navigateExpires = value),
     setNavigateFails: (value: boolean) => (navigateFails = value),
     setOnSend: (value: typeof onSend) => (onSend = value),
+    setDocRead: (value: typeof onDocRead) => (onDocRead = value),
     setRendererLate: (value: boolean) => (rendererLate = value),
   };
 }

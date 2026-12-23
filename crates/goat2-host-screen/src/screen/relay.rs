@@ -742,8 +742,21 @@ impl TabPort for TabRelay {
                 .await
             {
                 TabSend::NoAnswer | TabSend::NotSent => {}
-                TabSend::Answered(_) | TabSend::Unavailable => return,
+                // An older desktop cannot claim either.
+                TabSend::Answered(
+                    ScreenTabOutcome::Ok { .. }
+                    | ScreenTabOutcome::Refused {
+                        reason: ScreenTabRefusalReason::UnsupportedOp,
+                        ..
+                    },
+                ) => return,
+                TabSend::Answered(_) | TabSend::Unavailable => break,
             }
+        }
+        // Not confirmed: the end of the thread's next run releases again, up to its own last request.
+        if let Some(thread_key) = self.thread_key(thread) {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.claims.threads.insert(thread_key.as_str().to_owned());
         }
     }
 

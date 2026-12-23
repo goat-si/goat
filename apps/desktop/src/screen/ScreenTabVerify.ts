@@ -526,13 +526,20 @@ export async function checkCondition(
     if (condition.text !== undefined) {
       const needle = condition.text;
       // Match visible, non-omitted page elements only (never obs.title).
-      const hasText = obs.elements.some(
+      const found = obs.elements.filter(
         (el) =>
           el.omitted === undefined &&
           !(el.states?.includes("offscreen") || el.states?.includes("occluded")) &&
           ((el.text?.includes(needle) ?? false) || (el.name?.includes(needle) ?? false)),
       );
-      if (!hasText) met = false;
+      if (found.length === 0) met = false;
+      // An element counts as in view when any part of it is. For a long text only the page can say whether these words are;
+      // the names of elements and the text of frames, which its script does not read, keep the answer from above.
+      const mainFrameId = obs.frames[0]?.frameId;
+      if (met && port.waitInPage && found.every((el) => el.role === "text" && el.frameId === mainFrameId)) {
+        const place = await port.waitInPage(tabRef, { text: needle, timeoutMs: 0 });
+        if (place !== null && !isRefusal(place) && place.reason === "text_offscreen") met = false;
+      }
     }
     if (met && condition.target !== undefined) {
       let element: ObservedElement | null = null;

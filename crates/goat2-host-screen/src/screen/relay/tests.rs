@@ -1696,3 +1696,23 @@ async fn a_run_that_finishes_without_a_desktop_releases_nothing() {
     relay.detach(desktop.seq);
     assert!(relay.finish_run(&thread, "run-1").is_none());
 }
+
+/// Until the desktop confirms, the thread may still hold the tab: its next run releases again, claim or not.
+#[tokio::test]
+async fn a_release_the_desktop_did_not_confirm_is_sent_again_after_the_next_run() {
+    let relay = relay();
+    let desktop = FakeDesktop::attach(&relay, |request| match request {
+        ScreenTabRequest::ReleaseClaimedTabs { .. } => Some(ScreenTabOutcome::Refused {
+            reason: ScreenTabRefusalReason::Unavailable,
+            receipt: None,
+        }),
+        other => answers_ok(other),
+    });
+    let thread = ThreadId::new("t");
+    let claim = relay.send(&thread, claim_request("a"), soon());
+    super::super::claim_run::scope("run-1", claim).await;
+    let through = relay.finish_run(&thread, "run-1").unwrap();
+    relay.release_claims(&thread, through).await;
+    assert_eq!(desktop.requests().len(), 2);
+    assert!(relay.finish_run(&thread, "run-2").is_some());
+}

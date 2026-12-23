@@ -13,7 +13,7 @@ import { after, before, describe, it } from "node:test";
 import { createAutomationActions, type ActionContext } from "../preview/automation/AutomationActions.ts";
 import { createAutomationDomHelpers, type LiveSession } from "../preview/automation/AutomationDomHelpers.ts";
 import type { AgentTabRef, AutomationPort, AutomationRefusal, CdpLease } from "../preview/automation/AutomationPort.ts";
-import { CHROME, Cdp, launchChrome } from "../test-fixtures/chromeBrowser.ts";
+import { CHROME, Cdp, launchChrome } from "./testing/chromeBrowser.ts";
 import { serveExtendedTabOp } from "./ScreenTabOps.ts";
 import type { ScreenTabOutcome } from "./ScreenTabVerify.ts";
 

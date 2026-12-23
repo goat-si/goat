@@ -10,7 +10,7 @@ import { cancelRelayRequest, deadlineClock, settleRelayRequest, type AgentTabRef
 import { titleWithoutAddress } from "./AutomationPersonTabs.ts";
 import { runtimeTabIdFor } from "./AutomationPortsContract.ts";
 import { installAgentBrowserPolicy, resetAgentBrowserPolicyFloor } from "./browserPolicy.ts";
-import { E, flush, harness, id, OTHER, state, THREAD } from "./testing/automationPorts.test.harness.ts";
+import { E, echoPage, flush, harness, id, OTHER, state, THREAD } from "./testing/automationPorts.test.harness.ts";
 
 const PERSISTENT = "persist:goat2-browser";
 const PAGE = "https://shop.example/cart?token=abc";
@@ -71,6 +71,7 @@ test("S1, S2: an unclaimed tab lists its id, site and title only, and a title th
   }
   assert.equal(titleWithoutAddress("report%20q3.pdf", "https://shop.example/f/report%20q3.pdf?sig=1"), "");
   assert.equal(titleWithoutAddress("Shop.example deals", PAGE), "Shop.example deals");
+  assert.equal(titleWithoutAddress("bücher.example/reset?token=abc123", "https://xn--bcher-kva.example/reset?token=abc123"), "");
 });
 
 test("an unclaimed tab gives a caller nothing: no selection by id or address, no reference, no event", async () => {
@@ -287,11 +288,10 @@ test("a page call that outlives the claim finds out before it acts", async () =>
   const runtime = open();
   const ref = refOf(await claim(port, 1, runtime));
   const holder = h.ports.holder(runtime);
-  const forPerson = h.ports.holder("not-an-agent-tab");
   assert.equal(holder(), true);
   await release(port, id(1));
   assert.equal(holder(), false);
-  assert.equal(forPerson(), true);
+  assert.equal(h.ports.holder(runtime)(), false, "nor does a helper that starts only now");
   await flush();
   await flush();
   refOf(await claim(port, 2, runtime));
@@ -356,4 +356,94 @@ test("only the builtin engine is claimed here, and a malformed claim is refused"
   assert.equal(reasonOf(await ask(port, 1, { op: "claim_external_tab", engine: "chrome", tabId: runtime })), "unsupported_op");
   assert.equal(reasonOf(await ask(port, 2, { op: "claim_external_tab", engine: "builtin", tabId: 5 })), "params_not_allowed");
   assert.equal(reasonOf(await ask(port, 3, { op: "claim_external_tab", engine: "builtin", tabId: runtime, mentionId: true })), "params_not_allowed");
+});
+
+test("S10: a button and a key the agent holds down are let go on the page when it goes back", async () => {
+  const { h, port, open } = person();
+  const runtime = open();
+  const ref = refOf(await claim(port, 1, runtime));
+  const lease = await port.cdp(ref);
+  assert.ok("send" in lease);
+  await lease.send("Input.dispatchMouseEvent", { type: "mousePressed", x: 5, y: 5, button: "left", clickCount: 1 }, id(2));
+  await lease.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Shift", code: "ShiftLeft", windowsVirtualKeyCode: 16 }, id(3));
+  const before = h.sent.length;
+  await release(port, id(3));
+  await flush();
+  await flush();
+  const types = h.sent.slice(before).map(([, , params]) => params["type"]);
+  assert.ok(types.includes("mouseReleased") && types.includes("keyUp"), JSON.stringify(types));
+});
+
+test("S15: script the agent asked for does not run once the tab went back while its documents were read", async () => {
+  const { h, port, open } = person({ evaluateExpression: async () => { h.calls.push("evaluated"); return { value: 1 }; } });
+  const runtime = open();
+  h.setSources(echoPage("not-a-secret"));
+  const ref = refOf(await claim(port, 1, runtime));
+  assert.equal((await port.evaluate(id(2), ref, "1")).receipt.kind, "dispatched");
+  assert.ok(h.calls.includes("evaluated"));
+  h.calls.length = 0;
+  // The last document read of the call is where the release lands.
+  let reads = 0;
+  h.setDocRead(() => { reads += 1; });
+  await port.evaluate(id(3), ref, "1");
+  const last = reads;
+  h.calls.length = 0;
+  for (let at = 1; at <= last; at += 1) {
+    const kit = person({ evaluateExpression: async () => { kit.h.calls.push("evaluated"); return { value: 1 }; } });
+    const tab = kit.open();
+    kit.h.setSources(echoPage("not-a-secret"));
+    const held = refOf(await claim(kit.port, 1, tab));
+    let seen = 0;
+    kit.h.setDocRead(() => { seen += 1; if (seen === at) kit.port.releaseClaimedTabs?.(id(1)); });
+    const ran = await kit.port.evaluate(id(2), held, "1");
+    const evaluatedAfterRelease = kit.h.calls.indexOf("evaluated") > kit.h.calls.findIndex((call) => call.startsWith("dialogs"));
+    assert.ok(!kit.h.calls.includes("evaluated") || !evaluatedAfterRelease, `release at read ${at}: ${JSON.stringify(ran.receipt)}`);
+  }
+});
+
+test("S10: what the agent set on a popup the person keeps is cleared too", async () => {
+  const popups: Array<ManagedPopupTabRecord & { closed: boolean }> = [];
+  const { h, port, open } = person({ popups: () => popups.filter((each) => !each.closed) });
+  const runtime = open();
+  refOf(await claim(port, 1, runtime));
+  const shown = popup(runtime, 1, { sourceWebContentsId: 70 });
+  popups.push(shown);
+  h.set(shown.tabId, state(shown.tabId, { webContentsId: shown.webContents.id, navStatus: success(shown.url, "") }));
+  const ref = refOf(await ask(port, 2, { op: "select_tab", tabId: shown.tabId }));
+  assert.equal((await ask(port, 3, { op: "emulate", tabRef: ref, emulation: { viewport: { width: 400, height: 700 } } })).kind, "ok");
+  assert.equal((await ask(port, 4, { op: "route", tabRef: ref, route: { pattern: "*/api/*", action: { kind: "abort", errorReason: "failed" } } })).kind, "ok");
+  const before = h.sent.length;
+  await release(port, id(4));
+  const cleared = () => h.sent.slice(before).filter(([tab]) => tab === shown.tabId).map(([, method]) => method);
+  for (let i = 0; i < 100 && !h.calls.includes(`restore ${shown.tabId}`); i += 1) await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.ok(cleared().includes("Emulation.clearDeviceMetricsOverride") && cleared().includes("Fetch.disable"), JSON.stringify(cleared()));
+  assert.equal(shown.closed, false);
+});
+
+test("a policy that forbids a visible popup takes it from the agent and leaves it open", async () => {
+  const popups: Array<ManagedPopupTabRecord & { closed: boolean }> = [];
+  const { h, port, open } = person({ popups: () => popups.filter((each) => !each.closed) });
+  const runtime = open();
+  refOf(await claim(port, 1, runtime));
+  for (const n of [1, 2]) {
+    const each = popup(runtime, n, { sourceWebContentsId: 70 });
+    popups.push(each);
+    h.set(each.tabId, state(each.tabId, { webContentsId: each.webContents.id, navStatus: success(each.url, "") }));
+  }
+  const [adopted, other] = popups;
+  assert.ok(adopted && other);
+  const ref = refOf(await ask(port, 2, { op: "select_tab", tabId: adopted.tabId }));
+  await closeDisallowedAgentTabs([port], { generation: 2, agentAccess: true, blockedBrowserHosts: ["popup.example"] } as never);
+  assert.equal(reasonOf(await ask(port, 3, { op: "status", tabRef: ref })), "tab_closed");
+  assert.deepEqual(popups.map((each) => each.closed), [false, false]);
+  const listed = (await ask(port, 4, { op: "list_tabs" }) as { value: { tabs: Array<{ tabId: string }> } }).value.tabs.map((tab) => tab.tabId);
+  assert.deepEqual(listed, [runtime], "the agent keeps the tab whose page is allowed and cannot find the popups again");
+});
+
+test("a late release of an earlier connection does not reopen the door for a claim that is over", async () => {
+  const { port, open } = person();
+  const runtime = open();
+  await release(port, id(9));
+  await release(port, `${E}.host-0:4`);
+  assert.equal(reasonOf(await claim(port, 8, runtime)), "expired");
 });

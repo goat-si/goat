@@ -112,6 +112,26 @@ Verdict: go with fixes, no P0. All fixes are accepted.
 | Backend not recorded for a claim | Claims are tracked like opens |
 | Retry as `select_tab` | Only on the exact `unsupported_op` answer and within the same deadline |
 
+### Code review, round 1
+
+Independent review of `3051216d30` by `anthropic/claude-opus-5-6` (high): go with fixes, no P0, five P1 and seven P2, most
+reproduced against the real modules. All are fixed, each P1 with a test that fails without its fix.
+
+| Finding | Fix |
+|---|---|
+| P1 A held button or key stayed down on the person's page | The release ends leases as a lost hold, which lets go of them, before it reports the tab closed |
+| P1 An upload cut short left the file chooser intercepted | Cleanup calls of a page helper are never refused |
+| P1 A call that waited on documents could still run script | The tab is checked right before script, fetch and fills, and a helper that starts without a record is refused |
+| P1 Routes and emulation stayed on a popup the person keeps | Visible popups are cleared the same way as the tab |
+| P1 The live card was missing after a second claim | The web client drops its closed mark when the host reports the tab in use again |
+| P2 An unconfirmed release was forgotten | The thread stays marked, so its next run releases again |
+| P2 A late release of an old connection replaced the newer mark | One mark per connection |
+| P2 A policy change left a forbidden popup with the agent | It goes back to the person and stays private |
+| P2 A title could repeat an address on an international domain | Both spellings of the host are compared |
+| P2 A long text partly in view matched words out of view | Such a text is measured word by word |
+| P2 A mentioned tab not shown since the window started could not wake | A tab in the panel counts as hosted |
+| P2 A fence on a released popup was never dropped | It ends with the popup |
+
 Known difference: an older host with a newer desktop also shows `unclaimed` entries. Its agents cannot claim them.
 
 ### Other choices

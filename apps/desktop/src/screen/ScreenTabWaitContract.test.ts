@@ -8,8 +8,8 @@ import type { AddressInfo } from "node:net";
 import { after, before, describe, it } from "node:test";
 import { createAutomationPorts } from "../preview/automation/AutomationPorts.ts";
 import type { AgentTabRef, AutomationPort } from "../preview/automation/AutomationPort.ts";
-import { CHROME, launchTestChrome, type TestChrome } from "../test-fixtures/chromeBrowser.ts";
-import { createChromeTabSource } from "../test-fixtures/chromeTabSource.ts";
+import { CHROME, launchTestChrome, type TestChrome } from "./testing/chromeBrowser.ts";
+import { createChromeTabSource } from "./testing/chromeTabSource.ts";
 import { serveExtendedTabOp } from "./ScreenTabOps.ts";
 
 interface WaitCase {

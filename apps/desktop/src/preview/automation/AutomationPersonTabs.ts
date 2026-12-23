@@ -8,6 +8,8 @@
 // Released: when the run ends, the policy forbids the page or the host connection goes. The record leaves the registry in
 // the same turn, which gives the person their rules back, and what the agent left on the page is cleared after that.
 import type { DesktopPreviewTabState } from "../previewContracts.ts";
+import { domainToUnicode } from "node:url";
+import type { ManagedPopupTabRecord } from "../PopupLifecycle.ts";
 import type { AgentTab } from "./AutomationAgentTab.ts";
 import { maskHousekeepingPairs } from "./AutomationActions.ts";
 import { deadlineClock, refusal, relayDeadlinePassed, relayRequestSeq, type AgentTabRef, type AutomationPort, type AutomationRefusal, type UnclaimedTabSummary } from "./AutomationPort.ts";
@@ -65,9 +67,10 @@ export function titleWithoutAddress(title: string, url: string): string {
   if (parsed === null || shown === "") return "";
   const bare = (text: string) => decoded(text).toLowerCase().replace(/^[a-z][a-z0-9+.-]*:\/\//, "").replace(/^www\./, "");
   const text = bare(shown);
-  const host = bare(parsed.host);
+  // An international domain is written in its own script in a title and in ASCII in the address.
+  const hosts = [parsed.host, parsed.host.replace(parsed.hostname, domainToUnicode(parsed.hostname))].map(bare);
   const file = bare(parsed.pathname.split("/").pop() ?? "");
-  const repeats = /:\/\//.test(shown) || (text.startsWith(host) && /^(?:$|[/?#:])/.test(text.slice(host.length))) || (file.includes(".") && text.startsWith(file));
+  const repeats = /:\/\//.test(shown) || hosts.some((host) => text.startsWith(host) && /^(?:$|[/?#:])/.test(text.slice(host.length))) || (file.includes(".") && text.startsWith(file));
   return repeats ? "" : shown.slice(0, MAX_TITLE_CHARS);
 }
 
@@ -91,8 +94,8 @@ export function createPersonTabs(deps: {
   const { tabs, agentTabs } = deps;
   /** Released tabs whose page still carries something of the agent's. Out of the registry, so no agent call reaches them. */
   const releasing = new Map<string, AgentTab>();
-  /** thread key -> the last request of an attachment whose claims ended; a claim numbered up to it is too late. */
-  const endedThrough = new Map<string, { client: string; seq: number }>();
+  /** thread key -> attachment -> the last request whose claims ended there; a claim numbered up to it is too late. */
+  const endedThrough = new Map<string, Map<string, number>>();
   let lastGeneration = 0;
 
   /** Above every generation used before, also by an earlier desktop process: the host remembers those (relay.rs). */
@@ -151,9 +154,8 @@ export function createPersonTabs(deps: {
   /** Whether the request may still take a tab: not cancelled, in time, and its run not over. */
   const late = (threadKey: string, requestId: string, deadlineAt: number | undefined): AutomationRefusal | null => {
     if (deps.isDestroyed()) return refusal("disconnected", "This automation port was disposed.");
-    const ended = endedThrough.get(threadKey);
     const at = relayRequestSeq(requestId);
-    if (relayDeadlinePassed(requestId, deadlineAt) || at === null || (ended?.client === at.client && at.seq <= ended.seq)) {
+    if (relayDeadlinePassed(requestId, deadlineAt) || at === null || at.seq <= (endedThrough.get(threadKey)?.get(at.client) ?? 0)) {
       return refusal("expired", "The run or the call ended before the tab was claimed.");
     }
     return null;
@@ -300,21 +302,45 @@ export function createPersonTabs(deps: {
     if (!deps.isDestroyed()) tabs.restoreForPerson?.(runtimeTabId);
   };
 
+  /** One page goes back: out of the registry now, its dialogs to the person, and the agent's leftovers cleared after. */
+  const giveBack = (runtimeTabId: string, tab: AgentTab): void => {
+    releasing.set(runtimeTabId, tab);
+    deps.detach(runtimeTabId, tab);
+    tabs.giveDialogsBack?.(runtimeTabId);
+    void settlePage(runtimeTabId, tab).catch(() => releasing.delete(runtimeTabId));
+  };
+
+  /** A popup of a claimed tab. Nobody ever saw a hidden one, so it closes; one the person can see stays theirs. */
+  const giveBackPopup = (popup: ManagedPopupTabRecord): void => {
+    const record = agentTabs.get(popup.tabId);
+    if (popup.hidden) {
+      if (record) deps.detach(popup.tabId, record);
+      popup.close();
+    } else if (record) giveBack(popup.tabId, record);
+    else tabs.giveDialogsBack?.(popup.tabId);
+  };
+
   const release = (runtimeTabId: string): void => {
     const tab = agentTabs.get(runtimeTabId);
     if (tab?.claim === undefined || tab.closed) return;
     const own = (tabs.listPopups?.(runtimeTabId) ?? []).filter((popup) => !isPrivatePopup(popup.tabId));
-    releasing.set(runtimeTabId, tab);
-    deps.detach(runtimeTabId, tab);
-    for (const popup of own) {
-      const record = agentTabs.get(popup.tabId);
-      if (record) deps.detach(popup.tabId, record);
-      // Nobody ever saw a hidden popup: the agent's work opened it. One the person can see stays theirs.
-      if (popup.hidden) popup.close();
-      else tabs.giveDialogsBack?.(popup.tabId);
+    giveBack(runtimeTabId, tab);
+    for (const popup of own) giveBackPopup(popup);
+  };
+
+  /** Takes one page of the person's from the agent for good: a claimed tab, or a popup under one, private from now on. */
+  const takeBack = (runtimeTabId: string): boolean => {
+    if (agentTabs.get(runtimeTabId)?.claim !== undefined) {
+      release(runtimeTabId);
+      return true;
     }
-    tabs.giveDialogsBack?.(runtimeTabId);
-    void settlePage(runtimeTabId, tab).catch(() => releasing.delete(runtimeTabId));
+    const popup = tabs.getPopup?.(runtimeTabId);
+    const claim = popup === undefined ? undefined : agentTabs.get(popup.openerTabId)?.claim;
+    if (popup === undefined || claim === undefined || popup.hidden) return false;
+    claim.privatePopups.add(popup.tabId);
+    claim.privateContents.add(popup.webContents.id);
+    giveBackPopup(popup);
+    return true;
   };
 
   const releaseWhere = (threadKey: string, matches: (claim: NonNullable<AgentTab["claim"]>) => boolean): void => {
@@ -333,8 +359,8 @@ export function createPersonTabs(deps: {
   const releaseThrough = (threadKey: string, through: string): boolean => {
     const at = relayRequestSeq(through);
     if (at === null) return false;
-    const before = endedThrough.get(threadKey);
-    if (before?.client !== at.client || before.seq < at.seq) endedThrough.set(threadKey, at);
+    const ended = endedThrough.get(threadKey) ?? new Map<string, number>();
+    endedThrough.set(threadKey, ended.set(at.client, Math.max(ended.get(at.client) ?? 0, at.seq)));
     releaseWhere(threadKey, (claim) => claim.client === at.client && claim.seq <= at.seq);
     return true;
   };
@@ -362,7 +388,7 @@ export function createPersonTabs(deps: {
       releaseClaimedTabs: (through) => releaseThrough(threadKey, through),
       releasePersonTab: (ref) => {
         const tab = agentTabs.get(ref.tabId);
-        if (tab?.threadKey === threadKey && tab.generation === ref.generation) release(ref.tabId);
+        return tab?.threadKey === threadKey && tab.generation === ref.generation && takeBack(ref.tabId);
       },
     }),
     /** The thread's host connection went: nothing it claimed stays claimed. */

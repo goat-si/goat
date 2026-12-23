@@ -369,17 +369,21 @@ export const createPreviewManager = (
     for (const listener of [...agentTabListeners]) listener(request);
   };
   const domSession: SessionLookup = async (tabId, frameId) => {
+    // A person's tab outlives the agent's hold on it: a helper still running then sends nothing more, except to let go.
+    const held = automation.holder(tabId);
     const found = await sessionFor(tabId);
     if (found === null || typeof found === "string") return found;
     const flattened = found.session.debugger as unknown as FlattenedDebugger;
-    // A person's tab outlives the agent's hold on it: a helper still running then sends nothing more.
-    const held = automation.holder(tabId);
     const whileHeld = <T>(send: () => Promise<T>): Promise<T> => (held() ? send() : Promise.reject(new Error("The agent no longer holds this tab.")));
     return {
       isDestroyed: () => found.wc.isDestroyed(),
       isDevToolsOpened: () => found.wc.isDevToolsOpened(),
       send: (method, params) => whileHeld(() => oopifRouter.sendForFrame(tabId, flattened, method, params, frameId)),
       sendMain: (method, params) => whileHeld(() => found.session.debugger.sendCommand(method, params)),
+      letGo: {
+        send: (method, params) => oopifRouter.sendForFrame(tabId, flattened, method, params, frameId),
+        sendMain: (method, params) => found.session.debugger.sendCommand(method, params),
+      },
       onMessage: (listener) => flattened.on("message", listener),
       offMessage: (listener) => flattened.off("message", listener),
       runAsAgentInput: (opts, fn) => input.withAgentInputInjection(tabId, fn, opts),
@@ -500,11 +504,13 @@ export const createPreviewManager = (
         }
       },
       scrollByAt: async (tabId, scrollInput) => {
+        const held = automation.holder(tabId);
         const found = await sessionFor(tabId);
         if (found === null || typeof found === "string") return found;
         try {
           const flattened = found.session.debugger as unknown as FlattenedDebugger;
           const offset = await oopifRouter.frameOffset(tabId, flattened, scrollInput.frameId);
+          if (!held()) return "unavailable";
           await scrollAtPointViaCdp(
             (cdpMethod, cdpParams) => oopifRouter.sendForFrame(tabId, flattened, cdpMethod, cdpParams, scrollInput.frameId),
             {

@@ -122,6 +122,8 @@ export function createAutomationPorts(deps: {
     tab.logs = undefined;
     pendingLogs.delete(runtimeTabId);
     ledger.forThread(tab.threadKey).forgetTab(runtimeTabId);
+    // The page lives on, so its leases end as a lost hold: that lets go of pressed buttons and keys, which "closed" does not.
+    if (stillOpen) { tab.controller = "none"; emit(runtimeTabId, tab, state, undefined, false); }
     // Out of the registry first: whoever hears of it finds the person's rules back.
     agentTabs.delete(runtimeTabId);
     emit(runtimeTabId, tab, state, "closed");
@@ -881,14 +883,14 @@ export function createAutomationPorts(deps: {
         ...(deps.tabs.listPopups ? { listPopups: deps.tabs.listPopups } : {}),
         ...(deps.tabs.getPopup ? { getPopup: deps.tabs.getPopup } : {}),
         ...(deps.tabs.adoptPopup ? { adoptPopup: deps.tabs.adoptPopup } : {}),
-        isPrivatePopup: personTabs.isPrivatePopup, nextGeneration: personTabs.nextGeneration,
+        isPrivatePopup: (id) => personTabs.isPrivatePopup(id) || personTabs.releasingTab(id) !== undefined, nextGeneration: personTabs.nextGeneration,
         onPopupAdopted: (popup, record) => attachAdoptedPopupLifecycle({
           popup, tab: record as AgentTab, isDestroyed: () => destroyed, popupCleanups,
           emit: (id, tab, state, reset) => emit(id, tab as AgentTab, state, reset),
           startLogs: (id, tab) => startLogs(id, tab as AgentTab),
           onNavigated: (id) => { if (fence.hasTabFence(id)) void fence.learnCurrentDoc(id, readDoc); },
         }),
-        onPopupClosed: (popup, record) => { if (agentTabs.get(popup.tabId) === record) finalizeClosedTab(popup.tabId, record as AgentTab, syntheticPopupTabState(popup)); },
+        onPopupClosed: (popup, record) => { if (agentTabs.get(popup.tabId) === record) finalizeClosedTab(popup.tabId, record as AgentTab, syntheticPopupTabState(popup)); else fence.onTabClosed(popup.tabId); },
       }, actions)),
       humanTakeControl: liveControl.humanTakeControl, humanReleaseControl: liveControl.humanReleaseControl, humanInput: liveControl.humanInput, humanNavigate: liveControl.humanNavigate,
       verifyHumanEdits: (ref, node, frameId, requestId) => collabGuards.verifyHumanEdit(ref.tabId, node, requestId, async (expected) => node !== null && actions.matchElementValue ? actions.matchElementValue(ref, node, expected, frameId) : refusal("unavailable", "Element value matching is not wired on this desktop build.")),
@@ -981,8 +983,8 @@ export function createAutomationPorts(deps: {
     /** A tab the person opened and the agent claimed; and a popup the person had open under one. Both keep the person's own habits. */
     isClaimedPersonTab: (runtimeTabId: string): boolean => agentTabs.get(runtimeTabId)?.claim !== undefined,
     isPrivatePopup: personTabs.isPrivatePopup,
-    /** Whether whoever starts a page call now still holds the tab when a later part of it runs (always, for the person's own calls). */
-    holder: (runtimeTabId: string): (() => boolean) => { const t = agentTabs.get(runtimeTabId); return t === undefined ? () => true : () => agentTabs.get(runtimeTabId) === t; },
+    /** For an agent's page helper, asked when it starts: whether the agent that held the tab then still does. Never, without a record. */
+    holder: (runtimeTabId: string): (() => boolean) => { const t = agentTabs.get(runtimeTabId); return () => t !== undefined && agentTabs.get(runtimeTabId) === t; },
     /** An agent tab that must not hibernate now; the guest of a tab that may is about to close (AutomationAgentTabSleep.ts). */
     keepAgentTabAwake: (runtimeTabId: string): boolean => sleep.keepAwake(runtimeTabId),
     noteAgentTabSleeping: (runtimeTabId: string): void => sleep.noteSleeping(runtimeTabId),

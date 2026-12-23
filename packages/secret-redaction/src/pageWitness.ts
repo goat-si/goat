@@ -164,6 +164,32 @@ const PAGE_WAIT_FUNCTION = `function (args) {
     if (typeof r.left !== "number" || typeof r.top !== "number") return true;
     return r.right > 0 && r.bottom > 0 && r.left < w && r.top < h;
   }
+  // The part of a text node inside the viewport. A node that is only partly in view (a long paragraph or log) is
+  // measured word by word; what is out of view, or past the cap, becomes a mark no needle matches across.
+  var measured = 0;
+  function shownPart(node) {
+    var text = node.nodeValue || "";
+    if (!(typeof innerWidth === "number" && innerWidth > 0) || typeof document.createRange !== "function") return text;
+    var range = document.createRange();
+    range.selectNodeContents(node);
+    var all = range.getBoundingClientRect();
+    if (typeof all.left !== "number" || (all.left >= 0 && all.top >= 0 && all.right <= innerWidth && all.bottom <= innerHeight)) return text;
+    var out = "";
+    for (var i = 0; i < text.length;) {
+      var start = i;
+      while (i < text.length && text.charCodeAt(i) > 32) i += 1;
+      if (i > start) {
+        measured += 1;
+        range.setStart(node, start);
+        range.setEnd(node, i);
+        var r = range.getBoundingClientRect();
+        var inside = measured <= 5000 && r.right > 0 && r.bottom > 0 && r.left < innerWidth && r.top < innerHeight;
+        out += inside ? text.slice(start, i) : String.fromCharCode(0xfffc);
+      }
+      if (i < text.length) { out += text.charAt(i); i += 1; }
+    }
+    return out;
+  }
   // Rendered text outside sensitive regions, inline runs joined as innerText joins them (one space between blocks).
   // onlyInView leaves out the text outside the viewport.
   function safeText(root, onlyInView) {
@@ -188,7 +214,7 @@ const PAGE_WAIT_FUNCTION = `function (args) {
       var block = blockOf(parent);
       if (lastBlock !== null && block !== lastBlock) parts.push(" ");
       lastBlock = block;
-      parts.push(node.nodeValue || "");
+      parts.push(onlyInView ? shownPart(node) : node.nodeValue || "");
     });
     return norm(parts.join(""));
   }

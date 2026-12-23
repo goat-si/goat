@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { cleanHostTestEnv } from "./cleanTestEnv.ts";
+import { cleanHostTestEnv } from "../../test-fixtures/cleanTestEnv.ts";
 
 export const CHROME = [
   process.env["GOAT2_TEST_CHROME"],

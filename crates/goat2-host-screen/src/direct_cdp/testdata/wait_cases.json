@@ -3,11 +3,14 @@
   "pages": {
     "/form": "<!doctype html><html><head><title>Only In Title</title></head><body><p>Visible text</p><div style=\"position:absolute;top:5000px\">Far below</div><div style=\"position:absolute;left:-9999px\">Off to the left</div><div style=\"display:none\">Not rendered</div><input id=\"city\" aria-label=\"City\" value=\"Seoul\"><input id=\"pw\" type=\"password\" value=\"hunter2pass\"><input id=\"key\" name=\"api_key\" value=\"plain-looking-value\"><select id=\"size\" aria-label=\"Size\"><option value=\"s\">Small</option><option value=\"m\" selected>Medium</option></select><textarea id=\"note\">two words</textarea><button id=\"save\" disabled>Save</button></body></html>",
     "/busy": "<!doctype html><html><head><title>Busy</title></head><body><p>Busy page</p><script>fetch('/slow')</script></body></html>",
-    "/quiet": "<!doctype html><html><head><title>Quiet</title></head><body><p>Quiet page</p></body></html>"
+    "/quiet": "<!doctype html><html><head><title>Quiet</title></head><body><p>Quiet page</p></body></html>",
+    "/log": "<!doctype html><html><head><title>Log</title></head><body style=\"margin:0\"><pre id=\"log\" style=\"margin:0\"></pre><script>document.getElementById('log').textContent = 'first line of the log\\n' + 'line\\n'.repeat(400) + 'the last entry'</script></body></html>"
   },
   "slowPath": "/slow",
   "slowMs": 2500,
   "cases": [
+    { "name": "words in view of a long text", "page": "/log", "fresh": true, "condition": { "text": "first line of the log" }, "met": true },
+    { "name": "words out of view of a long text", "page": "/log", "fresh": true, "condition": { "text": "the last entry" }, "met": false, "reason": "text_offscreen" },
     {
       "name": "text in view",
       "page": "/form",

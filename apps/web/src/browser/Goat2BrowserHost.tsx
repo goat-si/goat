@@ -186,7 +186,8 @@ function handleAgentTab(request: Goat2AgentTabRequest): void {
     // The agent's next step on a tab that hibernated for idleness (desktop AutomationAgentTabSleep.ts): a new show request
     // reloads its guest with the kept URL, scroll and zoom (a hibernation still finishing remounts it, HostedBrowserWebview).
     // A tab this window no longer hosts is closed for the desktop, so the agent hears it is gone instead of waiting.
-    if (useShownBrowserTabs.getState().shown.has(runtimeTabId)) {
+    // A tab the person has in the panel but has not looked at since this window started counts as hosted: they may mention it.
+    if (useShownBrowserTabs.getState().shown.has(runtimeTabId) || readGoat2ThreadBrowser(panelRef).tabs[request.tabId] !== undefined) {
       if (agentOwnedTabs.has(runtimeTabId)) touchAgentTab(runtimeTabId);
       markShown([runtimeTabId]);
     } else void previewBridge?.closeTab(runtimeTabId);
@@ -370,11 +371,11 @@ function useBrowserHostLifetime(): void {
       ? watchRemoteBrowserTabs(client, { includeHostThreads: previewBridge === null })
       : undefined;
     const unsubscribeHoldCursors = client?.subscribeBrowserOwners((event) => {
+      const previous = event.type === "browser_tab_owner" ? usePersonHeldBrowserTabs.getState().owners[event.tabId] : undefined;
+      const newest = event.type === "browser_tab_owner" && (!previous || event.sequence > previous.sequence);
+      if (event.type === "browser_tab_owner" && !event.closed && newest) useAgentBrowserSessions.getState().reopened(event.tabId, event.threadId);
       if (event.type === "browser_tab_owner" && event.closed) {
-        const previous = usePersonHeldBrowserTabs.getState().owners[event.tabId];
-        if (!previous || event.sequence > previous.sequence) {
-          useAgentBrowserSessions.getState().close(event.tabId, event.threadId);
-        }
+        if (newest) useAgentBrowserSessions.getState().close(event.tabId, event.threadId);
         // Closed on its host (by another window, a phone or the agent): a host-served Browser tab leaves this panel too.
         closeHostServedSurfaceOfClosedTab(client, event.threadId, event.tabId);
       }
