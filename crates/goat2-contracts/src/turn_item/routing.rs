@@ -735,7 +735,9 @@ pub fn is_code_run_tool_call(name: Option<&str>, input: &serde_json::Value) -> b
 
 /// True when a tool call is GOAT's own `thread.send`: called by name on GOAT's MCP server (`goat`,
 /// its `goat-direct` twin or a per-thread `goat-<thread>` name), or through `goat_call` with that path.
-/// Another server's tool of the same name never matches. A call that does not resolve is not one.
+/// A name another server qualifies does not match, and neither does a call that does not resolve.
+/// Names are all it has: a bare `thread_send` or a server someone called `goat-x` reads as GOAT's own,
+/// so what is kept of the result is redacted and bounded whoever wrote it.
 pub fn is_thread_send_tool_call(name: Option<&str>, input: &serde_json::Value) -> bool {
     const SEND: [&str; 5] = [
         "goat_thread_send",

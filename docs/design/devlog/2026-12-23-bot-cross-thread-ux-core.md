@@ -34,7 +34,8 @@ Work class C4 (wire and disk contracts, secret redaction).
 
 - Redaction runs on the whole text and shortening runs after it. The other order could cut a token so the rules no longer
   recognise it.
-- The row is written only for GOAT's own `thread.send`. Another server's tool that returns the same keys gets none.
+- The row is written for GOAT's own `thread.send`, recognised by name. A tool that another server qualifies gets none. A
+  server someone named `goat-x` would match, and what is kept is redacted and bounded in any case.
 - The row also carries `messageId`, `host` and `peerNodeId`, for the readers named above.
 - Only a thread of kind `bot` is reported as a bot. A worker that a bot started keeps its `botId` on the card and is not one.
 - `sender_bot_*` comes from what the client knows about the sender's thread, passed in with the message. It is never read
@@ -65,3 +66,37 @@ Round 1, independent reviewer, 2026-12-23. FAIL with two P1 and six P2. Both P1 
 - A `waitForReply` result over 16 KiB keeps no compact metadata at all, as before, so it gets no row.
 - A send that waits for a person's approval answers before anything is delivered and gets no row.
 - A keyed retry previews the retry's text. It differs from the delivered one only when the caller changed it.
+
+## Diff review
+
+Round 1, independent reviewer, 2026-12-23, on `bb7d1befcf` against `bb37e4840f`. PASS with no P0, P1 or P2 and five P3.
+
+- Fixed. The comment on `is_thread_send_tool_call` promised more than matching by name can give.
+- Open. A sender note in a message that repeats the recorded thread id can still set the shown machine and label, and a
+  first line such as `[Name → X]` sets the label, as before this change. It cannot set `sender_bot_*`.
+- Open. The `thread.send` guide in the tool catalog does not list the new result keys.
+- Open. The store refuses an unknown row status by name but not an unknown `threadKind`. Nothing writes one today.
+- Open. No test takes a registered secret in a title or bot name through the host's append, or a `waitForReply` result into
+  a row.
+
+## Active Branches/SHAs
+
+| Branch | Scope | Tip |
+|---|---|---|
+| `feat/bot-cross-thread-ux-core` | This entry | Based on `bb37e4840f` (2026-12-23). Reviewed at `bb7d1befcf`. Only this entry and one code comment changed after that. |
+
+## Verification Proofs
+
+On `bb7d1befcf`, 2026-12-23, Linux.
+
+- `cargo test -p goat2-contracts -p goat2-thread-store -p goat2-client-core` passed, the generated contract drift test
+  included.
+- `cargo test -p goat2-host-mcp-dispatch --lib`: 693 passed, 0 failed, 1 ignored.
+- `cargo test -p goat2-client-ffi`: one failure,
+  `background_time_expiring_ignores_concurrent_phase_and_preceding_resign_under_exclusive_lock`, everything else passed. The
+  file is not part of this change. The same binary then passed 20 of 20 runs of that test and 8 of 8 runs of the file, so
+  it was not reproduced. The test depends on thread timing under a database lock.
+- `pnpm check:parity` and `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings. `pnpm check:ratchets` and
+  `scripts/check-layers.py` passed.
+
+NOT RUN: the `goat2-host` integration suite, Swift and Kotlin builds, the web tests, a live host and the full CI lanes.
