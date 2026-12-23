@@ -406,6 +406,8 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "board_plan",
         "board_summary",
         "board_update",
+        "bot_room",
+        "bot_rooms",
         "board_ws_action",
         "board_error_body",
         "board_read_input",
