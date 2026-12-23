@@ -644,6 +644,7 @@ class Beta19NewTaskBotMenusW5BTest {
                 threadId: String,
                 targetRunId: String,
                 newText: String?,
+                clientRequestId: String?,
             ): CoreActionResult {
                 rewound += Triple(threadId, targetRunId, newText)
                 return CoreActionResult.Accepted

@@ -289,6 +289,8 @@ internal class LivePullRequestCoreCalls(
                 is CoreValueResult.Failure -> {
                     if (firstFailure == null) firstFailure = res
                     errors.add(PullRequestListProjectError(target.id, target.title, res.message))
+                    // "Load more" asks this project for the same page again.
+                    input.cursors?.get(target.id)?.let { nextCursors[target.id] = it }
                 }
                 is CoreValueResult.Success -> {
                     succeeded += 1

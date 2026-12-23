@@ -7,6 +7,7 @@ import androidx.activity.compose.setContent
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.node.RootForTest
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.SemanticsActions
@@ -116,6 +117,7 @@ abstract class Beta23BranchingHarness : Beta22ThreadSteerSyncHarness() {
     ) : GoatCoreClient by base, LiveViewHostRpc, ThreadExtendedActionsClient {
         val thread = MutableStateFlow<ThreadDetailSnapshot?>(thread)
         val rewinds = mutableListOf<Pair<String, String?>>()
+        val rewindIds = mutableListOf<String?>()
         val switches = mutableListOf<String>()
         val forks = mutableListOf<String>()
         val calls = mutableListOf<Triple<String?, String, JSONObject>>()
@@ -151,8 +153,9 @@ abstract class Beta23BranchingHarness : Beta22ThreadSteerSyncHarness() {
             forks += messageId
             return result().let { it to if (it == CoreActionResult.Accepted) "$env::forked" else null }
         }
-        override suspend fun rewindThreadBranch(threadId: String, targetRunId: String, newText: String?): CoreActionResult {
+        override suspend fun rewindThreadBranch(threadId: String, targetRunId: String, newText: String?, clientRequestId: String?): CoreActionResult {
             rewinds += targetRunId to newText
+            rewindIds += clientRequestId
             return result()
         }
         override suspend fun switchThreadBranch(threadId: String, targetRunId: String): CoreActionResult { switches += targetRunId; return result() }
@@ -199,10 +202,12 @@ abstract class Beta23BranchingHarness : Beta22ThreadSteerSyncHarness() {
         }
     }
 
+    @OptIn(ExperimentalComposeUiApi::class)
     internal class Ui(private val root: RootForTest) {
         fun settle() = repeat(6) {
             Snapshot.sendApplyNotifications()
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100))
+            root.measureAndLayoutForTest() // Nothing is drawn here, and a change inside a list waits for the next drawing.
         }
 
         private fun roots(view: View?, out: MutableList<RootForTest>) {

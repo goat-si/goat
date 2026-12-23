@@ -3,7 +3,6 @@ package si.goat.mobile.features.threads.detail
 import si.goat.mobile.features.richcontent.rememberMessageLinkHandler
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -88,6 +87,8 @@ internal fun ThreadFeedList(
     olderHistory: ThreadOlderHistory = ThreadOlderHistory.IDLE,
     refresh: ThreadFeedRefresh? = null,
     extras: ThreadFeedExtras = ThreadFeedExtras(),
+    /** The thread has messages, and the tool-call setting shows none of them. */
+    hidesRows: Boolean = false,
 ) {
     onThreadFeedListComposeForTests?.invoke(actions)
     val tapToDismiss = Modifier.dismissKeyboardOnTouch()
@@ -194,6 +195,7 @@ internal fun ThreadFeedList(
             onRefresh = refresh?.onRefresh,
             modifier = Modifier.weight(1f).fillMaxWidth(),
         ) {
+            if (keyedReversed.isEmpty() && olderHistory == ThreadOlderHistory.IDLE) ThreadFeedEmptyState(hidesRows)
             LazyColumn(
                 state = listState,
                 reverseLayout = true,
@@ -203,9 +205,11 @@ internal fun ThreadFeedList(
                 verticalArrangement = Arrangement.spacedBy(2.dp),
                 modifier = Modifier.fillMaxSize(),
             ) {
-                items(items = keyedReversed, key = { it.first }, contentType = { stableFeedRowContentType(it.second) }) { (_, row) ->
+                items(items = keyedReversed, key = { it.first }, contentType = { stableFeedRowContentType(it.second) }) { (key, row) ->
                     val sourceThreadId = extras.sourceThreadOf(row)
-                    InSourceThread(sourceThreadId) { ThreadFeedRowView(
+                    val growth = remember { FeedRowGrowth() }
+                    val place = if (key == keyedReversed.first().first) Modifier.keepReadingPlace(listState, growth) else Modifier
+                    Column(place) { InSourceThread(sourceThreadId) { ThreadFeedRowView(
                         row = row,
                         extras = extras,
                         actionablePlan = actionablePlan,
@@ -228,7 +232,7 @@ internal fun ThreadFeedList(
                         onCopy = copy,
                         onRead = onReadCallback,
                         onOpenMessageActions = { activeActionTarget = it },
-                    ) }
+                    ) } }
                 }
                 if (extras.inherited?.isIncomplete == true) {
                     item(key = "inherited-incomplete", contentType = "inherited-incomplete") { ThreadInheritedIncompleteRow() }

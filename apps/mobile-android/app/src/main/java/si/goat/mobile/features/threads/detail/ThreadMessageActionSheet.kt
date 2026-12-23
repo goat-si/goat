@@ -64,6 +64,7 @@ import org.json.JSONObject
 import si.goat.mobile.R
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.rpc.RPC_OUTCOME_UNKNOWN
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.devtools.CoreValueResult
@@ -239,7 +240,12 @@ internal sealed interface ThreadBranchOutcome {
     data object Done : ThreadBranchOutcome
 
     /** [message] is the host's own words, when it sent any. [isStalePlan]: files changed after the plan was shown. */
-    data class Failed(val message: String? = null, val isStalePlan: Boolean = false) : ThreadBranchOutcome
+    data class Failed(
+        val message: String? = null,
+        val isStalePlan: Boolean = false,
+        /** Nobody knows whether the computer took the request. */
+        val isUnanswered: Boolean = false,
+    ) : ThreadBranchOutcome
 }
 
 /** Dispatches the 3 extended branch RPCs (`rewind_branch`, `switch_branch`, `pre_compact_fork`). */
@@ -260,6 +266,8 @@ internal class ThreadMessageBranchDispatcher(
         targetRunId: String,
         newText: String,
         restore: ThreadBranchRestore? = null,
+        /** The same for every try of one edit, see [ThreadBranchRequests]. */
+        clientRequestId: String = "crq-${UUID.randomUUID()}",
         onOutcome: (ThreadBranchOutcome) -> Unit = { report(it, "Could not rewind and resend.") },
     ) {
         val client = extended ?: return
@@ -268,8 +276,8 @@ internal class ThreadMessageBranchDispatcher(
         if (cleanRun.isEmpty() || cleanText.isEmpty()) return
         scope.launch {
             onOutcome(
-                if (restore == null) outcomeOf { client.rewindThreadBranch(threadKey, cleanRun, cleanText) }
-                else rewindWithFiles(cleanRun, cleanText, restore),
+                if (restore == null) outcomeOf { client.rewindThreadBranch(threadKey, cleanRun, cleanText, clientRequestId) }
+                else rewindWithFiles(cleanRun, cleanText, restore, clientRequestId),
             )
         }
     }
@@ -278,11 +286,11 @@ internal class ThreadMessageBranchDispatcher(
      * The host answers a refused restore inside an accepted `rewind_branch`, and then it did not rewind either. A
      * [CoreActionResult] cannot say that, so this reads the answer itself.
      */
-    private suspend fun rewindWithFiles(runId: String, text: String, restore: ThreadBranchRestore): ThreadBranchOutcome {
+    private suspend fun rewindWithFiles(runId: String, text: String, restore: ThreadBranchRestore, clientRequestId: String): ThreadBranchOutcome {
         val params = JSONObject().put("targetRunId", runId).put("newText", text)
             .put("restoreCheckpointTurn", restore.checkpointTurn).put("expectedPlanHash", restore.planHash)
-        return when (val answer = callBranchHost(coreClient, threadKey, "rewind_branch", params, "crq-${UUID.randomUUID()}")) {
-            is CoreValueResult.Failure -> ThreadBranchOutcome.Failed(answer.message)
+        return when (val answer = callBranchHost(coreClient, threadKey, "rewind_branch", params, clientRequestId)) {
+            is CoreValueResult.Failure -> ThreadBranchOutcome.Failed(answer.message, isUnanswered = answer.isUnavailable || isUnanswered(answer.errorCode))
             is CoreValueResult.Success -> {
                 val restored = (answer.value.optJSONObject("value") ?: answer.value).optJSONObject("checkpointRestore")
                 val refusal = restored?.optJSONObject("refusal")
@@ -306,15 +314,18 @@ internal class ThreadMessageBranchDispatcher(
     private suspend fun outcomeOf(call: suspend () -> CoreActionResult): ThreadBranchOutcome = try {
         when (val result = call()) {
             CoreActionResult.Accepted -> ThreadBranchOutcome.Done
-            is CoreActionResult.QueuedOffline -> ThreadBranchOutcome.Failed(result.message)
-            is CoreActionResult.Unavailable -> ThreadBranchOutcome.Failed(result.reason)
-            is CoreActionResult.Rejected -> ThreadBranchOutcome.Failed(result.message)
+            is CoreActionResult.QueuedOffline -> ThreadBranchOutcome.Failed(result.message, isUnanswered = true)
+            is CoreActionResult.Unavailable -> ThreadBranchOutcome.Failed(result.reason, isUnanswered = true)
+            is CoreActionResult.Rejected -> ThreadBranchOutcome.Failed(result.message, isUnanswered = isUnanswered(result.reason))
         }
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (_: Exception) {
-        ThreadBranchOutcome.Failed()
+        ThreadBranchOutcome.Failed(isUnanswered = true)
     }
+
+    /** The codes for a request that left and got no answer, and for a computer behind a hub that was not reached. */
+    private fun isUnanswered(code: String?): Boolean = code in setOf(RPC_OUTCOME_UNKNOWN, "unknown_outcome", "peer_unreachable", "remote_unreachable")
 
     private fun report(outcome: ThreadBranchOutcome, fallback: String) {
         if (outcome is ThreadBranchOutcome.Failed) onFeedback(outcome.message.orEmpty().ifBlank { fallback })

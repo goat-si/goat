@@ -23,17 +23,40 @@ internal fun isDeliveryUnconfirmed(error: String?): Boolean = error?.let(UNCONFI
 /** Request ids of the inputs hosts accepted. A message whose id is here arrived, whatever happened to the answer. */
 internal object AcceptedRequestIds {
     private const val LIMIT = 2_000
-    private val ids = object : LinkedHashMap<String, Unit>() {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Unit>?) = size > LIMIT
-    }
+
+    private val inputs = boundedMap<Unit>(LIMIT)
+
+    /** The id the computer gave a message, to the request that sent it. */
+    private val requests = boundedMap<String>(LIMIT)
 
     fun record(line: JSONObject) {
         if (line.optString("type") != "input.accepted" || line.isNull("clientRequestId")) return
-        val id = line.optString("clientRequestId", "").trim()
-        if (id.isNotEmpty()) synchronized(ids) { ids[id] = Unit }
+        val request = line.optString("clientRequestId", "").trim()
+        if (request.isEmpty()) return
+        val input = listOf("inputId", "id").map { line.optString(it, "").trim() }.filter(String::isNotEmpty)
+        synchronized(this) {
+            inputs[request] = Unit
+            input.forEach { requests[it] = request }
+        }
     }
 
-    fun contains(id: String?): Boolean = id != null && synchronized(ids) { id in ids }
+    fun contains(id: String?): Boolean = id != null && synchronized(this) { id in inputs }
+
+    /** The request that sent message [messageId], or null when the log did not name one. */
+    fun requestOf(messageId: String): String? = synchronized(this) { requests[messageId] }
+}
+
+/** Request ids of the messages this phone sent since the app started. */
+internal object SentRequests {
+    private val ids = boundedMap<Unit>(500)
+
+    fun note(id: String) = synchronized(this) { ids[id] = Unit }
+
+    fun contains(id: String?): Boolean = id != null && synchronized(this) { id in ids }
+}
+
+private fun <V> boundedMap(limit: Int): MutableMap<String, V> = object : LinkedHashMap<String, V>() {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, V>?) = size > limit
 }
 
 enum class ThreadPendingNotice { CHECKING, NOT_FOUND, CHECK_FAILED, ARRIVED }
