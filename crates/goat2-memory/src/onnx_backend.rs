@@ -29,6 +29,12 @@ use crate::semantic::{BEKKO_EMBEDDING_DIM, BekkoInferenceBackend, l2_normalize};
 /// after 600 chunks); with it runs reuse one set of blocks (515 MB, same speed;
 /// docs/design/devlog/2026-12-08-bekko-worker-perf-opt.md).
 const CPU_MEMORY_ARENA: bool = cfg!(target_os = "macos");
+/// Overrides the number of inference threads (1 to the core count).
+pub const EMBED_THREADS_ENV: &str = "GOAT2_MEMORY_EMBED_THREADS";
+/// Inference threads by default. Embedding is background work beside the user's agents: one thread
+/// answers a query as fast as four and uses the least CPU time for an index build
+/// (docs/design/devlog/2026-12-23-memory-embed-worker-diet.md).
+const DEFAULT_EMBED_THREADS: usize = 1;
 const ONE_MIB: u64 = 1024 * 1024;
 const RUNTIME_OVERHEAD_BYTES: u64 = 16 * 1024 * 1024;
 
@@ -62,6 +68,16 @@ pub(crate) fn resolve_dynamic_ort_dylib_path(
         }
     }
     PathBuf::from(ORT_DYLIB_FILE_NAME)
+}
+
+/// The intra-op thread count for [`EMBED_THREADS_ENV`]'s value on a machine with `cores` cores. A value
+/// that is not a positive number keeps the default.
+fn embed_threads(value: Option<&str>, cores: usize) -> usize {
+    value
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .filter(|threads| *threads > 0)
+        .unwrap_or(DEFAULT_EMBED_THREADS)
+        .min(cores.max(1))
 }
 
 static ORT_ENV: OnceLock<Result<Environment, String>> = OnceLock::new();
@@ -241,7 +257,10 @@ impl BekkoInferenceBackend for OrtBekkoInferenceBackend {
 
         let (tokenizer, pad_id, pad_type_id) = configure_tokenizer(tokenizer_path)?;
         let env = ort_environment()?;
-        let threads = std::thread::available_parallelism().map_or(2, |n| n.get().clamp(1, 4));
+        let threads = embed_threads(
+            std::env::var(EMBED_THREADS_ENV).ok().as_deref(),
+            std::thread::available_parallelism().map_or(1, usize::from),
+        );
 
         let session = Session::builder(env)
             .map_err(|err| {
@@ -265,6 +284,19 @@ impl BekkoInferenceBackend for OrtBekkoInferenceBackend {
             .map_err(|err| {
                 MemoryError::IndexUnavailable(format!(
                     "failed to configure ONNX Runtime intra-op threads: {err}"
+                ))
+            })?
+            .with_inter_threads(1)
+            .map_err(|err| {
+                MemoryError::IndexUnavailable(format!(
+                    "failed to configure ONNX Runtime inter-op threads: {err}"
+                ))
+            })?
+            // Idle pool threads sleep instead of burning CPU while they wait for the next operator.
+            .with_intra_op_spinning(false)
+            .map_err(|err| {
+                MemoryError::IndexUnavailable(format!(
+                    "failed to configure ONNX Runtime thread spinning: {err}"
                 ))
             })?
             .with_execution_providers([ort::ep::CPU::default()

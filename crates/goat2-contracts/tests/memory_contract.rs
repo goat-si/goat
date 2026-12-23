@@ -915,6 +915,7 @@ fn memory_v2_limits_types_and_backward_compat_status_snapshot() {
             provider: "bekko".into(),
             items: 2,
             chunks: 42,
+            reused_chunks: Some(1_232),
             outcome: "failed".into(),
             duration_ms: Some(13),
             error: Some("embedding failed".into()),
@@ -923,6 +924,12 @@ fn memory_v2_limits_types_and_backward_compat_status_snapshot() {
         error: None,
     };
     assert_roundtrip_and_schema(&semantic);
+    // A host from before `reusedChunks` omits it.
+    let mut older = serde_json::to_value(&semantic).unwrap();
+    let build = older["vectorBuild"].as_object_mut().unwrap();
+    assert_eq!(build.remove("reusedChunks"), Some(json!(1_232)));
+    let older: MemorySemanticStatus = serde_json::from_value(older).unwrap();
+    assert_eq!(older.vector_build.unwrap().reused_chunks, None);
 
     let run = MemoryHistoryRun {
         run_id: "run-01".into(),
