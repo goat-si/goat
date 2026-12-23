@@ -309,6 +309,7 @@ async fn reset_errors_keep_their_code_and_a_lost_answer_says_so() {
             429,
             "fleet_reset_rate_limited",
         ),
+        (coded("fleet_reset_waiting"), 428, "fleet_reset_waiting"),
         (
             coded("fleet_reset_answer_lost"),
             502,

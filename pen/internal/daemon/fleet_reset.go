@@ -24,12 +24,17 @@ import (
 // The codes this machine adds to the service's own (login.FleetReset...). The host maps them exactly.
 const (
 	codeFleetResetBlocked     = "fleet_reset_blocked"      // this machine cannot do it now; nothing changed
+	codeFleetResetWaiting     = "fleet_reset_waiting"      // the person has not confirmed the sign-in yet; ask again
 	codeFleetResetSignIn      = "fleet_reset_sign_in"      // the sign-in is used up; start the reset again
 	codeFleetResetBindPending = "fleet_reset_bind_pending" // the service did it, this mesh is not bound yet
 	codeFleetResetAnswerLost  = "fleet_reset_answer_lost"  // the service may have done it
 
 	fleetResetPendingFile = "fleet-reset-pending.json"
 	fleetDisplacedFile    = "fleet-displaced.json"
+
+	// defaultFleetResetConfirmWait is how long one request waits for the person to confirm the sign-in. It leaves the rest
+	// of the host's own limit (3 minutes) to the reset itself.
+	defaultFleetResetConfirmWait = 100 * time.Second
 )
 
 // codedError is a control error with a code a program can act on beside the text for a person.
@@ -66,7 +71,7 @@ type fleetResetPending struct {
 }
 
 type fleetResets struct {
-	running atomic.Bool // one attempt at a time
+	running atomic.Bool // one attempt at a time, from the confirmed sign-in on
 	mu      sync.Mutex
 	// done is the device code whose reset finished, and its account: a repeated request gets the same answer.
 	done        [32]byte
@@ -101,18 +106,29 @@ func (d *Daemon) FleetResetComplete(ctx context.Context, req FleetResetRequest) 
 	if code == "" {
 		return AccountLoginResult{}, errors.New("deviceCode is required to complete the fleet reset")
 	}
-	if !d.fleetResets.running.CompareAndSwap(false, true) {
-		return AccountLoginResult{}, coded(codeFleetResetBlocked, "a fleet reset is already running on this machine")
-	}
-	defer d.fleetResets.running.Store(false)
-
 	key := loginStartKey(code)
 	if res, ok := d.finishedFleetReset(key); ok {
 		return res, nil
 	}
-	gen, held, err := d.redeemFleetReset(ctx, req, code, key)
-	if err != nil {
+	// Nothing is marked while the person has yet to confirm: a page they closed must not hold up another start.
+	if err := d.awaitFleetReset(ctx, req, code, key); err != nil {
 		return AccountLoginResult{}, err
+	}
+	if !d.fleetResets.running.CompareAndSwap(false, true) {
+		return AccountLoginResult{}, coded(codeFleetResetBlocked, "a fleet reset is already running on this machine")
+	}
+	defer d.fleetResets.running.Store(false)
+	// op leave marks itself before it looks at running, so one of the two always sees the other.
+	if d.leaving.Load() {
+		return AccountLoginResult{}, coded(codeFleetResetBlocked, "this machine is leaving its mesh; nothing was changed")
+	}
+	// Read under the mark: a request for the same code may have finished the reset meanwhile.
+	if res, ok := d.finishedFleetReset(key); ok {
+		return res, nil
+	}
+	gen, held := d.heldFleetReset(key)
+	if held == nil {
+		return AccountLoginResult{}, coded(codeFleetResetSignIn, "this sign-in is used up; start the fleet reset again")
 	}
 	defer held.zero()
 	rctx, cancel := context.WithCancel(ctx)
@@ -158,27 +174,51 @@ func (d *Daemon) finishedFleetReset(key [32]byte) (AccountLoginResult, bool) {
 	return AccountLoginResult{Provider: st.Provider, LoginURL: st.LoginURL, Intent: login.IntentFleetReset, Account: st, EarlyAccess: st.EarlyAccess, MeshJoin: st.MeshJoin}, true
 }
 
+func (d *Daemon) fleetResetConfirmWait() time.Duration {
+	if d.opt.FleetResetConfirmWait > 0 {
+		return d.opt.FleetResetConfirmWait
+	}
+	return defaultFleetResetConfirmWait
+}
+
+// awaitFleetReset runs redeemFleetReset for as long as one request may wait. The poll goes on after that, so a
+// confirmation that comes in between two requests is not lost.
+func (d *Daemon) awaitFleetReset(ctx context.Context, req FleetResetRequest, code string, key [32]byte) error {
+	done := make(chan error, 1)
+	d.spawn(func() { done <- d.redeemFleetReset(ctx, req, code, key) })
+	t := time.NewTimer(d.fleetResetConfirmWait())
+	defer t.Stop()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return coded(codeFleetResetWaiting, "the sign-in is not confirmed on the login page yet, so nothing was changed; ask again to keep waiting")
+	}
+}
+
 // redeemFleetReset is the sign-in of the reset: redeemed once, then kept by the join controller until its assertion
-// expires, so a refusal that asks for a recovery code can be answered without signing in again. It returns the generation
-// that owns the sign-in and a copy for this attempt, which the caller zeroes.
-func (d *Daemon) redeemFleetReset(ctx context.Context, req FleetResetRequest, code string, key [32]byte) (uint64, *heldSignIn, error) {
-	if gen, h := d.heldFleetReset(key); h != nil {
-		return gen, h, nil
+// expires, so a refusal that asks for a recovery code can be answered without signing in again.
+func (d *Daemon) redeemFleetReset(ctx context.Context, req FleetResetRequest, code string, key [32]byte) error {
+	if _, h := d.heldFleetReset(key); h != nil {
+		h.zero()
+		return nil
 	}
 	switch d.loginFlights.intentOf(key) {
 	case "":
-		return 0, nil, errLoginFlightForgotten // not started here, or ended by a sign-out
+		return errLoginFlightForgotten // not started here, or ended by a sign-out
 	case login.IntentFleetReset:
 	default:
-		return 0, nil, &login.FleetResetError{Code: login.FleetResetIntentRequired}
+		return &login.FleetResetError{Code: login.FleetResetIntentRequired}
 	}
 	loginURL := resolveLoginURL(req.LoginURL, d.AccountStatus().LoginURL)
 	if loginURL == "" {
-		return 0, nil, errors.New(login.NoServiceYet)
+		return errors.New(login.NoServiceYet)
 	}
 	loginURL, err := validPushGatewayURL(loginURL)
 	if err != nil {
-		return 0, nil, fmt.Errorf("daemon: invalid login url: %w", err)
+		return fmt.Errorf("daemon: invalid login url: %w", err)
 	}
 	prov := strings.ToLower(strings.TrimSpace(req.Provider))
 	if prov == "" {
@@ -214,17 +254,10 @@ func (d *Daemon) redeemFleetReset(ctx context.Context, req FleetResetRequest, co
 	})
 	if errors.Is(err, login.ErrExpired) {
 		if p := d.loadFleetResetPending(); p != nil && p.MeshID == d.view().MeshID {
-			return 0, nil, coded(codeFleetResetBindPending, "the account's fleet is this one already, but this machine is not signed in to it yet; start the reset again to finish")
+			return coded(codeFleetResetBindPending, "the account's fleet is this one already, but this machine is not signed in to it yet; start the reset again to finish")
 		}
 	}
-	if err != nil {
-		return 0, nil, err
-	}
-	gen, h := d.heldFleetReset(key)
-	if h == nil {
-		return 0, nil, coded(codeFleetResetSignIn, "this sign-in is used up; start the fleet reset again")
-	}
-	return gen, h, nil
+	return err
 }
 
 // heldFleetReset copies the sign-in kept for the reset of device code key, nil when there is none.
@@ -253,6 +286,10 @@ func (d *Daemon) dropFleetReset(gen uint64) {
 func (d *Daemon) checkFleetReset(ctx context.Context, gen uint64, held *heldSignIn) (meshID string, _ error) {
 	if err := d.checkJoinNotAborted(ctx, gen); err != nil {
 		return "", err
+	}
+	if held.tok.Assertion.A.AccountID == "" {
+		d.dropFleetReset(gen)
+		return "", coded(codeFleetResetBlocked, "the login service did not say which account this is; nothing was changed")
 	}
 	s := d.mesh()
 	v := s.View()

@@ -535,3 +535,78 @@ func TestAMeshThatCannotBeSavedLeavesTheAccountJoinRunning(t *testing.T) {
 		t.Fatalf("meshJoin = %+v", st)
 	}
 }
+
+// The account moved to another fleet, and this mesh still carries its binding. The service would not register the machine
+// here, so the waiting sign-in must not count as finished.
+func TestAnInviteToAMeshTheAccountLeftAsksForASignIn(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	f, _, b, _ := lockedPair(t, ctx, rs, "invite-displaced")
+	acct := recoveryAccount("invite-displaced")
+	old := founder(t, ctx, rs, "old-fleet", nil)
+	if _, err := old.d.mesh().Append(old.id, mesh.TypeAccount, time.Now().UnixMilli(), mesh.Fields{Bind: &mesh.Account{
+		LoginURL: f.URL, LoginKey: mesh.LoginKey(f.Key()), Sub: acct.Sub, AccountID: acct.AccountID, Provider: login.ProviderGoogle}}); err != nil {
+		t.Fatal(err)
+	}
+	r := inviteJoin(t, b, old.invite(t, time.Minute))
+	if v := b.d.view(); v.Account == nil || v.Account.AccountID != acct.AccountID {
+		t.Fatalf("the joined mesh is bound to %+v, so this proves nothing", v.Account)
+	}
+	if st := b.d.AccountStatus(); r["requiresPostJoinSignIn"] != true || st.SignedIn {
+		t.Fatalf("join answered %v, signedIn %v", r, st.SignedIn)
+	}
+}
+
+func TestANewerSignInThatEndsInAConflictEndsTheOlderOne(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	f, _, b, _ := lockedPair(t, ctx, rs, "newer-conflict")
+	start, err := b.d.AccountLogin(ctx, login.ProviderGoogle, f.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.d.acctJoinMu.Lock()
+	gen, held := b.d.acctJoin.gen, b.d.acctJoin.held != nil
+	b.d.acctJoinMu.Unlock()
+	if !held {
+		t.Fatal("no sign-in is held, so this proves nothing")
+	}
+	var res AccountLoginResult
+	if err := Call(b.st, Request{Op: "account.login.complete", Provider: login.ProviderGoogle, LoginURL: f.URL, DeviceCode: start.DeviceCode, Interval: 1, ExpiresIn: 30, HasHostPhones: true}, &res); err != nil {
+		t.Fatal(err)
+	}
+	b.d.acctJoinMu.Lock()
+	defer b.d.acctJoinMu.Unlock()
+	if st := b.d.acctJoin.status; st == nil || st.State != "conflict_non_solo" || b.d.acctJoin.held != nil || b.d.acctJoin.gen == gen {
+		t.Fatalf("status %+v, held %v, generation %d after %d", b.d.acctJoin.status, b.d.acctJoin.held != nil, b.d.acctJoin.gen, gen)
+	}
+}
+
+func TestAPhoneInTheListDoesNotHideThatEveryMachineRefused(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	f := loginFake(t)
+	a := founder(t, ctx, rs, "a", nil)
+	c := joiner(t, ctx, rs, a.invite(t, time.Minute), "c")
+	bindTo(t, a, f, f.Key())
+	listed := offeredBy(t, a)
+	if _, err := c.d.mesh().Append(c.id, mesh.TypeRevoke, time.Now().UnixMilli(), mesh.Fields{Subjects: []string{ident.B64.EncodeToString(a.id.SignPub)}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.d.mesh().Merge(c.d.mesh().Records()); err != nil {
+		t.Fatal(err)
+	}
+	j, phone := newcomer(t), newcomer(t)
+	listed = append(listed, login.OfferedMember{NodeID: phone.NodeID(), SignPub: ident.B64.EncodeToString(phone.SignPub), NoisePub: ident.B64.EncodeToString(phone.NoisePub), Name: "phone", DeviceKind: "phone"})
+	as := f.Issue(testSub, "me@example.com", j.SignPub, j.NoisePub, time.Now())
+	_, _, err := AccountJoin(ctx, []string{rs.URL}, j, "j", as, listed)
+	if v := judgeJoin(err, time.Now()); !v.refused || v.code != refusalNotMember {
+		t.Fatalf("err = %v, verdict %+v", err, v)
+	}
+}

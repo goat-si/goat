@@ -27,6 +27,8 @@ pub const DEFAULT_ACCOUNT_JOIN_PATIENCE: Duration = Duration::from_secs(30 * 60)
 pub const DEFAULT_ACCOUNT_JOIN_INITIAL_WAIT: Duration = Duration::from_secs(8);
 /// `defaultAccountCheckPending`: how often a waiting machine asks the member that queued it what became of its request.
 pub const DEFAULT_ACCOUNT_CHECK_PENDING: Duration = Duration::from_secs(10);
+/// `defaultFleetResetConfirmWait`: it leaves the rest of the host's own limit (3 minutes) to the reset itself.
+pub const DEFAULT_FLEET_RESET_CONFIRM: Duration = Duration::from_secs(100);
 /// `accountCheckPendingTimeout`.
 pub const ACCOUNT_CHECK_PENDING_TIMEOUT: Duration = Duration::from_secs(10);
 /// `accountJoinSyncTimeout`.

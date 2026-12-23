@@ -61,6 +61,7 @@ impl AccountHooks for MembershipHooks {
 
     fn take_account_join(&self) -> Option<TakenJoin> {
         let a = self.0.upgrade()?;
+        a.remove_fleet_reset_pending(); // it is about the mesh that goes
         Some(Box::new(a.take_account_join()))
     }
 

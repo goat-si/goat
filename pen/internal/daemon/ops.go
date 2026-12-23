@@ -196,7 +196,9 @@ func (d *Daemon) join(ctx context.Context, token, name string) (needsSignIn bool
 	}
 	// The locks and the outgoing-join mark are gone here: what follows talks to the login service.
 	v := d.view()
-	if held != nil && !held.isReset() {
+	// The account may have another fleet by now (a reset), while this mesh still carries its binding: the service would not
+	// register this machine here.
+	if held != nil && !held.isReset() && (held.tok.Mesh == nil || held.tok.Mesh.MeshID == v.MeshID) {
 		if b, ok := binding(v); ok && held.tok.Assertion.Check(b, d.now()) == nil {
 			fctx, cancel := context.WithCancel(ctx)
 			defer cancel()
@@ -356,6 +358,7 @@ func (d *Daemon) replaceMeshWith(store *mesh.Store, relays []string, name string
 	d.acctSave.Lock()
 	if onSwap != nil {
 		onSwap()
+		d.removeFleetResetPending() // it is about the mesh that goes
 	} else {
 		d.dropFleetResetForSwap()
 	}

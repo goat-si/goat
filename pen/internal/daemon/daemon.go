@@ -224,6 +224,8 @@ type Options struct {
 	AccountJoinInitialWait time.Duration
 	// AccountCheckPending is how often a waiting machine asks what became of its request (tests).
 	AccountCheckPending time.Duration
+	// FleetResetConfirmWait is how long one fleet reset request waits for the person to confirm the sign-in (tests).
+	FleetResetConfirmWait time.Duration
 	// AllowLoopbackTempWebOrigin allows loopback HTTP origins for TempWebGrantV1 in tests / dev mode.
 	AllowLoopbackTempWebOrigin bool
 }

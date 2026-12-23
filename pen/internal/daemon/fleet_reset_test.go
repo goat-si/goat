@@ -364,3 +364,53 @@ func TestTheDisplacedNoticeIsAboutThisAccountAndMeshAndEndsWithASignIn(t *testin
 		t.Fatalf("the file is still there: %v", err)
 	}
 }
+
+// A person closes the confirmation page and starts over. The first sign-in's poll goes on, and holds up neither the
+// second start nor a leave. A confirmation between two requests is not lost.
+func TestAResetSignInNobodyConfirmsHoldsUpNothing(t *testing.T) {
+	x := newResetFixture(t, "reset-abandoned")
+	x.n.d.opt.FleetResetConfirmWait = 100 * time.Millisecond
+	x.f.AutoApprove = nil
+	abandoned := x.begin(t)
+	for range 2 {
+		_, err := x.n.d.FleetResetComplete(x.ctx, abandoned)
+		wantCode(t, err, codeFleetResetWaiting)
+	}
+	if x.n.d.fleetResets.running.Load() || x.n.d.joiningOut.Load() != 0 {
+		t.Fatal("an unconfirmed sign-in counts as a running reset")
+	}
+	start, err := x.n.d.AccountLoginFor(x.ctx, login.ProviderGoogle, x.f.URL, login.IntentFleetReset)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := abandoned
+	req.Start.DeviceCode = start.DeviceCode
+	_, err = x.n.d.FleetResetComplete(x.ctx, req)
+	wantCode(t, err, codeFleetResetWaiting)
+	if !x.f.Approve(start.UserCode, x.acct) {
+		t.Fatal("not approved")
+	}
+	var res AccountLoginResult
+	waitUntil(t, 20*time.Second, "the confirmed reset", func() bool {
+		res, err = x.n.d.FleetResetComplete(x.ctx, req)
+		return errorCode(err) != codeFleetResetWaiting
+	})
+	x.wantReset(t, res, err)
+	if x.f.FleetResets() != 1 {
+		t.Fatalf("%d resets", x.f.FleetResets())
+	}
+}
+
+func TestAResetWithoutAnAccountIDOrDuringALeaveIsNeverAskedFor(t *testing.T) {
+	x := newResetFixture(t, "reset-never")
+	x.n.d.leaving.Store(true)
+	_, err := x.n.d.FleetResetComplete(x.ctx, x.begin(t))
+	wantCode(t, err, codeFleetResetBlocked)
+	x.n.d.leaving.Store(false)
+	x.f.AutoApprove = &login.Account{Sub: x.acct.Sub, Email: x.acct.Email, Provider: login.ProviderGoogle}
+	_, err = x.n.d.FleetResetComplete(x.ctx, x.begin(t))
+	wantCode(t, err, codeFleetResetBlocked)
+	if x.f.FleetResets() != 0 || x.n.d.view().Account != nil {
+		t.Fatalf("%d resets, binding %+v", x.f.FleetResets(), x.n.d.view().Account)
+	}
+}

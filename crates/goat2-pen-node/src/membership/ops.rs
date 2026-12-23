@@ -121,13 +121,15 @@ async fn serve(m: Arc<Membership>, mut call: OpCall) {
 /// `leave`: one at a time; it runs to its end even when the client stops waiting, then the daemon stops.
 async fn leave(m: Arc<Membership>, mut call: OpCall) {
     use std::sync::atomic::Ordering;
-    if let Some(e) = m.account_hooks().and_then(|h| h.leave_refused()) {
-        let _ = call.conn.write(&error_line(&e)).await;
-        return;
-    }
     if m.leaving.swap(true, Ordering::SeqCst) {
         let e = "this node is already leaving its mesh; run goat2-pen leave again once that has finished";
         let _ = call.conn.write(&error_line(e)).await;
+        return;
+    }
+    // After the mark, which a fleet reset looks at after its own: they never both go on.
+    if let Some(e) = m.account_hooks().and_then(|h| h.leave_refused()) {
+        m.leaving.store(false, Ordering::SeqCst);
+        let _ = call.conn.write(&error_line(&e)).await;
         return;
     }
     match m.leave().await {

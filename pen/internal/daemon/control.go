@@ -391,11 +391,13 @@ func (d *Daemon) do(ctx context.Context, req Request) (any, error) {
 	case "leave":
 		// A leave runs to its end even when its client stops waiting (goat2-pen leave says it is still in
 		// progress, and a later goat2-pen leave finishes the cleanup), so a second one only says so.
-		if d.fleetResets.running.Load() {
-			return nil, errors.New("the account's fleet is being reset to this mesh; leave after that ends")
-		}
 		if !d.leaving.CompareAndSwap(false, true) {
 			return nil, errors.New("this node is already leaving its mesh; run goat2-pen leave again once that has finished")
+		}
+		// After the mark, which a fleet reset looks at after its own: they never both go on.
+		if d.fleetResets.running.Load() {
+			d.leaving.Store(false)
+			return nil, errors.New("the account's fleet is being reset to this mesh; leave after that ends")
 		}
 		res, err := d.leave(ctx)
 		if err != nil {

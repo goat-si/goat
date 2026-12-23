@@ -53,6 +53,8 @@ pub(super) fn fleet_reset_status(code: &str) -> Option<StatusCode> {
         | "fleet_reset_blocked"
         | "fleet_reset_sign_in"
         | "fleet_reset_bind_pending" => StatusCode::CONFLICT,
+        // The person has not confirmed the sign-in yet: the same request asks again.
+        "fleet_reset_waiting" => StatusCode::PRECONDITION_REQUIRED,
         "fleet_reset_rate_limited" | "recovery_code_rate_limited" => StatusCode::TOO_MANY_REQUESTS,
         ANSWER_LOST => StatusCode::BAD_GATEWAY,
         _ => return None,

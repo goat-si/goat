@@ -562,8 +562,12 @@ pub(crate) fn node(
 
 /// [`node`] that may be bound to an account: it keeps account records and has a membership.
 pub(crate) fn bindable_node(fake: Fake) -> Node {
+    bindable_node_with(fake, |_| {})
+}
+
+pub(crate) fn bindable_node_with(fake: Fake, tune: impl FnOnce(&mut Options)) -> Node {
     let ml = MembershipLane::new(MembershipOptions::default());
-    let n = build(fake, None, |_| {}, &[&ml], true);
+    let n = build(fake, None, tune, &[&ml], true);
     let m = ml.node().unwrap();
     m.set_account_hooks(n.acct.membership_hooks()).unwrap();
     n.acct.hooks.set_membership(m).unwrap();

@@ -547,7 +547,15 @@ func (d *Daemon) startAccountJoinFlow(
 			Reason:       soloMeshBlockerMessage(blocker, targetMesh),
 		}
 		facts.stamp(st)
+		// A newer sign-in ends the older one, also when it goes no further itself.
+		d.acctSave.Lock()
+		if err := d.checkNotDeletingOrForgotten(ctx); err != nil {
+			d.acctSave.Unlock()
+			return res, true, err
+		}
+		d.cancelAccountJoinNonBlocking(true)
 		d.setAccountJoinStatus(st)
+		d.acctSave.Unlock()
 		res.Account = d.AccountStatus()
 		res.EarlyAccess = res.Account.EarlyAccess
 		res.MeshJoin = st.clone()
@@ -1113,7 +1121,10 @@ func (d *Daemon) watchPendingRequest(ctx context.Context, stop context.CancelFun
 			stop()
 			return
 		case st.QRStale:
-			if _, err := d.AccountJoinQRRefresh(ctx); err != nil {
+			rctx, cancel := context.WithTimeout(ctx, accountCheckPendingTimeout)
+			_, err := d.AccountJoinQRRefresh(rctx)
+			cancel()
+			if err != nil {
 				d.opt.Logf("account join QR refresh (%s): %v; trying again", by.Name, err)
 			}
 		}

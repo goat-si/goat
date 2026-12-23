@@ -276,6 +276,9 @@ impl Account {
         let v = self.core.view();
         if let Some((join_gen, Some(mut held))) = taken
             && held.reset.is_none()
+            // The account may have another fleet by now (a reset), while this mesh still carries its binding: the service
+            // would not register this machine here.
+            && held.tok.0.mesh.as_ref().is_none_or(|m| m.mesh_id == v.mesh_id)
             && let Some(b) = binding(&v)
             && let Some(a) = held.tok.0.assertion.as_ref()
             && check_assertion(a, &b, self.now_ms()).is_ok()

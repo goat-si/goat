@@ -444,7 +444,8 @@ var ErrNoMemberOnline = errors.New("no member online yet")
 // never admitted) is left out and the race runs again among the rest. It returns the outcome and
 // the member that served it.
 func AccountJoin(ctx context.Context, relays []string, id *ident.Identity, name string, a *login.Assertion, members []login.OfferedMember) (mesh.AccountOutcome, login.OfferedMember, error) {
-	left := slices.Clone(members)
+	// Phones and this machine's own entry admit nobody: left in, they would keep "every machine refused" from being seen.
+	left := slices.DeleteFunc(slices.Clone(members), func(m login.OfferedMember) bool { return !m.IsHost() || m.NodeID == id.NodeID() })
 	var skipped []string
 	for {
 		out, by, err := accountJoinOnce(ctx, relays, id, name, a, left)

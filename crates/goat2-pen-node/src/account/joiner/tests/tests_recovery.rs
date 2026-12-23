@@ -22,7 +22,9 @@ use super::flights::{Flights, login_start_key};
 use super::race::{JoinCtx, JoinFail, Reach};
 use super::seams::LoginErr;
 use super::status::AccountMeshJoinStatus;
-use super::testkit::{Fake, Node, PipeDialer, bindable_node, lock, node, token};
+use super::testkit::{
+    Fake, Node, PipeDialer, bindable_node, bindable_node_with, lock, node, token,
+};
 use super::verdict::*;
 use crate::account::admission::{AccountOutcome, PendingStatus};
 use crate::account::client::{
@@ -681,4 +683,140 @@ async fn a_bind_that_fails_after_the_reset_is_finished_by_the_same_sign_in() {
         "acct-1"
     );
     assert!(n.acct.join_ctl().held.is_none());
+}
+/// A person closes the confirmation page and starts over: the first poll goes on and holds up nothing. A confirmation that
+/// comes between two requests is not lost.
+#[tokio::test]
+async fn a_reset_sign_in_nobody_confirms_holds_up_nothing() {
+    let n = bindable_node_with(Fake::gated(), |o| {
+        o.fleet_reset_confirm = Duration::from_millis(20)
+    });
+    let st = begin_reset(&n).await;
+    for _ in 0..2 {
+        let e = reset(&n, &st).await.unwrap_err();
+        assert_eq!(e.code(), super::fleet_reset::WAITING, "{e}");
+        assert!(!n.acct.fleet_reset_running());
+    }
+    assert_eq!(n.fake.fleet_resets.load(Ordering::SeqCst), 0);
+    n.fake.release_polls();
+    let done = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            match reset(&n, &st).await {
+                Err(e) if e.code() == super::fleet_reset::WAITING => {}
+                r => return r,
+            }
+        }
+    });
+    let r = done.await.expect("the reset ended").unwrap();
+    assert_eq!(r.mesh_join.unwrap().state, "bound");
+    assert_eq!(n.fake.fleet_resets.load(Ordering::SeqCst), 1);
+}
+
+/// Nothing is asked of the service while this machine leaves its mesh, or for a sign-in that names no account.
+#[tokio::test]
+async fn a_reset_during_a_leave_or_without_an_account_is_never_asked_for() {
+    let n = bindable_node(Fake::new());
+    let leaving = &n.acct.hooks.membership().unwrap().leaving;
+    leaving.store(true, Ordering::SeqCst);
+    let st = begin_reset(&n).await;
+    let e = reset(&n, &st).await.unwrap_err();
+    assert_eq!(e.code(), super::fleet_reset::BLOCKED, "{e}");
+    leaving.store(false, Ordering::SeqCst);
+
+    let n = bindable_node(Fake::new());
+    let mut tok = live(&n, vec![member(3, "")]);
+    tok.assertion.as_mut().unwrap().claims.account_id.clear();
+    let st = start(&n, tok, INTENT_FLEET_RESET).await;
+    let e = reset(&n, &st).await.unwrap_err();
+    assert_eq!(e.code(), super::fleet_reset::BLOCKED, "{e}");
+    assert_eq!(n.fake.fleet_resets.load(Ordering::SeqCst), 0);
+    assert!(n.acct.join_ctl().held.is_none());
+}
+
+/// The account moved to another fleet while this mesh still carries its binding: the waiting sign-in is not finished here.
+/// The same sign-in is finished when the service named this mesh.
+#[tokio::test]
+async fn an_invite_to_a_mesh_the_account_left_asks_for_a_sign_in() {
+    use sha2::{Digest as _, Sha256};
+    let key = PenIdentity::from_seeds([9; 32], [109; 32]).unwrap();
+    let kid = login_kid(key.sign_pub());
+    for (this_mesh, registers) in [(false, 0), (true, 1)] {
+        let n = bindable_node(Fake::new());
+        let bind = record::RecordFields {
+            bind: Some(record::Account {
+                login_url: "https://login.test".into(),
+                login_key: record::LoginKey {
+                    kid: kid.clone(),
+                    pub_key: key.sign_pub_b64(),
+                },
+                sub: "sub-acct-1".into(),
+                account_id: "acct-1".into(),
+                provider: "google".into(),
+            }),
+            ..record::RecordFields::default()
+        };
+        n.acct.append_own(record::TYPE_ACCOUNT, &bind).unwrap();
+        let iat = n.acct.now_ms() / 1000;
+        let body = serde_json::to_vec(&serde_json::json!({
+            "v": 1, "iss": "https://login.test", "kid": kid, "sub": "sub-acct-1", "email": "person@example.com",
+            "signPub": n.acct.id.sign_pub_b64(), "noisePub": n.acct.id.noise_pub_b64(), "iat": iat, "exp": iat + 600,
+            "accountId": "acct-1", "provider": "google",
+        }))
+        .unwrap();
+        let mut digest = b"pen-login/1 assertion".to_vec();
+        digest.extend_from_slice(&Sha256::digest(&body));
+        let sig = key.sign_ed25519(&digest).unwrap();
+        let mut tok = live(&n, vec![member(3, "")]);
+        tok.assertion =
+            Some(Assertion::parse_b64(&b64::encode(&body), &b64::encode(&sig)).unwrap());
+        if this_mesh {
+            tok.mesh.as_mut().unwrap().mesh_id = n.acct.core.view().mesh_id.clone();
+        }
+        let join_gen = n.acct.cancel_account_join_non_blocking(true);
+        let url = "https://login.test";
+        assert!(n.acct.hold_sign_in(join_gen, &tok, "google", url, None));
+        let taken = n.acct.take_account_join();
+        assert!(taken.1.is_some());
+        n.acct.finish_invite_join(Some(taken)).await;
+        let seen = n.fake.registers.load(Ordering::SeqCst);
+        assert_eq!(seen, registers, "the service named this mesh: {this_mesh}");
+    }
+}
+
+/// A newer sign-in that ends in a conflict ends the older one all the same.
+#[tokio::test]
+async fn a_newer_sign_in_with_a_conflict_ends_the_older_one() {
+    let dialer = Arc::new(PipeDialer::new());
+    dialer.offline.store(true, Ordering::SeqCst);
+    let n = node(Fake::new(), Some(dialer), |_| {});
+    sign_in(&n, live(&n, vec![member(3, "")])).await;
+    let before = n.acct.join_ctl().join_gen;
+    assert!(n.acct.join_ctl().held.is_some());
+    *lock(&n.fake.start_code) = "second".into();
+    let st = start(&n, live(&n, vec![member(3, "")]), "").await;
+    let ctx = n.acct.joiner.run.clone();
+    let r = n
+        .acct
+        .account_login_complete_device_with_options(&ctx, "google", "", st, true)
+        .await
+        .unwrap();
+    assert_eq!(r.mesh_join.unwrap().state, "conflict_non_solo");
+    let j = n.acct.join_ctl();
+    assert!(j.held.is_none() && j.join_gen != before);
+}
+
+/// A listed phone does not hide that every machine refused.
+#[tokio::test]
+async fn a_listed_phone_does_not_hide_that_every_machine_refused() {
+    let n = node(Fake::new(), None, |_| {});
+    *lock(&n.fake.join_outcome) = Some(Err(JoinError::Refused {
+        reason: "not a member".into(),
+        not_member: true,
+        denied_until_ms: 0,
+    }));
+    let st = sign_in(&n, live(&n, vec![member(3, ""), member(5, "phone")])).await;
+    assert_eq!(
+        (st.state.as_str(), st.refusal_code.as_str()),
+        ("refused", REFUSAL_NOT_MEMBER)
+    );
 }

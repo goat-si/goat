@@ -36,6 +36,8 @@ use crate::membership::OutgoingJoin;
 ///
 /// This machine cannot do it now; nothing changed.
 pub(crate) const BLOCKED: &str = "fleet_reset_blocked";
+/// The person has not confirmed the sign-in yet; ask again.
+pub(crate) const WAITING: &str = "fleet_reset_waiting";
 /// The sign-in is used up; start the reset again.
 pub(crate) const SIGN_IN: &str = "fleet_reset_sign_in";
 /// The service did it; this mesh is not bound yet.
@@ -149,6 +151,7 @@ pub(crate) struct RefreshMark {
 }
 
 /// Op `account.fleet.reset.complete`.
+#[derive(Clone)]
 pub struct FleetResetRequest {
     pub provider: String,
     pub login_url: String,
@@ -246,6 +249,12 @@ impl Account {
                 "deviceCode is required to complete the fleet reset".into(),
             ));
         }
+        let key = login_start_key(&code);
+        if let Some(res) = self.finished_fleet_reset(&key) {
+            return Ok(res);
+        }
+        // Nothing is marked while the person has yet to confirm: a page they closed must not hold up another start.
+        self.await_fleet_reset(ctx, &req, &code, key).await?;
         if self.joiner.fleet.running.swap(true, Ordering::SeqCst) {
             return Err(coded(
                 BLOCKED,
@@ -253,19 +262,34 @@ impl Account {
             ));
         }
         let _running = Running(&self.joiner.fleet.running);
-        let key = login_start_key(&code);
+        // Op leave marks itself before it looks at running, so one of the two always sees the other.
+        if self
+            .hooks
+            .membership()
+            .is_some_and(|m| m.leaving.load(Ordering::SeqCst))
+        {
+            return Err(coded(
+                BLOCKED,
+                "this machine is leaving its mesh; nothing was changed",
+            ));
+        }
+        // Read under the mark: a request for the same code may have finished the reset meanwhile.
         if let Some(res) = self.finished_fleet_reset(&key) {
             return Ok(res);
         }
-        let mut held = self.redeem_fleet_reset(ctx, &req, &code, key).await?;
+        let mut held = self.held_fleet_reset(&key).ok_or_else(used_up)?;
         let ctx = ctx.child();
         if !self.own_account_join(held.join_gen, ctx.clone()) {
             return Err(LoginErr::Forgotten);
         }
         let end = self.reset_barrier(&ctx).await?;
-        self.require_v11("the account's fleet changes")
+        let synced = async {
+            let r = self.require_v11("the account's fleet changes").await;
+            r.map_err(|e| coded(BLOCKED, e))
+        };
+        under(&ctx, synced)
             .await
-            .map_err(|e| coded(BLOCKED, e))?;
+            .map_err(|e| coded(BLOCKED, e.to_string()))?;
         #[cfg(test)]
         {
             let hook = lock(&self.joiner.fleet.after_sync).clone();
@@ -324,6 +348,31 @@ impl Account {
         Ok(res)
     }
 
+    /// `awaitFleetReset`: runs [`Account::redeem_fleet_reset`] for as long as one request may wait. The poll goes on after
+    /// that, so a confirmation that comes in between two requests is not lost.
+    async fn await_fleet_reset(
+        &self,
+        ctx: &Cancel,
+        req: &FleetResetRequest,
+        code: &Secret,
+        key: [u8; 32],
+    ) -> Result<(), LoginErr> {
+        let Some(me) = self.joiner.me() else {
+            return self.redeem_fleet_reset(ctx, req, code, key).await;
+        };
+        let (poll, req, code) = (ctx.clone(), req.clone(), code.clone());
+        let redeem =
+            tokio::spawn(async move { me.redeem_fleet_reset(&poll, &req, &code, key).await });
+        tokio::select! {
+            r = redeem => r.unwrap_or_else(|e| Err(LoginErr::Other(e.to_string()))),
+            () = ctx.cancelled() => Err(LoginErr::Canceled),
+            () = tokio::time::sleep(self.joiner.opts.fleet_reset_confirm()) => Err(coded(
+                WAITING,
+                "the sign-in is not confirmed on the login page yet, so nothing was changed; ask again to keep waiting",
+            )),
+        }
+    }
+
     /// `redeemFleetReset`: the sign-in of the reset, redeemed once and then kept by the join controller until its
     /// assertion expires, so a refusal that asks for a recovery code can be answered without signing in again.
     async fn redeem_fleet_reset(
@@ -332,9 +381,9 @@ impl Account {
         req: &FleetResetRequest,
         code: &Secret,
         key: [u8; 32],
-    ) -> Result<Attempt, LoginErr> {
-        if let Some(a) = self.held_fleet_reset(&key) {
-            return Ok(a);
+    ) -> Result<(), LoginErr> {
+        if self.held_fleet_reset(&key).is_some() {
+            return Ok(());
         }
         match self.joiner.flights.started_reset(&key) {
             None => return Err(LoginErr::Forgotten), // not started here, or ended by a sign-out
@@ -391,7 +440,7 @@ impl Account {
             }
             return Err(e);
         }
-        self.held_fleet_reset(&key).ok_or_else(used_up)
+        Ok(())
     }
 
     async fn redeem_reset_code(
@@ -449,6 +498,13 @@ impl Account {
             return Err(coded(
                 BLOCKED,
                 "this node cannot be bound to an account; nothing was changed",
+            ));
+        }
+        if held.claims()?.account_id.is_empty() {
+            self.drop_fleet_reset(held.join_gen);
+            return Err(coded(
+                BLOCKED,
+                "the login service did not say which account this is; nothing was changed",
             ));
         }
         let v = self.mesh_store().view();

@@ -82,6 +82,8 @@ pub struct Options {
     pub account_join_initial_wait: Duration,
     /// `AccountCheckPending`: how often a waiting machine asks what became of its request (zero: 10 s).
     pub account_check_pending: Duration,
+    /// `FleetResetConfirmWait`: how long one fleet reset request waits for the person's confirmation (zero: 100 s).
+    pub fleet_reset_confirm: Duration,
     /// `HasHostPhones`: the host's live phones check.
     pub has_host_phones: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     /// `raceHooks` (tests): before and after each machine's dial in an account join race.
@@ -138,6 +140,13 @@ impl Options {
         or(
             self.account_check_pending,
             status::DEFAULT_ACCOUNT_CHECK_PENDING,
+        )
+    }
+    /// `fleetResetConfirmWait`.
+    pub fn fleet_reset_confirm(&self) -> Duration {
+        or(
+            self.fleet_reset_confirm,
+            status::DEFAULT_FLEET_RESET_CONFIRM,
         )
     }
 }

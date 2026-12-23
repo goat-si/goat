@@ -253,7 +253,15 @@ impl Account {
                 ..join_status("conflict_non_solo", &start_mesh, &target, &fp)
             };
             facts.stamp(&mut st);
-            self.set_account_join_status(Some(st.clone()));
+            {
+                // A newer sign-in ends the older one, also when it goes no further itself.
+                let _save = self.acct_save();
+                if let Err(e) = self.check_not_deleting_or_forgotten(ctx) {
+                    return (res, true, Some(e));
+                }
+                self.cancel_account_join_non_blocking(true);
+                self.set_account_join_status(Some(st.clone()));
+            }
             return self.answer(res, Some(st));
         }
         // A fresh generation, claimed under acctSave so a concurrent sign-out or deletion orders strictly with it.

@@ -384,7 +384,11 @@ impl JoinCtx<'_> {
         a: Option<&Assertion>,
         members: &[OfferedMember],
     ) -> (Result<AccountOutcome, JoinFail>, OfferedMember) {
+        // Phones and this machine's own entry admit nobody: left in, they would keep "every machine refused" from being
+        // seen.
+        let me = self.identity.node_id();
         let mut left = members.to_vec();
+        left.retain(|m| m.is_host() && m.node_id != me);
         let mut skipped: Vec<String> = Vec::new();
         loop {
             let (out, by) = self.account_join_once(r, name, a, &left).await;
