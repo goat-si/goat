@@ -121,7 +121,7 @@ export const REMOTE_THREAD_OPS = {
   answer_secret_envelope: { remote: "owner", since: "remoteSecretAnswers", what: "Answering a secret request of" },
   // A Vault item on a third machine: the machine that asked looks for it. The host whose Vault has it sends it itself
   // (goat2-host-core commands/remote_vault.rs), so that a tap counts only there.
-  remote_vault: { remote: "owner", since: "remoteSecretAnswers", what: "Using a saved item of another machine for" },
+  remote_vault: { remote: "owner", since: "remoteVault", what: "Using a saved item of another machine for" },
   mcp_app_request: { remote: "owner", since: "remoteProjects", what: "Using app views of" },
   revert_checkpoint: cmd("Reverting a checkpoint of"), memory_turn_receipt: { remote: "owner", since: "remoteMergeAndReceipts", what: "Reading memory receipts of" },
   // Rewind, branch switch and the file restore that can go with a rewind run on the machine that owns the thread
