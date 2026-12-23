@@ -56,8 +56,8 @@ On code commit `bf442b52f2`, Linux, one build job:
   -p goat2-client-markdown`: 79 targets, 1575 passed, 0 failed.
 - `cargo clippy -j 1 --locked` on the same four crates with `--all-targets -- -D warnings`, and `cargo fmt --check`: clean.
 - `python3 scripts/check-layers.py --manifests`: 0 violations.
-- Tests against deliberate breaks: 16 rules were switched off one at a time (eviction refresh, expected row, page limit, epoch,
-  shared line, gaps, tiers, blocked links and others). Each made a test fail. The guard against a hole in the saved history of
+- Tests against deliberate breaks: 17 times a rule was switched off one at a time (eviction refresh, expected row, page limit, epoch,
+  shared line, gaps, tiers, blocked links and others). Each time a test failed. The guard against a hole in the saved history of
   a fork needed a better test first.
 - Overlapping saves of one thread: 122 of 200 runs failed before saves took turns, then 0 of 300 idle and 0 of 100 under load.
 - `a_4429_on_one_relay_leaves_the_race_to_the_next` alone on an idle machine: baseline `2f3c2e15df` failed 19 of 150 runs,

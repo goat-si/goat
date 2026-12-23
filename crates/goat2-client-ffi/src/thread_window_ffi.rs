@@ -402,7 +402,10 @@ impl ConversationCache {
     /// Joins the newest page the host sent with the saved copy, and returns it joined with `held_json`, the page on the
     /// screen. Without one the result is the saved copy before it is cut to the newest 256 KiB. `saved_at_ms` is now, in
     /// Unix milliseconds.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "each argument is a named parameter in Swift and Kotlin"
+    )]
     pub fn save_newest_thread_page(
         &self,
         generation: u64,
@@ -444,7 +447,10 @@ impl ConversationCache {
     /// Puts older lines in front of `held_json`, the page on the screen, and returns it. The saved copy takes them too when
     /// they touch it, and keeps its age. `requested_before` is the `before` of the request they answer, see
     /// [thread_page_join_older], which also gives the page to show when saving fails.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "each argument is a named parameter in Swift and Kotlin"
+    )]
     pub fn save_older_thread_page(
         &self,
         generation: u64,
