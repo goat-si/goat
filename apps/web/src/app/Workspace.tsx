@@ -986,8 +986,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
         <KeyboardShortcutsDialog open={shortcutsHelpOpen} onOpenSettings={() => { setSettingsHash(""); setUi((s) => ({ mode: "settings", settingsPath: SETTINGS_KEYBINDINGS_PATH, settingsSearch: withPreservedScope(s.settingsSearch) })); }} />
       </div>
       {!scene && !isHostedLive ? <CodeJoinDock /> : null}
-      {(!scene || scene === "account-join-dock") && !isHostedLive ? <AccountJoinDock /> : null}
-      {!isHostedLive ? <MachineCheckDialog /> : null}
+      {isHostedLive ? null : <>{!scene || scene === "account-join-dock" ? <AccountJoinDock /> : null}<MachineCheckDialog /></>}
       {!authGateBlocking && hostedOverlayKind !== null ? <div data-hosted-overlay-scroll="" style={{ height: "100%", overflowY: "auto" }}><HostedFullScreenOverlay kind={hostedOverlayKind} isHostedLive={isHostedLive} setAuthGateDismissed={setAuthGateDismissed} /></div> : null}
       {hostedAuthGateSnap ? <DeferredCloudAuthGate forceVisible hideLocalSkip snapshotOverride={hostedAuthGateSnap} onHostedSignIn={(provider) => startHostedProviderSignIn(provider)} />
         : authGateEligible && !authGateDismissed && authGateMounted ? <DeferredCloudAuthGate key={cloudAccountSnap.data?.account?.accountId ?? "anon"} forceVisible={isForcedAuthGate} onUnlocked={() => setAuthGateDismissed(true)} /> : null}
