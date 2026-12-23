@@ -59,6 +59,7 @@ import si.goat.mobile.R
 import si.goat.mobile.designsystem.theme.GoatColorTokens
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.features.richcontent.Wave2NavigationDecision
+import si.goat.mobile.features.richcontent.markdown.isWebLinkNeverFromAMessage
 
 private const val CHART_RUNTIME_ASSET_PATH = "live_visual/chart_runtime.js"
 
@@ -137,7 +138,7 @@ internal fun configureLiveVisualWebViewSettings(
 }
 
 internal fun openExternalHttpLink(context: Context, url: String): Boolean {
-    if (!isAllowedExternalHttpUrl(url)) return false
+    if (!isAllowedExternalHttpUrl(url) || isWebLinkNeverFromAMessage(url)) return false
     return runCatching {
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
             addCategory(Intent.CATEGORY_BROWSABLE)

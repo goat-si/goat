@@ -20,6 +20,7 @@
     <string name="b25_drop_refused">Couldn\'t add: %1$s</string>
     <string name="b25_localhost_elsewhere">%1$s runs on %2$s, and this phone can\'t reach it from here. Open it on that computer.</string>
     <string name="b25_work_locally_started">This thread has already started, so its messages stay here.</string>
+    <string name="b25_work_locally_maybe">This may already have started in a new thread. Check Threads first. Tap Work locally again to start it anyway.</string>
     <plurals name="b25_restore_more">
         <item quantity="one">%d more file</item>
         <item quantity="other">%d more files</item>

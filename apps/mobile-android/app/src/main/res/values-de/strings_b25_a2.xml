@@ -20,6 +20,7 @@
     <string name="b25_drop_refused">Konnte nicht hinzugefügt werden: %1$s</string>
     <string name="b25_localhost_elsewhere">%1$s läuft auf %2$s und ist von diesem Telefon aus nicht erreichbar. Öffne es auf dem Computer.</string>
     <string name="b25_work_locally_started">Dieser Thread hat bereits begonnen, daher bleiben seine Nachrichten hier.</string>
+    <string name="b25_work_locally_maybe">Das läuft vielleicht schon in einem neuen Thread. Sieh zuerst unter Threads nach. Tippe erneut auf „Work locally“, um es trotzdem zu starten.</string>
     <plurals name="b25_restore_more">
         <item quantity="one">%d weitere Datei</item>
         <item quantity="other">%d weitere Dateien</item>

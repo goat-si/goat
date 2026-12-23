@@ -20,6 +20,7 @@
     <string name="b25_drop_refused">Ajout impossible : %1$s</string>
     <string name="b25_localhost_elsewhere">%1$s tourne sur %2$s et ce téléphone ne peut pas y accéder. Ouvrez-le sur cet ordinateur.</string>
     <string name="b25_work_locally_started">Ce fil a déjà commencé, ses messages restent donc ici.</string>
+    <string name="b25_work_locally_maybe">Un nouveau fil a peut-être déjà démarré. Vérifiez d’abord dans Fils. Touchez de nouveau « Work locally » pour le démarrer quand même.</string>
     <plurals name="b25_restore_more">
         <item quantity="one">%d autre fichier</item>
         <item quantity="many">%d d’autres fichiers</item>

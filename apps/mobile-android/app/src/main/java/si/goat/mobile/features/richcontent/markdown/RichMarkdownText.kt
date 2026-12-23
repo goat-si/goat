@@ -225,7 +225,7 @@ internal fun openInAppMarkdownLink(
         }
         return navigator.selectDetail(threadLinkRoute(target.ref.threadId, target.ref.environmentId))
     }
-    val appLink = GoatDeepLink.parse(href)
+    val appLink = messageAppLink(href)
     if (appLink != null) {
         return navigator.canOpenLink(appLink) && navigator.open(appLink)
     }

@@ -13,6 +13,7 @@ import si.goat.mobile.features.inbox.InboxQueueKind
 import si.goat.mobile.features.inbox.InboxResponseCapability
 import si.goat.mobile.features.inbox.InboxSecretKind
 import si.goat.mobile.features.liveview.LiveViewHostRpc
+import si.goat.mobile.features.richcontent.markdown.isWebLinkNeverFromAMessage
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.RequestResponseCapability
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
@@ -581,7 +582,7 @@ object ThreadRequestWireParser {
     internal fun isSafeExternalUrl(url: String): Boolean = SAFE_HTTP_OR_HTTPS_URL.matches(url.trim())
 
     /** Strictly requires `https://` for sensitive sign-in handoff URLs (Finding #13). */
-    internal fun isSafeHttpsUrl(url: String): Boolean = SAFE_HTTPS_URL.matches(url.trim())
+    internal fun isSafeHttpsUrl(url: String): Boolean = SAFE_HTTPS_URL.matches(url.trim()) && !isWebLinkNeverFromAMessage(url)
 
     internal fun matchesThread(item: InboxQueueItem, rawThreadId: String, environmentId: String): Boolean {
         val parsed = HostScopedThreadId.parse(item.threadId, item.environmentId.orEmpty())

@@ -336,6 +336,7 @@ internal fun ThreadWorktreeSetupSlot(
     var detailsOpen by remember(snapshot?.threadId) { mutableStateOf(false) }
     val turnStarted = feed.rows.any { it is ThreadFeedRow.Working || it is ThreadFeedRow.Thinking }
     val context = LocalContext.current
+    remember(context) { ThreadWorkLocallyJournal.attach(context) }
     val isMoving by controller.workLocally.isRunning.collectAsStateWithLifecycle()
     val onWorkLocally: (() -> Unit)? = if (canWork && !isMoving && onOpenThread != null && controller.canWorkLocally()) {
         {

@@ -33,6 +33,8 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import java.util.Locale
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.delay
 import org.json.JSONObject
 import si.goat.mobile.R
 import si.goat.mobile.core.rpc.FeedRowFactsStore
@@ -131,6 +133,8 @@ internal fun SubagentEntry.asTranscriptAgent(): ThreadFeedSubagent? {
     ).takeIf { it.hasOwnTranscript() }
 }
 
+internal const val TRANSCRIPT_REFRESH_MS = 3_000L
+
 private sealed interface TranscriptLoad {
     data object Loading : TranscriptLoad
     data class Ready(val transcript: SubagentTranscript) : TranscriptLoad
@@ -144,18 +148,24 @@ internal fun ThreadSubagentTranscriptSheet(
     agent: ThreadFeedSubagent,
     fetch: ((itemId: String, runId: String?, onFailed: (String) -> Unit, onLoaded: (JSONObject) -> Unit) -> Unit)?,
     onClose: () -> Unit,
+    refreshMs: Long = TRANSCRIPT_REFRESH_MS,
 ) {
     val facts = remember(agent.id) { FeedRowFactsStore.subagent(agent.id) } ?: return
     var load by remember(agent.id) { mutableStateOf<TranscriptLoad>(TranscriptLoad.Loading) }
     var attempt by remember(agent.id) { mutableIntStateOf(0) }
-    // Its status changes when the agent goes on or ends, and then there is more to read.
+    // Its status changes when the agent goes on or ends, and then there is more to read. While it works, more comes all the time.
     LaunchedEffect(facts.itemId, attempt, agent.status) {
         if (fetch == null) load = TranscriptLoad.Ready(SubagentTranscript.of(facts))
-        else fetch(
-            facts.itemId, facts.runId,
-            { message -> if (load !is TranscriptLoad.Ready) load = TranscriptLoad.Failed(message) },
-            { answer -> load = TranscriptLoad.Ready(SubagentTranscript.of(answer)) },
-        )
+        else do {
+            val answered = CompletableDeferred<Unit>()
+            fetch(
+                facts.itemId, facts.runId,
+                { message -> if (load !is TranscriptLoad.Ready) load = TranscriptLoad.Failed(message); answered.complete(Unit) },
+                { answer -> load = TranscriptLoad.Ready(SubagentTranscript.of(answer)); answered.complete(Unit) },
+            )
+            answered.await()
+            delay(refreshMs)
+        } while (agent.status.isActive)
     }
     GoatModalSheet(onDismissRequest = onClose, title = agent.title, onClose = onClose) {
         SubagentTranscriptBody(

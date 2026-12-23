@@ -20,6 +20,7 @@
     <string name="b25_drop_refused">Não foi possível adicionar: %1$s</string>
     <string name="b25_localhost_elsewhere">%1$s está em execução em %2$s, e este celular não consegue acessá-lo. Abra nesse computador.</string>
     <string name="b25_work_locally_started">Esta conversa já começou, então as mensagens ficam aqui.</string>
+    <string name="b25_work_locally_maybe">Isso já pode ter começado em uma nova conversa. Confira primeiro em Conversas. Toque de novo em “Work locally” para iniciar mesmo assim.</string>
     <plurals name="b25_restore_more">
         <item quantity="one">mais %d arquivo</item>
         <item quantity="many">mais %d de arquivos</item>
