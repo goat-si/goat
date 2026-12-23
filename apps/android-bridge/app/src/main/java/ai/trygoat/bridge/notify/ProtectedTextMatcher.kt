@@ -1,0 +1,118 @@
+package ai.trygoat.bridge.notify
+
+import ai.trygoat.bridge.pairing.toHex
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
+
+/**
+ * Finds one time codes, card numbers and text that came from the person's vault, and replaces them before anything leaves the
+ * phone. The hashes use a key that stays on the phone: a host can see that the same protected text is still there, and cannot
+ * work out what it is. Vault text is remembered as hashes in memory only and forgotten when the app process ends.
+ */
+class ProtectedTextMatcher(key: ByteArray) {
+    class Scan(val text: String, val hashes: List<String>)
+
+    private class Secret(val length: Int, val sum: Int, val hash: String)
+
+    private val keySpec = SecretKeySpec(key, "HmacSHA256")
+    private val secrets = ArrayDeque<Secret>()
+
+    @Synchronized
+    fun rememberSecret(text: String) {
+        if (text.length < MIN_SECRET) return
+        val secret = Secret(text.length, text.sumOf { it.code }, hash(text))
+        secrets.removeAll { it.hash == secret.hash }
+        secrets += secret
+        while (secrets.size > MAX_SECRETS) secrets.removeFirst()
+    }
+
+    fun asksForCode(text: CharSequence?): Boolean = text != null && CODE_WORDS.containsMatchIn(text)
+
+    /** [nearCodeWords] is true when another element of the same screen talks about a code. */
+    fun scan(raw: CharSequence, nearCodeWords: Boolean = false): Scan {
+        val text = raw.toString().take(MAX_SCAN)
+        val ranges = ArrayList<IntRange>()
+        ranges += secretRanges(text)
+        DIGIT_RUN.findAll(text).forEach { match ->
+            val digits = match.value.count(Char::isDigit)
+            val card = digits in 13..19 && isCardNumber(match.value.filter(Char::isDigit))
+            val code = digits in 4..8 && (asksForCode(text) || LOOSE_CODE.containsMatchIn(text))
+            val alone = digits in 6..8 && nearCodeWords && match.value.trim() == text.trim()
+            if (card || code || alone) ranges += match.range
+        }
+        if (nearCodeWords || asksForCode(text)) LETTER_CODE.findAll(text).forEach { ranges += it.range }
+        if (ranges.isEmpty()) return Scan(text, emptyList())
+        val merged = merge(ranges)
+        val hashes = merged.map { hash(text.substring(it.first, it.last + 1)) }.distinct()
+        val out = StringBuilder()
+        var from = 0
+        for (range in merged) {
+            out.append(text, from, range.first).append(MASK)
+            from = range.last + 1
+        }
+        out.append(text, from, text.length)
+        return Scan(out.toString(), hashes)
+    }
+
+    fun mask(raw: CharSequence?): String? = raw?.let { scan(it).text }
+
+    @Synchronized
+    private fun secretRanges(text: String): List<IntRange> = buildList {
+        for (secret in secrets) {
+            if (secret.length > text.length) continue
+            var sum = 0
+            for (index in text.indices) {
+                sum += text[index].code
+                if (index >= secret.length) sum -= text[index - secret.length].code
+                val start = index - secret.length + 1
+                if (start >= 0 && sum == secret.sum && hash(text.substring(start, index + 1)) == secret.hash) {
+                    add(start..index)
+                }
+            }
+        }
+    }
+
+    private fun merge(ranges: List<IntRange>): List<IntRange> {
+        val merged = ArrayList<IntRange>()
+        for (range in ranges.sortedBy { it.first }) {
+            val last = merged.lastOrNull()
+            if (last != null && range.first <= last.last + 1) {
+                merged[merged.size - 1] = last.first..maxOf(last.last, range.last)
+            } else {
+                merged += range
+            }
+        }
+        return merged
+    }
+
+    private fun hash(text: String): String {
+        val mac = Mac.getInstance("HmacSHA256")
+        mac.init(keySpec)
+        return mac.doFinal(text.toByteArray()).copyOf(8).toHex()
+    }
+
+    private fun isCardNumber(digits: String): Boolean {
+        var sum = 0
+        digits.reversed().forEachIndexed { index, char ->
+            val value = char - '0'
+            sum += if (index % 2 == 0) value else (value * 2).let { if (it > 9) it - 9 else it }
+        }
+        return sum % 10 == 0
+    }
+
+    companion object {
+        const val MASK = "\u2022\u2022\u2022\u2022"
+        private const val MIN_SECRET = 4
+        private const val MAX_SECRETS = 16
+        private const val MAX_SCAN = 4000
+        private val DIGIT_RUN = Regex("""(?<![\d])\d(?:[ \-]?\d){3,18}(?![\d])""")
+        private val LETTER_CODE = Regex("""\b(?=[A-Z0-9-]*\d)(?=[A-Z0-9-]*[A-Z])[A-Z0-9]{2,4}-?[A-Z0-9]{3,6}\b""")
+        private val CODE_WORDS = Regex(
+            """\b(otp|one[- ]time|verification|passcode|2fa|security code|login code|sign[- ]in code|auth(entication)? code)\b""" +
+                """|\uC778\uC99D\s*(\uBC88\uD638|\uCF54\uB4DC)|\uBCF4\uC548\s*\uCF54\uB4DC|\uC77C\uD68C\uC6A9|\uD655\uC778\s*\uCF54\uB4DC""",
+            RegexOption.IGNORE_CASE,
+        )
+        private val LOOSE_CODE = Regex("""\b(code|pin)\b|\uCF54\uB4DC""", RegexOption.IGNORE_CASE)
+    }
+}
+
