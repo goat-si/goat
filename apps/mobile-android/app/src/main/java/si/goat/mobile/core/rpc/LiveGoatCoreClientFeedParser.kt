@@ -527,6 +527,26 @@ internal object LiveGoatCoreClientFeedParser {
             .replace('|', ' ').replace(WHITESPACE_REGEX, " ").trim()
     }
 
+    /**
+     * The line that stands for a thought. Every piece of a running thought asks for it, so a long [text] is read only as far as the line
+     * needs. What was cut off there can change the end of what was read, never its first [THOUGHT_LINE_CHARS] characters. [shown] is the
+     * line of the same thought until now, with its text: once full, it stays.
+     */
+    fun thoughtLine(text: String, shown: ToolCallPayload? = null): String {
+        if (text.length > THOUGHT_HEAD_CHARS) {
+            val isSame = shown != null && shown.summary.length == THOUGHT_LINE_CHARS && shown.outputPreview.length >= THOUGHT_HEAD_CHARS &&
+                text.regionMatches(0, shown.outputPreview, 0, THOUGHT_HEAD_CHARS)
+            if (isSame) return shown.summary
+            val head = text.substring(0, THOUGHT_HEAD_CHARS)
+            // An open "[" can be a link whose end was cut off.
+            if (head.lastIndexOf('[') <= head.lastIndexOf(']')) {
+                val line = plainLine(head)
+                if (line.length >= THOUGHT_LINE_CHARS + THOUGHT_CUT_CHARS) return line.take(THOUGHT_LINE_CHARS)
+            }
+        }
+        return plainLine(text).take(THOUGHT_LINE_CHARS)
+    }
+
     fun extractTimestampMs(obj: JSONObject): Long? {
         LiveGoatCoreClientProjections.parseRfc3339Ms(obj.optNonNullString("at"))?.takeIf { it > 0L }?.let { return it }
         obj.optLong("createdAtMs", 0L).takeIf { it > 0L }?.let { return it }
@@ -554,6 +574,10 @@ internal object LiveGoatCoreClientFeedParser {
         else -> formatDurationMs(durationMs)
     }
 
+    private const val THOUGHT_LINE_CHARS = 120
+    private const val THOUGHT_HEAD_CHARS = 2_000
+    /** The longest start of a tag, an entity or a heading that shows as text when the rest is cut off. */
+    private const val THOUGHT_CUT_CHARS = 8
     private val CODE_FENCE_REGEX = Regex("```[^\\n]*\\n?")
     private val HTML_BLOCK_TAG_REGEX = Regex("</?(?:div|p|br|li|ul|ol|tr|td|th|table|h[1-6]|section|article|header|footer|blockquote|pre|hr)\\b[^>]*>", RegexOption.IGNORE_CASE)
     private val HTML_TAG_REGEX = Regex("</?[a-zA-Z!][^>]*>")

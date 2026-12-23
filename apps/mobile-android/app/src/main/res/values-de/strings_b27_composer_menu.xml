@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b27_menu_capabilities">Funktionen</string>
+    <string name="b27_menu_skills">Skills</string>
+    <string name="b27_menu_apps">Apps</string>
+    <string name="b27_menu_files_and_folders">Dateien &amp; Ordner</string>
+    <string name="b27_menu_models">Modelle</string>
+    <string name="b27_menu_commands">Befehle</string>
+    <string name="b27_menu_categories">Kategorien</string>
+    <string name="b27_menu_mentions">Erwähnungen</string>
+</resources>

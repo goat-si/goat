@@ -1,5 +1,7 @@
 package si.goat.mobile.features.richcontent.markdown
 
+import androidx.compose.runtime.Immutable
+
 /** Options mirror of Rust `FfiRichMarkdownOptions` (`LANE-RS-7`). */
 internal data class RustRichMarkdownOptions(
     val maskFrontmatter: Boolean = true,
@@ -57,6 +59,7 @@ data class RustRichMarkdownMathRange(
 )
 
 /** Inline text as the document parse read it: escapes resolved, links and styles in [runs]. */
+@Immutable
 data class RustRichMarkdownText(
     val text: String,
     val runs: List<RustRichMarkdownInlineRun> = emptyList(),
