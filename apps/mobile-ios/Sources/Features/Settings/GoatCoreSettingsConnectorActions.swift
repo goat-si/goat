@@ -9,7 +9,8 @@ public enum SettingsConnectorAction: Equatable, Sendable {
     case approveAction(id: String, hash: String, scope: SettingsConnectorApprovalDecisionScope = .once)
     case revokeGrant(id: String)
     case saveSecret(connectorID: String, slotName: String, value: String)
-    case startOAuth(server: String, mobileScheme: String)
+    /// Without an account id the computer signs in the account named "default".
+    case startOAuth(server: String, mobileScheme: String, accountID: String? = nil)
     case completeOAuth(state: String, code: String)
     case revokeOAuth(server: String)
     /// Adds an app from the computer's catalog. Only for a computer that says phones may (`phoneCanInstallCatalog`).

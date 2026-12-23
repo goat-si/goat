@@ -35,18 +35,16 @@ public enum BotFaceContractBridge {
             isGoat: derived.isGoat
         )
         #else
-        let face = BotFacePresets.face(from: botID)
-        let clampedShape = max(0, min(face.shapeIndex, BotFacePresets.shapes.count - 1))
-        let colorIndex = BotFacePresets.colors.firstIndex(where: { $0.hex == face.colorHex }) ?? 0
-        let palette = BotFacePresets.colors[colorIndex]
+        let face = BotPaletteStandIn.derivedFace(botID)
+        let palette = BotPalette.all[face.colorIndex]
         let bg = GoatThemePaletteBridge.parseHex(palette.hex, fallback: 0x18181B)
         let blackRatio = GoatHexColor(hex: 0x000000).contrastRatio(against: bg)
         let whiteRatio = GoatHexColor(hex: 0xFFFFFF).contrastRatio(against: bg)
         return DerivedBotFaceContract(
-            shapeID: BotFacePresets.shapes[clampedShape].id,
-            shapeIndex: clampedShape,
+            shapeID: BotFacePresets.shapes[face.shapeIndex].id,
+            shapeIndex: face.shapeIndex,
             paletteID: palette.id,
-            paletteIndex: colorIndex,
+            paletteIndex: face.colorIndex,
             colorHex: palette.hex,
             accentForegroundHex: blackRatio >= whiteRatio ? "#000000" : "#FFFFFF",
             isGoat: false
@@ -229,8 +227,7 @@ public enum BotFaceResolvedPresentation: Sendable, Equatable {
         if !isMain {
             let derived = BotFaceContractBridge.deriveBotFace(botID: canonicalID)
             let shapeIndex = max(0, min(derived.shapeIndex, BotFacePresets.shapes.count - 1))
-            let effectiveColor = resolveExplicitColorHex(face?.color) ?? derived.colorHex
-            return .preset(preset: BotFacePresets.shapes[shapeIndex], colorHex: effectiveColor)
+            return .preset(preset: BotFacePresets.shapes[shapeIndex], colorHex: colorHex)
         }
         return .goatMark
     }
@@ -249,31 +246,14 @@ public enum BotFaceResolvedPresentation: Sendable, Equatable {
     }
 
     public static func resolveColorHex(_ rawColor: String?, botID: String) -> String {
-        resolveExplicitColorHex(rawColor) ?? BotFaceContractBridge.deriveBotFace(botID: botID).colorHex
+        let isMissing = (rawColor ?? "").allSatisfy(\.isWhitespace)
+        return isMissing ? BotFaceContractBridge.deriveBotFace(botID: botID).colorHex : BotPalette.resolve(rawColor).hex
     }
 
+    /// Nil when no color is stored, or one that cannot be read.
     static func resolveExplicitColorHex(_ rawColor: String?) -> String? {
-        guard let rawColor else { return nil }
-        let trimmed = rawColor.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        if isHexColor(trimmed) {
-            return trimmed
-        }
-        let lower = trimmed.lowercased()
-        if let named = BotFacePresets.colors.first(where: { $0.id == lower }) {
-            return named.hex
-        }
-        return nil
-    }
-
-    private static func isHexColor(_ raw: String) -> Bool {
-        let digits = raw.hasPrefix("#") ? String(raw.dropFirst()) : raw
-        guard digits.count == 6 || digits.count == 3 else { return false }
-        return digits.unicodeScalars.allSatisfy {
-            ($0.value >= 0x30 && $0.value <= 0x39)
-                || ($0.value >= 0x41 && $0.value <= 0x46)
-                || ($0.value >= 0x61 && $0.value <= 0x66)
-        }
+        let color = BotPalette.resolve(rawColor)
+        return color.source == .fallback ? nil : color.hex
     }
 
     static func isSafeAvatarSource(_ raw: String) -> Bool {
