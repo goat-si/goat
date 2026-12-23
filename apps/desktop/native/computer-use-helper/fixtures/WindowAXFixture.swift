@@ -842,6 +842,123 @@ private func runObserverFixture(_ scenario: String) {
   }
 }
 
+private final class RevisionFixture {
+  let api = FakeAX()
+  let executor = ManualAXExecutor()
+  var secure = false
+  var ended = 0
+  var exited: (() -> Void)?
+  var exitCancelled = false
+  lazy var revision = WindowAXRevision(pid: 42, api: api, executor: executor,
+    secureInput: { [unowned self] in secure },
+    watchExit: { [unowned self] exit in exited = exit; return { [unowned self] in exitCancelled = true } })
+  init() {
+    api.roles["focus"] = "AXTextArea"
+    api.subroles["focus"] = .absent
+  }
+  func start() { revision.start { [unowned self] in ended += 1 }; executor.drain() }
+  func probe(_ window: UInt32 = 7) -> AXRevisionProbe? {
+    var result: AXRevisionProbe?
+    var answered = 0
+    revision.probe(window: window) { result = $0; answered += 1 }
+    executor.drain()
+    check(answered == 1, "a probe answers once")
+    return result
+  }
+}
+
+private final class ThreadEnd {
+  let done: DispatchSemaphore
+  init(_ done: DispatchSemaphore) { self.done = done }
+  deinit { done.signal() }
+}
+
+private func runRevisionFixture(_ scenario: String) {
+  switch scenario {
+  case "revision-count":
+    let f = RevisionFixture()
+    check(f.probe() == nil, "no answer before start")
+    f.start()
+    check(f.api.subscription.attached, "observer attached")
+    for name in WindowAXWatch.required + WindowAXRevision.extra {
+      check(f.api.subscription.registered.contains(name), "subscribed to \(name)")
+    }
+    check(f.probe()?.count == 0, "starts at zero")
+    f.api.queries = []
+    for element in [f.api.child, f.api.foreignChild, f.api.app, f.api.mystery] { f.api.receive?(element, "AXValueChanged") }
+    f.api.receive?(f.api.window, "AXUIElementDestroyed")
+    check(f.api.queries.isEmpty, "counting makes no accessibility request")
+    check(f.probe()?.count == 5, "every notification counts, whatever it names")
+  case "revision-doubt":
+    let f = RevisionFixture()
+    f.start()
+    let first = f.probe()
+    check(first != nil && f.probe()?.focus == first?.focus, "the same focus keeps its number")
+    f.api.focusOverride = "button"
+    check(f.probe().map { $0.focus != first?.focus } == true, "another focus has another number")
+    f.api.focusOverride = nil
+    for (why, doubt, undo) in [
+      ("secure input", { f.secure = true }, { f.secure = false }),
+      ("lost trust", { f.api.permission = false }, { f.api.permission = true }),
+      ("another owner", { f.api.owner = 43 }, { f.api.owner = 42 }),
+      ("no focus", { f.api.noFocus = true }, { f.api.noFocus = false }),
+      ("secure focus", { f.api.subroles["focus"] = .string("AXSecureTextField") }, { f.api.subroles["focus"] = .absent }),
+      ("unknown focus", { f.api.roles["focus"] = "AXUnknown" }, { f.api.roles["focus"] = "AXTextArea" }),
+      ("text field without subrole", { f.api.roles["focus"] = "AXTextField" }, { f.api.roles["focus"] = "AXTextArea" }),
+      ("unreadable focus", { f.api.cannotComplete = true }, { f.api.cannotComplete = false }),
+    ] as [(String, () -> Void, () -> Void)] {
+      doubt()
+      check(f.probe() == nil, why + " gives no answer")
+      undo()
+      check(f.probe() != nil, "an answer again after " + why)
+    }
+  case "revision-ends":
+    let refused = RevisionFixture()
+    refused.api.subscription.failNotification = "AXLayoutChanged"
+    refused.start(); refused.executor.drain()
+    check(refused.ended == 1 && refused.api.subscription.detached && refused.executor.finished, "a missing required notification ends it")
+    check(refused.probe() == nil, "an ended observer answers nothing")
+    let optional = RevisionFixture()
+    optional.api.subscription.unsupportedOptional = Set(WindowAXRevision.extra)
+    optional.start()
+    check(optional.probe() != nil, "optional notifications may be missing")
+    let exited = RevisionFixture()
+    exited.start(); exited.exited?(); exited.executor.drain()
+    check(exited.ended == 1 && exited.exitCancelled && exited.api.subscription.detached, "process exit ends it")
+    let stopped = RevisionFixture()
+    stopped.start(); stopped.revision.stop()
+    check(stopped.api.subscription.invalidated, "stop fences callbacks at once")
+    stopped.executor.drain(); stopped.revision.stop(); stopped.executor.drain()
+    check(stopped.ended == 0 && stopped.executor.finished, "stop is quiet and happens once")
+    let early = RevisionFixture()
+    early.revision.start {}; early.revision.stop(); early.executor.drain()
+    check(early.executor.finished && !early.api.subscription.attached, "stop before setup leaves nothing attached")
+  case "revision-runloop":
+    // The real thread: a stop that lands while a probe drains must still end the thread.
+    for round in 0..<20 {
+      let api = FakeAX()
+      api.roles["focus"] = "AXTextArea"; api.subroles["focus"] = .absent
+      let done = DispatchSemaphore(value: 0)
+      var marked = false
+      api.duringObserver = { Thread.current.threadDictionary["end"] = ThreadEnd(done); marked = true }
+      let revision = WindowAXRevision(pid: 42, api: api, executor: WindowAXRunLoop(), secureInput: { false },
+        watchExit: { _ in {} })
+      var stopInside = false
+      api.duringAttribute = { if stopInside { stopInside = false; revision.stop() } }
+      revision.start {}
+      let ready = DispatchSemaphore(value: 0)
+      var answer: AXRevisionProbe?
+      revision.probe(window: 7) { answer = $0; ready.signal() }
+      check(ready.wait(timeout: .now() + 5) == .success && answer != nil && marked, "a live probe answers")
+      stopInside = true
+      revision.probe(window: 7) { answer = $0; ready.signal() }
+      check(ready.wait(timeout: .now() + 5) == .success && answer == nil, "a probe that saw the end answers nothing")
+      check(done.wait(timeout: .now() + 5) == .success, "the observer thread ends (round \(round))")
+    }
+  default: check(false, "unknown revision scenario")
+  }
+}
+
 @main
 private struct WindowAXFixture {
   static func main() {
@@ -864,6 +981,8 @@ private struct WindowAXFixture {
         check(NativeManifest(text: bad) == nil, "unknown manifest format denies")
       }
       check(NativeManifest(text: manifest((0..<1000).map { "org.goat.fixture\($0)" })) != nil, "normal generated app ceiling fits")
+    } else if scenario.hasPrefix("revision-") {
+      runRevisionFixture(scenario)
     } else {
       runObserverFixture(scenario)
     }

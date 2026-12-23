@@ -636,6 +636,8 @@ pub struct CuaDriver {
     backend: DriverBackend,
     manifest: std::sync::Mutex<AppliedDriverManifest>,
     manifest_state_dir: Option<PathBuf>,
+    /// Whether a helper answers repeated reads from notifications, asked once per driver.
+    ax_revision_reads: tokio::sync::OnceCell<bool>,
     advertised_tool_params:
         tokio::sync::OnceCell<std::collections::HashMap<String, std::collections::HashSet<String>>>,
     pid: Option<u32>,
@@ -732,6 +734,25 @@ impl CuaDriver {
         guard.text = manifest_text.to_owned();
         guard.sha256 = written_sha;
         Ok(true)
+    }
+
+    /// Whether get_window_state here takes a notification revision. Asked once: a schema that
+    /// could not be read means no for this driver, and reads take the ordinary way.
+    pub async fn reports_ax_revision(&self) -> bool {
+        if !cfg!(any(target_os = "macos", test)) {
+            return false;
+        }
+        *self
+            .ax_revision_reads
+            .get_or_init(|| async {
+                self.tool_param_support(
+                    "get_window_state",
+                    crate::cua::desktop::observe::delta::AX_REVISION_PARAM,
+                )
+                .await
+                    == ToolParamSupport::Supported
+            })
+            .await
     }
 
     /// Queries the running driver's advertised tool inputSchema properties, caching ONLY
@@ -846,6 +867,7 @@ impl CuaDriver {
             }),
             manifest_state_dir: None,
             advertised_tool_params: tokio::sync::OnceCell::new(),
+            ax_revision_reads: tokio::sync::OnceCell::new(),
             pid: None,
             version,
             helper: None,

@@ -82,6 +82,7 @@ async fn read(
             return_bytes: 65536,
             jpeg: true,
             model_fit,
+            notifications_ok: true,
         },
         &Map::new(),
     )

@@ -70,6 +70,41 @@ run_multi_check "NativeRecordingTests.swift" \
   "$SRC/HelperSafety.swift" "$SRC/HostIdentity.swift" "$SRC/PidOwnership.swift" \
   "$SRC/FrameScale.swift" "$SRC/NativeRecording.swift" "$SRC/tests/NativeRecordingTests.swift"
 
+# Fixture programs: one process per case, so a stuck case cannot hide the others.
+run_fixture() {
+  local name="$1" cases="$2"; shift 2
+  local binary="$WORK/$name" count=0 broken=0 case_name
+  if ! xcrun swiftc -parse-as-library -target "$(uname -m)-apple-macos13.0" -o "$binary" "$@" 2>"$binary.build.log"; then
+    echo "FAIL build $name"; cat "$binary.build.log"; failed=1; return
+  fi
+  xattr -d com.apple.quarantine "$binary" 2>/dev/null || true
+  for case_name in $cases; do
+    if "$binary" "$case_name" >"$binary.$case_name.log" 2>&1; then
+      count=$((count + 1))
+    else
+      echo "FAIL $name $case_name"; tail -3 "$binary.$case_name.log"; broken=1; failed=1
+    fi
+  done
+  if [[ "$broken" == 0 ]]; then echo "ok   $name ($count cases)"; fi
+}
+
+run_fixture "McpNativeFixture.swift" \
+  "fresh dirty-final attribution deadline deadline-recovery cancel-recovery cancellation session-bytes busy observer-checks delayed-check interrupts sample-errors unsupported admission arguments collisions opaque numeric-identity discovery delta-fast delta-refusals delta-overlap delta-silent delta-windows delta-held delta-order delta-teardown delta-discovery" \
+  "$SRC/AXWatchdog.swift" "$SRC/AXReliability.swift" "$SRC/NativeManifest.swift" "$SRC/WindowSettle.swift" \
+  "$SRC/McpObject.swift" "$SRC/McpJsonSyntax.swift" "$SRC/McpFraming.swift" "$SRC/McpWire.swift" \
+  "$SRC/McpNativeToolContract.swift" "$SRC/McpDeltaReads.swift" "$SRC/McpNativeSession.swift" \
+  "$SRC/fixtures/McpNativeFixture.swift"
+
+run_fixture "WindowAXFixture.swift" \
+  "manifest filter attribution destruction coverage privacy no-focus calculator sample-gate admission lifetime revision-count revision-doubt revision-ends revision-runloop" \
+  "$SRC/AXWatchdog.swift" "$SRC/AXReliability.swift" "$SRC/WindowAXWindowMatch.swift" "$SRC/NativeManifest.swift" \
+  "$SRC/McpObject.swift" "$SRC/McpDeltaReads.swift" "$SRC/WindowAXObserver.swift" "$SRC/WindowAXSystem.swift" \
+  "$SRC/AXRevision.swift" "$SRC/fixtures/WindowAXFixture.swift"
+
+run_fixture "WindowSettleFixture.swift" \
+  "freshness dirty-final attribution deadline budget failures destruction cancellation invalidations" \
+  "$SRC/WindowSettle.swift" "$SRC/fixtures/WindowSettleFixture.swift"
+
 # Full helper compile (macOS 13.0 deployment target) + nm -u ZERO private SPI audit.
 ALL_SOURCES=()
 while IFS= read -r f; do ALL_SOURCES+=("$f"); done < <(find "$SRC" -maxdepth 1 -name '*.swift' | LC_ALL=C sort)

@@ -212,3 +212,93 @@ async fn human_input_yields_only_the_driven_window() {
     assert_yielded(&launch, 750);
 }
 
+
+/// A helper that reports no notification, whatever happens in the app: a person's click must still
+/// lead to a real read before agent input goes on, however young the last tree is.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_quiet_window_a_person_used_is_read_before_input_goes_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("calls.jsonl");
+    let extra = r#"
+        if name == "list_windows":
+            send({"jsonrpc": "2.0", "id": req_id, "result": ok_result({"windows": [
+                {"pid": 42, "window_id": 7, "title": "Doc", "layer": 0, "bounds": {"x": 0, "y": 0, "width": 400, "height": 300}}
+            ]})})
+            handled = True
+        elif name == "get_window_state":
+            state = {"pid": 42, "window_id": 7, "snapshot_id": "snap-1", "ax_revision": "obs.1"}
+            if args.get("if_ax_revision") == "obs.1":
+                time.sleep(0.3)
+                state.update({"since_status": "no_change", "ax_unchanged": {"basis": "notifications", "tree_age_ms": 5}})
+            else:
+                state.update({
+                    "window_title": "Doc", "window_bounds": {"x": 0, "y": 0, "w": 400, "h": 300},
+                    "tree_markdown": "- [0] AXWindow \"Doc\"", "elements_complete": True,
+                    "elements": [{"element_index": 0, "element_token": "t0", "role": "AXWindow", "label": "Doc", "frame": {"x": 0, "y": 0, "w": 400, "h": 300}}],
+                })
+            send({"jsonrpc": "2.0", "id": req_id, "result": ok_result(state)})
+            handled = True
+"#;
+    let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, extra).replace(
+        r#""since": {"type": "string"},"#,
+        r#""since": {"type": "string"}, "if_ax_revision": {"type": "string"},"#,
+    );
+    let exe = write_fake_mcp_executable(dir.path(), "quiet-driver", &script);
+    let launch = DriverLaunch { executable: exe, state_dir: dir.path().join("cua"), helper: None };
+    let desk = Arc::new(Desk::default());
+    *desk.answer.lock().unwrap() = Some(AppAnswer::AlwaysAllow);
+    let engine = CuaAppEngine::new(Some(launch), None, desk.clone());
+    wait_fake_driver_startup(
+        &log,
+        engine.call(startup_ctx(), AppMethod::BindApp, json!({"bundle_id": "com.apple.TextEdit", "window_id": 7})),
+    )
+    .await
+    .expect("bind");
+    let offered = || {
+        std::fs::read_to_string(&log).unwrap().lines().filter(|line| line.contains("obs.1")).count()
+    };
+    let observe = async |args: Value| {
+        engine.call(yield_window_ctx(7), AppMethod::GetAccessibilityTree, args).await.expect("read").value
+    };
+    let delta = async |base: &Value| {
+        observe(json!({"mode": "diff", "deltaOnly": true, "baseObservationId": base["observationId"]})).await
+    };
+    engine.set_window_yield_now(1_000);
+    let first = observe(json!({})).await;
+    assert_eq!(first["axRevision"], "obs.1", "{first}");
+    let quiet = delta(&first).await;
+    assert_eq!((&quiet["basis"], &quiet["unchanged"]), (&json!("notifications"), &json!(true)), "{quiet}");
+    assert_eq!(offered(), 1);
+
+    // Agent input: the next read is a real one, and carries a revision again.
+    yield_input(&engine, 7).await.expect("agent input");
+    let after = delta(&quiet).await;
+    assert_eq!((&after["basis"], &after["axRevision"]), (&json!("tree"), &json!("obs.1")), "{after}");
+    assert_eq!(offered(), 1, "no revision is offered after input");
+
+    // A person clicks. During the yield and after it, a revision is not offered.
+    engine.set_window_yield_now(5_000);
+    note_person(&engine, super::super::input_log::InputKind::Pointer);
+    let during = delta(&after).await;
+    assert_eq!(during["basis"], "tree");
+    engine.set_window_yield_now(5_750);
+    assert_needs_observe(&yield_input(&engine, 7).await.unwrap_err());
+    let read = delta(&during).await;
+    assert_eq!(read["basis"], "tree", "{read}");
+    assert_eq!(offered(), 1, "a used window is read");
+    yield_input(&engine, 7).await.expect("input after a real read");
+
+    // The person clicks while the helper is answering: the quiet answer is dropped for a read.
+    let base = delta(&read).await;
+    let (late, ()) = tokio::join!(delta(&base), async {
+        while offered() < 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        note_person(&engine, super::super::input_log::InputKind::Pointer);
+    });
+    assert_eq!(offered(), 2);
+    assert_eq!(late["basis"], "tree", "{late}");
+    engine.set_window_yield_now(6_500);
+    assert_needs_observe(&yield_input(&engine, 7).await.unwrap_err());
+}

@@ -83,6 +83,10 @@ impl CuaAppEngine {
         if !screen_capture_enabled && (capture || requested_ocr) {
             return Err(Self::screen_capture_disabled_error());
         }
+        if let Some(map) = args.as_object() {
+            crate::cua::desktop::observe::delta::delta_only(capture, map)
+                .map_err(|e| app_error(&e.error))?;
+        }
         let (app, target_pid, target_window_id) = {
             let bound = Self::bound_window(inner, ctx)?;
             (
@@ -226,6 +230,7 @@ impl CuaAppEngine {
             // The pinned Linux driver rejects an explicit screenshot format.
             jpeg: !cfg!(target_os = "linux"),
             model_fit: false,
+            notifications_ok: self.refuse_window_yield(Some(overlay_window_id)).is_ok(),
         };
         let empty = Map::new();
         let mut normalized_args: Option<Map<String, Value>> = None;

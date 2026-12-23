@@ -15,6 +15,11 @@ Common patterns for `goat_screen_run` cells against `screen.tab()`, `screen.app(
 - Map a large window to a shallow depth first: `await app.observe({ depth: 2 })` or `await app.observe({ depth: 3 })` shows `(+K)` counts of omitted children.
 - Drill into one subtree from that read with `await app.observe({ within: n })`, continue paging with `await app.observe({ after: n })`, keep only controls and fields with `await app.observe({ interactiveOnly: true })`, or search up to 4,096 elements with `await app.observe({ query: { role, name, text, id } })` (always nest search fields inside `query`, never top-level `observe({ text })` or `observe({ name })`).
 - Request a full read with `await app.observe({ diff: false })` whenever you need a fresh complete numbering. Always check `complete`, `truncated`, and read evidence; a missed item in an incomplete search proves nothing.
+- Check a step cheaply with `await app.observe({ mode: "diff", deltaOnly: true })`. It returns `{ unchanged, added, changed, removed, basis, axRevision?, treeAgeMs?, text }` against your latest observation, and takes no other option.
+  - After any input it always reads the window and returns only what changed. A small change stays small; a large one comes back whole with `resetReason`.
+  - Repeated with no input in between, it can answer without reading the window: `basis: "notifications"` means the app reported no accessibility change since the tree read `treeAgeMs` ago (at most 1,000 ms). Apps do not report every change, so this is not proof that an action worked. `basis: "tree"` means the window was read.
+  - `axRevision` is present once the macOS helper watches the app. Windows with web content, Windows and Linux always read the window.
+  - Numbers in `added` and `changed` are current; `removed` lists old numbers. With `renumbered: true`, take `{ diff: false }` before using a number you did not just receive.
 
 ## Dialogs, sheets, and opened windows
 

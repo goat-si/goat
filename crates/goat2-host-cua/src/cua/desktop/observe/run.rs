@@ -26,8 +26,19 @@ pub async fn run_observe(
         return observe_within(driver, deps, bound, call, args);
     }
     let depth = depth_arg(capture, args)?;
+    let delta_only = delta::delta_only(capture, args)?;
     // Any read starts the tree baseline over; only a whole read below sets it again.
-    bound.full_rows = None;
+    let full_rows = bound.full_rows.take();
+    let delta_base = if capture {
+        None
+    } else {
+        bound.delta_base.take()
+    };
+    let ax_revision = if capture {
+        None
+    } else {
+        bound.ax_revision.take()
+    };
     let shown_tree = if capture {
         None
     } else {
@@ -77,10 +88,34 @@ pub async fn run_observe(
     } else {
         None
     };
+    let whole_request = !capture
+        && query.is_none()
+        && !interactive_only
+        && depth.is_none()
+        && bound.window_id > 0
+        && !bound.has_ax_web_area;
+    let watched = whole_request && driver.reports_ax_revision().await;
+    // A revision is offered only for the very read the caller names, with no input since.
+    let offered = ax_revision.filter(|_| {
+        watched
+            && delta_only
+            && call.notifications_ok
+            && !bound.frames_outdated
+            && bound.sheet_origin_window_id.is_none()
+            && base_observation_id.is_some()
+            && base_observation_id == bound.observation_id
+    });
+    let kept_snapshot = offered.as_ref().and(bound.snapshot_id.clone());
+    let since = since.or_else(|| kept_snapshot.clone());
     let mut reader = Reader {
         driver,
         call,
         since: since.clone(),
+        ax_revision: watched.then(|| {
+            offered
+                .clone()
+                .unwrap_or_else(|| delta::NO_REVISION.to_owned())
+        }),
         extras: read_extras(args)?,
         legacy_capture: false,
         retired: false,
@@ -101,6 +136,25 @@ pub async fn run_observe(
     let mut reply = reader
         .read(bound, limit, None, None, read_window, true)
         .await?;
+    if let (Some(revision), Some(snapshot), Some(id)) =
+        (&offered, &kept_snapshot, &base_observation_id)
+        && let Some(state) = driver_value(&reply.envelope).and_then(Value::as_object)
+        && let Some(value) =
+            delta::from_notifications(state, id, snapshot, bound.pid, bound.window_id, revision)
+    {
+        // Nothing was read, so everything kept from the last read still stands.
+        bound.full_rows = full_rows;
+        bound.shown_tree = shown_tree;
+        bound.delta_base = delta_base;
+        bound.ax_revision = offered;
+        let timing = timing(driver, started_at, reader.driver_ms, 0, 0);
+        return Ok(ObserveOutcome {
+            value: with_timing(Value::Object(value), &timing, call.return_bytes),
+            receipt: read_receipt(None),
+            image: None,
+            window_title: None,
+        });
+    }
     // Retire before any retry, which may fail after this read already retired the old tokens.
     if oversized(&reply) {
         reader.retired = true;
@@ -658,6 +712,31 @@ pub async fn run_observe(
                             .to_owned(),
                         shown: false,
                     });
+            let returned = state.get("returned_element_count").and_then(Value::as_u64);
+            let listed = state
+                .get("elements")
+                .and_then(Value::as_array)
+                .map(Vec::len);
+            let comparable = whole_read
+                && whole_tree
+                && !window_switched
+                && listed.is_some_and(|n| returned.is_none_or(|count| count == n as u64));
+            bound.ax_revision = string(state.get("ax_revision"))
+                .filter(|_| comparable && watched)
+                .map(str::to_owned);
+            bound.delta_base = comparable.then(|| {
+                let guards = bound.elements_by_token.as_ref();
+                delta::DeltaBase::new(
+                    &id,
+                    &tree.shown,
+                    (!is_diff).then_some(tree.shown_text.as_str()),
+                    |token| {
+                        guards
+                            .and_then(|g| g.get(token))
+                            .map(|g| g.subrole.as_str())
+                    },
+                )
+            });
             let reason = if state.get("degraded") == Some(&Value::Bool(true)) {
                 Some(DesktopReadReason::Degraded)
             } else if filtered {
@@ -747,6 +826,22 @@ pub async fn run_observe(
             }
             if let Some(snapshot) = snapshot_id {
                 value.insert("snapshot".into(), json!(snapshot));
+            }
+            if let Some(revision) = &bound.ax_revision {
+                value.insert("axRevision".into(), json!(revision));
+            }
+            if delta_only {
+                delta::describe(
+                    &mut value,
+                    &delta::DeltaRead {
+                        base: delta_base.as_ref(),
+                        base_id: base_observation_id.as_deref(),
+                        current: bound.delta_base.as_ref(),
+                        driver_diff: is_diff
+                            .then(|| (rows.as_str(), status.as_deref() == Some("no_change"))),
+                        whole_bytes: tree_text.len(),
+                    },
+                );
             }
             let base_snapshot = match &host_diff {
                 Some(diff) => {
