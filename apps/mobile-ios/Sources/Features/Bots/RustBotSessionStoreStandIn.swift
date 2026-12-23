@@ -2,7 +2,7 @@
 import Foundation
 
 /// Answers for builds without the shared core, such as swift test on a Mac. It takes and returns the JSON of
-/// crates/goat2-client-core/src/domains/bot_session. BotRosterCoreTests holds it to the core's own fixture.
+/// crates/goat2-client-core/src/domains/bot_session. Build29SharedCoreTests holds it to the core's own fixture.
 final class RustBotSessionStoreStandIn: @unchecked Sendable {
     typealias Object = [String: Any]
 

@@ -47,6 +47,8 @@ struct SettingsConnectorSignInAttempt: Identifiable, Equatable {
     let name: String
     let computerID: String?
     let address: SettingsConnectorSignInAddress
+    /// The signed-out account this try is for. Nil when every account is signed in or none is known.
+    let accountID: String?
     let wasSignedIn: Bool
     /// The person finishes it with a pasted address, because the last page cannot open on this phone.
     var isGuided = false
@@ -151,10 +153,11 @@ extension SettingsBotConnectorsModel {
     }
 
     private func isSignedIn(_ connectorID: String) -> Bool { connectors.first { $0.id == connectorID }?.isSignedIn == true }
-    /// No account waits for a sign-in.
-    private func isFullySignedIn(_ connectorID: String) -> Bool {
-        connectors.contains { $0.id == connectorID && $0.isSignedIn && $0.signedOutAccounts.isEmpty }
+    /// Other accounts of the app may still be signed out.
+    private func isSignedIn(_ connectorID: String, accountID: String?) -> Bool {
+        connectors.contains { $0.id == connectorID && $0.isSignedIn && !$0.signedOutAccounts.contains { $0.id == accountID } }
     }
+    private func firstSignedOutAccount(_ connectorID: String) -> String? { connectors.first { $0.id == connectorID }?.signedOutAccounts.first?.id }
     func name(_ connectorID: String) -> String { connectors.first { $0.id == connectorID }?.displayName ?? connectorID }
 
     @discardableResult
@@ -164,7 +167,7 @@ extension SettingsBotConnectorsModel {
 
     /// Signs in the first account that is signed out, else the default one.
     func startOAuth(_ connectorID: String) -> SettingsConnectorAction {
-        let account = connectors.first { $0.id == connectorID }?.signedOutAccounts.first?.id
+        let account = firstSignedOutAccount(connectorID)
         return .startOAuth(server: connectorID, mobileScheme: callbackScheme, accountID: account == "default" ? nil : account)
     }
 
@@ -193,8 +196,10 @@ extension SettingsBotConnectorsModel {
             signIn.activity[connectorID] = nil
             return false
         }
+        let accountID = firstSignedOutAccount(connectorID)
         var attempt = SettingsConnectorSignInAttempt(
-            connectorID: connectorID, name: name(connectorID), computerID: computerID, address: address, wasSignedIn: isFullySignedIn(connectorID)
+            connectorID: connectorID, name: name(connectorID), computerID: computerID, address: address, accountID: accountID,
+            wasSignedIn: isSignedIn(connectorID, accountID: accountID)
         )
         guard let authorize = signIn.authorize, signIn.reachesThisDevice(address.returnURL) else {
             attempt.isGuided = true
@@ -229,7 +234,7 @@ extension SettingsBotConnectorsModel {
         guard attempt.computerID == selectedComputerID else { return false }
         signIn.activity[attempt.connectorID] = nil
         let signedIn = isSignedIn(attempt.connectorID)
-        if outcome == .ok || (isFullySignedIn(attempt.connectorID) && !attempt.wasSignedIn) {
+        if outcome == .ok || (isSignedIn(attempt.connectorID, accountID: attempt.accountID) && !attempt.wasSignedIn) {
             if let connector = connectors.first(where: { $0.id == attempt.connectorID }), connector.onboardingState == "needs_reconsent", connector.surfaceHash != nil {
                 signIn.sheet = .allowTools(connectorID: connector.id, name: connector.displayName)
             }

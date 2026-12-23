@@ -237,8 +237,8 @@ struct ConnectAppsProjection: Equatable, Sendable {
             return Rule(.connected, needsReauth ? .signInAgain : .details, needsReauth: needsReauth)
         }
         switch mode {
-        case .oneTap: return Rule(.notConnected, .connect)
-        case .ownClient: return Rule(.notConnected, .setUpClient)
+        case .oneTap: return Rule(.notConnected, needsReauth ? .signInAgain : .connect, needsReauth: needsReauth)
+        case .ownClient: return Rule(.notConnected, .setUpClient, needsReauth: needsReauth)
         case .unavailable: return Rule(.notConnected, .details, .finishOnComputer)
         }
     }

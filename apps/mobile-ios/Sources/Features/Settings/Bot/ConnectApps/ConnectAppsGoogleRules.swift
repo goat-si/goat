@@ -50,7 +50,7 @@ struct ConnectAppsGoogleRules: Equatable {
 }
 
 #if !canImport(GoatClientCore)
-/// Answers for builds without the shared core, such as swift test on a Mac. ConnectAppsCoreRulesTests holds it to the core's own fixture.
+/// Answers for builds without the shared core, such as swift test on a Mac. Build29SharedCoreTests holds it to the core's own fixture.
 enum ConnectAppsGoogleRulesStandIn {
     static func project(_ sent: [String: Any]) -> [String: Any] {
         let computer = rule(sent["googleAiTransfer"], fallback: "personal_plan_confirm")

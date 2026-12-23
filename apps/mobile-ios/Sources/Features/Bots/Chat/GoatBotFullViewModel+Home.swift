@@ -12,7 +12,8 @@ extension GoatBotFullViewModel {
             uniquingKeysWith: { first, _ in first }
         )
         let onlineIDs = Set(snapshot.machines.filter { $0.status.countsAsOnline }.map(\.id))
-        let mainBot = BotRosterLayout(snapshot.bots).mainBot
+        // The live list puts the home computer first too. The Bots tab sorts main bots by name instead.
+        let mainBot = snapshot.bots.first { $0.isMain == true } ?? BotRosterLayout(snapshot.bots).mainBot
         let seededBots: [GoatBotFullBot] = snapshot.bots.compactMap { item in
             guard let threadID = item.activeThreadID?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !threadID.isEmpty else { return nil }

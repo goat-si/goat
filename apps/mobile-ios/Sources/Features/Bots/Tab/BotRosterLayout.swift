@@ -4,8 +4,10 @@ import Foundation
 struct BotRosterLayout {
     /// Every bot once, in roster order.
     let entries: [BotRosterEntry]
-    let botsByID: [String: BotRosterItem]
+    private(set) var botsByID: [String: BotRosterItem]
     let sections: BotRosterSections
+    /// The bots' own ids, one for each entry.
+    private let botIDs: [String]
 
     init(_ bots: [BotRosterItem], pinnedIDs: [String]? = nil, hiddenIDs: [String] = [], showAll: Bool = false) {
         let json = Self.store(bots).projectRosterViewJSON(request: Self.request(pinnedIDs, hiddenIDs, showAll: showAll), nowMs: Self.now)
@@ -16,12 +18,10 @@ struct BotRosterLayout {
         let entries = rows.map {
             BotRosterEntry(id: $0.key, kind: $0.key == main ? .main : .member, machineID: $0.environmentId == Self.noComputer ? "" : $0.environmentId)
         }
-        let items = Dictionary(bots.map { ([$0.machineID, $0.id], $0) }, uniquingKeysWith: { first, _ in first })
         let byID = Dictionary(entries.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         self.entries = entries
-        botsByID = Dictionary(zip(rows, entries).compactMap { row, entry in
-            items[[entry.machineID, row.botId]].map { (entry.id, $0) }
-        }, uniquingKeysWith: { first, _ in first })
+        botIDs = rows.map(\.botId)
+        botsByID = Self.join(bots, entries, botIDs)
         func listed(_ keys: [String]?) -> [BotRosterEntry] { (keys ?? []).compactMap { byID[$0] } }
         let laidOut = answer?.sections
         sections = BotRosterSections(
@@ -29,6 +29,27 @@ struct BotRosterLayout {
             visibleUnpinned: listed(laidOut?.visibleUnpinnedKeys), hiddenCount: laidOut?.foldedUnpinnedCount ?? 0,
             canPinMore: laidOut?.canPinMore ?? false, collapsible: laidOut?.collapsible ?? false, hidden: listed(laidOut?.hiddenKeys)
         )
+    }
+
+    /// The same places for bots of which only the status changed, without asking the core again.
+    func updating(_ bots: [BotRosterItem]) -> BotRosterLayout {
+        var layout = self
+        layout.botsByID = Self.join(bots, entries, botIDs)
+        return layout
+    }
+
+    private static func join(_ bots: [BotRosterItem], _ entries: [BotRosterEntry], _ botIDs: [String]) -> [String: BotRosterItem] {
+        let items = Dictionary(bots.map { ([$0.machineID, $0.id], $0) }, uniquingKeysWith: { first, _ in first })
+        return Dictionary(zip(entries, botIDs).compactMap { entry, botID in
+            items[[entry.machineID, botID]].map { (entry.id, $0) }
+        }, uniquingKeysWith: { first, _ in first })
+    }
+
+    /// What the places of the bots depend on, besides pins and hidden bots.
+    struct Identity: Equatable {
+        let id: String, machineID: String, name: String
+        let isMain: Bool?
+        init(_ bot: BotRosterItem) { (id, machineID, name, isMain) = (bot.id, bot.machineID, bot.name, bot.isMain) }
     }
 
     var mainBot: BotRosterItem? { entries.first { $0.kind == .main }.flatMap { botsByID[$0.id] } }
@@ -53,13 +74,14 @@ struct BotRosterLayout {
         let store = RustBotSessionStoreBridge()
         func computer(_ bot: BotRosterItem) -> String { bot.machineID.isEmpty ? noComputer : bot.machineID }
         for id in Set(bots.map(computer)) { store.setHostState(environmentID: id, machineLabel: id, isOnline: true) }
-        // Rosters saved by an older version do not say which bot is the main one. There it came first.
-        let isMarked = bots.contains { $0.isMain != nil }
-        let guess = isMarked ? nil : bots.first { $0.id == "bot-main" } ?? bots.first
+        // Rosters saved by an older version do not say which bot is the main one. There it came first on its computer.
+        let guesses = Dictionary(grouping: bots.filter { $0.isMain == nil }, by: computer).compactMapValues { bots in
+            (bots.first { $0.id == "bot-main" } ?? bots.first)?.id
+        }
         store.hydrateHotShellBots(scopeKey: "__all__", wireBots: bots.map { bot in
             [
                 "id": bot.id, "environmentId": computer(bot), "name": bot.name,
-                "isMain": bot.isMain ?? (bot.id == guess?.id && bot.machineID == guess?.machineID),
+                "isMain": bot.isMain ?? (bot.id == guesses[computer(bot)]),
             ]
         }, nowMs: now)
         return store
