@@ -175,7 +175,7 @@ describe("deviceStreamSessionAtom direct GPU sink and idle reclamation", () => {
       credentials: false,
     };
     expect(buildPhysicalIosHevcUrl(access, "00008130-ABCD")).toBe(
-      "ws://127.0.0.1:49201/api/device/physical-ios/00008130-ABCD/stream.hevc?format=annexb&wsTicket=media-tok-1",
+      "ws://127.0.0.1:49201/api/device/physical-ios/00008130-ABCD/stream.hevc?format=annexb&refusals=frame&wsTicket=media-tok-1",
     );
     expect(buildPhysicalIosInputUrl(access, "00008130-ABCD")).toBe(
       "ws://127.0.0.1:49201/api/device/physical-ios/00008130-ABCD/input",
@@ -203,7 +203,7 @@ describe("deviceStreamSessionAtom direct GPU sink and idle reclamation", () => {
     expect(streamMock.start).not.toHaveBeenCalled();
     expect(streamMock.hevcStart).toHaveBeenCalledTimes(1);
     expect((streamMock.hevcOptions as HevcStreamOptions | null)?.url).toBe(
-      "ws://127.0.0.1:49201/api/device/physical-ios/00008130-ABCD/stream.hevc?format=annexb&wsTicket=media-tok-1",
+      "ws://127.0.0.1:49201/api/device/physical-ios/00008130-ABCD/stream.hevc?format=annexb&refusals=frame&wsTicket=media-tok-1",
     );
 
     // Presenting an HEVC frame updates screen size and transitions status to streaming.
