@@ -70,18 +70,6 @@ impl Host {
         })
     }
 
-    /// Runs one cloud agent step with this machine's accounts.
-    pub(crate) async fn cloud_agent(
-        &self,
-        request: &goat2_contracts::CloudAgentRequest,
-    ) -> crate::api::CommandReply {
-        let call = goat2_host_ports::cloud::CloudCall {
-            accounts: &*self.inner.providers,
-            holder: crate::api::WsHost::this_machine(self),
-        };
-        goat2_host_ports::cloud::answer(self.inner.opts.cloud_runtime.as_ref(), call, request).await
-    }
-
     /// True when a person's delete keeps a 7-day recovery receipt (`host_status.softDeleteReceipts`);
     /// false when this host deletes permanently.
     pub fn soft_delete_receipts_enabled(&self) -> bool {

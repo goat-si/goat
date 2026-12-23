@@ -31,6 +31,7 @@ pub(crate) use goat2_host_ports::core::commands::require_local_thread_for_comman
 // names through `use super::*;` and its items are re-exported here, so `commands::<item>` paths hold.
 pub mod artifact_ui;
 mod bot_writes;
+mod cloud_agent;
 mod computer_use;
 mod create;
 mod dedupe;

@@ -673,7 +673,7 @@ pub(super) async fn handle_read_command(host: &Host, key: String, frame: Command
     }
     if let Command::CloudAgent { request, .. } = &frame {
         crate::api::WsHost::reserve_read(host, &key, dedupe_args(&frame)).await?;
-        return Box::pin(host.cloud_agent(request)).await;
+        return Box::pin(super::cloud_agent::run(host, request)).await;
     }
     if let Command::DeviceSettings { request, .. } = &frame {
         crate::api::WsHost::reserve_read(host, &key, dedupe_args(&frame)).await?;
