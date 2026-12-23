@@ -10,6 +10,7 @@ export const SECRET_ACCESS_SYMBOLS = [
   "open_record",
   "random_record",
   "open_sealed_record",
+  "open_sealed_bytes",
   "expose_master_key",
   "consume_for_origin",
   "consume_for_device_if",

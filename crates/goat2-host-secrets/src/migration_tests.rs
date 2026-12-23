@@ -206,13 +206,12 @@ fn plaintext_beside_a_finished_vault_is_refused_until_the_person_sets_a_value() 
     folder.open().unwrap();
     let first = format!("{VALUE_KEY_PREFIX}{}", VALUES[0].0);
     std::fs::write(folder.plaintext(&first), b"downgraded").unwrap();
-    std::fs::write(folder.plaintext(MCP_OAUTH_KEY_NAME), [1; 32]).unwrap();
     let vault = folder.open().unwrap();
+    assert_eq!(vault.status().unwrap().plaintext_left, 1);
     assert_eq!(
         vault.read_secret_value_by_name("KEY_0"),
         Err(VaultError::Storage)
     );
-    assert!(folder.core().random_record(&oauth_key_record()).is_err());
     assert!(folder.plaintext(&first).exists(), "never taken in silently");
 
     vault
@@ -221,6 +220,109 @@ fn plaintext_beside_a_finished_vault_is_refused_until_the_person_sets_a_value() 
     assert!(!folder.plaintext(&first).exists());
     let value = vault.read_secret_value_by_name("KEY_0").unwrap().unwrap();
     assert_eq!(value.as_str(), "set-again");
+    assert_eq!(vault.status().unwrap().plaintext_left, 0);
+}
+
+#[test]
+fn an_older_version_that_ran_in_between_does_not_lock_the_oauth_key() {
+    let folder = Folder::old();
+    folder.open().unwrap();
+    // The older version found no key it knows and made its own.
+    let stray = folder.plaintext(MCP_OAUTH_KEY_NAME);
+    std::fs::write(&stray, [1; 32]).unwrap();
+    let key = folder.core().random_record(&oauth_key_record()).unwrap();
+    assert_eq!(key.expose().as_slice(), SEAL_KEY);
+    assert!(!stray.exists());
+    folder.has_every_value();
+
+    // Without a sealed key it is still never taken in.
+    std::fs::write(&stray, [1; 32]).unwrap();
+    std::fs::remove_file(folder.dir.join(format!("{MCP_OAUTH_KEY_NAME}.vault"))).unwrap();
+    assert!(folder.core().random_record(&oauth_key_record()).is_err());
+    assert!(stray.exists());
+}
+
+#[test]
+fn a_failed_change_during_a_rotation_keeps_the_old_value() {
+    let folder = Folder::old();
+    let vault = folder.open().unwrap();
+    stop_at("next-key-active", 0);
+    assert!(vault.rotate_master_key().is_err());
+    // The metadata write fails after the change finished the rotation and dropped the old key.
+    stop_at("value-replaced", 0);
+    let changed = vault.rotate(VALUES[0].0, SecretPlaintext::new("CANARY-lost-change"));
+    assert!(changed.is_err() && stopped());
+    folder.has_every_value();
+}
+
+#[test]
+fn a_failed_create_leaves_nothing() {
+    let folder = Folder::old();
+    let vault = folder.open().unwrap();
+    let before = folder_names(&folder.dir).unwrap().len();
+    stop_at("value-replaced", 0);
+    let created = vault.create(CreateManagedSecretInput {
+        name: "NEW".into(),
+        scope: SecretScope::Global,
+        domain: None,
+        description: None,
+        value: SecretPlaintext::new("CANARY-new"),
+    });
+    assert!(created.is_err() && stopped());
+    assert_eq!(folder_names(&folder.dir).unwrap().len(), before);
+    assert_eq!(vault.list().unwrap().len(), VALUES.len());
+}
+
+#[test]
+fn other_processes_wait_until_the_metadata_is_written() {
+    let folder = Folder::old();
+    folder.open().unwrap();
+    let core = folder.core();
+    let held = core.hold().unwrap();
+    let record = oauth_key_record();
+    core.unlock_to_write(&held)
+        .unwrap()
+        .replace_record(&record, &SEAL_KEY, || {
+            let other = std::fs::File::options()
+                .append(true)
+                .open(folder.dir.join("vault.lock"))
+                .unwrap();
+            assert!(other.try_lock().is_err());
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn a_key_stored_late_never_replaces_another_one() {
+    let folder = Folder::old();
+    let vault = folder.open().unwrap();
+    // This handle stores its next key and stops; another process rotates to the same epoch.
+    stop_at("next-key-stored", 0);
+    assert!(vault.rotate_master_key().is_err());
+    let late = folder.keyring.keys.lock().unwrap().clone();
+    folder.open().unwrap().rotate_master_key().unwrap();
+    folder.keyring.keys.lock().unwrap().extend(late);
+    // Neither the late key nor this handle's cached one is taken for the active key.
+    assert!(vault.read_secret_value_by_name("KEY_0").unwrap().is_some());
+    folder.has_every_value();
+}
+
+#[test]
+fn a_state_naming_a_key_outside_the_vault_is_refused() {
+    let folder = Folder::old();
+    folder.open().unwrap();
+    let state = folder.dir.join("vault-state.json");
+    let good = std::fs::read_to_string(&state).unwrap();
+    let at = good.find("\"keyId\": \"").unwrap() + 10;
+    let changed = format!("{}../../key{}", &good[..at], &good[at + 32..]);
+    std::fs::write(&state, changed).unwrap();
+    // Refused before any key is looked for: under some backends the id names a file.
+    assert_eq!(
+        folder.core().read_state().unwrap_err(),
+        VaultError::Unavailable
+    );
+    assert_eq!(folder.open().unwrap_err(), VaultError::Unavailable);
 }
 
 #[test]

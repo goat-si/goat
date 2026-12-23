@@ -56,6 +56,31 @@ async fn a_delivered_file_goes_after_its_hour_without_a_sweep() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_file_goes_soon_after_the_computer_wakes_up() {
+    let data = tempfile::tempdir().unwrap();
+    let secrets = data.path().join("secrets");
+    let slept = Arc::new(std::sync::atomic::AtomicI64::new(0));
+    let (clock, system) = (slept.clone(), system_clock());
+    let service = SecretRequests::new(
+        Arc::new(FileSecretStore::open(&secrets).unwrap()),
+        Arc::new(NoRequests),
+        None,
+        Arc::new(move || system() + clock.load(std::sync::atomic::Ordering::SeqCst)),
+    )
+    .unwrap();
+    let dir = service.ensure_turn_files_dir(&"thr_a".into()).unwrap();
+    let file = dir.join(A);
+    std::fs::write(&file, b"v").unwrap();
+    service.schedule_removal(file.clone());
+    settle().await;
+    // Asleep for eight hours: only the wall clock moved.
+    slept.store(8 * SECRET_FILE_TTL_MS, std::sync::atomic::Ordering::SeqCst);
+    tokio::time::advance(std::time::Duration::from_secs(61)).await;
+    settle().await;
+    assert!(!file.exists());
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_timer_leaves_a_newer_file_at_the_same_path() {
     let data = tempfile::tempdir().unwrap();
     let service = service(&data.path().join("secrets"));

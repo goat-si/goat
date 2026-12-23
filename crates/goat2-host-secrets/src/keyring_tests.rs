@@ -2,7 +2,8 @@ use std::sync::atomic::AtomicBool;
 
 use super::*;
 
-type StoredKeys = HashMap<(String, u64), [u8; 32]>;
+/// By key id.
+type StoredKeys = HashMap<String, [u8; 32]>;
 
 /// A keyring that survives reopening the vault, for tests. `tier` is what `store` reports.
 #[derive(Clone, Default)]
@@ -41,7 +42,7 @@ impl KeyStore for FakeKeyring {
         self.asked_tiers.lock().unwrap().push(tier);
         let keys = self.keys.lock().unwrap();
         Ok(keys
-            .get(&(slot.vault_id.to_owned(), slot.epoch))
+            .get(slot.key_id)
             .and_then(|key| VaultMasterKey::from_slice(key)))
     }
 
@@ -51,10 +52,10 @@ impl KeyStore for FakeKeyring {
         key: &VaultMasterKey,
     ) -> Result<Option<KeychainTier>, KeyStoreUnavailable> {
         self.ready()?;
-        self.keys.lock().unwrap().insert(
-            (slot.vault_id.to_owned(), slot.epoch),
-            *key.expose_master_key(),
-        );
+        self.keys
+            .lock()
+            .unwrap()
+            .insert(slot.key_id.to_owned(), *key.expose_master_key());
         Ok(*self.tier.lock().unwrap())
     }
 
@@ -64,10 +65,7 @@ impl KeyStore for FakeKeyring {
         _: Option<KeychainTier>,
     ) -> Result<(), KeyStoreUnavailable> {
         self.ready()?;
-        self.keys
-            .lock()
-            .unwrap()
-            .remove(&(slot.vault_id.to_owned(), slot.epoch));
+        self.keys.lock().unwrap().remove(slot.key_id);
         Ok(())
     }
 }
@@ -183,6 +181,7 @@ fn slot(dir: &Path) -> KeySlot<'_> {
         dir,
         vault_id: "vault-1",
         epoch: 1,
+        key_id: "k1",
     }
 }
 
@@ -213,7 +212,7 @@ fn a_wrapped_key_opens_only_with_its_own_secret_slot_and_parameters() {
         };
         assert!(right.load(other, None).is_err());
 
-        let path = dir.path().join("vault-key-1.wrapped");
+        let path = dir.path().join("vault-key-1-k1.wrapped");
         let file = std::fs::read(&path).unwrap();
         assert!(!file.windows(4).any(|w| w == [9; 4]));
         // Method, parameters, salt and envelope: nothing can be changed. The salt is only worth
@@ -229,6 +228,38 @@ fn a_wrapped_key_opens_only_with_its_own_secret_slot_and_parameters() {
         right.delete(slot(dir.path()), None).unwrap();
         assert!(right.load(slot(dir.path()), None).unwrap().is_none());
         right.delete(slot(dir.path()), None).unwrap();
+    }
+}
+
+// The format is on people's disks. These files were made outside this code (Node's crypto) with the
+// same inputs, and must open for as long as this version does.
+#[test]
+fn wrapped_keys_from_disk_keep_opening() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("vault-key-1-k1.wrapped");
+    for (store, file) in [
+        (
+            WrappedKeyStore::env_key(HostSecret::new([1; 32])),
+            concat!(
+                "474f41544b45593100000000000000000000000000000102030405060708090a0b0c0d0e0f",
+                "474f4154564c5432000000020000000000000001000102030405060708090a0b",
+                "72d8a0f72e2f918e475b5ae621aab8bb4d4f52ff2aa9e540dda213518f608f5a",
+                "136018f521ea2ca5b6f4bfee7bc3e230"
+            ),
+        ),
+        (
+            passphrase("correct horse battery"),
+            concat!(
+                "474f41544b45593101000100000000000300000001000102030405060708090a0b0c0d0e0f",
+                "474f4154564c5432000000020000000000000001000102030405060708090a0b",
+                "0597737399e459122ff569da36e02c0ee503096dd932205da390f43846886d14",
+                "031b4282cc717c7e016fe14601b53303"
+            ),
+        ),
+    ] {
+        std::fs::write(&path, crate::vault::envelope::from_hex(file)).unwrap();
+        let key = store.load(slot(dir.path()), None).unwrap().unwrap();
+        assert_eq!(key.expose_master_key(), &[9; 32]);
     }
 }
 
@@ -256,6 +287,7 @@ fn scratch_keychain_round_trip_reports_its_tier() {
         dir: dir.path(),
         vault_id: &id,
         epoch: 1,
+        key_id: "scratch",
     };
     let keyring = SystemKeyring;
     let key = VaultMasterKey::random().unwrap();

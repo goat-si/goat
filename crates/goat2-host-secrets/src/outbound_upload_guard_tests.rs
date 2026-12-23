@@ -9,6 +9,7 @@ fn blocks_sensitive_paths_and_allows_env_templates_unless_content_has_secrets() 
         "/work/app/.env.production",
         "/work/cert.pem",
         "/home/alice/.goat2/secrets/mcp-oauth.sealed",
+        "/home/alice/.goat2/secret-files/thr_a/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "/home/alice/.goat2/host.json",
         r"C:\Users\alice\.AWS\Credentials",
         r"C:\work\.env.local",

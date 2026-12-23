@@ -164,10 +164,15 @@ fn seal_one(
         return Ok(());
     };
     let plain = Plaintext::new(plain);
-    let sealed = vault.open_sealed_record(record);
-    let same = matches!(&sealed, Ok(Some(value)) if value.expose() == &*plain);
+    // A sealed copy that cannot be read now is an error, not a different value: try again later.
+    let sealed = vault.sealed_bytes(&record.name)?;
+    let same = sealed.as_ref().is_some_and(|sealed| {
+        vault
+            .open_sealed_bytes(record, sealed)
+            .is_ok_and(|value| value.expose() == &*plain)
+    });
     if !same {
-        if journaled && !matches!(sealed, Ok(None)) {
+        if journaled && sealed.is_some() {
             tracing::warn!(
                 record = record.name,
                 "a plaintext secret changed after it was sealed; it is not used"

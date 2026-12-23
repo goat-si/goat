@@ -164,6 +164,14 @@ pub(crate) fn open(
 }
 
 #[cfg(test)]
+pub(crate) fn from_hex(text: &str) -> Vec<u8> {
+    (0..text.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&text[at..at + 2], 16).unwrap())
+        .collect()
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -265,7 +273,18 @@ mod tests {
         assert_eq!(nonces.len(), 64);
     }
 
-    // The format is on people's disks: this envelope must open for as long as version 2 does.
+    // The format is on people's disks. This envelope was made outside this code (Node's crypto)
+    // and must open for as long as version 2 does.
+    #[test]
+    fn an_envelope_from_disk_keeps_opening() {
+        let sealed = from_hex(concat!(
+            "474f4154564c5432000000020000000000000003000102030405060708090a0b",
+            "5c2656f8323d6366760f10793c819a3ce81b4685e8bbfba96a6532ea"
+        ));
+        let value = open(&key(1), &BINDING, &sealed).unwrap();
+        assert_eq!(value.expose().as_slice(), b"canary-value");
+    }
+
     #[test]
     fn additional_data_keeps_its_exact_bytes() {
         let data = additional_data(&Binding {

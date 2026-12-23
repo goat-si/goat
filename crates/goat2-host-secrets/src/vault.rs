@@ -24,11 +24,11 @@ use goat2_contracts::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::keyring::{VaultBackend, VaultKeys, default_keys};
-use super::migration::managed_record;
+use super::keyring::{VaultBackend, VaultKeys, blocking, default_keys};
+use super::migration::{managed_record, plaintext_names};
 use super::requests::{Clock, normalize_secret_origin};
 use super::store::{FileSecretStore, replace_file, write_exclusive};
-use records::{MigrationState, RecordRef, VaultCore};
+use records::{MigrationState, VaultCore};
 
 pub(crate) mod envelope;
 pub(crate) mod records;
@@ -149,6 +149,9 @@ pub struct VaultStatus {
     pub migrating: bool,
     /// Records are still moving to the active key.
     pub rotating: bool,
+    /// Plaintext files an older version wrote after the vault was sealed. They are never read;
+    /// setting or revoking that secret deletes its file.
+    pub plaintext_left: usize,
 }
 
 /// Process-wide per-canonical-dir vault locks so separate `ManagedSecretsVault::open` handles
@@ -295,7 +298,9 @@ impl ManagedSecretsVault {
     /// The backend and key in use. Reads no key.
     pub fn status(&self) -> Result<VaultStatus, VaultError> {
         let state = self.core.read_state()?;
+        let plaintext_left = plaintext_names(&self.dir)?.len();
         Ok(VaultStatus {
+            plaintext_left,
             backend: self.core.kind(),
             keychain_tier: state.as_ref().and_then(|s| s.active.keychain_tier),
             key_epoch: state.as_ref().map(|s| s.active.epoch),
@@ -336,42 +341,42 @@ impl ManagedSecretsVault {
         validate_plaintext(&input.value)?;
 
         let _dir_guard = self.dir_lock.lock().unwrap_or_else(|p| p.into_inner());
-        let mut index = self.read_index()?;
+        blocking(|| {
+            // Held until the metadata is written: a rotation elsewhere never sees half a create.
+            let held = self.core.hold()?;
+            let mut index = self.read_index()?;
+            if index
+                .entries
+                .iter()
+                .any(|e| e.name.eq_ignore_ascii_case(&name))
+            {
+                return Err(VaultError::AlreadyExists);
+            }
+            if index.entries.len() >= MAX_MANAGED_SECRETS {
+                return Err(VaultError::CapacityReached);
+            }
 
-        if index
-            .entries
-            .iter()
-            .any(|e| e.name.eq_ignore_ascii_case(&name))
-        {
-            return Err(VaultError::AlreadyExists);
-        }
-        if index.entries.len() >= MAX_MANAGED_SECRETS {
-            return Err(VaultError::CapacityReached);
-        }
-
-        let id = new_secret_id();
-        let created_at = goat2_engine_api::rfc3339_ms((self.clock)());
-        let entry = ManagedSecretEntry {
-            id: id.clone(),
-            name,
-            scope: input.scope,
-            domain,
-            project_title: None,
-            description,
-            source: SecretSourceKind::LocalVault,
-            provider_hint: None,
-            created_at,
-            rotated_at: None,
-            last_used_at: None,
-        };
-        let record = managed_record(&entry);
-        self.core.put(&record, input.value.as_str().as_bytes())?;
-        index.entries.push(entry.clone());
-        if let Err(err) = self.write_index(&index) {
-            let _ = self.core.remove(&record);
-            return Err(err);
-        }
-        Ok(entry)
+            let entry = ManagedSecretEntry {
+                id: new_secret_id(),
+                name,
+                scope: input.scope,
+                domain,
+                project_title: None,
+                description,
+                source: SecretSourceKind::LocalVault,
+                provider_hint: None,
+                created_at: goat2_engine_api::rfc3339_ms((self.clock)()),
+                rotated_at: None,
+                last_used_at: None,
+            };
+            index.entries.push(entry.clone());
+            self.core.unlock_to_write(&held)?.replace_record(
+                &managed_record(&entry),
+                input.value.as_str().as_bytes(),
+                || self.write_index(&index),
+            )?;
+            Ok(entry)
+        })
     }
 
     /// Replaces the raw value of an existing secret and updates its `rotatedAt` timestamp.
@@ -384,45 +389,32 @@ impl ManagedSecretsVault {
         validate_plaintext(&value)?;
 
         let _dir_guard = self.dir_lock.lock().unwrap_or_else(|p| p.into_inner());
-        let mut index = self.read_index()?;
-
-        let pos = index
-            .entries
-            .iter()
-            .position(|e| e.id == id)
-            .ok_or(VaultError::NotFound)?;
-        let record = managed_record(&index.entries[pos]);
-        let previous = self.core.sealed(&record)?;
-        if let Err(err) = self.core.put(&record, value.as_str().as_bytes()) {
-            self.put_back(&record, previous.as_deref());
-            return Err(err);
-        }
-
-        let rotated_at = goat2_engine_api::rfc3339_ms((self.clock)());
-        index.entries[pos].rotated_at = Some(rotated_at);
-        let updated = index.entries[pos].clone();
-        if let Err(err) = self.write_index(&index) {
-            self.put_back(&record, previous.as_deref());
-            return Err(err);
-        }
-        Ok(updated)
-    }
-
-    /// The sealed bytes from before a failed change, so a value and its metadata stay together.
-    fn put_back(&self, record: &RecordRef, previous: Option<&[u8]>) {
-        if let Some(sealed) = previous
-            && self.core.restore(record, sealed).is_err()
-        {
-            tracing::warn!("a secret's previous value could not be put back");
-        }
+        blocking(|| {
+            let held = self.core.hold()?;
+            let mut index = self.read_index()?;
+            let entry = index
+                .entries
+                .iter_mut()
+                .find(|e| e.id == id)
+                .ok_or(VaultError::NotFound)?;
+            entry.rotated_at = Some(goat2_engine_api::rfc3339_ms((self.clock)()));
+            let updated = entry.clone();
+            self.core.unlock_to_write(&held)?.replace_record(
+                &managed_record(&updated),
+                value.as_str().as_bytes(),
+                || self.write_index(&index),
+            )?;
+            Ok(updated)
+        })
     }
 
     /// Revokes a secret: removes its value first (failing toward revoking), then its metadata.
-    /// Works while the key is unavailable.
+    /// Works while the key is unavailable, once the vault is open.
     pub fn revoke(&self, id: &str) -> Result<String, VaultError> {
         let id = validate_id(id)?;
 
         let _dir_guard = self.dir_lock.lock().unwrap_or_else(|p| p.into_inner());
+        let held = self.core.hold()?;
         let mut index = self.read_index()?;
 
         let pos = index
@@ -430,7 +422,8 @@ impl ManagedSecretsVault {
             .iter()
             .position(|e| e.id == id)
             .ok_or(VaultError::NotFound)?;
-        self.core.remove(&managed_record(&index.entries[pos]))?;
+        self.core
+            .remove(&held, &managed_record(&index.entries[pos]))?;
 
         index.entries.remove(pos);
         self.write_index(&index)?;

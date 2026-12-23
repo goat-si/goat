@@ -87,12 +87,14 @@ assert_not_implemented!(VaultMasterKey: Clone, Copy, serde::Serialize, std::fmt:
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct KeyStoreUnavailable;
 
-/// Names one key: the vault's folder and id, and the key's epoch.
+/// Names one key: the vault's folder and id, the key's epoch and its own random id. Every new key
+/// has a new id, so a late write or a cached copy can never stand in for another key.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct KeySlot<'a> {
     pub dir: &'a Path,
     pub vault_id: &'a str,
     pub epoch: u64,
+    pub key_id: &'a str,
 }
 
 pub(crate) trait KeyStore: Send + Sync {
@@ -241,7 +243,8 @@ pub(crate) fn default_keys() -> Option<Arc<VaultKeys>> {
 /// A backend's keys, each loaded once per process and then kept in locked memory.
 pub(crate) struct VaultKeys {
     store: Box<dyn KeyStore>,
-    loaded: Mutex<HashMap<(String, u64), Arc<VaultMasterKey>>>,
+    /// By key id.
+    loaded: Mutex<HashMap<String, Arc<VaultMasterKey>>>,
 }
 
 impl VaultKeys {
@@ -256,7 +259,7 @@ impl VaultKeys {
         self.store.kind()
     }
 
-    fn loaded(&self) -> std::sync::MutexGuard<'_, HashMap<(String, u64), Arc<VaultMasterKey>>> {
+    fn loaded(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<VaultMasterKey>>> {
         self.loaded.lock().unwrap_or_else(|p| p.into_inner())
     }
 
@@ -265,8 +268,7 @@ impl VaultKeys {
         slot: KeySlot<'_>,
         tier: Option<KeychainTier>,
     ) -> Result<Option<Arc<VaultMasterKey>>, KeyStoreUnavailable> {
-        let name = (slot.vault_id.to_owned(), slot.epoch);
-        if let Some(key) = self.loaded().get(&name) {
+        if let Some(key) = self.loaded().get(slot.key_id) {
             return Ok(Some(key.clone()));
         }
         harden_process();
@@ -277,7 +279,7 @@ impl VaultKeys {
             tracing::info!(keychain_tier = tier.as_str(), "secret vault key loaded");
         }
         let key = Arc::new(key);
-        self.loaded().insert(name, key.clone());
+        self.loaded().insert(slot.key_id.to_owned(), key.clone());
         Ok(Some(key))
     }
 
@@ -300,8 +302,7 @@ impl VaultKeys {
             );
         }
         let key = Arc::new(key);
-        self.loaded()
-            .insert((slot.vault_id.to_owned(), slot.epoch), key.clone());
+        self.loaded().insert(slot.key_id.to_owned(), key.clone());
         Ok((key, tier))
     }
 
@@ -310,8 +311,7 @@ impl VaultKeys {
         slot: KeySlot<'_>,
         tier: Option<KeychainTier>,
     ) -> Result<(), KeyStoreUnavailable> {
-        self.loaded()
-            .remove(&(slot.vault_id.to_owned(), slot.epoch));
+        self.loaded().remove(slot.key_id);
         self.store.delete(slot, tier)
     }
 }
@@ -376,7 +376,7 @@ fn bounded<T: Send + 'static>(
 struct SystemKeyring;
 
 fn account(slot: KeySlot<'_>) -> String {
-    format!("{}:{}", slot.vault_id, slot.epoch)
+    format!("{}:{}:{}", slot.vault_id, slot.epoch, slot.key_id)
 }
 
 impl KeyStore for SystemKeyring {
@@ -447,7 +447,8 @@ mod platform {
 /// Keys that end with the process.
 struct EphemeralKeys;
 
-type KeysInMemory = HashMap<(String, u64), Zeroizing<[u8; 32]>>;
+/// By key id.
+type KeysInMemory = HashMap<String, Zeroizing<[u8; 32]>>;
 
 static EPHEMERAL: LazyLock<Mutex<KeysInMemory>> = LazyLock::new(Mutex::default);
 
@@ -462,7 +463,7 @@ impl KeyStore for EphemeralKeys {
         _tier: Option<KeychainTier>,
     ) -> Result<Option<VaultMasterKey>, KeyStoreUnavailable> {
         let keys = EPHEMERAL.lock().unwrap_or_else(|p| p.into_inner());
-        keys.get(&(slot.vault_id.to_owned(), slot.epoch))
+        keys.get(slot.key_id)
             .map(|key| VaultMasterKey::from_slice(key.as_ref()).ok_or(KeyStoreUnavailable))
             .transpose()
     }
@@ -473,7 +474,7 @@ impl KeyStore for EphemeralKeys {
         key: &VaultMasterKey,
     ) -> Result<Option<KeychainTier>, KeyStoreUnavailable> {
         EPHEMERAL.lock().unwrap_or_else(|p| p.into_inner()).insert(
-            (slot.vault_id.to_owned(), slot.epoch),
+            slot.key_id.to_owned(),
             Zeroizing::new(*key.expose_master_key()),
         );
         Ok(None)
@@ -487,7 +488,7 @@ impl KeyStore for EphemeralKeys {
         EPHEMERAL
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .remove(&(slot.vault_id.to_owned(), slot.epoch));
+            .remove(slot.key_id);
         Ok(())
     }
 }

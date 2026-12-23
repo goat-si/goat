@@ -10,6 +10,8 @@ use sha2::{Digest, Sha256};
 
 const TURN_FILES_FOLDER: &str = "secret-files";
 const PARTIAL_SUFFIX: &str = ".partial";
+/// How often a waiting timer looks at the wall clock.
+const FILE_AGE_CHECK: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Where delivered files live.
 pub(super) struct TurnFiles {
@@ -248,8 +250,9 @@ impl SecretRequests {
     }
 
     /// Deletes `file` when its hour ends: the host sweeps only hourly, which alone would allow
-    /// almost two. A file written again at the same path has its own timer. Without a runtime
-    /// (tests, command line) the sweep is the only limit.
+    /// almost two. The timer's clock can stop while the computer sleeps, so the file's age by the
+    /// wall clock is checked every minute too. A file written again at the same path has its own
+    /// timer. Without a runtime (tests, command line) the sweep is the only limit.
     pub(super) fn schedule_removal(&self, file: PathBuf) {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
@@ -257,11 +260,26 @@ impl SecretRequests {
         let Some(written) = modified(&file) else {
             return;
         };
-        let left = std::time::Duration::from_millis(SECRET_FILE_TTL_MS.unsigned_abs())
+        let at_start = std::time::Duration::from_millis(SECRET_FILE_TTL_MS.unsigned_abs())
             .saturating_sub(written.elapsed().unwrap_or_default());
+        let now = self.now.clone();
+        let started = now();
+        let left = move || {
+            let passed = u64::try_from(now().saturating_sub(started)).unwrap_or_default();
+            at_start.saturating_sub(std::time::Duration::from_millis(passed))
+        };
         let consume_lock = self.consume_lock.clone();
         runtime.spawn(async move {
-            tokio::time::sleep(left).await;
+            let deadline = tokio::time::Instant::now() + left();
+            loop {
+                let wait = deadline
+                    .saturating_duration_since(tokio::time::Instant::now())
+                    .min(left());
+                if wait.is_zero() {
+                    break;
+                }
+                tokio::time::sleep(wait.min(FILE_AGE_CHECK)).await;
+            }
             let _guard = consume_lock
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());

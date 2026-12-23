@@ -1,6 +1,6 @@
 //! Vault keys for a host without a keyring: a random master key, sealed under a key the person
 //! configured (a passphrase through Argon2id, or 32 bytes from the environment), in
-//! `vault-key-<epoch>.wrapped` beside the vault.
+//! `vault-key-<epoch>-<key id>.wrapped` beside the vault.
 //!
 //! ```text
 //! "GOATKEY1" | method u8 | memory KiB u32 | passes u32 | lanes u32 | salt [16] | envelope
@@ -81,7 +81,8 @@ impl WrappedKeyStore {
 }
 
 fn path(slot: KeySlot<'_>) -> PathBuf {
-    slot.dir.join(format!("vault-key-{}.wrapped", slot.epoch))
+    slot.dir
+        .join(format!("vault-key-{}-{}.wrapped", slot.epoch, slot.key_id))
 }
 
 fn hex(bytes: &[u8]) -> String {
