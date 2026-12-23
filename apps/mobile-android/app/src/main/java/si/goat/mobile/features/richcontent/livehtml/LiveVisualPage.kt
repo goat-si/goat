@@ -3,6 +3,8 @@ package si.goat.mobile.features.richcontent.livehtml
 /** The largest text the host keeps for one artifact (goat2-contracts ARTIFACT_MAX_TEXT_BYTES), so every stored page has a preview. */
 const val ARTIFACT_PREVIEW_MAX_BYTES: Int = 1024 * 1024
 
+private val REFRESH_TAG = Regex("""<meta\b[^<>]*\bhttp-equiv\s*=\s*["']?\s*refresh\b[^<>]*>""", RegexOption.IGNORE_CASE)
+
 /** Whether [html] is over the [maxBytes] of UTF-8 a surface shows. It is then not shown at all: a cut page has broken scripts. */
 fun exceedsLiveVisualLimit(html: String, maxBytes: Int): Boolean = utf8ByteCountUpTo(html, maxBytes) > maxBytes
 
@@ -44,12 +46,13 @@ private fun hasHtmlDoctypeAt(html: String, at: Int): Boolean {
 
 /**
  * The page an author wrote, with GOAT's content policy, network lockdown and bridge in front of its first byte. The host
- * does the same for the web's frame (goat2-host-assets artifact_render, with_bootstrap). Nothing of the page is changed,
- * and none of GOAT's own styles are added, so its scrolling, sticky elements and load events work as in a browser.
+ * does the same for the web's frame (goat2-host-assets artifact_render, with_bootstrap). None of GOAT's own styles are
+ * added, so scrolling, sticky elements and load events work as in a browser. Two things are taken out: a refresh, which
+ * would load an empty page here, and the address of a chart library that is built in.
  */
 internal fun buildLiveVisualPage(html: String, bridgeSecret: String, chartRuntime: () -> String = { "" }): String {
     val usesCharts = needsChartRuntime(html)
-    val page = (if (usesCharts) rewriteExternalChartScripts(html) else html).trimStart { it.isWhitespace() || it == '\uFEFF' }
+    val page = (if (usesCharts) rewriteExternalChartScripts(html) else html).replace(REFRESH_TAG, "").trimStart { it.isWhitespace() || it == '\uFEFF' }
     val library = if (usesCharts) chartRuntime() else ""
     return buildString(page.length + library.length + 8_192) {
         // The page's own doctype comes too late to count, so it is repeated here to keep the page out of quirks mode.
@@ -72,7 +75,7 @@ var secret=$encodedSecret,name="$LIVE_VISUAL_ANDROID_BRIDGE_NAME",bridge=window[
 var postFn=bridge&&typeof bridge.postMessage==="function"?bridge.postMessage:null;
 try{delete window[name];}catch(_e){}
 try{Object.defineProperty(window,name,{value:undefined,writable:false,configurable:false});}catch(_e){}
-var apply=Reflect.apply,create=Object.create,stringify=JSON.stringify,decode=decodeURIComponent;
+var apply=Reflect.apply,create=Object.create,stringify=JSON.stringify,decode=decodeURIComponent,later=window.setTimeout;
 var listen=EventTarget.prototype.addEventListener,attr=Element.prototype.getAttribute,closest=Element.prototype.closest;
 var prevent=Event.prototype.preventDefault,byId=Document.prototype.getElementById,reveal=Element.prototype.scrollIntoView;
 function send(type,key,value,kind,line){
@@ -104,12 +107,19 @@ apply(listen,window,["click",function(e){
   var link=from?apply(closest,from,["a[href],area[href]"]):null;
   if(!link)return;
   var href=String(apply(attr,link,["href"])||"").trim();
-  apply(prevent,e,[]);
   if(href.charAt(0)==="#"){
-    var id=href.slice(1),to=id?anchorTarget(id):null;
-    if(to)apply(reveal,to,[]);
-    else if(id===""||id.toLowerCase()==="top")window.scrollTo(0,0);
-  }else if(e.isTrusted&&/^https?:\/\//i.test(href)){
+    // The browser follows it, for routes and :target. Where the address does not move, at least scroll there.
+    var before=location.href,id=href.slice(1);
+    apply(later,window,[function(){
+      if(location.href!==before)return;
+      var to=id?anchorTarget(id):null;
+      if(to)apply(reveal,to,[]);
+      else if(id===""||id.toLowerCase()==="top")window.scrollTo(0,0);
+    },0]);
+    return;
+  }
+  apply(prevent,e,[]);
+  if(e.isTrusted&&/^https?:\/\//i.test(href)){
     send("goat/open-link","href",href);
   }
 }]);

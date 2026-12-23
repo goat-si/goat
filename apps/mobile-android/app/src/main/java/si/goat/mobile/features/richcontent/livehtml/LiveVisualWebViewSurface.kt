@@ -51,6 +51,9 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.io.ByteArrayInputStream
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import si.goat.mobile.R
 import si.goat.mobile.designsystem.theme.GoatColorTokens
@@ -349,18 +352,13 @@ internal fun LiveVisualWebViewSurface(
         )
     }
 
-    val pageHtml = if (page) html else null
-    val documentHtml = remember(bridgeSecret, initialTheme, fullscreen, compact, maxBytes, generation, pageHtml) {
-        if (pageHtml != null) {
-            buildLiveVisualPage(pageHtml, bridgeSecret) { loadOfflineChartRuntimeAsset(context) }
-        } else {
-            buildLiveVisualBootstrapShell(
-                bridgeSecret = bridgeSecret,
-                initialTheme = initialTheme,
-                fullscreen = fullscreen,
-                options = MobileLiveVisualShellOptions(compact = compact, maxBytes = maxBytes),
-            )
-        }
+    val shellHtml = remember(bridgeSecret, initialTheme, fullscreen, compact, maxBytes, generation) {
+        buildLiveVisualBootstrapShell(
+            bridgeSecret = bridgeSecret,
+            initialTheme = initialTheme,
+            fullscreen = fullscreen,
+            options = MobileLiveVisualShellOptions(compact = compact, maxBytes = maxBytes),
+        )
     }
 
     LaunchedEffect(patchController, html, isFinal) {
@@ -537,7 +535,8 @@ internal fun LiveVisualWebViewSurface(
                                     isUserLinkActivated = userActivated,
                                 )
                             ) {
-                                Wave2NavigationDecision.Allow -> false
+                                // Only a refresh brings a page to about:blank, and that would leave it empty.
+                                Wave2NavigationDecision.Allow -> page && request.isForMainFrame
                                 is Wave2NavigationDecision.OpenExternal -> {
                                     openVisualLink(decision.url)
                                     true
@@ -605,13 +604,19 @@ internal fun LiveVisualWebViewSurface(
                     if (shouldPause) {
                         runCatching { webView.onPause() }
                     }
-                    webView.loadDataWithBaseURL(
-                        LIVE_VISUAL_BASE_URL,
-                        documentHtml,
-                        "text/html",
-                        "utf-8",
-                        null,
-                    )
+                    fun load(document: String) =
+                        webView.loadDataWithBaseURL(LIVE_VISUAL_BASE_URL, document, "text/html", "utf-8", null)
+                    if (page) {
+                        scope.launch {
+                            // A page can be 1 MiB, too much to go through on the main thread.
+                            val document = withContext(Dispatchers.Default) {
+                                buildLiveVisualPage(html, bridgeSecret) { loadOfflineChartRuntimeAsset(viewContext) }
+                            }
+                            if (!pendingRevealCancelled[0]) load(document)
+                        }
+                    } else {
+                        load(shellHtml)
+                    }
                     webView
                 },
                 update = { view ->

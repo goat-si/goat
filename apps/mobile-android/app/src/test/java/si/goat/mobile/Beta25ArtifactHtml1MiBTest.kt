@@ -33,8 +33,8 @@ import kotlinx.coroutines.launch
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -64,10 +64,13 @@ import si.goat.mobile.features.artifacts.artifactViewerRoute
 import si.goat.mobile.features.artifacts.standaloneVisualHtml
 import si.goat.mobile.features.artifacts.viewerFor
 import si.goat.mobile.features.richcontent.livehtml.LiveVisualCard
+import si.goat.mobile.features.richcontent.livehtml.LiveVisualErrorKind
 import si.goat.mobile.features.richcontent.livehtml.LiveVisualPatchPayload
+import si.goat.mobile.features.richcontent.livehtml.LiveVisualRuntimeError
 import si.goat.mobile.features.richcontent.livehtml.buildLiveVisualPage
 import si.goat.mobile.features.richcontent.livehtml.buildLiveVisualPatchScript
 import si.goat.mobile.features.richcontent.livehtml.createGoatVizThemePayload
+import si.goat.mobile.features.richcontent.livehtml.errorToShow
 import si.goat.mobile.features.richcontent.livehtml.isHtmlPage
 import si.goat.mobile.features.richcontent.livehtml.mobileHtmlRenderTheme
 import si.goat.mobile.features.richcontent.livehtml.mobileWidgetWebViewLru
@@ -96,10 +99,9 @@ class Beta25ArtifactHtml1MiBTest {
     @Test
     fun aPageOver256KibKeepsItsLastScript() {
         val html = page(bytes = 317_001)
-        val shown = viewer(html)
-        val web = shown.awaitWebView()
-        assertTrue("the script at the end is there, whole", LATE_SCRIPT in web.received())
-        assertTrue(web.received().trimEnd().removeSuffix("})();true;").contains("goat-late-ran"))
+        val received = viewer(html).awaitWebView().received()
+        assertTrue("the script at the end is there, whole", LATE_SCRIPT in received)
+        assertTrue("every byte is there", received.endsWith(html.removePrefix("<!doctype html>")))
     }
 
     @Test
@@ -159,6 +161,19 @@ class Beta25ArtifactHtml1MiBTest {
         assertEquals(emptyList<WebView>(), shown.webViews())
     }
 
+    @Test
+    fun aLostConnectionKeepsThePageOpenThatIsTooLongForTheCache() {
+        val host = Host(page(bytes = 800_000))
+        val shown = viewer(host)
+        val web = shown.awaitWebView()
+        for (phase in listOf(EnvironmentLinkPhase.RECONNECTING, EnvironmentLinkPhase.DISCONNECTED, EnvironmentLinkPhase.CONNECTED)) {
+            host.link.value = phase
+            shown.settle()
+            assertSame("the same page, where the person had scrolled to", web, shown.awaitWebView())
+            shown.await("the right label for $phase") { shown.has("Cached") == (phase != EnvironmentLinkPhase.CONNECTED) }
+        }
+    }
+
     // ---- Visuals in a chat ----
 
     @Test
@@ -191,6 +206,24 @@ class Beta25ArtifactHtml1MiBTest {
         assertTrue(built.indexOf("__goatSandboxEgressLocked") < built.indexOf("early()"))
         assertTrue("written as the author wrote it", built.endsWith(page.removePrefix("\uFEFF")))
         assertFalse("a page without a doctype keeps its own mode", buildLiveVisualPage("<html></html>", "s").startsWith("<!doctype"))
+    }
+
+    @Test
+    fun aRefreshDoesNotEmptyThePage() {
+        val kept = "<meta charset=\"utf-8\"><meta name=\"refresh\" content=\"no\">"
+        val built = buildLiveVisualPage("<html><head>$kept<META content='60' HTTP-EQUIV = 'Refresh'><meta http-equiv=refresh content=1></head></html>", "s")
+        assertTrue(built.endsWith("<html><head>$kept</head></html>"))
+    }
+
+    @Test
+    fun theErrorThatExplainsTheMostIsShown() {
+        val stopped = LiveVisualRuntimeError(LiveVisualErrorKind.RUNTIME, "stopped")
+        val first = LiveVisualRuntimeError(LiveVisualErrorKind.RUNTIME, "x is not defined")
+        val blocked = LiveVisualRuntimeError(LiveVisualErrorKind.SCRIPT, "External script blocked")
+        fun shown(vararg errors: LiveVisualRuntimeError) = errors.fold(null as LiveVisualRuntimeError?) { shown, next -> errorToShow(shown, next, "stopped") }
+        assertEquals(first, shown(first, first.copy(message = "y is not defined")))
+        assertEquals(blocked, shown(first, blocked, first))
+        assertEquals(stopped, shown(blocked, stopped, first))
     }
 
     @Test
@@ -227,12 +260,16 @@ class Beta25ArtifactHtml1MiBTest {
         assertNull(body("markdown", null))
         assertNull("explained below the details", body("html", "<html>" + "x".repeat(MIB)))
         assertNull("한 is three bytes", body("html", "한".repeat(MIB / 3 + 1)))
-        assertEquals(ArtifactFullBody.Page("<svg/>"), body("svg", "<svg/>"))
+        assertEquals(ArtifactFullBody.Page("<svg/>", asWritten = false), body("svg", "<svg/>"))
+        assertEquals(ArtifactFullBody.Page("<html>1</html>", asWritten = true), body("html", "<html>1</html>"))
         assertNull(body("html", "<html>short</html>", showSource = true))
         assertTrue(body("code", "x".repeat(70_000)) is ArtifactFullBody.Source)
         val theme = createGoatVizThemePayload(mobileHtmlRenderTheme(GoatTokens.LightColors))
-        val saved = standaloneVisualHtml("<b>Hi</b>", "Greeting", theme) { "" }
-        assertEquals("a saved visual is shown without its own frame", ArtifactFullBody.Page("<b>Hi</b>"), body("html", saved))
+        for (visual in listOf("<b>Hi</b>", "<!doctype html><html><body class=\"card\">Hi</body></html>")) {
+            val shown = body("html", standaloneVisualHtml(visual, "Greeting", theme) { "" }) as ArtifactFullBody.Page
+            assertFalse("a saved visual keeps GOAT's styles", shown.asWritten)
+            assertTrue(shown.html, "Hi" in shown.html && "Content-Security-Policy" !in shown.html)
+        }
     }
 
     @Test
@@ -286,7 +323,7 @@ class Beta25ArtifactHtml1MiBTest {
 
     /** One computer with one html artifact. */
     private class Host(private val text: String) : GoatRichContentHost {
-        private val link = MutableStateFlow(EnvironmentLinkPhase.CONNECTED)
+        val link = MutableStateFlow(EnvironmentLinkPhase.CONNECTED)
         private val record = ArtifactRecord(
             artifactId = "art_1", title = "Draft", kind = "html", latestVersion = 1, latestVersionId = "v1", updatedAtMs = 1L, createdAtMs = 1L,
         )
@@ -299,9 +336,9 @@ class Beta25ArtifactHtml1MiBTest {
             HostCallResult.Success(ArtifactText(record, this.version, text))
     }
 
-    private fun viewer(html: String): Ui = render {
-        ArtifactViewerScreen(artifactViewerRoute("env-1", "Studio", "art_1"), Host(html))
-    }
+    private fun viewer(html: String): Ui = viewer(Host(html))
+
+    private fun viewer(host: Host): Ui = render { ArtifactViewerScreen(artifactViewerRoute("env-1", "Studio", "art_1"), host) }
 
     private fun render(content: @Composable () -> Unit): Ui {
         ui?.close()
@@ -345,7 +382,7 @@ class Beta25ArtifactHtml1MiBTest {
         private fun texts(node: SemanticsNode) = node.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text } +
             node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
 
-        private fun settle() = repeat(8) {
+        fun settle() = repeat(8) {
             Snapshot.sendApplyNotifications()
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(50))
             frameNanos += 50_000_000L
@@ -365,7 +402,7 @@ class Beta25ArtifactHtml1MiBTest {
         fun has(text: String) = nodes().any { node -> texts(node).any { text in it } }
 
         fun awaitWebView(): WebView {
-            await("the page") { webViews().isNotEmpty() }
+            await("the page") { webViews().singleOrNull()?.let { shadowOf(it).lastLoadDataWithBaseURL } != null }
             return webViews().single()
         }
 

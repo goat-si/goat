@@ -35,14 +35,15 @@ import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.designsystem.theme.GoatType
 
 /**
- * Finished HTML that fills the space it is given and scrolls by itself, without a card around it. A page of its own is
- * loaded as written ([buildLiveVisualPage]). A fragment gets the styles and theme a visual in a chat has.
+ * Finished HTML that fills the space it is given and scrolls by itself, without a card around it. With [page] it is a page
+ * of its own and is loaded as written ([buildLiveVisualPage]). Otherwise it gets the styles and theme a visual in a chat has.
  * The caller checks [exceedsLiveVisualLimit] first and shows [LiveVisualTooLargeNotice] instead.
  */
 @Composable
 fun LiveVisualDocument(
     id: String,
     html: String,
+    page: Boolean,
     title: String,
     modifier: Modifier = Modifier,
     maxBytes: Int = ARTIFACT_PREVIEW_MAX_BYTES,
@@ -54,7 +55,7 @@ fun LiveVisualDocument(
     val theme = remember(colors, fontScale, reducedMotion) {
         mobileHtmlRenderTheme(colors = colors, fontScale = fontScale, reducedMotion = reducedMotion)
     }
-    val page = remember(html) { isHtmlPage(html) }
+    val stopped = stringResource(R.string.rich_live_visual_process_terminated)
     var error by remember(id, html) { mutableStateOf<LiveVisualRuntimeError?>(null) }
     var errorsHidden by remember(id, html) { mutableStateOf(false) }
 
@@ -70,7 +71,11 @@ fun LiveVisualDocument(
                 visible = true,
                 maxBytes = maxBytes,
                 page = page,
-                onError = { error = it },
+                onError = {
+                    // The renderer is gone for good: this is shown even when an earlier error was closed.
+                    if (it.message == stopped) errorsHidden = false
+                    error = errorToShow(error, it, stopped)
+                },
             )
         }
         error?.takeUnless { errorsHidden }?.let {
@@ -82,6 +87,14 @@ fun LiveVisualDocument(
             )
         }
     }
+}
+
+/** The first error explains the most, except that a refused script explains the errors it causes, and a dead page all others. */
+internal fun errorToShow(shown: LiveVisualRuntimeError?, next: LiveVisualRuntimeError, stopped: String): LiveVisualRuntimeError = when {
+    shown == null || next.message == stopped -> next
+    shown.message == stopped || shown.kind == LiveVisualErrorKind.SCRIPT -> shown
+    next.kind == LiveVisualErrorKind.SCRIPT -> next
+    else -> shown
 }
 
 @StringRes

@@ -50,6 +50,7 @@ import si.goat.mobile.features.richcontent.livehtml.buildLiveVisualBootstrapShel
 import si.goat.mobile.features.richcontent.livehtml.createGoatVizThemePayload
 import si.goat.mobile.features.richcontent.livehtml.exceedsLiveVisualLimit
 import si.goat.mobile.features.richcontent.livehtml.extractHtmlRenderVisualFragment
+import si.goat.mobile.features.richcontent.livehtml.isHtmlPage
 import si.goat.mobile.features.richcontent.livehtml.loadOfflineChartRuntimeAsset
 import si.goat.mobile.features.richcontent.livehtml.mobileHtmlRenderTheme
 import si.goat.mobile.features.richcontent.livehtml.needsChartRuntime
@@ -246,8 +247,10 @@ internal fun artifactVisualHtml(kind: String, text: String): String {
 }
 
 /** What the viewer shows for an html or svg artifact, or null when it is over [ARTIFACT_PREVIEW_MAX_BYTES]. */
-internal fun artifactPreviewHtml(kind: String, text: String): String? {
+internal fun artifactPreview(kind: String, text: String): ArtifactFullBody.Page? {
     // An SVG goes into the shell as it is. The page around it in [sandboxDocument] is dropped there.
     val html = if (kind == "svg") text else artifactVisualHtml(kind, text)
-    return html.takeUnless { exceedsLiveVisualLimit(it, ARTIFACT_PREVIEW_MAX_BYTES) }
+    if (exceedsLiveVisualLimit(html, ARTIFACT_PREVIEW_MAX_BYTES)) return null
+    // What GOAT had put a frame around was made for its styles, also when it is a whole page.
+    return ArtifactFullBody.Page(html, asWritten = kind == "html" && html == text && isHtmlPage(html))
 }

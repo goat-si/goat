@@ -544,6 +544,7 @@ private fun ScopedArtifactViewer(
                             state = state,
                             writable = writable,
                             connected = connected,
+                            machineLabel = args.machineLabel,
                             onSelectVersion = { controller.selectVersion(it, connected = connected) },
                             onTogglePin = { v, pin -> controller.togglePin(v, pin) },
                             onRestoreVersion = { controller.performRestore(it, connected = connected) },

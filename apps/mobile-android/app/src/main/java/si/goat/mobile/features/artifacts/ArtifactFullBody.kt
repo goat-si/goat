@@ -16,7 +16,8 @@ import si.goat.mobile.features.richcontent.livehtml.LongSourceText
 /** What takes all the space between the viewer's two bars and scrolls by itself. */
 internal sealed interface ArtifactFullBody {
     data object Opening : ArtifactFullBody
-    data class Page(val html: String) : ArtifactFullBody
+    /** With [asWritten] the html is a page of its own. Otherwise it needs GOAT's styles. */
+    data class Page(val html: String, val asWritten: Boolean) : ArtifactFullBody
     data class Source(val text: String) : ArtifactFullBody
 }
 
@@ -26,7 +27,7 @@ internal fun artifactFullBody(kind: String, mode: ArtifactViewerKind, showSource
     return when {
         text is ArtifactTextState.Ready && source -> text.text.takeIf { it.length > LONG_SOURCE_CHARS }?.let(ArtifactFullBody::Source)
         source || mode != ArtifactViewerKind.SANDBOXED_HTML -> null
-        text is ArtifactTextState.Ready -> artifactPreviewHtml(kind, text.text)?.let(ArtifactFullBody::Page)
+        text is ArtifactTextState.Ready -> artifactPreview(kind, text.text)
         text is ArtifactTextState.Loading -> ArtifactFullBody.Opening
         else -> null
     }
@@ -57,7 +58,8 @@ internal fun ArtifactFullBodyView(body: ArtifactFullBody, versionId: String, tit
         ArtifactFullBody.Opening -> Box(modifier, contentAlignment = Alignment.Center) {
             CircularProgressIndicator(color = GoatTheme.colors.foreground, strokeWidth = 2.dp, modifier = Modifier.size(28.dp))
         }
-        is ArtifactFullBody.Page -> LiveVisualDocument(id = "artifact:$versionId", html = body.html, title = title, modifier = modifier)
+        is ArtifactFullBody.Page ->
+            LiveVisualDocument(id = "artifact:$versionId", html = body.html, page = body.asWritten, title = title, modifier = modifier)
         is ArtifactFullBody.Source -> LongSourceText(body.text, modifier)
     }
 }
