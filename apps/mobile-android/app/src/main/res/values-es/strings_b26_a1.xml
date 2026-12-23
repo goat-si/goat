@@ -33,4 +33,6 @@
     <string name="b26_live_no_history">Aún no se ha usado el ordenador en este hilo.</string>
     <string name="b26_device_input_needs_stream">Ahora los toques y botones no llegan a este dispositivo.</string>
     <string name="b26_device_no_picture">Aún no hay imagen del dispositivo.</string>
+    <string name="b26_device_unsupported">El GOAT de este ordenador aún no puede hacer eso desde un teléfono. Actualízalo o usa el dispositivo allí.</string>
+    <string name="b26_device_list_failed">No se pudieron cargar los dispositivos.</string>
 </resources>

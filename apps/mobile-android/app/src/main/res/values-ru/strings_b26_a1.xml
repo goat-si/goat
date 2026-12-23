@@ -33,4 +33,6 @@
     <string name="b26_live_no_history">В этой ветке компьютер ещё не использовался.</string>
     <string name="b26_device_input_needs_stream">Касания и кнопки сейчас не доходят до этого устройства.</string>
     <string name="b26_device_no_picture">Изображения с устройства пока нет.</string>
+    <string name="b26_device_unsupported">GOAT на этом компьютере пока не поддерживает это с телефона. Обновите его или используйте устройство там.</string>
+    <string name="b26_device_list_failed">Не удалось загрузить устройства.</string>
 </resources>

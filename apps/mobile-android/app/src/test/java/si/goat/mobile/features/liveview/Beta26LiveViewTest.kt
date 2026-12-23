@@ -21,6 +21,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import si.goat.mobile.features.liveview.overlay.Wave11FText
 import si.goat.mobile.Beta22TestScreen
 import si.goat.mobile.R
 import si.goat.mobile.core.models.GoatCoreClient
@@ -173,6 +174,39 @@ class Beta26LiveViewTest {
         assertNotNull(vm.uiState.value.errorMessage)
     }
 
+    @Test
+    fun deviceProblemsAreSaidInThePersonsLanguage() = phone { computers, vm ->
+        runCurrent()
+        assertEquals("no picture", Wave11FText.Res(R.string.b26_device_no_picture), vm.uiState.value.errorMessage)
+        for ((answer, text) in listOf(
+            CoreValueResult.Failure("Host is not connected.", isUnavailable = true) to R.string.b26_live_unreachable,
+            CoreValueResult.Failure("not over the tunnel", isUnavailable = true, errorCode = DEVICE_ROUTE_MISSING) to R.string.b26_device_unsupported,
+            CoreValueResult.Failure("Device request failed (HTTP 500).") to R.string.w11f_device_could_not_send_action,
+        )) {
+            computers.postAnswer = { answer }
+            vm.shutdown()
+            assertEquals(answer.message, Wave11FText.Res(text), vm.uiState.value.errorMessage)
+        }
+    }
+
+    @Test
+    fun theHistoryOfComputerUseHasNoEnglishOfItsOwn() {
+        val korean = java.util.Locale.KOREAN
+        val screen = Beta22TestScreen {
+            val config = android.content.res.Configuration(androidx.compose.ui.platform.LocalConfiguration.current).apply { setLocale(korean) }
+            androidx.compose.runtime.CompositionLocalProvider(
+                androidx.compose.ui.platform.LocalContext provides androidx.compose.ui.platform.LocalContext.current.createConfigurationContext(config),
+                androidx.compose.ui.platform.LocalConfiguration provides config,
+            ) { GoatNativeTheme { si.goat.mobile.features.liveview.overlay.Wave11FComputerUseHistoryDialog(emptyList(), onDismiss = {}) } }
+        }
+        try {
+            screen.settle()
+            assertTrue("${screen.texts()}", screen.texts().isNotEmpty() && screen.texts().none { text -> text.any { it in 'a'..'z' } })
+        } finally {
+            screen.close()
+        }
+    }
+
     private fun phone(body: suspend TestScope.(Computers, DevicePreviewViewModel) -> Unit) = devices { computers, source ->
         computers.open["a"] = mutableListOf("Pixel")
         val vm = DevicePreviewViewModel(client = source.clientOf("a::t"), threadId = "a::t")
@@ -192,7 +226,7 @@ class Beta26LiveViewTest {
         val open = listOf(source.connect("a::t", vm), source.watchDevices("a::t"))
         try {
             advanceTimeBy(1_000L)
-            assertNotNull("the screen says so, with Retry", vm.uiState.value.loadError)
+            assertEquals("the screen says so, with Retry", Wave11FText.Res(R.string.b26_live_unreachable), vm.uiState.value.loadError)
             // The first quiet try fails as well.
             advanceTimeBy(7_000L)
             computers.open["a"] = mutableListOf("Pixel")

@@ -3395,7 +3395,7 @@ class Wave11FNavigatorRegistrationTest {
         }
         val device = object : si.goat.mobile.features.liveview.devicepreview.DevicePreviewSource {
             override val devices = kotlinx.coroutines.flow.MutableStateFlow<List<DevicePreview>?>(null)
-            override val loadError = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+            override val loadError = kotlinx.coroutines.flow.MutableStateFlow<si.goat.mobile.features.liveview.overlay.Wave11FText?>(null)
             override val hostState = kotlinx.coroutines.flow.MutableStateFlow(
                 si.goat.mobile.features.liveview.devicepreview.DevicePreviewHostState(),
             )

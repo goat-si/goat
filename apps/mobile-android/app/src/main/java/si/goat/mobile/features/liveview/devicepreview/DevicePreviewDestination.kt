@@ -14,6 +14,7 @@ import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.flow.StateFlow
+import si.goat.mobile.features.liveview.overlay.Wave11FText
 import si.goat.mobile.navigation.GoatStackEntry
 
 /**
@@ -25,14 +26,14 @@ import si.goat.mobile.navigation.GoatStackEntry
 interface DevicePreviewSource {
     val devices: StateFlow<List<DevicePreview>?>
     /** The device-list load failure to show with Retry, or null. */
-    val loadError: StateFlow<String?>
+    val loadError: StateFlow<Wave11FText?>
     /** Host capabilities, tool inspection results, and per-host statuses (RN `DeviceServiceState`). */
     val hostState: StateFlow<DevicePreviewHostState>
     val client: DevicePreviewClient
 
     /** The same for the computer of [threadId] only. A source with a single computer has nothing to tell apart. */
     fun devicesOf(threadId: String): StateFlow<List<DevicePreview>?> = devices
-    fun loadErrorOf(threadId: String): StateFlow<String?> = loadError
+    fun loadErrorOf(threadId: String): StateFlow<Wave11FText?> = loadError
     fun hostStateOf(threadId: String): StateFlow<DevicePreviewHostState> = hostState
     fun clientOf(threadId: String): DevicePreviewClient = client
 

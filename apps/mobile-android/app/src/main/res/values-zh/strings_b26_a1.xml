@@ -33,4 +33,6 @@
     <string name="b26_live_no_history">此会话中还没有使用电脑的记录。</string>
     <string name="b26_device_input_needs_stream">现在触摸和按键无法传到此设备。</string>
     <string name="b26_device_no_picture">尚未收到设备画面。</string>
+    <string name="b26_device_unsupported">这台电脑上的 GOAT 还不支持从手机执行此操作。请更新它，或在那台电脑上使用设备。</string>
+    <string name="b26_device_list_failed">无法加载设备。</string>
 </resources>

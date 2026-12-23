@@ -33,4 +33,6 @@
     <string name="b26_live_no_history">O computador ainda não foi usado nesta conversa.</string>
     <string name="b26_device_input_needs_stream">Toques e botões não chegam a este dispositivo agora.</string>
     <string name="b26_device_no_picture">Ainda não há imagem do dispositivo.</string>
+    <string name="b26_device_unsupported">O GOAT deste computador ainda não permite isso pelo celular. Atualize-o ou use o dispositivo lá.</string>
+    <string name="b26_device_list_failed">Não foi possível carregar os dispositivos.</string>
 </resources>

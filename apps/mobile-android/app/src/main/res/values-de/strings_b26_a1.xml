@@ -33,4 +33,6 @@
     <string name="b26_live_no_history">In diesem Thread wurde noch kein Computer gesteuert.</string>
     <string name="b26_device_input_needs_stream">Berührungen und Tasten erreichen dieses Gerät gerade nicht.</string>
     <string name="b26_device_no_picture">Noch kein Bild vom Gerät.</string>
+    <string name="b26_device_unsupported">GOAT auf diesem Computer kann das für ein Handy noch nicht. Aktualisiere es oder nutze das Gerät dort.</string>
+    <string name="b26_device_list_failed">Die Geräte konnten nicht geladen werden.</string>
 </resources>

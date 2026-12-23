@@ -308,7 +308,7 @@ fun Wave11FComputerUseHistoryDialog(
                 onClick = onDismiss,
                 modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
             ) {
-                Text("Close", color = colors.foreground)
+                Text(stringResource(R.string.action_close), color = colors.foreground)
             }
         },
     )

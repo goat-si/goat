@@ -33,4 +33,6 @@
     <string name="b26_live_no_history">L’ordinateur n’a pas encore été utilisé dans ce fil.</string>
     <string name="b26_device_input_needs_stream">Les touchers et les boutons n’atteignent pas cet appareil pour le moment.</string>
     <string name="b26_device_no_picture">Pas encore d’image de l’appareil.</string>
+    <string name="b26_device_unsupported">Le GOAT de cet ordinateur ne le permet pas encore depuis un téléphone. Mettez-le à jour ou utilisez l’appareil là-bas.</string>
+    <string name="b26_device_list_failed">Impossible de charger les appareils.</string>
 </resources>
