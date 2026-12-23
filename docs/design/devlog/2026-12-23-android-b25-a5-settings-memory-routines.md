@@ -60,7 +60,20 @@ so the test was shown to fail with that fix taken out again.
 
 ## Proofs
 
-Full counts are recorded with the final commit.
+Code commit 51711e65a9 on JDK 17, compile SDK 36. Only this file changed after it.
+
+- Red first: 13 tests failed on the unchanged app. For fixes that needed new code, taking them out again made 11 tests fail. Five more tests failed on
+  a57af1695d before the review findings were fixed.
+- Beta25SettingsMemoryRoutinesTest and Beta25SettingsScreensTest: 40 passed.
+- Full previewDebug run: unit task 4037 tests, 0 failed, 13 skipped. Compose task 658 tests, 0 failed, 1 skipped.
+- Contact sheets: 115 tests, 10 failed. The same 10 failed on a609bec603 on the same machine, on thread, pull request, library and navigation screens:
+  DemoContactSheetTest, RichContentEvidenceTest, ThreadScreenEvidenceTest (4), ThreadsListB1RenderTest, ThreadsRenderTest,
+  ThreadsRosterAndEmptyRenderTest and WorkspaceNavigationRobolectricTest. In a repeat on 51711e65a9 ThreadsListB1RenderTest passed and
+  RichContentEvidenceTest stopped at another step, so at least these two vary between runs. The cause was not found.
+- Native Android ratchets 0 / 0 / 0. check-discipline: 0 findings.
+- C-Gate review by Claude Opus 5.6 at high on a57af1695d: PASS, no P0 or P1, five P2 and six P3. Four P2 and one P3 are fixed in 51711e65a9, which was
+  not reviewed again, because a second round is only for a P0 or P1.
+- Headless pictures of the new controls were looked at, some in Light and some in Dark. They are not in the repository.
 
 ## Open
 
