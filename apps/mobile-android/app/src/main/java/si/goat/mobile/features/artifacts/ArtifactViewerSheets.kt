@@ -126,6 +126,8 @@ internal fun ArtifactMoreSheet(
     viewer: ArtifactViewerState,
     state: ArtifactsUiState,
     writable: Boolean,
+    canEdit: Boolean,
+    onEditText: () -> Unit,
     onOpenRename: () -> Unit,
     onRenameValueChange: (String) -> Unit,
     onSaveRename: () -> Unit,
@@ -190,6 +192,11 @@ internal fun ArtifactMoreSheet(
                 }
             }
             else -> {
+                SheetActionRow(
+                    label = stringResource(R.string.b25_a4_art_edit),
+                    enabled = writable && canEdit && !state.actionBusy,
+                    onClick = onEditText,
+                )
                 SheetActionRow(
                     label = stringResource(R.string.artifacts_rename),
                     enabled = writable && !state.actionBusy,

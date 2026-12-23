@@ -43,7 +43,9 @@ internal fun TerminalSurface(
     /** Answers to questions the program asks its terminal, such as the cursor's position. */
     onReply: (String) -> Unit,
     onGridMeasured: (cols: Int, rows: Int) -> Unit,
-    onOpenLink: (String) -> Unit,
+    onOpenLink: (TerminalOpenableLink) -> Unit,
+    /** Text a program copies (OSC 52). */
+    onCopy: (String) -> Unit,
     onRequestKeyboard: (() -> Unit)?,
     controller: TerminalSurfaceController,
     modifier: Modifier = Modifier,
@@ -53,16 +55,15 @@ internal fun TerminalSurface(
     val reply by rememberUpdatedState(onReply)
     val gridMeasured by rememberUpdatedState(onGridMeasured)
     val openLink by rememberUpdatedState(onOpenLink)
+    val copy by rememberUpdatedState(onCopy)
     val requestKeyboard by rememberUpdatedState(onRequestKeyboard)
 
     val view = remember(output, context) {
         createTerminalView(context).apply {
             onInput = { payload -> (payload["data"] as? String)?.let { reply(it) } }
             onResize = { size -> gridMeasured(size["cols"] as Int, size["rows"] as Int) }
-            onTap = { line, index ->
-                val link = findTerminalLinks(line).firstOrNull { index in it.start until it.end }
-                if (link != null) openLink(link.url) else requestKeyboard?.invoke()
-            }
+            onTap = { tap -> tap.openableLink()?.let(openLink) ?: requestKeyboard?.invoke() }
+            onClipboardWrite = { text -> copy(text) }
         }
     }
     DisposableEffect(view) {

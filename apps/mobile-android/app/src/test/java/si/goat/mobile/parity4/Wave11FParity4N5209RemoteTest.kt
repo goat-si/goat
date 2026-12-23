@@ -123,7 +123,7 @@ class Wave11FParity4N5209RemoteTest {
     ).associate { it.value to it.reason }
 
     /** Key names, JSON fields and host error codes only. Its UI slots are still checked. */
-    private val wireCodecFiles = setOf("DevicePreviewLiveInput.kt")
+    private val wireCodecFiles = setOf("DevicePreviewLiveInput.kt", "RemoteBrowserKey.kt")
 
     private val uiSlotPatterns = listOf(
         Regex("""\bText\s*\([^)]*""""),

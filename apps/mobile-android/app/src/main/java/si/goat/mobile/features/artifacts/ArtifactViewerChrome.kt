@@ -1,5 +1,6 @@
 package si.goat.mobile.features.artifacts
 
+import si.goat.mobile.features.richcontent.mermaid.MermaidCodeBlock
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -387,7 +388,7 @@ internal fun ArtifactViewerBody(
                         ArtifactViewerKind.SANDBOXED_HTML -> {
                             LiveVisualCard(
                                 id = "artifact:$versionId",
-                                html = sandboxDocument(viewer.artifact.kind, textState.text),
+                                html = artifactVisualHtml(viewer.artifact.kind, textState.text),
                                 isFinal = true,
                                 mode = LiveVisualMode.WIDE,
                                 title = viewer.artifact.title,
@@ -406,6 +407,7 @@ internal fun ArtifactViewerBody(
                                 visualScopeId = "artifact:$versionId",
                             )
                         }
+                        ArtifactViewerKind.MERMAID -> MermaidCodeBlock(code = textState.text)
                         ArtifactViewerKind.SOURCE -> {
                             ArtifactSourceText(
                                 text = textState.text,
@@ -419,8 +421,8 @@ internal fun ArtifactViewerBody(
         }
     }
 
-    // Unwrap self-framed renderers (NativeChartCard and LiveVisualCard) to avoid card-in-card (PHIL-01).
-    val isSelfFramed = (mode == ArtifactViewerKind.CHART || mode == ArtifactViewerKind.SANDBOXED_HTML) &&
+    // Unwrap self-framed renderers (NativeChartCard, LiveVisualCard and MermaidCodeBlock) to avoid card-in-card (PHIL-01).
+    val isSelfFramed = (mode == ArtifactViewerKind.CHART || mode == ArtifactViewerKind.SANDBOXED_HTML || mode == ArtifactViewerKind.MERMAID) &&
         !showSource &&
         viewer.text is ArtifactTextState.Ready
     if (isSelfFramed) {

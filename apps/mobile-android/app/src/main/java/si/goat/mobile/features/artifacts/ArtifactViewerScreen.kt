@@ -83,6 +83,19 @@ fun ArtifactViewerScreen(
         return
     }
 
+    ArtifactDrafts.goneText(args.environmentId, args.artifactId)?.let { text ->
+        val leave: () -> Unit = {
+            ArtifactDrafts.forget(args.environmentId, args.artifactId)
+            navigator.goBack()
+        }
+        ArtifactViewerPlaceholder(
+            title = stringResource(R.string.artifacts_default_title),
+            subtitle = args.machineLabel,
+            onBack = { navigator.goBack() },
+        ) { GoneArtifactText(text, onDiscard = leave) }
+        return
+    }
+
     when (val cacheState = rememberArtifactCache(host, args.environmentId)) {
         ArtifactCacheState.Denied -> {
             ArtifactViewerPlaceholder(
@@ -159,6 +172,7 @@ internal suspend fun loadInitialArtifact(
     when (result) {
         is HostCallResult.Success -> onArtifact(result.value.artifact)
         is HostCallResult.Failure -> {
+            if (result.error.isDenied || result.error.isNotFound) ArtifactDrafts.markGone(args.environmentId, args.artifactId)
             if (result.error.isDenied) withContext(Dispatchers.IO) { cache.clear() }
             onStatus(InitialLoadStatus.FAILED)
         }
@@ -304,7 +318,7 @@ private fun ScopedArtifactViewer(
             hasInitialArtifact = true,
             initialActions = args.showActions,
             onArtifactChange = { onTitleChange(it.title) },
-        )
+        ).apply { resumeDraft(initialArtifact.artifactId) }
     }
 
     DisposableEffect(controller) {
@@ -333,7 +347,8 @@ private fun ScopedArtifactViewer(
 
             controller.applyLiveInvalidation(event)
 
-            if (event.deleted && event.artifact.artifactId == initialArtifact.artifactId) {
+            val unsaved = ArtifactDrafts.goneText(args.environmentId, initialArtifact.artifactId) != null
+            if (event.deleted && event.artifact.artifactId == initialArtifact.artifactId && !unsaved) {
                 ArtifactNoticeStore.setNotice(strings.deletedNotice())
                 onBack()
             } else if (
@@ -366,7 +381,8 @@ private fun ScopedArtifactViewer(
     val viewer = state.viewer
 
     BackHandler(enabled = true) {
-        if (state.sheet != null) controller.closeSheet()
+        if (state.draft != null) controller.leaveEdit()
+        else if (state.sheet != null) controller.closeSheet()
         else controller.closeViewer(onBack)
     }
 
@@ -396,7 +412,7 @@ private fun ScopedArtifactViewer(
             ArtifactViewerTopBar(
                 title = headerTitle,
                 subtitle = args.machineLabel,
-                onBack = { controller.closeViewer(onBack) },
+                onBack = { if (state.draft != null) controller.leaveEdit() else controller.closeViewer(onBack) },
             )
 
             if (viewer == null) {
@@ -417,6 +433,8 @@ private fun ScopedArtifactViewer(
                         color = colors.foregroundMuted,
                     )
                 }
+            } else if (state.draft != null) {
+                state.draft?.let { ArtifactEditor(it, controller, connected, Modifier.weight(1f)) }
             } else {
                 Column(
                     modifier = Modifier
@@ -494,6 +512,8 @@ private fun ScopedArtifactViewer(
                             viewer = viewer,
                             state = state,
                             writable = writable,
+                            canEdit = controller.canEditText(state),
+                            onEditText = controller::startEdit,
                             onOpenRename = controller::openRename,
                             onRenameValueChange = controller::setRenameValue,
                             onSaveRename = controller::performRename,

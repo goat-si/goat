@@ -90,6 +90,10 @@ class ArtifactsController(
     internal fun currentOpenSeq(): Int = openSeq
     internal fun bumpReadSeq(): Int = ++readSeq
 
+    internal fun launch(block: suspend () -> Unit) {
+        scope.launch(dispatcher) { block() }
+    }
+
     fun dispose() {
         openSeq += 1
         readSeq += 1
@@ -158,7 +162,7 @@ class ArtifactsController(
         selectedVersion = null
         // An action still in flight belongs to the closed artifact; its late answer no longer touches this state.
         mutableState.update {
-            it.copy(viewer = null, sheet = null, renameOpen = false, confirmDelete = false, actionBusy = false, actionError = null)
+            it.copy(viewer = null, draft = null, sheet = null, renameOpen = false, confirmDelete = false, actionBusy = false, actionError = null)
         }
         onBack?.invoke()
     }
@@ -281,6 +285,7 @@ class ArtifactsController(
             if (!cache.current()) return@launch
             val id = event.artifact.artifactId
             if (event.deleted) {
+                ArtifactDrafts.markGone(environmentId, id)
                 withCacheIo { cache.remove(id) }
                 if (!cache.current()) return@launch
                 val viewerDeleted = mutableState.value.viewer?.artifact?.artifactId == id
@@ -300,6 +305,7 @@ class ArtifactsController(
                     prev.copy(
                         list = nextList,
                         viewer = if (isCurrentlyViewed) null else prev.viewer,
+                        draft = if (isCurrentlyViewed) null else prev.draft,
                         sheet = if (isCurrentlyViewed) null else prev.sheet,
                         renameOpen = if (isCurrentlyViewed) false else prev.renameOpen,
                         confirmDelete = if (isCurrentlyViewed) false else prev.confirmDelete,
@@ -373,12 +379,14 @@ class ArtifactsController(
     internal suspend fun stopOnDenial(result: HostCallResult<*>): Boolean {
         if (!cache.current()) return true
         if (result !is HostCallResult.Failure || !result.error.isDenied) return false
+        mutableState.value.draft?.let { ArtifactDrafts.markGone(environmentId, it.artifactId) }
         openSeq += 1
         readSeq += 1
         listSeq += 1
         mutableState.update {
             it.copy(
                 viewer = null,
+                draft = null,
                 sheet = null,
                 renameOpen = false,
                 confirmDelete = false,
@@ -411,6 +419,7 @@ class ArtifactsController(
 
     private suspend fun stopOnMissing(result: HostCallResult<*>, artifactId: String): Boolean {
         if (result !is HostCallResult.Failure || !result.error.isNotFound) return false
+        ArtifactDrafts.markGone(environmentId, artifactId)
         openSeq += 1
         readSeq += 1
         listSeq += 1
@@ -424,6 +433,7 @@ class ArtifactsController(
             val matchesViewer = prev.viewer?.artifact?.artifactId == artifactId
             prev.copy(
                 viewer = if (matchesViewer) null else prev.viewer,
+                draft = if (matchesViewer) null else prev.draft,
                 sheet = if (matchesViewer) null else prev.sheet,
                 renameOpen = if (matchesViewer) false else prev.renameOpen,
                 confirmDelete = if (matchesViewer) false else prev.confirmDelete,
