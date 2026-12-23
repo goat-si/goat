@@ -2624,6 +2624,8 @@ const __target = (binding, note, owner, extraProps = {}) => {
         reload_tab: 'reload_tab',
         waitFor: 'wait_for',
         wait_for: 'wait_for',
+        domSettle: 'dom_settle',
+        dom_settle: 'dom_settle',
         verify: 'verify_state',
         verifyState: 'verify_state',
         verify_state: 'verify_state',

@@ -749,6 +749,7 @@ pub(crate) async fn run(
                     (Instant::now() + std::time::Duration::from_millis(ms)).min(handle.deadline)
                 })
                 .unwrap_or(handle.deadline);
+            let mut retry = super::ops::ActionabilityRetry::default();
             // If `checked` is requested, verify checkable state (and skip click if already matching).
             if let Some(want) = want_checked {
                 if matches!(target, Target::Point(..) | Target::ScreenshotPoint(..)) {
@@ -762,9 +763,7 @@ pub(crate) async fn run(
                                 && is_field_mismatch(&o)
                                 && Instant::now() < wait_until =>
                         {
-                            let delay = std::time::Duration::from_millis(50)
-                                .min(wait_until.saturating_duration_since(Instant::now()));
-                            tokio::time::sleep(delay).await;
+                            retry.pause(wait_until).await;
                         }
                         Err(o) => return o,
                     }
@@ -801,9 +800,7 @@ pub(crate) async fn run(
                             && is_field_mismatch(&o)
                             && Instant::now() < wait_until =>
                     {
-                        let delay = std::time::Duration::from_millis(50)
-                            .min(wait_until.saturating_duration_since(Instant::now()));
-                        tokio::time::sleep(delay).await;
+                        retry.pause(wait_until).await;
                     }
                     Err(o) => return o,
                 }
@@ -834,6 +831,7 @@ pub(crate) async fn run(
                     (Instant::now() + std::time::Duration::from_millis(ms)).min(handle.deadline)
                 })
                 .unwrap_or(handle.deadline);
+            let mut retry = super::ops::ActionabilityRetry::default();
             let Landing { on, x, y } = loop {
                 match resolve_point(handle, &target, &mut effect).await {
                     Ok(p) => break p,
@@ -843,9 +841,7 @@ pub(crate) async fn run(
                             && is_field_mismatch(&o)
                             && Instant::now() < wait_until =>
                     {
-                        let delay = std::time::Duration::from_millis(50)
-                            .min(wait_until.saturating_duration_since(Instant::now()));
-                        tokio::time::sleep(delay).await;
+                        retry.pause(wait_until).await;
                     }
                     Err(o) => return o,
                 }

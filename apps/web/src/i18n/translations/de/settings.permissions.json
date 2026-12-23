@@ -3,6 +3,7 @@
   "settings.permissions.computerUseLink.description": "Freigabestatus des Helfers, Schritte zur Fehlerbehebung und App-Freigaben pro Unterhaltung prüfen.",
   "settings.permissions.computerUseLink.open": "Computersteuerung öffnen",
   "settings.permissions.computerUseLink.title": "Helfer der Computersteuerung & erlaubte Apps",
+  "settings.permissions.copyFailed": "Kopieren fehlgeschlagen. Markiere den Text und kopiere ihn selbst.",
   "settings.permissions.disabled": "Die Computersteuerung ist auf diesem Host ausgeschaltet. Schalte sie unter Einstellungen › Computersteuerung wieder ein.",
   "settings.permissions.grant.granted": "Erteilt",
   "settings.permissions.grant.missing": "Nicht erteilt",

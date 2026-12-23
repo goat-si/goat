@@ -19,6 +19,7 @@ export const PAGE_SCRIPT_FILES = [
   "center_by_id.js",
   "clear_session_storage.js",
   "collect_redaction.js",
+  "dom_settle.js",
   "file_input_by_id.js",
   "observe.js",
   "page_wait.js",
@@ -85,6 +86,6 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       }
       process.exit(1);
     }
-    console.log(`sync-direct-cdp-js: ok (${PAGE_SCRIPT_FILES.length}/14 scripts byte-identical)`);
+    console.log(`sync-direct-cdp-js: ok (${PAGE_SCRIPT_FILES.length}/${PAGE_SCRIPT_FILES.length} scripts byte-identical)`);
   }
 }

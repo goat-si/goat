@@ -2,7 +2,8 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it } from "vitest";
-import { getSidebarRowLayout, setSidebarRowLayout, updateGeneralClientSettings, useGeneralClientSettings, V1I18n } from "../../surfaces.ts";
+import { getSidebarRowLayout, setSidebarRowLayout, V1I18n } from "../../surfaces.ts";
+import { updateGeneralClientSettings, useGeneralClientSettings } from "../../surfaces.settings.ts";
 import { GeneralSidebarSection } from "./GeneralSidebarSection.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;

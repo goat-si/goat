@@ -2243,6 +2243,7 @@ dependencies = [
  "goat2-host-channels",
  "goat2-host-core",
  "goat2-host-forge",
+ "goat2-host-gateway",
  "goat2-host-kit",
  "goat2-host-memory",
  "goat2-host-peer",
@@ -2705,6 +2706,7 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]

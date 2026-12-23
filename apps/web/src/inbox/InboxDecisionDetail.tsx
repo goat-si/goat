@@ -15,6 +15,7 @@ import {
   useOptionalHostNow,
 } from "../host/HostProvider.tsx";
 import type { HostClient } from "../host/client.ts";
+import { isOwnerOnlyRequestId } from "@goat2/client/inbox-requests";
 import { cardProjectLabel } from "@goat2/contracts-rs";
 import { effectiveThreadCwd } from "../host/threadCwd.ts";
 import { setActiveInboxThreadId } from "./inboxSelection.ts";
@@ -32,7 +33,6 @@ import {
   buildInboxEntries,
   decisionAge,
   extractDecisionView,
-  isOwnerMachineOnlyRequest,
   itemKindLabel,
   liveRequestForItem,
   nextSelectionAfterResolve,
@@ -160,7 +160,7 @@ function SelectedItemDetail({
   if (liveOpen !== null && liveOpen.requestId !== shownRequestId) setShownRequestId(liveOpen.requestId);
   const error = failure?.requestId === requestId ? failure.message : null;
   // The other machine refuses this answer from anywhere but its own app: show what it asks, with no live controls.
-  const ownerOnlyMachine = machineName !== null && isOwnerMachineOnlyRequest(requestId) ? machineName : null;
+  const ownerOnlyMachine = machineName !== null && isOwnerOnlyRequestId(requestId) ? machineName : null;
 
   const effectiveDock =
     live.openDock ??

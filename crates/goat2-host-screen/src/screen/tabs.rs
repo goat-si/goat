@@ -22,7 +22,7 @@ use goat2_contracts::screen_relay::{
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use tokio::time::Instant;
 
 pub(in crate::screen) mod agent_url;
@@ -111,7 +111,8 @@ const RELAY_TIMEOUT_GRACE: std::time::Duration = std::time::Duration::from_milli
 struct StoredTabObservationRow {
     index: usize,
     key: (Option<String>, u64),
-    rendered_body: String,
+    /// Where the row's body is in the snapshot's text.
+    body: std::ops::Range<usize>,
     metadata_sig: String,
 }
 
@@ -126,9 +127,17 @@ struct StoredTabObservation {
     scope: Option<String>,
     frames: BTreeSet<Option<String>>,
     frame_list: Option<Value>,
+    /// The numbered rows, one per line. Shared, so keeping or copying a snapshot copies no row.
+    text: Arc<String>,
     rows: Vec<StoredTabObservationRow>,
     next_index: usize,
     truncated: bool,
+}
+
+impl StoredTabObservation {
+    fn body(&self, row: &StoredTabObservationRow) -> &str {
+        &self.text[row.body.clone()]
+    }
 }
 
 /// A tab targetRef the host minted for an open or select, and the desktop tab it names.
@@ -732,6 +741,7 @@ async fn call_single_step(
                 | TabMethod::WsFrames
                 | TabMethod::Analyze
                 | TabMethod::WaitForFunction
+                | TabMethod::DomSettle
                 | TabMethod::Pdf
                 | TabMethod::ExportHar
                 | TabMethod::Route
@@ -1072,7 +1082,8 @@ async fn call_single_step(
             });
             let observation::BuiltObservation {
                 shown: mut obs,
-                lines,
+                text,
+                rows,
                 full_elements,
                 mut snapshot,
             } = build_observation(
@@ -1171,7 +1182,7 @@ async fn call_single_step(
             if obs["mode"] == "diff"
                 && (json_byte_len(&obs) > max_obs_bytes || exceeds_snapshot_char_cap(&obs))
             {
-                // Fall back to full mode before truncating so `lines` matches `elements`.
+                // Fall back to full mode before truncating so the rows match `elements`.
                 obs["mode"] = json!("full");
                 if let Some(obj) = obs.as_object_mut() {
                     obj.remove("baseObservationId");
@@ -1179,14 +1190,14 @@ async fn call_single_step(
                     obj.remove("removedIndices");
                     obj.remove("elementOrder");
                 }
-                let full_text = lines.join("\n");
                 let prev_total = obs.get("totalChars").and_then(Value::as_u64).unwrap_or(0);
-                obs["totalChars"] = json!(prev_total.max(full_text.chars().count() as u64));
+                obs["totalChars"] = json!(prev_total.max(text.chars().count() as u64));
                 obs["elements"] = Value::Array(full_elements);
                 obs["resetReason"] = json!("budget");
-                obs["indexedText"] = json!(full_text);
+                obs["indexedText"] = json!(text.as_str());
             }
-            let whole_text_bytes = lines.iter().map(|l| l.len() + 1).sum::<usize>();
+            let lines: Vec<&str> = rows.iter().map(|row| &text[row.clone()]).collect();
+            let whole_text_bytes = if lines.is_empty() { 0 } else { text.len() + 1 };
             let _ = truncate_observation_to_fit(&mut obs, &lines, max_obs_bytes);
             let shown_bytes = obs["indexedText"].as_str().map_or(0, str::len);
             if shown_bytes + 1 < whole_text_bytes
@@ -1196,12 +1207,13 @@ async fn call_single_step(
                 keep_long_read(
                     &mut tabs.lock().unwrap_or_else(|e| e.into_inner()).long_reads,
                     id,
-                    lines.join("\n"),
+                    text.as_ref().clone(),
                 );
             }
             if obs["truncated"] == true {
                 snapshot.truncated = true;
                 snapshot.rows.clear();
+                snapshot.text = Arc::default();
             }
             if let Some(id) = minted_id.as_deref()
                 && let Some(stored) = tabs.lock().unwrap().tabs.get_mut(id)

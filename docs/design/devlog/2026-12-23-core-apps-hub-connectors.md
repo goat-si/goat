@@ -111,8 +111,8 @@ baseline. All are optional and absent on older hosts.
 
 | Snapshot field | Rule in the core |
 |---|---|
-| `googleAiTransfer` | Consent rule for the computer. Missing, unknown or `none` becomes `personal_plan_confirm`. `commercial_or_api_confirm` and `local_only` count only with `providerId` and `planTier`. `free_gemini_blocked` always stands |
-| `googleAiTransferPerBot` | Used when the query names a `botId`. A bot without an entry follows the computer. An entry that cannot be read becomes `personal_plan_confirm`, or `free_gemini_blocked` when the computer is blocked |
+| `googleAiTransfer` | Consent rule for the computer. Missing, unknown or `none` becomes `personal_plan_confirm`. `commercial_or_api_confirm` and `local_only` count only with `providerId` and `planTier`. `free_gemini_blocked` always stands, and so does any other policy that ends in `_blocked` |
+| `googleAiTransferPerBot` | Used when the query names a `botId`. A bot without an entry follows the computer. An entry that cannot be read becomes `personal_plan_confirm`, or `free_gemini_blocked` when the computer is blocked. All of them are returned, with `googleAiTransferUnlistedBot` for every other bot |
 | `googleAiTransferPerProvider` | Returned by key under the same rules. `googleAiTransferUnlistedProvider` is the rule for every other provider |
 | `canAttestPaidGeminiKey`, `paidGeminiKeyAttested` | The first is true only while the policy is `free_gemini_blocked`. Neither changes the policy |
 | `catalog[].managedOauthClient` | GOAT's own client signs the app in, so no setup is needed |
@@ -122,6 +122,8 @@ baseline. All are optional and absent on older hosts.
 
 `requiresGoogleAiTransferConsent` is true for the six Google Workspace apps in every state, and for a custom server that points
 at one of their hosts. `googleAiTransferPolicy` says which consent it is, and is `none` for every other app.
+
+Later changes to these rules are in [2026-12-23-core-b28-connectors-tabs-pen-fixes.md](./2026-12-23-core-b28-connectors-tabs-pen-fixes.md).
 
 ## Decisions
 

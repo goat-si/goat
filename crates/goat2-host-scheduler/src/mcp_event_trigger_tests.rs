@@ -394,13 +394,13 @@ fn routine_gate_skips_runs_in_progress_and_events_older_than_the_last_firing() {
     let mut ev = event("github", McpEventKind::Notification, json!({}));
     ev.at_ms = finished - 5_000;
     assert_eq!(
-        current_task_gate(&task, &TriggerEvent::Mcp(ev.clone())),
+        current_task_gate(&task, &TriggerEvent::Mcp(ev.clone()), finished),
         Ok(())
     );
 
     task.last_run_status = LastRunStatus::Running;
     assert_eq!(
-        current_task_gate(&task, &TriggerEvent::Mcp(ev.clone())),
+        current_task_gate(&task, &TriggerEvent::Mcp(ev.clone()), finished),
         Err(Some(SkipReason::RunInFlight))
     );
 
@@ -409,29 +409,29 @@ fn routine_gate_skips_runs_in_progress_and_events_older_than_the_last_firing() {
     assert_eq!(last_firing_finished_ms(&task), Some(finished));
     // Stamped while the last run was going (a spool line read late): never fires it again.
     assert_eq!(
-        current_task_gate(&task, &TriggerEvent::Mcp(ev.clone())),
+        current_task_gate(&task, &TriggerEvent::Mcp(ev.clone()), finished),
         Err(Some(SkipReason::PredatesLastFiring))
     );
     ev.at_ms = finished;
     assert_eq!(
-        current_task_gate(&task, &TriggerEvent::Mcp(ev.clone())),
+        current_task_gate(&task, &TriggerEvent::Mcp(ev.clone()), finished),
         Ok(())
     );
     ev.at_ms = finished + 1;
     assert_eq!(
-        current_task_gate(&task, &TriggerEvent::Mcp(ev.clone())),
+        current_task_gate(&task, &TriggerEvent::Mcp(ev.clone()), finished),
         Ok(())
     );
 
     task.enabled = false;
     assert_eq!(
-        current_task_gate(&task, &TriggerEvent::Mcp(ev.clone())),
+        current_task_gate(&task, &TriggerEvent::Mcp(ev.clone()), finished),
         Err(None)
     );
     task.enabled = true;
     task.schedule = schedule("gitlab", StoredMcpEventKind::Notification, None);
     assert_eq!(
-        current_task_gate(&task, &TriggerEvent::Mcp(ev.clone())),
+        current_task_gate(&task, &TriggerEvent::Mcp(ev.clone()), finished),
         Err(None)
     );
 }

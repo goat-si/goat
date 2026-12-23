@@ -6,7 +6,7 @@ import { createFaceEngine, FACE_RIG, FACE_STATES, faceSizeRule } from "../src/en
 import { hashSeed, Random } from "../src/engine/math.ts";
 import type { FaceMove, FaceRigId, FaceState } from "../src/engine/types.ts";
 import { SHAPES } from "../src/shapes.ts";
-import { contours } from "./raster.ts";
+import { contours, distanceInside } from "./raster.ts";
 
 const FRAME = 1000 / 60;
 const RIGS: readonly FaceRigId[] = ["goat", ...(Object.keys(SHAPES) as FaceRigId[])];
@@ -45,35 +45,23 @@ describe("eyes", () => {
     }
   });
 
-  it("never lie outside the head during a spin or a flip", () => {
+  it.each(RIGS)("never lie outside the head during a spin or a flip: %s", (rig) => {
     let folded = 0;
-    for (const rig of RIGS) {
-      for (const move of ["spin", "flip"] as const) {
-        const face = make("idle", rig);
-        face.play(move);
-        run(face, 1.4, () => {
-          const frame = { ...face.frame(), transform: [1, 0, 0, 1, 0, 0] as const };
-          const body = contours(frame, ["body"])[0]!;
-          for (const [x, y] of contours(frame, ["eyes"]).flat()) {
-            // Distance outside a polygon: 0 inside, else to the nearest edge.
-            let inside = false;
-            let near = Infinity;
-            body.forEach((a, i) => {
-              const b = body[(i + 1) % body.length]!;
-              if (a[1] > y !== b[1] > y && x < a[0] + ((b[0] - a[0]) * (y - a[1])) / (b[1] - a[1])) inside = !inside;
-              const dx = b[0] - a[0];
-              const dy = b[1] - a[1];
-              const share = Math.min(1, Math.max(0, ((x - a[0]) * dx + (y - a[1]) * dy) / (dx * dx + dy * dy || 1)));
-              near = Math.min(near, Math.hypot(x - a[0] - dx * share, y - a[1] - dy * share));
-            });
-            if (near < 0.001) folded++;
-            if (!inside) expect(near, rig + " " + move).toBeLessThan(0.05);
-          }
-        });
-      }
+    for (const move of ["spin", "flip"] as const) {
+      const face = make("idle", rig);
+      face.play(move);
+      run(face, 1.4, () => {
+        const frame = { ...face.frame(), transform: [1, 0, 0, 1, 0, 0] as const };
+        const body = contours(frame, ["body"])[0]!;
+        for (const point of contours(frame, ["eyes"]).flat()) {
+          const inside = distanceInside(body, point);
+          if (Math.abs(inside) < 0.001) folded++;
+          expect(inside, move).toBeGreaterThan(-0.05);
+        }
+      });
     }
     // The check is worth something only when eyes do reach the edge.
-    expect(folded).toBeGreaterThan(100);
+    expect(folded).toBeGreaterThan(50);
   });
 
   it("are gone while the head shows its back", () => {

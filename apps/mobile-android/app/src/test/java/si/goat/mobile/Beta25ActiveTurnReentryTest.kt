@@ -47,6 +47,7 @@ import si.goat.mobile.core.rpc.CutoverGatedGoatCoreClient
 import si.goat.mobile.core.rpc.FeedRowFactsStore
 import si.goat.mobile.core.rpc.FeedSubagentFacts
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
+import si.goat.mobile.core.rpc.LiveTurnWriter
 import si.goat.mobile.core.rpc.RPC_OUTCOME_UNKNOWN
 import si.goat.mobile.core.storage.CutoverPairedMachineRecord
 import si.goat.mobile.core.storage.CutoverPairedMachineStore
@@ -203,6 +204,7 @@ class Beta25ActiveTurnReentryTest : Beta22ThreadSteerSyncHarness() {
         assertEquals(listOf("Thinking"), client.rows().filterIsInstance<ThreadFeedRow.Thinking>().map { it.label })
         bridge.frame(append("rs-1", "**Reading** the ", 0, "reasoning_text"))
         bridge.frame(append("rs-1", "code", 16, "reasoning_text"))
+        advanceTimeBy(LiveTurnWriter.ROW_WINDOW_MS + 1)
         val row = client.now().items.first()
         assertEquals("rs-1" to "r1", row.id to row.runId)
         assertTrue(row.isReasoning)
@@ -212,6 +214,7 @@ class Beta25ActiveTurnReentryTest : Beta22ThreadSteerSyncHarness() {
         assertTrue(client.rows().any { it is ThreadFeedRow.WorkGroup && it.live })
         // Sent again as a whole, as after every new subscription.
         bridge.frame(append("rs-1", "Reading it all", 0, "reasoning_text", replace = true))
+        advanceTimeBy(LiveTurnWriter.ROW_WINDOW_MS + 1)
         assertEquals("Reading it all", client.now().items.first().toolCall?.outputPreview)
         assertEquals("It is no answer", "", client.runtime.streamingDeltaFlows[thread]?.value.orEmpty())
 

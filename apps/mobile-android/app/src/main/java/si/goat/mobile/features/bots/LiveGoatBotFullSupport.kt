@@ -21,7 +21,7 @@ import si.goat.mobile.features.bots.chat.GoatBotProactiveDraftChallenge
 import si.goat.mobile.features.bots.chat.GoatBotProactiveState
 import si.goat.mobile.features.bots.chat.GoatBotProposal
 import si.goat.mobile.features.bots.chat.GoatBotProposalStatus
-import si.goat.mobile.features.bots.chat.GoatBotReplySanitizer
+import si.goat.mobile.features.bots.chat.GoatBotReplyText
 import si.goat.mobile.features.bots.chat.GoatBotRoutine
 import si.goat.mobile.features.bots.chat.GoatBotRoutineSchedule
 import si.goat.mobile.features.bots.chat.GoatBotSessionCleared
@@ -263,10 +263,9 @@ internal object LiveGoatBotFullSupport {
                     val result = workResults.of(item, ts)
                     if (result != null) {
                         projected.add(GoatBotEntry.WorkResult(item.id, ts, listOf(result)))
-                    } else if (!GoatBotReplySanitizer.isSuppressedBotReply(item.body)) {
-                        val sanitized = GoatBotReplySanitizer.sanitizeBotAssistantText(item.body, streaming = false)
-                        if (sanitized.isNotBlank()) {
-                            projected.add(GoatBotEntry.Bot(item.id, sanitized, ts, tone = GoatBotBotTone.REPLY, proactive = item.source == "proactive"))
+                    } else {
+                        GoatBotReplyText.shown(item.body)?.let { shown ->
+                            projected.add(GoatBotEntry.Bot(item.id, shown, ts, tone = GoatBotBotTone.REPLY, proactive = item.source == "proactive"))
                         }
                     }
                     for (art in item.artifacts) {
@@ -452,9 +451,7 @@ internal object LiveGoatBotFullSupport {
             )
         }
         val streamingDelta = scopedKey?.let { runtime.streamingDeltaFlows[it]?.value }
-            ?.takeUnless(GoatBotReplySanitizer::couldBeSuppressedStreamingPrefix)
-            ?.let { GoatBotReplySanitizer.sanitizeBotAssistantText(it, streaming = true) }
-            ?.takeIf { it.isNotBlank() }
+            ?.let { GoatBotReplyText.shown(it, streaming = true) }
         val waiting = scopedKey?.let { LiveGoatBotOutbox.waiting(it, threadSnap) }.orEmpty()
         LiveGoatBotOutbox.project(projected, waiting, maxOf(lastTs + 1L, runtime.clockMs()))
         reconcileOptimisticMessages(projected, optimisticMessages)

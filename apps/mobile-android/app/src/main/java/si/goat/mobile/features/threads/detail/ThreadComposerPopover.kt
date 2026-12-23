@@ -35,7 +35,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -51,6 +50,7 @@ import si.goat.mobile.features.threads.agents.ComposerTriggerAction
 import si.goat.mobile.features.threads.agents.ComposerTriggerKind
 import si.goat.mobile.features.threads.agents.ComposerTriggerMenuLogic
 import si.goat.mobile.features.threads.agents.MentionKind
+import si.goat.mobile.features.threads.agents.composerMenuHeading
 import si.goat.mobile.features.threads.agents.ProviderSlashCommand
 import si.goat.mobile.features.threads.agents.SlashCommandContext
 import si.goat.mobile.features.threads.agents.TriggerCandidate
@@ -92,7 +92,6 @@ data class ComposerPopoverRow(
 data class ComposerPopoverSection(
     val title: String,
     val rows: List<ComposerPopoverRow>,
-    val titleRes: Int? = null,
 )
 
 data class ComposerPopoverState(
@@ -620,7 +619,7 @@ internal fun ThreadComposerPopover(
                         HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
                     }
                     PopoverSectionHeader(
-                        title = section.titleRes?.let { stringResource(it) } ?: section.title,
+                        title = section.title,
                         showDismiss = sectionIndex == 0,
                         onDismiss = onDismiss,
                     )
@@ -652,7 +651,7 @@ private fun PopoverSectionHeader(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            text = title.uppercase(Locale.ROOT),
+            text = composerMenuHeading(title).uppercase(Locale.ROOT),
             color = colors.foregroundMuted,
             fontSize = 12.sp,
             fontWeight = FontWeight.Bold,
