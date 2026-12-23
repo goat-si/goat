@@ -33,7 +33,7 @@ CREATE TABLE IF NOT EXISTS burned(
   PRIMARY KEY(request_id, thread_id, target_node_id));
 CREATE INDEX IF NOT EXISTS burned_scope ON burned(scope) WHERE discarded_at IS NULL;
 CREATE TABLE IF NOT EXISTS lost(at INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS ledger(id TEXT NOT NULL, opens INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS ledger(id TEXT NOT NULL, changes INTEGER NOT NULL);
 ";
 
 /// The request a sealed answer uses up. The origin is stored but is not part of the key, so
@@ -74,6 +74,7 @@ pub struct BurnedRequest {
 pub struct BurnLedger {
     conn: Mutex<Connection>,
     path: PathBuf,
+    marker: PathBuf,
     /// The file that was opened. Another one under the same path has another history.
     file: FileId,
 }
@@ -83,9 +84,14 @@ impl BurnLedger {
         data_dir.join("mesh").join("secret-burn.sqlite")
     }
 
-    /// Whether this machine ever had a ledger, also when it is gone now.
-    pub fn existed(data_dir: &Path) -> bool {
-        marker(data_dir).exists() || Self::path(data_dir).exists()
+    /// Whether a sealed answer may be stored although its ledger does not open. The marker is written before a value is
+    /// decrypted, so without one there is none.
+    pub fn may_hold_answers(data_dir: &Path) -> bool {
+        match Marked::read(&marker(data_dir)) {
+            Ok(Marked::Never) => false,
+            Ok(Marked::As(marker)) => marker.last_answer.is_some(),
+            Ok(Marked::Unreadable) | Err(_) => true,
+        }
     }
 
     /// Opens or creates the ledger. Any setting that would weaken durability refuses.
@@ -107,6 +113,7 @@ impl BurnLedger {
         Ok(Self {
             conn: Mutex::new(conn),
             path,
+            marker: marker(data_dir),
             file,
         })
     }
@@ -261,19 +268,30 @@ impl BurnLedger {
         })
     }
 
-    fn write<T>(
+    /// Runs one change, which returns how many rows it changed. The marker follows before this returns, so a copy of the
+    /// ledger from before the change is noticed later.
+    fn write(
         &self,
-        work: impl FnOnce(&rusqlite::Transaction<'_>) -> rusqlite::Result<T>,
-    ) -> Result<T, IntakeError> {
+        work: impl FnOnce(&rusqlite::Transaction<'_>) -> rusqlite::Result<usize>,
+    ) -> Result<usize, IntakeError> {
         self.require_same_file()?;
         let mut conn = self.lock();
         let done = (|| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let value = work(&tx)?;
+            let changed = work(&tx)?;
+            if changed > 0 {
+                tx.execute("UPDATE ledger SET changes = changes + 1", [])?;
+            }
             tx.commit()?;
-            Ok(value)
+            if changed > 0 {
+                update_marker(&mut conn, &self.marker)?;
+            }
+            Ok::<_, OpenError>(changed)
         })();
-        done.map_err(unavailable)
+        done.map_err(|error| {
+            tracing::warn!(%error, "the record of used secret requests failed");
+            IntakeError::LedgerUnavailable
+        })
     }
 
     fn read<T>(
@@ -312,13 +330,21 @@ enum OpenError {
     Sql(#[from] rusqlite::Error),
     #[error("setting {0} was not accepted")]
     Setting(&'static str),
+    #[error("its check failed: {0}")]
+    Damaged(String),
 }
 
 impl OpenError {
     fn is_damaged(&self) -> bool {
         use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
-        matches!(self, Self::Sql(error)
-            if matches!(error.sqlite_error_code(), Some(DatabaseCorrupt | NotADatabase)))
+        match self {
+            Self::Damaged(_) => true,
+            Self::Sql(error) => matches!(
+                error.sqlite_error_code(),
+                Some(DatabaseCorrupt | NotADatabase)
+            ),
+            Self::Io(_) | Self::Setting(_) => false,
+        }
     }
 }
 
@@ -363,27 +389,104 @@ fn marker(data_dir: &Path) -> PathBuf {
     data_dir.join("secret-burn.current")
 }
 
-/// The ledger's id, how often it was opened, and its file number. The device number can change with a restart of the
-/// machine, so it is left out.
-fn marker_text(id: &str, opens: i64, file: FileId) -> String {
-    #[cfg(unix)]
-    let file = file.1;
-    #[cfg(not(unix))]
-    let file = {
-        let () = file;
-        0
-    };
-    format!("{id} {opens} {file}")
+/// What the marker says about the ledger.
+struct Marker {
+    id: String,
+    /// How many changes the ledger had. An older copy has fewer.
+    changes: i64,
+    /// When the last sealed answer was taken, or the end of the time an earlier loss counts from. None: there never was
+    /// one, so a lost ledger loses nothing.
+    last_answer: Option<i64>,
 }
 
-/// Whether the opened ledger is the one the marker names, and not an older copy of it.
-fn is_marked(marker: &str, id: &str, opens: i64, file: FileId) -> bool {
-    let marked = marker
-        .split(' ')
-        .nth(1)
-        .and_then(|opens| opens.parse::<i64>().ok());
-    // The ledger may be ahead, when the host ended before it wrote the marker.
-    marked.is_some_and(|marked| marked <= opens && marker == marker_text(id, marked, file))
+enum Marked {
+    /// No marker: a new data folder, or the first start ended before it was written.
+    Never,
+    Unreadable,
+    As(Marker),
+}
+
+impl Marked {
+    fn read(path: &Path) -> std::io::Result<Self> {
+        let bytes = match std::fs::read(path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Self::Never),
+            read => read?,
+        };
+        let parsed = std::str::from_utf8(&bytes).ok().and_then(Marker::parse);
+        Ok(parsed.map_or(Self::Unreadable, Self::As))
+    }
+}
+
+impl Marker {
+    fn parse(text: &str) -> Option<Self> {
+        let mut parts = text.split(' ');
+        let (id, changes, last) = (parts.next()?, parts.next()?, parts.next()?);
+        if id.is_empty() || parts.next().is_some() {
+            return None;
+        }
+        Some(Self {
+            id: id.to_owned(),
+            changes: changes.parse().ok()?,
+            last_answer: match last {
+                "-" => None,
+                at => Some(at.parse().ok()?),
+            },
+        })
+    }
+
+    fn text(&self) -> String {
+        let last = self
+            .last_answer
+            .map_or_else(|| "-".to_owned(), |at| at.to_string());
+        format!("{} {} {last}", self.id, self.changes)
+    }
+}
+
+/// The last time a sealed answer may have been stored, as far as this ledger knows.
+fn last_answer(conn: &Connection) -> rusqlite::Result<Option<i64>> {
+    conn.query_row(
+        "SELECT MAX(at) FROM (SELECT MAX(burned_at) AS at FROM burned UNION ALL SELECT MAX(at) FROM lost)",
+        [],
+        |row| row.get(0),
+    )
+}
+
+/// Since when values may be stored that this ledger does not know, or None.
+fn lost_since(
+    marked: &Marked,
+    known: Option<&(String, i64)>,
+    last_answer: Option<i64>,
+) -> Option<i64> {
+    let now = || {
+        i64::try_from(std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_millis()))
+            .unwrap_or(i64::MAX)
+    };
+    match (marked, known) {
+        // The ledger may be ahead, when the host ended before it wrote the marker.
+        (Marked::As(marker), Some((id, changes)))
+            if marker.id == *id && marker.changes <= *changes =>
+        {
+            None
+        }
+        (Marked::As(marker), _) => marker.last_answer,
+        (Marked::Unreadable, _) => Some(now()),
+        (Marked::Never, _) => last_answer.map(|_| now()),
+    }
+}
+
+/// Writes what the ledger says now into the marker. The transaction keeps another connection from doing it out of order.
+fn update_marker(conn: &mut Connection, path: &Path) -> Result<(), OpenError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let (id, changes) = tx.query_row("SELECT id, changes FROM ledger", [], |row| {
+        Ok((row.get(0)?, row.get(1)?))
+    })?;
+    let marker = Marker {
+        id,
+        changes,
+        last_answer: last_answer(&tx)?,
+    };
+    write_marker(path, &marker.text())?;
+    Ok(())
 }
 
 fn open_connection(data_dir: &Path, path: &Path) -> Result<(Connection, FileId), OpenError> {
@@ -395,11 +498,7 @@ fn open_connection(data_dir: &Path, path: &Path) -> Result<(Connection, FileId),
     let dir = &dir.canonicalize()?;
     let path = &dir.join(name);
     let marker = marker(data_dir);
-    let marked = match std::fs::read_to_string(&marker) {
-        Ok(text) => Some(text),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error.into()),
-    };
+    let marked = Marked::read(&marker)?;
     create_owner_only(path)?;
     let conn = Connection::open_with_flags(
         path,
@@ -424,42 +523,41 @@ fn open_connection(data_dir: &Path, path: &Path) -> Result<(Connection, FileId),
         set_and_check(&conn, "fullfsync", 1)?;
         set_and_check(&conn, "checkpoint_fullfsync", 1)?;
     }
+    // Damage inside a page shows only when it is read, and would then block every use at every start.
+    let check: String = conn.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))?;
+    if check != "ok" {
+        return Err(OpenError::Damaged(check));
+    }
     let file = file_id(path)?;
     let mut conn = conn;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute_batch(SCHEMA)?;
     let known: Option<(String, i64)> = tx
-        .query_row("SELECT id, opens FROM ledger", [], |row| {
+        .query_row("SELECT id, changes FROM ledger", [], |row| {
             Ok((row.get(0)?, row.get(1)?))
         })
         .optional()?;
-    let lost = match (&marked, &known) {
-        (None, None) => false,
-        (Some(marked), Some((id, opens))) => !is_marked(marked, id, *opens, file),
-        _ => true,
-    };
-    let (id, opens) = match known {
-        Some((id, opens)) if !lost => (id, opens + 1),
+    let lost = lost_since(&marked, known.as_ref(), last_answer(&tx)?);
+    let (id, changes) = match known {
+        Some((id, changes)) if lost.is_none() => (id, changes + 1),
         _ => (uuid::Uuid::new_v4().simple().to_string(), 1),
     };
-    if lost {
+    if let Some(at) = lost {
         tracing::warn!(
             "the record of used secret requests was lost or replaced; secrets are blocked until the old ones expire"
         );
-        let now_ms = i64::try_from(std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_millis()))
-            .unwrap_or(i64::MAX);
-        tx.execute("INSERT INTO lost(at) VALUES(?1)", params![now_ms])?;
+        tx.execute("INSERT INTO lost(at) VALUES(?1)", params![at])?;
     }
     tx.execute("DELETE FROM ledger", [])?;
     tx.execute(
-        "INSERT INTO ledger(id, opens) VALUES(?1, ?2)",
-        params![id, opens],
+        "INSERT INTO ledger(id, changes) VALUES(?1, ?2)",
+        params![id, changes],
     )?;
     tx.commit()?;
     #[cfg(unix)]
     std::fs::File::open(dir)?.sync_all()?;
     // Last: until the loss is on disk, the old marker shows it again at the next start.
-    write_marker(&marker, &marker_text(&id, opens, file))?;
+    update_marker(&mut conn, &marker)?;
     Ok((conn, file))
 }
 

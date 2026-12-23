@@ -76,6 +76,7 @@ fn one_of_many_concurrent_callers_wins() {
 fn a_ledger_that_cannot_be_written_or_read_refuses() {
     let dir = tempfile::tempdir().unwrap();
     let ledger = BurnLedger::open(dir.path()).unwrap();
+    burn(&ledger, "req_0").unwrap();
     ledger.lock().execute_batch("PRAGMA query_only=ON").unwrap();
     assert_eq!(burn(&ledger, "req_1"), Err(IntakeError::LedgerUnavailable));
     let revoked = ledger.revoke(RevokedSource::Device("phone_1"), NOW);

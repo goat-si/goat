@@ -132,7 +132,7 @@ pub struct SecretIntake {
     /// None when it did not open: then no sealed answer is taken.
     burn: Option<BurnLedger>,
     /// Whether earlier values may exist although the ledger did not open.
-    had_ledger: bool,
+    may_hold_answers: bool,
     compared: gate::Compared,
     remove_answer: OnceLock<RemoveAnswer>,
     /// Held through a whole open, receive or revoke, so that a revoke never falls between a check and its use.
@@ -143,11 +143,11 @@ impl SecretIntake {
     /// Opens the ledger in the data folder. Without one the intake refuses every answer, and still guards the values
     /// that came in before.
     pub fn open_in(data_dir: &Path, keys: Box<dyn IntakeKeys>) -> Self {
-        let had_ledger = BurnLedger::existed(data_dir);
+        let may_hold_answers = BurnLedger::may_hold_answers(data_dir);
         Self {
             keys,
             burn: BurnLedger::open(data_dir).ok(),
-            had_ledger,
+            may_hold_answers,
             compared: gate::Compared::default(),
             remove_answer: OnceLock::new(),
             offers: Mutex::default(),

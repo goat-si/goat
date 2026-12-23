@@ -15,7 +15,9 @@ is the host side. It also brings the Vault fence as a library with its launcher.
 - **Through a hub**: the hub passes the envelope on once and cannot open it.
 - **Revoke gate**: values from a phone or machine that was removed are refused at every use, also after a restart. After
   a start they wait until the phone list and a fresh Pen snapshot were compared. A ledger that was lost, replaced,
-  damaged or is an older copy blocks stored secrets for 25 hours, the longest life of a stored value.
+  damaged or is an older copy blocks secrets until 25 hours after the last sealed answer, the longest life of a stored
+  value. New answers, also ordinary ones, are refused in that time. A machine that never got a sealed answer is not
+  blocked, and a copied or moved data folder goes on as before.
 - **Route report**: `open_secret_intake` tells every device how its answer would travel. Only a phone with a registered key
   gets an offer to seal.
 - **Caller check**: an agent run can use no command about secrets. The handlers take a proof value, so a new way in cannot
@@ -30,7 +32,8 @@ is the host side. It also brings the Vault fence as a library with its launcher.
 ## Decisions
 
 - No app sends sealed answers yet, and the host does not announce the feature (`host_status.secretIntake` stays absent).
-  The phone apps get it in a later change. Until then a hub can read what a phone sends through it, and the apps say so.
+  The phone apps get it in a later change. Until then a hub can read what a phone sends through it. The secret cards
+  in this branch do not say that.
 - A phone may take the target's id only from its own pairing with that machine or from a person who compares it. An id
   that a hub reports is never trusted.
 - A route to another machine is reported as `pen_relay_sealed` even when the link that is up now is direct, because the
@@ -45,10 +48,8 @@ is the host side. It also brings the Vault fence as a library with its launcher.
 - Revoked values are blocked, and removed from disk only once `SecretRequests::discard_answer` from the Vault storage change
   is connected (`SecretIntake::set_remove_answer`). Until then they expire after 24 hours.
 - A value the agent already read cannot be taken back.
-- A copy of the ledger that was made after the last start and is written over the same file is not noticed. Answers that
-  came after the copy are then missing, and a removed phone's value can be used until it expires.
-- The 25 hours after a lost ledger are counted from the clock at that start. With a clock that is behind, the block can
-  end too early. With one that is ahead, it lasts longer.
+- An older copy of the whole data folder looks like the current one. Sealed answers from after the copy are then missing
+  in the ledger and in the stored secrets alike.
 
 ## Reviews
 
@@ -57,5 +58,7 @@ Independent reviews of each part. Findings and fixes are in the commits.
 - Intake and hub route: passed in the second round.
 - Revoke gate, route report and caller checks: failed at `55e680687c` with 3 High findings, all reproduced by the reviewer.
   Passed at `6947ee7881` in the second round, with 3 Medium findings in rare cases.
+- Whole branch before the PR: failed at `6947ee7881` with 1 High finding. A copied data folder blocked new secret answers for
+  25 hours, also on a machine that never got a sealed one. Fixed since, together with the Medium findings about the ledger.
 - Vault fence: failed twice. The second round has 3 High findings open. They are in the follow-up, and nothing uses the
   fence.

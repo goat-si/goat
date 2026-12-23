@@ -77,6 +77,10 @@ Not checked: Windows, the desktop app's own browser, helper ports of `device.*`,
 - [ ] Move `cache/mcp-lazy/key`, so that `cache` can be shown.
 - [ ] Let people pick a saved item for a request. No host sends the list or resolves `local_vault` yet.
 
+Shipping the launcher also makes `workflow.run` work in packaged builds. It failed before, unless a launcher was on the
+`PATH`. On macOS a run with `loopback_only` and no port list can reach the host's port (route 20). A person approves every run.
+Linux refuses `loopback_only`.
+
 Unfinished code for the engine start, the agent listener and the crash dump protection is on the branch
 `feat/secret-vault-6-agent-fence`. It is not reviewed.
 

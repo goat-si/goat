@@ -36,6 +36,37 @@ fn burn(host: &SecretIntake, request_id: &str, device: &str, node: Option<&str>)
         .unwrap();
 }
 
+fn real_now() -> i64 {
+    i64::try_from(std::time::UNIX_EPOCH.elapsed().unwrap().as_millis()).unwrap()
+}
+
+/// An answer of a listed phone, taken now.
+fn burn_now(host: &SecretIntake) {
+    let id = BurnId {
+        request_id: "req_now",
+        thread_id: "thr_1",
+        target_node_id: "me",
+        canonical_origin: None,
+    };
+    let source = BurnSource {
+        device: "phone",
+        key: "key",
+        node: None,
+    };
+    let ledger = host.ledger().unwrap();
+    ledger
+        .check_and_burn(&id, SCOPE, &source, real_now())
+        .unwrap();
+}
+
+/// A start with the phone still listed.
+fn start(dir: &std::path::Path) -> SecretIntake {
+    let host = host(dir);
+    host.compare_phones(Some(&listed(&["phone"])), NOW);
+    host.compare_nodes(&listed(&[]), NOW);
+    host
+}
+
 fn blocked(host: &SecretIntake) -> bool {
     host.check_scope(SCOPE, NOW).is_err()
 }
@@ -198,62 +229,159 @@ fn a_phone_that_is_removed_during_its_answer_leaves_nothing_usable() {
     assert!(blocked(&host));
 }
 
+/// What can happen to a ledger while the host is stopped. The second path is a copy from before the last answer.
+#[cfg(unix)]
+type Change = fn(&std::path::Path, &std::path::Path);
+#[cfg(unix)]
+const LOSSES: [(&str, Change); 8] = [
+    ("deleted", |ledger, _| std::fs::remove_file(ledger).unwrap()),
+    ("empty", |ledger, _| {
+        std::fs::remove_file(ledger).unwrap();
+        std::fs::write(ledger, "").unwrap();
+    }),
+    ("older copy", |ledger, copy| {
+        std::fs::remove_file(ledger).unwrap();
+        std::fs::copy(copy, ledger).unwrap();
+    }),
+    ("older copy written over the same file", |ledger, copy| {
+        std::fs::copy(copy, ledger).unwrap();
+    }),
+    ("folder deleted", |ledger, _| {
+        std::fs::remove_dir_all(ledger.parent().unwrap()).unwrap();
+    }),
+    ("damaged", |ledger, _| {
+        std::fs::write(ledger, [b'x'; 8192]).unwrap();
+    }),
+    ("a damaged page", |ledger, _| {
+        use std::os::unix::fs::FileExt as _;
+        let conn = rusqlite::Connection::open(ledger).unwrap();
+        let number = |sql| conn.query_row(sql, [], |row| row.get::<_, u32>(0)).unwrap();
+        let page = number("SELECT rootpage FROM sqlite_master WHERE name = 'burned_scope'");
+        let size = number("PRAGMA page_size");
+        drop(conn);
+        let file = std::fs::OpenOptions::new().write(true).open(ledger);
+        let junk = vec![0xff; usize::try_from(size).unwrap()];
+        file.unwrap()
+            .write_all_at(&junk, u64::from((page - 1) * size))
+            .unwrap();
+    }),
+    ("unreadable marker", |ledger, _| {
+        let data_dir = ledger.parent().unwrap().parent().unwrap();
+        std::fs::write(data_dir.join("secret-burn.current"), [0xff, 0xfe]).unwrap();
+    }),
+];
+
+#[cfg(unix)]
 #[test]
 fn a_ledger_that_is_lost_replaced_or_older_is_noticed_at_every_start() {
-    type Change = fn(&std::path::Path, &std::path::Path);
-    let changes: [(&str, Change); 5] = [
-        ("deleted", |ledger, _| std::fs::remove_file(ledger).unwrap()),
-        ("empty", |ledger, _| {
-            std::fs::remove_file(ledger).unwrap();
-            std::fs::write(ledger, "").unwrap();
-        }),
-        ("older copy", |ledger, copy| {
-            std::fs::remove_file(ledger).unwrap();
-            std::fs::copy(copy, ledger).unwrap();
-        }),
-        ("folder deleted", |ledger, _| {
-            std::fs::remove_dir_all(ledger.parent().unwrap()).unwrap();
-        }),
-        ("damaged", |ledger, _| {
-            std::fs::write(ledger, [b'x'; 8192]).unwrap();
-        }),
-    ];
-    let real_now = i64::try_from(std::time::UNIX_EPOCH.elapsed().unwrap().as_millis()).unwrap();
-    for (what, change) in changes {
+    for (what, change) in LOSSES {
         let dir = tempfile::tempdir().unwrap();
         let path = BurnLedger::path(dir.path());
         let copy = dir.path().join("copy");
-        let open = || {
-            let host = host(dir.path());
-            host.compare_phones(Some(&listed(&["phone"])), NOW);
-            host.compare_nodes(&listed(&[]), NOW);
-            host
-        };
-        drop(open());
+        drop(start(dir.path()));
         std::fs::copy(&path, &copy).unwrap();
+        burn_now(&start(dir.path()));
         for _ in 0..2 {
-            let host = open();
-            assert_eq!(
-                host.check_scope("project:q", real_now),
-                Ok(()),
-                "{what}: an ordinary start"
-            );
+            let ordinary = start(dir.path()).check_scope("project:q", real_now());
+            assert_eq!(ordinary, Ok(()), "{what}: an ordinary start");
         }
         change(&path, &copy);
-        for start in ["first", "second"] {
-            let host = open();
+        for nth in ["first", "second"] {
+            let host = start(dir.path());
             assert!(
-                host.check_scope("project:q", real_now).is_err(),
-                "{what}: {start} start"
+                host.check_scope("project:q", real_now()).is_err(),
+                "{what}: {nth} start"
             );
-            let later = real_now + LIFE_MS + 60_000;
+            let later = real_now() + LIFE_MS + 60_000;
             assert_eq!(
                 host.check_scope("project:q", later),
                 Ok(()),
-                "{what}: {start} start"
+                "{what}: {nth} start"
             );
         }
     }
+}
+
+/// Nobody who never got a sealed answer is kept from using secrets.
+#[cfg(unix)]
+#[test]
+fn without_a_sealed_answer_a_lost_ledger_blocks_nothing() {
+    for (what, change) in LOSSES {
+        if what == "unreadable marker" {
+            continue; // It cannot say that there was none.
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = BurnLedger::path(dir.path());
+        let copy = dir.path().join("copy");
+        drop(start(dir.path()));
+        std::fs::copy(&path, &copy).unwrap();
+        drop(start(dir.path()));
+        change(&path, &copy);
+        for nth in ["first", "second"] {
+            // Also before any list was compared, and without a Pen.
+            let usable = host(dir.path()).check_scope(SCOPE, real_now());
+            assert_eq!(usable, Ok(()), "{what}: {nth} start");
+        }
+    }
+
+    // The first start ended before it wrote the marker.
+    let dir = tempfile::tempdir().unwrap();
+    drop(host(dir.path()));
+    std::fs::remove_file(dir.path().join("secret-burn.current")).unwrap();
+    assert_eq!(host(dir.path()).check_scope(SCOPE, real_now()), Ok(()));
+
+    // The ledger does not open at all.
+    let dir = tempfile::tempdir().unwrap();
+    drop(host(dir.path()));
+    std::fs::remove_file(BurnLedger::path(dir.path())).unwrap();
+    std::fs::create_dir(BurnLedger::path(dir.path())).unwrap();
+    let unopened = host(dir.path());
+    assert!(unopened.ledger().is_err());
+    assert_eq!(unopened.check_scope(SCOPE, real_now()), Ok(()));
+}
+
+#[test]
+fn a_copied_data_folder_goes_on_as_before() {
+    let (from, to) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    burn_now(&start(from.path()));
+    let ledger = BurnLedger::path(to.path());
+    std::fs::create_dir_all(ledger.parent().unwrap()).unwrap();
+    std::fs::copy(BurnLedger::path(from.path()), &ledger).unwrap();
+    let marker = "secret-burn.current";
+    std::fs::copy(from.path().join(marker), to.path().join(marker)).unwrap();
+
+    let moved = start(to.path());
+    assert_eq!(moved.check_scope(SCOPE, real_now()), Ok(()));
+    let used = moved.ledger().unwrap().is_burned("req_now", "thr_1", "me");
+    assert_eq!(used, Ok(true), "a used request stays used");
+}
+
+#[test]
+fn a_loss_counts_from_the_last_answer_and_not_from_the_clock_at_the_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = start(dir.path());
+    let id = BurnId {
+        request_id: "req_1",
+        thread_id: "thr_1",
+        target_node_id: "me",
+        canonical_origin: None,
+    };
+    let source = BurnSource {
+        device: "phone",
+        key: "key",
+        node: None,
+    };
+    // The clock of the next start is ten days behind the one of the answer.
+    let answered = real_now() + 10 * DAY_MS;
+    let ledger = first.ledger().unwrap();
+    ledger
+        .check_and_burn(&id, SCOPE, &source, answered)
+        .unwrap();
+    drop(first);
+    std::fs::remove_file(BurnLedger::path(dir.path())).unwrap();
+    let host = start(dir.path());
+    assert!(host.check_scope(SCOPE, answered + DAY_MS).is_err());
+    assert_eq!(host.check_scope(SCOPE, answered + LIFE_MS), Ok(()));
 }
 
 #[cfg(unix)]
@@ -262,12 +390,12 @@ fn a_loss_that_cannot_be_written_down_is_found_at_the_next_start() {
     use std::os::unix::fs::PermissionsExt as _;
     let dir = tempfile::tempdir().unwrap();
     let path = BurnLedger::path(dir.path());
-    drop(host(dir.path()));
+    burn_now(&start(dir.path()));
     std::fs::remove_file(&path).unwrap();
     // The new file is made, and the marker cannot be replaced.
     let mode = |mode| std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(mode));
     mode(0o500).unwrap();
-    let real_now = i64::try_from(std::time::UNIX_EPOCH.elapsed().unwrap().as_millis()).unwrap();
+    let real_now = real_now();
     let first = host(dir.path());
     mode(0o700).unwrap();
     assert!(first.check_scope("project:q", real_now).is_err());
