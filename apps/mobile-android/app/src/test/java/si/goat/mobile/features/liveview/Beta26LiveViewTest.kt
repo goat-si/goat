@@ -275,7 +275,7 @@ class Beta26LiveViewTest {
 
     private fun owner(tab: String, owner: String? = null, closed: Boolean = false) =
         JSONObject().put("type", "browser_tab_owner").put("subId", "s1").put("threadId", "t").put("tabId", tab).put("closed", closed).apply { owner?.let { put("owner", it) } }
-    private val listed = JSONObject().put("type", "browser_tab_owners_caught_up").put("subId", "s1").put("threadId", "t")
+    private val listed = JSONObject().put("type", "browser_tab_owners_caught_up").put("subId", "s1").put("threadId", "t").put("tabsComplete", true)
 
     private fun services(vararg frames: JSONObject) = LiveWave11FThreadServices(PreviewGoatCoreClient()).also { s -> frames.forEach { s.onBrowserTabOwnerFrame("a", it) } }
 

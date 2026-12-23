@@ -232,7 +232,7 @@
     <string name="b23_conn_scope_header">CONNECTOR-BEREICH DES BOTS</string>
     <string name="b23_conn_pending_header">AUSSTEHENDE FREIGABEN DES INHABERS</string>
     <string name="b23_conn_installed_header">INSTALLIERTE CONNECTORS (%1$s)</string>
-    <string name="b23_conn_none_installed">Auf diesem Computer sind noch keine Connectors installiert. Füge offizielle MCP- oder Google-Workspace-Connectors in GOAT Desktop hinzu.</string>
+    <string name="b23_conn_none_installed">Auf diesem Computer sind noch keine Connectors installiert. Füge offizielle MCP-Connectors in GOAT Desktop hinzu.</string>
     <string name="b23_conn_builtin_header">INTEGRIERTE INTEGRATIONEN</string>
     <string name="b23_conn_manual_oauth">OAuth-Callback manuell nachholen</string>
     <string name="b23_conn_oauth_state">OAuth-State</string>

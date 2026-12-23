@@ -2765,7 +2765,7 @@ fn app_batch_sends_decided_steps_as_one_marked_group() {
         json!({"candidateIds":["e3","e4"],"rowAnchor":"Bob"})
     );
     for (index, call) in calls.iter().enumerate() {
-        let settle = json!({"settled":true,"outcome":"settled"});
+        let settle = json!({"settled":true,"outcome":"settled","reason":"quiet_window","observed_quiet_ms":80,"samples":3,"settleMode":"native"});
         let mut value = json!({"stepIndex":index});
         if index == 3 {
             value["settle"] = settle;
@@ -2796,7 +2796,10 @@ fn app_batch_sends_decided_steps_as_one_marked_group() {
     assert_eq!(value["ok"], true, "{value}");
     assert_eq!(value["verdict"], "unverifiable");
     assert_eq!(value["completedSteps"], 4);
-    assert_eq!(value["settle"]["outcome"], "settled");
+    assert_eq!(
+        value["settle"],
+        json!({"settled":true,"outcome":"settled","reason":"quiet_window","quietMs":80,"watched":"events"})
+    );
     assert_eq!(value["steps"][1]["method"], "click");
     assert_eq!(value["steps"][1]["verdict"], "confirmed");
     assert_eq!(value["observation"]["observationId"], "obs-2");
@@ -2920,4 +2923,90 @@ fn app_batch_refuses_bad_steps_before_any_goes_out() {
     );
     assert_eq!(out[10], "target_ambiguous", "{out:?}");
     assert_eq!(result["value"]["one"], 1);
+}
+
+/// Runs code against a bound app (or tab) with element [1] observed, answering each input with
+/// reply. Returns the inputs' first argument and the cell's result.
+fn settle_cell(kind: &str, code: &str, reply: &Value) -> (Vec<Value>, Value) {
+    let mut p = ChildProcess::new();
+    let bind = if kind == "tab" {
+        "tab({ tabId: 't1' })"
+    } else {
+        "app({ bundle_id: 'com.example.editor', window_id: 7 })"
+    };
+    p.cell("settle", &format!("return await (async () => {{ const t = await screen.{bind}; await t.observe(); {code} }})()"));
+    let reference = json!({"id":"one","kind":kind,"environmentId":"env","runId":"run","turnId":"turn","generation":1});
+    let bound = p.next_work();
+    p.send(json!({"t":"reply","cellId":"settle","callId":bound["callId"],"result":{"v":{"targetRef":reference,"windowId":7}}}));
+    let read = p.next_work();
+    p.send(json!({"t":"reply","cellId":"settle","callId":read["callId"],"result":{"v":{"targetRef":reference,"observationId":"obs","indexedText":"- [1] AXButton \"Go\"","elements":[
+        {"index":1,"role":"AXButton","name":"Go","ref":{"id":"e1","targetId":"one","observationId":"obs","surfaceGeneration":1}}
+    ]}}}));
+    let mut inputs = Vec::new();
+    loop {
+        let work = p.next_work();
+        if work["t"] == "result" {
+            return (inputs, work);
+        }
+        inputs.push(work["args"][0].clone());
+        p.send(json!({"t":"reply","cellId":"settle","callId":work["callId"],"result":reply}));
+    }
+}
+
+#[test]
+fn app_inputs_pass_wait_for_settle_on_and_report_how_it_ended() {
+    let settle = json!({"settled":true,"outcome":"settled","reason":"noisy_ceiling","observed_quiet_ms":12,"samples":0,"settleMode":"native","pageLoading":true});
+    let (inputs, result) = settle_cell(
+        "app",
+        r#"const w = { waitForSettle: { quietMs: 80, noisyCeilingMs: 600 } };
+           const all = [await t.click(1, w), await t.type('x', 1, w), await t.press('Enter', w), await t.press('Enter', 1, w),
+             await t.setValue(1, 'x', w), await t.drag(1, 1, w), await t.menu(['File', 'New'], w)];
+           const plain = [await t.click(1, { waitForSettle: false }), await t.click(1)];
+           return { all: all.map((d) => d.settle), plain: plain.map((d) => 'settle' in d) };"#,
+        &json!({"c":"confirmed","v":{"settle":settle}}),
+    );
+    assert_eq!(result["status"], "completed", "{result}");
+    assert_eq!(inputs.len(), 9, "{inputs:?}");
+    for input in &inputs[..7] {
+        assert_eq!(
+            input["waitForSettle"],
+            json!({"quietMs":80,"noisyCeilingMs":600}),
+            "{input}"
+        );
+    }
+    assert!(
+        inputs[7..]
+            .iter()
+            .all(|input| input.get("waitForSettle").is_none())
+    );
+    let told = json!({"settled":true,"outcome":"settled","reason":"noisy_ceiling","quietMs":12,"watched":"events","pageLoading":true});
+    assert_eq!(result["value"]["all"], json!(vec![told; 7]), "{result}");
+    assert_eq!(result["value"]["plain"], json!([false, false]), "{result}");
+}
+
+#[test]
+fn a_bad_wait_for_settle_is_refused_unsent() {
+    let refused = |kind: &str, calls: &str| {
+        let code = format!(
+            "const out = []; for (const call of [{calls}]) {{ try {{ await call(); out.push('sent'); }} catch (e) {{ out.push(e.code + ':' + e.nothingSent); }} }} return out;"
+        );
+        let (inputs, result) = settle_cell(kind, &code, &json!({"c":"confirmed","v":{}}));
+        assert!(inputs.is_empty(), "{kind}: {inputs:?}");
+        let out = result["value"].as_array().unwrap().clone();
+        assert!(
+            !out.is_empty() && out.iter().all(|o| o == "invalid_argument:true"),
+            "{kind}: {result}"
+        );
+    };
+    refused(
+        "app",
+        "() => t.click(1, { waitForSettle: { quiet: 80 } }), () => t.click(1, { waitForSettle: 80 }), () => t.click(1, { waitForSettle: null }), \
+         () => t.type('x', 1, { waitForSettle: { quietMs: '80' } }), () => t.press('Enter', { waitForSettle: { timeoutMs: 1.5 } }), \
+         () => t.menu(['File'], { waitForSettle: { noisyCeilingMs: 0 } })",
+    );
+    refused(
+        "tab",
+        "() => t.click(1, { waitForSettle: true }), () => t.type('x', 1, { waitForSettle: true }), \
+         () => t.press('Enter', 1, { waitForSettle: true }), () => t.setValue(1, 'x', { waitForSettle: true }), () => t.drag(1, 1, { waitForSettle: true })",
+    );
 }

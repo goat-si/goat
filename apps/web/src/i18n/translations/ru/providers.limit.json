@@ -1,0 +1,9 @@
+{
+  "providers.limit.noAccount": "Нет другого доступного аккаунта",
+  "providers.limit.noAccountHint": "Другие аккаунты исчерпали лимит, приостановлены, не выполнили вход или не поддерживают эту модель.",
+  "providers.limit.otherProvider": "Выбрать другую модель",
+  "providers.limit.paidApi": "Продолжить через платный API",
+  "providers.limit.resetCredit": "Использовать сброс лимита",
+  "providers.limit.useAccount": "Использовать {account} в этом треде",
+  "providers.limit.wait": "Дождаться сброса"
+}

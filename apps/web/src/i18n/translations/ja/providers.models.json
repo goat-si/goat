@@ -1,0 +1,10 @@
+{
+  "providers.models.afterInstall": "インストール後に表示されます。",
+  "providers.models.andMore": "{models} ほか {count} 件",
+  "providers.models.available": "利用可能",
+  "providers.models.default": "デフォルト",
+  "providers.models.noneYet": "報告されたモデルはまだありません。",
+  "providers.models.refresh": "モデルを更新",
+  "providers.models.refreshing": "更新中…",
+  "providers.models.title": "モデル"
+}

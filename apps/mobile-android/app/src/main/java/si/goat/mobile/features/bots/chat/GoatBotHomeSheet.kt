@@ -70,6 +70,7 @@ import si.goat.mobile.features.bots.BotFaceContractBridge
 import si.goat.mobile.features.bots.BotRosterEntry
 import si.goat.mobile.features.bots.botAvatarChoice
 import si.goat.mobile.features.bots.botAvatarColor
+import si.goat.mobile.features.bots.readableBotAccent
 import si.goat.mobile.features.bots.validateBotAvatarPath
 import si.goat.mobile.features.media.studio.CachedDecodedMedia
 import si.goat.mobile.features.media.studio.UnifiedMediaCache
@@ -201,7 +202,7 @@ internal fun GoatBotFaceMark(
         avatarImageUrl = avatarImageUrl,
         avatarCrop = avatarCrop,
     )
-    val accent = botAvatarColor(entry)?.let(::Color)
+    val accent = botAvatarColor(entry)?.let { readableBotAccent(Color(it), colors) }
     when (val choice = botAvatarChoice(entry)) {
         is BotAvatarChoice.Shape -> BotDrawnFace(
             choice.value, accent, size, entry.id,

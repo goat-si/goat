@@ -60,7 +60,7 @@
   container-type: inline-size;
 }
 
-.goat-terminals-new:focus-visible { outline: 2px solid var(--fg-primary); outline-offset: 1px; }
+.goat-terminals-new:focus-visible { outline: 2px solid var(--goat2-focus-ring); outline-offset: 1px; }
 .goat-terminals-new-label { flex: 1; min-width: 0; overflow: hidden; text-align: start; text-overflow: ellipsis; white-space: nowrap; }
 
 .goat-terminals-new-kbd {
@@ -112,7 +112,7 @@
 .goat-terminals-tab-button:focus-visible,
 .goat-terminals-launcher-item:focus-visible,
 .goat-terminals-fit-pill:focus-visible {
-  outline: 2px solid var(--goat2-focus-ring, var(--fg-primary));
+  outline: 2px solid var(--goat2-focus-ring);
   outline-offset: -2px;
 }
 
@@ -235,10 +235,12 @@
   inset-inline-end: 4px;
   top: 6px;
   opacity: 0;
+  pointer-events: none;
 }
 
-.goat-terminals-row:hover .goat-terminals-row-close,
-.goat-terminals-row-close:focus-visible { opacity: 1; }
+.goat-terminals-row-close:focus-visible { opacity: 1; pointer-events: auto; }
+@media (hover: hover) { .goat-terminals-row:hover .goat-terminals-row-close { opacity: 1; pointer-events: auto; } }
+@media (hover: none) { .goat-terminals-row[data-selected="true"] .goat-terminals-row-close { opacity: 1; pointer-events: auto; } }
 
 .goat-terminals-rename {
   flex: 1;
@@ -282,7 +284,7 @@
 .goat-terminals-dot[data-status="working"] {
   border-color: var(--fg-muted);
   background-color: var(--fg-muted);
-  animation: goat-terminals-pulse 1.6s ease-in-out infinite;
+  animation: goat-terminals-pulse 1.6s steps(2, jump-none) infinite;
   animation-play-state: var(--visible-animation-state, paused);
 }
 
@@ -320,8 +322,9 @@
   flex-shrink: 0;
   align-items: center;
   gap: 4px;
-  height: 36px;
-  padding: 0 8px;
+  box-sizing: border-box;
+  height: var(--chrome-tabbar-h);
+  padding: 0 8px 0 12px;
   border-bottom: 1px solid var(--border-subtle);
 }
 
@@ -340,9 +343,10 @@
   flex: 0 1 180px;
   align-items: center;
   min-width: 72px;
+  box-sizing: border-box;
   height: 26px;
   border: 1px solid transparent;
-  border-radius: 7px;
+  border-radius: var(--chrome-radius-tab);
   color: var(--fg-muted);
   transition: background-color 90ms ease-out, color 90ms ease-out;
 }
@@ -372,27 +376,14 @@
 
 .goat-terminals-tab-title { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-.goat-terminals-tab-close {
-  display: inline-flex;
-  flex-shrink: 0;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
-  margin-inline-end: 4px;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--fg-faint);
-  cursor: pointer;
-  opacity: 0;
-}
+.goat-terminals-tab-close { margin-inline-end: 2px; opacity: 0; pointer-events: none; }
 
-.goat-terminals-tab:hover .goat-terminals-tab-close,
+/* A tap turns :hover on before its click lands, so only a real pointer reveals Close that way (botChatTabs.css). */
+@media (hover: hover) { .goat-terminals-tab:hover .goat-terminals-tab-close { opacity: 1; pointer-events: auto; } }
+@media (hover: none) { .goat-terminals-tab:not([data-terminals-active="true"]) .goat-terminals-tab-close { display: none; } }
 .goat-terminals-tab[data-terminals-active="true"] .goat-terminals-tab-close,
-.goat-terminals-tab-close:focus-visible { opacity: 1; }
+.goat-terminals-tab-close:focus-visible { opacity: 1; pointer-events: auto; }
 
-.goat-terminals-tab-close:hover { background-color: var(--surface-row-hover); color: var(--fg-primary); }
 .goat-terminals-tab-rename { margin: 0 4px; font-size: 12px; }
 
 .goat-terminals-panels {
@@ -410,6 +401,7 @@
   min-height: 0;
 }
 
+/* As .goat-mux-pane: never transform, opacity, filter, isolation or contain here (mux/mux.css). */
 .goat-terminals-pane {
   display: flex;
   flex: 1;
@@ -424,8 +416,9 @@
   flex-shrink: 0;
   align-items: center;
   gap: 6px;
-  height: 28px;
-  padding: 0 4px 0 10px;
+  box-sizing: border-box;
+  height: var(--chrome-pane-bar-h);
+  padding: 0 2px 0 10px;
   border-bottom: 1px solid var(--border-subtle);
   color: var(--fg-muted);
   font-size: 12px;
@@ -434,7 +427,13 @@
   user-select: none;
 }
 
+.goat-terminals-pane[data-multi] > .goat-terminals-pane-header { background-color: var(--pane-header-idle-bg); }
 .goat-terminals-pane[data-focused="true"] > .goat-terminals-pane-header { color: var(--fg-primary); }
+.goat-terminals-pane[data-multi][data-focused="true"] > .goat-terminals-pane-header {
+  background-color: var(--pane-header-active-bg);
+  box-shadow: var(--pane-header-active-shadow);
+}
+.goat-terminals-pane[data-multi][data-focused="true"] > .goat-terminals-pane-header .goat-mux-pane-title { font-weight: 600; }
 .goat-terminals-pane-header .goat-mux-pane-title { flex: 0 1 auto; max-width: 45%; }
 
 .goat-terminals-pane-location {
@@ -461,15 +460,7 @@
   white-space: nowrap;
 }
 
-.goat-terminals-pane-actions {
-  display: inline-flex;
-  flex-shrink: 0;
-  align-items: center;
-  gap: 1px;
-  margin-inline-start: auto;
-}
-
-.goat-terminals-pane-actions [aria-disabled="true"] { opacity: 0.4; cursor: default; }
+.goat-terminals-pane-actions { margin-inline-start: auto; }
 
 .goat-terminals-pane-body {
   position: relative;

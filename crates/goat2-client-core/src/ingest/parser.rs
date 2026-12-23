@@ -14,6 +14,16 @@ fn sat_u32(len: usize) -> u32 {
     u32::try_from(len).unwrap_or(u32::MAX)
 }
 
+/// The contract reads a missing `tabsComplete` as false. This tells the two apart.
+fn stated_tabs_complete(raw_json: &str) -> Option<bool> {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Marker {
+        tabs_complete: Option<bool>,
+    }
+    serde_json::from_str::<Marker>(raw_json).ok()?.tabs_complete
+}
+
 /// Decode a raw UTF-8 JSON frame into [`goat2_contracts::subscribe::HostFrame`] and route it
 /// through the exhaustive 87-variant matcher.
 pub fn parse_and_route_host_frame(
@@ -299,13 +309,18 @@ pub fn route_host_frame(frame: &HostFrame, raw_json: &str) -> NormalizedHostFram
             sub_id,
             thread_id,
             owner_epoch,
-            ..
+            tabs_complete,
         } => {
             let mut out =
                 NormalizedHostFrame::base(HostFrameRouteKind::BrowserTabOwnersCaughtUp, raw_json)
                     .with_sub_id(sub_id);
             out.thread_id = Some(thread_id.as_str().to_owned());
             out.epoch = owner_epoch.clone();
+            out.tabs_complete = if *tabs_complete {
+                Some(true)
+            } else {
+                stated_tabs_complete(raw_json)
+            };
             out
         }
         HostFrame::AgentCursor {

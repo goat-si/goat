@@ -1,0 +1,333 @@
+package ai.trygoat.bridge.access
+
+import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
+import android.app.KeyguardManager
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Path
+import android.graphics.Rect
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.util.DisplayMetrics
+import android.view.Display
+import android.view.WindowManager
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
+import android.view.inputmethod.EditorInfo
+import androidx.annotation.RequiresApi
+import ai.trygoat.bridge.BridgeApplication
+import ai.trygoat.bridge.rpc.BridgeException
+import ai.trygoat.bridge.rpc.CapturedImage
+import ai.trygoat.bridge.rpc.DeviceKey
+import ai.trygoat.bridge.rpc.DevicePort
+import ai.trygoat.bridge.rpc.ErrorCode
+import ai.trygoat.bridge.rpc.TextResult
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asExecutor
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+
+/** The hands and eyes of the bridge. It only acts when the dispatcher calls it, and never logs what is on the screen. */
+class DeviceControlAccessibilityService : AccessibilityService(), DevicePort {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var overlay: AgentPresenceOverlay? = null
+
+    @Volatile
+    private var activity: Pair<String, String>? = null
+
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        val runtime = (application as BridgeApplication).runtime
+        val overlay = AgentPresenceOverlay(this, runtime.control, scope, ::screenSize)
+        this.overlay = overlay
+        runtime.attachDevice(this, overlay)
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent) {
+        if (event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        val owner = event.packageName?.toString() ?: return
+        val name = event.className?.toString() ?: return
+        // Dialogs and views also send this event. An activity is named inside its app or at least outside the framework.
+        if (!name.startsWith("android.")) activity = owner to name
+    }
+
+    override fun onInterrupt() = Unit
+
+    override fun onUnbind(intent: Intent?): Boolean {
+        disconnect()
+        return super.onUnbind(intent)
+    }
+
+    override fun onDestroy() {
+        disconnect()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    private fun disconnect() {
+        overlay?.detach()
+        overlay = null
+        (application as BridgeApplication).runtime.detachDevice(this)
+    }
+
+    override fun isLocked(): Boolean = getSystemService(KeyguardManager::class.java).isKeyguardLocked
+
+    override suspend fun readScreen(checkSecure: Boolean): ScreenRead = withContext(Dispatchers.Default) {
+        val size = screenSize()
+        val infos = windows
+        val list = infos.mapNotNull { info ->
+            if (info.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) return@mapNotNull null
+            val root = info.root
+            val kind = when (info.type) {
+                AccessibilityWindowInfo.TYPE_APPLICATION -> WindowKind.APPLICATION
+                AccessibilityWindowInfo.TYPE_SYSTEM -> WindowKind.SYSTEM
+                AccessibilityWindowInfo.TYPE_INPUT_METHOD -> WindowKind.INPUT_METHOD
+                else -> WindowKind.OTHER
+            }
+            val bounds = Rect().also(info::getBoundsInScreen).let { Bounds(it.left, it.top, it.right, it.bottom) }
+            val secure = checkSecure && kind == WindowKind.APPLICATION && isSecure(info.id)
+            UiWindow(info.id, kind, bounds, info.isActive, root?.packageName?.toString(), secure, root?.let(::AndroidUiNode))
+        }
+        val read = ScreenRead(size, list, null)
+        val name = activity?.takeIf { it.first == read.active?.packageName }?.second
+        ScreenRead(size, list, name)
+    }
+
+    private fun screenSize(): ScreenSize {
+        val manager = getSystemService(WindowManager::class.java)
+        val density = resources.displayMetrics.density
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val bounds = manager.maximumWindowMetrics.bounds
+            return ScreenSize(bounds.width(), bounds.height(), density)
+        }
+        val metrics = DisplayMetrics()
+        @Suppress("DEPRECATION") // maximumWindowMetrics needs API 30.
+        manager.defaultDisplay.getRealMetrics(metrics)
+        return ScreenSize(metrics.widthPixels, metrics.heightPixels, density)
+    }
+
+    /** Android 14 refuses to capture a protected window on its own. Older versions cannot be asked. */
+    private suspend fun isSecure(windowId: Int): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return false
+        var answer = tryWindow(windowId)
+        if (answer == ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) {
+            // An app can turn protection on at any time, so an earlier answer is not good enough.
+            delay(CAPTURE_INTERVAL_MS)
+            answer = tryWindow(windowId)
+        }
+        return answer != CAPTURED
+    }
+
+    @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    private suspend fun tryWindow(windowId: Int): Int? {
+        val answer = CompletableDeferred<Int>()
+        takeScreenshotOfWindow(
+            windowId,
+            Dispatchers.Default.asExecutor(),
+            object : TakeScreenshotCallback {
+                override fun onSuccess(screenshot: ScreenshotResult) {
+                    screenshot.hardwareBuffer.close()
+                    answer.complete(CAPTURED)
+                }
+
+                override fun onFailure(errorCode: Int) {
+                    answer.complete(errorCode)
+                }
+            },
+        )
+        return withTimeoutOrNull(CAPTURE_TIMEOUT_MS) { answer.await() }
+    }
+
+    override suspend fun capture(): CapturedImage {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            throw BridgeException(ErrorCode.SCREENSHOT_FAILED, "Screenshots need Android 11 or later.", retryable = false)
+        }
+        var outcome = captureOnce()
+        if (outcome.second == ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) {
+            delay(CAPTURE_INTERVAL_MS)
+            outcome = captureOnce()
+        }
+        val bitmap = outcome.first
+            ?: throw BridgeException(ErrorCode.SCREENSHOT_FAILED, "Android did not take the picture (" + outcome.second + ").")
+        return BitmapImage(bitmap)
+    }
+
+    @RequiresApi(Build.VERSION_CODES.R)
+    private suspend fun captureOnce(): Pair<Bitmap?, Int> {
+        val answer = CompletableDeferred<Pair<Bitmap?, Int>>()
+        takeScreenshot(
+            Display.DEFAULT_DISPLAY,
+            Dispatchers.Default.asExecutor(),
+            object : TakeScreenshotCallback {
+                override fun onSuccess(screenshot: ScreenshotResult) {
+                    val copy = screenshot.hardwareBuffer.use { buffer ->
+                        val hardware = Bitmap.wrapHardwareBuffer(buffer, screenshot.colorSpace)
+                        hardware?.copy(Bitmap.Config.ARGB_8888, true).also { hardware?.recycle() }
+                    }
+                    if (!answer.complete(copy to CAPTURED)) copy?.recycle()
+                }
+
+                override fun onFailure(errorCode: Int) {
+                    answer.complete(null to errorCode)
+                }
+            },
+        )
+        return withTimeoutOrNull(CAPTURE_TIMEOUT_MS) { answer.await() } ?: (null to ERROR_TAKE_SCREENSHOT_INTERNAL_ERROR)
+    }
+
+    override suspend fun tap(x: Int, y: Int): Boolean =
+        gesture(Path().apply { moveTo(x.toFloat(), y.toFloat()) }, TAP_MS)
+
+    override suspend fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Int): Boolean {
+        val path = Path().apply {
+            moveTo(x1.toFloat(), y1.toFloat())
+            lineTo(x2.toFloat(), y2.toFloat())
+        }
+        return gesture(path, durationMs.toLong())
+    }
+
+    private suspend fun gesture(path: Path, durationMs: Long): Boolean {
+        val done = CompletableDeferred<Boolean>()
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, durationMs))
+            .build()
+        val callback = object : GestureResultCallback() {
+            override fun onCompleted(gestureDescription: GestureDescription) {
+                done.complete(true)
+            }
+
+            override fun onCancelled(gestureDescription: GestureDescription) {
+                done.complete(false)
+            }
+        }
+        if (!dispatchGesture(gesture, callback, null)) return false
+        return withTimeoutOrNull(durationMs + GESTURE_TIMEOUT_MS) { done.await() } ?: false
+    }
+
+    override fun focusedInput(): UiNode? = findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.let(::AndroidUiNode)
+
+    override suspend fun enterText(
+        node: UiNode,
+        text: String,
+        submit: Boolean,
+        allowPassword: Boolean,
+        beforeCommit: () -> Unit,
+    ): TextResult {
+        val info = (node as AndroidUiNode).info
+        beforeCommit()
+        if (!info.isFocused && !info.performAction(AccessibilityNodeInfo.ACTION_FOCUS)) {
+            info.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            typeWithInputMethod(info, text, submit, allowPassword, beforeCommit)?.let { return it }
+        }
+        if (!info.refresh()) throw BridgeException(ErrorCode.STALE_SNAPSHOT, "The text field is gone. Observe again.")
+        requirePlainOrAllowed(info, allowPassword)
+        // Android never tells what a password field holds, so there the text replaces it.
+        val existing = if (info.isPassword || info.isShowingHintText) "" else info.text?.toString().orEmpty()
+        val full = TextInsertion.insert(existing, info.textSelectionStart, info.textSelectionEnd, text)
+        val arguments = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, full)
+        }
+        beforeCommit()
+        if (!info.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments)) {
+            throw BridgeException(ErrorCode.INPUT_FAILED, "The text field did not take the text.")
+        }
+        if (!submit) return TextResult(SET_TEXT, false)
+        delay(SUBMIT_DELAY_MS)
+        beforeCommit()
+        return TextResult(SET_TEXT, imeEnter(info))
+    }
+
+    /** Null when no input connection to exactly this field is ready. */
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    private suspend fun typeWithInputMethod(
+        info: AccessibilityNodeInfo,
+        text: String,
+        submit: Boolean,
+        allowPassword: Boolean,
+        beforeCommit: () -> Unit,
+    ): TextResult? {
+        val method = inputMethod ?: return null
+        val ready = withTimeoutOrNull(INPUT_TIMEOUT_MS) {
+            while (true) {
+                val editor = method.currentInputEditorInfo
+                val sameApp = editor != null && editor.packageName == info.packageName?.toString()
+                if (method.currentInputStarted && sameApp && info.refresh() && info.isFocused) break
+                delay(INPUT_POLL_MS)
+            }
+            true
+        }
+        if (ready != true) return null
+        val connection = method.currentInputConnection ?: return null
+        val editor = method.currentInputEditorInfo ?: return null
+        // The connection leads to the focused field. If its kind differs from the element, it is another field.
+        val editorIsPassword = PasswordFields.isPasswordType(editor.inputType)
+        if (editorIsPassword && !allowPassword) {
+            throw BridgeException(ErrorCode.PASSWORD_FIELD_PROTECTED, "This field only takes a secret from the vault.")
+        }
+        if (editorIsPassword != PasswordFields.isPassword(AndroidUiNode(info))) return null
+        requirePlainOrAllowed(info, allowPassword)
+        beforeCommit()
+        connection.commitText(text, 1, null)
+        if (!submit) return TextResult(IME_COMMIT, false)
+        delay(SUBMIT_DELAY_MS)
+        beforeCommit()
+        val action = editor.imeOptions and EditorInfo.IME_MASK_ACTION
+        val hasAction = action != EditorInfo.IME_ACTION_NONE && action != EditorInfo.IME_ACTION_UNSPECIFIED
+        if (hasAction && editor.imeOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION == 0) {
+            connection.performEditorAction(action)
+            return TextResult(IME_COMMIT, true)
+        }
+        return TextResult(IME_COMMIT, imeEnter(info))
+    }
+
+    private fun requirePlainOrAllowed(info: AccessibilityNodeInfo, allowPassword: Boolean) {
+        val node = AndroidUiNode(info)
+        if (!allowPassword && (PasswordFields.isPassword(node) || node.isDataSensitive)) {
+            throw BridgeException(ErrorCode.PASSWORD_FIELD_PROTECTED, "This field only takes a secret from the vault.")
+        }
+    }
+
+    private fun imeEnter(info: AccessibilityNodeInfo): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+        info.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+
+    override fun press(key: DeviceKey): Boolean = when (key) {
+        DeviceKey.BACK -> performGlobalAction(GLOBAL_ACTION_BACK)
+        DeviceKey.HOME -> performGlobalAction(GLOBAL_ACTION_HOME)
+        DeviceKey.RECENTS -> performGlobalAction(GLOBAL_ACTION_RECENTS)
+        DeviceKey.NOTIFICATIONS -> performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
+        DeviceKey.ENTER -> findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.let(::imeEnter) ?: false
+    }
+
+    override fun open(packageName: String, url: String?): Boolean {
+        val intent = if (url == null) {
+            packageManager.getLaunchIntentForPackage(packageName)
+        } else {
+            Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE).setPackage(packageName)
+        } ?: return false
+        return runCatching { startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess
+    }
+
+    private companion object {
+        const val CAPTURED = 0
+        const val IME_COMMIT = "ime_commit"
+        const val SET_TEXT = "set_text"
+        const val TAP_MS = 60L
+        const val CAPTURE_TIMEOUT_MS = 3000L
+        const val CAPTURE_INTERVAL_MS = 350L
+        const val GESTURE_TIMEOUT_MS = 2000L
+        const val INPUT_TIMEOUT_MS = 600L
+        const val INPUT_POLL_MS = 40L
+        const val SUBMIT_DELAY_MS = 80L
+    }
+}
+

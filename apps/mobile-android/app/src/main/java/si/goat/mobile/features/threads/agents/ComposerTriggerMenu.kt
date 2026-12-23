@@ -112,7 +112,7 @@ fun ComposerTriggerMenu(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = section.label.uppercase(Locale.ROOT),
+                    text = composerMenuHeading(section.label).uppercase(Locale.ROOT),
                     color = colors.foregroundMuted,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,

@@ -106,6 +106,10 @@ guide asks for a whole read before a batch and tells agents to use `rowAnchor` w
 
 The closing review of `a7d637e9d3` is a pass with no P0 and no P1. After it only this entry and one guide sentence changed.
 
+`goat2` was merged in once afterwards, because it had conflicts. `app.batch` now settles through the engine's own wait after an input, which can
+use the driver's window events, and reports it in the same shape as `waitForSettle`. The full contract text of both changes was over its size
+cap, so lines that repeated each other were shortened.
+
 ## Verification
 
 - `cargo test -p goat2-host-cua`, `-p goat2-screen-cell`, `-p goat2-host-skills` and `-p goat2-host-mcp-catalog` pass, and clippy with `-D warnings` is clean.

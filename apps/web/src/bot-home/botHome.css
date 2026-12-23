@@ -883,54 +883,60 @@ button.bh-group-row:focus-visible,
 
 /* Worker Activity Drawer (Work Peek) ------------------------------------------------------------------------ */
 .bh-worker-frame {
-  border-left: 1px solid var(--goat2-border, #ECECEC);
+  border-left: 1px solid var(--border-subtle);
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
   flex-shrink: 0;
-  gap: 14px;
   height: 100%;
   min-height: 0;
   min-width: 0;
   overflow: clip;
-  padding: 16px;
   width: var(--goat2-bot-panel-width, 320px);
 }
+/* Flush 36px bar on the same line as the bot chat's tab bar across the seam. */
 .bh-worker-header {
   align-items: center;
+  border-bottom: 1px solid var(--border-subtle);
   box-sizing: border-box;
   display: flex;
   flex-shrink: 0;
-  justify-content: space-between;
   gap: 8px;
+  height: var(--chrome-tabbar-h);
+  justify-content: space-between;
+  padding: 0 8px;
 }
-.bh-worker-header-actions {
-  align-items: center;
+.bh-worker-content {
+  box-sizing: border-box;
   display: flex;
-  gap: 4px;
+  flex: 1;
+  flex-direction: column;
+  gap: 14px;
+  min-height: 0;
+  min-width: 0;
+  overflow: clip;
+  padding: 14px 16px 16px;
 }
-.bh-worker-icon-btn {
+.bh-worker-open {
   align-items: center;
   appearance: none;
   background: transparent;
-  border: 1px solid transparent;
-  border-radius: 8px;
-  box-sizing: border-box;
-  color: var(--goat2-muted, #5D5D5D);
+  border: 0;
+  border-radius: var(--chrome-radius-btn);
+  color: var(--fg-muted);
   cursor: pointer;
   display: inline-flex;
-  flex-shrink: 0;
-  height: 28px;
-  justify-content: center;
-  padding: 0;
-  transition: background-color 120ms ease, color 120ms ease;
-  width: 28px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  gap: 6px;
+  height: var(--chrome-btn-pane);
+  padding: 0 8px 0 6px;
+  transition: background-color 90ms ease-out, color 90ms ease-out;
+  white-space: nowrap;
 }
-.bh-worker-icon-btn:hover {
-  background: var(--goat2-surface-muted, #F3F3F3);
-  color: var(--goat2-ink, #0D0D0D);
-}
-.bh-worker-icon-btn:focus-visible,
+.bh-worker-open:hover { background: var(--surface-row-hover); color: var(--fg-primary); transition-duration: 0ms; }
+.bh-worker-open:focus-visible { outline: 2px solid var(--goat2-focus-ring); outline-offset: -2px; }
 .bh-worker-fold-btn:focus-visible {
   outline: 2px solid var(--goat2-focus-ring, #0169CC);
   outline-offset: 2px;
@@ -1203,7 +1209,7 @@ button.bh-group-row:focus-visible,
 @media (prefers-reduced-motion: reduce) {
   .bh-button, .bh-pin-action, .bh-tile-main, .bh-row, .bh-hub-row, .bh-tab, .bh-pill, .bh-list-row, .bh-file-row,
   .bh-section-action, .bh-section-icon-btn, .bh-group-row, .bh-group-footer, .bh-inline-link, .bh-row-chevron, .bh-icon-dismiss,
-  .bh-worker-icon-btn, .bh-worker-fold-btn, .bh-worker-fold-chevron { transition: none; }
+  .bh-worker-open, .bh-worker-fold-btn, .bh-worker-fold-chevron { transition: none; }
 }
 /* Activity at a glance (BotActivityBuckets): four quiet counts above the bot's lists. */
 .bh-activity-buckets {

@@ -906,34 +906,28 @@ impl CuaAppEngine {
         if self.batch_held_back(ctx) || inner.unconfirmed_stop_fence {
             return None;
         }
-        let (pid, window_id) = Self::bound_window(inner, ctx)
-            .ok()
-            .filter(|bound| !bound.is_windowless())
-            .map(|bound| (bound.pid, bound.window_id))?;
-        let driver = inner.driver.as_ref().filter(|d| !d.is_connection_lost())?;
-        let settled = wait_for_window_settle(
-            &SettleVia {
-                engine: self,
-                driver,
-            },
-            pid,
-            window_id,
-            WindowSettleOptions {
-                quiet_ms: crate::cua::desktop::settle::DEFAULT_SETTLE_QUIET_MS,
-                timeout_ms: crate::cua::desktop::settle::DEFAULT_SETTLE_TIMEOUT_MS,
-            },
-            deadline_ms(ctx.deadline),
-        )
-        .await;
-        Some(match settled {
-            Ok(settled) => settled.to_json(),
-            Err(error) => json!({
+        let key = Self::bound_key(ctx)?;
+        Self::bound_window(inner, ctx).ok()?;
+        let asked = Map::from_iter([("waitForSettle".to_owned(), json!(true))]);
+        let request = SettleRequest::from_args("run_steps", &asked)?;
+        // The wait puts its outcome on the reply it is given.
+        let mut waited = AppReply {
+            value: json!({}),
+            effect: Effect::NotSent,
+            image: None,
+        };
+        match self
+            .settle_after_input(inner, ctx, &key, request, &mut waited)
+            .await
+        {
+            Ok(()) => waited.value.get_mut("settle").map(Value::take),
+            Err(error) => Some(json!({
                 "settled": false,
                 "outcome": "pending",
-                "reason": error.code,
+                "reason": error.code(),
                 "observed_quiet_ms": 0,
                 "samples": 0,
-            }),
-        })
+            })),
+        }
     }
 }

@@ -104,11 +104,10 @@ const APP = `// App Condition: { role?, name?, value?, enabled?, selected? } | {
 // app.observe({ depth: 1..10 }) reads the window and shows it to that depth; "(+K)" counts children left out. app.observe({ within: n }) then shows [n]'s subtree from that same read, sending nothing, and keeps its numbers; a newer read or any input ends it.
 interface App extends TargetBase { menu(path: string[], o?: { send?: boolean; verify?: boolean }): Promise<Done>; launch(): Promise<Done>;
   selectText(t: Target, text: string, o?: { occurrence?: number; prefix?: string; suffix?: string; selection?: "text" | "cursor_before" | "cursor_after" }): Promise<Done>;
-  batch(steps: AppStep[], o?: { settle?: boolean; observeDiff?: boolean }): Promise<AppBatch>; // 1..25 steps
+  batch(steps: { method: string; target?: Target; [arg: string]: unknown }[], o?: { settle?: boolean; observeDiff?: boolean }): Promise<AppBatch>; // 1..25 steps of click, rightClick, type, setValue, press, scroll, menu, selectText with text, value, key, path; no points
   // selectText (macOS): selects text in a field named by number, id or role and name (never a point) without changing its value; the text must match once
   // unless a zero-based occurrence picks one (prefix and suffix narrow matches); cursor_before or cursor_after places the caret instead.
   windowId?: number; launched: boolean } // launched: screen.app started or reopened it
-type AppStep = { method: string; target?: Target; [arg: string]: unknown }; // click, rightClick, type, setValue, press, scroll, menu, selectText; with text, value, key, path; no points
 type AppBatch = { ok: boolean; verdict: string; completedSteps: number; halted: boolean; nothingSent: boolean; steps: object[]; settle?: object; observation?: Observation; observationError?: object };
 // batch checks every step before the first is sent and stops at the first failure; steps has one result each.
 // It throws unsent on secret fills, copy/cut/paste, password fields, foreground input and quit, lock or app-switch keys. This machine only.

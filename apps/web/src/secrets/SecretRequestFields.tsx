@@ -158,7 +158,7 @@ export function SecretCardFields({
   return (
     <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
       {CARD_FIELDS.map(([key, labelKey, masked, autoComplete]) => (
-        <div key={key} className={key === "number" || key === "name" ? "sm:col-span-2" : undefined}>
+        <div key={key} style={key === "number" || key === "name" ? { gridColumn: "1 / -1" } : undefined}>
           <label htmlFor={idPrefix + "-" + key} className="mb-1 block text-xs text-muted-foreground">
             {t(labelKey)}
           </label>

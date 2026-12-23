@@ -107,5 +107,47 @@ it("subscribes to desktop MessagePort RPC memory:watchdog events and reclaims im
   // Critical runs immediately without waiting for requestIdleCallback.
   watchdogListener?.({ severity: "critical", reason: "available_memory_critical" });
   expect(reasons).toEqual(["memory-watchdog", "memory-watchdog"]);
+  // The pressure is over: nothing to give back.
+  watchdogListener?.({ severity: "normal", reason: "ok" });
+  expect(idleQueue).toHaveLength(0);
+  expect(reasons).toHaveLength(2);
   delete window.goat2Desktop;
+});
+
+it("runs a pass at once when main asks before its GC, and answers after the work the pass queued", async () => {
+  let flush: (() => void | Promise<void>) | undefined;
+  window.goat2Desktop = {
+    platform: "darwin",
+    revealWindow: async () => undefined,
+    setNotificationBadge: async () => undefined,
+    onMemoryFlushRequest: (listener) => {
+      flush = listener;
+      return () => undefined;
+    },
+  };
+  try {
+    const order: string[] = [];
+    unregister.push(registerIdleReclaimer(({ reason }) => {
+      order.push(reason);
+      // A view the pass changed renders in one task and frees what it held in the next.
+      const { port1, port2 } = new MessageChannel();
+      port1.onmessage = ({ data }: MessageEvent<string>) => {
+        order.push(data);
+        if (data === "render") port2.postMessage("cleanup");
+        else port1.close();
+      };
+      port2.postMessage("render");
+    }));
+    // A pass that waits for an idle period is covered by the flush and does not run again.
+    noteIdleReclaimCandidate("thread-switch");
+    expect(flush).toBeDefined();
+    const answered = Promise.resolve(flush?.()).then(() => order.push("answered"));
+    expect(order).toEqual(["memory-watchdog"]);
+    await answered;
+    expect(order).toEqual(["memory-watchdog", "render", "cleanup", "answered"]);
+    idleQueue.shift()?.();
+    expect(order).toHaveLength(4);
+  } finally {
+    delete window.goat2Desktop;
+  }
 });

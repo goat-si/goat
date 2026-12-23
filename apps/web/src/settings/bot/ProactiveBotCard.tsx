@@ -3,6 +3,7 @@
 // pure monochrome ink primaries, write-only Discord passive token handling).
 import { useEffect, useId, useState, type ReactNode } from "react";
 import type {
+  ProactiveAction,
   ProactiveAuditEntry,
   ProactiveBotSettings,
   ProactiveLevel,
@@ -24,6 +25,7 @@ import {
   type ProactiveSettingsChange,
 } from "../../bot-home/proactiveClient.ts";
 import { isListedChannel, ProactiveChannelList } from "./ProactiveChannelList.tsx";
+import { ProactiveWatchList } from "./ProactiveWatchList.tsx";
 import { ProactiveStatusHeader } from "./ProactiveStatusHeader.tsx";
 import { BotCard, InlineError } from "./ui.tsx";
 
@@ -258,28 +260,29 @@ export function ProactiveBotCard({ editable }: ProactiveBotCardProps): ReactNode
     }
   };
 
-  const handleUnmute = async (kind: ProactiveSourceKind, sourceId: string) => {
-    if (!editable || saving) return;
+  /** Runs an action that changes one entry of a list. False when nothing was changed. */
+  const changeEntry = async (action: ProactiveAction): Promise<boolean> => {
+    if (!editable || saving) return false;
     setSaving(true);
     setError(null);
     try {
-      const res = await runProactiveAction(client, {
-        action: "mute_source",
-        kind,
-        sourceId,
-        muted: false,
-      });
+      const res = await runProactiveAction(client, action);
       setSaving(false);
       if (!res.ok) {
         setError(res.errorMessage ?? tr("settings.bot.commandFailed"));
-        return;
+        return false;
       }
       if (res.result?.status) setStatus(res.result.status);
+      return true;
     } catch (err: unknown) {
       setSaving(false);
       setError(err instanceof Error ? err.message : tr("settings.bot.commandFailed"));
+      return false;
     }
   };
+
+  const handleUnmute = (kind: ProactiveSourceKind, sourceId: string) =>
+    changeEntry({ action: "mute_source", kind, sourceId, muted: false });
 
   const loadAudit = async () => {
     if (connection !== "open") return;
@@ -752,6 +755,10 @@ export function ProactiveBotCard({ editable }: ProactiveBotCardProps): ReactNode
             ) : null}
           </div>
         </div>
+      </div>
+
+      <div style={rowDividerStyle}>
+        <ProactiveWatchList settings={settings} disabled={disabled} now={now()} inputStyle={inputStyle} onAction={changeEntry} />
       </div>
 
       {/* Muted Sources */}

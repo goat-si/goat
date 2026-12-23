@@ -131,7 +131,8 @@ const __appBatch = async (steps, options, app) => {
     if (reason !== undefined) throw __error(reason.reason);
   }
   const last = outcomes[outcomes.length - 1];
-  const settle = last.status === 'fulfilled' ? last.value.v?.settle : undefined;
+  const wait = last.status === 'fulfilled' ? last.value.v?.settle : undefined;
+  const settle = wait !== null && typeof wait === 'object' ? __settleShown(wait) : undefined;
   const result = { ok: !halted, verdict, completedSteps: halted ? failed : results.length, halted, nothingSent: !sent, steps: results, ...(settle !== undefined ? { settle } : {}) };
   if (chosen.observeDiff === true && sent) {
     // The steps already ran, so a failed read is reported beside them and never thrown.

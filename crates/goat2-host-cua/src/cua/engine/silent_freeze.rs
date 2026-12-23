@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 use super::*;
 use crate::cua::desktop::driver_replies::{driver_error, driver_value};
 use crate::cua::desktop::element_recovery::carried_tokens;
+use crate::cua::desktop::observe_read::DesktopRow;
 use crate::cua::desktop::silent_freeze::{FreezeKey, FrozenWrite, windows_in_front};
 use crate::cua::desktop::tree_effect::tree_change;
 use crate::cua::desktop::window_stack::{FULLY_COVERED, target_occlusion_coverage};
@@ -30,6 +31,18 @@ const WATCHED: &[&str] = &[
 const READ_LIMIT: Duration = Duration::from_secs(2);
 const MIN_REMAINING_MS: i64 = 4_000;
 const REPAINT_WAIT: Duration = Duration::from_millis(200);
+
+/// The rows of a read, when it shows the whole of window_id.
+pub(super) fn whole_rows(state: &Value, window_id: u64) -> Option<Vec<DesktopRow>> {
+    let mut state = state.as_object()?.clone();
+    let _ = scrub_secure_elements_in_tree(&mut state);
+    let whole = state.get("window_id").and_then(Value::as_u64) == Some(window_id)
+        && state.get("degraded") != Some(&Value::Bool(true))
+        && state.get("truncated") != Some(&Value::Bool(true))
+        && state.get("elements_complete") != Some(&Value::Bool(false));
+    let rows = parse_desktop_tree_state(&state, false, None, false).rows;
+    (whole && !rows.is_empty()).then_some(rows)
+}
 
 fn frozen_error(effect: Effect) -> AppError {
     let detail = SafeRefusalCode::parse_or_unknown("target_100pct_occluded_unchanged_frame");
@@ -161,19 +174,27 @@ impl CuaAppEngine {
             .await?;
         let generation = inner.generation.to_string();
         Ok(reply.and_then(|reply| {
-            let mut state = driver_value(&reply.envelope)?.as_object()?.clone();
-            let _ = scrub_secure_elements_in_tree(&mut state);
-            let whole = state.get("window_id").and_then(Value::as_u64) == Some(key.window_id)
-                && state.get("degraded") != Some(&Value::Bool(true))
-                && state.get("truncated") != Some(&Value::Bool(true))
-                && state.get("elements_complete") != Some(&Value::Bool(false));
-            let rows = parse_desktop_tree_state(&state, false, None, false).rows;
-            (whole && !rows.is_empty()).then_some(TreeBaseline {
-                rows,
+            Some(TreeBaseline {
+                rows: whole_rows(driver_value(&reply.envelope)?, key.window_id)?,
                 window_id: key.window_id,
                 connection_generation: generation,
             })
         }))
+    }
+
+    /// A read of the window the agent did not ask for retired the tokens behind its references.
+    /// Points each one at the same row of that read, where there is only one it can be.
+    pub(super) fn carry_read_tokens(inner: &mut Inner, ctx: &AppCallCtx, now: &[DesktopRow]) {
+        let Some(bound) = Self::bound_key(ctx).and_then(|key| inner.bound.get_mut(&key)) else {
+            return;
+        };
+        // A cut or filtered read cannot show that a row was the only one of its kind.
+        let whole = bound.rows.as_deref().filter(|_| bound.full_rows.is_some());
+        let carried = carried_tokens(whole.unwrap_or(&[]), now);
+        bound.carry_tokens(&carried);
+        if let Some(seen) = inner.observations.get_mut(&ctx.thread) {
+            seen.index.carry_tokens(&bound.target_id, &carried);
+        }
     }
 
     /// Whether the extra reads may be made for this write: a background write to an admitted window
@@ -328,16 +349,7 @@ impl CuaAppEngine {
         let Some(now) = self.freeze_tree(inner, ctx, key).await? else {
             return Ok(None);
         };
-        // That read retired the tokens behind the agent's references.
-        if let Some(bound) = Self::bound_key(ctx).and_then(|key| inner.bound.get_mut(&key)) {
-            // A cut or filtered read cannot show that a row was the only one of its kind.
-            let whole = bound.rows.as_deref().filter(|_| bound.full_rows.is_some());
-            let carried = carried_tokens(whole.unwrap_or(&[]), &now.rows);
-            bound.carry_tokens(&carried);
-            if let Some(seen) = inner.observations.get_mut(&ctx.thread) {
-                seen.index.carry_tokens(&bound.target_id, &carried);
-            }
-        }
+        Self::carry_read_tokens(inner, ctx, &now.rows);
         let comparable = tree.filter(|t| t.connection_generation == now.connection_generation);
         let changed = comparable.map(|t| tree_change(&t.rows, &now.rows).is_some());
         if changed == Some(true) {

@@ -109,6 +109,7 @@ fn github_item(
         project_id: Some(project_id.to_owned()),
         draft_id: None,
         why_surfaced: String::new(),
+        watch: None,
     }
 }
 
