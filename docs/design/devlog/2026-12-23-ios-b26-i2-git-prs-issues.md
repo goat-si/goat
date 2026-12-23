@@ -45,8 +45,8 @@ Where the forge cannot compare the commit, a push between the last read and the 
 ## Checks
 
 - Baseline `swift test` before any edit had 3 failures: `Build20FfiWire1CoreSupervisorTests.testCGateR1_P1_3_WatchdogRespectsHealthyExponentialBackoffWithoutClobbering`, `Build24BotsTests.testTheWorkDotStopsWhenTheAppGoesAway`, `Build24IntegrationTests.testTheThreadsTabShowsNoMadeUpFace`.
-- `swift build --build-tests`: 0 warnings.
-- `GOAT2Native` Debug Simulator build at `2088b69823`: succeeded, 0 warnings.
+- `swift build --build-tests` at `6ec295bdc8`: 0 warnings. Full `swift test`: 5381 XCTest tests with 2 failures, both in the baseline, and 871 Swift Testing tests passed.
+- `GOAT2Native` Debug Simulator build at `6ec295bdc8`: succeeded, 0 warnings.
 - `check-native-mobile-ratchets`: 0 / 0. `check-discipline`: 0 findings.
 - Detail rendered headless in German, Korean and Russian. German and Korean were looked at.
 - NOT RUN: `check:ratchets` for the whole repository, because this worktree has no `node_modules` and the disk was close to the 40 GB limit.
