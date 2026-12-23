@@ -41,7 +41,7 @@ private const val DEVICE_STREAM_SOCKET_PURPOSE = "device-stream"
 private val PERMANENT_STREAM_CLOSE_CODES = setOf(404, 1002, 1003, 4401)
 /** As often as iOS reads it (DevicePreviewViewModel.swift). */
 internal const val DEVICE_LIST_INTERVAL_MS = 5_000L
-/** For a computer without device previews, or one that is away. */
+/** For a computer whose version has no device previews. */
 private const val DEVICE_LIST_RETRY_MS = 30_000L
 private const val DEVICE_LIST_MIN_GAP_MS = 1_000L
 
@@ -578,11 +578,11 @@ internal class LiveDevicePreviewSource(
                     var first = true
                     while (isActive) {
                         // A device screen that just opened loads the first list itself.
-                        val screenLoads = first && machine.devices.value == null &&
+                        val screenLoads = first && machine.devices.value == null && machine.loadError.value == null &&
                             synchronized(connectionLock) { activeConnections.values.any { it.environmentId == envId } }
-                        val answered = screenLoads || refreshQuietly(envId)
+                        val hasRoute = screenLoads || refreshQuietly(envId)
                         first = false
-                        withTimeoutOrNull(if (answered) DEVICE_LIST_INTERVAL_MS else DEVICE_LIST_RETRY_MS) { machine.refreshNow.receive() }
+                        withTimeoutOrNull(if (hasRoute) DEVICE_LIST_INTERVAL_MS else DEVICE_LIST_RETRY_MS) { machine.refreshNow.receive() }
                         // Each failed picture asks for the list. Once a second is enough.
                         delay(DEVICE_LIST_MIN_GAP_MS)
                     }
@@ -600,10 +600,13 @@ internal class LiveDevicePreviewSource(
         }
     }
 
-    /** A refresh nobody asked for: a failure leaves what is shown, and shows no error. */
+    /** A refresh nobody asked for: a failure leaves what is shown, and shows no error. False when the computer cannot answer it at all. */
     private suspend fun refreshQuietly(envId: String?): Boolean {
-        val res = liveRpc?.performDeviceHttpGet(envId, "/api/device/state") as? CoreValueResult.Success ?: return false
-        applyStateResponse(res.value, activeThreadFallback(envId), envId)
+        when (val res = liveRpc?.performDeviceHttpGet(envId, "/api/device/state")) {
+            is CoreValueResult.Success -> applyStateResponse(res.value, activeThreadFallback(envId), envId)
+            is CoreValueResult.Failure -> return res.errorCode != DEVICE_ROUTE_MISSING
+            null -> return false
+        }
         return true
     }
 
