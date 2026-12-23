@@ -31,10 +31,18 @@ All paths are under `apps/mobile-android/app/src/main/java/si/goat/mobile`.
   there can be thousands of cards.
 - A bot's workers are the threads its conversation started, on every computer, as on web.
 - A computer that is away gives a still face. One that connects gives the connecting face.
-- First connection: today's page is about 855 dp high and fills a normal phone already. So the rule is that sign in, scan
-  and paste stay on screen without scrolling. The face shows at 411 x 891 dp. It is left out at 360 x 640 dp, with large
-  text and in a sheet of half height. The title moves from the bar to below the face, because the PRD puts the face
-  above the title. All of this is decided once, from the page at rest.
+- First connection: today's page is about 855 dp high and fills a normal phone already. So sign in and the whole scan card
+  stay on screen without scrolling, and the paste button may move down (PRD 3.6). The face is 96 dp where 52 dp stay
+  visible below the scan card, which is the paste button, otherwise 72 dp where 24 dp stay visible, otherwise it is left
+  out. Without the 52 dp, a phone of 360 x 780 or 360 x 800 would get 96 or 72 dp depending on 2 dp of its status bar.
+  Now each size in the PRD's table is 5 dp or more from the next step, with status bars of 24 to 40 dp and navigation
+  bars of 24 to 48 dp. Above a font scale of 1.3 there is no face. The title moves from the bar to below the face,
+  because the PRD puts the face above the title. All of this is decided once, from the page at rest.
+- A face that stops leaves its engine with the arbiter. The same bot goes on with it, in the same place or another one,
+  from the still picture and after the time in between. A new engine would not know that the bot has just turned, and
+  would turn again. The screen has one engine, moving or kept. It is closed when another bot starts to move or when the
+  face that used it last leaves. So a bot does start afresh after another bot moved, or after its row was scrolled away.
+- A touch on a failed face that has shaken its head starts from the end of the shake.
 - A build without the library draws the plain still faces of before (`BotAvatar`). Hosted unit tests are such a build.
 - The face of the first connection sleeps only until pairing begins. On a near network the code can come before the 0.8 s
   are over. While both show the code the face is awake and looks at the field, and it connects before and after that.

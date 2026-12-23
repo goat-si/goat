@@ -98,7 +98,21 @@ Web and desktop (`WelcomeShell`, 100 px):
 
 The face reacts to touch here as in any hero size. A step change never waits for a move, and buttons work from the first frame. With reduced motion the greeting shows the awake rest picture.
 
-iOS and Android: when no machine is paired yet, the first connection screen shows the GOAT face at 96 units above the title. It wakes up once, looks toward the scanner or code field while in use, shows the connecting face while pairing, and hops and spins when pairing succeeds. Once a machine is paired, that screen keeps today's layout. On small screens or with large text the face is left out before any control has to move.
+iOS and Android: when no machine is paired yet, the first connection screen shows the GOAT face above the title. It wakes up once, looks toward the scanner or code field while in use, shows the connecting face while pairing, and hops and spins when pairing succeeds. Once a machine is paired, that screen keeps today's layout.
+
+The size of that face follows the room on the screen, by the same rule in both apps:
+
+- The sign-in buttons and the whole scan card stay visible without scrolling. "Paste pairing link" and the text below it may move below the first screen.
+- The face is 96 units where the paste button stays in view as well, otherwise 72 units with closer spacing. It is left out when 72 units do not fit, or with accessibility text sizes.
+- The page visibly goes on below the scan card, at least with the upper part of the paste button. There is no extra hint for it.
+- A common screen size is never within a unit or two of the next step, whatever its system bars.
+- The order and labels for screen readers stay. The size is decided once, so nothing jumps when the keyboard opens or pairing starts.
+
+| Screen on Android, in dp | Face |
+|---|---|
+| 360 x 640 | none |
+| 360 x 780, 360 x 800 | 72 |
+| 393 x 851, 411 x 891, 412 x 915 | 96 |
 
 ### 3.7 Size
 

@@ -95,6 +95,8 @@ fun PairingScanCard(
     onEnterManual: () -> Unit,
     frameDecoder: QrFrameDecoder? = null,
     modifier: Modifier = Modifier,
+    /** For the card alone, without the paste button below it. */
+    cardModifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
     var torchOn by remember { mutableStateOf(false) }
@@ -119,7 +121,7 @@ fun PairingScanCard(
             onOpenSettings = onOpenSettings,
             onPasteLink = onPasteLink,
             onEnterManual = onEnterManual,
-            modifier = modifier,
+            modifier = modifier.then(cardModifier),
         )
         return
     }
@@ -151,7 +153,7 @@ fun PairingScanCard(
         if (cameraActive) {
             val activeDecoder = frameDecoder!!
             Box(
-                modifier = Modifier
+                modifier = cardModifier
                     .fillMaxWidth()
                     .heightIn(min = ScanCardMinHeight + 36.dp)
                     .clip(PairingCardShape)
@@ -200,7 +202,7 @@ fun PairingScanCard(
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterVertically),
-                modifier = Modifier
+                modifier = cardModifier
                     .fillMaxWidth()
                     .heightIn(min = ScanCardMinHeight)
                     .clip(PairingCardShape)

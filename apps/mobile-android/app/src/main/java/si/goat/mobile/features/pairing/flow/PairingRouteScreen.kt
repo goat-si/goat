@@ -31,8 +31,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -172,8 +171,10 @@ fun PairingRouteScreen(
     }
     val busyForCard = state.isSubmitting || state.penPairingActive
     val isScanning = cameraAvailable && cameraGranted && !state.scanComplete && state.pairingReady && !busyForCard
-    val room = rememberFirstConnectionRoom()
-    val showsFace = room.hasFace(state.isFirstConnection == true)
+    val isFirstConnection = state.isFirstConnection == true
+    val room = rememberFirstConnectionRoom(isFirstConnection, isAtRest = !state.hasBegunPairing && !isScanning)
+    val greeting = room.greeting.takeIf { isFirstConnection }
+    val showsFace = greeting != null
     var isTypingLink by remember { mutableStateOf(false) }
 
     Column(modifier.fillMaxSize().background(GoatTheme.colors.screen)) {
@@ -202,15 +203,16 @@ fun PairingRouteScreen(
             Modifier
                 .fillMaxWidth()
                 .weight(1f)
-                .onSizeChanged { room.pageHeight = it.height }
+                .onPlaced { room.page = it }
                 .imePadding()
                 .verticalScroll(scroll)
+                .onPlaced { room.content = it }
                 .padding(horizontal = 16.dp)
                 .padding(top = 8.dp, bottom = 18.dp)
                 .windowInsetsPadding(WindowInsets.navigationBars),
             verticalArrangement = Arrangement.spacedBy(26.dp),
         ) {
-            if (showsFace) FirstConnectionHero(state, isUsingPage = isScanning || isTypingLink)
+            if (greeting != null) FirstConnectionHero(state, isUsingPage = isScanning || isTypingLink, greeting)
             state.incomingPenLink?.let { incoming ->
                 IncomingPenLinkCard(
                     machine = incoming.machine,
@@ -272,7 +274,7 @@ fun PairingRouteScreen(
                     onPasteLink = { vm.onPasteRequested { PairingPlatform.readClipboard(context) } },
                     onEnterManual = vm::onEnterManual,
                     frameDecoder = decoder,
-                    modifier = Modifier.onGloballyPositioned { room.controlsEnd(it) },
+                    cardModifier = Modifier.onPlaced { room.scanCard = it },
                 )
                 PairingCaption(state.copy.scanHint)
                 if (cameraAvailable) {
