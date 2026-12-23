@@ -136,6 +136,9 @@ private fun hostLiveVoiceController(
         byokStore = byokStore,
         audioBridge = AndroidLiveVoiceAudioEngine(appContext),
         scope = scope,
+        webRtc = { readsProvider -> WebViewLiveVoicePeer(appContext, readsProvider) },
+        conversation = liveVoiceConversationThreadId(targetRef)?.let { ThreadLiveVoiceConversation(coreClient, environmentId, it) },
+        speaker = { AndroidLiveVoiceSpeaker(appContext) },
     )
     return HostBackedLiveVoiceSessionController(targetRef, wireClient, byokStore, scope, holder)
 }

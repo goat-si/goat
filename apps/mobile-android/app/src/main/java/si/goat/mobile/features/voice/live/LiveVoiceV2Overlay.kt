@@ -36,6 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
@@ -48,6 +49,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import si.goat.mobile.R
 import si.goat.mobile.designsystem.theme.GoatColorTokens
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatRadius
@@ -322,7 +324,7 @@ private fun LiveVoiceHeaderRow(
             }
             if (call != null) LiveVoiceCallPlace(call) { LiveVoiceStatusBadge(snapshot, statusPalette) }
             Text(
-                text = buildSubtitle(snapshot, strings),
+                text = voiceServiceName(snapshot, strings),
                 style = LiveVoiceV2OverlayTokens.SubtitleStyle,
                 color = colors.foregroundMuted,
                 maxLines = 1,
@@ -411,14 +413,18 @@ private fun LiveVoiceCallPlace(call: LiveVoiceCallDetails, status: @Composable (
     }
 }
 
-private fun buildSubtitle(snapshot: LiveVoiceV2UiSnapshot, strings: LiveVoiceStrings): String {
-    val provider = snapshot.byok.selectedProvider.displayName
-    val keyBadge = if (snapshot.byok.isProviderConfigured(snapshot.byok.selectedProvider)) {
-        strings.ownKey
-    } else {
-        strings.hostDefault
+/** The voice service the call really uses. Before it has one, the person's choice, or that the app picks. */
+@Composable
+private fun voiceServiceName(snapshot: LiveVoiceV2UiSnapshot, strings: LiveVoiceStrings): String = when (snapshot.transport) {
+    LiveV2Transport.CODEX_WEBRTC -> "ChatGPT"
+    LiveV2Transport.OPENAI_WEBRTC -> LiveVoiceByokProvider.OPENAI.displayName
+    LiveV2Transport.GEMINI_PCM -> LiveVoiceByokProvider.GEMINI.displayName
+    LiveV2Transport.XAI_PCM -> LiveVoiceByokProvider.GROK.displayName
+    LiveV2Transport.LOCAL_STT -> stringResource(R.string.b25_voice_computer_speech)
+    null -> if (!snapshot.byok.isProviderChosen) stringResource(R.string.b25_voice_automatic) else {
+        val provider = snapshot.byok.selectedProvider
+        "${provider.displayName} \u00B7 ${if (snapshot.byok.isProviderConfigured(provider)) strings.ownKey else strings.hostDefault}"
     }
-    return "$provider \u00B7 $keyBadge"
 }
 
 @OptIn(ExperimentalLayoutApi::class)

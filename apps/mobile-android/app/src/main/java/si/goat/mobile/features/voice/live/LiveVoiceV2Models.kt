@@ -274,11 +274,14 @@ data class LiveV2Capabilities(
 }
 
 sealed interface LiveV2Offer {
+    /** The rate the microphone is recorded at. Null when the WebView has the microphone. */
+    val sampleRateHz: Int? get() = null
+
     data class CodexWebrtc(val offer: String) : LiveV2Offer
     data class OpenaiWebrtc(val offer: String) : LiveV2Offer
-    data class GeminiPcm(val format: LiveV2AudioFormat, val sampleRateHz: Int) : LiveV2Offer
-    data class XaiPcm(val format: LiveV2AudioFormat, val sampleRateHz: Int) : LiveV2Offer
-    data class LocalStt(val format: LiveV2AudioFormat, val sampleRateHz: Int) : LiveV2Offer
+    data class GeminiPcm(val format: LiveV2AudioFormat, override val sampleRateHz: Int) : LiveV2Offer
+    data class XaiPcm(val format: LiveV2AudioFormat, override val sampleRateHz: Int) : LiveV2Offer
+    data class LocalStt(val format: LiveV2AudioFormat, override val sampleRateHz: Int) : LiveV2Offer
 }
 
 sealed interface LiveV2Media {
@@ -450,6 +453,9 @@ sealed interface LiveV2ClientControl {
     data class Decide(val requestId: String, val approve: Boolean) : LiveV2ClientControl
     data class CancelJob(val jobId: String) : LiveV2ClientControl
     data class Playback(val outputGeneration: String, val heardMs: Long) : LiveV2ClientControl
+
+    /** What the provider told this phone directly. The host records it. */
+    data class ProviderEvent(val event: LiveV2ProviderEvent) : LiveV2ClientControl
 }
 
 data class LiveV2BargeInRequest(
@@ -536,6 +542,8 @@ data class LiveVoiceV2UiSnapshot(
     val activeOutputGeneration: String? = null,
     val reconnectAttempt: Int = 0,
     val capabilities: LiveV2Capabilities? = null,
+    /** The voice service this call really uses. Null until one is picked. */
+    val transport: LiveV2Transport? = null,
     val byok: LiveVoiceByokUiState = LiveVoiceByokUiState(),
     val error: LiveVoiceV2Error? = null,
     /** This session's voice service also takes typed words. */
@@ -579,7 +587,7 @@ class LiveVoiceV2Error(
     val httpStatus: Int? = null,
     val retryAfterMs: Long? = null,
     val detail: String = defaultErrorDetail(code),
-    /** The computer only offers calls over WebRTC (ChatGPT sign-in or an OpenAI key), which this app cannot make yet. */
+    /** The computer only offers calls over WebRTC (ChatGPT sign-in or an OpenAI key), and this phone's WebView cannot make them. */
     val needsWebRtc: Boolean = false,
 ) : Exception(detail) {
     override fun toString(): String =

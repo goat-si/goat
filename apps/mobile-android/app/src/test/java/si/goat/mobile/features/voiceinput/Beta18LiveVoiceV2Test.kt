@@ -67,6 +67,10 @@ import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.liveview.LiveViewHostRpc
 import si.goat.mobile.features.threads.detail.ThreadComposerBar
 import si.goat.mobile.features.threads.detail.ThreadUiState
+import si.goat.mobile.features.voice.live.LiveVoiceByokUiState
+import si.goat.mobile.features.voice.live.pcmOffer
+import si.goat.mobile.features.voice.live.chosenLiveVoiceTransport
+import si.goat.mobile.features.voice.live.chooseLiveVoiceTransport
 import si.goat.mobile.features.voice.live.AndroidLiveVoiceAudioEngine
 import si.goat.mobile.features.voice.live.HostLiveVoiceHttpTransport
 import si.goat.mobile.features.voice.live.HostVoiceWsTransport
@@ -112,9 +116,7 @@ import si.goat.mobile.features.voice.live.buildVoiceWsUri
 import si.goat.mobile.features.voice.live.computePcm16RmsLevel
 import si.goat.mobile.features.voice.live.computeWebSocketAcceptKey
 import si.goat.mobile.features.voice.live.isValidLiveVoiceV2WsPath
-import si.goat.mobile.features.voice.live.negotiateLiveVoiceV2Offer
 import si.goat.mobile.features.voice.live.normalizeEndpointBaseUrl
-import si.goat.mobile.features.voice.live.resolveLiveVoiceV2Offer
 import si.goat.mobile.features.voice.live.shouldShowThreadLiveVoiceTrigger
 
 /**
@@ -441,29 +443,17 @@ class Beta18LiveVoiceV2Test {
         assertTrue(LiveV2Provider.XAI in caps.providers)
         assertTrue(LiveV2Provider.ELEVENLABS in caps.providers)
 
-        val xaiOffer = resolveLiveVoiceV2Offer(LiveVoiceByokProvider.GROK)
+        val grok = LiveVoiceByokUiState(selectedProvider = LiveVoiceByokProvider.GROK, isProviderChosen = true)
+        val xaiOffer = checkNotNull(chosenLiveVoiceTransport(grok)?.pcmOffer())
         assertEquals(LiveV2Offer.XaiPcm(LiveV2AudioFormat.PCM16, 16_000), xaiOffer)
         val encoded = LiveVoiceV2Codec.encodeStartRequest(
             LiveV2StartRequest(targetRef = "thread:thr_1", media = xaiOffer),
         )
         assertTrue(encoded!!.contains("\"kind\":\"xai_pcm\""))
 
-        // Offer negotiation adapts default LocalStt to gemini_pcm when host only offers gemini_pcm
-        val geminiOnlyCaps = LiveV2Capabilities(
-            features = LiveV2Features(),
-            transports = listOf(LiveV2Transport.GEMINI_PCM),
-            providers = listOf(LiveV2Provider.GEMINI),
-        )
-        assertEquals(
-            LiveV2Offer.GeminiPcm(LiveV2AudioFormat.PCM16, 16_000),
-            negotiateLiveVoiceV2Offer(LiveV2Offer.LocalStt(LiveV2AudioFormat.PCM16, 16_000), geminiOnlyCaps),
-        )
-        val webrtcOnlyCaps = LiveV2Capabilities(
-            features = LiveV2Features(),
-            transports = listOf(LiveV2Transport.CODEX_WEBRTC),
-            providers = listOf(LiveV2Provider.CODEX),
-        )
-        assertNull(negotiateLiveVoiceV2Offer(LiveV2Offer.LocalStt(LiveV2AudioFormat.PCM16, 16_000), webrtcOnlyCaps))
+        // Without a choice of the person the app takes what the computer offers, and never WebRTC on a phone without it.
+        assertEquals(LiveV2Transport.GEMINI_PCM, chooseLiveVoiceTransport(null, listOf(LiveV2Transport.GEMINI_PCM), hasWebRtc = false))
+        assertNull(chooseLiveVoiceTransport(null, listOf(LiveV2Transport.CODEX_WEBRTC), hasWebRtc = false))
 
         val started = LiveVoiceV2Codec.decodeStartedSession(
             """
@@ -881,7 +871,7 @@ class Beta18LiveVoiceV2Test {
             scope = this,
         )
         try {
-            holder.start("thread:thr_1", LiveV2Offer.GeminiPcm(LiveV2AudioFormat.PCM16, 16_000))
+            holder.start("thread:thr_1", LiveV2Transport.GEMINI_PCM)
             advanceUntilIdle()
             assertEquals(LiveVoiceV2SessionState.ERROR, holder.state.value.sessionState)
             assertEquals(LiveV2ErrorCode.MIC_DENIED, holder.state.value.error?.code)
@@ -962,7 +952,7 @@ class Beta18LiveVoiceV2Test {
             owner.registry.addObserver(holder)
             owner.registry.handleLifecycleEvent(Lifecycle.Event.ON_START)
             try {
-                holder.start("thread:thr_e2e", LiveV2Offer.GeminiPcm(LiveV2AudioFormat.PCM16, 16_000))
+                holder.start("thread:thr_e2e", LiveV2Transport.GEMINI_PCM)
                 withTimeout(5_000L) {
                     holder.state.first { it.sessionState == LiveVoiceV2SessionState.SPEAKING }
                 }

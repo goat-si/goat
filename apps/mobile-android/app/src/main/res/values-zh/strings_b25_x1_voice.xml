@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Beta .25 lane X1: which voice service a call uses, and the Agent Activity widget in the widget picker. -->
+    <string name="b25_voice_automatic">自动</string>
+    <string name="b25_voice_computer_speech">电脑上的语音识别</string>
+    <string name="b25_voice_needs_webview">这台电脑的实时语音使用 ChatGPT 登录或 OpenAI 密钥。这类通话需要 WebRTC，而这部手机的 Android System WebView 不支持。请更新 Android System WebView，或在电脑上设置 Gemini、Grok 或本地语音。</string>
+    <string name="b25_widget_agent_activity_description">显示代理正在处理的工作，以及哪些需要你处理。</string>
+</resources>

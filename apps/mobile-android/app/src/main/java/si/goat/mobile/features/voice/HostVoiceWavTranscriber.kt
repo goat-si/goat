@@ -5,6 +5,7 @@ import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.log10
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -138,8 +139,25 @@ internal interface VoiceAudioCaptureBackend {
     suspend fun requestPermission(): VoicePermission
     suspend fun startRecording(maxDurationSeconds: Int, sampleRateHz: Int = VOICE_SAMPLE_RATE_HZ)
     suspend fun stopRecording(): ByteArray?
+
+    /** Gets the loudness of each recorded piece in dBFS, on the recorder's thread. */
+    fun setLevelListener(listener: ((db: Double) -> Unit)?) = Unit
     fun release()
 }
+
+/** The loudness of little-endian 16-bit samples in dBFS: 0 is the loudest possible, and silence is the floor. */
+internal fun pcm16LevelDb(pcm16Bytes: ByteArray, length: Int = pcm16Bytes.size): Double {
+    val samples = length.coerceIn(0, pcm16Bytes.size) / 2
+    if (samples == 0) return SILENCE_DB
+    var energy = 0.0
+    for (i in 0 until samples) {
+        val sample = ((pcm16Bytes[2 * i + 1].toInt() shl 8) or (pcm16Bytes[2 * i].toInt() and 0xFF)) / 32768.0
+        energy += sample * sample
+    }
+    return (10.0 * log10(energy / samples)).coerceAtLeast(SILENCE_DB)
+}
+
+private const val SILENCE_DB = -160.0
 
 /**
  * Activity-backed `RECORD_AUDIO` runtime permission hook for [AndroidPcmVoiceCaptureBackend].
@@ -201,6 +219,13 @@ internal class AndroidPcmVoiceCaptureBackend(
     private val recording = AtomicBoolean(false)
     private var captureThread: Thread? = null
     private var pcmBuffer: ByteArrayOutputStream? = null
+
+    @Volatile
+    private var levelListener: ((Double) -> Unit)? = null
+
+    override fun setLevelListener(listener: ((db: Double) -> Unit)?) {
+        levelListener = listener
+    }
 
     override suspend fun requestPermission(): VoicePermission {
         permissionRequester?.let { return it() }
@@ -265,6 +290,7 @@ internal class AndroidPcmVoiceCaptureBackend(
                     if (read > 0) {
                         val toWrite = minOf(read, maxBytes - buffer.size())
                         if (toWrite > 0) buffer.write(chunk, 0, toWrite)
+                        levelListener?.invoke(pcm16LevelDb(chunk, read))
                     } else if (read < 0) {
                         break
                     }
@@ -355,6 +381,8 @@ internal class HostVoiceWavTranscriber(
     override suspend fun record(forDurationSeconds: Int) {
         captureBackend.startRecording(forDurationSeconds, VOICE_SAMPLE_RATE_HZ)
     }
+
+    override fun setMeterListener(listener: ((db: Double) -> Unit)?) = captureBackend.setLevelListener(listener)
 
     override suspend fun stop(): String? {
         val wavBytes = captureBackend.stopRecording() ?: return null

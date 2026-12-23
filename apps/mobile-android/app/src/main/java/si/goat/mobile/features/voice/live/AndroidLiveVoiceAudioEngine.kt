@@ -388,6 +388,9 @@ class AndroidLiveVoiceAudioEngine(
     private val muted = AtomicBoolean(false)
     private val capturing = AtomicBoolean(false)
     private val focusSuppressed = AtomicBoolean(false)
+
+    /** The WebView has the microphone and the sound. This engine only holds the audio focus and the output. */
+    private val hasOutsideMedia = AtomicBoolean(false)
     private val playbackEpoch = AtomicLong(0L)
     private val controlDispatcher = ioDispatcher.limitedParallelism(1)
     private val controlScope = CoroutineScope(SupervisorJob() + controlDispatcher)
@@ -430,6 +433,22 @@ class AndroidLiveVoiceAudioEngine(
         }
     }
 
+    override suspend fun startCallAudio() = withContext(controlDispatcher) {
+        synchronized(lock) {
+            stopCaptureLocked()
+            hasOutsideMedia.set(true)
+            startRouteLocked()
+            if (!focusHeld) {
+                focusHeld = requestAudioFocusLocked()
+                if (focusHeld) focusSuppressed.set(false)
+            }
+        }
+    }
+
+    private fun startRouteLocked() {
+        routeListener?.let { listener -> audioRouter?.start({ work -> controlScope.launch { work() } }, listener) }
+    }
+
     override fun startCapture(sampleRateHz: Int, onPcmChunk: (ByteArray, Float) -> Unit): Boolean =
         startCaptureInternal(sampleRateHz, onPcmChunk)
 
@@ -438,7 +457,8 @@ class AndroidLiveVoiceAudioEngine(
         synchronized(lock) {
             stopCaptureLocked()
             // Call mode comes first: the recorder and the player take their device from it.
-            routeListener?.let { listener -> audioRouter?.start({ work -> controlScope.launch { work() } }, listener) }
+            startRouteLocked()
+            hasOutsideMedia.set(false)
             val hw = captureFactory(targetRate) ?: return false
             val aec = runCatching { echoCancelerFactory(hw.audioSessionId) }.getOrNull()
             try {
@@ -510,9 +530,9 @@ class AndroidLiveVoiceAudioEngine(
         // After another app took the audio for good, Android never gives it back by itself.
         controlScope.launch {
             synchronized(lock) {
-                if (focusHeld || !capturing.get()) return@launch
+                if (focusHeld || !(capturing.get() || hasOutsideMedia.get())) return@launch
                 focusHeld = requestAudioFocusLocked()
-                if (focusHeld) focusSuppressed.set(false) else reportAudioTaken()
+                if (focusHeld) onFocusBack() else reportAudioTaken()
             }
         }
     }
@@ -596,6 +616,7 @@ class AndroidLiveVoiceAudioEngine(
                     focusHeld = false
                 }
                 focusSuppressed.set(false)
+                hasOutsideMedia.set(false)
                 val prev = workerScope
                 workerScope = CoroutineScope(SupervisorJob() + ioDispatcher)
                 prev to pb
@@ -615,16 +636,20 @@ class AndroidLiveVoiceAudioEngine(
     private fun requestAudioFocusLocked(): Boolean = audioFocus.requestFocus(
         onFocusLost = { permanent ->
             focusSuppressed.set(true)
+            if (hasOutsideMedia.get()) routeListener?.onAudioPaused(true)
             if (permanent) {
                 synchronized(lock) { focusHeld = false }
                 reportAudioTaken()
             }
             cutPlayback()
         },
-        onFocusGained = {
-            focusSuppressed.set(false)
-        },
+        onFocusGained = ::onFocusBack,
     )
+
+    private fun onFocusBack() {
+        focusSuppressed.set(false)
+        if (hasOutsideMedia.get()) routeListener?.onAudioPaused(false)
+    }
 
     private fun ensurePlaybackWorkerLocked(): Channel<QueuedPcmChunk>? {
         playbackChannel?.let { existing ->

@@ -114,6 +114,8 @@ class LiveVoiceByokSecret private constructor(
  */
 data class LiveVoiceByokUiState(
     val selectedProvider: LiveVoiceByokProvider = LiveVoiceByokProvider.OPENAI,
+    /** The person picked [selectedProvider]. Until then it is only the first one the key form shows. */
+    val isProviderChosen: Boolean = false,
     val hearingProvider: LiveVoiceHearingProvider = LiveVoiceHearingProvider.LOCAL,
     val speakingProvider: LiveVoiceSpeakingProvider = LiveVoiceSpeakingProvider.AUTO,
     val configuredLocalProviders: Set<LiveVoiceByokProvider> = emptySet(),
@@ -143,7 +145,7 @@ class LiveVoiceV2ByokStore(
 
     fun selectProvider(provider: LiveVoiceByokProvider) {
         synchronized(lock) {
-            _state.update { it.copy(selectedProvider = provider) }
+            _state.update { it.copy(selectedProvider = provider, isProviderChosen = true) }
             persistPreferencesLocked()
         }
     }
@@ -292,6 +294,7 @@ class LiveVoiceV2ByokStore(
 
     private fun loadInitialState(): LiveVoiceByokUiState {
         var selected = LiveVoiceByokProvider.OPENAI
+        var isChosen = false
         var hearing = LiveVoiceHearingProvider.LOCAL
         var speaking = LiveVoiceSpeakingProvider.AUTO
         val prefsRaw = secretStore.getString(PREFS_KEY)
@@ -300,6 +303,8 @@ class LiveVoiceV2ByokStore(
                 val json = JSONObject(prefsRaw)
                 selected = LiveVoiceByokProvider.fromWireSlug(json.optStringOrNull("selectedProvider"))
                     ?: LiveVoiceByokProvider.OPENAI
+                // Older versions stored the first provider without asking. Any other one can only come from a choice.
+                isChosen = if (json.has(KEY_CHOSEN)) json.optBoolean(KEY_CHOSEN) else selected != LiveVoiceByokProvider.OPENAI
                 hearing = LiveVoiceHearingProvider.fromWire(json.optStringOrNull("hearingProvider"))
                 speaking = LiveVoiceSpeakingProvider.fromWire(json.optStringOrNull("speakingProvider"))
             } catch (_: JSONException) {
@@ -321,6 +326,7 @@ class LiveVoiceV2ByokStore(
         }
         return LiveVoiceByokUiState(
             selectedProvider = selected,
+            isProviderChosen = isChosen,
             hearingProvider = hearing,
             speakingProvider = speaking,
             configuredLocalProviders = configured,
@@ -333,6 +339,7 @@ class LiveVoiceV2ByokStore(
         val current = _state.value
         val json = JSONObject()
             .put("selectedProvider", current.selectedProvider.wireSlug)
+            .put(KEY_CHOSEN, current.isProviderChosen)
             .put("hearingProvider", current.hearingProvider.wireValue)
             .put("speakingProvider", current.speakingProvider.wireValue)
             .toString()
@@ -348,6 +355,7 @@ class LiveVoiceV2ByokStore(
     companion object {
         private const val KEY_PREFIX = "live_voice_v2.byok.key."
         private const val PREFS_KEY = "live_voice_v2.byok.prefs"
+        private const val KEY_CHOSEN = "providerChosen"
 
         private fun keySlot(provider: LiveVoiceByokProvider): String = "$KEY_PREFIX${provider.wireSlug}"
 

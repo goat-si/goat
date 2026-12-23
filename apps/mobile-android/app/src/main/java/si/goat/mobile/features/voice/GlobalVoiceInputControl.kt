@@ -107,6 +107,9 @@ fun GlobalVoiceInputControl(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
+    // The computer still writes down what was said while the phase is TRANSCRIBING, and a lock would lose that too.
+    KeepScreenAwake(snapshot.state.blocksSubmission)
+
     val callRunning = rememberLiveVoiceCallRunning()
     LaunchedEffect(callRunning) {
         // The microphone is free again, so the message about the call is no longer true.

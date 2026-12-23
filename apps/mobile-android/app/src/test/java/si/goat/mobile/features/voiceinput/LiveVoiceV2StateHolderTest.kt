@@ -4,7 +4,9 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -19,9 +21,11 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import si.goat.mobile.core.storage.SecureSecretStore
-import si.goat.mobile.features.voice.live.LiveV2AudioFormat
+import si.goat.mobile.features.voice.live.LiveVoiceWebRtcPeer
+import si.goat.mobile.features.voice.live.LiveMediaEvent
+import si.goat.mobile.features.voice.live.LiveMediaCommand
+import si.goat.mobile.features.voice.live.LiveV2Transport
 import si.goat.mobile.features.voice.live.LiveV2ErrorCode
-import si.goat.mobile.features.voice.live.LiveV2Offer
 import si.goat.mobile.features.voice.live.LiveV2Role
 import si.goat.mobile.features.voice.live.LiveVoiceAudioBridge
 import si.goat.mobile.features.voice.live.LiveVoiceHttpResponse
@@ -226,7 +230,7 @@ class LiveVoiceV2StateHolderTest {
 
         h.holder.start(
             targetRef = "thread:thr_1",
-            offer = LiveV2Offer.GeminiPcm(LiveV2AudioFormat.PCM16, 16000),
+            preferred = LiveV2Transport.GEMINI_PCM,
         )
         advanceUntilIdle()
 
@@ -321,7 +325,7 @@ class LiveVoiceV2StateHolderTest {
     fun sequenceGapTriggersResyncAndSnapshotRestoresTranscript() = runTest {
         val h = Harness(this)
         try {
-        h.holder.start("thread:thr_1", LiveV2Offer.GeminiPcm(LiveV2AudioFormat.PCM16, 16000))
+        h.holder.start("thread:thr_1", LiveV2Transport.GEMINI_PCM)
         advanceUntilIdle()
         val socket = h.sockets.single()
 
@@ -360,7 +364,7 @@ class LiveVoiceV2StateHolderTest {
     fun transientDisconnectEntersReconnectingThenRecovers() = runTest {
         val h = Harness(this)
         try {
-        h.holder.start("thread:thr_1", LiveV2Offer.GeminiPcm(LiveV2AudioFormat.PCM16, 16000))
+        h.holder.start("thread:thr_1", LiveV2Transport.GEMINI_PCM)
         advanceUntilIdle()
 
         // Simulate abrupt WS close
@@ -383,7 +387,7 @@ class LiveVoiceV2StateHolderTest {
     }
 
     @Test
-    fun lifecycleBackgroundStopAutomaticallyTearsDownAudioAndSession() = runTest {
+    fun leavingTheAppRestsTheMicrophoneAndKeepsTheSession() = runTest {
         val h = Harness(this)
         try {
         val owner = object : LifecycleOwner {
@@ -393,7 +397,7 @@ class LiveVoiceV2StateHolderTest {
         owner.registry.addObserver(h.holder)
         owner.registry.handleLifecycleEvent(Lifecycle.Event.ON_START)
 
-        h.holder.start("thread:thr_1", LiveV2Offer.GeminiPcm(LiveV2AudioFormat.PCM16, 16000))
+        h.holder.start("thread:thr_1", LiveV2Transport.GEMINI_PCM)
         advanceUntilIdle()
         assertEquals(LiveVoiceV2SessionState.LISTENING, h.holder.state.value.sessionState)
 
@@ -401,10 +405,10 @@ class LiveVoiceV2StateHolderTest {
         owner.registry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
         advanceUntilIdle()
 
-        assertEquals(LiveVoiceV2SessionState.IDLE, h.holder.state.value.sessionState)
-        assertTrue(h.audio.releaseAllCount >= 1)
-        assertTrue(h.sockets.single().closed)
-        assertFalse(h.holder.state.value.isActive)
+        assertEquals(LiveVoiceV2SessionState.LISTENING, h.holder.state.value.sessionState)
+        assertEquals(0, h.audio.releaseAllCount)
+        assertFalse(h.sockets.single().closed)
+        assertFalse("The mute button shows only the person's own choice", h.holder.state.value.isMuted)
         } finally {
             h.holder.dispose()
         }
@@ -414,7 +418,7 @@ class LiveVoiceV2StateHolderTest {
     fun fatalStartErrorEntersErrorStateAndReleasesAudio() = runTest {
         val h = Harness(this, startSessionStatus = 403)
         try {
-            h.holder.start("thread:thr_1", LiveV2Offer.GeminiPcm(LiveV2AudioFormat.PCM16, 16000))
+            h.holder.start("thread:thr_1", LiveV2Transport.GEMINI_PCM)
             advanceUntilIdle()
 
             assertEquals(LiveVoiceV2SessionState.ERROR, h.holder.state.value.sessionState)
@@ -429,7 +433,7 @@ class LiveVoiceV2StateHolderTest {
     fun captureAudioForwardsWhenUnmutedAndSuppressesWhenMuted() = runTest {
         val h = Harness(this)
         try {
-            h.holder.start("thread:thr_1", LiveV2Offer.GeminiPcm(LiveV2AudioFormat.PCM16, 16000))
+            h.holder.start("thread:thr_1", LiveV2Transport.GEMINI_PCM)
             advanceUntilIdle()
             val socket = h.sockets.single()
 
@@ -456,7 +460,7 @@ class LiveVoiceV2StateHolderTest {
     fun gapAtInitialSeqTriggersResyncAndRecoverableErrorKeepsSessionAlive() = runTest {
         val h = Harness(this)
         try {
-            h.holder.start("thread:thr_1", LiveV2Offer.GeminiPcm(LiveV2AudioFormat.PCM16, 16000))
+            h.holder.start("thread:thr_1", LiveV2Transport.GEMINI_PCM)
             advanceUntilIdle()
             val socket = h.sockets.single()
 
@@ -516,9 +520,18 @@ class LiveVoiceV2StateHolderTest {
                     ScriptedSocket().also { sockets += it }
             },
         )
-        val holder = LiveVoiceV2StateHolder(wireClient, LiveVoiceV2ByokStore(MemorySecretStore()), audio, this)
+        val peer = object : LiveVoiceWebRtcPeer {
+            override val events: Flow<LiveMediaEvent> = flow {
+                emit(LiveMediaEvent.Offer("v=0\r\n"))
+                emit(LiveMediaEvent.Connected)
+                awaitCancellation()
+            }
+            override fun send(command: LiveMediaCommand) = Unit
+            override fun close() = Unit
+        }
+        val holder = LiveVoiceV2StateHolder(wireClient, LiveVoiceV2ByokStore(MemorySecretStore()), audio, this, webRtc = { peer })
         try {
-            holder.start("thread:thr_1", LiveV2Offer.CodexWebrtc("v=0\r\n"))
+            holder.start("thread:thr_1", LiveV2Transport.CODEX_WEBRTC)
             advanceUntilIdle()
             assertEquals(LiveVoiceV2SessionState.LISTENING, holder.state.value.sessionState)
             assertEquals(0, audio.captureStartedCount)
