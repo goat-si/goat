@@ -30,7 +30,7 @@ final class LiveProjectsManagerClient: ProjectsManagerClient, @unchecked Sendabl
                 guard let rec = core.pairedMachines[envID] else { return nil }
                 let connected = core.socketIDByEnv[envID] != nil
                 let label = core.frames.hostLabel(for: envID) ?? rec.displayName
-                return AddProjectEnvironment(
+                var environment = AddProjectEnvironment(
                     id: envID,
                     label: label,
                     isConnected: connected,
@@ -48,6 +48,8 @@ final class LiveProjectsManagerClient: ProjectsManagerClient, @unchecked Sendabl
                     canWriteFilesystem: connected,
                     supportsCloneTracking: connected
                 )
+                environment.createsByTitle = connected
+                return environment
             }
         }
     }
@@ -153,18 +155,38 @@ final class LiveProjectsManagerClient: ProjectsManagerClient, @unchecked Sendabl
         let core = try requireClient()
         let envID = try core.requireExplicitEnvironmentID(environmentID)
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let raw = try await core.performCanonicalRPC(
-            environmentID: envID,
-            method: "create_project",
-            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(["title": trimmed]),
-            clientRequestID: UUID().uuidString
-        )
+        let request = UnansweredNewProjects.shared.requestID(environmentID: envID, title: trimmed)
+        let raw: String?
+        do {
+            raw = try await core.performCanonicalRPC(
+                environmentID: envID,
+                method: "create_project",
+                // A project made from its title takes only a title (goat2-host-projects frames.rs).
+                paramsJSON: LiveGoatCoreClientProjections.encodeJSON(["title": trimmed]),
+                clientRequestID: request
+            )
+        } catch {
+            if !LiveGoatCoreClient.mayHaveReachedHost(error) { UnansweredNewProjects.shared.answered(environmentID: envID, title: trimmed) }
+            throw error
+        }
+        UnansweredNewProjects.shared.answered(environmentID: envID, title: trimmed)
         let detail = Self.parseCreatedProject(from: raw, environmentID: envID, fallbackTitle: trimmed, fallbackRoot: "")
         core.frames.catalog.upsertProject(detail)
         let root = LiveGoatCoreClientProjections.parseJSONObject(raw)
         let createdObj = (root?["projectCreated"] as? [String: Any]) ?? root
         let commitError = createdObj?["commitError"] as? String
         return NewProjectCreation(projectID: detail.id, workspaceRoot: detail.workspaceRoot, commitError: commitError)
+    }
+
+    /// GitHub, as on Android, and only while the computer is signed in there.
+    func newProjectPublishTargets(environmentID: String) async throws -> [NewProjectPublishTarget] {
+        let core = try requireClient()
+        let envID = try core.requireExplicitEnvironmentID(environmentID)
+        let raw = try await core.performCanonicalRPC(
+            environmentID: envID, method: "forge_providers", paramsJSON: "{}", clientRequestID: UUID().uuidString
+        )
+        let account = LiveGoatCoreClient.parseGitPublishAccount(LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:], provider: "github")
+        return account.login.map { [NewProjectPublishTarget(id: "github", label: "GitHub", owner: $0)] } ?? []
     }
 
     func publishRepository(environmentID: String, cwd: String, providerID: String, repository: String) async throws {
@@ -374,4 +396,24 @@ final class LiveProjectsManagerClient: ProjectsManagerClient, @unchecked Sendabl
             submoduleMode: detail.submoduleMode
         )
     }
+}
+
+/// The request ID of a new project whose answer got lost. The same title on the same computer repeats it, so a second try makes
+/// no second project.
+final class UnansweredNewProjects: @unchecked Sendable {
+    static let shared = UnansweredNewProjects()
+    private let lock = NSLock()
+    private var requests: [String: String] = [:]
+
+    func requestID(environmentID: String, title: String) -> String {
+        lock.withLock {
+            let key = "\(environmentID)|\(title)"
+            if let known = requests[key] { return known }
+            let new = UUID().uuidString
+            requests[key] = new
+            return new
+        }
+    }
+
+    func answered(environmentID: String, title: String) { lock.withLock { requests["\(environmentID)|\(title)"] = nil } }
 }
