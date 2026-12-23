@@ -122,6 +122,8 @@ export interface DailyShortcutDispatchDeps {
   readonly toggleSidebarActivity?: (() => void) | undefined;
   readonly toggleBotRightPanel?: (() => void) | undefined;
   readonly closeRightPanelOverlay?: (() => void) | undefined;
+  /** Opens the bot home's split thread picker; false when no bot is on screen. */
+  readonly openSplitThread?: (() => boolean) | undefined;
   readonly toggleShortcutsHelp?: (() => void) | undefined;
   readonly closeShortcutsHelp?: (() => void) | undefined;
   readonly lookup?: DailyShortcutLookup | undefined;
@@ -297,6 +299,11 @@ export function dispatchDailyShortcut(
       if (cur.ui.mode !== "threads") return false;
       event.preventDefault();
       (deps.toggleDiffPanel ?? toggleThreadDiffPanel)(cur.ui.threadId);
+      return true;
+
+    case "open_split_thread":
+      if (cur.ui.mode !== "bots" || deps.openSplitThread?.() !== true) return false;
+      event.preventDefault();
       return true;
 
     case "toggle_browser":

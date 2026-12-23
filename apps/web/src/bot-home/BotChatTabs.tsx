@@ -7,6 +7,8 @@ import { useClient, useHostSelector, useThread, useThreadView } from "../host/Ho
 import { useHostStatusFlag } from "../host/hostStatusFlag.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import { useWebT } from "../i18n/index.ts";
+import { shortcutLabelForCommand } from "../keybindings.ts";
+import { useResolvedKeybindings } from "../keybindingsStore.ts";
 import { poolMainReaderFor } from "./poolMainBot.ts";
 import { BotChatTabBar } from "./BotChatTabBar.tsx";
 import { botChatTabRows, chatAfterClose, hasClosedBotChat, rememberBotChat, useActiveBotChat } from "./botChatTabs.ts";
@@ -25,6 +27,8 @@ export function BotChatTabs({ bot, activeThreadId, target }: {
   const machine = target?.machine;
   const chatKey = threadKey(bot.botId, machine);
   const webT = useWebT();
+  const keybindings = useResolvedKeybindings();
+  const chordOf = (command: "botTab.new" | "botTab.reopen") => shortcutLabelForCommand(keybindings, command, { context: { botChatFocus: true } });
   const cards = useHostSelector((s) => s.state.cards, Object.is);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -79,6 +83,7 @@ export function BotChatTabs({ bot, activeThreadId, target }: {
           reopen: webT("app.botChatTabs.reopen"),
           rename: webT("app.botChatTabs.rename"),
         }}
+        shortcuts={{ newChat: chordOf("botTab.new"), reopen: chordOf("botTab.reopen") }}
         onSelect={(threadId) => rememberBotChat(chatKey, threadId === bot.sessionThreadId ? null : threadId)}
         onNew={() => void run({ op: "open" })}
         onClose={(threadId) => void run({ op: "close", threadId })}
