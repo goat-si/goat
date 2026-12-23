@@ -14,14 +14,14 @@ import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.NewTaskCatalog
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.features.git.openPullRequestRoute
 import si.goat.mobile.features.issues.issueProjects
 import si.goat.mobile.features.richcontent.LoopbackTarget
 import si.goat.mobile.features.richcontent.RichContentScope
 import si.goat.mobile.features.richcontent.RichContentWebLinks
-import si.goat.mobile.navigation.GoatDeepLink
+import si.goat.mobile.features.richcontent.markdown.isWebLinkNeverFromAMessage
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
-import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.terminal.TerminalTap
 import java.net.InetAddress
 
@@ -77,24 +77,8 @@ internal fun terminalLinkRoute(url: String, catalog: NewTaskCatalog, environment
     }
 }
 
-/** Pages of this app that connect another computer or answer for the person. Any program can print a link to one. */
-private val NEVER_FROM_A_TERMINAL = setOf(
-    GoatRouteName.Pair, GoatRouteName.ConnectionsNew, GoatRouteName.SettingsEnvironmentNew, GoatRouteName.GitConfirm, GoatRouteName.Decisions,
-)
-
-/** Whether Android would hand [url] back to this app, and the app would open one of those pages for it. */
-internal fun isTerminalLinkRefused(url: String): Boolean {
-    // The site sends an http address on to https.
-    val https = url.trim().let { if (it.startsWith("http://", ignoreCase = true)) "https://" + it.substring("http://".length) else it }
-    val route = when (val link = GoatDeepLink.parseHttpsAppLink(https)) {
-        is GoatDeepLink.Route -> link.route
-        is GoatDeepLink.Detail -> link.route
-        is GoatDeepLink.SettingsPage -> link.page
-        is GoatDeepLink.Draft -> link.then
-        is GoatDeepLink.Tab, GoatDeepLink.SettingsTab, null -> null
-    }
-    return route?.name in NEVER_FROM_A_TERMINAL
-}
+/** Whether Android would hand [url] back to this app, and the app would open a page a message may not open either. */
+internal fun isTerminalLinkRefused(url: String): Boolean = isWebLinkNeverFromAMessage(url)
 
 /** Browsers also read a link with too few or too many slashes. */
 private val WEB_AUTHORITY = Regex("""^https?:[/\\]*([^/?#\\]*)""", RegexOption.IGNORE_CASE)
@@ -140,7 +124,10 @@ internal fun openTerminalLink(
 ): String? {
     if (isTerminalLinkRefused(url)) return context.getString(R.string.b26_terminal_link_refused)
     val route = terminalLinkRoute(url, client.newTaskCatalog.value, environmentId)?.takeIf { navigator?.canDraw(it) == true }
-    if (route != null && navigator != null) return if (navigator.push(route)) null else context.getString(R.string.b25_a4_link_failed)
+    if (route != null && navigator != null) {
+        val opened = if (route is GoatRoute.PullRequest) navigator.openPullRequestRoute(route) else navigator.push(route)
+        return if (opened) null else context.getString(R.string.b25_a4_link_failed)
+    }
     var address = url
     loopbackAuthority(url)?.let { there ->
         val scope = (client as? GoatRichContentHost)?.let { RichContentScope(it, environmentId.orEmpty(), threadId = null, machineLabel = "") }
