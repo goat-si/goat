@@ -41,6 +41,16 @@ public final class InboxViewModel {
     public private(set) var actionErrorMessage: String?
     public private(set) var itemErrors: [String: String] = [:]
 
+    /// The requests read from their threads, by item id.
+    var loadedRequests: [String: InboxLoadedRequest] = [:]
+    /// Loading, failed or answered, while no request is loaded.
+    var requestProgress: [String: InboxRequestState] = [:]
+    /// Counts up to read a request again.
+    var requestReloads: [String: Int] = [:]
+    var accessRevision = 0
+    @ObservationIgnored var answeredRequestIDs: [String: Set<String>] = [:]
+    @ObservationIgnored var requestLoadTokens: [String: UUID] = [:]
+
     public let staged: InboxStagedApprovals
     public private(set) var activitySummary: ThreadActivitySummarySnapshot = .empty
     @ObservationIgnored private let threadSessionBridge: RustThreadSessionBridge
@@ -106,6 +116,8 @@ public final class InboxViewModel {
         handoffLifetimeGenerations[itemID, default: 0] &+= 1
         openedHandoffs[itemID] = nil
     }
+
+    func dropHandoff(itemID: String) { if openedHandoffs[itemID] != nil { invalidateHandoff(itemID: itemID) } }
 
     private func invalidateAllHandoffs() {
         let activeIDs = Set(openedHandoffs.keys).union(inFlightItemIDs).union(handoffLifetimeGenerations.keys)
@@ -253,11 +265,15 @@ public final class InboxViewModel {
         #if os(iOS)
         UINotificationFeedbackGenerator().notificationOccurred(.success)
         #endif
+        // The answer goes to the request on screen now, whatever the item id names when the undo time ends.
+        let answerID = answerID(for: item)
         staged.stage(item: item, action: action, queue: queue) { [weak self, client] itemID, stagedAction in
             do {
-                try await client.resolveDecision(decisionID: itemID, action: stagedAction)
+                try await client.resolveDecision(decisionID: answerID, action: stagedAction)
+                self?.noteAnswered(item, answerID: answerID)
                 await onCommitted()
             } catch {
+                self?.noteAnswerFailed(itemID: itemID)
                 self?.itemErrors[itemID] = error.localizedDescription
                 self?.actionErrorMessage = error.localizedDescription
             }
@@ -278,8 +294,8 @@ public final class InboxViewModel {
         client: any GoatCoreClientProtocol
     ) async -> Bool {
         guard item.canOperate && !item.isPaused else { return false }
-        return await perform(itemID: item.id) {
-            try await client.resolveDecision(decisionID: item.id, action: action)
+        return await perform(item) { id in
+            try await client.resolveDecision(decisionID: id, action: action)
         }
     }
 
@@ -297,8 +313,8 @@ public final class InboxViewModel {
             itemErrors[item.id] = "Choose an option before submitting."
             return false
         }
-        return await perform(itemID: item.id) {
-            try await client.answerDecision(decisionID: item.id, answer: optionID)
+        return await perform(item) { id in
+            try await client.answerDecision(decisionID: id, answer: optionID)
         }
     }
 
@@ -313,8 +329,8 @@ public final class InboxViewModel {
         }
         guard let answerUserInput = routes.answerUserInput,
               SecretAnswerText.allows(answers, in: SecretAnswerText.scope(item.id, in: "inbox")) else { return false }
-        let sent = await perform(itemID: item.id) {
-            try await answerUserInput(item.id, answers)
+        let sent = await perform(item) { id in
+            try await answerUserInput(id, answers)
         }
         if sent {
             for question in item.questions {
@@ -341,8 +357,8 @@ public final class InboxViewModel {
             declined: declined
         )
         guard let answerSecretRequest = routes.answerSecretRequest else { return false }
-        let sent = await perform(itemID: item.id) {
-            try await answerSecretRequest(item.id, submission)
+        let sent = await perform(item) { id in
+            try await answerSecretRequest(id, submission)
         }
         if sent {
             // RN clears every field once the reply is sent (SecretRequestCard.tsx:142-147).
@@ -370,7 +386,7 @@ public final class InboxViewModel {
         guard item.canOperate && !item.isPaused else { return nil }
         guard routes.openHandoff != nil || routes.respondHandoff != nil else { return nil }
         guard !inFlightItemIDs.contains(item.id) else { return nil }
-        let generation = handoffLifetimeGenerations[item.id] ?? 0
+        let generation = handoffLifetimeGenerations[item.id] ?? 0, answerID = answerID(for: item)
         inFlightItemIDs.insert(item.id)
         itemErrors[item.id] = nil
         actionErrorMessage = nil
@@ -378,9 +394,9 @@ public final class InboxViewModel {
         do {
             let human: InboxHandoffHuman
             if let openHandoff = routes.openHandoff {
-                human = try await openHandoff(item.id)
+                human = try await openHandoff(answerID)
             } else if let respondHandoff = routes.respondHandoff {
-                try await respondHandoff(item.id, .review)
+                try await respondHandoff(answerID, .review)
                 human = InboxHandoffHuman(location: item.handoff?.location ?? InboxHandoffHuman.defaultLocation)
             } else {
                 return nil
@@ -415,8 +431,8 @@ public final class InboxViewModel {
         guard item.canOperate && !item.isPaused else { return false }
         guard let respondHandoff = routes.respondHandoff else { return false }
         let generation = handoffLifetimeGenerations[item.id] ?? 0
-        let succeeded = await perform(itemID: item.id) {
-            try await respondHandoff(item.id, response)
+        let succeeded = await perform(item, settles: response != .review) { id in
+            try await respondHandoff(id, response)
         }
         if succeeded {
             if response == .review {
@@ -436,19 +452,23 @@ public final class InboxViewModel {
     /// Closes an optional question without an answer.
     public func dismissQuestion(item: InboxDecisionItem, using client: any GoatCoreClientProtocol) async -> Bool {
         guard item.canOperate && !item.isPaused else { return false }
-        return await perform(itemID: item.id) { try await client.dismissDecisionQuestion(decisionID: item.id) }
+        return await perform(item) { try await client.dismissDecisionQuestion(decisionID: $0) }
     }
 
-    private func perform(itemID: String, operation: () async throws -> Void) async -> Bool {
+    /// `settles` is false for a step that leaves the request open.
+    private func perform(_ item: InboxDecisionItem, settles: Bool = true, operation: (String) async throws -> Void) async -> Bool {
+        let itemID = item.id, answerID = answerID(for: item)
         guard !inFlightItemIDs.contains(itemID) else { return false }
         inFlightItemIDs.insert(itemID)
         itemErrors[itemID] = nil
         actionErrorMessage = nil
         defer { inFlightItemIDs.remove(itemID) }
         do {
-            try await operation()
+            try await operation(answerID)
+            if settles { noteAnswered(item, answerID: answerID) }
             return true
         } catch {
+            noteAnswerFailed(itemID: itemID)
             itemErrors[itemID] = error.localizedDescription
             actionErrorMessage = error.localizedDescription
             return false

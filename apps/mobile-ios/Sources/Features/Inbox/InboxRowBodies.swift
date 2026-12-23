@@ -15,16 +15,19 @@ func inboxBodyShowsPausedLine(presentation: InboxBodyPresentation) -> Bool {
 }
 
 /// Expanded row bodies for the five RN kinds (`InboxTabScreen.tsx` accordion).
-struct InboxExpandedBody: View {
+struct InboxRequestCard: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
     @Bindable var viewModel: InboxViewModel
+    /// The request as it can be answered now (`InboxViewModel.presented`).
     let item: InboxDecisionItem
+    let access: InboxRequestAccess
     let queue: [InboxDecisionItem]
     let routes: InboxRoutes
     let client: any GoatCoreClientProtocol
     let onRefresh: @MainActor () async -> Void
     let onOpenThread: () -> Void
+    let onRetry: () -> Void
     var presentation: InboxBodyPresentation = .row
 
     var body: some View {
@@ -257,7 +260,7 @@ struct InboxExpandedBody: View {
                     isEnabled: hasAnswer && !questionControlsDisabled,
                     action: submitAnswers
                 )
-                if (client as? any InboxFirstAnswerReading)?.canDismissQuestion(itemID: item.id) == true {
+                if viewModel.canDismiss(item, client: client) {
                     Button {
                         Task {
                             if await viewModel.dismissQuestion(item: item, using: client) { await onRefresh() }
