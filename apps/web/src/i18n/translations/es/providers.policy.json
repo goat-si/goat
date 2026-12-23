@@ -1,0 +1,14 @@
+{
+  "providers.policy.autoSwitch": "Cambiar a la siguiente cuenta al llegar al límite",
+  "providers.policy.autoSwitchTerms": "Para el trabajo que no indica una cuenta, como las tareas que inician los agentes. Tus hilos siguen en la cuenta que elegiste. Activado de forma predeterminada. Es posible que los términos de un proveedor no permitan usar varias cuentas para superar sus límites. Consúltalos y desactiva esta opción si no lo permiten.",
+  "providers.policy.excludeApiKeys": "Excluir cuentas con clave de API",
+  "providers.policy.excludeApiKeysNote": "GOAT nunca cambia a una cuenta que se cobra por uso.",
+  "providers.policy.extraCredits": "Permitir créditos adicionales de Codex",
+  "providers.policy.extraCreditsNote": "Si está desactivado, GOAT no elige una cuenta que superó el límite de su plan. Un hilo que ya usa esa cuenta puede seguir gastando créditos.",
+  "providers.policy.running": "Hilos ya en curso",
+  "providers.policy.runningAsk": "Preguntarme",
+  "providers.policy.runningKeep": "Seguir en su cuenta",
+  "providers.policy.runningNote": "Qué ocurre al cambiar la cuenta predeterminada. GOAT guarda tu elección, pero en esta versión los hilos siguen en su cuenta.",
+  "providers.policy.runningRestart": "Pasar a la cuenta nueva",
+  "providers.policy.title": "Reglas de cuentas"
+}

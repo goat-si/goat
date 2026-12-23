@@ -1,0 +1,7 @@
+{
+  "providers.repair.cantStart": "{name} 无法启动。",
+  "providers.repair.cantStartReason": "{name} 无法启动：{reason}",
+  "providers.repair.reinstallManual": "请在这台{machineMid}上重新安装 {name}，然后再次检查。",
+  "providers.repair.reinstallNote": "重新安装会保留你的设置和账户，大约需要一分钟。",
+  "providers.repair.showFailure": "查看失败原因"
+}

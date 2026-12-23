@@ -7,6 +7,7 @@ enum SettleWatchEvent {
   case ready([String])
   case received
   case changed
+  case resized
   case ignored
   case destroyed
   case unsupported(String)
@@ -15,9 +16,10 @@ enum SettleWatchEvent {
 protocol SettleWatch: AnyObject {
   func start(_ emit: @escaping (SettleWatchEvent) -> Void)
   func check(_ ready: @escaping (Bool) -> Void)
+  /// Whether a browser tab in the window is known to be loading.
+  func pageLoading(_ reply: @escaping (Bool) -> Void)
   func cancel()
 }
-
 
 // The wrapper owns its CF reference; fixture references are invented CF strings, never AX objects.
 final class WindowAXElement {
@@ -30,6 +32,7 @@ enum WindowAXAttribute {
   case element(WindowAXElement)
   case elements([WindowAXElement])
   case string(String)
+  case flag(Bool)
   case absent
   case unsupported
   /// Any other AXError, kept so a refusal can name the code.
@@ -90,6 +93,97 @@ private final class WindowAXSampleCheck {
   init(_ ready: @escaping (Bool) -> Void) { self.ready = ready }
 }
 
+/// Tells whether a browser tab in a window is loading, from the page's own AXLoaded flag and the
+/// toolbar's reload button, which turns into a stop button meanwhile. The two are found once in the
+/// window's frame around the page, never inside the page, and then only their own attributes are
+/// read. Anything it cannot tell counts as not loading, so an unknown browser is never held back.
+final class PageLoadProbe {
+  static let nodeLimit = 160
+  static let depthLimit = 12
+  static let walkBudgetMs: Int64 = 150
+  private static let walkLimit = 3
+  /// What holds a toolbar or a page. Text fields, lists and pages are never entered.
+  private static let containers: Set<String> = ["AXWindow", "AXGroup", "AXSplitGroup", "AXScrollArea",
+    "AXTabGroup", "AXToolbar", "AXLayoutArea"]
+
+  private let api: WindowAXFunctions
+  private let admitted: () -> Bool
+  private let now: () -> Int64
+  private var walks = 0
+  private var page: WindowAXElement?
+  private var reloadButton: WindowAXElement?
+
+  init(api: WindowAXFunctions, admitted: @escaping () -> Bool,
+    now: @escaping () -> Int64 = { Int64(DispatchTime.now().uptimeNanoseconds / 1_000_000) })
+  {
+    self.api = api
+    self.admitted = admitted
+    self.now = now
+  }
+
+  func isLoading(_ window: WindowAXElement) -> Bool {
+    if walks == 0 { locate(in: window) }
+    var loaded = page.map { api.attribute($0, "AXLoaded") }
+    if case .error = loaded, walks < Self.walkLimit {
+      // A navigation can replace the page element, so look for the new one.
+      locate(in: window)
+      loaded = page.map { api.attribute($0, "AXLoaded") }
+    }
+    if case .flag(false) = loaded { return true }
+    guard let reloadButton, admitted() else { return false }
+    return reloadState(reloadButton, known: true) == .loading
+  }
+
+  /// Breadth first, so the toolbar comes before deep content. A window without a page or a reload
+  /// button is remembered as such and never walked again.
+  private func locate(in window: WindowAXElement) {
+    walks += 1
+    page = nil
+    reloadButton = nil
+    let stopAt = now() + Self.walkBudgetMs
+    var queue: [(node: WindowAXElement, depth: Int, toolbar: Bool)] = [(window, 0, false)]
+    var next = 0
+    while next < queue.count, page == nil || reloadButton == nil {
+      guard admitted(), now() < stopAt else { return }
+      let (node, depth, inToolbar) = queue[next]
+      next += 1
+      guard case .string(let role) = api.attribute(node, "AXRole") else { continue }
+      if role == "AXWebArea" {
+        if page == nil { page = node }
+        continue
+      }
+      if role == "AXButton" {
+        if inToolbar, reloadButton == nil, reloadState(node, known: false) != .other { reloadButton = node }
+        continue
+      }
+      let room = Self.nodeLimit - queue.count
+      guard Self.containers.contains(role), depth < Self.depthLimit, room > 0,
+        case .elements(let children) = api.children(node, max: room)
+      else { continue }
+      queue.append(contentsOf: children.prefix(room).map { ($0, depth + 1, inToolbar || role == "AXToolbar") })
+    }
+  }
+
+  private enum ReloadState { case rest, loading, other }
+
+  /// The identifier names the button in every language where the browser sets one; its words are
+  /// matched in English only, and other languages are left to AXLoaded. A bare "Stop" counts only on
+  /// a button known to reload, since other toolbars have stop buttons of their own.
+  private func reloadState(_ button: WindowAXElement, known: Bool) -> ReloadState {
+    func text(_ name: String) -> String {
+      if case .string(let value) = api.attribute(button, name) { return value.lowercased() }
+      return ""
+    }
+    let identifier = text("AXIdentifier")
+    let words = [text("AXDescription"), text("AXTitle"), text("AXHelp")]
+    let reloads = known || identifier.contains("reload")
+    if words.contains(where: { $0.hasPrefix("stop loading") || (reloads && $0.hasPrefix("stop")) }) {
+      return .loading
+    }
+    return identifier.contains("reload") || words.contains(where: { $0.hasPrefix("reload") }) ? .rest : .other
+  }
+}
+
 final class WindowAXWatch: SettleWatch {
   static let required = ["AXUIElementDestroyed", "AXValueChanged", "AXTitleChanged", "AXMoved",
     "AXResized", "AXSelectedChildrenChanged", "AXSelectedTextChanged", "AXFocusedUIElementChanged",
@@ -114,6 +208,7 @@ final class WindowAXWatch: SettleWatch {
   private var target: WindowAXElement?
   private var otherWindows: [WindowAXElement] = []
   private var subscribed = false
+  private lazy var pageLoad = PageLoadProbe(api: api, admitted: { [unowned self] in isAdmitted })
 
   init(pid: Int32, windowID: UInt32, api: WindowAXFunctions, executor: WindowAXExecutor,
     permitted: @escaping () -> Bool = { true }) {
@@ -176,6 +271,15 @@ final class WindowAXWatch: SettleWatch {
         if isActive { refuse(reason) }
         complete(request, safe: false)
       } else { complete(request, safe: true) }
+    }
+  }
+
+  func pageLoading(_ reply: @escaping (Bool) -> Void) {
+    executor.enqueue { [self] in
+      // A watch that ended has no wait left to answer.
+      guard isAdmitted, subscribed, let target else { return }
+      let loading = pageLoad.isLoading(target)
+      if isActive { reply(loading) }
     }
   }
 
@@ -623,7 +727,11 @@ final class WindowAXWatch: SettleWatch {
     var seen: [WindowAXElement] = []
     for _ in 0..<128 {
       guard isAdmitted else { return }
-      if node.same(target) { deliver(.changed); return }
+      if node.same(target) {
+        // Only the window's own size: a text area that grows as it fills is an ordinary change.
+        deliver(notification == "AXResized" && element.same(target) ? .resized : .changed)
+        return
+      }
       if node.same(app) { return refuse("event_window_ambiguous") }
       guard !seen.contains(where: { $0.same(node) }) else { return refuse("event_ancestry_cycle") }
       seen.append(node)

@@ -1,0 +1,17 @@
+{
+  "providers.grokDualAuth.legacyBinaryLabel": "Chemin du CLI Grok hérité",
+  "providers.grokDualAuth.legacyBinaryPlaceholder": "/path/to/grok-legacy (facultatif)",
+  "providers.grokDualAuth.legacyBinarySet": "Binaire hérité personnalisé épinglé",
+  "providers.grokDualAuth.legacySlot": "Emplacement abonnement Grok hérité",
+  "providers.grokDualAuth.legacySwitchHint": "Basculez entre l'emplacement unifié (Grok Build / Cursor) et l'abonnement Grok hérité sans vous reconnecter. Les fils en cours restent épinglés à leur emplacement.",
+  "providers.grokDualAuth.legacySwitchLabel": "Utiliser l'abonnement Grok hérité",
+  "providers.grokDualAuth.ocxDetected": "Proxy OpenCodex détecté (lecture seule). GOAT 2 utilise des emplacements isolés et ne modifie jamais ~/.opencodex ni ~/.grok.",
+  "providers.grokDualAuth.privateInferenceHint": "Fail-closed : les serveurs MCP de fournisseurs externes sont bloqués à la frontière de l'hôte.",
+  "providers.grokDualAuth.privateInferenceLabel": "Mode Inférence Privée / Bedrock",
+  "providers.grokDualAuth.sectionTitle": "Grok Build et abonnement hérité",
+  "providers.grokDualAuth.signInSlot": "Se connecter",
+  "providers.grokDualAuth.slotActive": "Actif",
+  "providers.grokDualAuth.slotNotSignedIn": "Non connecté",
+  "providers.grokDualAuth.slotSignedIn": "Connecté",
+  "providers.grokDualAuth.unifiedSlot": "Emplacement unifié (Grok Build / Cursor)"
+}

@@ -57,6 +57,7 @@ mod service_hub_restart;
 mod service_ops;
 mod service_phone_guards;
 mod service_physical_ios;
+mod service_reconnect;
 mod service_sessions;
 mod service_state;
 
@@ -244,6 +245,9 @@ struct DeviceServiceInner {
     /// Phones and emulators with an open session that the last complete listings did not show
     /// (service_absence.rs), keyed by `(host_id, upper-case device id)`.
     missing_devices: HashMap<(String, String), service_absence::Absence>,
+    /// When each physical Android phone that is no longer listed left the listing (service_reconnect.rs), keyed by
+    /// `(host_id, serial)`.
+    left_android_phones: HashMap<(String, String), Instant>,
     shutting_down: bool,
 }
 
@@ -336,6 +340,8 @@ pub struct DeviceService {
     presence_watch: StdMutex<Option<AbortHandle>>,
     presence_probe: StdMutex<PresenceProbe>,
     simulator_probe: StdMutex<SimulatorProbe>,
+    /// Waits between two looks at adb while a phone reconnects (service_reconnect.rs).
+    reconnect_pause: StdMutex<service_reconnect::ReconnectPause>,
     /// Set by the first full device list (a person or agent asked for devices) and cleared when device support
     /// turns off. Device support is on by default, so presence polling waits for this: event subscribers alone
     /// (the host's own phone-policy watcher subscribes at startup) never start usbmuxd/adb probes or the hub.
@@ -690,6 +696,9 @@ mod android_control_tests;
 #[cfg(test)]
 #[path = "physical_control_tests.rs"]
 mod physical_control_tests;
+
+#[cfg(test)]
+mod reconnect_tests;
 
 #[cfg(test)]
 mod session_absence_tests;

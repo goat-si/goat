@@ -4,6 +4,7 @@
   "browser.annotationOther": "{count} Anmerkungen",
   "browser.annotationsToSend": "Zu sendende Vorschau-Anmerkungen",
   "browser.ask": "Fragen",
+  "browser.bridge.uninstallConfirm": "Bridge deinstallieren? GOAT braucht ihre Registrierung für deine Browser-Tabs. Sie wird für {browsers} entfernt. Registrierungen anderer GOAT-Installationen bleiben erhalten.",
   "browser.captureFailed": "Screenshot konnte nicht erstellt werden",
   "browser.clipboardUnavailable": "Zwischenablage-API nicht verfügbar.",
   "browser.copied": "Kopiert!",

@@ -1,0 +1,7 @@
+{
+  "providers.repair.cantStart": "{name} не запускается.",
+  "providers.repair.cantStartReason": "{name} не запускается: {reason}",
+  "providers.repair.reinstallManual": "Переустановите {name} на этом {machinePrep} и проверьте ещё раз.",
+  "providers.repair.reinstallNote": "При переустановке настройки и аккаунт сохраняются. Это займёт около минуты.",
+  "providers.repair.showFailure": "Показать, что не получилось"
+}

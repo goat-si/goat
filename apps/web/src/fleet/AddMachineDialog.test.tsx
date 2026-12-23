@@ -2,7 +2,7 @@
 // What a person sees adding a machine over SSH (GOAT 1 parity: ConnectionEnvironmentsSection.tsx Add device,
 // HandoffReview.tsx "Trust this SSH host?", SshPreflightChecklist copy @ 916b5ccc1b2).
 import { act } from "react";
-import { createRoot } from "react-dom/client";
+import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readLatestFleetFeed } from "./fleetFeedStore.ts";
 import { HostClient } from "../host/client.ts";
@@ -20,7 +20,10 @@ const TOKEN = "0123456789abcdef0123456789abcdef";
 const OFFICE_PEN = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
 const OTHER_PEN = "bbbbbbbbbbbbbbbbbbbbbbbbbb";
 
+const roots = new Set<Root>();
 afterEach(() => {
+  act(() => roots.forEach((root) => root.unmount()));
+  roots.clear();
   document.body.innerHTML = "";
   setWebLocaleForTest(null);
   vi.restoreAllMocks();
@@ -47,11 +50,17 @@ function button(container: HTMLElement, label: string): HTMLButtonElement {
   return b as HTMLButtonElement;
 }
 
-function mount(port: AddMachinePort) {
+function emptyRoot() {
   Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
+  roots.add(root);
+  return { container, root };
+}
+
+function mount(port: AddMachinePort) {
+  const { container, root } = emptyRoot();
   const onClose = vi.fn();
   act(() => root.render(<AddMachineDialog port={port} onClose={onClose} />));
   return { container, onClose, unmount: () => act(() => root.unmount()) };
@@ -157,7 +166,6 @@ describe("Add a machine", () => {
   });
 });
 
-
 describe("Add a machine › hosts saved in GOAT", () => {
   it("lists hosts GOAT saved and forgets one after confirming", async () => {
     const forget = vi.fn<NonNullable<AddMachinePort["forget"]>>().mockResolvedValue({ ok: true, value: { alias: "goat2-devbox-1a2b3c4d", removed: true } });
@@ -238,7 +246,6 @@ describe("Add a machine › connections on this network (pen-lan-off rule 4 B)",
     await flush();
     expect(order).toEqual(["take sent", "take answered", "release sent"]);
   });
-
 
   it("says nothing about it where the host takes no lease (Windows, an older host)", async () => {
     const { container } = mount({
@@ -352,13 +359,10 @@ describe("Add a machine › computers on your tailnet", () => {
   // and it would read as a computer to add over SSH again. Already-linked machines move into the collapsible
   // "Already in your fleet" section and open that machine instead of connecting over SSH again.
   it("an already-linked machine separates into Already in your fleet and opens it instead of connecting over SSH", async () => {
-    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
     const connect = vi.fn<AddMachinePort["connect"]>();
     const open = vi.fn();
     const onClose = vi.fn();
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
+    const { container, root } = emptyRoot();
     const port: AddMachinePort = {
       listHosts: async () => ({ ok: true, value: { hosts: [] } }),
       listTailnetPeers: async () => ({
@@ -396,14 +400,10 @@ describe("Add a machine › computers on your tailnet", () => {
     expect(open).toHaveBeenCalledWith("node-studio");
     expect(onClose).toHaveBeenCalled();
     expect(connect).not.toHaveBeenCalled();
-    act(() => root.unmount());
   });
 
   it("links no row when two fleet machines share the name, and reads only the first MagicDNS label", async () => {
-    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
+    const { container, root } = emptyRoot();
     const port: AddMachinePort = {
       listHosts: async () => ({ ok: true, value: { hosts: [] } }),
       listTailnetPeers: async () => ({
@@ -432,7 +432,6 @@ describe("Add a machine › computers on your tailnet", () => {
     await act(async () => container.querySelector<HTMLButtonElement>('[data-add-machine-tailnet-linked-toggle]')!.click());
     expect(container.querySelector('[data-add-machine-tailnet-peer="100.64.0.20"]')?.getAttribute("data-add-machine-tailnet-linked")).toBe("studio-node");
     expect(container.querySelector('[data-add-machine-tailnet-peer="100.64.0.20"]')?.textContent).toContain("Offline");
-    act(() => root.unmount());
   });
 });
 
@@ -450,10 +449,7 @@ describe("Add a machine › Pen 2 desktop-to-desktop & Windows flows", () => {
     });
     const joinInvite = vi.fn().mockResolvedValue({ ok: true, value: { machines: 2 } });
     const onJoined = vi.fn();
-    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
+    const { container, root } = emptyRoot();
     act(() =>
       root.render(
         <AddMachineDialog
@@ -487,15 +483,11 @@ describe("Add a machine › Pen 2 desktop-to-desktop & Windows flows", () => {
     expect(joinInvite).toHaveBeenCalledWith({ token: "goat2pen1_remoteToken999" });
     expect(onJoined).toHaveBeenCalledTimes(1);
     expect(container.querySelector("[data-add-machine-pen-joined]")?.textContent).toContain("2 machines");
-    act(() => root.unmount());
   });
 
   it("refuses 6-digit SAS code join on account-bound machines (A-Gate P1-1)", async () => {
     const codeJoinStart = vi.fn();
-    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
+    const { container, root } = emptyRoot();
     act(() =>
       root.render(
         <AddMachineDialog
@@ -519,7 +511,6 @@ describe("Add a machine › Pen 2 desktop-to-desktop & Windows flows", () => {
     await flush();
     expect(codeJoinStart).not.toHaveBeenCalled();
     expect(container.querySelector("[data-add-machine-join-error]")?.textContent).toContain("signed in to an account");
-    act(() => root.unmount());
   });
 
   it("guides Windows Tailscale peers to Pen 2 invite + PowerShell with SSH fallback", async () => {
@@ -533,10 +524,7 @@ describe("Add a machine › Pen 2 desktop-to-desktop & Windows flows", () => {
       },
     });
     const connect = vi.fn<AddMachinePort["connect"]>().mockResolvedValue({ ok: false, message: "unused" });
-    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
+    const { container, root } = emptyRoot();
     act(() =>
       root.render(
         <AddMachineDialog
@@ -568,15 +556,11 @@ describe("Add a machine › Pen 2 desktop-to-desktop & Windows flows", () => {
     await act(async () => button(container, "Connect over SSH").click());
     await flush();
     expect(connect).toHaveBeenCalledWith({ target: "100.88.192.37" });
-    act(() => root.unmount());
   });
 
   it("validates non-ASCII machine names before join and offers a 1-click ASCII slug suggestion", async () => {
     const joinInvite = vi.fn().mockResolvedValue({ ok: true, value: { machines: 2 } });
-    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
+    const { container, root } = emptyRoot();
     act(() =>
       root.render(
         <AddMachineDialog
@@ -600,16 +584,12 @@ describe("Add a machine › Pen 2 desktop-to-desktop & Windows flows", () => {
     await act(async () => button(container, "Join").click());
     await flush();
     expect(joinInvite).toHaveBeenCalledWith({ token: "goat2pen1_validToken123", name: "undongbakseu" });
-    act(() => root.unmount());
   });
 
   it("fails closed on code-join and join form while identity is still loading", async () => {
     const codeJoinStart = vi.fn();
     const joinInvite = vi.fn();
-    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
+    const { container, root } = emptyRoot();
     act(() =>
       root.render(
         <AddMachineDialog
@@ -642,14 +622,10 @@ describe("Add a machine › Pen 2 desktop-to-desktop & Windows flows", () => {
     await flush();
     expect(codeJoinStart).not.toHaveBeenCalled();
     expect(joinInvite).not.toHaveBeenCalled();
-    act(() => root.unmount());
   });
 
   it("never suppresses Connect when two tailnet peers collide on a fleet name or when host cleared fleetNodeId", async () => {
-    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
+    const { container, root } = emptyRoot();
     // Case A: legacy port (no createInvite) with 2-to-1 peer collision -> neither peer is linked.
     act(() =>
       root.render(
@@ -702,7 +678,6 @@ describe("Add a machine › Pen 2 desktop-to-desktop & Windows flows", () => {
     await act(async () => container.querySelector<HTMLButtonElement>('[data-add-machine-tab="tailscale"]')!.click());
     expect(container.querySelector('[data-add-machine-tailnet-ready] [data-add-machine-tailnet-peer="100.64.0.18"]')).not.toBeNull();
     expect(container.querySelector("[data-add-machine-tailnet-linked-toggle]")).toBeNull();
-    act(() => root.unmount());
   });
 
   it("P0-1: completes 6-digit code join from start -> verify -> confirm -> joined without self-cancelling on busy flip, and offers 1-click dispatch", async () => {
@@ -710,10 +685,7 @@ describe("Add a machine › Pen 2 desktop-to-desktop & Windows flows", () => {
     const codeJoinFinish = vi.fn().mockResolvedValue({ ok: true, value: { outcome: "joined", machines: 2 } });
     const onJoined = vi.fn();
     const onDispatchMachine = vi.fn();
-    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
+    const { container, root } = emptyRoot();
     const port = {
       listHosts: async () => ({ ok: true as const, value: { hosts: [] } }),
       listTailnetPeers: async () => ({
@@ -762,7 +734,6 @@ describe("Add a machine › Pen 2 desktop-to-desktop & Windows flows", () => {
     const dispatchBtn = button(container, "Start a thread on office-mac");
     await act(async () => dispatchBtn.click());
     expect(onDispatchMachine).toHaveBeenCalledWith({ nodeId: "office-node", name: "office-mac" });
-    act(() => root.unmount());
   });
 
   // #5550 (E2E-macOS): Tailscale found the machine as "studio"; its GOAT name is "creative-mac" and another member is
@@ -771,10 +742,7 @@ describe("Add a machine › Pen 2 desktop-to-desktop & Windows flows", () => {
     const codeJoinStart = vi.fn().mockResolvedValue({ ok: true, value: { joinId: "join-43", code: "482913", nodeId: OFFICE_PEN } });
     const codeJoinFinish = vi.fn().mockResolvedValue({ ok: true, value: { outcome: "joined", machines: 3 } });
     const onDispatchMachine = vi.fn();
-    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
+    const { container, root } = emptyRoot();
     const port = {
       listHosts: async () => ({ ok: true as const, value: { hosts: [] } }),
       listTailnetPeers: async () => ({
@@ -813,7 +781,6 @@ describe("Add a machine › Pen 2 desktop-to-desktop & Windows flows", () => {
     await act(async () => button(container, "Start a thread on creative-mac").click());
     expect(onDispatchMachine).toHaveBeenCalledTimes(1);
     expect(onDispatchMachine).toHaveBeenCalledWith({ nodeId: "test-joined-peer", name: "creative-mac" });
-    act(() => root.unmount());
   });
 
   // With a live fleet feed its answer stands: a row the feed hides is no target, even when the fleet prop lists it online.
@@ -831,10 +798,7 @@ describe("Add a machine › Pen 2 desktop-to-desktop & Windows flows", () => {
     });
     const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
     const onDispatchMachine = vi.fn();
-    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
+    const { container, root } = emptyRoot();
     const port = {
       listHosts: async () => ({ ok: true as const, value: { hosts: [] } }),
       connect: async () => ({ ok: false as const, message: "unused" }),
@@ -871,10 +835,7 @@ describe("Add a machine › Pen 2 desktop-to-desktop & Windows flows", () => {
   it("cancels an unconfirmed code join exactly once when AddMachineDialog unmounts", async () => {
     const codeJoinStart = vi.fn().mockResolvedValue({ ok: true, value: { joinId: "join-unmount", code: "112233" } });
     const codeJoinFinish = vi.fn().mockResolvedValue({ ok: true, value: { outcome: "cancelled" } });
-    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
+    const { container, root } = emptyRoot();
     act(() =>
       root.render(
         <AddMachineDialog
@@ -902,10 +863,7 @@ describe("Add a machine › Pen 2 desktop-to-desktop & Windows flows", () => {
 
   it("offers 1-click Start a thread CTA in the SSH connected footer", async () => {
     const onDispatchMachine = vi.fn();
-    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
+    const { container, root } = emptyRoot();
     act(() =>
       root.render(
         <AddMachineDialog
@@ -933,7 +891,6 @@ describe("Add a machine › Pen 2 desktop-to-desktop & Windows flows", () => {
     const dispatchBtn = button(container, "Start a thread on devbox");
     await act(async () => dispatchBtn.click());
     expect(onDispatchMachine).toHaveBeenCalledWith({ nodeId: "devbox-node", name: "devbox" });
-    act(() => root.unmount());
   });
 });
 
@@ -950,5 +907,93 @@ describe("Add a machine and IME composition (issue 5566)", () => {
     act(() => window.dispatchEvent(plainEscape()));
     expect(onClose).toHaveBeenCalledOnce();
     unmount();
+  });
+});
+
+describe("Add a machine › copying the invite", () => {
+  const INVITE = { token: "goat2pen1_copyToken", relay: "https://relay.example", expiresAt: "2030-01-01T00:00:00Z", command: "curl -fsSL https://dl.example/i.sh | sh", windowsCommand: "irm https://dl.example/i.ps1 | iex" };
+  const [ONE, TWO] = ["100.88.0.1", "100.88.0.2"] as const;
+  const clipboardBefore = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+  afterEach(() => {
+    vi.useRealTimers();
+    if (clipboardBefore) Object.defineProperty(navigator, "clipboard", clipboardBefore);
+    else delete (navigator as { clipboard?: unknown }).clipboard;
+  });
+
+  const useClipboard = (writeText: ((text: string) => Promise<void>) | null) =>
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: writeText ? { writeText } : undefined });
+  const failed = (c: HTMLElement) => [...c.querySelectorAll('[role="alert"][data-add-machine-copy-failed]')].map((el) => el.getAttribute("data-add-machine-copy-failed") + ": " + el.textContent);
+  const copied = (c: HTMLElement) => [...c.querySelectorAll("button")].filter((b) => b.textContent?.trim() === "Copied").length;
+  const press = async (target: HTMLElement) => {
+    await act(async () => target.click());
+    await flush();
+  };
+  const at = (c: HTMLElement, attribute: string, value: string) => c.querySelector<HTMLElement>("[" + attribute + '="' + value + '"]')!;
+
+  /** The invite as each tab shows it: the Pen tab's own, or the panel of a computer picked in the Tailscale tab. */
+  async function openInvite(tab: "pen" | "tailscale") {
+    const mounted = mount({
+      listHosts: async () => ({ ok: true, value: { hosts: [] } }),
+      listTailnetPeers: async () => ({ ok: true, value: { tailscale: "running", peers: [ONE, TWO].map((address) => ({ name: "PC-" + address, address, goat: false, os: "windows" })) } }),
+      connect: async () => ({ ok: false, message: "unused" }),
+      createInvite: async () => ({ ok: true, value: INVITE }),
+    });
+    await flush();
+    await press(at(mounted.container, "data-add-machine-tab", tab));
+    await press(tab === "pen" ? button(mounted.container, "Generate invite code") : at(mounted.container, "data-add-machine-tailnet-peer", ONE));
+    expect(mounted.container.textContent).toContain(INVITE.token);
+    return mounted;
+  }
+
+  it.each(["pen", "tailscale"] as const)("%s: a page without a clipboard says the copy failed, never Copied", async (tab) => {
+    useClipboard(null);
+    const { container } = await openInvite(tab);
+    await press(button(container, "Copy"));
+    expect(failed(container)).toEqual(["token: Could not copy"]);
+    await press(button(container, "Copy command"));
+    expect(failed(container)).toEqual(["command: Could not copy"]);
+    expect(copied(container)).toBe(0);
+  });
+
+  it.each(["pen", "tailscale"] as const)("%s: a refused copy says so, a retry shows Copied for two seconds, and closing leaves no timer", async (tab) => {
+    vi.useFakeTimers();
+    useClipboard(vi.fn<(text: string) => Promise<void>>().mockRejectedValueOnce(new Error("denied")).mockResolvedValue(undefined));
+    const { container, unmount } = await openInvite(tab);
+    await press(button(container, "Copy"));
+    expect(failed(container)).toEqual(["token: Could not copy"]);
+    await press(button(container, "Copy"));
+    expect(navigator.clipboard.writeText).toHaveBeenLastCalledWith(INVITE.token);
+    expect([failed(container), copied(container)]).toEqual([[], 1]);
+    act(() => void vi.advanceTimersByTime(1_900));
+    expect(copied(container)).toBe(1);
+    act(() => void vi.advanceTimersByTime(200));
+    expect(copied(container)).toBe(0);
+    const timers = vi.getTimerCount();
+    await press(button(container, "Copy"));
+    expect([copied(container), vi.getTimerCount()]).toEqual([1, timers + 1]);
+    unmount();
+    expect(vi.getTimerCount()).toBeLessThanOrEqual(timers);
+  });
+
+  it("drops a refusal that arrives after a newer copy worked", async () => {
+    let refuse!: () => void;
+    const held = new Promise<void>((_resolve, reject) => { refuse = () => reject(new Error("denied")); });
+    useClipboard(vi.fn<(text: string) => Promise<void>>().mockReturnValueOnce(held).mockResolvedValue(undefined));
+    const { container } = await openInvite("pen");
+    await press(button(container, "Copy"));
+    await press(button(container, "Copy command"));
+    await act(async () => refuse());
+    expect([failed(container), copied(container)]).toEqual([[], 1]);
+  });
+
+  it.each(["Back", "the Tailscale tab"])("does not show one computer's failed copy on the next one, reached through %s", async (route) => {
+    useClipboard(null);
+    const { container } = await openInvite("tailscale");
+    await press(button(container, "Copy"));
+    expect(failed(container)).toHaveLength(1);
+    await press(route === "Back" ? button(container, "Back") : at(container, "data-add-machine-tab", "tailscale"));
+    await press(at(container, "data-add-machine-tailnet-peer", TWO));
+    expect(at(container, "data-add-machine-tailnet-guided", TWO).textContent).toContain(INVITE.token);
+    expect(failed(container)).toEqual([]);
   });
 });
