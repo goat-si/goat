@@ -36,16 +36,20 @@ All paths are under `apps/mobile-android/app/src/main/java/si/goat/mobile`.
   text and in a sheet of half height. The title moves from the bar to below the face, because the PRD puts the face
   above the title. All of this is decided once, from the page at rest.
 - A build without the library draws the plain still faces of before (`BotAvatar`). Hosted unit tests are such a build.
+- The face of the first connection sleeps only until pairing begins. On a near network the code can come before the 0.8 s
+  are over. While both show the code the face is awake and looks at the field, and it connects before and after that.
+- A bot with a saved face has the ink of the roster in its chat. Only a bot without one gets its colour from its id.
 
 ## Checks
 
-On goat2 `f583d51bff` (#7149) with this branch at `24276eb8fa`, on Linux. Later commits change only this file.
+On goat2 `f583d51bff` (#7149) with this branch at `c759d22726`, on Linux. Later commits change only this file.
 
-- `:app:testPreviewDebugUnitTest`: 5279 tests, 0 failed, 15 skipped. That build has no Rust library.
-- With the Rust library built for the test machine, the 49 face and first connection tests pass and none is skipped. One
+- `:app:testPreviewDebugUnitTest`: 5280 tests, 0 failed, 15 skipped. That build has no Rust library.
+- With the Rust library built for the test machine, the 50 face and first connection tests pass and none is skipped. One
   of them reaches all eight states through the shared function.
-- With the same library, `:app:contactSheetPreviewDebug` drew the faces and the bot and pairing screens. Nine of its 119
-  tests fail, in `DemoContactSheetTest`, `RichContentEvidenceTest`, `ThreadScreenEvidenceTest`,
+- With the same library, `:app:contactSheetPreviewDebug` drew the faces and the bot and pairing screens. The whole task
+  ran at `24276eb8fa`, and its face, bot and pairing tests again at `c759d22726`. Nine of its 119 tests fail, in
+  `DemoContactSheetTest`, `RichContentEvidenceTest`, `ThreadScreenEvidenceTest`,
   `ThreadsRenderTest`, `ThreadsRosterAndEmptyRenderTest` and `WorkspaceNavigationRobolectricTest`. The same nine fail
   with the Android code of goat2 `f583d51bff`.
 - No recomposition per frame: `BotFaceComposeTest` counts the changes of the recomposer while pictures are drawn, and the
@@ -53,8 +57,8 @@ On goat2 `f583d51bff` (#7149) with this branch at `24276eb8fa`, on Linux. Later 
   `BotFaceComposeTest` that nothing is drawn.
 - Tests that failed before their fix: a chat that did not follow how its last run ended, and a fast tilted swipe that
   turned the head instead of scrolling.
-- Two rounds of independent review, no P0 or P1. The fixes for the last five P3 came after round two and were tested, not
-  reviewed again.
+- Two rounds of independent review, no P0 or P1. The fixes for the last five P3, the waking at the start of pairing and
+  the ink of the chat header came after round two. They were tested, not reviewed again.
 
 Size of the installed, stripped library, against the same tree without the engine. The limit is 150 KB per ABI.
 
@@ -75,5 +79,5 @@ shared device. NOT RUN: time per step on a phone, TalkBack, a signed or minified
 - The tiles of the bot roster have 8 dp above them and a flip reaches 9.9 dp. In the first row without the search field it
   can lose about 2 dp. The row is in `BotsRosterContent.kt`, which another lane owns.
 - The mouth of the star shape runs off its body and cuts the stem. That is in the shared rig.
-- A member bot without a saved colour gets one from its id. The near-black one is hard to see on the dark chat header, as
-  before this change.
+- Web saves the colour of a bot by name, and the host proposes new bots with `zinc`. The app reads only hex colours, so
+  these bots have the plain ink here and their own colour on web. That is older than this change.
