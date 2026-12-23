@@ -49,6 +49,8 @@ struct Driver {
     /// Sign-outs wait for a permit.
     held_logout: Mutex<Option<Arc<Semaphore>>>,
     cancels: AtomicUsize,
+    /// Checks name the account id with the limits, as Codex does.
+    names_account_ids: bool,
 }
 
 fn auth_state(id: &str, phase: ProviderAuthPhase, flow: Option<&str>) -> ProviderAuthState {
@@ -134,6 +136,31 @@ impl EngineFactory for Driver {
             .cloned();
         Ok(row(account.as_deref()))
     }
+    async fn probe_instance_full(
+        &self,
+        target: &ProviderTarget,
+        _options: &ProbeOptions,
+    ) -> Result<goat2_engine_api::ProbeOutcome, EngineError> {
+        let probe = self.probe_instance(target).await?;
+        let accounts = self.accounts.lock().unwrap();
+        let usage = match accounts.get(&self.folder(target)) {
+            Some(account) if self.names_account_ids && !account.is_empty() => {
+                let id = account
+                    .split_once('#')
+                    .map_or(account.as_str(), |(_, id)| id);
+                let mut usage = serde_json::json!({
+                    "providerInstanceId": target.instance_id, "checkedAt": "2026-12-23T00:00:00Z",
+                    "windows": [{"id": "five_hour", "kind": "session", "label": "5h", "usedPercent": 10.0, "resetsAt": null}],
+                });
+                if !id.is_empty() {
+                    usage["accountId"] = id.into();
+                }
+                ProbeUsageUpdate::Snapshot(serde_json::from_value(usage).unwrap())
+            }
+            _ => ProbeUsageUpdate::Unchanged,
+        };
+        Ok(goat2_engine_api::ProbeOutcome { probe, usage })
+    }
     async fn auth_start(
         &self,
         target: &ProviderTarget,
@@ -210,7 +237,9 @@ impl EngineFactory for Driver {
     }
 }
 
+/// account is an email, or email#id for one of several accounts of that email (an empty id is one not named).
 fn row(account: Option<&str>) -> ProviderProbeResult {
+    let account = account.map(|a| a.split_once('#').map_or(a, |(email, _)| email));
     let auth = match account {
         None => serde_json::json!({"status": "unauthenticated"}),
         Some("") => serde_json::json!({"status": "authenticated"}),
@@ -307,6 +336,7 @@ fn fixture(name: &'static str) -> Fixture {
     let driver = Arc::new(Driver {
         homes,
         default_home,
+        names_account_ids: name == CODEX,
         ..Driver::default()
     });
     let factories: BTreeMap<String, Arc<dyn EngineFactory>> =
@@ -524,6 +554,42 @@ async fn a_sign_in_that_cannot_be_a_second_entry_succeeds() {
     let end = f.sign_in(CODEX, ANA).await;
     assert_eq!(end.phase, ProviderAuthPhase::Succeeded, "the default entry");
     assert!(f.logouts().is_empty());
+}
+
+#[tokio::test]
+async fn codex_accounts_of_one_email_are_told_apart_by_their_account_id() {
+    let f = fixture(CODEX);
+    f.signed_in("personal", "ana@example.com#own").await;
+    let end = f.sign_in("work", "ana@example.com#team").await;
+    assert_eq!(end.phase, ProviderAuthPhase::Succeeded, "{end:?}");
+    assert_eq!(f.account("work").as_deref(), Some("ana@example.com#team"));
+    assert_eq!(f.logouts(), Vec::<String>::new());
+    let end = f.sign_in("work", "ana@example.com#own").await;
+    assert_refused(&end, "personal");
+}
+
+#[tokio::test]
+async fn a_codex_sign_in_without_an_account_id_is_never_refused_on_a_guess() {
+    let f = fixture(CODEX);
+    f.signed_in("personal", "ana@example.com#own").await;
+    let end = f.sign_in("work", "ana@example.com#").await;
+    assert_eq!(end.phase, ProviderAuthPhase::Succeeded, "{end:?}");
+    assert_eq!(f.logouts(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_signed_in_codex_sibling_is_asked_for_an_account_id_the_host_lacks() {
+    let f = fixture(CODEX);
+    f.signed_in("personal", "ana@example.com#own").await;
+    f.providers().state.lock().unwrap().usage.clear();
+    let before = f.driver.probes_of("personal");
+    let end = f.sign_in("work", "ana@example.com#own").await;
+    assert_refused(&end, "personal");
+    assert_eq!(f.driver.probes_of("personal"), before + 1);
+    assert_eq!(
+        f.account("personal").as_deref(),
+        Some("ana@example.com#own")
+    );
 }
 
 #[tokio::test]

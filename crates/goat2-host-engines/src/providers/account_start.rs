@@ -82,7 +82,7 @@ impl Providers {
         let chosen_default = settings.driver_default_accounts.get(&selector.driver);
         let default_id = chosen_default.unwrap_or(&selector.driver);
         let model = model.filter(|m| *m != "default");
-        let mut candidates: Vec<(AccountCandidate, bool)> = {
+        let mut candidates: Vec<AccountCandidate> = {
             let state = self.state.lock().expect("providers");
             state
                 .instances
@@ -106,21 +106,21 @@ impl Providers {
                         return None;
                     }
                     let auth = probe.map_or_else(refresh::unknown_auth, |p| p.auth.clone());
-                    let candidate = AccountCandidate {
+                    Some(AccountCandidate {
                         instance_id: i.instance_id.clone(),
                         health: self.health_in(&state, &settings, i, &auth, model),
                         api_key: is_api_key(&auth),
-                    };
-                    let offered = model.is_none_or(|m| offers(&i.driver, probe, m));
-                    Some((candidate, offered))
+                        offers_model: model.is_none_or(|m| offers(&i.driver, probe, m)),
+                    })
                 })
                 .collect()
         };
         // When no account lists the model, the start reports that as it always has.
-        if candidates.iter().any(|(_, offered)| *offered) {
-            candidates.retain(|(_, offered)| *offered);
+        if !candidates.iter().any(|c| c.offers_model) {
+            for candidate in &mut candidates {
+                candidate.offers_model = true;
+            }
         }
-        let mut candidates: Vec<_> = candidates.into_iter().map(|(c, _)| c).collect();
         // The built-in slot is a default nobody chose. When it bills per use and the person also has a signed-in
         // subscription, it is left out like every other key.
         let subscription = candidates

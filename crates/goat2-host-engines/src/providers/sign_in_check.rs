@@ -12,7 +12,7 @@ use futures_util::FutureExt as _;
 use goat2_contracts::{ProviderAuthFailure, ProviderAuthFailureReason};
 use tokio::sync::Notify;
 
-use super::account_health::same_account;
+use super::account_health::{SignIn, same_account};
 use super::account_select::same_provider;
 use super::auth::{
     DRIVER_CALL_DEADLINE, auth_running, clean_auth, recycles_sessions_on_auth_change, signed_out,
@@ -41,7 +41,7 @@ pub(super) struct SignInChecks {
     running: HashMap<String, Running>,
     /// Per instance, the account its last checked sign-in ended on and the usage epoch that sign-in began: known
     /// before the row is, and void as soon as the epoch moves.
-    accepted: HashMap<String, (u64, ServerProviderAuth)>,
+    accepted: HashMap<String, (u64, Account)>,
     /// Per provider, held while one check compares and ends.
     gates: HashMap<String, Arc<tokio::sync::Mutex<()>>>,
 }
@@ -62,11 +62,42 @@ pub(super) struct Recorded {
     pub(super) checking: Option<ProviderAuthState>,
 }
 
+/// An account as one check of an entry read it.
+struct Account {
+    auth: ServerProviderAuth,
+    /// The provider's id of the account, which Codex sends with its limits.
+    account_id: Option<String>,
+}
+
+impl Account {
+    fn sign_in(&self) -> SignIn<'_> {
+        SignIn {
+            auth: &self.auth,
+            account_id: self.account_id.as_deref(),
+        }
+    }
+}
+
+async fn read_account(
+    factory: &dyn EngineFactory,
+    target: &ProviderTarget,
+    options: &ProbeOptions,
+) -> Account {
+    let (probe, usage) = refresh::probe(factory, target, options).await;
+    Account {
+        auth: sanitize_probe(probe).auth,
+        account_id: match usage {
+            ProbeUsageUpdate::Snapshot(usage) => usage.account_id,
+            ProbeUsageUpdate::Unchanged | ProbeUsageUpdate::Clear => None,
+        },
+    }
+}
+
 /// Who is signed in where, as read without any gate held.
 struct Reading {
     epoch: u64,
-    auth: ServerProviderAuth,
-    siblings: HashMap<String, (u64, ServerProviderAuth)>,
+    account: Account,
+    siblings: HashMap<String, (u64, Account)>,
 }
 
 fn is_open(state: &State, instance_id: &str, flow_id: Option<&str>) -> bool {
@@ -80,15 +111,29 @@ fn epoch_of(state: &State, instance_id: &str) -> u64 {
     state.usage_epochs.get(instance_id).copied().unwrap_or(0)
 }
 
-/// The account of a sibling, None while the host does not know it. A row that says signed in or signed out decides.
-fn known_account<'a>(state: &'a State, sibling: &str) -> Option<&'a ServerProviderAuth> {
-    if let Some(row) = state.probes.get(sibling)
+/// The account of a sibling, None while the host does not know it. A row that says signed in or signed out decides,
+/// except for a signed-in account that only its id tells apart and whose id did not arrive yet.
+fn known_account<'a>(state: &'a State, sibling: &ProviderInstance) -> Option<SignIn<'a>> {
+    let id = sibling.instance_id.as_str();
+    if let Some(row) = state.probes.get(id)
         && row.auth.status != ServerProviderAuthStatus::Unknown
     {
-        return Some(&row.auth);
+        let account_id = usage::reported_account_id(state, id);
+        let id_missing = usage_account::needs_account_id(&sibling.driver)
+            && row.auth.status == ServerProviderAuthStatus::Authenticated
+            && row.auth.email.is_some()
+            && row.auth.endpoint.is_none()
+            && row.auth.workspace_id.is_none()
+            && account_id.is_none();
+        if !id_missing {
+            return Some(SignIn {
+                auth: &row.auth,
+                account_id,
+            });
+        }
     }
-    let (epoch, auth) = state.sign_in_checks.accepted.get(sibling)?;
-    (*epoch == epoch_of(state, sibling)).then_some(auth)
+    let (epoch, account) = state.sign_in_checks.accepted.get(id)?;
+    (*epoch == epoch_of(state, id)).then(|| account.sign_in())
 }
 
 fn siblings<'a>(
@@ -101,23 +146,23 @@ fn siblings<'a>(
         .filter(move |other| other.instance_id != own.instance_id && same_provider(own, other))
 }
 
-/// The sibling of own that uses auth's account. What a sibling said when asked counts only while nothing about it moved
+/// The sibling of own that uses account. What a sibling said when asked counts only while nothing about it moved
 /// and it is not being checked itself: that check compares with this one.
 fn duplicate_of<'a>(
     state: &'a State,
     own: &'a ProviderInstance,
-    auth: &ServerProviderAuth,
-    asked: &HashMap<String, (u64, ServerProviderAuth)>,
+    account: &Account,
+    asked: &HashMap<String, (u64, Account)>,
 ) -> Option<&'a ProviderInstance> {
     siblings(state, own).find(|sibling| {
         let id = sibling.instance_id.as_str();
-        let theirs = known_account(state, id).or_else(|| {
-            let (epoch, auth) = asked.get(id)?;
+        let theirs = known_account(state, sibling).or_else(|| {
+            let (epoch, asked) = asked.get(id)?;
             let stands =
                 *epoch == epoch_of(state, id) && !state.sign_in_checks.running.contains_key(id);
-            stands.then_some(auth)
+            stands.then(|| asked.sign_in())
         });
-        theirs.is_some_and(|theirs| same_account(&own.driver, auth, theirs))
+        theirs.is_some_and(|theirs| same_account(&own.driver, account.sign_in(), theirs))
     })
 }
 
@@ -424,7 +469,7 @@ impl Providers {
                 return;
             };
             if self
-                .end_checked(host, id, succeeded, &reading, read == READS)
+                .end_checked(host, id, succeeded, reading, read == READS)
                 .await
             {
                 return;
@@ -463,26 +508,30 @@ impl Providers {
             (own, factory, target, epoch)
         };
         let options = ProbeOptions::default();
-        let auth = match target {
-            Ok(target) => sanitize_probe(refresh::probe(&*factory, &target, &options).await.0).auth,
-            Err(_) => unknown_auth(),
+        let account = match target {
+            Ok(target) => read_account(&*factory, &target, &options).await,
+            Err(_) => Account {
+                auth: unknown_auth(),
+                account_id: None,
+            },
         };
         let mut reading = Reading {
             epoch,
-            auth,
+            account,
             siblings: HashMap::new(),
         };
-        // An account without a name compares with nothing, itself included.
-        if !same_account(&own.driver, &reading.auth, &reading.auth) {
+        // An account without a name, or without the id it needs, compares with nothing, itself included.
+        let account = &reading.account;
+        if !same_account(&own.driver, account.sign_in(), account.sign_in()) {
             return Some(reading);
         }
         let unknown: Vec<(ProviderInstance, u64)> = {
             let state = self.locked();
-            if duplicate_of(&state, &own, &reading.auth, &reading.siblings).is_some() {
+            if duplicate_of(&state, &own, &reading.account, &reading.siblings).is_some() {
                 return Some(reading);
             }
             siblings(&state, &own)
-                .filter(|s| known_account(&state, &s.instance_id).is_none())
+                .filter(|s| known_account(&state, s).is_none())
                 .filter(|s| !state.sign_in_checks.running.contains_key(&s.instance_id))
                 .map(|s| (s.clone(), epoch_of(&state, &s.instance_id)))
                 .collect()
@@ -492,9 +541,9 @@ impl Providers {
             async move {
                 let factory = self.factory_of(&sibling)?;
                 let target = self.target_of(&sibling).ok()?;
-                let asked = refresh::probe(&*factory, &target, options);
-                let (probe, _) = tokio::time::timeout(SIBLING_DEADLINE, asked).await.ok()?;
-                Some((sibling.instance_id, (epoch, sanitize_probe(probe).auth)))
+                let asked = read_account(&*factory, &target, options);
+                let account = tokio::time::timeout(SIBLING_DEADLINE, asked).await.ok()?;
+                Some((sibling.instance_id, (epoch, account)))
             }
         });
         reading.siblings = futures_util::future::join_all(asked)
@@ -512,7 +561,7 @@ impl Providers {
         host: &dyn ProvidersHost,
         id: &str,
         succeeded: &ProviderAuthState,
-        reading: &Reading,
+        reading: Reading,
         last: bool,
     ) -> bool {
         let (own, sibling) = {
@@ -527,7 +576,7 @@ impl Providers {
                 return false;
             }
             let sibling = current
-                .then(|| duplicate_of(s, &own, &reading.auth, &reading.siblings).cloned())
+                .then(|| duplicate_of(s, &own, &reading.account, &reading.siblings).cloned())
                 .flatten();
             match sibling {
                 Some(sibling) => {
@@ -540,7 +589,7 @@ impl Providers {
                     // One step: the success, the one new epoch it brings, and the account under that epoch.
                     store_auth(s, id, succeeded.clone());
                     if current {
-                        let account = (epoch_of(s, id), reading.auth.clone());
+                        let account = (epoch_of(s, id), reading.account);
                         s.sign_in_checks.accepted.insert(id.to_owned(), account);
                     }
                     drop(guard);
