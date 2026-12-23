@@ -23,8 +23,7 @@ use crate::cua::desktop::display_guard::{
 };
 use crate::cua::desktop::driver_replies::{DispatchResult, driver_error, driver_value};
 use crate::cua::desktop::element_recovery::{
-    ElementFingerprint, RecoveryCandidate, fingerprint_from_row, is_recoverable_stale_refusal,
-    recover_element,
+    ElementFingerprint, RecoveryCandidate, fingerprint_from_row, recover_element,
 };
 use crate::cua::desktop::ephemeral_screenshot::EphemeralWindowFrame;
 use crate::cua::desktop::frames::Rect;
@@ -306,7 +305,7 @@ impl CuaAppEngine {
         } else {
             row.and_then(|r| r.text.clone())
         };
-        let fingerprint = Self::capture_element_fingerprint(bound, Some(token));
+        let fingerprint = Self::capture_element_fingerprint(bound, Some(token), None);
         Some(PreWriteAxSnapshot {
             element_token: token.to_owned(),
             element_id: row.and_then(|r| r.id.clone()),
@@ -463,6 +462,7 @@ impl CuaAppEngine {
                     RecoveryCandidate {
                         driver_token: row.driver_token.clone(),
                         fingerprint: fingerprint_from_row(row, &parsed.rows, frame, subrole),
+                        text: None,
                     }
                 })
                 .collect();
@@ -511,168 +511,6 @@ impl CuaAppEngine {
             Some(reply) => Ok(ReadbackCheckOutcome::SilentDropRefusal(reply)),
             None => Ok(ReadbackCheckOutcome::Continue(updated)),
         }
-    }
-
-    /// Captures a pre-dispatch element fingerprint for bounded 1-shot stale-element recovery.
-    pub(super) fn capture_element_fingerprint(
-        bound: &BoundWindow,
-        element_token: Option<&str>,
-    ) -> Option<ElementFingerprint> {
-        let token = element_token?;
-        let rows = bound.rows.as_ref()?;
-        let row = rows.iter().find(|r| r.driver_token == token)?;
-        let subrole = bound
-            .elements_by_token
-            .as_ref()
-            .and_then(|m| m.get(token))
-            .map(|g| g.subrole.clone())
-            .filter(|s| !s.is_empty());
-        let frame = bound
-            .frames
-            .as_ref()
-            .and_then(|f| f.get(token).map(|p| p.frame));
-        Some(fingerprint_from_row(row, rows, frame, subrole))
-    }
-
-    /// Attempts ONE deterministic stale-element recovery after a pre-dispatch `NotSent` stale
-    /// refusal (`!effect_started && !possible_commit`), refreshing `bound`'s tree/elements from a
-    /// full read of the same `(pid, window_id)` so the caller can re-run full input guards on the
-    /// recovered element token.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "internal locked helper forwarding bound window identity and refusal reply"
-    )]
-    pub(super) async fn try_recover_stale_element_locked(
-        &self,
-        inner: &mut Inner,
-        ctx: &AppCallCtx,
-        key: &(ThreadId, String),
-        bound_pid: u64,
-        bound_window_id: u64,
-        fingerprint: &ElementFingerprint,
-        refused_reply: &AppReply,
-    ) -> Result<Option<(String, &'static str)>, AppError> {
-        if refused_reply.effect != Effect::NotSent
-            || is_secure_ax_role_or_subrole(&fingerprint.role, fingerprint.subrole.as_deref())
-            || self.is_emergency_stopped()
-            || self.pause().is_paused()
-            || self.is_secure_input_active()
-            || deadline_ms(ctx.deadline) - now_ms() < 1500
-        {
-            return Ok(None);
-        }
-        let refusal = refused_reply.value.get("refusal");
-        let code = refusal
-            .and_then(|r| r.get("code"))
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        let raw_code = refusal
-            .and_then(|r| r.get("refusalCode"))
-            .and_then(Value::as_str);
-        let effect_started = refusal
-            .and_then(|r| r.get("effectStarted"))
-            .and_then(Value::as_bool)
-            .unwrap_or(true);
-        let possible_commit = refusal
-            .and_then(|r| r.get("possibleCommit"))
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        if !is_recoverable_stale_refusal(code, raw_code, effect_started, possible_commit) {
-            return Ok(None);
-        }
-        let Some(driver) = inner.driver.as_ref() else {
-            return Ok(None);
-        };
-        if driver.is_connection_lost() {
-            return Ok(None);
-        }
-        let read_args = crate::cua::desktop::bound::build_desktop_read_args(
-            bound_pid,
-            bound_window_id,
-            false,
-            false,
-            false,
-            crate::cua::desktop::observe_read::READ_BOUNDS[0],
-            None,
-            None,
-        );
-        let read_args_for_surface = read_args.clone();
-        let env = driver
-            .call_envelope("get_window_state", read_args, ctx.deadline)
-            .await;
-        if self.dispatch_embedded_daemon_signals(inner, &env.envelope) {
-            return Err(AppError::new(
-                "stopped_by_person",
-                "A person stopped computer use.",
-                Effect::Unknown,
-            ));
-        }
-        Self::record_driver_call_outcome(inner, &env.envelope);
-        if driver_error(&env.envelope, Some("get_window_state"), None).is_some() {
-            return Ok(None);
-        }
-        let Some(mut state) = driver_value(&env.envelope)
-            .and_then(Value::as_object)
-            .cloned()
-        else {
-            return Ok(None);
-        };
-        if state.get("window_id").and_then(Value::as_u64) != Some(bound_window_id)
-            || state.get("degraded") == Some(&Value::Bool(true))
-        {
-            return Ok(None);
-        }
-        let _ = scrub_secure_elements_in_tree(&mut state);
-        let parsed = parse_desktop_tree_state(&state, false, None, false);
-        let entries: Vec<Map<String, Value>> = state
-            .get("elements")
-            .and_then(Value::as_array)
-            .map(|arr| arr.iter().filter_map(|v| v.as_object().cloned()).collect())
-            .unwrap_or_default();
-        let guard_map =
-            crate::cua::desktop::guards::inspect_tree_elements(&entries, &parsed.rows, None, None);
-        let frames = crate::cua::desktop::frames::element_frames(&entries);
-        let candidates: Vec<RecoveryCandidate> = parsed
-            .rows
-            .iter()
-            .filter(|r| !r.driver_token.is_empty())
-            .map(|row| {
-                let subrole = guard_map
-                    .get(&row.driver_token)
-                    .map(|g| g.subrole.clone())
-                    .filter(|s| !s.is_empty());
-                let frame = frames.get(&row.driver_token).map(|p| p.frame);
-                RecoveryCandidate {
-                    driver_token: row.driver_token.clone(),
-                    fingerprint: fingerprint_from_row(row, &parsed.rows, frame, subrole),
-                }
-            })
-            .collect();
-        let Some(recovered) = recover_element(fingerprint, &candidates, true) else {
-            return Ok(None);
-        };
-        if let Some(bound) = inner.bound.get_mut(key) {
-            crate::cua::desktop::browser_surface::record(
-                bound,
-                &read_args_for_surface,
-                driver_value(&env.envelope),
-            );
-            bound.rows = Some(parsed.rows);
-            bound.elements_by_token = Some(guard_map);
-            bound.frames = Some(frames);
-            bound.frames_outdated = false;
-            if let Some(sid) = state
-                .get("snapshot_id")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-            {
-                bound.snapshot_id = Some(sid);
-            }
-        }
-        Ok(Some((
-            recovered.driver_token,
-            recovered.tier.evidence_tag(),
-        )))
     }
 
     /// Re-runs full desktop input guard admission (`browser_surface::guard`, `prepare_desktop_input`,
@@ -817,7 +655,8 @@ impl CuaAppEngine {
         let InputDispatch::PassThroughRefusal(refused) = first else {
             return Ok((first, None, None));
         };
-        if !self.is_emergency_stopped()
+        if inner.batch_step.is_none()
+            && !self.is_emergency_stopped()
             && !self.pause().is_paused()
             && should_escalate_background_unavailable_to_foreground(
                 tool,
@@ -851,7 +690,8 @@ impl CuaAppEngine {
                 .await?;
             return Ok((escalated, None, None));
         }
-        let Some(fp) = stale_fingerprint else {
+        let may_recover = inner.batch_step.is_none_or(|step| step == 0);
+        let Some(fp) = stale_fingerprint.filter(|_| may_recover) else {
             return Ok((InputDispatch::PassThroughRefusal(refused), None, None));
         };
         let Some((new_token, tag)) = self
@@ -894,7 +734,8 @@ impl CuaAppEngine {
             )
             .await?;
         if let InputDispatch::PassThroughRefusal(refused_after_stale) = second {
-            if !self.is_emergency_stopped()
+            if inner.batch_step.is_none()
+                && !self.is_emergency_stopped()
                 && !self.pause().is_paused()
                 && should_escalate_background_unavailable_to_foreground(
                     tool,

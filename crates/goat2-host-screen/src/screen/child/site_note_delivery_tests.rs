@@ -629,6 +629,37 @@ async fn batch_group_preflight_rejects_atomically_and_tier2_refusal_halts_batch_
 #[cfg(unix)]
 #[tokio::test]
 async fn c3_promise_all_same_target_press_key_uses_single_batch_fast_path_with_ordered_receipts() {
+    let last = three_presses_in_one_group(false).await;
+    assert!(last["result"]["v"].get("settle").is_none(), "{last}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_app_batch_that_asked_to_settle_says_so_on_its_last_step() {
+    let last = three_presses_in_one_group(true).await;
+    assert_eq!(
+        last["result"]["v"]["settle"]["outcome"], "settled",
+        "{last}"
+    );
+}
+
+#[test]
+fn group_markers_are_bounded_and_only_app_batch_goes_past_sixteen() {
+    let meta =
+        |batch: Value| super::replies::extract_batch_meta(&json!({"args": [{"batch": batch}]}));
+    assert!(meta(json!({"index": 0, "size": 16})).is_some());
+    assert!(meta(json!({"index": 0, "size": 17})).is_none());
+    assert!(meta(json!({"index": 0, "size": 1})).is_none());
+    assert!(meta(json!({"index": 0, "size": 1, "steps": true})).is_some());
+    let last = meta(json!({"index": 24, "size": 25, "steps": true, "settle": true})).unwrap();
+    assert!(last.settle);
+    assert!(meta(json!({"index": 0, "size": 26, "steps": true})).is_none());
+    assert!(meta(json!({"index": 25, "size": 25, "steps": true})).is_none());
+}
+
+/// Runs three key presses a cell started together and returns the last one's reply.
+#[cfg(unix)]
+async fn three_presses_in_one_group(app_batch: bool) -> Value {
     use super::super::app_port::{
         AppBinding, AppCallCtx, AppEngine, AppError, AppMethod, AppReadiness, AppReply, Effect,
     };
@@ -658,13 +689,13 @@ async fn c3_promise_all_same_target_press_key_uses_single_batch_fast_path_with_o
                 image: None,
             })
         }
-        async fn call_press_key_batch(
+        async fn call_action_batch(
             &self,
-            calls: &[(AppCallCtx, Value)],
+            calls: &[(AppCallCtx, AppMethod, Value)],
         ) -> Option<Vec<Result<AppReply, AppError>>> {
             let keys: Vec<String> = calls
                 .iter()
-                .map(|(_, args)| {
+                .map(|(_, _, args)| {
                     args.get("key")
                         .and_then(Value::as_str)
                         .unwrap_or("")
@@ -686,6 +717,10 @@ async fn c3_promise_all_same_target_press_key_uses_single_batch_fast_path_with_o
                 }));
             }
             Some(out)
+        }
+        async fn settle_action_batch(&self, ctx: &AppCallCtx) -> Option<Value> {
+            assert_eq!(ctx.call_id, 3, "asked once, for the last step");
+            Some(json!({"settled": true, "outcome": "settled"}))
         }
     }
 
@@ -715,6 +750,13 @@ async fn c3_promise_all_same_target_press_key_uses_single_batch_fast_path_with_o
         .into_iter()
         .enumerate()
         .map(|(idx, key)| {
+            let mut batch = json!({"index": idx, "size": 3});
+            if app_batch {
+                batch["steps"] = json!(true);
+            }
+            if app_batch && idx == 2 {
+                batch["settle"] = json!(true);
+            }
             json!({
                 "t": "call",
                 "runId": "run",
@@ -723,7 +765,7 @@ async fn c3_promise_all_same_target_press_key_uses_single_batch_fast_path_with_o
                 "callId": (idx + 1) as u64,
                 "method": "press_key",
                 "targetRef": target_ref,
-                "args": [{"targetRef": target_ref, "key": key, "batch": {"index": idx, "size": 3}}]
+                "args": [{"targetRef": target_ref, "key": key, "batch": batch}]
             })
         })
         .collect();
@@ -774,7 +816,7 @@ async fn c3_promise_all_same_target_press_key_uses_single_batch_fast_path_with_o
 
     assert!(
         engine.single_calls.lock().unwrap().is_empty(),
-        "same-target press_key batch must use call_press_key_batch, not sequential call()"
+        "same-target press_key batch must use call_action_batch, not sequential call()"
     );
     assert_eq!(
         *engine.batch_dispatches.lock().unwrap(),
@@ -795,4 +837,5 @@ async fn c3_promise_all_same_target_press_key_uses_single_batch_fast_path_with_o
     assert_eq!(outcomes, vec!["confirmed", "confirmed", "confirmed"]);
     let shortcuts: Vec<Option<&str>> = recorded.iter().map(|c| c.shortcut.as_deref()).collect();
     assert_eq!(shortcuts, vec![Some("Enter"), Some("Tab"), Some("Escape")]);
+    out.frame["value"][2].clone()
 }

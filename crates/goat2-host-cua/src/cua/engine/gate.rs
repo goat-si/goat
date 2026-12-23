@@ -487,9 +487,12 @@ impl CuaAppEngine {
                 .await;
             match outcome {
                 SessionRecoveryOutcome::RevivedOnExistingTransport => {
+                    // A batch names its failed step's code for the whole call, so a dead session in
+                    // a later step looks like one that refused everything.
                     let retry =
                         !driver_outcome_safety(Some(tool), &reply.envelope, Some(&forwarded))
-                            .possible_commit;
+                            .possible_commit
+                            && (tool != "run_steps" || batch_ran_nothing(&reply.envelope));
                     // The retry is a new dispatch: the clipboard may have changed during recovery.
                     if retry {
                         match clipboard_intent {
@@ -719,4 +722,14 @@ impl CuaAppEngine {
         }
         Ok(InputDispatch::Envelope(envelope))
     }
+}
+
+/// Whether a run_steps answer says outright that no step ran.
+fn batch_ran_nothing(envelope: &Value) -> bool {
+    let batch = driver_value(envelope);
+    let field = |key: &str| batch.and_then(|b| b.get(key));
+    field("executed").and_then(Value::as_u64) == Some(0)
+        && field("steps")
+            .and_then(Value::as_array)
+            .is_none_or(Vec::is_empty)
 }

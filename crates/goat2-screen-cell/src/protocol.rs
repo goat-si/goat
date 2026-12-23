@@ -45,6 +45,10 @@ const MAX_NOTIFY_WIRE_TOTAL_BYTES: usize = 64 * 1024;
 const PRELUDE: &str = include_str!("prelude.js");
 const GOAT_PRELUDE: &str = include_str!("goat_prelude.js");
 const NOTES: &str = include_str!("notes.js");
+const APP_BATCH: &str = include_str!("app_batch.js");
+/// The most calls one admitted group holds: an app.batch of 25 steps. A plain Promise.all group is cut
+/// at 16 by the prelude.
+const GROUP_MAX: usize = 25;
 /// v1 ScreenCellScope.ts (cells run as async function bodies, top-level bindings kept), trusted
 /// context only.
 const CELL_SCOPE: &str = include_str!("cell_scope.js");

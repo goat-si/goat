@@ -173,6 +173,27 @@ async fn secrets_are_refused_before_anything_is_sent() {
 }
 
 #[tokio::test]
+async fn app_batch_is_refused_whole_on_another_machine() {
+    let (engine, _, transport) = engine();
+    let step =
+        |index: u64| json!({"host": "Mac B", "batch": {"index": index, "size": 2, "steps": true}});
+    let calls = [
+        (ctx(1, None), AppMethod::ListApps, step(0)),
+        (ctx(2, None), AppMethod::ListApps, step(1)),
+    ];
+    let refused = engine.preflight_batch(&calls).await.expect("refused");
+    assert_eq!(refused.len(), 2);
+    for (_, error) in &refused {
+        assert_eq!(
+            (error.code(), error.effect()),
+            ("unsupported", Effect::NotSent)
+        );
+    }
+    assert!(engine.call_action_batch(&calls).await.is_none());
+    assert!(transport.sent().is_empty());
+}
+
+#[tokio::test]
 async fn a_mixed_batch_keeps_the_local_preflight_and_mentions_never_go_out() {
     let (engine, local, transport) = engine();
     local.push_preflight_batch(Some(vec![(

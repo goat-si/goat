@@ -2703,3 +2703,221 @@ fn select_option_sends_the_title_and_refuses_bad_options_unsent() {
         "{result}"
     );
 }
+
+/// Binds an app and answers its first observe with a Save button, a Name field and a Delete button
+/// in each of two rows.
+fn bind_people_window(p: &mut ChildProcess, cell: &str) -> Value {
+    let bind = p.next_work();
+    let reference = json!({"id":"app-1","kind":"app","environmentId":"env","runId":"run","turnId":"turn","generation":1});
+    p.send(json!({"t":"reply","cellId":cell,"callId":bind["callId"],"result":{"v":{"targetRef":reference,"windowId":7}}}));
+    let read = p.next_work();
+    assert_eq!(read["method"], "get_accessibility_tree", "{read}");
+    let element = |index: u64, role: &str, name: &str| json!({"index":index,"role":role,"name":name,"ref":{"id":format!("e{index}"),"targetId":"app-1","observationId":"obs-1","surfaceGeneration":1}});
+    p.send(json!({"t":"reply","cellId":cell,"callId":read["callId"],"result":{"v":{
+        "targetRef":reference,"observationId":"obs-1","indexedText":"[1] AXButton \"Save\"",
+        "elements":[element(1,"AXButton","Save"),element(2,"AXTextField","Name"),element(3,"AXButton","Delete"),element(4,"AXButton","Delete")]
+    }}}));
+    reference
+}
+
+fn answer(p: &mut ChildProcess, cell: &str, call: &Value, answer: Value) {
+    let mut reply = json!({"t":"reply","cellId":cell,"callId":call["callId"]});
+    reply
+        .as_object_mut()
+        .unwrap()
+        .extend(answer.as_object().unwrap().clone());
+    p.send(reply);
+}
+
+#[test]
+fn app_batch_sends_decided_steps_as_one_marked_group() {
+    let mut p = ChildProcess::new();
+    p.cell(
+        "app-batch",
+        r#"return await (async () => {
+          const app = await screen.app({ bundle_id: 'com.example.People', window_id: 7 });
+          const obs = await app.observe();
+          return await app.batch([
+            { method: 'setValue', target: obs.ref(2), value: 'Ada' },
+            { method: 'click', target: { name: 'Delete', rowAnchor: 'Bob' } },
+            { method: 'menu', path: ['File', 'Save'] },
+            { method: 'press', key: 'Tab' },
+          ], { settle: true, observeDiff: true });
+        })()"#,
+    );
+    let reference = bind_people_window(&mut p, "app-batch");
+    let calls: Vec<Value> = (0..4).map(|_| p.next_work()).collect();
+    let methods: Vec<&str> = calls.iter().filter_map(|c| c["method"].as_str()).collect();
+    assert_eq!(methods, ["set_value", "click", "invoke_menu", "press_key"]);
+    for (index, call) in calls.iter().enumerate() {
+        let mut marker = json!({"index":index,"size":4,"steps":true});
+        if index == 3 {
+            marker["settle"] = json!(true);
+        }
+        assert_eq!(call["args"][0]["batch"], marker, "{call}");
+    }
+    assert_eq!(calls[0]["args"][0]["elementRef"]["id"], "e2");
+    // The host picks among the controls that fit; the reference names none on its own.
+    let anchored = &calls[1]["args"][0]["elementRef"];
+    assert_eq!(anchored["id"], "");
+    assert_eq!(
+        anchored["anchor"],
+        json!({"candidateIds":["e3","e4"],"rowAnchor":"Bob"})
+    );
+    for (index, call) in calls.iter().enumerate() {
+        let settle = json!({"settled":true,"outcome":"settled"});
+        let mut value = json!({"stepIndex":index});
+        if index == 3 {
+            value["settle"] = settle;
+        }
+        let verdict = if index == 3 {
+            "unverifiable"
+        } else {
+            "confirmed"
+        };
+        answer(
+            &mut p,
+            "app-batch",
+            call,
+            json!({"result":{"v":value,"c":verdict}}),
+        );
+    }
+    let read = p.next_work();
+    assert_eq!(read["method"], "get_accessibility_tree", "{read}");
+    answer(
+        &mut p,
+        "app-batch",
+        &read,
+        json!({"result":{"v":{"targetRef":reference,"observationId":"obs-2","indexedText":"[1] AXButton \"Save\"","elements":[]}}}),
+    );
+    let result = p.next_work();
+    assert_eq!(result["status"], "completed", "{result}");
+    let value = &result["value"];
+    assert_eq!(value["ok"], true, "{value}");
+    assert_eq!(value["verdict"], "unverifiable");
+    assert_eq!(value["completedSteps"], 4);
+    assert_eq!(value["settle"]["outcome"], "settled");
+    assert_eq!(value["steps"][1]["method"], "click");
+    assert_eq!(value["steps"][1]["verdict"], "confirmed");
+    assert_eq!(value["observation"]["observationId"], "obs-2");
+}
+
+#[test]
+fn app_batch_reports_each_step_when_one_stops_it() {
+    let mut p = ChildProcess::new();
+    p.cell(
+        "app-batch-stop",
+        r#"return await (async () => {
+          const app = await screen.app({ bundle_id: 'com.example.People', window_id: 7 });
+          await app.observe();
+          const steps = [{ method: 'click', target: 1 }, { method: 'type', target: 2, text: 'Ada' }, { method: 'press', key: 'Tab' }];
+          const stopped = await app.batch(steps);
+          const quiet = await app.batch(steps);
+          let refused;
+          try { await app.batch(steps); } catch (error) { refused = { code: error.code, nothingSent: error.nothingSent }; }
+          return { stopped, quiet, refused };
+        })()"#,
+    );
+    bind_people_window(&mut p, "app-batch-stop");
+    let not_run = || json!({"error":{"code":"not_run","message":"An earlier step failed.","effectStarted":false}});
+    let done = |verdict: &str| json!({"result":{"v":{},"c":verdict}});
+    for answers in [
+        [
+            done("confirmed"),
+            json!({"error":{"code":"unknown_outcome","message":"It may have landed.","effectStarted":true}}),
+            not_run(),
+        ],
+        [done("suspected_noop"), not_run(), not_run()],
+        [
+            not_run(),
+            json!({"error":{"code":"secure_field","message":"A password field.","effectStarted":false}}),
+            not_run(),
+        ],
+    ] {
+        let calls: Vec<Value> = (0..3).map(|_| p.next_work()).collect();
+        for (call, reply) in calls.iter().zip(answers) {
+            assert_eq!(call["t"], "call", "{call}");
+            answer(&mut p, "app-batch-stop", call, reply);
+        }
+    }
+    let result = p.next_work();
+    assert_eq!(result["status"], "completed", "{result}");
+    let stopped = &result["value"]["stopped"];
+    assert_eq!(stopped["ok"], false);
+    assert_eq!(stopped["halted"], true);
+    assert_eq!(stopped["completedSteps"], 1);
+    assert_eq!(stopped["verdict"], "unknown_outcome");
+    assert_eq!(stopped["nothingSent"], false);
+    assert_eq!(stopped["steps"][1]["nothingSent"], false);
+    assert_eq!(stopped["steps"][2]["verdict"], "not_run");
+    assert_eq!(stopped["steps"][2]["nothingSent"], true);
+    let quiet = &result["value"]["quiet"];
+    assert_eq!(quiet["verdict"], "suspected_noop", "{quiet}");
+    assert_eq!(quiet["halted"], true);
+    assert_eq!(
+        result["value"]["refused"],
+        json!({"code":"secure_field","nothingSent":true})
+    );
+}
+
+#[test]
+fn app_batch_refuses_bad_steps_before_any_goes_out() {
+    let mut p = ChildProcess::new();
+    p.cell(
+        "app-batch-bad",
+        r#"return await (async () => {
+          const app = await screen.app({ bundle_id: 'com.example.People', window_id: 7 });
+          await app.observe();
+          const good = { method: 'click', target: 1 };
+          const out = [];
+          for (const steps of [
+            [],
+            Array.from({ length: 26 }, () => good),
+            [good, { method: 'fillSecret', target: 2, secretRef: 's' }],
+            [good, { method: 'fillLogin', secretRef: 's' }],
+            [good, { method: 'drag', target: 2 }],
+            [good, { method: 'bringToFront' }],
+            [good, { method: 'click', target: [4, 5] }],
+            [good, { method: 'press', key: 'a', delivery_mode: 'foreground' }],
+            [good, { method: 'press', key: 'q', destructive: true }],
+            [good, { method: 'click', target: 99 }],
+            [good, { method: 'click', target: 'Delete' }],
+            [good, { method: 'click', target: { name: 'Delete', nearLabel: '' } }],
+            'click',
+          ]) {
+            try { await app.batch(steps); out.push('sent'); }
+            catch (error) { out.push(error.nothingSent === true ? error.code : 'maybe sent'); }
+          }
+          const one = await app.batch([good]);
+          return { out, one: one.steps.length };
+        })()"#,
+    );
+    bind_people_window(&mut p, "app-batch-bad");
+    // Nothing went out for any refused batch: the next call is the one good step.
+    let call = p.next_work();
+    assert_eq!(call["method"], "click", "{call}");
+    assert_eq!(
+        call["args"][0]["batch"],
+        json!({"index":0,"size":1,"steps":true})
+    );
+    answer(
+        &mut p,
+        "app-batch-bad",
+        &call,
+        json!({"result":{"v":{},"c":"confirmed"}}),
+    );
+    let result = p.next_work();
+    let out: Vec<&str> = result["value"]["out"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert_eq!(out.len(), 13, "{result}");
+    assert!(
+        !out.contains(&"sent") && !out.contains(&"maybe sent"),
+        "{out:?}"
+    );
+    assert_eq!(out[10], "target_ambiguous", "{out:?}");
+    assert_eq!(result["value"]["one"], 1);
+}

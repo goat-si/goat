@@ -544,6 +544,15 @@ pub enum TurnEndReason {
     SubagentStop,
 }
 
+/// The most steps one app.batch holds.
+pub const MAX_BATCH_STEPS: usize = 25;
+
+/// Whether a call's arguments mark it as a step of app.batch, whose steps come from a closed list and
+/// are refused together, before the first one, when any of them may not run in a batch.
+pub fn is_step_batch(args: &Value) -> bool {
+    args.get("batch").and_then(|batch| batch.get("steps")) == Some(&Value::Bool(true))
+}
+
 #[async_trait]
 pub trait AppEngine: Send + Sync {
     /// Cheap and side-effect free. Asked before a cell's first app call and for screen_run's
@@ -585,13 +594,19 @@ pub trait AppEngine: Send + Sync {
         None
     }
 
-    /// Optional fast-path for a preflighted same-target `Promise.all` group of `PressKey` calls
-    /// (C3). Returns `Some(outcomes)` (one per input call in exact order) when executed as a
-    /// single batched driver RPC (`run_steps`), or `None` to fall back to sequential `call(...)`.
-    async fn call_press_key_batch(
+    /// Optional fast path for a preflighted group of inputs on one window. Returns one outcome per
+    /// call, in order, when the engine ran the group as a batch, or `None`, with nothing sent, to
+    /// fall back to one `call(...)` each.
+    async fn call_action_batch(
         &self,
-        _calls: &[(AppCallCtx, Value)],
+        _calls: &[(AppCallCtx, AppMethod, Value)],
     ) -> Option<Vec<Result<AppReply, AppError>>> {
+        None
+    }
+
+    /// Waits, bounded, until the window a finished batch acted on stops changing, and says how that
+    /// went. Sends no input. `None` when the engine cannot tell.
+    async fn settle_action_batch(&self, _ctx: &AppCallCtx) -> Option<Value> {
         None
     }
 
