@@ -35,18 +35,27 @@ final class Build26NewTaskListInboxTests: XCTestCase {
         }
     }
 
-    func makeClient(online: Bool = true) -> (client: LiveGoatCoreClient, bridge: FakeNativeClientBridge, starts: Starts) {
+    func makeClient(online: Bool = true, withSecondComputer: Bool = false) -> (client: LiveGoatCoreClient, bridge: FakeNativeClientBridge, starts: Starts) {
         let bridge = FakeNativeClientBridge(), starts = Starts()
         let machines = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
-        machines.savePairedMachines([PersistedPairedMachineRecord(
-            environmentID: Self.env, nodeID: "node-b26-i5", displayName: "Studio",
-            remoteNoisePubB64: Data(repeating: 0x42, count: 32).base64EncodedString(),
-            relays: ["https://relay.example.test"], direct: [], hostAddress: "", routeKindRaw: "pen_relay"
-        )])
+        let paired = withSecondComputer ? [(Self.env, "Studio"), (Self.peer, "Laptop")] : [(Self.env, "Studio")]
+        machines.savePairedMachines(paired.map { id, name in
+            PersistedPairedMachineRecord(
+                environmentID: id, nodeID: "node-\(id)", displayName: name,
+                remoteNoisePubB64: Data(repeating: 0x42, count: 32).base64EncodedString(),
+                relays: ["https://relay.example.test"], direct: [], hostAddress: "", routeKindRaw: "pen_relay"
+            )
+        })
         machines.saveActiveMachineID(Self.env)
         let client = LiveGoatCoreClient(bridge: bridge, machineStore: machines, enableNetworkMonitor: false)
         client.lock.withLock { client.activeMachineID = Self.env }
         setOnline(online, client)
+        if withSecondComputer {
+            client.lock.withLock {
+                client.socketIDByEnv[Self.peer] = "sock-peer"
+                client.connectionStatusByEnv[Self.peer] = .online
+            }
+        }
         bridge.rpcResponder = { method, _ in
             switch method {
             case "list_refs": (true, #"{"refs":[{"name":"main","current":true,"isDefault":true}],"nextCursor":null}"#, nil)
@@ -266,6 +275,40 @@ final class Build26NewTaskListInboxTests: XCTestCase {
         XCTAssertEqual(calls[2].params["text"] as? String, "Go, edited")
         XCTAssertNotEqual(calls[2].id, calls[0].id)
         XCTAssertEqual(sent?.threadId, "thr-second")
+    }
+
+    func testADraftMovedToAnotherComputerAfterALostAnswerStartsThere() async throws {
+        let (client, bridge, answers) = makeClient(withSecondComputer: true)
+        deliverProject(to: client)
+        client.frames.handleInboundFrame(
+            environmentID: Self.peer, socketID: "sock-peer", rawJSON: LiveGoatCoreClientProjections.encodeJSON([
+                "type": "projects", "subId": "p", "projects": [["id": "proj-2", "title": "goat", "workspaceRoot": "/w/other", "isGitRepository": true]],
+            ]), machineNameLookup: { _ in "Laptop" }
+        )
+        answers.answer([(false, nil, "RPC 'start_thread' timed out after 15000ms."), (true, #"{"threadId":"thr-moved"}"#, nil)])
+        let model = await openDraft(client)
+        model.text = "Go"
+        model.configuration = ComposerConfiguration(modelID: "default")
+        _ = await model.send()
+        model.flow.retarget("draft", environmentId: Self.peer, projectId: "proj-2")
+        model.syncFromStore()
+        model.configuration = ComposerConfiguration(modelID: "default")
+        let sent = await model.send()
+        let calls = bridge.recordedRPCs.filter { $0.method == "start_thread" }
+        XCTAssertEqual(calls.map(\.environmentID), [Self.env, Self.peer])
+        XCTAssertEqual(starts(bridge).map { $0.params["cwd"] as? String }, ["/w/goat", "/w/other"], "the first computer's folder does not go to the second one")
+        XCTAssertNotEqual(calls.first?.clientRequestID, calls.last?.clientRequestID)
+        XCTAssertEqual(sent, GoatThreadRef(environmentId: Self.peer, threadId: "thr-moved"))
+    }
+
+    // MARK: - DV-08: a checkout over a slow connection
+
+    func testSwitchingAndCreatingABranchWaitsAsLongAsOtherSlowGitCalls() async throws {
+        let (client, bridge, _) = makeClient()
+        _ = try await client.switchNewTaskBranch(environmentId: Self.env, cwd: "/w/goat", refName: "main")
+        _ = try await client.createNewTaskBranch(environmentID: Self.env, cwd: "/w/goat", name: "fix")
+        let calls = bridge.recordedRPCs.filter { ["git_checkout_branch", "git_create_branch"].contains($0.method) }
+        XCTAssertEqual(calls.map(\.timeoutMs), [120_000, 120_000])
     }
 
     // MARK: - D1-NEW-10: files while the computer is away
