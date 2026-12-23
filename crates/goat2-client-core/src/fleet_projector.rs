@@ -1,3 +1,4 @@
+// Parity-Pair: packages/goat2-client/src/fleet.ts
 //! Project complete machine records; absence in a full summary means removal.
 //! A separate FIFO of dirty keys makes small drains independent of fleet size.
 

@@ -42,6 +42,8 @@
   "settings.developer.notReported": "未上报",
   "settings.developer.offForNewThreads": "对新线程关闭",
   "settings.developer.outboxQueue": "发件箱队列",
+  "settings.developer.penRuns": "这台机器的连接由 {program} 运行。",
+  "settings.developer.penTitle": "Pen",
   "settings.developer.projects": "项目",
   "settings.developer.providerTotals": "已启用 {enabled} / 共 {total}",
   "settings.developer.providersEmpty": "尚未上报任何提供方实例。",

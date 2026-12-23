@@ -459,7 +459,7 @@ pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 62] = [
         key: "penImpl",
         value_type: "enum",
         agent_writable: false,
-        description: "Labs: which Pen implementation this machine runs at its next start, go (default) or rust; GOAT_PEN_IMPL in the host's environment wins.",
+        description: "Labs: which Pen implementation this machine runs at its next start, rust (default) or go (a temporary opt-out); GOAT_PEN_IMPL in the host's environment wins.",
     },
     SettingDescriptor {
         key: "publicWebhookBaseUrl",

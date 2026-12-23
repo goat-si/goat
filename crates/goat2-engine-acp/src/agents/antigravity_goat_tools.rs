@@ -376,6 +376,7 @@ pub const GOAT_MCP_TOOL_NAMES: &[&str] = &[
     "goat_schedule_update",
     "goat_scheduler_status",
     "goat_screen_run",
+    "goat_secret_fetch",
     "goat_secret_list",
     "goat_send_to_user",
     "goat_skill_list",

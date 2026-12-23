@@ -10,6 +10,8 @@ use serde_json::Value;
 use crate::api::{ErrorCode, SurfaceResult};
 use crate::skills::builtin::{built_in_skill_names_for_display, canonical_built_in_skill_name};
 
+pub use super::secret_fetch::*;
+
 /// Returns `true` when `path` is handled by this module.
 pub fn handles(path: &str) -> bool {
     matches!(
@@ -26,6 +28,7 @@ pub fn handles(path: &str) -> bool {
             | "skill.list"
             | "skill.set_enabled"
             | "secret.list"
+            | "secret.fetch"
             | "channel.list"
             | "channel.status"
     )
@@ -754,7 +757,7 @@ pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 62] = [
     SettingSchemaSpec {
         key: "penImpl",
         value_type: "enum",
-        description: "Labs: which Pen implementation this machine runs at its next start, go (default) or rust; GOAT_PEN_IMPL in the host's environment wins.",
+        description: "Labs: which Pen implementation this machine runs at its next start, rust (default) or go (a temporary opt-out); GOAT_PEN_IMPL in the host's environment wins.",
         writable_by: "person_only",
         readable_by_agent: false,
         allowed_values: Some(&["go", "rust"]),

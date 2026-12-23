@@ -123,6 +123,7 @@ class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         super.onCreate(savedInstanceState)
+        si.goat.mobile.features.secrets.SecretIntakeHosts.attach()
         VoiceAudioPermissionHost.setApplicationContext(applicationContext)
         voicePermissionHostHandle = VoiceAudioPermissionHost.registerActivityRequester {
             requestRecordAudioPermission()

@@ -61,10 +61,11 @@ async fn direct_set_turns_the_listener_on_and_off() {
         .map(|f| f.as_str().unwrap())
         .collect();
     assert_eq!(features, ["direct.set/1", "direct.mode/1"]);
-    // lane ops run on verified connections only (P2-A's gate)
+    // a client that skips the implementation check is served as well (Phase 4b)
+    let off = call(&s.sock(), b"{\"op\":\"direct.set\",\"mode\":\"off\"}\n").await;
     assert_eq!(
-        call(&s.sock(), b"{\"op\":\"direct.set\",\"mode\":\"lan\"}\n").await,
-        UNVERIFIED
+        serde_json::from_slice::<serde_json::Value>(&off).unwrap(),
+        json!({"direct": "off", "directMode": "off"})
     );
     assert_eq!(r.core.direct().get().state, "off");
 

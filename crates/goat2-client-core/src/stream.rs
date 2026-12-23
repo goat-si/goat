@@ -1,3 +1,5 @@
+// Parity-Pair: packages/goat2-client/src/threadSync.ts
+// Parity-Pair: packages/goat2-client/src/liveLineWindow.ts
 //! The text_append reducer: an exact port of `appendStream`, `keepTail`, `applyTextAppendUpdate` and
 //! `finishToolOutputMap` in `packages/goat2-client/src/threadSync.ts`, plus the log-line handling
 //! `packages/client-runtime/src/goat2/threadProjection.ts` applies to the same state (`item.completed`

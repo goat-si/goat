@@ -269,6 +269,21 @@ export function DeveloperSettingsScreen({ data, onSnapshotCopied }: DeveloperSet
               testId="stat-view-uptime"
             />
           </StatsGrid>
+          {!data.pen ? null : (
+            <SettingsRow
+              id="developer-pen"
+              title={webT("settings.developer.penTitle")}
+              description={webT("settings.developer.penRuns", { program: data.pen.program })}
+              status={
+                data.pen.noteKey === null ? undefined : (
+                  <>
+                    <span className="block">{webT(data.pen.noteKey)}</span>
+                    {data.pen.detail === null ? null : <code className="block break-words font-mono">{data.pen.detail}</code>}
+                  </>
+                )
+              }
+            />
+          )}
           <SettingsRow
             id="developer-snapshot"
             title={webT("settings.developer.snapshotTitle")}

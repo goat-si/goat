@@ -1,3 +1,4 @@
+// Parity-Pair: crates/goat2-client-core/src/internal_delivery/remote_reports.rs
 // Parses the `<remote_reports>` frames a host puts into a launcher's thread when a thread it launched reports back
 // (goat2-host-core mcp/remote_dispatch/framing.rs frame_remote_report_block, core/instructions.rs frame_remote_reports).
 // The frame is written for the agent: an XML-like wrapper, a preamble, a correlation id and a notice that the text is

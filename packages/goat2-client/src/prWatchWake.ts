@@ -1,3 +1,4 @@
+// Parity-Pair: crates/goat2-client-core/src/internal_delivery/wakes.rs
 // Reads the pull request watch updates goat2-host-core sends into a thread (core/pr_watch.rs: the single update, the
 // merged/closed notice; core/pr_watch/reads.rs: the stop after repeated read failures; core/pr_watch/batch.rs: several
 // updates in one input) so the clients can draw them as one quiet event row instead of a person's message. The host

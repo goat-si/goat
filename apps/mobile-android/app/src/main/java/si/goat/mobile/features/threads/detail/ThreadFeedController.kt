@@ -414,13 +414,16 @@ class ThreadFeedController(
         scope.launch { runCatching { inboxClient.openInboxSecret(ref) } }
     }
 
-    fun submitSecret(requestId: String, reply: InboxSecretReply) {
+    /** [send] carries the answer over the connection the card checked. Without it the current connection is looked up here. */
+    fun submitSecret(requestId: String, reply: InboxSecretReply, send: (suspend () -> CoreActionResult)? = null) {
         val req = uiState.value.secretRequest?.takeIf { it.requestId == requestId } ?: return
         if (!isSecretReplyValid(req.kind, reply) || local.value.respondingRequestId != null) return
         respond(requestId, onAccepted = { bump { it.copy(closedRequestIds = it.closedRequestIds + requestId) } }) {
             val inboxClient = coreClient as? InboxQueueClient
             val ref = req.inboxItem?.requestRef()
-            if (inboxClient != null && ref != null) {
+            if (send != null) {
+                send()
+            } else if (inboxClient != null && ref != null) {
                 inboxClient.answerInboxSecret(ref, reply)
             } else {
                 dispatchLiveRpcAction(

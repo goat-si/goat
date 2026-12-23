@@ -20,7 +20,10 @@ import si.goat.mobile.R
 import si.goat.mobile.features.inbox.InboxHandoffAction
 import si.goat.mobile.features.threads.ComposerAttachHostCalls
 import si.goat.mobile.features.threads.attach.QuestionAttachments
+import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.features.adaptive.goatChatColumn
+import si.goat.mobile.features.secrets.rememberHeldSecretRequest
+import si.goat.mobile.features.secrets.rememberSecretCardConnections
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.navigation.LocalGoatNavigator
 
@@ -51,7 +54,8 @@ internal fun ThreadPendingRequestSlot(
 ) {
     val approval = feed.approval
     val question = feed.question
-    val secret = feed.secretRequest
+    val heldSecret = rememberHeldSecretRequest(feed.secretRequest, feed.secretIndex, feed.secretCount, feed.isOffline, controller::selectSecret)
+    val secret = heldSecret.request
     val handoff = feed.handoffRequest
     val pendingResend = feed.pendingResend
     val usageLimit = feed.usageLimitRecovery
@@ -152,6 +156,7 @@ internal fun ThreadPendingRequestSlot(
             )
         }
         if (secret != null) {
+            val connections = rememberSecretCardConnections(secret, hostCalls as? GoatCoreClient)
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 ThreadPendingRequestPager(
                     index = feed.secretIndex,
@@ -164,9 +169,14 @@ internal fun ThreadPendingRequestSlot(
                     request = secret,
                     canOperateThread = feed.canOperateThread,
                     responding = feed.respondingRequestId == secret.requestId,
-                    onSubmit = { reply -> controller.submitSecret(secret.requestId, reply) },
+                    onSubmit = { reply, path ->
+                        val calls = connections.calls
+                        controller.submitSecret(secret.requestId, reply, if (calls != null && path != null) ({ calls.answer(path, secret.requestId, reply) }) else null)
+                    },
                     onDecline = { controller.declineSecret(secret.requestId) },
                     onMarkOpened = { controller.markSecretOpened(secret.requestId) },
+                    connections = connections,
+                    gone = heldSecret.gone,
                 )
             }
         }

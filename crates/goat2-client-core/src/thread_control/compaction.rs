@@ -1,3 +1,4 @@
+// Parity-Pair: packages/goat2-client/src/shared/claudeCompaction.ts
 //! Context compaction: its state in the running turn, and whether the next send compacts first
 //! (packages/client-runtime/src/state/contextWindow.ts compactBeforeSendTokens).
 

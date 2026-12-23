@@ -44,6 +44,10 @@ extension ThreadDetailViewModel {
                 sendErrorMessage = Self.feedbackAttachmentsMessage(locale: GoatL10n.activeLocale)
                 return .blocked
             }
+            guard composerSecretChips.isEmpty else {
+                sendErrorMessage = Self.chipsNeedMessage
+                return .blocked
+            }
             guard !feedback.isEmpty else { return .blocked }
             let answered = await declineForRedirect(first.decisionID) {
                 try await responder.declineThreadApprovalRequest(
