@@ -290,6 +290,7 @@ fn commit_observed_sheet(
         bound.window_bounds = next_bounds;
         bound.screenshots.clear();
         bound.latest_screenshot = None;
+        bound.forget_last_screenshot();
     }
     bound.sheet_origin_window_id = origin.filter(|o| *o != bound.window_id);
 }

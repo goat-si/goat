@@ -145,7 +145,7 @@ impl TerminalService {
                     )));
                 };
                 let staged = self.program_to_start(program).await;
-                start_core(&staged.program).await?;
+                start_core(&staged.program, &self.config.socket).await?;
                 self.adoption_pending.store(false, Ordering::SeqCst);
                 let client = connect_after_start(&self.config.socket).await?;
                 keep_staged(staged).await;
@@ -266,7 +266,7 @@ impl TerminalService {
     async fn restart_core(&self, staged: paths::StagedHc) -> Result<HcClient, HcError> {
         let program = staged.program.clone();
         let began = std::time::Instant::now();
-        let restarted = run_core_command(&program, "restart").await;
+        let restarted = run_core_command(&program, "restart", &self.config.socket).await;
         if let Err(error) = &restarted {
             tracing::warn!(target: "goat2_host_terminal::terminal::service", %error, "herdr-core (hc) restart failed; keeping the running core");
         }
@@ -294,7 +294,7 @@ impl TerminalService {
             // The restart stopped the core and did not bring one up: start it as for a stopped core.
             Err(HcError::Unavailable(error)) => {
                 tracing::warn!(target: "goat2_host_terminal::terminal::service", %error, "no herdr-core (hc) answered after the restart; starting it");
-                start_core(&program).await?;
+                start_core(&program, &self.config.socket).await?;
                 let client = connect_after_start(&self.config.socket).await?;
                 keep_staged(staged).await;
                 Ok(client)

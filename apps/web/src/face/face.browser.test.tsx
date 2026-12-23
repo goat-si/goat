@@ -371,9 +371,10 @@ it("shows its face, not its back, when the page begins to rest in the middle of 
   expect(stillOf("hero")).toBe("visible");
   await vi.waitFor(() => expect(host.querySelector("canvas")).toBeNull(), { timeout: 5000 });
   await frames(10);
-  // The touch that asked for the spin ends its drag and hold too, and nothing is planned for later.
+  // The touch that asked for the spin ends its drag and hold too. All that is planned is the end of the idle worker
+  // (liveFace.ts IDLE_WORKER_MS).
   expect(sent.types()).toEqual(["stop"]);
-  expect(timers.mock.calls.filter(([, ms]) => (ms ?? 0) >= 1000)).toEqual([]);
+  expect(timers.mock.calls.map(([, ms]) => ms ?? 0).filter((ms) => ms >= 1000)).toEqual([30_000]);
   await pageRests(false);
   await moves("hero");
   expect(eyesShown()).toBeGreaterThan(50);

@@ -26,12 +26,12 @@ import { translateTrait } from "./ModelCatalogBadges.tsx";
 import type { PersistenceChoice } from "./PersistenceToggle.tsx";
 import { HintTooltip } from "../HintTooltip.tsx";
 import { cycleSpeed, persisted, resolveEffortTrack, resolveSpeed } from "./effortModel.ts";
-import { ComposerEffortPopover } from "./ComposerEffortPopover.tsx";
-import { ModelPicker } from "./deferredModelPicker.ts";
+import { ComposerEffortPopover, ModelPicker } from "./deferredModelPicker.ts";
 import { accountIndexOf } from "./accounts.ts";
 import { useDefaultAccounts } from "./accountView.ts";
 import { StatusDot, needsYou } from "./modelPickerStatus.tsx";
 import { InfinityGlyph, SpeedGlyph } from "./composerGlyphs.tsx";
+import "./composerControls.css";
 
 // The selection type, the default pick and the start check live in defaultSelection.ts; re-exported for callers.
 export { DEFAULT_SELECTION, defaultSelection, modelsLoadingReason, noModelReason, startableSelection, type Selection } from "./defaultSelection.ts";

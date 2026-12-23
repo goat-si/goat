@@ -136,3 +136,56 @@ fn encode_live_jpeg_with_cap_preserves_retina_pixels_without_upscaling_and_obeys
     .expect("noise bounded encode");
     assert!(bounded.jpeg.len() <= tight_budget);
 }
+
+#[test]
+fn a_capture_within_the_limits_is_the_frame_itself_and_any_other_goes_to_the_encoder() {
+    use super::fitting_capture;
+    let capture = |width: u32, height: u32| {
+        let mut out = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90)
+            .encode_image(&image::RgbImage::from_fn(width, height, |x, y| {
+                image::Rgb([(x * 7) as u8, (y * 5) as u8, (x ^ y) as u8])
+            }))
+            .unwrap();
+        out
+    };
+    let small = capture(800, 500);
+    let frame = fitting_capture(small.clone(), 800, 960, 1.0, LIVE_FRAME_MAX_BYTES)
+        .expect("passed through");
+    assert_eq!((frame.width, frame.height), (800, 500));
+    assert_eq!(frame.jpeg, small, "not one byte is encoded again");
+
+    let goes_on = |captured: &[u8], css: u64, max_width: u64, dpr: f64, max_bytes: usize| {
+        fitting_capture(captured.to_vec(), css, max_width, dpr, max_bytes)
+            .expect_err("needs the encoder")
+            == captured
+    };
+    assert!(
+        goes_on(&small, 800, 799, 1.0, LIVE_FRAME_MAX_BYTES),
+        "too wide"
+    );
+    assert!(
+        goes_on(&small, 800, 960, 1.0, small.len() - 1),
+        "too many bytes"
+    );
+    // A 2x capture is sized in CSS pixels unless the viewer asked for its density.
+    assert!(goes_on(&small, 400, 960, 1.0, LIVE_FRAME_MAX_BYTES));
+    assert!(fitting_capture(small.clone(), 400, 960, 2.0, LIVE_FRAME_MAX_BYTES).is_ok());
+    assert!(
+        goes_on(
+            &small[..small.len() - 40],
+            800,
+            960,
+            1.0,
+            LIVE_FRAME_MAX_BYTES
+        ),
+        "cut short"
+    );
+    assert!(goes_on(
+        b"\xFF\xD8 no size \xFF\xD9",
+        800,
+        960,
+        1.0,
+        LIVE_FRAME_MAX_BYTES
+    ));
+}

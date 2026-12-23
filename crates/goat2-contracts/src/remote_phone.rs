@@ -59,6 +59,10 @@ pub const REMOTE_PHONE_DEVICE_ID_MAX: usize = 256;
 /// Maximum number of steps permitted in a single `phone_batch` request.
 pub const REMOTE_PHONE_BATCH_MAX_STEPS: usize = 16;
 
+/// The observe keys that ask for no picture while the screen looks the same: the wish, and the one
+/// picture the asking cell has. An owner from before them refuses the call as an unknown argument.
+pub const SKIP_UNCHANGED_KEYS: [&str; 2] = ["skipUnchanged", "unchangedFromImageRef"];
+
 /// The `screen.phone()` methods that may run on another machine's phone. Closed: no fill-secret
 /// (INV-4) and no wait-auth (its person prompt and resume token stay on the phone's own machine).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -168,7 +172,13 @@ impl RemotePhoneMethod {
     pub fn arg_keys(self) -> &'static [&'static str] {
         match self {
             Self::Bind => &["deviceId"],
-            Self::Observe => &["includeMedia", "screenshot", "maxElements"],
+            Self::Observe => &[
+                "includeMedia",
+                "screenshot",
+                "maxElements",
+                "skipUnchanged",
+                "unchangedFromImageRef",
+            ],
             Self::Tap => &["ref", "snapshotId", "x", "y"],
             Self::Type => &["ref", "snapshotId", "text"],
             Self::Swipe => &[

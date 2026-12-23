@@ -508,3 +508,25 @@ fn local_ports_limit_the_loopback_and_proxy_modes_only() {
         NetworkPolicy::Deny
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn the_launcher_is_the_one_beside_the_real_host() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let (install, links) = (root.join("versions/1"), root.join("bin"));
+    for folder in [&install, &links] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    let host = install.join("goat2-host");
+    std::fs::write(&host, "program").unwrap();
+    std::os::unix::fs::symlink(&host, links.join("goat2-host")).unwrap();
+    // A launcher beside the link, where an agent can write, does not count.
+    std::fs::write(links.join(LAUNCHER_NAME), "planted").unwrap();
+    assert_eq!(launcher_beside_host(&links.join("goat2-host")), None);
+    let launcher = install.join(LAUNCHER_NAME);
+    std::fs::write(&launcher, "program").unwrap();
+    for exe in [host, links.join("goat2-host")] {
+        assert_eq!(launcher_beside_host(&exe), Some(launcher.clone()));
+    }
+}
