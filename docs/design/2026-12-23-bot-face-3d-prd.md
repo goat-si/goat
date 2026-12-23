@@ -47,6 +47,7 @@ Not in this work: `apps/mobile` (being removed), the app icon and brand mark (st
 | Headbutt | 1.25 s | GOAT only. Pulls back, then pushes the horns forward |
 | Hop, nod, shake | 0.8 to 1.0 s | Body squash starts before the lift |
 | Ear flick | 0.7 s | GOAT only |
+| Wake up | 1.4 s | Eyelids open halfway, close again, then open wide and round. Ears shake, the head comes up, eyes settle. Plays by itself whenever a face leaves sleeping |
 
 Member bots replace headbutt with nod and ear flick with a quick shiver.
 
@@ -80,7 +81,26 @@ Member bots replace headbutt with nod and ear flick with a quick shiver.
 
 Direct touch takes the screen's one motion slot until 3 s after the last input, then gives it back. A face inside a button keeps the button's click. Vertical page scroll always wins over a drag on touch screens. The face stays decorative for assistive technology and keeps its current state label.
 
-### 3.6 Size
+### 3.6 First run
+
+The welcome flow is where most people meet GOAT, so the face acts as the guide. The flow, its steps and its copy do not change.
+
+Web and desktop (`WelcomeShell`, 100 px):
+
+| Step | Face |
+|---|---|
+| Greeting | Starts asleep for 0.8 s as today, wakes up, hops once, then looks at the person |
+| Name | Looks down at the field, follows the text while the person types, nods when the name is saved |
+| Machines | Looks toward the list, hops when a machine joins |
+| Agents and preferences | Looks at the content when the step opens, nods when an agent connects |
+| Saving or an error | The connecting face while saving. On an error the head dips once, without the failed face |
+| Ready | Hop, then spin, then faces the person |
+
+The face reacts to touch here as in any hero size. A step change never waits for a move, and buttons work from the first frame. With reduced motion the greeting shows the awake rest picture.
+
+iOS and Android: when no machine is paired yet, the first connection screen shows the GOAT face at 96 units above the title. It wakes up once, looks toward the scanner or code field while in use, shows the connecting face while pairing, and hops and spins when pairing succeeds. Once a machine is paired, that screen keeps today's layout. On small screens or with large text the face is left out before any control has to move.
+
+### 3.7 Size
 
 | Rendered size | Behaviour | Frame rate |
 |---|---|---|
@@ -107,7 +127,7 @@ Why two engines: goat2 has no WebAssembly build of its own today. Adding one bri
 
 ```ts
 type FaceState = "idle" | "reading" | "working" | "connecting" | "waiting" | "failed" | "finished" | "sleeping";
-type FaceMove = "inspect" | "spin" | "flip" | "headbutt" | "hop" | "nod" | "shake" | "flick";
+type FaceMove = "inspect" | "spin" | "flip" | "headbutt" | "hop" | "nod" | "shake" | "flick" | "wake";
 
 createFaceEngine({ rig: "goat" | BotShape, seed: string, sizePx: number, state: FaceState }): FaceEngine
 
@@ -164,6 +184,7 @@ Every place that draws a face:
 | Place | Behaviour |
 |---|---|
 | Web bot home header, empty chat, sidebar, rail, rows | By size, through the arbiter |
+| Web and desktop welcome flow, native first connection screen | Hero, see 3.6 |
 | Web, iOS and Android new-bot and edit previews, iOS settings preview | The large preview always moves while visible, as today. Shape-choice tiles stay still |
 | iOS `GoatBotEmptyChatView` hero, Android `GoatBotHomeSheet` | Hero |
 | iOS and Android bot list rows, chat header | By size, through the arbiter |
@@ -195,9 +216,9 @@ The prototype measured 0.05 ms per step and frame in desktop Chrome. Phones are 
 |---|---|---|---|---|
 | F1 TypeScript engine and data | `feat/bot-face-3d-ts` | `packages/bot-face/**` with the golden files | cc-02 | this PRD |
 | F2 Rust engine and FFI | `feat/bot-face-3d-rust` | `crates/goat2-bot-face/**`, new module in `crates/goat2-client-ffi`, workspace manifest, structure docs | cc-06 | this PRD; merges after F1 |
-| F3 Web and desktop | `feat/bot-face-3d-web` | `apps/web/src/face/**`, `apps/web/src/components/goatBot/GoatBotFace.tsx`, `apps/web/src/bot-home/{Face,BotFacePicker,NewBot}.tsx`, `packages/goat2-client/src/shared/botFaceMotion.ts` (eligibility and arbiter), one small typing and send signal in the bot composer, `docs/MOTION.md`, `DESIGN.md`, the design skill | cc-04 | F1 merged |
-| F4 iOS | `feat/bot-face-3d-ios` | `apps/mobile-ios/Sources/Features/Bots/Tab/Bot{FaceMotion,DrawnFace}.swift` new files beside them, the state wiring and the call sites listed in 4.3 | mac-studio | F2 merged, iOS Build 26 on goat2, and a library with the new FFI built on mbp-hub |
-| F5 Android | `feat/bot-face-3d-android` | `features/bots/tab/Bot{Avatar,AvatarArt}.kt` new files beside them, the state wiring, the call sites listed in 4.3, the export list in `apps/mobile-android/app/build.gradle.kts` | cc-05, captures on lidge | F2 merged, Android Beta .25 on goat2, and a library with the new FFI built on lidge |
+| F3 Web and desktop | `feat/bot-face-3d-web` | `apps/web/src/face/**`, `apps/web/src/components/goatBot/GoatBotFace.tsx`, `apps/web/src/bot-home/{Face,BotFacePicker,NewBot}.tsx`, `packages/goat2-client/src/shared/botFaceMotion.ts` (eligibility and arbiter), one small typing and send signal in the bot composer, `apps/web/src/onboarding/{WelcomeShell,WelcomePopup}.tsx` and `onboarding.css`, `docs/MOTION.md`, `DESIGN.md`, the design skill | cc-04 | F1 merged |
+| F4 iOS | `feat/bot-face-3d-ios` | `apps/mobile-ios/Sources/Features/Bots/Tab/Bot{FaceMotion,DrawnFace}.swift` new files beside them, the state wiring and the call sites listed in 4.3, the first connection screen | mac-studio | F2 merged, iOS Build 26 on goat2, and a library with the new FFI built on mbp-hub |
+| F5 Android | `feat/bot-face-3d-android` | `features/bots/tab/Bot{Avatar,AvatarArt}.kt` new files beside them, the state wiring, the call sites listed in 4.3, the first connection screen, the export list in `apps/mobile-android/app/build.gradle.kts` | cc-05, captures on lidge | F2 merged, Android Beta .25 on goat2, and a library with the new FFI built on lidge |
 
 Each lane opens one pull request, gets an independent review (two rounds at most), and reports the exact head commit. The coordinator merges with that commit pinned after Fast CI is green. Native libraries are rebuilt on mbp-hub (iOS) and lidge (Android) for the next build after Build 26 and Beta .25.
 
@@ -210,7 +231,8 @@ Each lane opens one pull request, gets an independent review (two rounds at most
 5. Two simulated minutes in every state for every shape give finite numbers, and full turns stay at least 15 s apart.
 6. `nextWakeMs()` is above 0 for at least 40 percent of two idle minutes and at least 95 percent of two sleeping minutes after the first 15 s. Skipping frames for the time it returns and advancing frame by frame give the same pose.
 7. Each client proves: one moving face per screen, stop when off screen, stop with reduced motion, no frames while the engine rests, light and dark captures at 24, 40 and 140 units, and a short recording of idle, working, finished and a drag.
-8. The budgets in 4.5 are measured on a real client build. Anything not run is listed as NOT RUN.
+8. First run: every step of 3.6 is recorded on web, the first connection screen on iOS and Android, each also with reduced motion. Keyboard focus and the existing welcome tests are unchanged.
+9. The budgets in 4.5 are measured on a real client build. Anything not run is listed as NOT RUN.
 
 ## 7. Risks
 
