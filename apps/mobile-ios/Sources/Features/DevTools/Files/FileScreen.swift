@@ -79,6 +79,7 @@ struct FileScreen: View {
             await viewModel.resolveLinkContext()
             await viewModel.loadWriteAccess()
         }
+        .onChange(of: viewModel.editor?.revision) { old, _ in if old != nil { viewModel.followEditor() } }
         .onChange(of: viewModel.mode) { _, _ in Task { await viewModel.load() } }
         .fileMediaActionsAlert(viewModel.mediaActions)
         .fileDocumentPresenter(viewModel.document)

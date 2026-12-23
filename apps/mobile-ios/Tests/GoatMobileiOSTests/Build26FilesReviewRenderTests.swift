@@ -24,7 +24,8 @@ final class Build26FileEditorTests: XCTestCase {
     func testTheEditorKeepsCodeAsItIsTyped() async throws {
         let editor = FileEditModel(
             scope: FilesScope(environmentId: "e", threadId: "t"), path: "a.swift",
-            file: GoatEditableFile(contents: "let a = 1\n", version: "v1", textFormat: WorkspaceFileTextFormat()), client: Client()
+            file: GoatEditableFile(contents: "let a = 1\n", version: "v1", textFormat: WorkspaceFileTextFormat()), client: Client(),
+            drafts: FileDraftStore(), draftKey: FileDraftStore.Key(scope: FilesScope(environmentId: "e", threadId: "t"), path: "a.swift")
         )
         let controller = UIHostingController(rootView: FileEditView(
             editor: editor, fontSize: 13, locale: Locale(identifier: "en"), onOverwrite: {}, onReload: {}

@@ -60,7 +60,7 @@ enum FileLinkPath {
 }
 
 extension FileScreenViewModel {
-    private var workspaceRoot: String? { scope.cwd ?? place.folder }
+    var workspaceRoot: String? { scope.cwd ?? place.folder }
 
     /// The project a pull request opens in and the folder links start from. A thread's files route names neither.
     func resolveLinkContext() async {

@@ -2,6 +2,7 @@ import CoreGraphics
 import ImageIO
 import SwiftUI
 import UniformTypeIdentifiers
+import WebKit
 import XCTest
 @testable import GoatMobileiOSCore
 
@@ -333,6 +334,69 @@ final class Build26FilesReviewTests: XCTestCase {
         XCTAssertNil(drafts.editor(scope: Self.scope, path: "notes.txt"), "nothing was typed, so nothing is kept")
     }
 
+    /// The person leaves while a save is on its way and comes back before it ends. Both screens hold the same editor.
+    func testASaveThatEndsOnAnOldScreenDoesNotForgetTheNewScreensText() async throws {
+        let (disk, drafts) = (Disk("mine"), FileDraftStore())
+        let (old, _) = try await open("notes.txt", disk, drafts: drafts)
+        old.beginEditing()
+        old.editor?.draft = "first"
+        let (new, _) = try await open("notes.txt", disk, drafts: drafts)
+        XCTAssertTrue(new.editor === old.editor)
+        await old.saveEdits()
+        XCTAssertNil(old.editor)
+
+        new.editor?.draft = "second"
+        new.screenDisappeared()
+        let (again, _) = try await open("notes.txt", disk, drafts: drafts)
+        XCTAssertEqual(again.editor?.draft, "second")
+        await again.saveEdits()
+        XCTAssertEqual(disk.contents, "second", "the editor knows the version the first save made")
+    }
+
+    func testAScreenShowsWhatAnotherOneSaved() async throws {
+        let (disk, drafts) = (Disk("mine"), FileDraftStore())
+        let (old, _) = try await open("notes.txt", disk, drafts: drafts)
+        old.beginEditing()
+        old.editor?.draft = "first"
+        let (new, _) = try await open("notes.txt", disk, drafts: drafts)
+        await old.saveEdits()
+        new.followEditor()
+        XCTAssertNil(new.editor)
+        XCTAssertEqual(new.sourceLines, ["first"])
+        XCTAssertEqual(new.loadedFile?.version, disk.version)
+    }
+
+    func testDiscardedTextStaysDiscardedOnEveryScreen() async throws {
+        let (disk, drafts) = (Disk("mine"), FileDraftStore())
+        let (first, _) = try await open("notes.txt", disk, drafts: drafts)
+        first.beginEditing()
+        first.editor?.draft = "typed"
+        let (second, _) = try await open("notes.txt", disk, drafts: drafts)
+        let editor = first.editor
+        first.discardEdits()
+        editor?.draft = "typed 한"
+        XCTAssertNil(drafts.editor(scope: Self.scope, path: "notes.txt"), "a closing text view reports its last change")
+        second.followEditor()
+        XCTAssertNil(second.editor)
+        XCTAssertEqual(second.sourceLines, ["mine"])
+    }
+
+    /// Links in chat name files by their full path.
+    func testAFileOpenedByItsFullPathCanBeEdited() async throws {
+        let disk = Disk("mine")
+        let (model, _) = try await open("/work/repo/src/notes.txt", disk)
+        XCTAssertTrue(model.canEdit)
+        model.beginEditing()
+        model.editor?.draft = "edited"
+        await model.saveEdits()
+        XCTAssertEqual(disk.writes.last?["relativePath"] as? String, "src/notes.txt", "the host takes only paths inside the workspace")
+        XCTAssertEqual(disk.contents, "edited")
+        for outside in ["/etc/hosts", "/work/repository/notes.txt", "/work/repo/../x.txt", "~/notes.txt"] {
+            let (other, _) = try await open(outside, Disk("a"))
+            XCTAssertFalse(other.canEdit, outside)
+        }
+    }
+
     // MARK: - DV-03: search in contents
 
     func testContentsSearchAsksTheHostAndKeepsTheLine() async throws {
@@ -536,6 +600,50 @@ final class Build26FilesReviewTests: XCTestCase {
         XCTAssertEqual(decide("file:///etc/hosts"), .block)
         XCTAssertEqual(decide("goat2://settings"), .block)
         XCTAssertEqual(decide(page.absoluteString), .allow)
+    }
+
+    /// A downloaded page may click its own links. Only a touch lets it leave.
+    func testAPageCannotOpenALinkByItself() async throws {
+        let page = FileManager.default.temporaryDirectory.appendingPathComponent("b26-click-\(UUID().uuidString).html")
+        try Data("<a id='a' href='https://outside.example/a' style='position:fixed;inset:0'>a</a><script>window.ready = true; document.getElementById('a').click()</script>".utf8)
+            .write(to: page)
+        defer { try? FileManager.default.removeItem(at: page) }
+        var opened: [URL] = []
+        let preview = FileWebView(url: page, fixtureHTML: nil, progress: .constant(0), error: .constant(nil), linkedPDF: .constant(nil),
+                                  openURL: OpenURLAction { opened.append($0); return .handled })
+        let coordinator = preview.makeCoordinator()
+        let webView = preview.makeWebView(coordinator: coordinator)
+        defer { FileWebView.dismantle(webView, coordinator: coordinator) }
+        await waitUntilPolled("the page ran its script") { (try? await webView.evaluateJavaScript("window.ready === true")) as? Bool == true }
+        _ = try await webView.evaluateJavaScript("document.getElementById('a').click()")
+        // The answer to a later question arrives after the click was decided.
+        _ = try await webView.evaluateJavaScript("1")
+        await Task.yield()
+        XCTAssertEqual(opened, [], "no one touched the page")
+        #if canImport(AppKit)
+        // The link fills the page, so a click anywhere in it is a click on the link.
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 200), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        webView.frame = NSRect(x: 0, y: 0, width: 200, height: 200)
+        window.contentView = webView
+        defer { window.close() }
+        await waitUntilPolled("the link has its size") {
+            (try? await webView.evaluateJavaScript("document.getElementById('a').getBoundingClientRect().width")) as? Double == 200
+        }
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            let event = try XCTUnwrap(NSEvent.mouseEvent(
+                with: type, location: NSPoint(x: 100, y: 100), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1
+            ))
+            type == .leftMouseDown ? webView.mouseDown(with: event) : webView.mouseUp(with: event)
+        }
+        await waitUntilPolled("the touch opened the link") { !opened.isEmpty }
+        XCTAssertEqual(opened.map(\.absoluteString), ["https://outside.example/a"])
+        _ = try await webView.evaluateJavaScript("document.getElementById('a').click()")
+        _ = try await webView.evaluateJavaScript("1")
+        await Task.yield()
+        XCTAssertEqual(opened.count, 1, "one touch opens one link")
+        #endif
     }
 
     // MARK: - DV-10: comments on lines
