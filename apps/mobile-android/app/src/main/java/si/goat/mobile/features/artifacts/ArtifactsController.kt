@@ -586,8 +586,10 @@ class ArtifactsController(
         } else {
             initialVersion
         }
+        // A change made elsewhere drops the stored versions. The ones on screen are then the newest this phone has.
+        val shown = mutableState.value.viewer?.takeIf { it.artifact.artifactId == artifact.artifactId && !forceInitialVersion }
         val (cached, version, storedText) = withCacheIo {
-            val c = cache.readDetail(artifact.artifactId)
+            val c = cache.readDetail(artifact.artifactId) ?: shown?.detail?.let { CachedEntry(it.copy(artifact = shown.artifact), clock()) }
             val v = c?.let { selectVersion(it.value.versions, wanted) }
             val t = v?.let { cache.readText(artifact.artifactId, it.versionId, it.contentSha256) }
             Triple(c, v, t)

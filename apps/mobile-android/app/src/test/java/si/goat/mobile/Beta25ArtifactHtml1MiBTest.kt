@@ -30,6 +30,7 @@ import kotlinx.coroutines.android.asCoroutineDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -53,6 +54,7 @@ import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.artifacts.ArtifactCacheEpochStore
 import si.goat.mobile.features.artifacts.ArtifactFullBody
+import si.goat.mobile.features.artifacts.ArtifactInvalidationEpochStore
 import si.goat.mobile.features.artifacts.ArtifactSource
 import si.goat.mobile.features.artifacts.ArtifactTextState
 import si.goat.mobile.features.artifacts.ArtifactViewerScreen
@@ -63,10 +65,16 @@ import si.goat.mobile.features.artifacts.artifactFullBodySubtitle
 import si.goat.mobile.features.artifacts.artifactViewerRoute
 import si.goat.mobile.features.artifacts.standaloneVisualHtml
 import si.goat.mobile.features.artifacts.viewerFor
+import si.goat.mobile.features.richcontent.RustWave2RichContentAdapter
+import si.goat.mobile.features.richcontent.RustWave2RichContentBindings
+import si.goat.mobile.features.richcontent.Wave2LiveHtmlDocumentRequest
+import si.goat.mobile.features.richcontent.Wave2LiveHtmlDocumentResult
+import si.goat.mobile.features.richcontent.Wave2LiveHtmlSurface
 import si.goat.mobile.features.richcontent.livehtml.LiveVisualCard
 import si.goat.mobile.features.richcontent.livehtml.LiveVisualErrorKind
 import si.goat.mobile.features.richcontent.livehtml.LiveVisualPatchPayload
 import si.goat.mobile.features.richcontent.livehtml.LiveVisualRuntimeError
+import si.goat.mobile.features.richcontent.livehtml.buildLiveVisualDocument
 import si.goat.mobile.features.richcontent.livehtml.buildLiveVisualPage
 import si.goat.mobile.features.richcontent.livehtml.buildLiveVisualPatchScript
 import si.goat.mobile.features.richcontent.livehtml.createGoatVizThemePayload
@@ -91,6 +99,8 @@ class Beta25ArtifactHtml1MiBTest {
     fun tearDown() {
         ui?.close()
         ArtifactCacheEpochStore.resetForTesting()
+        ArtifactInvalidationEpochStore.resetForTesting()
+        RustWave2RichContentAdapter.resetForTests()
         mobileWidgetWebViewLru.reset()
     }
 
@@ -166,6 +176,9 @@ class Beta25ArtifactHtml1MiBTest {
         val host = Host(page(bytes = 800_000))
         val shown = viewer(host)
         val web = shown.awaitWebView()
+        // Somebody stars it elsewhere, which drops the stored list of versions.
+        ArtifactInvalidationEpochStore.recordChange("env-1", host.record.copy(starred = true), deleted = false)
+        shown.settle()
         for (phase in listOf(EnvironmentLinkPhase.RECONNECTING, EnvironmentLinkPhase.DISCONNECTED, EnvironmentLinkPhase.CONNECTED)) {
             host.link.value = phase
             shown.settle()
@@ -211,8 +224,9 @@ class Beta25ArtifactHtml1MiBTest {
     @Test
     fun aRefreshDoesNotEmptyThePage() {
         val kept = "<meta charset=\"utf-8\"><meta name=\"refresh\" content=\"no\">"
-        val built = buildLiveVisualPage("<html><head>$kept<META content='60' HTTP-EQUIV = 'Refresh'><meta http-equiv=refresh content=1></head></html>", "s")
-        assertTrue(built.endsWith("<html><head>$kept</head></html>"))
+        val body = "</head><body><script>var tag='<meta http-equiv=refresh content=5>'</script></body></html>"
+        val built = buildLiveVisualPage("<html><head>$kept<META content='60' HTTP-EQUIV = 'Refresh'><meta http-equiv=refresh content=1>$body", "s")
+        assertTrue(built.endsWith("<html><head>$kept$body"))
     }
 
     @Test
@@ -295,6 +309,31 @@ class Beta25ArtifactHtml1MiBTest {
     }
 
     @Test
+    fun rustIsToldThatAnArtifactIsMeantAndItsRefusalIsFinal() {
+        var options = ""
+        var answer = """{"schemaVersion":1,"ok":true,"data":{"html":"<html>","csp":"default-src 'none'"}}"""
+        RustWave2RichContentAdapter.bind(object : RustWave2RichContentBindings {
+            override fun richBuildLiveHtmlDocumentJson(fragment: String, optionsJson: String): String = answer.also { options = optionsJson }
+            override fun richExtractSegmentsJson(markdown: String): String = error("not used")
+            override fun richRouteFenceJson(info: String?, isClosed: Boolean, mathEnabled: Boolean, genUiBudgeted: Boolean): String = error("not used")
+            override fun richValidateGenuiCardJson(raw: String, streaming: Boolean): String = error("not used")
+            override fun richNavigationDecisionJson(inputJson: String): String = error("not used")
+            override fun richParseChartJson(raw: String, streaming: Boolean): String = error("not used")
+        })
+        val artifact = Wave2LiveHtmlDocumentRequest(surface = Wave2LiveHtmlSurface.ARTIFACT_DOCUMENT)
+        assertTrue(RustWave2RichContentAdapter.buildLiveHtmlDocument("<html>", artifact) is Wave2LiveHtmlDocumentResult.Built)
+        assertEquals("artifact-document", JSONObject(options).getString("surface"))
+        RustWave2RichContentAdapter.buildLiveHtmlDocument("<p>", Wave2LiveHtmlDocumentRequest())
+        assertFalse("a visual in a chat keeps the smaller limit", JSONObject(options).has("surface"))
+
+        answer = """{"schemaVersion":1,"ok":false,"error":{"code":"too_large","message":"m","exceededLimit":true,"actualBytes":1048577,"maxBytes":1048576}}"""
+        assertEquals(Wave2LiveHtmlDocumentResult.TooLarge, RustWave2RichContentAdapter.buildLiveHtmlDocument("<html>", artifact))
+        assertNull("and nothing is built in its place", buildLiveVisualDocument("<html>", artifact))
+        answer = """{"schemaVersion":1,"ok":false,"error":{"code":"invalid_options","message":"m"}}"""
+        assertEquals(Wave2LiveHtmlDocumentResult.Unavailable, RustWave2RichContentAdapter.buildLiveHtmlDocument("<html>", artifact))
+    }
+
+    @Test
     fun everyLanguageHasTheNoticeAndNamesTheButton() {
         val res = listOf("src/main/res", "app/src/main/res", "apps/mobile-android/app/src/main/res").map(::File).first { it.isDirectory }
         fun strings(file: File) = Regex("""<string name="([^"]+)">([^<]*)</string>""").findAll(file.readText()).associate { it.groupValues[1] to it.groupValues[2] }
@@ -324,7 +363,7 @@ class Beta25ArtifactHtml1MiBTest {
     /** One computer with one html artifact. */
     private class Host(private val text: String) : GoatRichContentHost {
         val link = MutableStateFlow(EnvironmentLinkPhase.CONNECTED)
-        private val record = ArtifactRecord(
+        val record = ArtifactRecord(
             artifactId = "art_1", title = "Draft", kind = "html", latestVersion = 1, latestVersionId = "v1", updatedAtMs = 1L, createdAtMs = 1L,
         )
         private val version = ArtifactVersionRecord("art_1", 1, "v1", "sha1", 1L, pinned = false, change = "create", createdAtMs = 1L)

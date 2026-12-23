@@ -52,7 +52,10 @@ private fun hasHtmlDoctypeAt(html: String, at: Int): Boolean {
  */
 internal fun buildLiveVisualPage(html: String, bridgeSecret: String, chartRuntime: () -> String = { "" }): String {
     val usesCharts = needsChartRuntime(html)
-    val page = (if (usesCharts) rewriteExternalChartScripts(html) else html).replace(REFRESH_TAG, "").trimStart { it.isWhitespace() || it == '\uFEFF' }
+    val author = (if (usesCharts) rewriteExternalChartScripts(html) else html).trimStart { it.isWhitespace() || it == '\uFEFF' }
+    // Only the head is searched, so a page that writes about refresh tags keeps its text. A refresh elsewhere is refused by the surface.
+    val bodyAt = author.indexOf("<body", ignoreCase = true).let { if (it < 0) author.length else it }
+    val page = author.substring(0, bodyAt).replace(REFRESH_TAG, "") + author.substring(bodyAt)
     val library = if (usesCharts) chartRuntime() else ""
     return buildString(page.length + library.length + 8_192) {
         // The page's own doctype comes too late to count, so it is repeated here to keep the page out of quirks mode.
@@ -111,7 +114,7 @@ apply(listen,window,["click",function(e){
     // The browser follows it, for routes and :target. Where the address does not move, at least scroll there.
     var before=location.href,id=href.slice(1);
     apply(later,window,[function(){
-      if(location.href!==before)return;
+      if(e.defaultPrevented||location.href!==before)return;
       var to=id?anchorTarget(id):null;
       if(to)apply(reveal,to,[]);
       else if(id===""||id.toLowerCase()==="top")window.scrollTo(0,0);

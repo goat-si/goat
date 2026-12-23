@@ -612,7 +612,7 @@ internal fun LiveVisualWebViewSurface(
                             val document = withContext(Dispatchers.Default) {
                                 buildLiveVisualPage(html, bridgeSecret) { loadOfflineChartRuntimeAsset(viewContext) }
                             }
-                            if (!pendingRevealCancelled[0]) load(document)
+                            if (!pendingRevealCancelled[0] && !localRendererGone[0]) load(document)
                         }
                     } else {
                         load(shellHtml)
