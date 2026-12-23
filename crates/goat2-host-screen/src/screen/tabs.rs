@@ -38,6 +38,7 @@ pub(crate) use self::cookie_guard::is_blocked_cookie_evaluate_expression;
 pub(crate) use self::leapfrog_args::route_host_blocked;
 mod cursor;
 mod images;
+pub(crate) use images::jpeg_dimensions;
 mod inspect_args;
 mod leapfrog_args;
 mod method;

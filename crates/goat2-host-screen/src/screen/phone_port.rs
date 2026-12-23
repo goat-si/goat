@@ -528,6 +528,9 @@ pub trait PhoneEngine: Send + Sync {
         args: Value,
     ) -> Result<PhoneReply, PhoneError>;
 
+    /// A run of this host ended: forget what was kept to compare its screenshots with.
+    fn finish_run(&self, _run_id: &str) {}
+
     async fn emergency_stop_all(&self) -> Value;
 
     /// Attaches the host's live [`PhoneAccessPolicy`]. Default no-op for stub/test engines.
