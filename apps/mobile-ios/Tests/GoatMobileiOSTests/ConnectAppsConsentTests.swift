@@ -78,15 +78,13 @@ final class ConnectAppsConsentTests: XCTestCase {
 
     // MARK: Which question
 
-    func testAComputerThatNamesNoAIGetsTheCarefulQuestion() async {
+    func testAComputerThatNamesNoAIIsNotAskedForGoogleData() async {
         let computer = Computer(nil)
         let model = await page(computer)
         await model.signIn(to: id)
-        XCTAssertEqual(asked(model), .unknown)
-        XCTAssertEqual(asked(model)?.policy, .personalPlan)
-        await agree(model)
-        XCTAssertTrue(computer.consents.isEmpty, "there is no fingerprint to record")
-        XCTAssertEqual(computer.opened, 1)
+        XCTAssertNil(asked(model), "an answer could not be recorded")
+        XCTAssertTrue(computer.sent.isEmpty)
+        XCTAssertEqual(computer.opened, 0)
     }
 
     func testAgreeingIsRecordedOnTheComputerBeforeTheSignInOpens() async {
@@ -230,11 +228,11 @@ final class ConnectAppsConsentTests: XCTestCase {
 
     func testAConnectedAppAsksAgainWhenProviderAccountOrPlanChanges() async {
         let changes = [
-            api, Transfer(policy: .personalPlan, providerID: "codex", accountID: "b", planTier: "plus"),
-            Transfer(policy: .personalPlan, providerID: "codex", accountID: "a", planTier: "pro"), free,
+            api, Transfer(policy: .personalPlan, providerID: "codex", accountID: "b", planTier: "plus", fingerprint: "fp-b"),
+            Transfer(policy: .personalPlan, providerID: "codex", accountID: "a", planTier: "pro", fingerprint: "fp-pro"), free,
         ]
         for next in changes {
-            let computer = Computer(Transfer(policy: .personalPlan, providerID: "codex", accountID: "a", planTier: "plus"))
+            let computer = Computer(plus)
             let model = await page(computer)
             await model.signIn(to: id)
             await agree(model)
@@ -253,7 +251,7 @@ final class ConnectAppsConsentTests: XCTestCase {
     }
 
     func testMovingFromALocalModelToAnOnlineOneAsks() async {
-        let computer = Computer(Transfer(policy: .localOnly))
+        let computer = Computer(Transfer(policy: .localOnly, fingerprint: "fp-local"))
         let model = await page(computer)
         await model.signIn(to: id)
         XCTAssertEqual(app(model)?.state, .connected)
@@ -313,13 +311,13 @@ final class ConnectAppsConsentTests: XCTestCase {
     }
 
     func testWithoutTheListOfBotsEveryNamedAIIsAskedAbout() async {
-        let computer = Computer(Transfer(policy: .localOnly))
+        let computer = Computer(Transfer(policy: .localOnly, fingerprint: "fp-local"))
         computer.perBot = ["writer": api]
         let model = await page(computer)
         await model.signIn(to: id)
         XCTAssertEqual(computer.opened, 1, "no bot uses the other AI")
         XCTAssertNil(model.signIn.sheet)
-        let unsure = Computer(Transfer(policy: .localOnly))
+        let unsure = Computer(Transfer(policy: .localOnly, fingerprint: "fp-local"))
         unsure.perBot = ["writer": api]
         unsure.botsAreKnown = false
         defaults.removePersistentDomain(forName: suite)
@@ -521,7 +519,7 @@ final class ConnectAppsConsentTests: XCTestCase {
         let gmail = F.connector("gmail", state: "needs_auth", health: "needs_auth")
         func action(managed: Bool = false, own: Set<String> = []) -> ConnectAppsAction? {
             let entry = F.entry("gmail", "Gmail", auth: "oauth_byo_client_id", managed: managed)
-            return ConnectAppsProjection.make(ConnectAppsInput(connectors: [gmail], catalog: SettingsConnectorCatalog(entries: [entry], ownClientIDs: own))).apps.first?.action
+            return ConnectAppsProjection.make(ConnectAppsInput(connectors: [gmail], catalog: F.catalog([entry], ownClientIDs: own))).apps.first?.action
         }
         XCTAssertEqual(action(), .setUpClient)
         XCTAssertEqual(action(managed: true), .connect)
@@ -532,7 +530,7 @@ final class ConnectAppsConsentTests: XCTestCase {
         func app(_ state: String, own: Set<String> = [], managed: Bool = false) -> ConnectApp? {
             let entry = F.entry("gmail", "Gmail", auth: "oauth_byo_client_id", managed: managed)
             let gmail = F.connector("gmail", state: state, health: state == "connected" ? "healthy" : "needs_auth")
-            return ConnectAppsProjection.make(ConnectAppsInput(connectors: [gmail], catalog: SettingsConnectorCatalog(entries: [entry], ownClientIDs: own))).apps.first
+            return ConnectAppsProjection.make(ConnectAppsInput(connectors: [gmail], catalog: F.catalog([entry], ownClientIDs: own))).apps.first
         }
         XCTAssertEqual(app("needs_auth", own: ["gmail"])?.canChangeClient, true)
         XCTAssertEqual(app("connected")?.canChangeClient, true)

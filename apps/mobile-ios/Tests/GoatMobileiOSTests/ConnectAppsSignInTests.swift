@@ -45,7 +45,7 @@ final class ConnectAppsSignInTests: XCTestCase {
             return URL(string: try await computer.session(computer))!
         }
         let model = SettingsBotConnectorsModel(
-            load: { computer.reads += 1; return F.snapshot(computer.connectors) }, canOpen: { _ in true }, onOpen: { _ in },
+            load: { computer.reads += 1; return F.snapshot(computer.connectors, transfer: F.ai) }, canOpen: { _ in true }, onOpen: { _ in },
             perform: { action in
                 computer.sent.append(action)
                 if let refusal = computer.refusal { throw refusal }
@@ -271,7 +271,7 @@ final class ConnectAppsSignInTests: XCTestCase {
             let computer = Computer([fresh(id)])
             let model = await page(computer)
             await model.signIn(to: id)
-            XCTAssertEqual(model.signIn.sheet, .googleConsent(connectorID: id, name: id.capitalized, transfer: .unknown, signsIn: true))
+            XCTAssertEqual(model.signIn.sheet, .googleConsent(connectorID: id, name: id.capitalized, transfer: F.ai, signsIn: true))
             XCTAssertTrue(computer.sent.isEmpty, "\(id): not even the computer is asked")
             await model.closeSignInSheet()
             XCTAssertTrue(computer.opened.isEmpty && computer.sent.isEmpty, "\(id): closing is a no")
@@ -285,7 +285,7 @@ final class ConnectAppsSignInTests: XCTestCase {
         computer.session = { _ in throw SettingsChannelAuthorizationError.cancelled }
         let model = await page(computer)
         await model.signIn(to: "google-calendar")
-        await model.agreeToGoogleConsent("google-calendar", to: .unknown)
+        await model.agreeToGoogleConsent("google-calendar", to: F.ai)
         XCTAssertEqual(computer.opened.count, 1)
         await model.signIn(to: "google-calendar")
         XCTAssertNil(model.signIn.sheet)
@@ -295,7 +295,7 @@ final class ConnectAppsSignInTests: XCTestCase {
     func testAgreeingNeedsTheQuestionOnScreen() async {
         let computer = Computer([fresh("gmail")])
         let model = await page(computer)
-        await model.agreeToGoogleConsent("gmail", to: .unknown)
+        await model.agreeToGoogleConsent("gmail", to: F.ai)
         XCTAssertTrue(computer.sent.isEmpty)
         await model.signIn(to: "gmail")
         XCTAssertNotNil(model.signIn.sheet)
@@ -306,7 +306,7 @@ final class ConnectAppsSignInTests: XCTestCase {
         computer.session = { $0.signedIn("gmail"); return "goat2://oauth/connector-callback?state=s1&result=ok" }
         let model = await page(computer)
         await model.signIn(to: "gmail")
-        await model.agreeToGoogleConsent("gmail", to: .unknown)
+        await model.agreeToGoogleConsent("gmail", to: F.ai)
         XCTAssertEqual(state(model, "gmail"), .connected)
         // Signed out on the computer, not on this phone.
         computer.connectors = [F.connector("gmail", state: "needs_auth", health: "needs_auth", accounts: [F.account(needsSignIn: true)])]
@@ -321,7 +321,7 @@ final class ConnectAppsSignInTests: XCTestCase {
         computer.address = "https://accounts.google.com/o/oauth2/v2/auth?state=s1"
         let model = await page(computer)
         await model.signIn(to: "team-mail")
-        XCTAssertEqual(model.signIn.sheet, .googleConsent(connectorID: "team-mail", name: "Team-Mail", transfer: .unknown, signsIn: true))
+        XCTAssertEqual(model.signIn.sheet, .googleConsent(connectorID: "team-mail", name: "Team-Mail", transfer: F.ai, signsIn: true))
         XCTAssertTrue(computer.opened.isEmpty)
     }
 

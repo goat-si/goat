@@ -42,6 +42,16 @@ enum ConnectAppsFixtures {
         entry("telegram", "Telegram", auth: "first_party_channel", oauth: false, channel: "telegram"),
     ]
 
+    /// The AI a computer names once it can record and enforce the answer about Google data.
+    static let ai = SettingsGoogleAITransfer(policy: .personalPlan, providerID: "codex", fingerprint: "fp-fixture")
+
+    /// A computer that may offer Google apps. ConnectAppsGoogleGateTests covers the others.
+    static func catalog(
+        _ entries: [SettingsConnectorCatalogEntry] = entries, phoneCanInstall: Bool = false, ownClientIDs: Set<String> = []
+    ) -> SettingsConnectorCatalog {
+        SettingsConnectorCatalog(entries: entries, phoneCanInstall: phoneCanInstall, ownClientIDs: ownClientIDs, aiTransfer: ai, googleDisconnectPurgeSupported: true)
+    }
+
     static func builtIns(connected: Set<String> = []) -> [SettingsConnectorBuiltIn] {
         ["github": "GitHub", "slack": "Slack", "discord": "Discord", "telegram": "Telegram"].sorted { $0.key < $1.key }
             .map { SettingsConnectorBuiltIn(platform: $0.key, displayName: $0.value, connected: connected.contains($0.key)) }
@@ -57,11 +67,11 @@ enum ConnectAppsFixtures {
     static func snapshot(
         _ connectors: [SettingsBotConnector], channels: Set<String> = [], phoneCanInstall: Bool = false, approvals: [SettingsConnectorApproval] = [],
         transfer: SettingsGoogleAITransfer? = nil, perBot: [String: SettingsGoogleAITransfer] = [:], bots: [SettingsConnectorBot] = [],
-        reviewTools: [String: [String]] = [:], botsAreKnown: Bool = true
+        reviewTools: [String: [String]] = [:], botsAreKnown: Bool = true, purges: Bool = true
     ) -> SettingsBotConnectorsSnapshot {
         .detailed(
             connectors: connectors, bots: bots, grants: [], approvals: approvals, builtIns: builtIns(connected: channels),
-            catalog: SettingsConnectorCatalog(entries: entries, phoneCanInstall: phoneCanInstall, reviewTools: reviewTools, aiTransfer: transfer, aiTransferPerBot: perBot, botsAreKnown: botsAreKnown)
+            catalog: SettingsConnectorCatalog(entries: entries, phoneCanInstall: phoneCanInstall, reviewTools: reviewTools, aiTransfer: transfer, aiTransferPerBot: perBot, botsAreKnown: botsAreKnown, googleDisconnectPurgeSupported: purges)
         )
     }
 }

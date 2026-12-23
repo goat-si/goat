@@ -489,7 +489,8 @@ extension LiveGoatCoreClient: SettingsConnectorDetailsServing {
             aiTransfer: parseGoogleAITransfer(snapshot["googleAiTransfer"]),
             aiTransferPerBot: (snapshot["googleAiTransferPerBot"] as? [String: Any] ?? [:]).compactMapValues(parseGoogleAITransfer),
             aiTransferPerProvider: (snapshot["googleAiTransferPerProvider"] as? [String: Any] ?? [:]).compactMapValues(parseGoogleAITransfer),
-            botsAreKnown: botsAreKnown
+            botsAreKnown: botsAreKnown,
+            googleDisconnectPurgeSupported: (snapshot["googleDisconnectPurgeSupported"] as? Bool) ?? false
         )
     }
 

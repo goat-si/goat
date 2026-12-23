@@ -161,18 +161,22 @@ struct ConnectAppsProjection: Equatable, Sendable {
             return true
         }
         var host = hostRule(connector, mode: mode, hasApproval: approval)
+        let isClosed = input.catalog.isClosedGoogleApp(connectorID: connector.id, presetID: connector.catalogPresetID)
+        let reason = unavailable(entry) ?? (isClosed ? .notReleased : nil)
         if host.state == .connected, input.appsToConfirm.contains(connector.id) {
-            host = (.needsReconsent, .confirmAI, .aiChanged)
-        } else if host.state != .connected, let reason = unavailable(entry) {
+            // No answer counts while the computer cannot hold anyone to it. Signing out is still possible.
+            host = (.needsReconsent, isClosed ? .details : .confirmAI, .aiChanged)
+        } else if host.state != .connected, let reason {
             // What already works keeps working. Everything else would end at a sign-in nobody can finish.
             host = (.notConnected, .details, reason)
         }
         var state = host.state
         var action = host.action
+        let canRetry = !state.isSettled && (reason == nil || host.note != reason)
         switch input.activity[connector.id] {
         case .connecting where state != .pendingApproval && state != .needsReconsent: state = .connecting
-        case .cancelled where !state.isSettled: (state, action) = (.cancelled, .retry)
-        case .failed where !state.isSettled: (state, action) = (.failed, .retry)
+        case .cancelled where canRetry: (state, action) = (.cancelled, .retry)
+        case .failed where canRetry: (state, action) = (.failed, .retry)
         default: break
         }
         return ConnectApp(
@@ -221,7 +225,7 @@ struct ConnectAppsProjection: Equatable, Sendable {
     }
 
     private static func available(_ entry: SettingsConnectorCatalogEntry, input: ConnectAppsInput) -> ConnectApp {
-        let reason = unavailable(entry)
+        let reason = unavailable(entry) ?? (input.catalog.isClosedGoogleApp(connectorID: entry.id, presetID: nil) ? .notReleased : nil)
         let canInstall = input.catalog.phoneCanInstall && !entry.macOSOnly && entry.oauthSupported && reason == nil
         let mode = signInMode(oauth: entry.oauthSupported, authMode: entry.authMode, brandID: entry.id, hasClient: entry.managedOAuthClient)
         var state = ConnectAppsState.notConnected
