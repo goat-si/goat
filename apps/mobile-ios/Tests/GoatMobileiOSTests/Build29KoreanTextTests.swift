@@ -200,6 +200,12 @@ final class Build29KoreanTextTests: XCTestCase {
         XCTAssertLessThan(note.lowerBound, scanner.lowerBound, "It is read before the first scan")
     }
 
+    /// "pr_status_open" holds the verb, 열기.
+    func testAnOpenPullRequestIsNamedByItsState() {
+        XCTAssertEqual(ForgeText.statusOpen.string(Self.ko), "열림")
+        XCTAssertEqual(ForgeText.statusOpen.string(Locale(identifier: "de")), "Offen")
+    }
+
     func testTheAccountCardOfThePairingScreenReadsKorean() {
         func text(_ english: GoatL10nSourceText) -> String { GoatL10n.sourceText(english, locale: Self.ko) }
         XCTAssertEqual(text("GOAT Account"), "GOAT 계정")
