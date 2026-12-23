@@ -171,8 +171,16 @@ internal class FileEditor(
     private suspend fun recreatedMeanwhile(rpc: LiveViewHostRpc, where: LiveFilesTarget, editing: FileEditState, version: String?): FileEditState? {
         if (version != null) return null
         val params = where.params().put("relativePath", editing.original.path)
-        val read = rpc.performLiveViewRpc(where.transportEnvId, METHOD_WORKSPACE_READ_FILE, params, freshId()) as? CoreValueResult.Success ?: return null
-        return editing.copy(isSaving = false, conflict = FileSaveConflict.Changed(WorkspaceFileRevision.parse(editing.original.path, read.value)))
+        val open = editing.copy(isSaving = false)
+        return when (val read = rpc.performLiveViewRpc(where.transportEnvId, METHOD_WORKSPACE_READ_FILE, params, freshId())) {
+            is CoreValueResult.Success -> open.copy(conflict = FileSaveConflict.Changed(WorkspaceFileRevision.parse(editing.original.path, read.value)))
+            // Only a file that is still gone may be written without a version.
+            is CoreValueResult.Failure -> when {
+                isDeleted(read) -> null
+                WorkspaceFileRichSupport.isBinaryRefusal(read) -> open.copy(conflict = FileSaveConflict.Changed(latest = null))
+                else -> open.copy(error = read.message)
+            }
+        }
     }
 
     /** Null when the text is on the computer after all: the answer to an earlier save can get lost. */

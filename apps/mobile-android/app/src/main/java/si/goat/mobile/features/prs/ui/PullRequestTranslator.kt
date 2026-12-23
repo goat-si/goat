@@ -15,7 +15,7 @@ import si.goat.mobile.R
  * In a source pattern "{0}" is copied verbatim and "{0*}" is itself app copy that gets translated.
  */
 class PullRequestTranslator(source: List<String>, target: List<String>) : (String) -> String {
-    private class Pattern(val regex: Regex, val template: String, val translated: Set<Int>, val order: List<Int>, val literal: Int)
+    private class Pattern(val regex: Regex, val template: String, val translated: Set<Int>, val order: List<Int>, val start: Int, val literal: Int)
 
     private val exact = HashMap<String, String>()
     private val patterns: List<Pattern>
@@ -41,12 +41,14 @@ class PullRequestTranslator(source: List<String>, target: List<String>) : (Strin
                     template = text,
                     translated = slots.filter { it.groupValues[2] == "*" }.map { it.groupValues[1].toInt() }.toSet(),
                     order = slots.map { it.groupValues[1].toInt() },
+                    start = slots.first().range.first,
                     literal = SLOT.replace(from, "").length,
                 )
             }
         }
-        // The most specific sentence wins over a short pattern such as "{0} of {1}".
-        patterns = parsed.sortedByDescending { it.literal }
+        // A pattern that names how the text starts comes first, so a title at the end of it cannot pick another one. Then the most
+        // specific sentence wins over a short pattern such as "{0} of {1}".
+        patterns = parsed.sortedWith(compareByDescending<Pattern> { it.start }.thenByDescending { it.literal })
     }
 
     /** [text] when it is one whole phrase of the app. For text that may come from the computer, where a pattern could hit by chance. */

@@ -125,6 +125,9 @@ class Beta25FilesGitPrsPartsTest {
         assertEquals("a message of the computer stays whole", refusal, korean.phrase(refusal))
         assertEquals("다시 시도하세요.", korean.phrase("Try again."))
         assertEquals("님이 승인했어요", korean(" approved"))
+        assertEquals("a title that ends like a phrase stays whole", "1단계: Mark the request approved", korean("Stop 1: Mark the request approved"))
+        assertEquals("커밋 abc 보기, Fix jobs waiting for approval", korean("View commit abc, Fix jobs waiting for approval"))
+        assertEquals("표시된 파일 1개", korean("1 visible file"))
         val english = PullRequestTranslator(array("", "b25_pr_source"), array("", "b25_pr_text"))
         for (text in listOf("Description", "Conflicts with main", "3 of 5 passed", "Checks, All checks passed")) assertEquals(text, english(text))
     }

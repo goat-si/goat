@@ -326,11 +326,16 @@ class Beta25FilesGitPrsMediaTest {
             type("Contents of a.txt", "mine\n")
             click("Save")
             assertNotNull("${texts()}", find("This file was deleted on the computer"))
+            refusals["workspace_read_file"] = "failed_precondition" to "The file is binary and cannot be shown as text."
+            click("Create again")
+            assertNotNull("${texts()}", find("This file changed on the computer"))
+            click("Keep editing")
+            click("Save")
             refusals.clear()
             answerFile("back again\n", "v9")
             click("Create again")
             assertNotNull("${texts()}", find("This file changed on the computer"))
-            assertEquals("nothing was written over it", 1, writes().size)
+            assertTrue("nothing was written over it", writes().all { it.has("expectedVersion") })
             click("Use the computer’s version")
             click("Close editor")
         }

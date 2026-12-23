@@ -23,6 +23,7 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import si.goat.mobile.features.media.viewer.ImageLightboxView
 import si.goat.mobile.features.media.viewer.LightboxImageItem
@@ -90,7 +91,7 @@ internal fun PullRequestAttachmentViewer(
 private suspend fun loadAttachmentImage(url: String): ImageBitmap? {
     val bytes = withContext(Dispatchers.IO) {
         try {
-            download(url)
+            download(url) { ensureActive() }
         } catch (_: IOException) {
             null
         }
@@ -98,7 +99,8 @@ private suspend fun loadAttachmentImage(url: String): ImageBitmap? {
     return bytes?.let { decodeBoundedBitmap(it) }?.asImageBitmap()
 }
 
-private fun download(url: String): ByteArray {
+/** [checkWanted] throws once nobody waits for the image, which ends the download. */
+private fun download(url: String, checkWanted: () -> Unit): ByteArray {
     val connection = URL(url).openConnection() as HttpURLConnection
     try {
         connection.connectTimeout = TIMEOUT_MS
@@ -108,6 +110,7 @@ private fun download(url: String): ByteArray {
         connection.inputStream.use { stream ->
             val buffer = ByteArray(64 * 1024)
             while (true) {
+                checkWanted()
                 val read = stream.read(buffer)
                 if (read < 0) break
                 if (out.size() + read > MAX_IMAGE_BYTES) throw IOException("The image is too large.")
