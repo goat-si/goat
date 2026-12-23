@@ -725,8 +725,9 @@ internal class LiveGoatBotFullService(
 
     @OptIn(ExperimentalCoroutinesApi::class)
     override fun observeUpdates(): Flow<Unit> = activeScopedThreadFlow.withIndex().flatMapLatest { (index, scopedKey) ->
-        // After a change of chat the state found there is news as well: it may have moved before this listened to it.
-        fun Flow<*>.news(): Flow<Unit> = (if (index > 0) this else drop(1)).map { }
+        // The state of an open chat is news as well: it may have moved before this listened to it, and a chat that is opened
+        // again shows from it.
+        fun Flow<*>.news(): Flow<Unit> = (if (index > 0 || scopedKey != null) this else drop(1)).map { }
         val rawActiveId = scopedKey?.let(LiveGoatBotFullSupport::stripRawThreadId)
         val envId = scopedKey?.let { HostScopedThreadId.parse(it).environmentId.ifBlank { null } } ?: rosterEnvironmentId
         val activeWorkFlow = runtime.workspaceFlow.map { LiveGoatBotFullSupport.activeWorkSignature(it.threads, botId ?: "goat", rawActiveId, envId) }.distinctUntilChanged().drop(1).map { Unit }

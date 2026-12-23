@@ -7,6 +7,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -199,6 +200,43 @@ class Beta25BotActiveTurnReentryTest {
         assertNull("No run is left open", chat.snapshot().activeRunId)
     }
 
+    @Test
+    fun r7_anEndThatWasOnlyAssumedGivesWayToThePage() = runTest {
+        val pc = computer()
+        pc.pages = page(message(1, "u1", "user_message", "Hello"))
+        val chat = pc.openChat()
+        pc.lines(started(2, "run-1"))
+        pc.hold("read_page")
+        chat.pullRefresh()
+        // What a lost connection leaves behind. The replay repeats the start, and the client then assumes the run is over.
+        pc.client.runtime.threadFlows.getValue("$ENV::$THREAD").update { it?.copy(isStreaming = false) }
+        pc.lines(started(2, "run-1"))
+        pc.lines(message(3, "a1", "assistant_message", "First part"))
+        pc.toolStarted("t1", "run-1", command = "cargo test")
+        pc.answer("read_page", page(message(1, "u1", "user_message", "Hello"), started(2, "run-1")), keepHolding = true)
+        assertEquals("The page and the live lines disagree, so the computer is asked once more", 1, pc.pending("read_page"))
+        pc.lines(message(4, "a2", "assistant_message", "Second part"))
+        pc.answer("read_page", page(message(1, "u1", "user_message", "Hello"), started(2, "run-1"), message(3, "a1", "assistant_message", "First part")), keepHolding = true)
+        assertEquals("Once is enough", 0, pc.pending("read_page"))
+        assertEquals(listOf("Hello", "First part", "Second part"), chat.texts())
+        assertTrue("The run is on", pc.client.runtime.threadFlows.getValue("$ENV::$THREAD").value?.runBoundaries?.last()?.finishedAtEpochMs == null)
+        assertEquals(GoatBotLivePhase.WORKING, chat.phase())
+    }
+
+    @Test
+    fun r7_aMessageThatLeftTheQueueMeanwhileDoesNotWaitAgain() = runTest {
+        val pc = computer()
+        val queued = line(2, "input.accepted").put("inputId", "in-1").put("text", "Later").put("mode", "followup")
+        pc.hold("read_page")
+        val chat = pc.openChat()
+        val cancelled = line(3, "input.cancelled").put("inputId", "in-1")
+        pc.lines(cancelled)
+        pc.pages = page(started(1, "run-1"), queued, cancelled)
+        pc.answer("read_page", page(started(1, "run-1"), queued))
+        assertEquals(emptyList<String>(), chat.texts())
+        assertEquals(emptyList<Any>(), ServerQueueAndHoldStore.serverQueuedFor("$ENV::$THREAD"))
+    }
+
     // ---- R13: live updates show while lists load and while something is being saved ----
 
     @Test
@@ -298,6 +336,85 @@ class Beta25BotActiveTurnReentryTest {
     }
 
     @Test
+    fun r13_theComputersOwnLineOfAMessageBeingSentIsNotShownTwice() = runTest {
+        val pc = computer()
+        pc.pages = page(message(1, "u1", "user_message", "Hello"), started(2, "run-1"))
+        val chat = pc.openChat()
+        pc.hold("send_input")
+        chat.updateComposer("One more thing")
+        chat.send()
+        pc.lines(message(3, "in-2", "user_message", "One more thing"))
+        assertEquals(listOf("Hello"), chat.texts())
+        pc.answer("send_input", """{"inputId":"in-2"}""")
+        assertEquals(listOf("Hello", "One more thing"), chat.texts())
+    }
+
+    @Test
+    fun r13_aChatOpenedAgainShowsWhatIsKnownBeforeTheListsArrive() = runTest {
+        val pc = computer()
+        pc.pages = page(message(1, "u1", "user_message", "Hello"), started(2, "run-1"))
+        pc.openChat()
+        pc.hold("list_bot_notes")
+        val live = pc.client.goatBotFull(null, ENV)
+        // The app reaches the service through a wrapper that has no saved snapshot.
+        val chat = GoatBotFullViewModel(object : GoatBotFullService by live { override suspend fun loadSavedSnapshot(): GoatBotFullSnapshot? = null })
+        chat.load()
+        pc.pump()
+        assertEquals(1, pc.pending("list_bot_notes"))
+        assertEquals(listOf("Hello"), chat.texts())
+        assertEquals(GoatBotLivePhase.THINKING, chat.phase())
+    }
+
+    @Test
+    fun r13_messagesStayWhileTheThreadIsReadAnewDuringALoad() = runTest {
+        val pc = computer()
+        pc.pages = page(message(1, "u1", "user_message", "Hello"))
+        val chat = pc.openChat()
+        pc.hold("read_page")
+        chat.pullRefresh()
+        pc.emit(JSONObject().put("type", "thread_reset").put("threadId", THREAD))
+        assertEquals(listOf("Hello"), chat.texts())
+        pc.answer("read_page", page(message(1, "u7", "user_message", "Anew")))
+        assertEquals(listOf("Anew"), chat.texts())
+    }
+
+    @Test
+    fun r13_theStatusShowsWhileTheListsLoadAfterAReconnect() = runTest {
+        val service = ScriptedService()
+        val chat = GoatBotFullViewModel(service)
+        chat.load()
+        val lists = CompletableDeferred<Unit>()
+        service.loading = lists
+        service.current = service.current.copy(isOnline = true, availability = GoatBotAvailability.READY, activeRunId = "run-1")
+        service.updates.emit(Unit)
+        assertEquals("The reload is on its way", 2, service.loads.get())
+        service.updates.emit(Unit)
+        assertEquals(GoatBotLivePhase.THINKING, chat.phase())
+        lists.complete(Unit)
+        assertEquals("And runs once", 2, service.loads.get())
+    }
+
+    @Test
+    fun r13_aConnectionLostAndFoundDuringAChangeLoadsTheChatAgain() = runTest {
+        val service = ScriptedService()
+        val online = service.current.copy(isOnline = true, availability = GoatBotAvailability.READY)
+        val offline = service.current
+        service.current = online
+        val chat = GoatBotFullViewModel(service)
+        chat.load()
+        val change = CompletableDeferred<Unit>()
+        service.change = change
+        chat.resetOffline()
+        service.current = offline
+        service.updates.emit(Unit)
+        service.current = online
+        service.updates.emit(Unit)
+        assertEquals(1, service.loads.get())
+        change.complete(Unit)
+        assertEquals("The new connection was not read yet", 2, service.loads.get())
+    }
+
+    @Test
     fun r13_aConnectionThatReturnsDuringAChangeStillLoadsTheChatAgain() = runTest {
         val service = ScriptedService()
         val chat = GoatBotFullViewModel(service)
@@ -326,9 +443,10 @@ class Beta25BotActiveTurnReentryTest {
         pc.pump()
         val ticks = AtomicInteger()
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler), CoroutineStart.UNDISPATCHED) { service.observeUpdates().collect { ticks.incrementAndGet() } }
+        val atFirst = ticks.get()
         pc.card(THREAD, "running")
         val running = ticks.get()
-        assertTrue("The card started to run", running > 0)
+        assertTrue("The card started to run", running > atFirst)
         assertNotNull(chat.snapshot().activeRunId)
         pc.card(THREAD, "idle")
         assertTrue("The card went idle", ticks.get() > running)
@@ -385,13 +503,13 @@ class Beta25BotActiveTurnReentryTest {
         fun pending(method: String): Int = open(method).size
         fun follows(threadId: String) = bridge.sentSubscriptions.any { it.topic == LiveGoatCoreClient.TOPIC_SUBSCRIBE_THREAD && threadId in it.paramsJson.orEmpty() }
 
-        fun answer(method: String, json: String) = reply(open(method).last(), json)
+        fun answer(method: String, json: String, keepHolding: Boolean = false) = reply(open(method).last(), json, keepHolding)
         fun answerFor(method: String, threadId: String, json: String) =
             reply(open(method).last { JSONObject(it.paramsJson).optString("threadId") == threadId }, json)
 
-        private fun reply(request: FakeNativeClientBridge.SentRpc, json: String) {
+        private fun reply(request: FakeNativeClientBridge.SentRpc, json: String, keepHolding: Boolean = false) {
             answered += request.requestId
-            held -= request.method
+            if (!keepHolding) held -= request.method
             respond(request, json)
             pump()
         }
@@ -506,10 +624,12 @@ class Beta25BotActiveTurnReentryTest {
         val updates = MutableSharedFlow<Unit>()
         val loads = AtomicInteger()
         var change: CompletableDeferred<Unit>? = null
+        var loading: CompletableDeferred<Unit>? = null
         var current: GoatBotFullSnapshot = GoatBotFullFixtures.snapshot().copy(isOnline = false, availability = GoatBotAvailability.OFFLINE, activeThreadId = THREAD)
 
         override suspend fun loadSnapshot(): M4CResult<GoatBotFullSnapshot> {
             loads.incrementAndGet()
+            loading?.await()
             return M4CResult.Success(current)
         }
 

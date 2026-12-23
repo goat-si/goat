@@ -14,6 +14,7 @@ import si.goat.mobile.core.rpc.ParsedThreadPage
 import si.goat.mobile.core.rpc.RpcPatience
 import si.goat.mobile.features.bots.LiveGoatBotFullSupport.withRoute
 import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.features.threads.ServerQueueAndHoldStore
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.detail.ThreadLogFactsStore
 import java.util.concurrent.ConcurrentHashMap
@@ -34,6 +35,9 @@ internal class LiveGoatBotThreadPages(
 
     /** The rows that show from this phone's copy, with their line numbers, until the computer sent its newest messages. */
     private val savedSeqsByThread = ConcurrentHashMap<String, Map<String, Long?>>()
+
+    /** Chats whose newest page was older than the live lines and said something else than they did. */
+    private val disputedThreads = ConcurrentHashMap.newKeySet<String>()
 
     /** The computer sent the newest messages of this chat, so what shows is not only the page this phone saved. */
     fun showsNewest(scopedKey: String): Boolean = scopedKey in currentThreads
@@ -77,6 +81,11 @@ internal class LiveGoatBotThreadPages(
             if (arrived) {
                 currentThreads.add(scopedKey)
                 failedThreads.remove(scopedKey)
+                // Asked again, the computer answers with every line this phone had by then. Once settles it.
+                if (disputedThreads.remove(scopedKey)) {
+                    read(route, rawTid, scopedKey, before = MAX_SAFE_WIRE_INTEGER, prependOlder = false)
+                    disputedThreads.remove(scopedKey)
+                }
             } else if (runtime.isDirectlyConnected(transport)) {
                 // Without a connection the chat says that the computer is away.
                 failedThreads.add(scopedKey)
@@ -105,12 +114,17 @@ internal class LiveGoatBotThreadPages(
         val patience = RpcPatience(MAX_WAIT_MS) {
             runtime.clockMs() - (runtime.lastInboundFrameMsByEnv[transport] ?: 0L) <= RECEIVING_WINDOW_MS
         }
+        val newestBefore = runtime.frames.coverage.newest(scopedKey)
+        val endedBefore = runtime.threadFlows[scopedKey]?.value?.runBoundaries.orEmpty().mapNotNullTo(HashSet()) { run -> run.runId.takeIf { run.finishedAtEpochMs != null } }
         val res = withContext(patience) { runtime.performCanonicalRpc(transport, LiveGoatCoreClient.METHOD_READ_PAGE, params, null) }
         if (res !is CoreValueResult.Success) {
             if (prependOlder) hasMoreHistoryByThread[scopedKey] = false
             return false
         }
-        val page = LiveGoatCoreClientProjections.parseThreadPage(res.value).also { LiveGoatBotParityCalls.keepQueue(scopedKey, res.value, prependOlder) }
+        val page = LiveGoatCoreClientProjections.parseThreadPage(res.value)
+        val queuedBefore = queuedIds(scopedKey)
+        LiveGoatBotParityCalls.keepQueue(scopedKey, res.value, prependOlder)
+        if (!prependOlder && runtime.frames.coverage.newest(scopedKey) > page.maxSeq && queuedIds(scopedKey) != queuedBefore) disputedThreads.add(scopedKey)
         val lines = linesOf(res.value)
         val nextOldest = page.oldestSeq
         if (prependOlder) {
@@ -123,16 +137,21 @@ internal class LiveGoatBotThreadPages(
             hasMoreHistoryByThread[scopedKey] = page.hasMore && (nextOldest ?: 0L) > 1L
             if (page.items.isNotEmpty()) saved.saveNewest(route.effectiveEnvId.orEmpty(), rawTid, page.maxSeq, res.value, runtime.clockMs())
         }
-        show(route, rawTid, page, lines, prependOlder, isSaved = false)
+        show(route, rawTid, page, lines, prependOlder, isSaved = false, endedBefore = if (page.maxSeq >= newestBefore) endedBefore else emptySet())
         return true
     }
+
+    private fun queuedIds(scopedKey: String): List<String> = ServerQueueAndHoldStore.serverQueuedFor(scopedKey).map { it.id }
 
     private fun linesOf(raw: String): JSONArray? {
         val root = runCatching { JSONObject(raw) }.getOrNull()
         return root?.optJSONArray("lines") ?: root?.optJSONObject("page")?.optJSONArray("lines")
     }
 
-    private fun show(route: BotTargetRoute, rawTid: String, page: ParsedThreadPage, lines: JSONArray?, prependOlder: Boolean, isSaved: Boolean) {
+    private fun show(
+        route: BotTargetRoute, rawTid: String, page: ParsedThreadPage, lines: JSONArray?, prependOlder: Boolean, isSaved: Boolean,
+        endedBefore: Set<String> = emptySet(),
+    ) {
         val scopedKey = HostScopedThreadId.format(route.effectiveEnvId, rawTid)
         if (lines != null && runtime.frames.threadModels.current(scopedKey).modelId.isEmpty()) {
             for (i in 0 until lines.length()) lines.optJSONObject(i)?.let { runtime.frames.threadModels.line(scopedKey, it) }
@@ -140,14 +159,16 @@ internal class LiveGoatBotThreadPages(
         val cachedMarkers = sessionClearedMarkersByThread[scopedKey]?.let { synchronized(it) { it.toList() } }.orEmpty()
         val isNewest = !prependOlder && !isSaved
         val savedSeqs = savedSeqsByThread[scopedKey].orEmpty()
+        var isDisputed = false
         runtime.threadFlows.getOrPut(scopedKey) { MutableStateFlow(runtime.defaultThreadSnapshot(scopedKey)) }.update { current ->
             val base = current ?: runtime.defaultThreadSnapshot(scopedKey)
             val nowMs = runtime.clockMs()
             val runs = when {
-                isNewest -> LiveGoatBotPageMerge.runs(page, base, runtime.frames.coverage.newest(scopedKey), nowMs)
+                isNewest -> LiveGoatBotPageMerge.runs(page, base, runtime.frames.coverage.newest(scopedKey), endedBefore, nowMs)
                 isSaved -> LiveGoatBotPageMerge.Runs(page.runBoundaries.ifEmpty { base.runBoundaries }, base.isStreaming)
                 else -> LiveGoatBotPageMerge.runsWithOlder(page, base, nowMs)
             }
+            isDisputed = runs.isDisputed
             val newerRows = if (isNewest) LiveGoatBotPageMerge.newerRows(page, base.items, savedSeqs, runs) else emptyList()
             val rows = LiveGoatBotFrameBuilders.mergeThreadPageWithSessionCleared(
                 base.items, page.items, lines, cachedMarkers, prependOlder, nowMs, newerRows,
@@ -162,6 +183,7 @@ internal class LiveGoatBotThreadPages(
             )
         }
         if (isNewest) savedSeqsByThread.remove(scopedKey)
+        if (isDisputed) disputedThreads.add(scopedKey)
     }
 
     private companion object {

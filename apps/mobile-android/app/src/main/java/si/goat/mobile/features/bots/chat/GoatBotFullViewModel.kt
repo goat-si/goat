@@ -40,6 +40,8 @@ class GoatBotFullViewModel(
     private val modelSelectGeneration = AtomicLong(0L)
     private var loadJob: Job? = null
     private var updatesJob: Job? = null
+    private var catchUpJob: Job? = null
+    private var wasAwayWhileBusy = false
     private var autoRecoveryReloads = 0
     private val discardedEntryIds = HashSet<String>()
     private var cachedEntriesRef: List<GoatBotEntry>? = null
@@ -134,44 +136,53 @@ class GoatBotFullViewModel(
     private fun ensureLiveUpdatesStarted() {
         if (updatesJob?.isActive == true) return
         updatesJob = viewModelScope.launch {
-            service.observeUpdates().collect {
-                // Observe without bumping loadGeneration so passive live ticks never discard
-                // in-flight load() or loadOlderHistory() RPCs.
-                var refreshed: M4CResult<GoatBotFullSnapshot>
-                do {
-                    // What was applied meanwhile can lack this update, and this one can lack what was applied.
-                    val observedEpoch = snapshotEpoch.get()
-                    refreshed = service.refreshFromLocalState()
-                } while (observedEpoch != snapshotEpoch.get())
-                val nextSnap = (refreshed as? M4CResult.Success)?.value
-                if (writeMutex.isLocked || loadJob?.isActive == true) {
-                    if (nextSnap != null) edit { it.withConversationOf(nextSnap, isWriting = writeMutex.isLocked) }
-                    return@collect
-                }
-                val current = _uiState.value
-                val prevSnap = current.snapshot
-                val currentlyHealthy = prevSnap != null &&
-                    prevSnap.isOnline &&
-                    prevSnap.availability == GoatBotAvailability.READY &&
-                    !prevSnap.activeThreadId.isNullOrBlank()
-                val becameRecoverable = nextSnap != null &&
-                    nextSnap.isOnline &&
-                    nextSnap.availability == GoatBotAvailability.READY && (
-                        current.loadState is GoatBotLoadState.Failed ||
-                            prevSnap == null ||
-                            !prevSnap.isOnline ||
-                            prevSnap.availability != GoatBotAvailability.READY ||
-                            (prevSnap.activeThreadId.isNullOrBlank() && !nextSnap.activeThreadId.isNullOrBlank())
-                        )
-                if (!currentlyHealthy && becameRecoverable && autoRecoveryReloads < MAX_AUTO_RECOVERY_RELOADS) {
-                    autoRecoveryReloads += 1
-                    loadInternal(isAutoRecovery = true)
-                    return@collect
-                }
-                if (nextSnap != null) {
-                    edit { s -> reconcileBotFilesWithSnapshot(s.copy(loadState = GoatBotLoadState.Loaded(nextSnap)), s.snapshot, nextSnap, explicitReload = false) }
-                }
+            service.observeUpdates().collect { showLiveUpdate() }
+        }
+    }
+
+    private fun isBusy(): Boolean = writeMutex.isLocked || loadJob?.isActive == true
+
+    private suspend fun showLiveUpdate() {
+        // Observe without bumping loadGeneration so passive live ticks never discard
+        // in-flight load() or loadOlderHistory() RPCs.
+        var refreshed: M4CResult<GoatBotFullSnapshot>
+        do {
+            // What was applied meanwhile can lack this update, and this one can lack what was applied.
+            val observedEpoch = snapshotEpoch.get()
+            refreshed = service.refreshFromLocalState()
+        } while (observedEpoch != snapshotEpoch.get())
+        val nextSnap = (refreshed as? M4CResult.Success)?.value ?: return
+        val current = _uiState.value
+        val prevSnap = current.snapshot
+        if (isBusy()) {
+            val isWriting = writeMutex.isLocked
+            if (!nextSnap.isReachable) wasAwayWhileBusy = true
+            edit { it.withConversationOf(nextSnap, isWriting) }
+            if (wasAwayWhileBusy || (isWriting && prevSnap?.isReachable == false && nextSnap.isReachable)) catchUpOnceIdle()
+            return
+        }
+        val becameRecoverable = nextSnap.isReachable && (
+            wasAwayWhileBusy || current.loadState is GoatBotLoadState.Failed || prevSnap == null || !prevSnap.isReachable ||
+                (prevSnap.activeThreadId.isNullOrBlank() && !nextSnap.activeThreadId.isNullOrBlank())
+            )
+        if (becameRecoverable && autoRecoveryReloads < MAX_AUTO_RECOVERY_RELOADS) {
+            wasAwayWhileBusy = false
+            autoRecoveryReloads += 1
+            loadInternal(isAutoRecovery = true)
+            return
+        }
+        edit { s -> reconcileBotFilesWithSnapshot(s.copy(loadState = GoatBotLoadState.Loaded(nextSnap)), s.snapshot, nextSnap, explicitReload = false) }
+    }
+
+    /** A connection that was lost or found during a load or a change is looked at again after it. */
+    private fun catchUpOnceIdle() {
+        if (catchUpJob?.isActive == true) return
+        catchUpJob = viewModelScope.launch {
+            while (isBusy()) {
+                loadJob?.join()
+                writeMutex.withLock { }
             }
+            showLiveUpdate()
         }
     }
 
