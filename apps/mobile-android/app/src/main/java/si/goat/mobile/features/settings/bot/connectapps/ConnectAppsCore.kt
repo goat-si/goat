@@ -20,6 +20,9 @@ internal class ConnectAppsCore private constructor(private val data: JSONObject?
         it.getString("state") == "needs_reauth" || (hasAccounts && it.optString("stateReason") == "sign_in_required")
     } == true
 
+    /** The computer's check failed. After a first sign-in the setup state does not say so. */
+    fun hasFailed(connectorId: String): Boolean = items["app:$connectorId"]?.getString("state") == "failed"
+
     /** Null when the computer is too old to rule. */
     val aiTransfer: HostAiTransfer? get() = ruling("googleAiTransfer")
 

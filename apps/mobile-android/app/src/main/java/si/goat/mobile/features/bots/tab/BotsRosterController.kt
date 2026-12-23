@@ -10,13 +10,13 @@ import si.goat.mobile.features.bots.RosterSections
 class BotsRosterController(storage: FleetKeyValueStore) {
     private val pins = BotPinnedStore(storage)
 
-    /** The last layout. The screen asks again for every frame it draws. */
+    /** The last layout. The screen asks again for every new answer or face, and those move no bot. */
     private var latest: Pair<List<Any?>, RosterSections>? = null
 
     fun sections(computer: String, entries: List<BotRosterEntry>, showAll: Boolean = false): RosterSections {
         val pinned = pins.get(computer)
-        val asked = listOf(entries, pinned, showAll)
-        return latest?.takeIf { it.first == asked }?.second ?: BotRosterCore.sections(entries, pinned, showAll).also { latest = asked to it }
+        val asked = listOf(entries.map { listOf(it.id, it.name, it.isMain, it.hidden) }, pinned, showAll)
+        return latest?.takeIf { it.first == asked }?.second?.showing(entries) ?: BotRosterCore.sections(entries, pinned, showAll).also { latest = asked to it }
     }
 
     fun pin(computer: String, entries: List<BotRosterEntry>, botId: String) = change(computer, entries, botId, pinned = true)

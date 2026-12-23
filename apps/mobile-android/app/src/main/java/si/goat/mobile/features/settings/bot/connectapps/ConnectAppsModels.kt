@@ -51,9 +51,10 @@ internal data class InstalledApp(
     val googleWorkspace: Boolean = false,
     val surfaceHash: String = "",
     val accounts: List<ConnectorAccount> = emptyList(),
-    /** [ConnectAppsCore.needsReauth] and [ConnectAppsCore.isSignedOut]. */
+    /** [ConnectAppsCore.needsReauth], [ConnectAppsCore.isSignedOut] and [ConnectAppsCore.hasFailed]. */
     val needsReauth: Boolean = false,
     val signedOut: Boolean = false,
+    val failed: Boolean = false,
 )
 
 internal data class AppChannel(val platform: String, val name: String, val connected: Boolean)

@@ -71,7 +71,7 @@ internal object BotRosterCore {
 
     private fun cardJson(card: ThreadSummary): JSONObject {
         // A chat whose workspace could not be made waits in the queue and does no work.
-        val failed = card.face?.status == ThreadFaceFacts.FAILED
+        val failed = card.face?.status == ThreadFaceFacts.FAILED && card.activeRunStartedAtMs == null
         return JSONObject().put("threadId", card.id.substringAfterLast("::")).put("botId", card.botId.orEmpty()).put("isArchived", card.isArchived)
             .put("isRunning", card.isRunning && !failed).put("needsAttention", card.needsAttention).put("openAsks", card.unreadCount)
             .put("activeRunStartedAtMs", card.activeRunStartedAtMs).put("lastMessagePreview", card.lastMessagePreview)

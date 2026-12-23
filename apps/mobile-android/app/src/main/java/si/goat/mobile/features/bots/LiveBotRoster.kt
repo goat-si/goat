@@ -191,10 +191,13 @@ internal class LiveBotRoster(
         val cards = ws.threads.filter { it.environmentId == effectiveEnvId && (it.botId != null || it.id in chats) }
         val cardById = cards.associateBy { it.id }
         val workers = workersBySession(ws.threads, sessionByBotId.values.toSet())
-        val entries = rowsOf(effectiveEnvId, profiles.toList(), cards).map { row ->
-            val session = sessionByBotId.getValue(row.botId)
+        // The core trims ids.
+        val profileById = profiles.associateBy { it.entry.id.trim() }
+        val entries = rowsOf(effectiveEnvId, profiles.toList(), cards).mapNotNull { row ->
+            val entry = profileById[row.botId]?.entry ?: return@mapNotNull null
+            val session = sessionByBotId.getValue(entry.id)
             val card = cardById[session]
-            state.profiles.getValue(row.botId).entry.copy(
+            entry.copy(
                 hasSession = true,
                 sessionArchived = row.sessionArchived,
                 // The core counts a request of another chat as waiting too. The line under the name says how many of those there are.

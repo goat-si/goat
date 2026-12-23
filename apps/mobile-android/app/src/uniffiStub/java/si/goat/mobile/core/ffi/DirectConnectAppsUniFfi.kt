@@ -63,7 +63,7 @@ internal object DirectConnectAppsUniFfi {
             setup == "disabled" -> out("not_connected", false)
             setup == "expired" -> out("needs_reauth", true, "session_expired")
             setup == "needs_reconsent" || health == "needs_reconsent" -> if (allOut) signedOut else out("needs_reconsent", true)
-            connector.optBoolean("enabled") && setup in setOf("auth_in_progress", "verifying", "draft", "installing") -> out("connecting", false)
+            connector.optBoolean("enabled") && (setup in setOf("auth_in_progress", "verifying") || (hasSignIn && setup in setOf("draft", "installing"))) -> out("connecting", false)
             hasSignIn && (asks || allOut) -> signedOut
             else -> out(
                 if (!connector.optBoolean("enabled")) "not_connected" else if (hasFailed) "failed" else if (setup == "connected" && health == "healthy") "connected" else "not_connected",

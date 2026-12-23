@@ -737,6 +737,21 @@ class ConnectAppsControllerTest {
     }
 
     @Test
+    fun aSignInEndsWhenItsAccountIsBackAlthoughAnotherOneIsNot() = runTest {
+        fun notion(vararg signedOut: Boolean) = Wire.connector("notion", "connected") {
+            put("accounts", JSONArray(signedOut.mapIndexed { index, out -> Wire.account("a$index", "Account $index", needsSignIn = out, isDefault = index == 0) }))
+        }
+        val controller = controller(notion(false, true, true))
+        press(controller, "notion")
+        source.snapshots["m1"] = Wire.snapshot(notion(false, false, true))
+        controller.resumed()
+        runCurrent()
+        assertEquals("The next account can sign in", ConnectAppState.CONNECTED to ConnectAppAction.SIGN_IN_AGAIN, controller.app("notion").let { it.state to it.action })
+        press(controller, "notion")
+        assertEquals(listOf<String?>("a1", "a2"), source.accounts)
+    }
+
+    @Test
     fun approvalAndChangedAbilitiesAreDecidedWithWhatWasShown() = runTest {
         val controller = controller(Wire.connector("figma", "needs_reconsent", "needs_reconsent")) {
             put("pendingApprovals", JSONArray().put(JSONObject().put("kind", "install_preview").put("approvalId", "a1").put("approvalHash", "h1").put("connectorId", "notion")))

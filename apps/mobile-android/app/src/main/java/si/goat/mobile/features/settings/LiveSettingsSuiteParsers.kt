@@ -462,6 +462,7 @@ internal object LiveSettingsSuiteParsers {
                 surfaceHash = c.optNullableString("surfaceHash").orEmpty(),
                 accounts = accounts,
                 needsReauth = core.needsReauth(id),
+                failed = core.hasFailed(id),
                 signedOut = core.isSignedOut(id, hasAccounts = accounts.isNotEmpty()),
             )
         },
