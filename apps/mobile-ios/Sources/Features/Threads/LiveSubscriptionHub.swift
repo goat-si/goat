@@ -199,6 +199,9 @@ final class LiveSubscriptionHub: @unchecked Sendable {
         let environmentID: String
         let subID: String
         let acceptedFrameTypes: Set<String>
+        /// The socket this subscription was sent on, and the frame that opens it again on the next one.
+        var socketID: String?
+        let subscribeFrame: String?
         let onFrame: @Sendable (_ environmentID: String, _ frameType: String, _ root: [String: Any], _ rawJSON: String) -> Void
     }
 
@@ -325,6 +328,7 @@ final class LiveSubscriptionHub: @unchecked Sendable {
         root: [String: Any],
         environmentID: String
     ) {
+        LiveThreadTurnControlStore.shared.ingest(frameType: frameType, root: root, environmentID: environmentID, client: client)
         switch frameType {
         case "thread_caught_up":
             client.frames.botSettings.runtimeStore.handleFrame(frameType, root: root, environmentID: environmentID)
@@ -356,19 +360,40 @@ final class LiveSubscriptionHub: @unchecked Sendable {
         environmentID: String,
         subID: String,
         acceptedFrameTypes: Set<String>,
+        socketID: String? = nil,
+        subscribeFrame: String? = nil,
         onFrame: @escaping @Sendable (_ environmentID: String, _ frameType: String, _ root: [String: Any], _ rawJSON: String) -> Void
     ) {
         ensureHookInstalled(for: client)
         let entry = Entry(
             clientID: ObjectIdentifier(client), client: client, environmentID: environmentID,
-            subID: subID, acceptedFrameTypes: acceptedFrameTypes, onFrame: onFrame
+            subID: subID, acceptedFrameTypes: acceptedFrameTypes, socketID: socketID, subscribeFrame: subscribeFrame, onFrame: onFrame
         )
         lock.withLock { entriesBySubID[subID] = entry }
     }
 
     @discardableResult
-    func unregister(subID: String) -> Bool {
-        lock.withLock { entriesBySubID.removeValue(forKey: subID) != nil }
+    func unregister(subID: String) -> Entry? {
+        lock.withLock { entriesBySubID.removeValue(forKey: subID) }
+    }
+
+    /// Opens the machine's live subscriptions again on the socket that replaced theirs. The host dropped them with the old one,
+    /// so an open Git or pull request screen would otherwise stop updating.
+    func moveSubscriptions(of client: LiveGoatCoreClient, environmentID: String, to socketID: String) {
+        let moved: [(subID: String, frame: String)] = lock.withLock {
+            entriesBySubID.values.compactMap { entry in
+                guard entry.client === client, entry.environmentID == environmentID, let frame = entry.subscribeFrame,
+                      entry.socketID != socketID else { return nil }
+                entriesBySubID[entry.subID]?.socketID = socketID
+                return (entry.subID, frame)
+            }
+        }
+        for item in moved {
+            do { try client.bridge.sendRawText(socketID: socketID, text: item.frame) } catch {
+                GoatCoreLog.warning("resubscribe failed env=\(environmentID) sub=\(item.subID): \(error)")
+                lock.withLock { entriesBySubID[item.subID]?.socketID = nil }
+            }
+        }
     }
 
     func bumpArtifactEpoch(for client: LiveGoatCoreClient, environmentID: String) -> UInt64 {
@@ -421,6 +446,9 @@ final class LiveSubscriptionHub: @unchecked Sendable {
 }
 
 extension LiveGoatCoreClient {
+    /// The thread list opens these again itself, attention from the last event it saw.
+    static let resumingSubscriptions: Set<String> = ["subscribe_thread_groups", "subscribe_attention"]
+
     func openLiveSubscriptionStream<Event: Sendable>(
         environmentID: String,
         subscribeType: String,
@@ -434,26 +462,28 @@ extension LiveGoatCoreClient {
                 continuation.finish(); return
             }
             let subID = "\(subIDPrefix)-\(UUID().uuidString.lowercased())"
-            LiveSubscriptionHub.shared.register(
-                client: self, environmentID: environmentID, subID: subID, acceptedFrameTypes: acceptedFrameTypes
-            ) { envID, frameType, root, rawJSON in
-                if let event = decode(envID, subID, frameType, root, rawJSON) { continuation.yield(event) }
-            }
             var frame = extraFields
             frame["type"] = subscribeType
             frame["subId"] = subID
+            let subscribeFrame = LiveGoatCoreClientProjections.encodeJSON(frame)
+            LiveSubscriptionHub.shared.register(
+                client: self, environmentID: environmentID, subID: subID, acceptedFrameTypes: acceptedFrameTypes,
+                socketID: socketID, subscribeFrame: Self.resumingSubscriptions.contains(subscribeType) ? nil : subscribeFrame
+            ) { envID, frameType, root, rawJSON in
+                if let event = decode(envID, subID, frameType, root, rawJSON) { continuation.yield(event) }
+            }
             do {
-                try self.bridge.sendRawText(socketID: socketID, text: LiveGoatCoreClientProjections.encodeJSON(frame))
+                try self.bridge.sendRawText(socketID: socketID, text: subscribeFrame)
             } catch {
                 LiveSubscriptionHub.shared.unregister(subID: subID)
                 continuation.finish()
                 return
             }
             continuation.onTermination = { [weak self] _ in
-                guard LiveSubscriptionHub.shared.unregister(subID: subID), let self else { return }
-                guard self.lock.withLock({ self.socketIDByEnv[environmentID] }) == socketID else { return }
+                guard let entry = LiveSubscriptionHub.shared.unregister(subID: subID), let self else { return }
+                guard let current = entry.socketID, self.lock.withLock({ self.socketIDByEnv[environmentID] }) == current else { return }
                 let unsub: [String: Any] = ["type": "unsubscribe", "subId": subID]
-                try? self.bridge.sendRawText(socketID: socketID, text: LiveGoatCoreClientProjections.encodeJSON(unsub))
+                try? self.bridge.sendRawText(socketID: current, text: LiveGoatCoreClientProjections.encodeJSON(unsub))
             }
         }
     }

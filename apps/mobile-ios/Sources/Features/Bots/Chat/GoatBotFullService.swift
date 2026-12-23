@@ -9,6 +9,12 @@ public protocol GoatBotFullServicing: Sendable {
     /// Live feed operations for one chat. Ending the consumer (task cancellation) terminates the stream.
     func chatEvents(botID: String, chatID: String) -> AsyncThrowingStream<GoatBotStreamEvent, any Error>
     func send(botID: String, chatID: String, text: String, attachments: [ComposerAttachmentItem], clientKey: String) async throws
+    /// `mode` is the wire word for how the message joins a running turn: followup, steer or collect.
+    func send(botID: String, chatID: String, text: String, attachments: [ComposerAttachmentItem], clientKey: String, mode: String?) async throws
+    /// Whether a message for this chat could go out now.
+    func canReach(botID: String, chatID: String) async -> Bool
+    /// Moves a message the host has queued into the running turn.
+    func steerQueued(botID: String, chatID: String, inputID: String) async throws
     func cancelQueued(botID: String, chatID: String, inputID: String) async throws
     func stopTurn(botID: String, chatID: String) async throws
     func resetSession(botID: String, chatID: String) async throws
@@ -19,6 +25,7 @@ public protocol GoatBotFullServicing: Sendable {
     func markChatRead(botID: String, chatID: String, visitedAt: Date?) async throws
     func openChat(botID: String) async throws -> GoatBotChat
     func closeChat(botID: String, chatID: String) async throws
+    func reopenChat(botID: String, chatID: String) async throws -> GoatBotChat
     func dismissBriefing(botID: String, briefingID: String) async throws
     func snoozeBriefingItem(botID: String, briefingID: String, causeKey: String, duration: GoatBotSnoozeDuration) async throws
     func muteBriefingItem(botID: String, briefingID: String, causeKey: String) async throws
@@ -40,10 +47,20 @@ public protocol GoatBotFullServicing: Sendable {
 }
 
 public extension GoatBotFullServicing {
+    func send(botID: String, chatID: String, text: String, attachments: [ComposerAttachmentItem], clientKey: String, mode: String?) async throws {
+        try await send(botID: botID, chatID: chatID, text: text, attachments: attachments, clientKey: clientKey)
+    }
+    func canReach(botID: String, chatID: String) async -> Bool { true }
+    func steerQueued(botID: String, chatID: String, inputID: String) async throws {
+        throw GoatCoreError.coreBindingNotAttached(operation: "steerQueued")
+    }
     func cancelQueued(botID: String, chatID: String, inputID: String) async throws {
         throw GoatCoreError.coreBindingNotAttached(operation: "cancelQueued")
     }
     func isRosterSyncing(machineID: String?) async -> Bool { false }
+    func reopenChat(botID: String, chatID: String) async throws -> GoatBotChat {
+        throw GoatCoreError.coreBindingNotAttached(operation: "reopenChat")
+    }
     func loadOlderChat(botID: String, chatID: String, before: UInt64) async throws -> GoatBotChatSnapshot {
         GoatBotChatSnapshot(botID: botID, chatID: chatID, rows: [], hasMoreHistory: false, oldestSeq: nil)
     }

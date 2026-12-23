@@ -34,7 +34,7 @@ final class ThreadsPassTwelveTests: XCTestCase {
     /// (`thread-list-v2-priority-header.tsx:75-88`).
     func testThePriorityMenuListsBothActionsAndDisablesTheIdleOne() {
         typealias Entry = ThreadListPriorityMenu.Entry
-        XCTAssertEqual(ThreadListPriorityMenu.entries(canMarkAllRead: false, canClearRead: false), [
+        XCTAssertEqual(ThreadListPriorityMenu.entries(canMarkAllRead: false, canClearRead: false, locale: Locale(identifier: "en")), [
             Entry(id: "mark-all-read", title: "Mark all as read", systemImage: "envelope.open", disabled: true),
             Entry(id: "clear-read", title: "Clear read threads", systemImage: "checkmark", disabled: true),
         ])

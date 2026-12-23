@@ -81,7 +81,7 @@ pub(super) fn wait_for_function_request(
     if is_blocked_cookie_evaluate_expression(parsed.expression.as_str()) {
         return Err(refused(
             "redaction_refused",
-            "waitForFunction cannot read or modify browser cookies, storage, or credential APIs (document.cookie / cookieStore / localStorage / sessionStorage); nothing was sent.",
+            "waitForFunction cannot read or modify browser cookies, storage, or credential APIs (document.cookie / cookieStore / localStorage / sessionStorage), open connections (fetch / XMLHttpRequest / WebSocket: use tab.fetch(url) to read one), list a window's or document's properties, run text as code, or create script elements or elements with a computed tag name; nothing was sent.",
             refusal_step("redaction_refused"),
         ));
     }
@@ -212,7 +212,7 @@ pub(super) fn route_pattern_host(pattern: &str) -> Option<String> {
 }
 
 /// A route on a literal IdP or payment host (or any parent domain of one) is never installed.
-pub(super) fn route_host_blocked(pattern: &str) -> bool {
+pub(crate) fn route_host_blocked(pattern: &str) -> bool {
     route_pattern_host(pattern).is_some_and(|host| {
         goat2_host_secrets::blocked_hosts::evaluate_passkey_rp_id(&host).is_blocked()
     })

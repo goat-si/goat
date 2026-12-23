@@ -143,6 +143,23 @@ async fn deadline_uses_fold_time_survives_restart_and_rechecks_snoozes() {
     assert_eq!(reopened.list_briefings(10).expect("resolved").len(), 1);
 }
 
+/// Requests that were already old when proactive was first turned on stay quiet on every scan.
+#[tokio::test]
+async fn proactive_reminders_skip_requests_older_than_the_first_day() {
+    for (age_h, reminds) in [(30, false), (3, true)] {
+        let now = now_ms();
+        let (_dir, host, _, store) = fixture(now - age_h * 3_600_000);
+        let mut deadlines = super::unanswered::Deadlines::default();
+        for scan in ["first", "after a settings change"] {
+            deadlines.set_floor(now);
+            deadlines.reset(&host, now);
+            deadlines.tick(&host, &store, || now).await;
+            let sent = store.list_briefings(10).unwrap().len();
+            assert_eq!(sent == 1, reminds, "{age_h} h, {scan}");
+        }
+    }
+}
+
 fn resolve(host: &Host, id: &ThreadId) {
     let resolved = serde_json::from_value(json!({"requestId":"request-one","outcome":"cancel"}))
         .expect("resolution");

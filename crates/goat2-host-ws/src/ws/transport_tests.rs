@@ -642,7 +642,7 @@ async fn terminal_ws_binary_streams_t1_frames_and_rejects_inbound_t1() {
     assert_eq!(received, payload);
 
     // 3. Inbound client T1 frame is rejected fail-closed with 1002 (host-to-client only).
-    let client_t1 = encode_terminal_output("sub-t1", &info.address, 1, 1, false, false, b"x")
+    let client_t1 = encode_terminal_output("sub-t1", &info.address, 1, 1, None, false, false, b"x")
         .expect("t1 frame");
     ws.send(ClientMessage::Binary(client_t1.into()))
         .await
@@ -665,4 +665,98 @@ async fn terminal_ws_binary_streams_t1_frames_and_rejects_inbound_t1() {
         sb_reply["granted"],
         json!(["codec/schema-binary-v1", "flow/credit-window-v1"])
     );
+}
+
+/// `client_ping` is answered with its own id and clock, and with `terminal_seq/1` every output of an attach
+/// comes before its `terminal_exited` and below `finalSeq`. A client that did not offer it sees neither field.
+#[cfg(unix)]
+#[tokio::test]
+async fn pings_are_answered_and_the_last_output_comes_before_the_numbered_end() {
+    use crate::terminal::ws::binary::{TERMINAL_WS_BINARY_CAP, decode_terminal_output};
+    use goat2_contracts::{CLIENT_PING_CAP, TERMINAL_SEQ_CAP};
+
+    let core = crate::terminal::fake_core::FakeCore::start(vec![]).await;
+    let terminal_home = tempfile::tempdir().unwrap();
+    let service = Arc::new(crate::terminal::TerminalService::new(
+        crate::terminal::TerminalConfig {
+            data_dir: terminal_home.path().to_path_buf(),
+            socket: core.socket.clone(),
+            hc_program: None,
+            history_lines: 1_000,
+            history_bytes: 1 << 20,
+        },
+    ));
+    let offers: [&[&str]; 3] = [
+        &[TERMINAL_WS_BINARY_CAP],
+        &[CLIENT_PING_CAP, TERMINAL_SEQ_CAP],
+        &[TERMINAL_WS_BINARY_CAP, CLIENT_PING_CAP, TERMINAL_SEQ_CAP],
+    ];
+    let (_dir, url) = serve_with(Some(service.clone()), false).await;
+    for offer in offers {
+        let numbered = offer.contains(&TERMINAL_SEQ_CAP);
+        let info = service.open("t", "/work", vec![], 80, 24).await.unwrap();
+        let mut ws = connect(&url).await;
+        assert_eq!(negotiate(&mut ws, offer).await["granted"], json!(offer));
+        if numbered {
+            write(
+                &mut ws,
+                json!({"type": "client_ping", "id": 7, "clientTsMs": 1_234}),
+            )
+            .await;
+            let pong = text_until(&mut ws, |f| f["type"] == "client_pong").await;
+            assert_eq!(
+                (&pong["id"], &pong["clientTsMs"]),
+                (&json!(7), &json!(1_234))
+            );
+            assert!(pong["hostTsMs"].as_u64().unwrap() > 1_600_000_000_000);
+        }
+        write(
+            &mut ws,
+            json!({"type": "subscribe_terminal", "subId": "s", "terminalId": info.address, "cols": 80, "rows": 24}),
+        )
+        .await;
+
+        let (mut output, mut seqs, mut finished) = (String::new(), Vec::new(), false);
+        let end = loop {
+            match next(&mut ws, Duration::from_secs(5))
+                .await
+                .expect("a terminal frame")
+            {
+                ClientMessage::Binary(bytes) => {
+                    let frame = decode_terminal_output(&bytes).unwrap();
+                    output.push_str(&String::from_utf8_lossy(&frame.data));
+                    seqs.push(frame.seq);
+                }
+                ClientMessage::Text(text) => {
+                    let value: Value = serde_json::from_str(&text).unwrap();
+                    match value["type"].as_str() {
+                        Some("terminal_output") => {
+                            output.push_str(value["data"].as_str().unwrap());
+                            seqs.push(value.get("seq").map(|seq| seq.as_u64().unwrap()));
+                        }
+                        Some("terminal_exited") => break value,
+                        _ => {}
+                    }
+                }
+                other => panic!("unexpected {other:?}"),
+            }
+            if !finished && output.contains("PAINT") {
+                finished = true;
+                for part in ["one ", "two ", "last words"] {
+                    core.emit(&info.address, part.as_bytes());
+                }
+                core.finish(&info.address, "exited", Some(0));
+                core.close_streams(&info.address, json!({"reason": "exited", "exit_code": 0}));
+            }
+        };
+        assert!(output.ends_with("one two last words"), "{output:?}");
+        if numbered {
+            let seqs: Vec<u64> = seqs.into_iter().map(|seq| seq.expect("numbered")).collect();
+            assert!(seqs.is_sorted(), "{seqs:?}");
+            assert!(*seqs.last().unwrap() < end["finalSeq"].as_u64().unwrap());
+        } else {
+            assert!(seqs.iter().all(Option::is_none));
+            assert!(end.get("finalSeq").is_none());
+        }
+    }
 }

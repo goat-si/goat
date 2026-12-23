@@ -12,8 +12,7 @@ extension LiveGoatCoreClient {
     public func loadSettingsBotModels(environmentID: String) async throws -> SettingsBotModelsSnapshot {
         let envID = try requireConnectedBotSettingsEnvironment(environmentID)
         let rawBots = try await fetchRawBotProfiles(environmentID: envID)
-        let mainBot = rawBots.first(where: { ($0["role"] as? String)?.lowercased() == "main" }) ?? rawBots.first
-        guard let mainBot,
+        guard let mainBot = Self.mainBot(rawBots),
               let botID = LiveGoatCoreClientBotSettingsStore.nonEmpty(mainBot["botId"]) else {
             GoatCoreLog.warning("BotSettings loadSettingsBotModels failed env=\(envID) reason=no_main_bot_profile rawCount=\(rawBots.count)")
             throw GoatCoreError.rpcFailure(message: "No GOAT Bot profile found on this computer.")
@@ -40,6 +39,9 @@ extension LiveGoatCoreClient {
 
         let connected = botSettingsMachineSnapshot().statuses[envID] == .online
         let latestSnap = frames.botSettings.snapshot(for: envID)
+        // Fast replies travel in the row's two routing words: "reception" is on, "session" is off.
+        let fastReplies = frames.botSettings.botWork.keepsFastReplies(environmentID: envID)
+            ? Self.fastRepliesOn(mainBot["fastRouting"]) : nil
         return SettingsBotModelsSnapshot(
             environmentID: envID,
             botID: botID,
@@ -49,9 +51,10 @@ extension LiveGoatCoreClient {
             choices: choices,
             backupsSupported: latestSnap.supportsBotModelPolicy,
             fallbacks: fallbacks,
-            sessionRouting: nil,
+            sessionRouting: fastReplies.map { $0 ? "reception" : "session" },
             autoPlacement: nil,
-            settingsWritable: latestSnap.canWriteSettings(connected: connected)
+            // The one routing row saves with update_bot, which needs operate.
+            settingsWritable: latestSnap.canOperate(connected: connected)
         )
     }
 
@@ -120,12 +123,46 @@ extension LiveGoatCoreClient {
     }
 
     public func setSettingsBotRouting(environmentID: String, update: SettingsBotRoutingUpdate) async throws {
-        _ = try requireWritableBotSettingsEnvironment(
+        let envID = try requireOperableBotSettingsEnvironment(
             environmentID,
             message: "Permission required to change bot routing settings."
         )
-        // GOAT 2 closed `update_settings` schema does not define v1 `goatBotSessionRouting` / `channelAutoPlacement`.
-        throw GoatCoreError.rpcFailure(message: "This host does not support legacy bot routing settings.")
+        // GOAT 2 has no v1 `channelAutoPlacement`, and an older host drops `fastRouting`.
+        guard case .sessionRouting(let routing) = update,
+              frames.botSettings.botWork.keepsFastReplies(environmentID: envID) else {
+            throw GoatCoreError.rpcFailure(message: "This host does not support legacy bot routing settings.")
+        }
+        let profiles = try await fetchRawBotProfiles(environmentID: envID)
+        guard let mainBot = Self.mainBot(profiles),
+              let botID = LiveGoatCoreClientBotSettingsStore.nonEmpty(mainBot["botId"]) else {
+            throw GoatCoreError.rpcFailure(message: "No GOAT Bot profile found on this computer.")
+        }
+        let raw = try await performCanonicalRPC(
+            environmentID: envID,
+            method: "update_bot",
+            paramsJSON: LiveGoatCoreClientProjections.encodeJSON([
+                "botId": botID,
+                "fastRouting": Self.fastRouting(mainBot["fastRouting"], isOn: routing != "session"),
+            ]),
+            clientRequestID: UUID().uuidString
+        )
+        if let bot = LiveGoatCoreClientProjections.parseJSONObject(raw)?["bot"] as? [String: Any] {
+            frames.botSettings.upsertBotProfileObject(environmentID: envID, botObject: bot)
+        }
+    }
+
+    /// The settings show and save the same bot.
+    private static func mainBot(_ profiles: [[String: Any]]) -> [String: Any]? {
+        profiles.first { ($0["role"] as? String)?.lowercased() == "main" } ?? profiles.first
+    }
+
+    static func fastRepliesOn(_ saved: Any?) -> Bool { ((saved as? [String: Any])?["enabled"] as? Bool) ?? false }
+
+    /// The host replaces the whole setting, so the chosen fast model and the effort choice go along unchanged.
+    static func fastRouting(_ saved: Any?, isOn: Bool) -> [String: Any] {
+        var routing = (saved as? [String: Any]) ?? [:]
+        routing["enabled"] = isOn
+        return routing
     }
 
     // MARK: - Proactive Bot (`proactive_action` + `update_settings.proactiveBot`)
@@ -137,8 +174,16 @@ extension LiveGoatCoreClient {
         }
         let connected = state.statuses[environmentID] == .online
         let computer = botSettingsDisplayName(for: environmentID, record: rec)
+        if connected, frames.botSettings.snapshot(for: environmentID).proactiveSettings == nil {
+            _ = await frames.botSettings.waitForSettings(
+                environmentID: environmentID,
+                timeoutNanoseconds: 1_500_000_000,
+                isStillConnected: { [weak self] in
+                    self?.botSettingsMachineSnapshot().statuses[environmentID] == .online
+                }
+            )
+        }
         let envSnap = frames.botSettings.snapshot(for: environmentID)
-        let settings = envSnap.proactiveSettings ?? LiveGoatCoreClientBotSettingsStore.defaultProactiveSettings()
         var discordConfigured = envSnap.proactiveDiscordConfigured ?? false
         var audit: [SettingsBotProactiveAudit] = []
 
@@ -175,8 +220,9 @@ extension LiveGoatCoreClient {
             canWrite: latestSnap.canWriteSettings(connected: finalConnected),
             canOperate: latestSnap.canOperate(connected: finalConnected),
             discordTokenConfigured: discordConfigured,
-            settings: settings,
-            audit: audit
+            settings: latestSnap.proactiveSettings ?? LiveGoatCoreClientBotSettingsStore.defaultProactiveSettings(),
+            audit: audit,
+            settingsLoaded: latestSnap.proactiveSettings != nil
         )
     }
 
@@ -188,6 +234,12 @@ extension LiveGoatCoreClient {
             environmentID,
             message: "Permission required to save proactive settings."
         )
+        // The host replaces the whole object, so nothing is sent before its own values have arrived.
+        guard let current = frames.botSettings.snapshot(for: envID).proactiveSettings else {
+            throw GoatCoreError.rpcFailure(message: "Couldn't load Proactive Bot settings. Try again.")
+        }
+        var settings = settings
+        settings.deliveryMode = current.deliveryMode
         _ = try await performCanonicalRPC(
             environmentID: envID,
             method: "update_settings",
@@ -574,7 +626,7 @@ extension LiveGoatCoreClient {
         }
     }
 
-    private static func encodeModelSelection(_ selection: SettingsBotModelChoice) -> [String: Any] {
+    static func encodeModelSelection(_ selection: SettingsBotModelChoice) -> [String: Any] {
         var obj: [String: Any] = [
             "instanceId": selection.instanceID,
             "model": selection.model,

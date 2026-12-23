@@ -50,7 +50,9 @@ import si.goat.mobile.designsystem.components.GoatProviderGlyph
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.designsystem.theme.hairline
-import si.goat.mobile.features.settings.SettingsSuiteLoadState
+import si.goat.mobile.features.settings.SettingsRoute
+import si.goat.mobile.features.settings.localizedSettingsText
+import si.goat.mobile.features.settings.snapshotFor
 import si.goat.mobile.features.settings.SettingsSuiteUiState
 import si.goat.mobile.features.settings.SettingsSuiteViewModel
 
@@ -76,9 +78,9 @@ internal fun SettingsProviderAccountsScreen(
             modifier = modifier.fillMaxSize().padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Text("Provider accounts unavailable", style = MaterialTheme.typography.titleMedium, color = colors.foreground)
+            Text(localizedSettingsText("Provider accounts unavailable"), style = MaterialTheme.typography.titleMedium, color = colors.foreground)
             Text(
-                "Connect a paired machine to view or manage provider sign-in.",
+                localizedSettingsText("Connect a paired machine to view or manage provider sign-in."),
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.foregroundMuted,
             )
@@ -90,7 +92,7 @@ internal fun SettingsProviderAccountsScreen(
     DisposableEffect(controller) { onDispose { controller.clearAllDrafts() } }
 
     val authState by controller.uiState.collectAsStateWithLifecycle()
-    val snapshot = (suiteState.loadState as? SettingsSuiteLoadState.Loaded)?.snapshot
+    val snapshot = suiteState.snapshotFor(SettingsRoute.PROVIDER_ACCOUNTS)
     val selectedIds = suiteState.effectiveScope.selectedEnvironmentIds
     val connectedEnvIds = remember(snapshot, selectedIds, routeEnvironmentId, authState.environments) {
         val fromSuite = snapshot?.environments
@@ -111,8 +113,8 @@ internal fun SettingsProviderAccountsScreen(
             modifier = modifier.fillMaxSize().padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Text("No connected environment", style = MaterialTheme.typography.titleMedium, color = colors.foreground)
-            Text("Select a connected environment.", style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
+            Text(localizedSettingsText("No connected environment"), style = MaterialTheme.typography.titleMedium, color = colors.foreground)
+            Text(localizedSettingsText("Select a connected environment."), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
         }
         return
     }
@@ -141,10 +143,10 @@ internal fun SettingsProviderAccountsScreen(
         AlertDialog(
             onDismissRequest = controller::cancelSignOut,
             containerColor = colors.card,
-            title = { Text("Sign out of ${target.displayName}?", style = MaterialTheme.typography.titleLarge, color = colors.foreground) },
+            title = { Text(localizedSettingsText("Sign out of ${target.displayName}?"), style = MaterialTheme.typography.titleLarge, color = colors.foreground) },
             text = {
                 Text(
-                    "Running threads sharing this sign-in on ${target.environmentLabel} will stop. Thread history is kept.",
+                    localizedSettingsText("Running threads sharing this sign-in on ${target.environmentLabel} will stop. Thread history is kept."),
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.foregroundMuted,
                 )
@@ -154,7 +156,7 @@ internal fun SettingsProviderAccountsScreen(
                     onClick = controller::cancelSignOut,
                     modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
                 ) {
-                    Text("Cancel", color = colors.foregroundMuted)
+                    Text(localizedSettingsText("Cancel"), color = colors.foregroundMuted)
                 }
             },
             confirmButton = {
@@ -162,7 +164,7 @@ internal fun SettingsProviderAccountsScreen(
                     onClick = controller::confirmSignOut,
                     modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
                 ) {
-                    Text("Sign out", color = colors.danger)
+                    Text(localizedSettingsText("Sign out"), color = colors.danger)
                 }
             },
         )
@@ -202,9 +204,9 @@ private fun ProviderEnvironmentSection(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Text("Limited permissions", style = MaterialTheme.typography.titleSmall, color = colors.foreground)
+                        Text(localizedSettingsText("Limited permissions"), style = MaterialTheme.typography.titleSmall, color = colors.foreground)
                         Text(
-                            "This session can view $environmentLabel's providers, but sign-in and sign-out require GOAT on desktop.",
+                            localizedSettingsText("This session can view $environmentLabel's providers, but sign-in and sign-out require GOAT on desktop."),
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.foregroundMuted,
                         )
@@ -213,7 +215,7 @@ private fun ProviderEnvironmentSection(
                 }
                 if (providers.isEmpty()) {
                     Text(
-                        text = "Other providers can be configured in web or desktop Settings.",
+                        text = localizedSettingsText("Other providers can be configured in web or desktop Settings."),
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.foregroundMuted,
                         modifier = Modifier.padding(16.dp),
@@ -234,7 +236,7 @@ private fun ProviderEnvironmentSection(
                 if (!envError.isNullOrBlank()) {
                     HorizontalDivider(thickness = 0.5.dp, color = colors.hairline)
                     Text(
-                        text = envError,
+                        text = localizedSettingsText(envError),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.danger,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
@@ -254,12 +256,12 @@ private fun ProviderEnvironmentSection(
                 ) {
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
-                            text = if (refreshing) "Refreshing providers…" else "Refresh providers",
+                            text = localizedSettingsText(if (refreshing) "Refreshing providers…" else "Refresh providers"),
                             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                             color = colors.foreground,
                         )
                         Text(
-                            text = "Re-check signed-in provider accounts and available models",
+                            text = localizedSettingsText("Re-check signed-in provider accounts and available models"),
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.foregroundMuted,
                         )
@@ -316,7 +318,7 @@ private fun ProviderAccountCardRow(
                     color = colors.foreground,
                 )
                 Text(
-                    text = statusText,
+                    text = localizedSettingsText(statusText),
                     style = MaterialTheme.typography.bodySmall,
                     color = if (flow.phase == ProviderAuthPhase.FAILED) colors.danger else colors.foregroundMuted,
                 )
@@ -324,7 +326,7 @@ private fun ProviderAccountCardRow(
         }
 
         if (signedIn && !active && !provider.email.isNullOrBlank()) {
-            val a11y = if (emailRevealed) "Hide account email" else "Reveal account email"
+            val a11y = localizedSettingsText(if (emailRevealed) "Hide account email" else "Reveal account email")
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -363,7 +365,7 @@ private fun ProviderAccountCardRow(
         }
 
         if (!errorText.isNullOrBlank()) {
-            Text(text = errorText, style = MaterialTheme.typography.bodySmall, color = colors.danger)
+            Text(text = localizedSettingsText(errorText), style = MaterialTheme.typography.bodySmall, color = colors.danger)
         }
 
         if (canManage && choosingMethod && !active) {
@@ -381,7 +383,7 @@ private fun ProviderAccountCardRow(
                     onClick = controller::cancelChoosingMethod,
                     modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
                 ) {
-                    Text("Cancel", color = colors.foregroundMuted)
+                    Text(localizedSettingsText("Cancel"), color = colors.foregroundMuted)
                 }
             }
         }
@@ -397,7 +399,7 @@ private fun ProviderAccountCardRow(
                         enabled = !busy,
                         modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
                     ) {
-                        Text("Cancel sign-in", color = colors.foreground)
+                        Text(localizedSettingsText("Cancel sign-in"), color = colors.foreground)
                     }
                 } else if (needsExternalSetup && !provider.documentationUrl.isNullOrBlank()) {
                     OutlinedButton(
@@ -408,7 +410,7 @@ private fun ProviderAccountCardRow(
                         },
                         modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
                     ) {
-                        Text("Open docs", color = colors.foreground)
+                        Text(localizedSettingsText("Open docs"), color = colors.foreground)
                     }
                 } else if (!active && provider.canUseAuth && (provider.canAuthenticate || provider.driver == "acpRegistry")) {
                     Button(
@@ -417,7 +419,7 @@ private fun ProviderAccountCardRow(
                         colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.onPrimary),
                         modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
                     ) {
-                        Text(if (signedIn) "Change account" else "Sign in")
+                        Text(localizedSettingsText(if (signedIn) "Change account" else "Sign in"))
                     }
                 }
                 if (!active && signedIn && provider.canUseAuth && provider.allowsLogout) {
@@ -426,7 +428,7 @@ private fun ProviderAccountCardRow(
                         enabled = !busy,
                         modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
                     ) {
-                        Text("Sign out", color = colors.danger)
+                        Text(localizedSettingsText("Sign out"), color = colors.danger)
                     }
                 }
             }
@@ -451,7 +453,7 @@ private fun ProviderInteractionBody(
         is ProviderAuthInteraction.DeviceCode -> {
             SelectionContainer {
                 Text(
-                    text = "Enter code ${interaction.userCode} on the sign-in page.",
+                    text = localizedSettingsText("Enter code ${interaction.userCode} on the sign-in page."),
                     style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
                     color = colors.foreground,
                 )
@@ -478,7 +480,7 @@ private fun ProviderInteractionBody(
                 OutlinedTextField(
                     value = drafts[ProviderAuthController.FIELD_TERMINAL].orEmpty(),
                     onValueChange = { controller.updateDraftValue(environmentId, provider.instanceId, ProviderAuthController.FIELD_TERMINAL, it, limit = 4095) },
-                    label = { Text("Terminal response") },
+                    label = { Text(localizedSettingsText("Terminal response")) },
                     enabled = !busy,
                     singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
@@ -491,7 +493,7 @@ private fun ProviderInteractionBody(
                     colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.onPrimary),
                     modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
                 ) {
-                    Text("Send response")
+                    Text(localizedSettingsText("Send response"))
                 }
             }
         }
@@ -519,7 +521,7 @@ private fun ProviderInteractionBody(
                     colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.onPrimary),
                     modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
                 ) {
-                    Text("Connect")
+                    Text(localizedSettingsText("Connect"))
                 }
             }
         }
@@ -539,7 +541,7 @@ private fun ProviderInteractionBody(
             enabled = !busy,
             modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
         ) {
-            Text("Open sign-in page", color = colors.foreground)
+            Text(localizedSettingsText("Open sign-in page"), color = colors.foreground)
         }
     }
 
@@ -548,7 +550,7 @@ private fun ProviderInteractionBody(
         OutlinedTextField(
             value = callbackDraft,
             onValueChange = { controller.updateDraftValue(environmentId, provider.instanceId, ProviderAuthController.FIELD_CALLBACK, it) },
-            label = { Text("Final localhost URL") },
+            label = { Text(localizedSettingsText("Final localhost URL")) },
             enabled = !busy,
             singleLine = true,
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, keyboardType = KeyboardType.Uri),
@@ -560,7 +562,7 @@ private fun ProviderInteractionBody(
             colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.onPrimary),
             modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
         ) {
-            Text("Continue")
+            Text(localizedSettingsText("Continue"))
         }
     }
 }

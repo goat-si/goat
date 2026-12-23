@@ -179,9 +179,9 @@ fun PairingRouteScreen(
                 listOf(
                     PairingHeaderAction(
                         contentDescription = if (state.isSubmitting) "Connecting" else state.copy.title,
-                        enabled = !state.headerActionDisabled,
+                        enabled = !state.penLinkSubmitDisabled,
                         loading = state.isSubmitting,
-                        onClick = vm::onHeaderSubmit,
+                        onClick = vm::onPenLinkSubmit,
                     ),
                 )
             } else {
@@ -274,11 +274,11 @@ fun PairingRouteScreen(
                 onRetryIdentity = vm::onRetryPenIdentity,
             )
             state.diagnosis?.let { diagnosis ->
-                PairingDiagnosticsCard(diagnosis, state.errorMessage ?: "Failed to pair with the environment.")
+                PairingDiagnosticsCard(diagnosis, state.penError ?: state.errorMessage ?: "Failed to pair with the environment.")
             }
             state.errorMessage?.let { message ->
                 PairingCaption(
-                    text = message,
+                    text = localizedPairingFailure(message),
                     color = GoatTheme.colors.danger,
                     modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                 )
@@ -290,16 +290,7 @@ fun PairingRouteScreen(
                 onChangePenLink = vm::onPenLinkChange,
                 onSubmitPenLink = vm::onPenLinkSubmit,
                 penSubmitDisabled = state.penLinkSubmitDisabled,
-                hostInput = state.hostInput,
-                codeInput = state.codeInput,
-                onChangeHost = vm::onHostChange,
-                onChangeCode = vm::onCodeChange,
-                onSubmitHub = vm::onHubSubmit,
-                hubSubmitDisabled = state.connectDisabled,
-                isSubmitting = state.isSubmitting,
-                hasHubError = state.pairingConnectionError != null,
                 onFocusPenInput = { scope.launch { scroll.animateScrollTo(scroll.maxValue) } },
-                onFocusHubInput = { scope.launch { scroll.animateScrollTo(scroll.maxValue) } },
             )
         }
     }

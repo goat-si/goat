@@ -1,5 +1,7 @@
 package si.goat.mobile.features.threads.newtask
 
+import si.goat.mobile.features.threads.composer.rememberMentionLabels
+import si.goat.mobile.features.threads.composer.ComposerMentionLinks
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
@@ -139,6 +141,10 @@ fun NewTaskDraftScreen(
         // RN useRememberThreadProject: a registered project becomes the next New thread's default.
         if (catalog.project(ready.ref) != null) coreClient.rememberNewTaskProject(ready.ref)
     }
+    // The project's or the computer's settings may arrive, or change, while the draft is open.
+    LaunchedEffect(project?.ref, project?.defaultWorkspaceMode, catalog.environment(project?.environmentId)?.worktreesStartFromRemote) {
+        project?.let { controller.applyDefaults(requestId, it) }
+    }
     LaunchedEffect(state.pendingNotice) {
         val notice = state.pendingNotice?.takeIf { it.isReady } ?: return@LaunchedEffect
         alert = NewTaskAlert("Prompt from a link", notice.text)
@@ -207,7 +213,7 @@ fun NewTaskDraftScreen(
         val images = pastedImageAttachments(context, uris)
         val overflow = controller.addAttachments(requestId, images)
         alert = when {
-            images.size < uris.size -> NewTaskAlert("Could not paste image", "Images can be PNG, JPEG, GIF, WebP or HEIC, up to 10 MB.")
+            images.size < uris.size -> NewTaskAlert("Could not paste image", "Images can be PNG, JPEG, GIF, WebP, HEIC, AVIF, BMP, TIFF or SVG, up to 10 MB.")
             overflow > 0 -> NewTaskAlert("Too many attachments", "Remove attachments until there are at most $NEW_TASK_MAX_ATTACHMENTS.")
             else -> alert
         }
@@ -287,6 +293,7 @@ fun NewTaskDraftScreen(
                 null
             },
         )
+        ParkedShareNotice(requestId, flow, enabled = project != null && !state.submitting)
         if (project == null) {
             // RN keeps the surface empty until the draft's project is known.
             Spacer(Modifier.weight(1f))
@@ -328,6 +335,7 @@ fun NewTaskDraftScreen(
                 onTextChange = { if (!state.submitting) controller.setText(requestId, it) },
                 onAttachmentsAdded = { controller.addAttachments(requestId, it) },
                 onRemoveAttachment = { if (!state.submitting) controller.removeAttachment(requestId, it) },
+                onOpenAttachment = { navigator.navigate(newTaskAttachmentRoute(it)) },
                 onPasteImageUris = pasteImages,
             )
             return@Column
@@ -419,6 +427,7 @@ fun NewTaskDraftScreen(
             onTextChange = { if (!state.submitting) controller.setText(requestId, it) },
             onAttachmentsAdded = { controller.addAttachments(requestId, it) },
             onRemoveAttachment = { if (!state.submitting) controller.removeAttachment(requestId, it) },
+            onOpenAttachment = { navigator.navigate(newTaskAttachmentRoute(it)) },
             onOpenModelPicker = { if (!state.submitting) navigator.navigate(GoatRoute.NewTaskThreadSettings) },
             onSend = { controller.send(requestId, project) },
             isFleetTarget = isFleetTarget,
@@ -552,6 +561,7 @@ private fun NoModelDraft(
     onTextChange: (String) -> Unit,
     onAttachmentsAdded: (List<ComposerAttachment>) -> Int,
     onRemoveAttachment: (String) -> Unit,
+    onOpenAttachment: (ComposerAttachment) -> Unit,
     onPasteImageUris: (List<Uri>) -> Unit,
 ) {
     val colors = GoatTheme.colors
@@ -601,6 +611,8 @@ private fun NoModelDraft(
                             ComposerAttachmentStrip(
                                 attachments = attachments,
                                 onRemove = { id -> if (!submitting) onRemoveAttachment(id) },
+                                onOpen = onOpenAttachment,
+                                canRemove = !submitting,
                             )
                         }
                     }
@@ -608,6 +620,8 @@ private fun NoModelDraft(
                 field = {
                     GoatComposerFieldText(
                         value = text,
+                        visualTransformation = rememberMentionLabels(),
+                        reviseEdit = ComposerMentionLinks::keepWhole,
                         onValueChange = onTextChange,
                         placeholder = "Ask anything",
                         enabled = !submitting,
@@ -639,7 +653,10 @@ internal fun nextEnvironment(environments: List<NewTaskEnvironment>, currentId: 
 
 private const val MAX_PASTED_IMAGE_BYTES = 10L * 1024L * 1024L
 
-private val PASTEABLE_IMAGE_TYPES = setOf("image/png", "image/jpeg", "image/gif", "image/webp", "image/heic", "image/heif")
+private val PASTEABLE_IMAGE_TYPES = setOf(
+    "image/png", "image/jpeg", "image/gif", "image/webp", "image/heic", "image/heif",
+    "image/svg+xml", "image/bmp", "image/x-ms-bmp", "image/tiff", "image/avif",
+)
 
 /** Pasted images as draft attachments; a type or size the host cannot take is left out. */
 internal fun pastedImageAttachments(context: Context, uris: List<Uri>): List<ComposerAttachment> = uris.mapNotNull { uri ->

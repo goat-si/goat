@@ -1,5 +1,6 @@
 package si.goat.mobile.core.rpc
 
+import si.goat.mobile.features.bots.LiveGoatBotOutbox
 import android.content.Context
 import android.net.Uri
 import kotlinx.coroutines.CoroutineDispatcher
@@ -54,6 +55,8 @@ import si.goat.mobile.core.push.ClientPresenceClient
 import si.goat.mobile.core.push.GoatPushMessageHandler
 import si.goat.mobile.core.push.LivePushGateway
 import si.goat.mobile.core.push.PhoneAlertPoster
+import si.goat.mobile.core.push.SealedPushProvisioner
+import si.goat.mobile.core.push.SealedPushStore
 import si.goat.mobile.core.push.PushRegistrationClient
 import si.goat.mobile.core.storage.AppPreferencesStore
 import si.goat.mobile.core.storage.SecureSecretStore
@@ -256,8 +259,9 @@ class LiveGoatCoreClient private constructor(
         cloudHttpTransportOverride, browserLauncherOverride, ioDispatcher, clockMs,
     )
 
+    private val sealedPush: SealedPushProvisioner? = secretStore?.let { SealedPushProvisioner(SealedPushStore(it)) }
     private val pushController = LiveGoatCoreClientHostConnector.createPushController(
-        bridge, runtime, { pairingController }, cloudAuthController, pushGatewayOverride, ioDispatcher,
+        bridge, runtime, { pairingController }, cloudAuthController, pushGatewayOverride, ioDispatcher, sealedPush,
     ) { pushRegisteredFlag = it }
 
     private val roster = LiveBotRoster(
@@ -305,7 +309,7 @@ class LiveGoatCoreClient private constructor(
     init {
         hostConnector = LiveGoatCoreClientHostConnector(
             bridge, runtime, _workspace, { pairingController }, pushController, botAvatarCache,
-            terminalsStore, missingKeyText, { visible }, { pushRegisteredFlag = it }, clockMs,
+            terminalsStore, missingKeyText, { visible }, { pushRegisteredFlag = it }, clockMs, sealedPush,
         )
         pairingController = LiveGoatCoreClientPairing(
             bridge = bridge, penChannel = penChannel, secretStore = secretStore,
@@ -329,6 +333,7 @@ class LiveGoatCoreClient private constructor(
         surfaces.media = LiveMediaHostCalls(penHttp); surfaces.pullRequests = LivePullRequestCoreCalls(runtime)
         surfaces.richContent = LiveRichContentHost(runtime, penHttp); surfaces.terminals = terminalsStore
 
+        sealedPush?.let { keys -> runtime.onPushSealKey = { env, socket, raw -> LiveGoatCoreClientHostConnector.onPushSealKey(runtime, keys, env, socket, raw) } }
         runtime.frames.onTerminalFrame = terminalsStore::handleInboundTerminalFrame
         runtime.onInboundBinaryFrame = { envId, payload -> terminalsStore.handleInboundTerminalBinaryFrame(envId, payload) != null }
         runtime.frames.onCardsCaughtUp = { envId -> terminalsStore.onCardsCaughtUp(envId); maybeSendSetPushPolicy(envId) }
@@ -389,7 +394,7 @@ class LiveGoatCoreClient private constructor(
             lastForegroundSurface = surface
             runCatching { bridge.setActiveSurface(surface, clockMs()) }
             ensureRemoteProvidersForEnvironment(scoped.environmentId)
-            runtime.ensureThreadSubscribed(scoped)
+            runtime.subscribeForScreen(scoped)
             runtime.setActiveThreadPresence(scoped.environmentId, scoped.threadId)
         }
         runtime.evictIdleThreadFlowsIfNeeded()
@@ -435,8 +440,15 @@ class LiveGoatCoreClient private constructor(
     override suspend fun answerInlineAsk(threadId: String, askId: String, answer: String, attachments: List<ComposerAttachment>) =
         actions.answerInlineAsk(threadId, askId, answer, attachments)
     override suspend fun dismissInlineAsk(threadId: String, askId: String) = actions.dismissInlineAsk(threadId, askId)
-    override suspend fun retryOutboxItem(threadId: String, outboxId: String) = actions.retryOutboxItem(threadId, outboxId)
-    override suspend fun cancelOutboxItem(threadId: String, outboxId: String) = actions.cancelOutboxItem(threadId, outboxId)
+    override suspend fun retryOutboxItem(threadId: String, outboxId: String) = thenSendWaiting(outboxId) { actions.retryOutboxItem(threadId, outboxId) }
+    override suspend fun cancelOutboxItem(threadId: String, outboxId: String) = thenSendWaiting(outboxId) { actions.cancelOutboxItem(threadId, outboxId) }
+
+    /** The messages behind this one waited for it, so they go out now. */
+    private suspend fun thenSendWaiting(outboxId: String, action: suspend () -> CoreActionResult): CoreActionResult {
+        val carrier = runtime.bridge.listOutboxEntries(null).firstOrNull { it.entryId == outboxId }?.environmentId
+        return action().also { if (carrier != null) LiveGoatBotOutbox.drain(runtime, carrier) }
+    }
+
     override suspend fun promoteQueuedToSteer(threadId: String, inputId: String) = actions.promoteQueuedToSteer(threadId, inputId)
     override suspend fun loadOlderThreadHistory(threadId: String) = runtime.loadOlderThreadHistory(threadId)
 

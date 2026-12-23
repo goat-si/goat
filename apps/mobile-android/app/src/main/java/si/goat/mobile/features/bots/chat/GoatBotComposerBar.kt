@@ -1,5 +1,7 @@
 package si.goat.mobile.features.bots.chat
 
+import si.goat.mobile.features.threads.composer.rememberMentionLabels
+import si.goat.mobile.features.threads.composer.ComposerMentionLinks
 import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -48,12 +50,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -83,7 +81,6 @@ import si.goat.mobile.designsystem.components.GoatComposerCapsule
 import si.goat.mobile.designsystem.components.GoatComposerFieldText
 import si.goat.mobile.designsystem.components.GoatComposerSendButton
 import si.goat.mobile.designsystem.components.GoatProviderKind
-import si.goat.mobile.features.threads.detail.CameraCaptureUriStore
 import si.goat.mobile.features.threads.detail.ComposerCompactModelTrigger
 import si.goat.mobile.features.threads.detail.ComposerModelChip
 import si.goat.mobile.features.threads.detail.ComposerModelPickerSheet
@@ -266,31 +263,8 @@ private fun GoatBotComposerBarContent(
     ) { uris ->
         ingestPickedUris(uris, fromVisualMediaPicker = true)
     }
-    // Full-resolution capture into an owned pending MediaStore row (lane A3 CameraCaptureUriStore): the
-    // attachment carries the photo's content URI and real size for the uploader (review round 1 #3).
-    var pendingCaptureUri by rememberSaveable { mutableStateOf<String?>(null) }
-    val cameraLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.TakePicture(),
-    ) { saved ->
-        val uri = pendingCaptureUri?.let(Uri::parse) ?: return@rememberLauncherForActivityResult
-        pendingCaptureUri = null
-        scope.launch {
-            if (!saved) {
-                withContext(NonCancellable + Dispatchers.IO) {
-                    CameraCaptureUriStore.deletePendingCaptureUri(context, uri)
-                }
-                return@launch
-            }
-            val finalized = withContext(NonCancellable + Dispatchers.IO) {
-                CameraCaptureUriStore.finalizePendingCaptureUri(context, uri)
-            }
-            if (!finalized) {
-                withContext(NonCancellable + Dispatchers.IO) {
-                    CameraCaptureUriStore.deletePendingCaptureUri(context, uri)
-                }
-                viewModel.reportAttachmentError("Could not read the captured photo.")
-                return@launch
-            }
+    val takePhoto = rememberGoatBotTakePhoto(
+        onPhoto = { uri ->
             val resolved = resolveGoatBotAttachmentFromUri(
                 context = context,
                 uri = uri,
@@ -299,8 +273,9 @@ private fun GoatBotComposerBarContent(
             )
             resolved.attachment?.let { viewModel.addAttachments(listOf(it)) }
             resolved.errorMessage?.let(viewModel::reportAttachmentError)
-        }
-    }
+        },
+        onError = viewModel::reportAttachmentError,
+    )
     val filePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments(),
     ) { uris ->
@@ -388,6 +363,7 @@ private fun GoatBotComposerBarContent(
         val onPasteImages = ingestPastedUris.takeIf { canSend && slice.attachmentsSupported && !dictationActive }
         val hasExtras = slice.attachments.isNotEmpty() || triggers.targetBot != null
         BotTypedApprovalHint(typedApproval.word(slice.composerText, hasExtras))
+        slice.followUpMode?.let { GoatBotFollowUpModeRow(it, viewModel::selectFollowUpMode) }
 
         GoatComposerCapsule(
             modifier = Modifier.fillMaxWidth(),
@@ -424,19 +400,7 @@ private fun GoatBotComposerBarContent(
                                         }
                                     }
                                 }
-                                GoatBotComposerMenuAction.TAKE_PHOTO -> {
-                                    val uri = CameraCaptureUriStore.createPendingCaptureUri(context)
-                                    if (uri == null) {
-                                        viewModel.reportAttachmentError("Camera is unavailable on this device.")
-                                    } else {
-                                        pendingCaptureUri = uri.toString()
-                                        runCatching { cameraLauncher.launch(uri) }.onFailure {
-                                            pendingCaptureUri = null
-                                            CameraCaptureUriStore.deletePendingCaptureUri(context, uri)
-                                            viewModel.reportAttachmentError("Camera is unavailable on this device.")
-                                        }
-                                    }
-                                }
+                                GoatBotComposerMenuAction.TAKE_PHOTO -> takePhoto()
                                 GoatBotComposerMenuAction.CHOOSE_FILES -> runCatching {
                                     filePickerLauncher.launch(arrayOf("*/*"))
                                 }.onFailure {
@@ -466,9 +430,11 @@ private fun GoatBotComposerBarContent(
                 BotImagePasteTarget(onImages = onPasteImages) {
                     GoatComposerFieldText(
                         value = slice.composerText,
+                        visualTransformation = rememberMentionLabels(),
+                        reviseEdit = ComposerMentionLinks::keepWhole,
                         onValueChange = triggers.onTextEdited,
                         placeholder = slice.placeholder,
-                        enabled = canSend,
+                        enabled = slice.canType,
                         externalRevision = externalRevision + triggers.triggerRevision,
                         resetKey = slice.conversationKey,
                         onPasteImageUris = onPasteImages?.let { onDroppedImageUris },
@@ -723,6 +689,7 @@ internal fun GoatBotComposerDialogs(
             selection = snapshot.selectedModel,
             onSelect = viewModel::selectModel,
             onDismiss = viewModel::closeModelPicker,
+            offersModelOptions = false,
         )
     }
 }

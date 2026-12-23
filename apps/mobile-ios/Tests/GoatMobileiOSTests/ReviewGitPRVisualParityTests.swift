@@ -101,7 +101,8 @@ final class ReviewGitPRVisualParityTests: XCTestCase {
             "GitOverviewSheetView must match RN GitOverview--sheet-default without internal row hairlines"
         )
         XCTAssertTrue(source.contains("RoundedRectangle(cornerRadius: 24, style: .continuous)"))
-        XCTAssertTrue(source.contains("Text(\"Worktree\")"))
+        XCTAssertTrue(source.contains("Text(GitL10n.worktree(locale: effectiveLocale))"))
+        XCTAssertEqual(GitL10n.worktree(locale: Locale(identifier: "en")), "Worktree")
         XCTAssertTrue(source.contains("struct GitSheetActionButton"))
     }
 

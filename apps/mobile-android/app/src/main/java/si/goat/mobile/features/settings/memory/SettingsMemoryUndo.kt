@@ -1,12 +1,15 @@
 package si.goat.mobile.features.settings.memory
 
 import si.goat.mobile.features.settings.M4CResult
+import si.goat.mobile.features.settings.MEMORY_FORGOTTEN_PREFIX
 import si.goat.mobile.features.settings.M4CServiceError
+import si.goat.mobile.features.settings.SettingsConfirmation
 import si.goat.mobile.features.settings.SettingsMemoryItem
 import si.goat.mobile.features.settings.SettingsSuiteLoadState
 import si.goat.mobile.features.settings.SettingsSuiteService
 import si.goat.mobile.features.settings.SettingsSuiteSnapshot
 import si.goat.mobile.features.settings.SettingsSuiteUiState
+import si.goat.mobile.features.settings.visibleSnapshot
 
 /**
  * Memory forget presentation, queued undo, conflict handling, and interrupted restore recovery.
@@ -135,6 +138,22 @@ object SettingsMemoryPresentation {
         "GOAT closed before the restore of ${notice.name} was confirmed. Check ${notice.machine} and remove it again if needed."
 }
 
+/** A forgotten file leaves no editor, search hit or undo behind, or "Undo" would write the forgotten text back. */
+internal fun SettingsSuiteUiState.afterPermanentForget(
+    forgotten: SettingsConfirmation.ForgetMemory,
+    snapshot: SettingsSuiteSnapshot,
+): SettingsSuiteUiState = copy(
+    loadState = SettingsSuiteLoadState.Loaded(snapshot),
+    memoryV2Editor = memoryV2Editor?.takeUnless { it.environmentId == forgotten.environmentId && it.path == forgotten.memoryId },
+    memoryV2SearchHits = if (memoryV2SearchHits.none { it.path == forgotten.memoryId }) memoryV2SearchHits else SettingsMemoryV2SearchResults(
+        memoryV2SearchHits.filterNot { it.path == forgotten.memoryId },
+        (memoryV2SearchHits as? SettingsMemoryV2SearchResults)?.incomplete == true,
+    ),
+    memoryUndo = memoryUndo?.takeUnless { it.environmentId == forgotten.environmentId && it.path == forgotten.memoryId },
+    statusBannerMessage = "$MEMORY_FORGOTTEN_PREFIX${forgotten.memoryId}.",
+    actionErrorMessage = null,
+)
+
 internal enum class MemoryReconnectAction { NONE, RUN_RESTORE, CANCEL_DEVICE_MISMATCH }
 
 internal object MemoryUndoController {
@@ -235,7 +254,7 @@ internal object MemoryUndoRunner {
         if (startState.memoryUndo?.queued == true) {
             return { latest -> latest.copy(actionErrorMessage = SettingsMemoryPresentation.ALREADY_QUEUED_ERROR) }
         }
-        val snapshot = (startState.loadState as? SettingsSuiteLoadState.Loaded)?.snapshot ?: return { it }
+        val snapshot = startState.visibleSnapshot ?: return { it }
         val item = snapshot.memory.firstOrNull { it.id == memoryId }
         val envId = item?.environmentId.orEmpty()
         return when (val result = service.removeMemoryWithUndo(envId, memoryId)) {
@@ -276,7 +295,7 @@ internal object MemoryUndoRunner {
         startState: SettingsSuiteUiState,
     ): (SettingsSuiteUiState) -> SettingsSuiteUiState {
         val undo = startState.memoryUndo ?: return { it }
-        val snapshot = (startState.loadState as? SettingsSuiteLoadState.Loaded)?.snapshot ?: return { it }
+        val snapshot = startState.visibleSnapshot ?: return { it }
         val env = snapshot.environments.firstOrNull { it.id == undo.environmentId }
         val online = env == null || env.connected
         if (!online) {

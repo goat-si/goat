@@ -105,57 +105,56 @@
     <string name="a8_media_err_network">Host nicht erreichbar. Prüfe deine Verbindung und versuche es erneut.</string>
     <string name="a8_media_err_safety">Die Anfrage wurde von Sicherheitsfiltern blockiert. Passe den Prompt an.</string>
     <string name="a8_media_err_timeout">Zeitüberschreitung bei der Anfrage. Bitte versuche es erneut.</string>
-    <!-- Copy RN does not wrap in gt(); stays English in every locale. -->
     <!-- RN untranslated (Dialog.alert default) -->
     <string name="a8_media_ok">OK</string>
     <!-- RN untranslated (Android modal sheet scrim TalkBack label (not in RN en.json)) -->
-    <string name="a8_media_close_sheet">Close sheet</string>
+    <string name="a8_media_close_sheet">Ansicht schließen</string>
     <!-- RN untranslated (Android viewer dialog scrim TalkBack label (not in RN en.json)) -->
-    <string name="a8_media_dismiss_dialog">Dismiss dialog</string>
+    <string name="a8_media_dismiss_dialog">Dialog schließen</string>
     <!-- RN untranslated (useMobileMediaStudio.ts) -->
-    <string name="a8_media_err_load_library">Could not load the library.</string>
+    <string name="a8_media_err_load_library">Die Bibliothek konnte nicht geladen werden.</string>
     <!-- RN untranslated (useMobileMediaStudio.ts) -->
-    <string name="a8_media_err_load_more">Could not load more.</string>
+    <string name="a8_media_err_load_more">Weitere Inhalte konnten nicht geladen werden.</string>
     <!-- RN untranslated (capabilitiesStore.ts) -->
-    <string name="a8_media_err_load_capabilities">Failed to load media capabilities.</string>
+    <string name="a8_media_err_load_capabilities">Die Medienfunktionen konnten nicht geladen werden.</string>
     <!-- RN untranslated (useMobileMediaStudio.ts) -->
-    <string name="a8_media_err_update_item">Could not update the item.</string>
+    <string name="a8_media_err_update_item">Das Element konnte nicht aktualisiert werden.</string>
     <!-- RN untranslated (useMobileMediaStudio.ts) -->
-    <string name="a8_media_err_delete_item">Could not delete the item.</string>
+    <string name="a8_media_err_delete_item">Das Element konnte nicht gelöscht werden.</string>
     <!-- RN untranslated (useMobileMediaStudio.ts) -->
-    <string name="a8_media_err_generation_failed_period">Generation failed.</string>
+    <string name="a8_media_err_generation_failed_period">Erstellung fehlgeschlagen.</string>
     <!-- RN untranslated (packages/goat2-client/src/mediaGen.ts) -->
-    <string name="a8_media_val_output_control_chars">Output path cannot contain control characters.</string>
+    <string name="a8_media_val_output_control_chars">Der Ausgabepfad darf keine Steuerzeichen enthalten.</string>
     <!-- RN untranslated (packages/goat2-client/src/mediaGen.ts) -->
-    <string name="a8_media_val_output_parent_dir">Output path cannot traverse parent directories (\'..\').</string>
+    <string name="a8_media_val_output_parent_dir">Der Ausgabepfad darf nicht in übergeordnete Verzeichnisse führen (\'..\').</string>
     <!-- RN untranslated (packages/goat2-client/src/mediaGen.ts) -->
-    <string name="a8_media_val_empty_image_prompt">Enter a prompt to generate an image.</string>
+    <string name="a8_media_val_empty_image_prompt">Gib einen Prompt ein, um ein Bild zu erstellen.</string>
     <!-- RN untranslated (packages/goat2-client/src/mediaGen.ts) -->
-    <string name="a8_media_val_sunset_model">That model has been retired by its provider.</string>
+    <string name="a8_media_val_sunset_model">Dieses Modell wurde vom Anbieter eingestellt.</string>
     <!-- RN untranslated (packages/goat2-client/src/mediaGen.ts) -->
-    <string name="a8_media_val_transparent_jpeg">Transparent backgrounds require PNG or WebP output.</string>
+    <string name="a8_media_val_transparent_jpeg">Transparente Hintergründe erfordern eine Ausgabe als PNG oder WebP.</string>
     <!-- RN untranslated (packages/goat2-client/src/mediaGen.ts) -->
-    <string name="a8_media_val_too_many_refs">This model accepts at most %1$d reference images.</string>
+    <string name="a8_media_val_too_many_refs">Dieses Modell akzeptiert höchstens %1$d Referenzbilder.</string>
     <!-- RN untranslated (packages/goat2-client/src/mediaGen.ts) -->
-    <string name="a8_media_val_empty_video_prompt">Enter a prompt to generate a video.</string>
+    <string name="a8_media_val_empty_video_prompt">Gib einen Prompt ein, um ein Video zu erstellen.</string>
     <!-- RN untranslated (packages/goat2-client/src/mediaGen.ts) -->
-    <string name="a8_media_val_sora_retired">OpenAI Sora video API is retired. Choose xAI Grok Imagine Video or Google Veo / Gemini Omni.</string>
+    <string name="a8_media_val_sora_retired">Die Video-API OpenAI Sora wurde eingestellt. Wähle xAI Grok Imagine Video oder Google Veo / Gemini Omni.</string>
     <!-- RN untranslated (packages/goat2-client/src/mediaGen.ts) -->
-    <string name="a8_media_val_r2v_cap">Reference-to-video on this model is capped at 720p.</string>
+    <string name="a8_media_val_r2v_cap">Referenz-zu-Video ist bei diesem Modell auf 720p begrenzt.</string>
     <!-- RN untranslated (packages/goat2-client/src/mediaGen.ts) -->
-    <string name="a8_media_val_keyframe_range">Keyframe at %1$ss is outside 0-%2$ds.</string>
+    <string name="a8_media_val_keyframe_range">Der Keyframe bei %1$s s liegt außerhalb von 0-%2$d s.</string>
     <!-- RN untranslated (packages/goat2-client/src/mediaGen.ts) -->
-    <string name="a8_media_val_keyframe_collision">Keyframes must be separated by at least 1/3 second.</string>
+    <string name="a8_media_val_keyframe_collision">Keyframes müssen mindestens 1/3 Sekunde auseinanderliegen.</string>
     <!-- RN untranslated (packages/goat2-client/src/mediaStudioDraft.ts) -->
-    <string name="a8_media_val_no_model">No model is available.</string>
+    <string name="a8_media_val_no_model">Kein Modell verfügbar.</string>
     <!-- RN untranslated (packages/goat2-client/src/mediaStudioDraft.ts) -->
-    <string name="a8_media_val_pick_edit_image">Pick an image to edit.</string>
+    <string name="a8_media_val_pick_edit_image">Wähle ein Bild zum Bearbeiten aus.</string>
     <!-- RN untranslated (apps/mobile/src/lib/composerImages.ts) -->
-    <string name="a8_media_pick_unsupported_type">Unsupported file type for \'%1$s\'.</string>
+    <string name="a8_media_pick_unsupported_type">Nicht unterstützter Dateityp bei „%1$s“.</string>
     <!-- RN untranslated (apps/mobile/src/lib/composerImages.ts) -->
-    <string name="a8_media_pick_too_large">\'%1$s\' exceeds the 10 MB attachment limit.</string>
+    <string name="a8_media_pick_too_large">„%1$s“ überschreitet das Anhanglimit von 10 MB.</string>
     <!-- RN untranslated (apps/mobile/src/lib/composerImages.ts) -->
-    <string name="a8_media_pick_unreadable">Failed to read \'%1$s\'.</string>
+    <string name="a8_media_pick_unreadable">„%1$s“ konnte nicht gelesen werden.</string>
     <!-- RN untranslated (MediaAndroidShare.kt) -->
-    <string name="a8_media_err_share_prepare">Unable to prepare media for sharing</string>
+    <string name="a8_media_err_share_prepare">Medien konnten nicht zum Teilen vorbereitet werden</string>
 </resources>

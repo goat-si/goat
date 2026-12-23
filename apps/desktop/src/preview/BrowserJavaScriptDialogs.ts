@@ -138,7 +138,10 @@ export function createBrowserJavaScriptDialogs(deps?: {
   const openDialogs = new Map<number, OpenDialog>();
   const queuedDialogs = new Map<number, OpenDialog[]>();
   const openWaiters = new Map<number, Set<(record: JavaScriptDialogRecord) => void>>();
+  const closeWaiters = new Map<number, Set<() => void>>();
   const recentAlerts = new Map<number, JavaScriptDialogRecord[]>();
+  /** What the browser itself refused on a page, listed with its recent alerts. */
+  const notices = new Map<number, JavaScriptDialogRecord[]>();
   const dialogHistory = new Map<number, JavaScriptDialogRecord[]>();
   const installed = new Map<number, InstalledDialogHandler>();
 
@@ -155,6 +158,14 @@ export function createBrowserJavaScriptDialogs(deps?: {
     }
   };
 
+  /** Wakes whoever waits for the guest's page to run again: no dialog is open, or its guest is gone. */
+  const notifyCloseWaiters = (guestId: number): void => {
+    const waiters = closeWaiters.get(guestId);
+    if (!waiters) return;
+    closeWaiters.delete(guestId);
+    for (const resolve of [...waiters]) resolve();
+  };
+
   const recordHistory = (guestId: number, record: JavaScriptDialogRecord): void => {
     let list = dialogHistory.get(guestId);
     if (!list) {
@@ -165,12 +176,9 @@ export function createBrowserJavaScriptDialogs(deps?: {
     if (list.length > MAX_DIALOG_HISTORY) list.shift();
   };
 
-  const recordRecentAlert = (guestId: number, record: JavaScriptDialogRecord): void => {
-    let list = recentAlerts.get(guestId);
-    if (!list) {
-      list = [];
-      recentAlerts.set(guestId, list);
-    }
+  const keepRecent = (lists: Map<number, JavaScriptDialogRecord[]>, guestId: number, record: JavaScriptDialogRecord): void => {
+    const list = lists.get(guestId) ?? [];
+    lists.set(guestId, list);
     list.push(record);
     if (list.length > MAX_RECENT_ALERTS) list.shift();
   };
@@ -208,6 +216,7 @@ export function createBrowserJavaScriptDialogs(deps?: {
         activateOpenDialog(guestId, next);
       }
     }
+    if (!openDialogs.has(guestId)) notifyCloseWaiters(guestId);
     return true;
   };
 
@@ -254,18 +263,21 @@ export function createBrowserJavaScriptDialogs(deps?: {
       events.removeAllListeners("-run-dialog");
     }
 
+    const currentUrl = (): string => {
+      try {
+        return !guest.isDestroyed() && typeof guest.getURL === "function" ? guest.getURL() : "";
+      } catch {
+        return "";
+      }
+    };
+    const currentOrigin = (): string => safeOriginOf(currentUrl());
+
     const runDialog = (info: RunDialogInfo, callback: RunDialogCallback): void => {
       const type = normalizeDialogType(info.dialogType);
       const message = typeof info.messageText === "string" ? info.messageText : "";
       const defaultPromptText =
         type === "prompt" && typeof info.defaultPromptText === "string" ? info.defaultPromptText : "";
-      let guestUrl = "";
-      try {
-        if (!guest.isDestroyed() && typeof guest.getURL === "function") guestUrl = guest.getURL();
-      } catch {
-        guestUrl = "";
-      }
-      const location = resolveDialogFrameLocation(info.frame, guestUrl);
+      const location = resolveDialogFrameLocation(info.frame, currentUrl());
       const origin = location.origin ?? "";
       const agentOrBackground = isAgentOrBackground();
       const presenter = presentPersonDialog();
@@ -296,7 +308,7 @@ export function createBrowserJavaScriptDialogs(deps?: {
       };
       recordHistory(guestId, record);
       if (autoAccept) {
-        recordRecentAlert(guestId, record);
+        keepRecent(recentAlerts, guestId, record);
         try {
           deps?.onDialogEvent?.(guestId, record);
         } catch {
@@ -411,25 +423,31 @@ export function createBrowserJavaScriptDialogs(deps?: {
       // BR-DIALOG-01: a tab the agent drives never blocks on beforeunload.
       if ((activeOptions?.isAgentDriven ?? isAgentOrBackground)()) {
         if (typeof event?.preventDefault === "function") event.preventDefault();
+        // The page's unsaved work was left without asking anyone: keep an entry of it.
+        nextDialogSeq += 1;
+        const origin = currentOrigin();
+        const record: JavaScriptDialogRecord = {
+          seq: nextDialogSeq, type: "beforeunload", message: "", defaultPromptText: "", origin, autoAccepted: true, timestamp: now(),
+        };
+        recordHistory(guestId, record);
+        try {
+          deps?.onDialogEvent?.(guestId, record);
+        } catch {
+          // Observer errors must never re-introduce blocking dialog behavior.
+        }
         return;
       }
       // #5783: Electron shows nothing itself and wants the answer before this returns, so a person-owned tab asks
       // now; Cancel, a prompt that fails and a tab with no prompt keep the page and its unsaved work.
       const ask = activeOptions?.onBeforeUnload ?? deps?.onBeforeUnload;
       if (!ask) return;
-      let guestUrl = "";
-      try {
-        if (!guest.isDestroyed() && typeof guest.getURL === "function") guestUrl = guest.getURL();
-      } catch {
-        guestUrl = "";
-      }
       let leave = false;
       try {
         leave =
           ask({
             webContentsId: guestId,
             ...(activeOptions?.tabId !== undefined ? { tabId: activeOptions.tabId } : {}),
-            origin: safeOriginOf(guestUrl),
+            origin: currentOrigin(),
           }) === true;
       } catch {
         leave = false;
@@ -442,6 +460,7 @@ export function createBrowserJavaScriptDialogs(deps?: {
     ): void => {
       if (event?.isMainFrame && !event.isSameDocument) {
         recentAlerts.delete(guestId);
+        notices.delete(guestId);
         cancelActiveDialog();
       }
     };
@@ -461,8 +480,10 @@ export function createBrowserJavaScriptDialogs(deps?: {
         installed.delete(guestId);
       }
       recentAlerts.delete(guestId);
+      notices.delete(guestId);
       dialogHistory.delete(guestId);
       openWaiters.delete(guestId);
+      notifyCloseWaiters(guestId);
       try {
         events.off?.("-run-dialog", onRunDialog);
         events.off?.("-cancel-dialogs", onCancelDialogs);
@@ -548,6 +569,34 @@ export function createBrowserJavaScriptDialogs(deps?: {
         },
       };
     },
+    /**
+     * Resolves once no dialog holds the guest's page. window.prompt() is a synchronous IPC message here, so Chromium
+     * sends no Page.javascriptDialogClosed for it: this is the only signal that its answer went out.
+     */
+    waitForClose(webContentsId: number): { readonly promise: Promise<void>; readonly cancel: () => void } {
+      if (!openDialogs.has(webContentsId)) return { promise: Promise.resolve(), cancel: () => undefined };
+      let resolveFn!: () => void;
+      const promise = new Promise<void>((resolve) => { resolveFn = resolve; });
+      const waiters = closeWaiters.get(webContentsId) ?? new Set<() => void>();
+      closeWaiters.set(webContentsId, waiters);
+      waiters.add(resolveFn);
+      return {
+        promise,
+        cancel: () => {
+          waiters.delete(resolveFn);
+          if (waiters.size === 0 && closeWaiters.get(webContentsId) === waiters) closeWaiters.delete(webContentsId);
+        },
+      };
+    },
+    /**
+     * Shows the agent something the browser refused on its page (a popup over the limit), in recentAlerts beside the
+     * page's own alerts, which a navigation clears.
+     */
+    recordNotice(webContentsId: number, message: string): void {
+      if (!installed.has(webContentsId)) return;
+      nextDialogSeq += 1;
+      keepRecent(notices, webContentsId, { seq: nextDialogSeq, type: "alert", message, defaultPromptText: "", origin: "", autoAccepted: true, timestamp: now() });
+    },
     getState(webContentsId: number): TabDialogState {
       const alerts = recentAlerts.get(webContentsId);
       return {
@@ -557,7 +606,9 @@ export function createBrowserJavaScriptDialogs(deps?: {
       };
     },
     recentAlerts(webContentsId: number): ReadonlyArray<JavaScriptDialogRecord> {
-      return [...(recentAlerts.get(webContentsId) ?? [])];
+      return [...(recentAlerts.get(webContentsId) ?? []), ...(notices.get(webContentsId) ?? [])]
+        .sort((a, b) => a.seq - b.seq)
+        .slice(-MAX_RECENT_ALERTS);
     },
     observedDialog(webContentsId: number): ObservedJavaScriptDialog | null {
       const format = (record: JavaScriptDialogRecord): ObservedJavaScriptDialog => ({

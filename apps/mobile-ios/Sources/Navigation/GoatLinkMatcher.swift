@@ -106,7 +106,7 @@ enum GoatLinkMatcher {
                 ?? cleanParam(query["machineId"])
             return .goatBot(botId: botId, rosterEnvironmentId: envId)
         case .thread:
-            // `new/draft` links are rebuilt by `GoatDeepLink` before matching.
+            // `new/draft` links are rebuilt by `GoatDeepLink` before matching, and it takes a thread's `?prompt=` off first.
             return ref().map { .thread(.existing($0)) }
         case .newTaskProject: return .newTaskProject(defaultMachine: query["defaultMachine"] == "1")
         case .newTaskEnvironment: return .newTaskEnvironment

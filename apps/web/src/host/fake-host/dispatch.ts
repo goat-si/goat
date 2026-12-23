@@ -13,6 +13,7 @@ import type { ServerProviderEntry } from "../../providers/wire.ts";
 import { persistenceEnabled } from "@goat2/client/persistence";
 import type { ClientFrame,CommandResult,CommandValue,HostFrame,LogLine } from "../wire.ts";
 import { isArtifactFrame,isClientSettingsFrame,TUI_HOLDS,type FakeCommandFrame,type RunFrame } from "./types.ts";
+import { fakeCheckpointAnswer } from "./branch.ts";
 import { demoTurnCheckpoints,encodedBytes,fakeFreshTail,redactFrame } from "./helpers.ts";
 import { fakeFoldSettledTurns } from "./fakeFold.ts";
 import { FakeHostForgeCommands } from "./commands-forge.ts";
@@ -143,6 +144,7 @@ export abstract class FakeHostDispatch extends FakeHostForgeCommands {
         // A thread on another machine (ART-UX): the connected host relays its frames naming that machine (store.ts keys them).
         const relayed = frame.machine ? { machine: frame.machine } : {};
         this.threadSubs.set(frame.subId, frame.threadId);
+        if (frame.machine) this.threadSubMachines.set(frame.subId, frame.machine);
         const last = t.lines.at(-1)?.seq ?? 0;
         const resetReason = frame.after && frame.after.epoch !== t.card.epoch ? "epoch_changed" as const : frame.after && frame.after.seq > last ? "invalid_cursor" as const : undefined;
         if (resetReason) this.emit({ type: "thread_reset", subId: frame.subId, threadId: frame.threadId, reason: resetReason, epoch: t.card.epoch });
@@ -320,6 +322,11 @@ export abstract class FakeHostDispatch extends FakeHostForgeCommands {
           message: "The demo host has no git folders." } });
         return;
       }
+      case "checkpoint_restore":
+      case "checkpoint_redo":
+        if (!this.remoteCheckpointsServed) this.emit({ type: "error", reqId: frame.reqId, code: "not_available", message: "The demo host has no git folders." });
+        else this.emit({ type: frame.type, reqId: frame.reqId, threadId: frame.threadId, answer: fakeCheckpointAnswer(frame) });
+        return;
       case "vcs_patch":
       case "vcs_diff_file_contents":
         this.emit({ type: "error", reqId: frame.reqId, code: "not_repository", message: "The demo host has no git folders." });

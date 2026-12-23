@@ -35,6 +35,9 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, tungstenite::Message};
 
 type UiSocket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 
+#[path = "remote_thread_view/branching.rs"]
+mod branching;
+
 // Only the Pen binding lookup is supplied by this wrapper. All storage and live state belong
 // to the real host; PeerAccess and the actual peer endpoint still perform authorization.
 struct BoundHost {

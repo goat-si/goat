@@ -16,9 +16,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Bolt
-import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.WifiOff
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -35,15 +33,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import si.goat.mobile.R
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.settings.bot.AutomationPillButton
+import si.goat.mobile.features.settings.localizedSettingsText
 
 /**
  * Direct connection, computer's direct mode, and direct addresses cards matching
@@ -57,20 +58,12 @@ internal fun EnvironmentDirectConnectionSection(
 ) {
     val colors = GoatTheme.colors
     val direct = detail.directConnection
-    val isDirect = direct.activePath.equals("Direct", ignoreCase = true)
-    val statusIcon = when {
-        !detail.connected -> Icons.Outlined.WifiOff
-        isDirect -> Icons.Outlined.Bolt
-        else -> Icons.Outlined.Cloud
-    }
-    val statusTitle = when {
-        !detail.connected -> "Offline"
-        isDirect -> "Direct connection"
-        else -> "Through a relay"
-    }
+    val kind = direct.diagnosis?.kind
+    // A probe helps only while the relay carries the session and there is an address to dial (DirectConnectionSection.tsx:204).
+    val canTryDirect = detail.connected && kind != DirectDiagnosisKind.DIRECT && direct.savedAddresses.isNotEmpty()
     val tryingDirect = state.pendingAction == "direct-probe"
 
-    DetailSectionCard("Direct connection") {
+    DetailSectionCard(localizedSettingsText("Direct connection")) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -80,66 +73,63 @@ internal fun EnvironmentDirectConnectionSection(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Icon(
-                    imageVector = statusIcon,
+                    imageVector = directDiagnosisIcon(kind),
                     contentDescription = null,
-                    tint = colors.foreground,
+                    tint = if (kind == DirectDiagnosisKind.AUTH_MISMATCH) colors.danger else colors.foreground,
                     modifier = Modifier.size(20.dp),
                 )
                 Text(
-                    text = statusTitle,
+                    text = stringResource(directDiagnosisTitle(kind)),
                     style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp, fontWeight = FontWeight.SemiBold),
                     color = colors.foreground,
                 )
             }
-            if (!isDirect) {
+            direct.diagnosis?.let { diagnosis ->
                 Text(
-                    text = "${detail.label} gave this phone no direct address. Add a direct address below, or turn on direct connections on the computer.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.foregroundMuted,
-                )
-                Text(
-                    text = "This phone did not find ${detail.label} on this network. Check that both are on the same Wi-Fi and that GOAT is open on ${detail.label}.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.foregroundMuted,
-                )
-            } else {
-                Text(
-                    text = "Traffic between this phone and ${detail.label} travels directly over your local network or Tailnet.",
+                    text = stringResource(directDiagnosisAdvice(diagnosis.reason), detail.label),
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.foregroundMuted,
                 )
             }
-            direct.causeCode?.takeIf { it.isNotBlank() }?.let { cause ->
+            direct.zeroDirectCause?.let { cause ->
+                Text(
+                    text = stringResource(zeroDirectCauseText(cause), detail.label),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.foregroundMuted,
+                )
                 SelectionContainer {
                     Text(
-                        text = "Cause: $cause",
+                        text = stringResource(R.string.b22_direct_cause_code, cause.code),
                         style = GoatTokens.MonoStyle,
                         color = colors.foregroundMuted,
                     )
                 }
             }
-            Text(
-                text = "Active path: ${direct.activePath}",
-                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                color = colors.foreground,
-            )
+            if (detail.connected && kind != null) {
+                val path = if (kind == DirectDiagnosisKind.DIRECT) R.string.b22_direct_path_direct else R.string.b22_direct_path_relay
+                Text(
+                    text = stringResource(R.string.b22_direct_active_path, stringResource(path)),
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                    color = colors.foreground,
+                )
+            }
             if (direct.relays.isNotEmpty()) {
                 SelectionContainer {
                     Text(
-                        text = "Relays this phone dials: ${direct.relays.joinToString(", ")}",
+                        text = stringResource(R.string.b22_direct_relays, direct.relays.joinToString(", ")),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.foregroundMuted,
                     )
                 }
             }
             Surface(
-                color = if (detail.connected) colors.secondarySurface else colors.groupedCard,
+                color = if (canTryDirect) colors.secondarySurface else colors.groupedCard,
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 44.dp)
                     .border(GoatLayout.BorderWidth, colors.border, RoundedCornerShape(12.dp))
-                    .clickable(enabled = detail.connected && !tryingDirect, role = Role.Button) {
+                    .clickable(enabled = canTryDirect && !tryingDirect, role = Role.Button) {
                         viewModel.tryDirectConnection()
                     },
             ) {
@@ -165,7 +155,7 @@ internal fun EnvironmentDirectConnectionSection(
                         Spacer(Modifier.width(6.dp))
                     }
                     Text(
-                        text = if (tryingDirect) "Trying direct connection\u2026" else "Try direct connection",
+                        text = localizedSettingsText(if (tryingDirect) "Trying direct connection\u2026" else "Try direct connection"),
                         style = MaterialTheme.typography.labelLarge,
                         color = colors.foreground,
                     )
@@ -181,11 +171,22 @@ internal fun EnvironmentDirectModeSection(
 ) {
     val colors = GoatTheme.colors
     val direct = detail.directConnection
-    DetailSectionCard("This computer's direct mode") {
+    DetailSectionCard(localizedSettingsText("This computer's direct mode")) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            if (!direct.modeReported) {
+                Text(
+                    text = stringResource(
+                        if (detail.connected) R.string.b22_direct_mode_not_reported else R.string.b22_direct_mode_unknown,
+                        detail.label,
+                    ),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.foregroundMuted,
+                )
+                return@Column
+            }
             Surface(
                 color = colors.screen,
                 shape = RoundedCornerShape(12.dp),
@@ -217,7 +218,7 @@ internal fun EnvironmentDirectModeSection(
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
-                                    text = mode.label,
+                                    text = stringResource(directModeLabel(mode)),
                                     style = MaterialTheme.typography.labelMedium.copy(
                                         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                                     ),
@@ -229,23 +230,23 @@ internal fun EnvironmentDirectModeSection(
                     }
                 }
             }
-            direct.listenerError?.takeIf { it.isNotBlank() }?.let { err ->
+            val notes = direct.modeNotes.ifEmpty {
+                listOfNotNull(
+                    direct.listenerError?.takeIf { it.isNotBlank() }?.let(DirectModeNote::Failed)
+                        ?: direct.listenerAddress?.takeIf { it.isNotBlank() }?.let(DirectModeNote::Listening),
+                )
+            }
+            notes.forEach { note ->
                 SelectionContainer {
                     Text(
-                        text = err,
+                        text = directModeNoteText(note, detail.label),
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.foregroundMuted,
                     )
                 }
-            } ?: direct.listenerAddress?.takeIf { it.isNotBlank() }?.let { addr ->
-                Text(
-                    text = "Listening on $addr",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.foregroundMuted,
-                )
             }
             Text(
-                text = "Change this on ${detail.label}: Settings \u203a Machines \u203a Direct connections.",
+                text = stringResource(R.string.b22_direct_mode_change, detail.label),
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.foregroundMuted,
             )
@@ -263,14 +264,14 @@ internal fun EnvironmentDirectAddressesSection(
     var draft by remember(detail.environmentId) { mutableStateOf("") }
     var validationError by remember(detail.environmentId) { mutableStateOf<String?>(null) }
 
-    DetailSectionCard("Direct addresses") {
+    DetailSectionCard(localizedSettingsText("Direct addresses")) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             if (addresses.isEmpty()) {
                 Text(
-                    text = "No direct addresses saved on this phone yet.",
+                    text = localizedSettingsText("No direct addresses saved on this phone yet."),
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.foregroundMuted,
                 )
@@ -286,7 +287,7 @@ internal fun EnvironmentDirectAddressesSection(
                     ) {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(entry.address, style = GoatTokens.MonoStyle, color = colors.foreground)
-                            val origin = if (entry.addedOnPhone) "Added on this phone" else "From pairing"
+                            val origin = localizedSettingsText(if (entry.addedOnPhone) "Added on this phone" else "From pairing")
                             Text(
                                 text = "${entry.networkLabel} \u00b7 $origin",
                                 style = MaterialTheme.typography.bodySmall,
@@ -297,7 +298,7 @@ internal fun EnvironmentDirectAddressesSection(
                             IconButton(onClick = { viewModel.removeDirectAddress(entry.address) }) {
                                 Icon(
                                     imageVector = Icons.Outlined.DeleteOutline,
-                                    contentDescription = "Remove ${entry.address}",
+                                    contentDescription = localizedSettingsText("Remove ${entry.address}"),
                                     tint = colors.foregroundMuted,
                                 )
                             }
@@ -306,7 +307,7 @@ internal fun EnvironmentDirectAddressesSection(
                 }
             }
             validationError?.let { err ->
-                Text(err, style = MaterialTheme.typography.bodySmall, color = colors.danger)
+                Text(localizedSettingsText(err), style = MaterialTheme.typography.bodySmall, color = colors.danger)
             }
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -316,12 +317,12 @@ internal fun EnvironmentDirectAddressesSection(
                 OutlinedTextField(
                     value = draft,
                     onValueChange = { draft = it; validationError = null },
-                    placeholder = { Text("IP address or name.ts.net, with an optional port") },
+                    placeholder = { Text(localizedSettingsText("IP address or name.ts.net, with an optional port")) },
                     singleLine = true,
                     modifier = Modifier.weight(1f),
                 )
                 AutomationPillButton(
-                    label = "Add",
+                    label = localizedSettingsText("Add"),
                     primary = true,
                     enabled = draft.trim().isNotEmpty(),
                     onClick = {

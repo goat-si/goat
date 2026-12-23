@@ -239,7 +239,10 @@ pub(crate) fn go_io_text(e: &io::Error) -> String {
 
 /// `pushValidateMessage`: the fields both adapters rely on. Errors name the field, never its value.
 pub(crate) fn validate_message(m: &PushMessage) -> Result<(), &'static str> {
-    if !valid_push_kind(&m.kind) {
+    if m.sealed.as_ref().is_some_and(|e| !e.is_valid()) {
+        return Err("bad sealed envelope");
+    }
+    if m.sealed.is_none() && !valid_push_kind(&m.kind) {
         return Err("unknown push kind");
     }
     if m.kind == PUSH_KIND_DISMISS && m.thread_id.is_empty() {

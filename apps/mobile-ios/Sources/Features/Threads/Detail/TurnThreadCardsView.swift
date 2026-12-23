@@ -340,147 +340,75 @@ public enum TurnThreadCardsProjector {
     }
 }
 
-// MARK: - TurnThreadCardsView (RN `apps/mobile/src/features/threads/TurnThreadCards.tsx`)
+// MARK: - What TurnThreadCardsStackView needs from the projector
 
-/// Renders tappable cards under a settled assistant reply for child threads launched or messaged during that turn.
-public struct TurnThreadCardsView: View {
-    public static let visibleCardLimit = 3
+/// The thread whose reply shows the cards. A card that names no machine runs on this thread's machine, which is another one when
+/// the thread is relayed (RN `contextNodeId`, `turnThreadCards.logic.ts`).
+public struct TurnThreadCardsContext: Sendable, Equatable {
+    public var threadID: String?
+    public var environmentID: String?
+    public var machineNodeID: String?
+    public var machineName: String?
 
-    @Environment(\.goatPalette) private var palette
-    @Environment(\.goatHaptics) private var haptics
-    public let targets: [ThreadFeedTurnThreadTarget]
-    public let currentThreadID: String?
-    public let currentEnvironmentID: String?
-    public let currentMachineNodeID: String?
-    public let currentMachineName: String?
-    public let onOpenThread: ((String) -> Void)?
-    public let resolveKeptOutput: (@Sendable (_ itemID: String, _ runID: String?) async -> String?)?
-
-    @State private var showAll = false
-
-    public init(
-        targets: [ThreadFeedTurnThreadTarget], currentThreadID: String? = nil, currentEnvironmentID: String? = nil,
-        currentMachineNodeID: String? = nil, currentMachineName: String? = nil,
-        onOpenThread: ((String) -> Void)? = nil,
-        resolveKeptOutput: (@Sendable (_ itemID: String, _ runID: String?) async -> String?)? = nil
-    ) {
-        self.targets = targets; self.currentThreadID = currentThreadID; self.currentEnvironmentID = currentEnvironmentID
-        self.currentMachineNodeID = currentMachineNodeID; self.currentMachineName = currentMachineName
-        self.onOpenThread = onOpenThread; self.resolveKeptOutput = resolveKeptOutput
-    }
-
-    public var body: some View {
-        if !targets.isEmpty {
-            let shown = showAll ? targets : Array(targets.prefix(Self.visibleCardLimit))
-            let hidden = targets.count - shown.count
-            VStack(alignment: .leading, spacing: 6) {
-                ForEach(shown) { target in
-                    TurnThreadCardRow(
-                        target: target, currentThreadID: currentThreadID,
-                        currentEnvironmentID: currentEnvironmentID, currentMachineNodeID: currentMachineNodeID,
-                        currentMachineName: currentMachineName, onOpenThread: onOpenThread,
-                        resolveKeptOutput: resolveKeptOutput
-                    )
-                }
-                if hidden > 0 {
-                    Button {
-                        haptics?.selectionTick()
-                        showAll = true
-                    } label: {
-                        Text("+\(hidden) more")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(palette.foregroundMuted.color)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Show \(hidden) more threads")
-                }
-            }
-            .padding(.top, 8)
-        }
+    public init(threadID: String? = nil, environmentID: String? = nil, machineNodeID: String? = nil, machineName: String? = nil) {
+        self.threadID = threadID
+        self.environmentID = environmentID
+        self.machineNodeID = machineNodeID
+        self.machineName = machineName
     }
 }
 
-private struct TurnThreadCardRow: View {
-    @Environment(\.goatPalette) private var palette
-    @Environment(\.goatHaptics) private var haptics
-    let target: ThreadFeedTurnThreadTarget
-    let currentThreadID: String?
-    let currentEnvironmentID: String?
-    let currentMachineNodeID: String?
-    let currentMachineName: String?
-    let onOpenThread: ((String) -> Void)?
-    let resolveKeptOutput: (@Sendable (_ itemID: String, _ runID: String?) async -> String?)?
-
-    @State private var resolvedByTargetID: [String: ThreadFeedTurnThreadTarget] = [:]
-    @State private var isResolving = false
-
-    private var activeTarget: ThreadFeedTurnThreadTarget { resolvedByTargetID[target.id] ?? target }
-    private var titleText: String { activeTarget.title ?? "Another thread" }
-
-    private var subtitleText: String {
-        if isResolving { return "Finding where it runs…" }
-        let actionText = activeTarget.via == .launch ? "Started in this turn" : "Messaged in this turn"
-        let machine = activeTarget.machineName ?? activeTarget.machineNodeID
-        if let machine, !machine.isEmpty { return "\(machine) · \(actionText)" }
-        if let model = activeTarget.modelLabel, !model.isEmpty { return "\(model) · \(actionText)" }
-        return actionText
-    }
-
-    private var destinationID: String {
-        TurnThreadCardsProjector.destinationThreadID(
-            for: activeTarget, currentThreadID: currentThreadID, currentEnvironmentID: currentEnvironmentID,
-            currentMachineNodeID: currentMachineNodeID, currentMachineName: currentMachineName
+extension ThreadFeedTurnThreadCard {
+    func titled(_ title: String?) -> ThreadFeedTurnThreadCard {
+        ThreadFeedTurnThreadCard(
+            threadID: threadID, title: title, childKind: childKind, via: via, hostLabel: hostLabel, nodeID: nodeID,
+            modelLabel: modelLabel, status: status, excerpt: excerpt, placed: placed,
+            pendingSourceItemID: pendingSourceItemID, resolvedScopedThreadID: resolvedScopedThreadID
         )
     }
 
-    var body: some View {
-        Group {
-            if let onOpenThread {
-                Button { haptics?.selectionTick(); onOpenThread(destinationID) } label: { cardContent(showsChevron: true) }
-                    .buttonStyle(.plain).accessibilityLabel("Open \(titleText)").accessibilityHint(subtitleText)
-            } else {
-                cardContent(showsChevron: false).accessibilityElement(children: .combine).accessibilityLabel("\(titleText). \(subtitleText)")
-            }
-        }
-        .task(id: "\(target.id)::\(target.pendingSourceItemID ?? "")") {
-            let resolutionKey = "\(currentThreadID ?? "")::\(target.id)::\(target.pendingSourceItemID ?? "")"
-            if let cached = ThreadWorkItemDetailCache.defaultForCurrentProcess?.resolvedTurnThreadTarget(forKey: resolutionKey) {
-                resolvedByTargetID[target.id] = cached; return
-            }
-            guard resolvedByTargetID[target.id] == nil, !target.placed,
-                  let sourceItemID = target.pendingSourceItemID, let resolveKeptOutput else { return }
-            isResolving = true
-            defer { isResolving = false }
-            if let raw = await resolveKeptOutput(sourceItemID, target.pendingSourceRunID),
-               let next = TurnThreadCardsProjector.resolvePendingTarget(target, fromRawJSON: raw) {
-                resolvedByTargetID[target.id] = next
-                ThreadWorkItemDetailCache.defaultForCurrentProcess?.storeResolvedTurnThreadTarget(next, forKey: resolutionKey)
-            }
+    /// The thread a tap opens: the listed one, else where the card's machine and the thread around it place it.
+    func openThreadID(in context: TurnThreadCardsContext?) -> String {
+        guard let context, resolvedScopedThreadID?.isEmpty != false else { return resolvedOpenThreadID }
+        return TurnThreadCardsProjector.openThreadIdentifier(
+            threadID: threadID, targetMachineNodeID: nodeID, targetMachineName: hostLabel,
+            currentThreadID: context.threadID, currentEnvironmentID: context.environmentID,
+            currentMachineNodeID: context.machineNodeID, currentMachineName: context.machineName
+        )
+    }
+}
+
+extension TurnThreadCardsExtractor {
+    /// The tool output inside a `get_turn_item` answer, as text `keptResultPlace` reads. Nil when the host kept none.
+    static func keptOutput(ofTurnItem rawJSON: String) -> String? {
+        guard let root = LiveGoatCoreClientProjections.parseJSONObject(rawJSON) else { return nil }
+        let answer = (root["value"] as? [String: Any]) ?? root
+        let item = (answer["turnItem"] as? [String: Any]) ?? (answer["item"] as? [String: Any]) ?? answer
+        let output = (item["body"] as? [String: Any])?["output"] ?? item["output"]
+        if let text = output as? String { return text }
+        return (output as? [String: Any]).map(LiveGoatCoreClientProjections.encodeJSON)
+    }
+
+    /// One card per thread for a reply: the message's own cards, then threads only the projector recognized in the turn's work.
+    static func cards(
+        _ cards: [ThreadFeedTurnThreadCard], covering targets: [ThreadFeedTurnThreadTarget]
+    ) -> [ThreadFeedTurnThreadCard] {
+        var known = Set(cards.map(\.threadID))
+        return cards + targets.filter { known.insert($0.threadID).inserted }.map { target in
+            ThreadFeedTurnThreadCard(
+                threadID: target.threadID, title: target.title, childKind: .subthread,
+                via: target.via == .send ? .send : .launch, hostLabel: target.machineName, nodeID: target.machineNodeID,
+                modelLabel: target.modelLabel, placed: target.placed, pendingSourceItemID: target.pendingSourceItemID
+            )
         }
     }
 
-    private func cardContent(showsChevron: Bool) -> some View {
-        HStack(spacing: 12) {
-            RoundedRectangle(cornerRadius: 8, style: .continuous).fill(palette.groupedCard.color).frame(width: 32, height: 32)
-                .overlay {
-                    Image(systemName: activeTarget.via == .launch ? "arrow.up.right.circle" : "bubble.left")
-                        .font(.system(size: 14, weight: .medium)).foregroundStyle(palette.foregroundMuted.color)
-                }
-            VStack(alignment: .leading, spacing: 2) {
-                Text(titleText).font(.subheadline.weight(.medium)).foregroundStyle(palette.foreground.color).lineLimit(1).truncationMode(.tail)
-                Text(subtitleText).font(.caption).foregroundStyle(palette.foregroundMuted.color).lineLimit(1).truncationMode(.tail)
-            }.frame(maxWidth: .infinity, alignment: .leading)
-            if showsChevron {
-                Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(palette.foregroundMuted.color)
-            }
-        }
-        .padding(.horizontal, 12).padding(.vertical, 8)
-        .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(palette.card.color))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth))
-        .contentShape(Rectangle())
+    /// The listed title of a thread, also when several listed copies of it leave open which one a card means.
+    static func listedTitle(of threadID: String, in threads: [ThreadSummary]) -> String? {
+        let raw = HostScopedThreadID.rawThreadID(from: threadID)
+        let titles = Set(threads.lazy.filter { HostScopedThreadID.rawThreadID(from: $0.id) == raw }
+            .map { $0.title.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
+        return titles.count == 1 ? titles.first : nil
     }
 }
 
@@ -510,6 +438,7 @@ public final class ThreadWorkItemDetailCache {
     private var order: [String] = []
     private var inFlight: Set<String> = []
     private var resolvedTargets: [String: ThreadFeedTurnThreadTarget] = [:]
+    private var toolImagesByKey: [String: [ThreadToolImage]] = [:]
     private let maxEntries: Int
     #if canImport(UIKit) && !os(macOS)
     nonisolated(unsafe) private var memoryObserver: (any NSObjectProtocol)?
@@ -540,12 +469,14 @@ public final class ThreadWorkItemDetailCache {
     }
 
     public func state(forKey key: String) -> ThreadWorkItemDetailFetchState? { states[key] }
+    /// Images of a loaded output, with the viewed files `ThreadWorkItemFetchedDetail` cannot carry.
+    func toolImages(forKey key: String) -> [ThreadToolImage] { toolImagesByKey[key] ?? [] }
     public func resolvedTurnThreadTarget(forKey key: String) -> ThreadFeedTurnThreadTarget? { resolvedTargets[key] }
     public func storeResolvedTurnThreadTarget(_ target: ThreadFeedTurnThreadTarget, forKey key: String) {
         if resolvedTargets.count >= maxEntries { resolvedTargets.removeAll() }
         resolvedTargets[key] = target
     }
-    public func clear() { states.removeAll(); order.removeAll(); inFlight.removeAll(); resolvedTargets.removeAll() }
+    public func clear() { states.removeAll(); order.removeAll(); inFlight.removeAll(); resolvedTargets.removeAll(); toolImagesByKey.removeAll() }
 
     @discardableResult
     public func load(
@@ -568,8 +499,10 @@ public final class ThreadWorkItemDetailCache {
             let raw = try await fetcher(activity.id, activity.runID)
             inFlight.remove(key)
             if Task.isCancelled { removeIfLoading(key); return .empty(message: "Cancelled.") }
-            let next: ThreadWorkItemDetailFetchState = ThreadWorkItemDetailParser.parse(rawJSON: raw, activity: activity)
+            let parsed = ThreadToolImageParser.fetchedDetail(rawJSON: raw, activity: activity)
+            let next: ThreadWorkItemDetailFetchState = parsed.detail
                 .map { .loaded($0) } ?? .empty(message: "Output is no longer available.")
+            toolImagesByKey[key] = parsed.images
             store(next, forKey: key); return next
         } catch {
             inFlight.remove(key)
@@ -598,81 +531,8 @@ public final class ThreadWorkItemDetailCache {
             guard let evictIdx = order.firstIndex(where: { !inFlight.contains($0) }) else { break }
             let evicted = order.remove(at: evictIdx)
             states.removeValue(forKey: evicted)
+            toolImagesByKey.removeValue(forKey: evicted)
         }
-    }
-}
-
-struct WorkItemImageThumbnail: View {
-    @Environment(\.goatPalette) private var palette
-    let image: ThreadWorkItemOutputImage
-    let loader: (any SentAttachmentLoading)?
-    let threadRef: GoatThreadRef?
-    let height: CGFloat
-    @State private var model = SentAttachmentImageModel()
-    @State private var retryNonce = 0
-
-    var body: some View {
-        Group {
-            switch image {
-            case .base64(_, _, let data):
-                decodedImageView(data)
-            case .attachment:
-                if loader == nil || threadRef == nil {
-                    placeholder("Unavailable", showRetry: false)
-                } else {
-                    switch model.state {
-                    case .loaded(let data): decodedImageView(data)
-                    case .failed: placeholder("Unavailable", showRetry: true)
-                    case .idle, .loading: placeholder(nil, showRetry: false)
-                    }
-                }
-            }
-        }
-        .frame(height: height)
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
-        )
-        .task(id: "\(image.id)::\(retryNonce)") {
-            guard case .attachment(let ref) = image, let loader, let threadRef else { return }
-            let att = ThreadMessageAttachment(
-                id: ref.attachmentID, kind: .image, name: "screen.png",
-                mimeType: ref.mimeType, sizeBytes: ref.byteLen ?? 0
-            )
-            await model.load(loader: loader, thread: threadRef, attachment: att)
-        }
-    }
-
-    @ViewBuilder
-    private func decodedImageView(_ data: Data) -> some View {
-        #if canImport(UIKit)
-        if let uiImage = UIImage(data: data) { Image(uiImage: uiImage).resizable().scaledToFit() } else { placeholder("Unavailable", showRetry: false) }
-        #elseif canImport(AppKit)
-        if let nsImage = NSImage(data: data) { Image(nsImage: nsImage).resizable().scaledToFit() } else { placeholder("Unavailable", showRetry: false) }
-        #else
-        placeholder("Unavailable", showRetry: false)
-        #endif
-    }
-
-    private func placeholder(_ text: String?, showRetry: Bool) -> some View {
-        ZStack {
-            palette.groupedCard.color
-            if let text {
-                VStack(spacing: 4) {
-                    Text(text).font(.caption2).foregroundStyle(palette.foregroundMuted.color)
-                    if showRetry {
-                        Button("Retry") { retryNonce += 1 }
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(palette.foreground.color)
-                            .buttonStyle(.plain)
-                    }
-                }
-            } else {
-                ProgressView().controlSize(.mini)
-            }
-        }
-        .frame(minWidth: height * 1.35)
     }
 }
 

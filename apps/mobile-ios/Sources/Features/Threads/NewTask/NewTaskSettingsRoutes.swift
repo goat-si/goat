@@ -16,6 +16,7 @@ public struct NewTaskThreadSettingsScreen: View {
             currentConfig: viewModel.configuration ?? ComposerConfiguration(),
             traits: viewModel.modelTraits,
             initialStage: .effort,
+            favorites: viewModel.record?.environmentId.map { ComposerFavoritesSource(client: viewModel.flow.client, environmentID: $0) },
             onChange: { next in
                 viewModel.configuration = next
             }
@@ -42,6 +43,7 @@ public struct NewTaskModelPickerScreen: View {
             traits: viewModel.modelTraits,
             initialStage: .models,
             mode: .catalog,
+            favorites: viewModel.record?.environmentId.map { ComposerFavoritesSource(client: viewModel.flow.client, environmentID: $0) },
             onChange: { next in
                 viewModel.configuration = next
             }

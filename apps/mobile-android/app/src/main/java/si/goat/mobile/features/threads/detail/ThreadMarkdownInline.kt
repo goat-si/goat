@@ -16,6 +16,7 @@ import si.goat.mobile.designsystem.theme.GoatColorTokens
 import si.goat.mobile.features.threads.composer.ComposerInlineTokenPalette
 import si.goat.mobile.features.threads.composer.ComposerInlineTokenType
 import si.goat.mobile.features.threads.composer.ComposerInlineTokens
+import si.goat.mobile.features.threads.composer.ComposerMentionLinks
 import si.goat.mobile.features.threads.composer.appendComposerInlineHighlightedText
 
 internal const val MAX_INLINE_NESTING_DEPTH = 4
@@ -167,6 +168,9 @@ internal fun parseInlineMarkdownTokens(
                         SAFE_EXTERNAL_URL_REGEX.matches(dest) ->
                             tokens += InlineMarkdownToken.Link(label, dest, parseChildren(label, allowNestedLinks = false))
                         fileMentionPath != null -> tokens += InlineMarkdownToken.FileMention(label, fileMentionPath)
+                        // The address of a mention means nothing to a reader, so only its name shows.
+                        ComposerMentionLinks.isMentionTarget(dest) ->
+                            tokens += InlineMarkdownToken.FileMention(ComposerMentionLinks.labelFor(label, dest), dest)
                         else -> textBuffer.append(label)
                     }
                     i = nextIndex

@@ -7,6 +7,7 @@ use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 
 use super::config_store::{DiscordStateStore, DiscordStoreError, i64_to_u64, u64_to_i64};
 use super::redact_discord_error;
+use crate::live_progress::ReplyState;
 
 /// Default max outbox retry attempts before moving to `dead_letter`.
 pub const DISCORD_OUTBOX_DEFAULT_MAX_ATTEMPTS: u32 = 5;
@@ -238,6 +239,87 @@ impl DiscordStateStore {
         }
         tx.commit()?;
         Ok(claimed)
+    }
+
+    /// The row [Self::claim_due_outbox] would claim next, left as it is.
+    pub(crate) fn next_due_outbox(
+        &self,
+        connection_id: &str,
+        now_ms: u64,
+    ) -> Result<Option<DiscordOutboxEntry>, DiscordStoreError> {
+        let conn = self.lock();
+        let id: Option<String> = conn
+            .query_row(
+                "SELECT outbox_id FROM discord_outbox
+                 WHERE connection_id = ?1 AND status = 'pending' AND next_attempt_at_ms <= ?2
+                 ORDER BY next_attempt_at_ms ASC, created_at_ms ASC, outbox_id ASC
+                 LIMIT 1",
+                params![connection_id, u64_to_i64(now_ms)],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match id {
+            Some(id) => fetch_outbox_by_id(&conn, &id),
+            None => Ok(None),
+        }
+    }
+
+    /// Claims one row that is still pending.
+    pub(crate) fn claim_outbox(
+        &self,
+        due: &DiscordOutboxEntry,
+        lease_seq: u64,
+        now_ms: u64,
+    ) -> Result<Option<DiscordOutboxEntry>, DiscordStoreError> {
+        let mut conn = self.lock();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        check_and_advance_fence(&tx, &due.connection_id, lease_seq)?;
+        let claimed = tx.execute(
+            "UPDATE discord_outbox
+             SET status = 'in_flight', lease_seq = ?2, attempts = attempts + 1, updated_at_ms = ?3
+             WHERE outbox_id = ?1 AND status = 'pending'",
+            params![due.outbox_id, u64_to_i64(lease_seq), u64_to_i64(now_ms)],
+        )?;
+        let entry = fetch_outbox_by_id(&tx, &due.outbox_id)?;
+        tx.commit()?;
+        Ok(entry.filter(|_| claimed == 1))
+    }
+
+    /// Where the answers of `thread_id` queued since `since_ms` are. Their keys are `reply:<thread>:<seq>#<part>`
+    /// (unified_outbox.rs).
+    pub(crate) fn reply_state(
+        &self,
+        connection_id: &str,
+        thread_id: &str,
+        since_ms: u64,
+    ) -> Result<ReplyState, DiscordStoreError> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare_cached(
+            "SELECT DISTINCT status FROM discord_outbox
+             WHERE connection_id = ?1 AND idempotency_key >= ?2 AND idempotency_key < ?3
+                AND created_at_ms >= ?4",
+        )?;
+        let mut rows = stmt.query(params![
+            connection_id,
+            format!("reply:{thread_id}:"),
+            format!("reply:{thread_id};"),
+            u64_to_i64(since_ms),
+        ])?;
+        let mut state = ReplyState::None;
+        while let Some(row) = rows.next()? {
+            let status: String = row.get(0)?;
+            match DiscordOutboxStatus::parse(&status)? {
+                DiscordOutboxStatus::Pending | DiscordOutboxStatus::InFlight => {
+                    return Ok(ReplyState::Pending);
+                }
+                DiscordOutboxStatus::Delivered if state == ReplyState::None => {
+                    state = ReplyState::Delivered;
+                }
+                DiscordOutboxStatus::Delivered => {}
+                _ => state = ReplyState::Unconfirmed,
+            }
+        }
+        Ok(state)
     }
 
     pub fn mark_outbox_delivered(

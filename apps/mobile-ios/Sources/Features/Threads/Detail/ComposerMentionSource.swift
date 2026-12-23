@@ -74,6 +74,7 @@ public enum ComposerMentionSource {
             let safeName = app.name
                 .replacingOccurrences(of: "[", with: "(")
                 .replacingOccurrences(of: "]", with: ")")
+                .replacingOccurrences(of: "`", with: "'")
             var subtitleParts: [String] = []
             if app.running {
                 subtitleParts.append(isKo ? "실행 중" : "Running")
@@ -111,14 +112,14 @@ public enum ComposerMentionSource {
             let parsed = ComposerRemoteThreadIDParser.parse(thread.id)
             let rawID = parsed.rawThreadID
             guard !rawID.isEmpty, rawID != excludedRaw else { return nil }
-            let title = thread.title.trimmingCharacters(in: .whitespacesAndNewlines)
-            let displayTitle = title.isEmpty ? rawID : title
+            let displayTitle = GoatThreadTitle.display(thread.title)
             let project = thread.projectLabel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let machine = thread.machineName.trimmingCharacters(in: .whitespacesAndNewlines)
             let subtitle = [project, machine]
                 .filter { !$0.isEmpty }
                 .joined(separator: " · ")
             let safeLabel = displayTitle.replacingOccurrences(of: "[", with: "(").replacingOccurrences(of: "]", with: ")")
+                .replacingOccurrences(of: "`", with: "'")
             let resolvedMachineID = parsed.remoteNodeID
                 ?? (thread.machineID.isEmpty ? parsed.scopedEnvironmentID : thread.machineID)
             ComposerThreadMentionRegistry.shared.register(
@@ -497,7 +498,7 @@ struct ComposerMentionMenu: View {
     }
 
     private var trigger: ComposerTrigger? {
-        ComposerMentionSource.mentionTrigger(text: viewModel.draftText, cursorUTF16: cursorUTF16)
+        ComposerMentionSource.mentionTrigger(text: viewModel.composerTriggerText, cursorUTF16: cursorUTF16)
     }
 
     private var effectiveComputerUnavailableReason: String? {
@@ -517,6 +518,10 @@ struct ComposerMentionMenu: View {
                 )
                 + skillCatalog.skills.filter(\.isMenuEligible).map { $0.triggerCandidate(locale: locale) }
                 + search.candidates
+                + ComposerModelMentions.candidates(
+                    query: trigger.query, models: viewModel.availableModels,
+                    accounts: viewModel.modelAvailability.environment
+                )
                 let rows = ComposerMentionSource.rows(trigger: trigger, candidates: allCandidates)
                 ComposerTriggerMenuView(
                     kind: trigger.kind,
@@ -524,7 +529,7 @@ struct ComposerMentionMenu: View {
                     emptyMessage: search.emptyMessage(for: trigger),
                     errorMessage: rows.isEmpty ? nil : search.errorMessage,
                     onSelect: { row in
-                        let applied = applyComposerTriggerAction(row.action, trigger: trigger, text: viewModel.draftText)
+                        let applied = applyComposerTriggerAction(row.action, trigger: trigger, text: viewModel.composerText)
                         onApply(applied.text, applied.cursorUTF16)
                     },
                     onDismiss: { dismissedStart = trigger.rangeStart },

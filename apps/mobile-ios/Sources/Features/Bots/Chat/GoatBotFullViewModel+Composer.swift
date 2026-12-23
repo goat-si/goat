@@ -180,7 +180,7 @@ extension GoatBotFullViewModel {
     }
 
     /// RN canSubmit: the chat can send and there is a draft (text or attachments).
-    public var canSubmit: Bool { chatCanSend && hasDraft }
+    public var canSubmit: Bool { chatCanCompose && hasDraft }
 
     /// RN showStopAction: no draft and a turn is running (GoatBotComposer.tsx:114).
     public var showsStop: Bool { !hasDraft && turnRunning }
@@ -202,65 +202,28 @@ extension GoatBotFullViewModel {
         chatCanSend ? !composerMenuItems.isEmpty : bot?.acceptsAttachments == true
     }
 
-    public func send() {
+    public func send() { send(followUp: nil) }
+
+    func send(followUp: ComposerFollowUpBehavior?) {
         let text = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
         if interceptsClear(text) {
             composerText = ""
             Task { await resetSession() }
             return
         }
-        guard canSubmit else { return }
-        enqueueMessage(text, attachments: attachments)
+        guard canSubmit, enqueueMessage(text, attachments: attachments, followUp: followUp) else { return }
         composerText = ""
         attachments = []
     }
 
-    /// Card replies use the same delivery and retry path without consuming the composer's draft.
-    func enqueueMessage(_ text: String, attachments sent: [ComposerAttachmentItem]) {
-        guard chatCanSend, let bot, let chatID else { return }
-        nextClientKey += 1
-        let key = "local-\(UUID().uuidString)"
-        let row = GoatBotChatRow(
-            id: key, kind: .user, text: text, createdAt: now(), delivery: .sending,
-            attachments: sent.map(ThreadMessageAttachment.init(onPhone:))
-        )
-        let match = Self.matchKey(row)
-        optimisticBaselineUserCountByKey[key] = rows.filter {
-            $0.kind == .user && !$0.id.hasPrefix("local-") && Self.matchKey($0) == match
-        }.count
-        var next = rows
-        next.append(row)
-        replaceRows(next)
-        clearUnreadOnUserSend()
-        dispatch(text: text, attachments: sent, key: key, botID: bot.id, chatID: chatID)
-    }
-
-    func dispatch(text: String, attachments: [ComposerAttachmentItem], key: String, botID: String, chatID: String) {
-        let captured = generation
-        sentAttachmentsByKey[key] = attachments
-        Task { [weak self] in
-            guard let self else { return }
-            do {
-                try await self.service.send(botID: botID, chatID: chatID, text: text, attachments: attachments, clientKey: key)
-                guard captured == self.generation else { return }
-                if let index = self.rowIndexByID[key], self.rows[index].delivery == .sending {
-                    self.rows[index].delivery = .sent
-                    self.refreshFeedRow(at: index)
-                }
-            } catch {
-                guard captured == self.generation, let index = self.rowIndexByID[key] else { return }
-                let (rejection, reason) = Self.classifySendFailure(error)
-                self.rows[index].delivery = .failed(rejection: rejection, reason: reason)
-                self.refreshFeedRow(at: index)
-            }
-        }
-    }
-
     static func classifySendFailure(_ error: any Error) -> (GoatBotRejection?, GoatBotFailureReason?) {
-        if case GoatCoreError.environmentOffline = error {
-            return (nil, .connection)
+        switch error {
+        // The busy connection says so in the app's language.
+        case GoatCoreError.environmentOffline, GoatCoreError.transportBackpressure: return (nil, .connection)
+        default: break
         }
-        let lowered = Self.message(for: error).lowercased()
+        // The error's own words, before any translation.
+        let lowered = ((error as? GoatBotServiceError)?.message ?? error.localizedDescription).lowercased()
         if lowered.contains("larger than 64 kb") || lowered.contains("payload_too_large") {
             return (.tooLarge, nil)
         }
@@ -282,7 +245,8 @@ extension GoatBotFullViewModel {
     /// What tells a message's own row and the host's copy of it apart from other messages: its words, or its file names
     /// when it has none. Extensions are left out because the upload turns a HEIC photo into a JPEG.
     static func matchKey(_ row: GoatBotChatRow) -> String {
-        guard !row.showsText else { return row.text.trimmingCharacters(in: .whitespacesAndNewlines) }
+        // The host stores a picked capability in another form than the composer sends it.
+        guard !row.showsText else { return row.plainText.trimmingCharacters(in: .whitespacesAndNewlines) }
         return "files:" + row.attachments.map { ($0.name as NSString).deletingPathExtension }.joined(separator: "/")
     }
 
@@ -341,54 +305,6 @@ extension GoatBotFullViewModel {
         return preserved.isEmpty ? incoming : incoming + preserved
     }
 
-    /// RN Retry: the same message again under its key.
-    public func retry(rowID: String) {
-        guard let index = rowIndexByID[rowID], chatCanSend, let bot, let chatID else { return }
-        switch rows[index].delivery {
-        case .failed(rejection: nil, _), .waitingForConnection: break
-        default: return
-        }
-        rows[index].delivery = .sending
-        refreshFeedRow(at: index)
-        dispatch(text: rows[index].text, attachments: sentAttachmentsByKey[rowID] ?? [], key: rowID, botID: bot.id, chatID: chatID)
-    }
-
-    /// RN Edit (offered with text and no attachments): the words go back to the box and the failed copy leaves the chat.
-    public func edit(rowID: String) {
-        guard let row = rows.first(where: { $0.id == rowID }), !row.text.isEmpty,
-              (sentAttachmentsByKey[rowID] ?? []).isEmpty else { return }
-        composerText = row.text
-        sentAttachmentsByKey[rowID] = nil
-        optimisticBaselineUserCountByKey[rowID] = nil
-        replaceRows(rows.filter { $0.id != rowID })
-    }
-
-    public func canEdit(rowID: String) -> Bool {
-        guard let row = rows.first(where: { $0.id == rowID }) else { return false }
-        return !row.text.isEmpty && (sentAttachmentsByKey[rowID] ?? []).isEmpty
-    }
-
-    public func discard(rowID: String) {
-        guard rowIndexByID[rowID] != nil else { return }
-        sentAttachmentsByKey[rowID] = nil
-        optimisticBaselineUserCountByKey[rowID] = nil
-        replaceRows(rows.filter { $0.id != rowID })
-    }
-
-    /// RN turn stop; the pending state holds until the host reports the turn ended.
-    public func stop() async {
-        guard showsStop, !stopPending, let bot, let chatID else { return }
-        stopPending = true
-        let captured = generation
-        do {
-            try await service.stopTurn(botID: bot.id, chatID: chatID)
-        } catch {
-            guard captured == generation else { return }
-            stopPending = false
-            if !(error is CancellationError) { banner = Self.message(for: error) }
-        }
-    }
-
     // MARK: - Attachments
 
     /// Copies picked files into the chat's staging folder (RN pickComposerFiles), under the RN count and image limits.
@@ -400,7 +316,7 @@ extension GoatBotFullViewModel {
                 let data = try Data(contentsOf: url)
                 stageData(data, fileName: url.lastPathComponent, mimeType: Self.mimeType(for: url), failureTitle: GoatBotChatCopy.attachFailed)
             } catch {
-                attachmentAlert = GoatBotAlertMessage(title: GoatBotChatCopy.attachFailed, message: "Failed to read '\(url.lastPathComponent)'.")
+                attachmentAlert = GoatBotAlertMessage(title: GoatBotChatCopy.attachFailed, message: BotL10n.failedToRead(url.lastPathComponent, GoatL10n.activeLocale))
             }
         }
     }
@@ -418,25 +334,26 @@ extension GoatBotFullViewModel {
         guard attachments.count < GoatBotAttachmentLimits.maxCount else {
             attachmentAlert = GoatBotAlertMessage(
                 title: failureTitle,
-                message: "You can attach up to \(GoatBotAttachmentLimits.maxCount) files per message."
+                message: BotL10n.chatAttachmentLimit(GoatBotAttachmentLimits.maxCount, GoatL10n.activeLocale)
             )
             return
         }
         let name = fileName.trimmingCharacters(in: .whitespaces).isEmpty ? "file" : fileName
         if mimeType.hasPrefix("image/") && data.count > GoatBotAttachmentLimits.maxImageBytes {
-            attachmentAlert = GoatBotAlertMessage(title: failureTitle, message: "'\(name)' exceeds the 10 MB attachment limit.")
+            attachmentAlert = GoatBotAlertMessage(title: failureTitle, message: BotL10n.chatImageTooLarge(name, GoatL10n.activeLocale))
             return
         }
         do {
             let folder = attachmentStagingDirectory
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            nextClientKey += 1
+            // Every bot chat stages into this folder, so a name counted per chat would overwrite another chat's file.
+            let key = UUID().uuidString
             let safeName = name.replacingOccurrences(of: "/", with: "_")
-            let staged = folder.appendingPathComponent("\(nextClientKey)-\(safeName)")
+            let staged = folder.appendingPathComponent(GoatBotOutbox.fileName(id: key, original: safeName))
             try data.write(to: staged, options: .atomic)
             attachments.append(
                 ComposerAttachmentItem(
-                    id: "att-\(nextClientKey)",
+                    id: "att-\(key)",
                     fileName: safeName,
                     mimeType: mimeType,
                     sizeLabel: ByteCountFormatter.string(fromByteCount: Int64(data.count), countStyle: .file),
@@ -556,6 +473,32 @@ extension GoatBotFullViewModel {
         }
     }
 
+    /// The chats a person can bring back, the most recently closed first.
+    public var closedChats: [GoatBotChat] {
+        var seen = Set(chats.map(\.id))
+        return (recentlyClosedChats + (bot?.closedChats ?? [])).filter { seen.insert($0.id).inserted }
+    }
+
+    /// Brings a closed chat back as the open one (Web BotChatTabBar onReopen).
+    public func reopenChat(_ id: String) async {
+        guard canOpenNewChat, !isReopeningChat, let bot, let closed = closedChats.first(where: { $0.id == id }) else { return }
+        let captured = generation
+        isReopeningChat = true
+        defer { isReopeningChat = false }
+        do {
+            let chat = try await service.reopenChat(botID: bot.id, chatID: id)
+            guard captured == generation else { return }
+            recentlyClosedChats.removeAll { $0.id == chat.id }
+            if !chats.contains(where: { $0.id == chat.id }) {
+                chats.append(chat.title == chat.id ? GoatBotChat(id: chat.id, title: closed.title) : chat)
+            }
+            selectChat(chat.id)
+        } catch {
+            guard captured == generation, !(error is CancellationError) else { return }
+            banner = Self.message(for: error)
+        }
+    }
+
     /// Long press on any tab but the first asks first (MobileBotChatSwitcher.tsx:176-181).
     public func requestCloseChat(_ id: String) {
         guard let first = chats.first, first.id != id, chats.contains(where: { $0.id == id }) else { return }
@@ -571,6 +514,10 @@ extension GoatBotFullViewModel {
         do {
             try await service.closeChat(botID: bot.id, chatID: id)
             guard captured == generation else { return }
+            if let closed = chats.first(where: { $0.id == id }) {
+                recentlyClosedChats.removeAll { $0.id == id }
+                recentlyClosedChats.insert(closed, at: 0)
+            }
             chats.removeAll { $0.id == id }
             if chatID == id, let first = chats.first { switchChat(to: first.id, clearRows: true) }
         } catch {

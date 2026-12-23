@@ -190,6 +190,8 @@ public struct ThreadFeedActivity: Identifiable, Sendable, Equatable, Hashable {
     public let outputOmitted: Bool
     /// True when `dynamic_tool` `input` was summarized (`{ truncated: true, summary: ... }`) and needs lazy `get_turn_item`.
     public let inputSummarized: Bool
+    /// True when a finished `dynamic_tool` sent its output inline and it holds images, which only `get_turn_item` can draw.
+    let outputNamesImages: Bool
     /// Structured results parsed from `web_search` or `file_search` `item["results"]`.
     public let searchResults: [ThreadFeedSearchResult]
     /// Structured ScreenCell / CUA presentation data (screenshots, receipts, errors, inline summary).
@@ -203,6 +205,8 @@ public struct ThreadFeedActivity: Identifiable, Sendable, Equatable, Hashable {
     public let turnThreadCards: [ThreadFeedTurnThreadCard]
     /// The steps of a `todo_list` item, for `ThreadTasksProgressBannerView`.
     public let taskList: ThreadFeedTaskList?
+    /// What single kinds of rows need on top.
+    public var extras: ThreadFeedActivityExtras?
 
     public init(
         id: String,
@@ -275,6 +279,7 @@ public struct ThreadFeedActivity: Identifiable, Sendable, Equatable, Hashable {
         self.savedArtifact = savedArtifact
         self.outputOmitted = outputOmitted
         self.inputSummarized = inputSummarized
+        self.outputNamesImages = kind == .dynamicTool && lifecycle != .inProgress && ThreadWorkItemDetailParser.outputNamesImages(detail)
         self.searchResults = searchResults
         self.screenCell = screenCell
         self.targetMachineNodeID = targetMachineNodeID
@@ -310,12 +315,7 @@ public struct ThreadFeedActivity: Identifiable, Sendable, Equatable, Hashable {
     /// RN `turnItemNeedsDetailFetch` (`packages/client-runtime/src/work-log/itemDetail.ts:237-246`).
     public var needsLazyDetailFetch: Bool {
         if kind == .commandExecution { return outputOmitted }
-        if kind == .dynamicTool {
-            if outputOmitted || inputSummarized { return true }
-            if let screenCell, screenCell.images.isEmpty && screenCell.receipts.isEmpty && screenCell.diagnosticNote == nil {
-                return outputOmitted
-            }
-        }
+        if kind == .dynamicTool { return outputOmitted || inputSummarized || outputNamesImages }
         return false
     }
 
@@ -324,7 +324,7 @@ public struct ThreadFeedActivity: Identifiable, Sendable, Equatable, Hashable {
         if isSevereProviderError || notifiedChildThreadID != nil { return false }
         if kind == .fileChange && lifecycle != .failed && patchOmitted { return true }
         if outputOmitted || inputSummarized { return true }
-        if !searchResults.isEmpty { return true }
+        if !searchResults.isEmpty || extras?.codeCalls != nil { return true }
         if let screenCell, screenCell.canExpand { return true }
         return hasText(callText) || hasText(detail) || hasText(inlineDiff) || questionAnswer != nil || (exitCode ?? 0) != 0
     }

@@ -35,6 +35,9 @@ mod lifecycle;
 #[cfg(test)]
 mod rc2_machine_tests;
 mod read;
+mod read_after;
+#[cfg(test)]
+mod read_after_tests;
 mod recovery;
 mod recovery_append;
 mod rows;
@@ -369,6 +372,7 @@ impl Shared {
 /// The per-thread folder store. See DESIGN.md.
 pub struct Store {
     root: PathBuf,
+    cold_log: cold::ColdLog,
     opts: StoreOptions,
     /// The data folder's volume problem found by `open`: the store is read-only for its lifetime.
     read_only: Option<VolumeProblem>,

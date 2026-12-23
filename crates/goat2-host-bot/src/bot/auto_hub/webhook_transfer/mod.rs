@@ -15,22 +15,25 @@ mod bundle;
 mod crypto;
 mod export_journal;
 mod journal;
+mod live;
 mod recovery;
+mod source_end;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 use goat2_contracts::public_webhook::{
     OldHubWebhookLeaseRevoked, PublicWebhookBindingState, WebhookBindUpdate,
 };
-use goat2_host_core::gateway::store::GatewayStore;
-use goat2_host_core::gateway::transfer::StagedWebhookImport;
+use goat2_host_core::gateway::store::{GatewayStore, PublicWebhookRoute};
+use goat2_host_core::gateway::transfer::{SealedPublicRoute, StagedWebhookImport};
 use goat2_host_core::gateway::webhooks::WebhookSecret;
 use goat2_host_ports::scheduled_tasks::webhook_transfer::{
     activate_imported_webhook_task, import_webhook_task, lock_webhook_task_for_export,
-    owner_webhook_writes, release_webhook_task_lock, retire_transferred_webhook_task,
-    snapshot_webhook_task, webhook_task_transfer_lock,
+    owner_webhook_writes, release_webhook_task_lock, snapshot_webhook_task,
+    webhook_task_transfer_lock,
 };
-use goat2_pen_proto::identity::{self, PenIdentity};
+use goat2_pen_proto::identity;
 
 pub use bundle::{
     ActivationProof, MAX_PORTABLE_WEBHOOK_BUNDLE_BYTES, PortableWebhookBundle,
@@ -38,7 +41,10 @@ pub use bundle::{
 };
 pub use export_journal::{ExportJournal, ExportJournalState};
 pub use journal::{TransferJournal, TransferJournalState, validate_transfer_id};
+pub use live::LivePenWebhookRelayControl;
 pub use recovery::{RecoveryIssue, RecoveryReport};
+use source_end::{abort_export, abort_exported_with_proof, give_up, retire_export};
+pub use source_end::{abort_portable_export, retire_source_after_activation};
 
 /// One relay binding as observed by the Hub. `expired` is the relay's expired-epoch fence for a departed old Hub.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,9 +55,19 @@ pub struct RelayBinding {
     pub expired: bool,
 }
 
-/// Relay operations needed by Stage 1. The production adapter reports unavailable until the relay listener lands.
+/// Relay operations of a transfer. Every one is RelayUnavailable while no relay answers, or none knows the webhook,
+/// which proves nothing about a move.
 pub trait WebhookRelayControl {
-    fn hold(&self, webhook_id: &str, old_hub: &RelayBinding) -> Result<(), TransferError>;
+    /// Stop delivering to this Hub, with its own signed proof. Only target_node_id may bind the webhook next.
+    fn hold(
+        &self,
+        webhook_id: &str,
+        target_node_id: &str,
+        proof: &OldHubWebhookLeaseRevoked,
+    ) -> Result<(), TransferError>;
+    /// End this Hub's own hold at the same epoch. Once it succeeds, a late bind update of the target is refused; once
+    /// the target has bound, it fails.
+    fn release(&self, webhook_id: &str, hub_epoch: u64) -> Result<(), TransferError>;
     fn binding(&self, webhook_id: &str) -> Result<RelayBinding, TransferError>;
     fn publish_bind_update(&self, update: &WebhookBindUpdate) -> Result<(), TransferError>;
 }
@@ -146,6 +162,20 @@ pub struct PortableTransferRequest {
     pub portable_webhooks: bool,
 }
 
+/// One transfer operation at a time per data dir: export, import, activation, abort, retirement and recovery. Without
+/// it, a recovery pass after a relay reconnect could roll back a move that is under way.
+fn transfer_operations(data_dir: &Path) -> Arc<Mutex<()>> {
+    use std::collections::HashMap;
+    static LOCKS: std::sync::OnceLock<Mutex<HashMap<std::path::PathBuf, Arc<Mutex<()>>>>> =
+        std::sync::OnceLock::new();
+    let key = std::fs::canonicalize(data_dir).unwrap_or_else(|_| data_dir.to_path_buf());
+    let mut locks = LOCKS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    Arc::clone(locks.entry(key).or_default())
+}
+
 /// Hold ingress, snapshot both WAL databases and seal the six-part bundle to the target peer.
 pub fn export_portable_webhook(
     source_data_dir: &Path,
@@ -155,6 +185,8 @@ pub fn export_portable_webhook(
     signer: &dyn NodeSigner,
     keys: &dyn PeerKeys,
 ) -> Result<PortableWebhookBundle, TransferError> {
+    let operations = transfer_operations(source_data_dir);
+    let _one_at_a_time = operations.lock().unwrap_or_else(|p| p.into_inner());
     validate_transfer_id(&request.transfer_id)?;
     if !request.portable_webhooks {
         return Err(TransferError::PortableWebhooksDisabled);
@@ -220,6 +252,7 @@ pub fn export_portable_webhook(
                 old_hub_epoch: request.old_hub_epoch,
                 task_created_at_ms: task.task.created_at_ms,
                 state: ExportJournalState::Fenced,
+                hold_requested: false,
             };
             journal.save(source_data_dir)?;
             journal
@@ -235,32 +268,64 @@ pub fn export_portable_webhook(
     if let Err(error) =
         lock_webhook_task_for_export(source_data_dir, &request.task_id, &request.transfer_id)
     {
-        abort_export(source_data_dir, gateway, &mut journal)?;
-        return Err(match error {
+        let error = match error {
             goat2_host_ports::scheduled_tasks::ScheduleError::Conflict(_) => TransferError::Fenced,
             goat2_host_ports::scheduled_tasks::ScheduleError::NotFound(_) => {
                 TransferError::TaskNotFound
             }
             _ => TransferError::ScheduledTasks,
-        });
+        };
+        return Err(give_up(
+            source_data_dir,
+            gateway,
+            relay,
+            &mut journal,
+            error,
+        ));
     }
     // Fence (idempotent for this transfer): from here the source stores nothing new for the webhook (a retryable
     // 503) and its consumer can not start an unstarted row (`claim_webhook`), so an exported row never runs here.
     if let Err(error) = gateway.fence_webhook_for_export(&request.task_id, &request.transfer_id) {
-        abort_export(source_data_dir, gateway, &mut journal)?;
-        return Err(match error {
+        let error = match error {
             goat2_host_core::gateway::store::GatewayStoreError::TransferFenced => {
                 TransferError::Fenced
             }
             _ => TransferError::Gateway,
-        });
+        };
+        return Err(give_up(
+            source_data_dir,
+            gateway,
+            relay,
+            &mut journal,
+            error,
+        ));
     }
     drop(owner_writes_guard);
-    if let Err(error) = relay.hold(&request.task_id, &binding) {
+    let proof = OldHubWebhookLeaseRevoked {
+        hub_epoch: request.old_hub_epoch,
+        node_id: source_node_id.clone(),
+        revoked_at_ms: request.now_ms,
+        sig: signer.sign(&OldHubWebhookLeaseRevoked::signing_bytes(
+            request.old_hub_epoch,
+            &source_node_id,
+            request.now_ms,
+        ))?,
+    };
+    // Journaled first: a hold whose answer is lost must still be released when this export is given up.
+    if !journal.hold_requested {
+        journal.hold_requested = true;
+        journal.save(source_data_dir)?;
+    }
+    if let Err(error) = relay.hold(&request.task_id, &request.target_hub_node_id, &proof) {
         // Once a bundle has left (Exported) the fence is never released locally: only the relay can prove the
         // target never activated (recovery or an abort with relay proof).
-        abort_export(source_data_dir, gateway, &mut journal)?;
-        return Err(error);
+        return Err(give_up(
+            source_data_dir,
+            gateway,
+            relay,
+            &mut journal,
+            error,
+        ));
     }
     // Deliveries the consumer started before the fence keep retrying here; export only once none is left, so
     // every exported row is one the source never started.
@@ -279,12 +344,18 @@ pub fn export_portable_webhook(
         .ok_or(TransferError::TaskNotFound)?;
     // Re-check the final copy: a task disabled or gated meanwhile is not exported.
     if task.task.gate_script.is_some() || !task.task.enabled {
-        abort_export(source_data_dir, gateway, &mut journal)?;
-        return Err(if task.task.enabled {
+        let error = if task.task.enabled {
             TransferError::GateScriptLocalOnly
         } else {
             TransferError::TaskDisabled
-        });
+        };
+        return Err(give_up(
+            source_data_dir,
+            gateway,
+            relay,
+            &mut journal,
+            error,
+        ));
     }
     let gateway_snapshot = gateway
         .snapshot_webhook(&request.task_id, request.now_ms)
@@ -303,9 +374,36 @@ pub fn export_portable_webhook(
     // credential its token (`gateway_sync::routine_endpoint`). A save whose gateway sync failed leaves the previous
     // kind or token: refuse that pair and hand the routine back to its owner.
     if !endpoint_matches_routine(&task.task, &gateway_snapshot.endpoint) {
-        abort_export(source_data_dir, gateway, &mut journal)?;
-        return Err(TransferError::EndpointOutOfSync);
+        let error = TransferError::EndpointOutOfSync;
+        return Err(give_up(
+            source_data_dir,
+            gateway,
+            relay,
+            &mut journal,
+            error,
+        ));
     }
+    // The public address moves with the webhook, and the epochs of the relay and of this Hub's record must agree.
+    let public_route = gateway_snapshot
+        .public_route
+        .as_ref()
+        .map(|route| {
+            if route.hub_epoch != request.old_hub_epoch {
+                return Err(TransferError::RelayState);
+            }
+            Ok(SealedPublicRoute {
+                host: route.host.clone(),
+                max_body_bytes: route.max_body_bytes,
+                forward_bearer: route.forward_bearer,
+                sealed_token: crypto::seal_route_token(
+                    &route.token,
+                    &request.transfer_id,
+                    &request.target_hub_node_id,
+                    &target_public,
+                )?,
+            })
+        })
+        .transpose()?;
     let sealed_secret = crypto::seal_webhook_secret(
         &gateway_snapshot.endpoint.secret,
         &request.transfer_id,
@@ -326,11 +424,19 @@ pub fn export_portable_webhook(
             )
         })
         .transpose()?;
-    let sig = signer.sign(&OldHubWebhookLeaseRevoked::signing_bytes(
-        request.old_hub_epoch,
-        &source_node_id,
-        request.now_ms,
-    ))?;
+    let sealed_url_secret = gateway_snapshot
+        .endpoint
+        .url_secret
+        .as_ref()
+        .map(|secret| {
+            crypto::seal_url_secret(
+                secret,
+                &request.transfer_id,
+                &request.target_hub_node_id,
+                &target_public,
+            )
+        })
+        .transpose()?;
     let bundle = PortableWebhookBundle {
         version: 1,
         transfer_id: request.transfer_id.clone(),
@@ -343,14 +449,11 @@ pub fn export_portable_webhook(
         timestamp_in_signed_payload: gateway_snapshot.endpoint.timestamp_in_signed_payload,
         sealed_secret,
         sealed_url_token,
+        sealed_url_secret,
+        public_route,
         replay_nonces: gateway_snapshot.replay_nonces,
         outbox: gateway_snapshot.outbox,
-        proof: ActivationProof::LeaseRevoked(OldHubWebhookLeaseRevoked {
-            hub_epoch: request.old_hub_epoch,
-            node_id: signer.node_id()?,
-            revoked_at_ms: request.now_ms,
-            sig,
-        }),
+        proof: ActivationProof::LeaseRevoked(proof),
     };
     bundle.validate()?;
     journal.state = ExportJournalState::Exported;
@@ -384,54 +487,6 @@ fn endpoint_matches_routine(
     }
 }
 
-/// Release the fence and the task lock of an export whose bundle never left this machine (journal `Fenced`). An
-/// `Exported` journal keeps both: the caller gets its error and they stay until relay-proven recovery or abort.
-fn abort_export(
-    source_data_dir: &Path,
-    gateway: &GatewayStore,
-    journal: &mut ExportJournal,
-) -> Result<(), TransferError> {
-    if journal.state != ExportJournalState::Fenced {
-        return Ok(());
-    }
-    release_export(source_data_dir, gateway, journal)
-}
-
-/// Hand the webhook back to the source owner: the gateway fence first (deliveries flow again), then the task lock,
-/// then the journal. Each step is idempotent, so a crash in between is finished by the next abort or recovery.
-fn release_export(
-    source_data_dir: &Path,
-    gateway: &GatewayStore,
-    journal: &mut ExportJournal,
-) -> Result<(), TransferError> {
-    gateway
-        .release_webhook_export_fence(&journal.webhook_id, &journal.transfer_id)
-        .map_err(|_| TransferError::Gateway)?;
-    release_webhook_task_lock(source_data_dir, &journal.webhook_id, &journal.transfer_id)
-        .map_err(|_| TransferError::ScheduledTasks)?;
-    journal.state = ExportJournalState::Aborted;
-    journal.save(source_data_dir)
-}
-
-/// Release the fence of an `Exported` journal only on relay proof that the target never activated: the binding is
-/// back at the old epoch, on this source node, out of the hold. Anything else keeps the fence.
-fn abort_exported_with_proof(
-    source_data_dir: &Path,
-    gateway: &GatewayStore,
-    relay: &dyn WebhookRelayControl,
-    journal: &mut ExportJournal,
-) -> Result<(), TransferError> {
-    let binding = relay.binding(&journal.webhook_id)?;
-    let back_on_source = binding.hub_epoch == journal.old_hub_epoch
-        && binding.active_hub_node_id.as_deref() == Some(journal.source_hub_node_id.as_str())
-        && binding.state == PublicWebhookBindingState::Active
-        && !binding.expired;
-    if !back_on_source {
-        return Err(TransferError::RelayState);
-    }
-    release_export(source_data_dir, gateway, journal)
-}
-
 /// Validate and quarantine a target import. Task storage commits first, gateway staging second, with a journal
 /// transition after each. Refusals before `Staged` write no journal and stage no rows.
 pub fn stage_portable_webhook(
@@ -443,6 +498,8 @@ pub fn stage_portable_webhook(
     signer: &dyn NodeSigner,
     keys: &dyn PeerKeys,
 ) -> Result<TransferJournal, TransferError> {
+    let operations = transfer_operations(target_data_dir);
+    let _one_at_a_time = operations.lock().unwrap_or_else(|p| p.into_inner());
     if !portable_webhooks {
         return Err(TransferError::PortableWebhooksDisabled);
     }
@@ -566,6 +623,8 @@ pub fn stage_portable_webhook(
         scheme: bundle.scheme.into(),
         timestamp_in_signed_payload: bundle.timestamp_in_signed_payload,
         sealed_secret: bundle.sealed_secret.clone(),
+        sealed_url_secret: bundle.sealed_url_secret.clone(),
+        public_route: bundle.public_route.clone(),
         replay_nonces: bundle.replay_nonces.clone(),
         outbox: bundle.outbox.clone(),
     };
@@ -591,6 +650,8 @@ pub fn activate_portable_webhook(
     keys: &dyn PeerKeys,
     now_ms: u64,
 ) -> Result<TransferJournal, TransferError> {
+    let operations = transfer_operations(target_data_dir);
+    let _one_at_a_time = operations.lock().unwrap_or_else(|p| p.into_inner());
     let mut journal = TransferJournal::load(target_data_dir, transfer_id)?;
     if journal.state == TransferJournalState::Activated {
         return Ok(journal);
@@ -654,8 +715,46 @@ fn finish_activation(
             return Err(TransferError::InvalidState);
         }
         let secret = open_staged_secret(&staged[0].sealed_secret, &journal, keys)?;
+        let url_secret = staged[0]
+            .sealed_url_secret
+            .as_ref()
+            .map(|sealed| {
+                crypto::open_url_secret(
+                    sealed,
+                    &journal.transfer_id,
+                    &journal.target_hub_node_id,
+                    &keys.own_x25519_secret()?,
+                )
+            })
+            .transpose()?;
+        let public_route = staged[0]
+            .public_route
+            .as_ref()
+            .map(|route| {
+                Ok(PublicWebhookRoute {
+                    webhook_id: journal.webhook_id.clone(),
+                    token: crypto::open_route_token(
+                        &route.sealed_token,
+                        &journal.transfer_id,
+                        &journal.target_hub_node_id,
+                        &keys.own_x25519_secret()?,
+                    )?,
+                    host: route.host.clone(),
+                    hub_epoch: journal.old_hub_epoch + 1,
+                    max_body_bytes: route.max_body_bytes,
+                    portable: true,
+                    forward_bearer: route.forward_bearer,
+                })
+            })
+            .transpose()?;
         gateway
-            .activate_staged_webhook(&journal.transfer_id, &journal.webhook_id, &secret)
+            .activate_staged_webhook(
+                &journal.transfer_id,
+                &journal.webhook_id,
+                &secret,
+                url_secret.as_ref(),
+                public_route.as_ref(),
+            )
             .map_err(|_| TransferError::Gateway)?;
     } else if gateway
         .load_webhook_endpoint(&journal.webhook_id)
@@ -703,92 +802,6 @@ fn open_staged_secret(
         &journal.target_hub_node_id,
         &keys.own_x25519_secret()?,
     )
-}
-
-/// Delete the source's gateway and scheduled-task copies only after the target journal is `Activated`, and only
-/// under this transfer's own export fence (a later generation of the webhook is never deleted).
-pub fn retire_source_after_activation(
-    source_data_dir: &Path,
-    source_gateway: &GatewayStore,
-    target_journal: &TransferJournal,
-) -> Result<(), TransferError> {
-    if target_journal.state != TransferJournalState::Activated {
-        return Err(TransferError::InvalidState);
-    }
-    let mut journal = ExportJournal::load(source_data_dir, &target_journal.transfer_id)?;
-    if journal.webhook_id != target_journal.webhook_id
-        || journal.target_hub_node_id != target_journal.target_hub_node_id
-        || journal.old_hub_epoch != target_journal.old_hub_epoch
-    {
-        return Err(TransferError::InvalidState);
-    }
-    retire_export(source_data_dir, source_gateway, &mut journal)
-}
-
-/// Idempotent retirement across both databases, journaled as `Retiring` first so a crash between the gateway
-/// and the task store is finished at boot.
-pub(super) fn retire_export(
-    source_data_dir: &Path,
-    source_gateway: &GatewayStore,
-    journal: &mut ExportJournal,
-) -> Result<(), TransferError> {
-    match journal.state {
-        ExportJournalState::Retired => return Ok(()),
-        ExportJournalState::Exported | ExportJournalState::Retiring => {}
-        ExportJournalState::Fenced | ExportJournalState::Aborted => {
-            return Err(TransferError::InvalidState);
-        }
-    }
-    if journal.state != ExportJournalState::Retiring {
-        journal.state = ExportJournalState::Retiring;
-        journal.save(source_data_dir)?;
-    }
-    source_gateway
-        .retire_exported_webhook(&journal.webhook_id, &journal.transfer_id)
-        .map_err(|_| TransferError::Gateway)?;
-    retire_transferred_webhook_task(
-        source_data_dir,
-        &journal.webhook_id,
-        journal.task_created_at_ms,
-        &journal.transfer_id,
-    )
-    .map_err(|_| TransferError::ScheduledTasks)?;
-    journal.state = ExportJournalState::Retired;
-    journal.save(source_data_dir)
-}
-
-/// Source side abort: drop this transfer's export fence so the webhook's rows are the source consumer's again, and
-/// journal `Aborted`. A `Fenced` export (no bundle left the machine) aborts locally. An `Exported` one aborts only on
-/// relay proof that the target never activated (the binding back at the old epoch, on this source node, out of the
-/// hold); otherwise the fence stays and the error says why. Retiring/retired exports and unknown transfers are
-/// refused. (Lifting the relay hold is the relay adapter's job, Stage 2.)
-pub fn abort_portable_export(
-    source_data_dir: &Path,
-    source_gateway: &GatewayStore,
-    webhook_id: &str,
-    transfer_id: &str,
-    relay: &dyn WebhookRelayControl,
-) -> Result<bool, TransferError> {
-    validate_transfer_id(transfer_id)?;
-    let mut journal =
-        ExportJournal::find(source_data_dir, transfer_id)?.ok_or(TransferError::InvalidState)?;
-    if journal.webhook_id != webhook_id {
-        return Err(TransferError::InvalidState);
-    }
-    match journal.state {
-        ExportJournalState::Aborted => Ok(false),
-        ExportJournalState::Fenced => {
-            abort_export(source_data_dir, source_gateway, &mut journal)?;
-            Ok(true)
-        }
-        ExportJournalState::Exported => {
-            abort_exported_with_proof(source_data_dir, source_gateway, relay, &mut journal)?;
-            Ok(true)
-        }
-        ExportJournalState::Retiring | ExportJournalState::Retired => {
-            Err(TransferError::InvalidState)
-        }
-    }
 }
 
 fn verify_activation_proof(
@@ -843,38 +856,27 @@ fn verify_activation_proof(
 }
 
 /// Webhook ingress start after host recovery, in the order the quarantine needs: recover every transfer journal
-/// first, then open the optional isolated listener (`GOAT2_WEBHOOK_LISTEN_ADDR`), and only then start the runner's
-/// outbox consumer, so no consumer pass runs while a journal is still being reconciled.
-pub fn start_webhook_ingress(host: &crate::core::Host, gateway: std::sync::Arc<GatewayStore>) {
-    recover_at_boot(&host.options().data_dir, &gateway);
+/// first, then open the optional isolated listener (`GOAT2_WEBHOOK_LISTEN_ADDR`) and the connection to the relays, and
+/// only then start the runner's outbox consumer, so no consumer pass runs while a journal is still being reconciled.
+/// No relay is connected yet, so a quarantined journal is deferred here and recovered once one is.
+pub fn start_webhook_ingress(host: &crate::core::Host, gateway: Arc<GatewayStore>) {
+    let data_dir = &host.options().data_dir;
+    let relay = LivePenWebhookRelayControl::new(data_dir, gateway.clone());
+    relay.recover();
     if let Some(listener) = goat2_host_core::gateway::isolated_webhook_listener::spawn_from_env(
         gateway.clone(),
         host.approval_values().clone(),
     ) {
         host.track(&listener);
     }
+    if let Some(task) = relay.start(host.approval_values().clone()) {
+        host.track(&task);
+    }
     host.start_scheduler_webhook_consumer(gateway);
 }
 
-/// Production boot entry point. The relay adapter is deliberately unavailable in Stage 1: pre-activation journals
-/// roll back locally, while quarantined journals stay invisible and deferred rather than guessing remote state.
-pub fn recover_at_boot(data_dir: &Path, gateway: &GatewayStore) {
-    let relay = Stage2RelayUnavailable;
-    let identity = ProductionNodeIdentity {
-        identity_path: data_dir
-            .join("pen")
-            .join(goat2_pen_proto::node_identity::FILE),
-    };
-    match recovery::recover_with(
-        data_dir,
-        gateway,
-        &relay,
-        &identity,
-        &identity,
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |duration| duration.as_millis() as u64),
-    ) {
+fn log_recovery(result: Result<RecoveryReport, TransferError>) {
+    match result {
         Ok(report) => {
             for issue in &report.issues {
                 tracing::warn!(transfer_id = %issue.transfer_id, error = %issue.error, "webhook transfer recovery deferred");
@@ -897,61 +899,6 @@ pub fn recover_at_boot(data_dir: &Path, gateway: &GatewayStore) {
             }
         }
         Err(error) => tracing::warn!(%error, "webhook transfer journal scan failed"),
-    }
-}
-
-struct Stage2RelayUnavailable;
-
-impl WebhookRelayControl for Stage2RelayUnavailable {
-    fn hold(&self, _webhook_id: &str, _old_hub: &RelayBinding) -> Result<(), TransferError> {
-        Err(TransferError::RelayUnavailable)
-    }
-    fn binding(&self, _webhook_id: &str) -> Result<RelayBinding, TransferError> {
-        Err(TransferError::RelayUnavailable)
-    }
-    fn publish_bind_update(&self, _update: &WebhookBindUpdate) -> Result<(), TransferError> {
-        Err(TransferError::RelayUnavailable)
-    }
-}
-
-struct ProductionNodeIdentity {
-    identity_path: PathBuf,
-}
-
-impl ProductionNodeIdentity {
-    fn load(&self) -> Result<PenIdentity, TransferError> {
-        let bytes =
-            std::fs::read(&self.identity_path).map_err(|_| TransferError::IdentityUnavailable)?;
-        goat2_pen_proto::node_identity::decode(&bytes)
-            .map_err(|_| TransferError::IdentityUnavailable)
-    }
-}
-
-impl NodeSigner for ProductionNodeIdentity {
-    fn node_id(&self) -> Result<String, TransferError> {
-        Ok(self.load()?.node_id())
-    }
-    fn sign(&self, message: &[u8]) -> Result<String, TransferError> {
-        let signature = self
-            .load()?
-            .sign_ed25519(message)
-            .map_err(|_| TransferError::IdentityUnavailable)?;
-        Ok(base64::Engine::encode(
-            &base64::engine::general_purpose::URL_SAFE_NO_PAD,
-            signature,
-        ))
-    }
-}
-
-impl PeerKeys for ProductionNodeIdentity {
-    fn x25519_public(&self, _node_id: &str) -> Result<[u8; 32], TransferError> {
-        Err(TransferError::PeerKeyUnavailable)
-    }
-    fn ed25519_public(&self, _node_id: &str) -> Result<[u8; 32], TransferError> {
-        Err(TransferError::PeerKeyUnavailable)
-    }
-    fn own_x25519_secret(&self) -> Result<[u8; 32], TransferError> {
-        Ok(*self.load()?.noise_priv())
     }
 }
 

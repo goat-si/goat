@@ -4,6 +4,7 @@ import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.material3.Text
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
@@ -18,6 +19,7 @@ import si.goat.mobile.preview.PreviewGoatCoreClient
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
+import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.features.threads.detail.ThreadDetailScreen
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
@@ -58,7 +60,8 @@ class ThreadHeaderWave11FMountsTest {
     @Test
     fun threadDetailMountsWave11FHistorySearchAndBoardSheetWhenClientsProvided() {
         val client = PreviewGoatCoreClient()
-        val navigator = GoatNavigator(GoatNavigationState(), GoatDestinationRegistry())
+        val registry = GoatDestinationRegistry().apply { register(GoatRouteName.Thread) { Text("Member thread") } }
+        val navigator = GoatNavigator(GoatNavigationState(), registry)
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         controller.get().setContent {
             CompositionLocalProvider(LocalGoatNavigator provides navigator) {

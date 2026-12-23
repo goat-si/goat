@@ -1,5 +1,6 @@
 package si.goat.mobile.features.settings.pages
 
+import si.goat.mobile.designsystem.theme.GoatTextAppearance
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.M4CServiceError
 import si.goat.mobile.features.settings.SettingsAppearancePrefs
@@ -30,9 +31,9 @@ object SettingsAppearanceModel {
     const val SECTION_CODE_DIFFS = "Code & Diffs"
     const val AGENT_RESET_LABEL = "Reset to default"
     const val AGENT_RESET_SUBTITLE = "Removes the theme and layout an agent set on this machine."
-    val TEXT_SIZE_RANGE = 11..22
+    val TEXT_SIZE_RANGE = GoatTextAppearance.TEXT_SIZE_RANGE
     val TERMINAL_SIZE_RANGE = 6..14
-    val CODE_SIZE_RANGE = 8..18
+    val CODE_SIZE_RANGE = GoatTextAppearance.CODE_SIZE_RANGE
 
     /** RN MOBILE_THEME_OPTIONS filtered by systemColorsAvailable (mobileTheme.ts:37-44, ThemeAppearanceSection.tsx:353-355). */
     fun availableThemeOptions(dynamicColorAvailable: Boolean): List<SettingsAppearanceThemeOption> = buildList {

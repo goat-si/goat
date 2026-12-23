@@ -3,11 +3,12 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chacha20poly1305::aead::{Aead, Payload};
 use chacha20poly1305::{ChaCha20Poly1305, KeyInit, Nonce};
 use goat2_contracts::public_webhook::SealedWebhookSecret;
-use goat2_host_core::gateway::webhooks::WebhookSecret;
+use goat2_host_core::gateway::webhooks::{WebhookSecret, WebhookUrlSecret};
 use goat2_pen_proto::identity::{x25519_dh, x25519_public_from_private};
 use hkdf::Hkdf;
 use rand::RngCore as _;
 use sha2_11::Sha256;
+use zeroize::Zeroizing;
 
 use super::TransferError;
 
@@ -21,6 +22,10 @@ enum Purpose {
     GatewaySecret,
     /// The routine's URL token, a credential of its own.
     UrlToken,
+    /// The endpoint's declared URL secret.
+    UrlSecret,
+    /// The token of the webhook's public address on a relay.
+    RouteToken,
 }
 
 fn associated_data(recipient_node_id: &str, transfer_id: &str, purpose: Purpose) -> Vec<u8> {
@@ -29,8 +34,11 @@ fn associated_data(recipient_node_id: &str, transfer_id: &str, purpose: Purpose)
     out.extend_from_slice(recipient_node_id.as_bytes());
     out.extend_from_slice(b"\n");
     out.extend_from_slice(transfer_id.as_bytes());
-    if let Purpose::UrlToken = purpose {
-        out.extend_from_slice(b"\nurl-token");
+    match purpose {
+        Purpose::GatewaySecret => {}
+        Purpose::UrlToken => out.extend_from_slice(b"\nurl-token"),
+        Purpose::UrlSecret => out.extend_from_slice(b"\nurl-secret"),
+        Purpose::RouteToken => out.extend_from_slice(b"\nroute-token"),
     }
     out
 }
@@ -43,10 +51,14 @@ fn decode<const N: usize>(value: &str) -> Result<[u8; N], TransferError> {
         .map_err(|_| TransferError::Crypto)
 }
 
-fn key(shared: &[u8; 32], ephemeral_public: &[u8; 32]) -> Result<[u8; 32], TransferError> {
+/// The cipher key for one ephemeral exchange. The caller's shared secret and this key wipe themselves on drop.
+fn key(
+    shared: &[u8; 32],
+    ephemeral_public: &[u8; 32],
+) -> Result<Zeroizing<[u8; 32]>, TransferError> {
     let hkdf = Hkdf::<Sha256>::new(Some(ephemeral_public), shared);
-    let mut key = [0u8; 32];
-    hkdf.expand(KDF_INFO, &mut key)
+    let mut key = Zeroizing::new([0u8; 32]);
+    hkdf.expand(KDF_INFO, key.as_mut_slice())
         .map_err(|_| TransferError::Crypto)?;
     Ok(key)
 }
@@ -98,6 +110,71 @@ pub(super) fn open_url_token(
     String::from_utf8(bytes).map_err(|_| TransferError::Crypto)
 }
 
+/// Seal an endpoint's declared URL secret to the target peer.
+pub(super) fn seal_url_secret(
+    secret: &WebhookUrlSecret,
+    transfer_id: &str,
+    recipient_node_id: &str,
+    recipient_public: &[u8; 32],
+) -> Result<SealedWebhookSecret, TransferError> {
+    seal(
+        secret.as_bytes(),
+        transfer_id,
+        recipient_node_id,
+        recipient_public,
+        Purpose::UrlSecret,
+    )
+}
+
+pub(super) fn open_url_secret(
+    sealed: &SealedWebhookSecret,
+    transfer_id: &str,
+    own_node_id: &str,
+    own_private: &[u8; 32],
+) -> Result<WebhookUrlSecret, TransferError> {
+    let bytes = Zeroizing::new(open(
+        sealed,
+        transfer_id,
+        own_node_id,
+        own_private,
+        Purpose::UrlSecret,
+    )?);
+    let text = std::str::from_utf8(&bytes).map_err(|_| TransferError::Crypto)?;
+    WebhookUrlSecret::new(text).map_err(|_| TransferError::Crypto)
+}
+
+/// Seal the token of a webhook's public address to the target peer.
+pub(super) fn seal_route_token(
+    token: &str,
+    transfer_id: &str,
+    recipient_node_id: &str,
+    recipient_public: &[u8; 32],
+) -> Result<SealedWebhookSecret, TransferError> {
+    seal(
+        token.as_bytes(),
+        transfer_id,
+        recipient_node_id,
+        recipient_public,
+        Purpose::RouteToken,
+    )
+}
+
+pub(super) fn open_route_token(
+    sealed: &SealedWebhookSecret,
+    transfer_id: &str,
+    own_node_id: &str,
+    own_private: &[u8; 32],
+) -> Result<String, TransferError> {
+    let bytes = open(
+        sealed,
+        transfer_id,
+        own_node_id,
+        own_private,
+        Purpose::RouteToken,
+    )?;
+    String::from_utf8(bytes).map_err(|_| TransferError::Crypto)
+}
+
 fn seal(
     plaintext: &[u8],
     transfer_id: &str,
@@ -108,14 +185,15 @@ fn seal(
     if plaintext.is_empty() || plaintext.len() > MAX_SECRET_BYTES {
         return Err(TransferError::Crypto);
     }
-    let mut ephemeral_private = [0u8; 32];
-    rand::rng().fill_bytes(&mut ephemeral_private);
+    let mut ephemeral_private = Zeroizing::new([0u8; 32]);
+    rand::rng().fill_bytes(ephemeral_private.as_mut_slice());
     let ephemeral_public = x25519_public_from_private(&ephemeral_private);
-    let shared =
-        x25519_dh(&ephemeral_private, recipient_public).map_err(|_| TransferError::Crypto)?;
-    ephemeral_private.fill(0);
-    let mut key = key(&shared, &ephemeral_public)?;
-    let cipher = ChaCha20Poly1305::new_from_slice(&key).map_err(|_| TransferError::Crypto)?;
+    let shared = Zeroizing::new(
+        x25519_dh(&ephemeral_private, recipient_public).map_err(|_| TransferError::Crypto)?,
+    );
+    let key = key(&shared, &ephemeral_public)?;
+    let cipher =
+        ChaCha20Poly1305::new_from_slice(key.as_slice()).map_err(|_| TransferError::Crypto)?;
     let mut nonce = [0u8; 12];
     rand::rng().fill_bytes(&mut nonce);
     let ciphertext = cipher
@@ -127,7 +205,6 @@ fn seal(
             },
         )
         .map_err(|_| TransferError::Crypto)?;
-    key.fill(0);
     Ok(SealedWebhookSecret {
         recipient_node_id: recipient_node_id.into(),
         ephemeral_public: URL_SAFE_NO_PAD.encode(ephemeral_public),
@@ -173,9 +250,12 @@ fn open(
     if !(16..=MAX_SECRET_BYTES + 16).contains(&ciphertext.len()) {
         return Err(TransferError::Crypto);
     }
-    let shared = x25519_dh(own_private, &ephemeral_public).map_err(|_| TransferError::Crypto)?;
-    let mut key = key(&shared, &ephemeral_public)?;
-    let cipher = ChaCha20Poly1305::new_from_slice(&key).map_err(|_| TransferError::Crypto)?;
+    let shared = Zeroizing::new(
+        x25519_dh(own_private, &ephemeral_public).map_err(|_| TransferError::Crypto)?,
+    );
+    let key = key(&shared, &ephemeral_public)?;
+    let cipher =
+        ChaCha20Poly1305::new_from_slice(key.as_slice()).map_err(|_| TransferError::Crypto)?;
     let plaintext = cipher
         .decrypt(
             &Nonce::from(nonce),
@@ -185,6 +265,5 @@ fn open(
             },
         )
         .map_err(|_| TransferError::Crypto)?;
-    key.fill(0);
     Ok(plaintext)
 }

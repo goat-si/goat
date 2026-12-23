@@ -74,6 +74,8 @@ final class M3IntiOSBotSettingsSavedComputerTests: XCTestCase {
             goatBotSelection: selectionProvider
         )
         _ = try await client.loadWorkspaceSnapshot()
+        // Only the home machine dials on load (two-socket governor); connecting another one is an explicit user action.
+        if connectZeta { _ = try await client.reconnectMachine(id: "env-zeta") }
         var sockets: [String: String] = [:]
         for opened in bridge.openedSockets { sockets[opened.nodeID] = opened.socketID }
         client.drainQueue.sync {}

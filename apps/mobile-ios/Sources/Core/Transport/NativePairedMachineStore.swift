@@ -247,6 +247,11 @@ public final class NativePairedMachineStore: @unchecked Sendable {
     private var usedDefaultAccessGroupFallback = false
     private var lastKeychainWriteStatus: OSStatus = errSecSuccess
 
+    /// Whether the client knows what the Keychain's machine list holds. After a failed startup read it does not, and
+    /// writing only its own machines would erase the saved ones.
+    private enum StoredListKnowledge { case known, unread, protecting([PersistedPairedMachineRecord]) }
+    private var storedList: StoredListKnowledge = .known
+
     public init(
         backend: any KeychainStorageBackend = SecurityFrameworkKeychainBackend(),
         accessGroup: String? = nil,
@@ -508,7 +513,19 @@ public final class NativePairedMachineStore: @unchecked Sendable {
         return raw
     }
 
+    /// The startup read. Its caller adopts the list it finds, so a later success ends the protection of an unread list.
     public func persistedMachinesKeyLookup() -> KeychainLookupOutcome {
+        let outcome = lookUpStoredMachines()
+        cacheLock.withLock {
+            switch outcome {
+            case .found, .notFound: storedList = .known
+            case .interactionNotAllowed, .osError: storedList = .unread
+            }
+        }
+        return outcome
+    }
+
+    private func lookUpStoredMachines() -> KeychainLookupOutcome {
         if let cached = cacheLock.withLock({ memoryCache[Self.nativeMachinesKey] }) {
             return .found(Data(cached.utf8))
         }
@@ -520,7 +537,7 @@ public final class NativePairedMachineStore: @unchecked Sendable {
     }
 
     public func hasPersistedMachinesEntry() -> Bool {
-        if case .found = persistedMachinesKeyLookup() {
+        if case .found = lookUpStoredMachines() {
             return true
         }
         return false
@@ -536,11 +553,40 @@ public final class NativePairedMachineStore: @unchecked Sendable {
     }
 
     public func savePairedMachines(_ machines: [PersistedPairedMachineRecord]) {
+        guard let machines = keepingUnreadMachines(machines) else { return }
         guard let data = try? JSONEncoder().encode(machines),
               let raw = String(data: data, encoding: .utf8) else {
             return
         }
         writeString(raw, forKey: Self.nativeMachinesKey)
+    }
+
+    /// Adds the saved machines the startup read missed; nil when they are still unreadable and nothing may be written.
+    private func keepingUnreadMachines(_ machines: [PersistedPairedMachineRecord]) -> [PersistedPairedMachineRecord]? {
+        let missed: [PersistedPairedMachineRecord]
+        switch cacheLock.withLock({ storedList }) {
+        case .known:
+            return machines
+        case .protecting(let records):
+            missed = records
+        case .unread:
+            switch lookUpStoredMachines() {
+            case .found(let data):
+                missed = (try? JSONDecoder().decode([PersistedPairedMachineRecord].self, from: data)) ?? []
+            case .notFound, .osError(errSecMissingEntitlement):
+                // Without the entitlement this app never saved a list; the session keeps its machines in memory.
+                return machines
+            case .interactionNotAllowed, .osError:
+                cacheLock.withLock { lastKeychainWriteStatus = errSecInteractionNotAllowed }
+                GoatCoreLog.warning("Paired machines not saved: the stored list is still unreadable")
+                return nil
+            }
+        }
+        // A machine paired again in this session is the client's from now on, so removing it later removes it.
+        let own = Set(machines.map(\.environmentID))
+        let kept = missed.filter { !own.contains($0.environmentID) }
+        cacheLock.withLock { storedList = .protecting(kept) }
+        return kept + machines
     }
 
     @discardableResult

@@ -29,6 +29,25 @@ extension GoatBotChatView {
         }
     }
 
+    /// A message the person just sent brings the chat to its end from anywhere (RN GoatBotScreen.tsx:530). Any other new
+    /// row only keeps a chat there that was there.
+    func followNewestRow(proxy: ScrollViewProxy) {
+        guard let last = viewModel.rows.last else { return }
+        if Self.isJustSent(last), !isFollowingBottom {
+            scrollTracker.cancelDisclosureSettle()
+            scrollTracker.anchor.followEnd()
+            isFollowingBottom = true
+            viewModel.handleFeedScrollPosition(atEnd: true)
+        }
+        guard scrollTracker.anchor.isFollowingBottom, !scrollTracker.anchor.userScrolling else { return }
+        anchorToBottom(proxy: proxy)
+    }
+
+    /// A row that returned because its send failed is not a new message.
+    static func isJustSent(_ row: GoatBotChatRow) -> Bool {
+        row.kind == .user && row.id.hasPrefix("local-") && (row.delivery == .sending || row.delivery == .waitingForConnection)
+    }
+
     /// Empty space fills the viewport (`ChatFeedEnd`), or a jump to the newest row stopped early: bring that row back.
     func recoverIfStranded(proxy: ScrollViewProxy) {
         guard scrollTracker.isStranded || scrollTracker.isShortOfEnd, !viewModel.feedItems.isEmpty else { return }
@@ -80,10 +99,15 @@ extension GoatBotChatView {
     /// blank-white viewport culling fix): suspends automatic geometry re-anchors across at least one
     /// committed CoreAnimation frame (~50ms, cancellable on subsequent toggle/chat switch) so
     /// `onScrollGeometryChange` finishes processing the collapsed layout before clamping (`P1-4`).
-    func handleDisclosureToggle(proxy: ScrollViewProxy) {
+    /// `opensReply` is Show more on a long reply: the chat stays at the line the reader tapped.
+    func handleDisclosureToggle(proxy: ScrollViewProxy, opensReply: Bool = false) {
         scrollTracker.cancelPendingScroll()
         scrollTracker.cancelDisclosureSettle()
-        let gen = scrollTracker.anchor.beginDisclosureToggle()
+        let gen = scrollTracker.anchor.beginDisclosureToggle(keepsPlace: opensReply)
+        if opensReply, isFollowingBottom {
+            isFollowingBottom = false
+            viewModel.handleFeedScrollPosition(atEnd: false)
+        }
         scrollTracker.disclosureSettleTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(50))
             guard !Task.isCancelled else { return }

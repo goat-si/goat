@@ -19,6 +19,10 @@ pub mod thread_refs;
 pub mod watch;
 
 #[cfg(test)]
+mod git_probe;
+#[cfg(test)]
+mod shared_reads_tests;
+#[cfg(test)]
 mod tests;
 
 use std::collections::HashMap;

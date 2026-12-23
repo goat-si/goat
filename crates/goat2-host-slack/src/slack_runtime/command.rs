@@ -39,6 +39,7 @@ pub(crate) async fn handle_command(host: &Host, request: SlackChannelOp) -> Comm
                 .map_err(|e| manager_error(&rt, &cid, e))?;
             {
                 let _ops = rt.bridge_ops.lock().await;
+                rt.live.leave_connection(&cid).await;
                 stop_bridge(&rt, &cid, "settings changed").await;
                 let m = rt.manager.clone();
                 blocking(move || m.configure_connection(req, now_ms()))
@@ -117,6 +118,7 @@ pub(crate) async fn handle_command(host: &Host, request: SlackChannelOp) -> Comm
         SlackChannelOp::Disconnect { connection_id } => {
             let id = legacy_id(&rt, Some(&connection_id));
             let _ops = rt.bridge_ops.lock().await;
+            rt.live.leave_connection(&id).await;
             stop_bridge(&rt, &id, "disconnected in settings").await;
             let (m, h, cid) = (rt.manager.clone(), rt.holder.clone(), id.clone());
             blocking(move || m.disconnect_result(&cid, &h, now_ms()))
@@ -202,6 +204,7 @@ impl SlackRuntimeBridge for HostSlackBridge {
     }
     async fn stop_bridge(&self, cid: &str, reason: &str) {
         if let Some(rt) = runtime(&self.0) {
+            rt.live.leave_connection(cid).await;
             stop_bridge(&rt, cid, reason).await;
         }
     }

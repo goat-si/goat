@@ -13,6 +13,7 @@ use crate::socket::Logf;
 use mux::{ForgetSeq, Mux, MuxSessions, watchdog};
 
 mod mux;
+mod webhook;
 use crate::socket::{
     DialError, NetEnv, WS_CLOSE_HANDSHAKE_WAIT, WsWriter, can_send_entitlement, dial_ws,
     printable_reason, read_message,
@@ -26,6 +27,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
+pub use webhook::{HostCommands, HostEvents, WebhookBridge, serve_attached};
 
 /// The relay's in-band renewal offer (Go `wire.AuthRefreshCap`, contract v1.21).
 pub const AUTH_REFRESH_CAP: &str = "cap:1:auth-refresh";
@@ -136,6 +138,8 @@ pub struct UplinkOptions {
     pub on_replaced: Option<Arc<dyn Fn(Duration) + Send + Sync>>,
     /// The keepalive period ([`PING_INTERVAL`]).
     pub ping_interval: Duration,
+    /// Where webhook messages go when the relay offers them; None ignores the offer.
+    pub webhooks: Option<Arc<WebhookBridge>>,
 }
 
 impl Default for UplinkOptions {
@@ -154,6 +158,7 @@ impl Default for UplinkOptions {
             replaced_max_backoff: Duration::ZERO,
             on_replaced: None,
             ping_interval: PING_INTERVAL,
+            webhooks: None,
         }
     }
 }
@@ -543,6 +548,7 @@ impl Uplink {
                 &self.accept,
                 challenge.len(),
                 self.opts.on_pong.clone(),
+                self.opts.webhooks.as_ref(),
             )
             .await;
         mux.fail_all(close_code::OFFLINE);

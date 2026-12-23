@@ -40,7 +40,7 @@ struct GoatBotTaskSummaryView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
+                .accessibilityValue(isExpanded ? BotL10n.expanded(effectiveLocale) : BotL10n.collapsed(effectiveLocale))
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -80,9 +80,7 @@ struct GoatBotHomeWorkDetailsView: View {
                                         ? palette.foreground.color : palette.iconMuted.color)
                                     .frame(width: 6, height: 6)
                                     .accessibilityHidden(true)
-                                Text(child.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                    ? MobileFeatureL10n.string(.threadsUntitled, locale: effectiveLocale)
-                                    : child.title)
+                                Text(BotL10n.threadTitle(child.title, effectiveLocale))
                                     .font(.caption.weight(.medium))
                                     .foregroundStyle(palette.foreground.color)
                                     .lineLimit(1)
@@ -117,7 +115,7 @@ struct GoatBotHomeWorkDetailsView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityValue(isActivityExpanded ? "Expanded" : "Collapsed")
+                    .accessibilityValue(isActivityExpanded ? BotL10n.expanded(effectiveLocale) : BotL10n.collapsed(effectiveLocale))
 
                     if isActivityExpanded {
                         VStack(alignment: .leading, spacing: 6) {

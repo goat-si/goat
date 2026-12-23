@@ -15,6 +15,8 @@ internal class ThreadsScreenRowScope(
     val canStartThreadOnBranch: Boolean,
     /** The live host seam, or null when this client cannot move threads. */
     val hostRpc: LiveViewHostRpc?,
+    val groups: ThreadsGroupsMount?,
+    val canArrange: Boolean,
     val onOpenThreadByRef: (String, String) -> Unit,
     val onOpenPullRequest: (GoatRoute) -> Unit,
     val onDismissWokeById: ((String) -> Unit)?,
@@ -36,7 +38,13 @@ internal fun ThreadsScreenRow(
     val metadata = remember(listMetadata, scope.hostAccess, entry.thread.environmentId) {
         listMetadata?.withHostAccess(scope.hostAccess.accessFor(entry.thread.environmentId))
     }
+    val remoteDeleteArchive = scope.hostAccess.accessFor(entry.thread.environmentId)?.remoteDeleteArchive == true
     val snoozePresets = scope.snoozePresetsFor(entry.thread.environmentId)
+    val isMenuOpen = state.rowActions.openMenuRowKey == entry.key
+    // Only an open menu lists the groups.
+    val rowGroups = remember(isMenuOpen, scope.groups, entry.thread, metadata, scope.hostAccess) {
+        if (isMenuOpen) scope.groups?.rowGroups(entry.thread, metadata, scope.hostAccess) ?: ThreadRowGroups() else ThreadRowGroups()
+    }
     val actionContext = remember(
         entry,
         metadata,
@@ -45,6 +53,9 @@ internal fun ThreadsScreenRow(
         state.workingShelfEnabled,
         scope.canStartThreadOnBranch,
         scope.hostRpc,
+        scope.canArrange,
+        remoteDeleteArchive,
+        rowGroups,
     ) {
         ThreadRowActionContext(
             entry = entry,
@@ -54,15 +65,22 @@ internal fun ThreadsScreenRow(
             workingShelfEnabled = state.workingShelfEnabled,
             canMoveUp = entry.canMoveUp,
             canMoveDown = entry.canMoveDown,
-            canStartThreadOnBranch = scope.canStartThreadOnBranch,
+            // A new thread needs the project this one works in.
+            canStartThreadOnBranch = scope.canStartThreadOnBranch && !metadata?.projectId.isNullOrBlank(),
             canSetParent = scope.hostRpc != null && canHaveDisplayParent(entry.thread, metadata),
+            canArrange = scope.canArrange,
+            remoteDeleteArchive = remoteDeleteArchive,
+            groups = rowGroups,
         )
     }
     val swipeModel = remember(actionContext) { ThreadRowActionResolver.resolveSwipe(actionContext) }
     val canOpenMenu = remember(actionContext, swipeModel) { canOpenThreadRowMenu(actionContext, swipeModel) }
     val resolveMenuEntries = remember(actionContext) { { ThreadRowActionResolver.resolveMenu(actionContext) } }
-    val onOpenThisThread = remember(entry.thread.environmentId, entry.thread.id, scope.onOpenThreadByRef) {
-        { scope.onOpenThreadByRef(entry.thread.environmentId, entry.thread.id) }
+    val onOpenThisThread = remember(entry.thread.environmentId, entry.thread.id, entry.searchMessageId, scope.onOpenThreadByRef) {
+        {
+            entry.requestMessageJump()
+            scope.onOpenThreadByRef(entry.thread.environmentId, entry.thread.id)
+        }
     }
     val onDismissThisWoke = remember(entry.thread.id, scope.onDismissWokeById) {
         scope.onDismissWokeById?.let { ack -> { ack(entry.thread.id) } }
@@ -86,7 +104,7 @@ internal fun ThreadsScreenRow(
         resolveMenuEntries = resolveMenuEntries,
         swipeRevealed = state.rowActions.revealedSwipeRowKey == entry.key,
         onSwipeRevealedChange = onSwipeChange,
-        menuExpanded = state.rowActions.openMenuRowKey == entry.key,
+        menuExpanded = isMenuOpen,
         onMenuExpandedChange = onMenuChange,
         onRowAction = onThisRowAction,
         liveTickNowMs = liveTickNowMs,

@@ -3,8 +3,10 @@
 //! never precedes its alert), and the phone socket forwards each one as [goat2_contracts::HostFrame::PhoneAlert].
 //! The host decides; the phone only shows.
 
-use super::sign::PushKind;
+use super::{seal_store::SealStore, sign::PushKind};
 use goat2_contracts::{HostFrame, PhoneAlertKind, RequestId, ThreadId};
+use goat2_host_mesh::phones::Phones;
+use std::{path::Path, sync::Arc};
 use tokio::sync::broadcast;
 
 /// Alerts a slow phone socket may fall behind by before it skips the oldest.
@@ -53,17 +55,35 @@ pub fn phone_alert_kind(kind: PushKind) -> Option<PhoneAlertKind> {
 #[derive(Clone)]
 pub struct PhoneAlertHub {
     tx: broadcast::Sender<PhoneAlert>,
+    seal: Option<Arc<SealStore>>,
 }
 
 impl Default for PhoneAlertHub {
     fn default() -> Self {
         Self {
             tx: broadcast::channel(CAPACITY).0,
+            seal: None,
         }
     }
 }
 
 impl PhoneAlertHub {
+    /// The feed of a host that also seals pushes for its paired phones (capability push_seal/1).
+    pub fn sealed(data_dir: &Path, phones: Arc<Phones>) -> Self {
+        Self::with_seal_store(Arc::new(SealStore::open(data_dir, phones)))
+    }
+
+    pub fn with_seal_store(store: Arc<SealStore>) -> Self {
+        Self {
+            seal: Some(store),
+            ..Self::default()
+        }
+    }
+
+    pub fn seal_store(&self) -> Option<&Arc<SealStore>> {
+        self.seal.as_ref()
+    }
+
     pub fn subscribe(&self) -> broadcast::Receiver<PhoneAlert> {
         self.tx.subscribe()
     }

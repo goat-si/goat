@@ -115,6 +115,10 @@ pub(super) async fn dispatch(frame: ClientFrame, cx: FrameCx<'_>) {
                 },
             );
         }
+        ClientFrame::PushSealKey { req_id, account_id, device_id, known_kid, disable } => {
+            let store = app.options.phone_alerts.as_ref().and_then(|hub| hub.seal_store());
+            push_seal::answer(tx, store, phone.as_ref(), push_seal::Ask { req_id, account_id, device_id, known_kid, disable }).await;
+        }
         ClientFrame::SubscribeThread {
             sub_id,
             thread_id,
@@ -239,7 +243,7 @@ pub(super) async fn dispatch(frame: ClientFrame, cx: FrameCx<'_>) {
                 }
             });
         }
-        ClientFrame::Pong { .. } => {}
+        ClientFrame::Pong { .. } | ClientFrame::ClientPing { .. } => {}
         // Changes tab lists and patches (lane P3-D): read-only, outside the command lock.
         ClientFrame::VcsCommits { req_id, thread_id, run_id, .. } => {
             let Some(svc)=app.host.checkpoints() else { error(&tx,None,Some(req_id),"not_available","this host serves no diffs"); return; };
@@ -287,7 +291,7 @@ pub(super) async fn dispatch(frame: ClientFrame, cx: FrameCx<'_>) {
             });
         }
         // Part 2-02 §3.1-3.2: checkpoint restore (dry-run plan or apply) and redo, this host's threads.
-        ClientFrame::CheckpointRestore { req_id, thread_id, checkpoint_id, dry_run, expected_plan_hash } => {
+        ClientFrame::CheckpointRestore { req_id, thread_id, checkpoint_id, dry_run, expected_plan_hash, .. } => {
             let Some(svc)=app.host.checkpoints() else { error(&tx,None,Some(req_id),"not_available","this host serves no checkpoints"); return; };
             let Ok(slot)=vcs_slots.clone().try_acquire_owned() else { error(&tx,None,Some(req_id),"busy","too many diff reads in flight on this connection"); return; };
             let host=app.host.clone(); let tx=tx.clone(); tokio::spawn(async move {
@@ -297,7 +301,7 @@ pub(super) async fn dispatch(frame: ClientFrame, cx: FrameCx<'_>) {
                 drop(slot);
             });
         }
-        ClientFrame::CheckpointRedo { req_id, thread_id, redo_id } => {
+        ClientFrame::CheckpointRedo { req_id, thread_id, redo_id, .. } => {
             let Some(svc)=app.host.checkpoints() else { error(&tx,None,Some(req_id),"not_available","this host serves no checkpoints"); return; };
             let Ok(slot)=vcs_slots.clone().try_acquire_owned() else { error(&tx,None,Some(req_id),"busy","too many diff reads in flight on this connection"); return; };
             let host=app.host.clone(); let tx=tx.clone(); tokio::spawn(async move {

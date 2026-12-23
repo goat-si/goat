@@ -24,6 +24,7 @@ mod hub;
 mod idle_timer_tests;
 mod jpeg_encode;
 mod png_to_jpeg;
+pub(crate) mod shm_ring;
 #[cfg(test)]
 mod tests;
 

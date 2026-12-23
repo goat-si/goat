@@ -7,7 +7,7 @@ import type { AutomationTabSource } from "./AutomationPortsContract.ts";
 import { createAgentRouteKeeper, type AgentRouteFields } from "./AutomationRoutes.ts";
 import type { AgentEgressOptions } from "./egressGuard.ts";
 
-/** Fields an agent tab carries for its agent-scoped state; lastEffectAt is the latest step and lastEffectStartedAt marks action start for download waits. */
+/** Fields an agent tab carries for its agent-scoped state; lastEffectAt is the latest step and lastEffectStartedAt marks the latest page action's start for download waits. */
 export interface AgentScopeFields extends AgentEmulationFields, AgentRouteFields {
   lastEffectAt?: number;
   lastEffectStartedAt?: number;
@@ -23,7 +23,7 @@ interface ScopedTab extends AgentScopeFields {
 }
 
 export function createAgentScopeKeeper(deps: {
-  readonly tabs: Pick<AutomationTabSource, "cdp" | "state" | "hasOpenDialog">;
+  readonly tabs: Pick<AutomationTabSource, "cdp" | "state" | "hasOpenDialog" | "waitForDialogClosed">;
   readonly tabOf: (runtimeTabId: string) => ScopedTab | undefined;
   readonly tabIds: () => Iterable<string>;
   readonly egress?: AgentEgressOptions | undefined;

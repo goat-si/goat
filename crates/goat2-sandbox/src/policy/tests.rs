@@ -55,10 +55,13 @@ fn json_rejects_unknown_fields_at_every_level() {
 fn json_round_trip_all_network_modes_and_working_dir_validation() {
     for network in [
         NetworkPolicy::Deny,
-        NetworkPolicy::LoopbackOnly,
+        NetworkPolicy::LoopbackOnly {
+            allow_local_ports: Vec::new(),
+        },
         NetworkPolicy::ProxyOnly {
             proxy_port: Some(8080),
             proxy_socket: Some(PathBuf::from("/run/goat2/proxy.sock")),
+            allow_local_ports: Vec::new(),
         },
         NetworkPolicy::Allowlist {
             hosts: vec!["api.example.com".to_string()],
@@ -394,5 +397,143 @@ fn network_allowlist_validation() {
             pol.validate(),
             Err(SandboxError::InvalidNetworkPolicy(_))
         ));
+    }
+}
+#[test]
+fn local_ports_are_read_under_both_names_and_checked() {
+    let parse = |network: &str| {
+        SandboxPolicy::from_json_slice(format!(r#"{{"network":{network}}}"#).as_bytes())
+    };
+    for name in ["allow_local_ports", "allowLocalPorts"] {
+        let policy = parse(&format!(
+            r#"{{"mode":"loopback_only","{name}":[3000,5173]}}"#
+        ))
+        .unwrap();
+        assert_eq!(
+            policy.network,
+            NetworkPolicy::LoopbackOnly {
+                allow_local_ports: vec![3000, 5173]
+            }
+        );
+    }
+    // Old policies read and write as before.
+    let old = parse(r#"{"mode":"loopback_only"}"#).unwrap();
+    let written = serde_json::to_value(&old.network).unwrap();
+    assert_eq!(written, serde_json::json!({"mode": "loopback_only"}));
+
+    let ports: Vec<u16> = (1..=65).collect();
+    let too_many = serde_json::to_string(&ports).unwrap();
+    for bad in ["[0]", "[80,80]", too_many.as_str()] {
+        let network = format!(r#"{{"mode":"loopback_only","allow_local_ports":{bad}}}"#);
+        assert!(
+            matches!(parse(&network), Err(SandboxError::InvalidNetworkPolicy(_))),
+            "{bad}"
+        );
+    }
+    assert!(parse(r#"{"mode":"deny","allow_local_ports":[1]}"#).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn ask_rules_cannot_name_what_no_approval_may_open() {
+    let mut policy = SandboxPolicy::default();
+    policy
+        .env
+        .set
+        .insert("HOME".into(), "/home/ask-test".into());
+    policy.masked_paths.push(PathBuf::from("/srv/masked/key"));
+    let mut check = |path: &str, recursive: bool| {
+        policy.filesystem_ask = vec![FilesystemAskRule {
+            path: PathBuf::from(path),
+            access: FilesystemAskAccess::Read,
+            recursive,
+        }];
+        policy.validate()
+    };
+    for path in [
+        "relative",
+        "/",
+        "/srv/../etc",
+        "/etc",
+        "/home/ask-test",
+        "/home/ask-test/.ssh/id_ed25519",
+        "/home/ask-test/.SSH/id_ed25519",
+        "/home/ask-test/.aws",
+        "/home/ask-test/.netrc",
+        "/home/ask-test/.goat2/secrets/x",
+        "/home/ask-test/.goat2/threads",
+        "/home/ask-test/Library/Keychains",
+        "/srv/masked/key",
+        "/srv/ws/.git/hooks",
+        "/srv/ws/.git/config",
+        "/srv/ws/.claude",
+        "/srv/ws/.claude/settings.json",
+        "/home/ask-test/.claude/settings.json",
+        "/srv/ws/.git",
+        "/srv/ws/.git/info",
+        "/srv/ws/.git/worktrees/x",
+        "/home/ask-test/.goat2/worktrees/p/w/.cursor/rules",
+    ] {
+        assert!(check(path, false).is_err(), "{path}");
+    }
+    assert!(
+        check("/srv/masked", true).is_err(),
+        "contains a masked path"
+    );
+    assert!(check("/srv/data", true).is_ok());
+    assert!(check("/home/ask-test/.goat2/worktrees/p/w/src", true).is_ok());
+    assert!(check("/home/ask-test/Documents/plan.txt", false).is_ok());
+
+    let rule = policy.filesystem_ask[0].clone();
+    policy.filesystem_ask = vec![rule; MAX_FILESYSTEM_ASK_RULES + 1];
+    assert!(policy.validate().is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_request_is_allowed_asked_or_denied() {
+    use crate::{ApprovalDecision, evaluate_filesystem_access};
+
+    let dir = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(dir.path()).unwrap();
+    for name in ["ws/.git/hooks", "asked/sub", "folder", "other"] {
+        std::fs::create_dir_all(base.join(name)).unwrap();
+    }
+    std::fs::write(base.join("asked/sub/file"), "x").unwrap();
+    std::os::unix::fs::symlink(base.join("other"), base.join("asked/out")).unwrap();
+    let rule = |name: &str, recursive| FilesystemAskRule {
+        path: base.join(name),
+        access: FilesystemAskAccess::Read,
+        recursive,
+    };
+    let policy = SandboxPolicy {
+        write_paths: vec![base.join("ws")],
+        filesystem_ask: vec![rule("asked", true), rule("folder", false)],
+        ..Default::default()
+    };
+    let decide =
+        |name: &str, access| evaluate_filesystem_access(&policy, &base.join(name), access).unwrap();
+    use FilesystemAskAccess::{Read, Write};
+    assert_eq!(decide("ws", Write), ApprovalDecision::Allow);
+    let ApprovalDecision::Ask { requested_path, .. } = decide("asked/sub/file", Read) else {
+        panic!("not asked");
+    };
+    assert_eq!(
+        requested_path,
+        base.join("asked/sub/file"),
+        "only what was requested"
+    );
+    for (name, access, why) in [
+        ("asked/sub/file", Write, "the rule covers reading only"),
+        ("asked/out", Read, "a link out of the rule's folder"),
+        ("folder", Read, "a folder needs recursive"),
+        ("other", Read, "no rule"),
+        ("missing", Read, "nothing there"),
+        ("ws/.git/hooks", Write, "never writable"),
+    ] {
+        assert!(
+            matches!(decide(name, access), ApprovalDecision::Deny { .. }),
+            "{why}"
+        );
     }
 }

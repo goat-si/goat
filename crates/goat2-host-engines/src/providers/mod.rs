@@ -511,6 +511,8 @@ pub struct Providers {
     /// publishing and refreshes never wait for the disk.
     writer: Mutex<()>,
     list: watch::Sender<ProviderList>,
+    #[cfg(any(test, feature = "test-support"))]
+    list_copies: std::sync::atomic::AtomicUsize,
     /// Set by the first subscription, which starts the initial probes.
     initial_probe: std::sync::atomic::AtomicBool,
     /// Route health of the instances whose driver names a model route ([routes]).
@@ -686,6 +688,8 @@ impl Providers {
             }),
             writer: Mutex::new(()),
             list: watch::channel(None).0,
+            #[cfg(any(test, feature = "test-support"))]
+            list_copies: Default::default(),
             initial_probe: std::sync::atomic::AtomicBool::new(false),
             routes: Mutex::new(routes::RouteTable::default()),
             routes_version: watch::channel(0).0,
@@ -795,11 +799,6 @@ impl Providers {
             drivers.push(ACP_REGISTRY.to_owned());
         }
         drivers
-    }
-
-    /// The latest published list (`None` before the first probes finished).
-    pub fn current(&self) -> ProviderList {
-        self.list.borrow().clone()
     }
 
     /// Listed provider instance IDs that have not yet produced a probe result (or are still

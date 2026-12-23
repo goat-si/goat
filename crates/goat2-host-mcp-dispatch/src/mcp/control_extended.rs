@@ -296,6 +296,7 @@ mod tests {
             worktree_cleanup: Some(goat2_contracts::WorktreeCleanup::Off),
             cli_proxy_endpoint: Some("http://127.0.0.1:8317".to_owned()),
             lan_connections: Some(false),
+            public_webhook_base_url: Some("https://hooks.example.com".to_owned()),
             direct_mode: Some(goat2_contracts::DirectMode::Off),
             // Left out of the JSON while go (its default).
             pen_impl: goat2_contracts::PenImplChoice::Rust,

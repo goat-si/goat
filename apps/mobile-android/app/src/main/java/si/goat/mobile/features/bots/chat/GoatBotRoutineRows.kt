@@ -193,6 +193,10 @@ internal fun GoatBotRoutineBlock(
             )
         }
 
+        if (routine.recentRunsIncomplete) {
+            Text(stringResource(R.string.b22_bot_runs_unread), style = MaterialTheme.typography.bodySmall, color = colors.warning)
+        }
+
         if (expanded && routine.prompt.isNotBlank()) {
             Text(
                 text = routine.prompt,

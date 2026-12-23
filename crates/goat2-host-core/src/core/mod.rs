@@ -44,6 +44,8 @@ mod host_services;
 mod host_threads;
 mod host_tokens;
 #[cfg(test)]
+mod idle_cost_tests;
+#[cfg(test)]
 mod idle_reclaim_tests;
 pub mod inbox_feed;
 pub mod instructions;
@@ -81,6 +83,8 @@ pub(crate) mod side_chat;
 #[cfg(test)]
 mod start_gate_tests;
 mod stop_agents;
+#[cfg(test)]
+mod storage_reclaim_tests;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_hosts;
 pub mod thread_list;

@@ -23,6 +23,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -31,6 +32,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import si.goat.mobile.R
 import kotlinx.coroutines.CoroutineScope
@@ -46,6 +48,8 @@ import si.goat.mobile.features.inbox.SplitDecisionInboxEntry
 import si.goat.mobile.features.liveview.LiveViewHostRpc
 import si.goat.mobile.features.threads.PendingThreadDraft
 import si.goat.mobile.features.threads.ThreadListActionCall
+import si.goat.mobile.features.threads.ThreadsListActionsClient
+import si.goat.mobile.features.threads.newtask.rememberNewTaskFlow
 import si.goat.mobile.core.storage.ThreadsFilterStore
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
@@ -72,7 +76,6 @@ internal enum class ThreadsListItemContentType {
     FEEDBACK,
     PENDING_DRAFTS,
     DECISIONS,
-    LIVE_ATTENTION,
     THREAD_GROUPS,
     BOTS_FOLD_HEADER,
     BOTS_FOLD_ROW,
@@ -85,6 +88,7 @@ internal enum class ThreadsListItemContentType {
     LAUNCH_MORE_ROW,
     SHELF_HEADER,
     PAGING_FOOTER,
+    EMPTY_MESSAGE,
 }
 
 internal fun threadListV2ContentType(entry: ThreadListV2Entry): ThreadsListItemContentType = when (entry) {
@@ -212,6 +216,10 @@ fun ThreadsScreen(
 ) {
     val activeViewModel = viewModel ?: rememberLocalThreadsViewModel(coreClient)
     val state by activeViewModel.uiState.collectAsStateWithLifecycle()
+    LifecycleStartEffect(activeViewModel) {
+        activeViewModel.screenShown()
+        onStopOrDispose { activeViewModel.screenHidden() }
+    }
     val colors = GoatTheme.colors
     val navigator = LocalGoatNavigator.current
     // RN ThreadsTabHeader.tsx:46-67 and threadKeyboardShortcuts.ts:17-43.
@@ -223,9 +231,10 @@ fun ThreadsScreen(
         if (!state.terminalsSelected) HardwareKeyboardCommandEffect(THREAD_JUMP_COMMANDS) { command ->
             if (navigator.stack.isNotEmpty()) return@HardwareKeyboardCommandEffect false
             val target = state.listItems.asSequence().filterIsInstance<ThreadListV2Entry.ThreadRow>()
-                .elementAtOrNull(threadJumpIndex(command))?.thread
+                .elementAtOrNull(threadJumpIndex(command))
             if (target != null) {
-                openThreadViaNavigatorOrCallback(navigator, target.environmentId, target.id, onOpenThread)
+                target.requestMessageJump()
+                openThreadViaNavigatorOrCallback(navigator, target.thread.environmentId, target.thread.id, onOpenThread)
             }
             true
         }
@@ -233,7 +242,10 @@ fun ThreadsScreen(
     val haptics = LocalGoatHaptics.current
     val hostView = LocalView.current
     val context = LocalContext.current
-    remember(context) { ThreadProjectGroupingSetting.attach(context) }
+    remember(context) {
+        ThreadProjectGroupingSetting.attach(context)
+        ThreadListSettingsStore.attach(context)
+    }
     val is24Hour = remember(context) { runCatching { DateFormat.is24HourFormat(context) }.getOrDefault(false) }
     val copyToClipboard: (String) -> Unit = remember(context, haptics) {
         { text ->
@@ -289,17 +301,17 @@ fun ThreadsScreen(
             }
         }
     }
-    val onNewThreadOnBranch: (String, String) -> Unit = remember(navigator) {
-        { envId, branch ->
-            val route = GoatRoute.Thread(
-                GoatThreadTarget.Draft(
-                    GoatThreadDraft(
-                        environmentId = envId,
-                        extras = mapOf("branch" to branch),
-                    ),
-                ),
+    val newTasks = rememberNewTaskFlow(coreClient).store
+    val onNewThreadOnBranch: (ThreadBranchDraft) -> Unit = remember(navigator, activeViewModel, newTasks) {
+        { source ->
+            val draft = GoatThreadDraft(
+                environmentId = source.project.environmentId,
+                projectId = source.project.projectId,
+                defaultMachine = false,
             )
+            val route = GoatRoute.Thread(GoatThreadTarget.Draft(draft))
             if (navigator.canDraw(route)) {
+                activeViewModel.startThreadOnBranch(source, newTasks, draft.requestId)
                 navigator.selectDetail(route)
             }
         }
@@ -313,29 +325,8 @@ fun ThreadsScreen(
     val onMenuExpandedByKey: (String, Boolean) -> Unit = remember(activeViewModel) {
         { rowKey, open -> activeViewModel.setOpenMenuRow(if (open) rowKey else null) }
     }
-    var choosingParentFor by remember { mutableStateOf<ThreadListV2Entry.ThreadRow?>(null) }
+    val organize = remember { ThreadsOrganizeState() }
     val manualUnread = rememberManualUnreadThreads(state.metadataByThreadId)
-    val onRowActionForEntry: (ThreadListV2Entry.ThreadRow, ThreadRowAction) -> Unit = remember(
-        activeViewModel,
-        copyToClipboard,
-        onNewThreadOnBranch,
-        onOpenThreadByRef,
-    ) {
-        { rowEntry, action ->
-            if (action == ThreadRowAction.ChooseParent) {
-                activeViewModel.setOpenMenuRow(null)
-                choosingParentFor = rowEntry
-            } else {
-                activeViewModel.performRowAction(
-                    action = action,
-                    entry = rowEntry,
-                    onCopyText = copyToClipboard,
-                    onNewThreadOnBranch = onNewThreadOnBranch,
-                    onOpenThread = { newId -> onOpenThreadByRef(rowEntry.thread.environmentId, newId) },
-                )
-            }
-        }
-    }
     val onSelectPendingDraft: (PendingThreadDraft) -> Unit = remember(navigator) {
         { draft ->
             val draftRoute = GoatRoute.Thread(
@@ -399,6 +390,36 @@ fun ThreadsScreen(
         selectHubEnvironmentId(hubEnvironments, state.fleetHubId)
     }
 
+    val groups = rememberThreadsGroupsMount(
+        activeViewModel.groupsHub, state, hostAccess, { coreClient.workspace.value.bots },
+    )
+    // Read when a row acts, so a change of the groups or cards does not redraw every row.
+    val currentGroups by rememberUpdatedState(groups)
+    val currentMetadata by rememberUpdatedState(state.metadataByThreadId)
+    val onRowActionForEntry: (ThreadListV2Entry.ThreadRow, ThreadRowAction) -> Unit = remember(
+        activeViewModel,
+        copyToClipboard,
+        onNewThreadOnBranch,
+        onOpenThreadByRef,
+        hostAccess,
+    ) {
+        { rowEntry, action ->
+            if (organize.handle(action, rowEntry, currentGroups, hostAccess)) {
+                activeViewModel.setOpenMenuRow(null)
+            } else {
+                activeViewModel.performRowAction(
+                    action = action,
+                    entry = rowEntry,
+                    onCopyText = copyToClipboard,
+                    onNewThreadOnBranch = { _, branch ->
+                        ThreadBranchDraft.of(rowEntry.thread, currentMetadata[rowEntry.thread.id], branch)?.let(onNewThreadOnBranch)
+                    },
+                    onOpenThread = { newId -> onOpenThreadByRef(rowEntry.thread.environmentId, newId) },
+                )
+            }
+        }
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -433,9 +454,7 @@ fun ThreadsScreen(
                 onResetFilters = activeViewModel::resetThreadFilters,
             )
 
-            val groupsMount = if (!state.terminalsSelected && !state.isSearchOpen) {
-                rememberThreadsListGroupsMountState(coreClient, state.selectedMachineId ?: preferredHubId, state.allThreads, state.metadataByThreadId)
-            } else null
+            val shownGroups = groups.takeIf { !state.isSearchOpen }
             val savedDrafts = rememberFilteredNewTaskDrafts(coreClient, state)
             if (!state.terminalsSelected && state.listItems.isEmpty()) SplitDecisionInboxEntry(coreClient)
             if (!state.terminalsSelected && savedDrafts.isNotEmpty() && state.listItems.isEmpty() && !state.isProjectingInitial) {
@@ -470,23 +489,26 @@ fun ThreadsScreen(
                         .fillMaxSize()
                         .background(colors.screen),
                 )
-            } else if (state.allThreads.isEmpty() && state.listItems.isEmpty()) {
-                ThreadsCatalogEmptyBody(
-                    catalogInput = state.toCatalogEmptyInput(),
-                    projectCount = state.availableProjects.size,
-                    selectedMachineId = state.selectedMachineId,
-                    feedbackMessage = state.feedbackMessage,
-                    onDismissFeedback = activeViewModel::dismissFeedback,
-                    onRetry = activeViewModel::refresh,
-                    modifier = Modifier.weight(1f),
-                )
             } else if (state.listItems.isEmpty()) {
-                ThreadsFilteredEmptyBody(
-                    state = state,
-                    modifier = Modifier.weight(1f),
-                )
+                ThreadsEmptyWithGroups(shownGroups, onOpenThreadByRef, Modifier.weight(1f)) { messageModifier ->
+                    if (state.allThreads.isEmpty()) {
+                        ThreadsCatalogEmptyBody(
+                            catalogInput = state.toCatalogEmptyInput(),
+                            projectCount = state.availableProjects.size,
+                            selectedMachineId = state.selectedMachineId,
+                            feedbackMessage = state.feedbackMessage,
+                            onDismissFeedback = activeViewModel::dismissFeedback,
+                            onRetry = activeViewModel::refresh,
+                            modifier = messageModifier,
+                        )
+                    } else {
+                        ThreadsFilteredEmptyBody(state = state, modifier = messageModifier)
+                    }
+                }
             } else {
                 val listState = rememberLazyListState()
+                // The image cache knows a face by its loader, so one loader per bot outlives the rows.
+                val avatarLoaders = remember(coreClient) { HashMap<Pair<String, String?>, suspend (String) -> ByteArray?>() }
                 LaunchedEffect(scrollToTopNonce) { if (scrollToTopNonce > 0) listState.animateScrollToItem(0) }
                 val botsFoldExpanded = (state.listItems.firstOrNull() as? ThreadListV2Entry.BotsFoldHeader)?.expanded == true
                 val listScopeKey = remember(
@@ -526,6 +548,8 @@ fun ThreadsScreen(
                         snoozePresetsFor = snoozePresetsFor,
                         canStartThreadOnBranch = canStartThreadOnBranch,
                         hostRpc = coreClient as? LiveViewHostRpc,
+                        groups = groups,
+                        canArrange = coreClient is ThreadsListActionsClient && ThreadListActionCall.MOVE in state.availableActionCalls,
                         onOpenThreadByRef = onOpenThreadByRef,
                         onOpenPullRequest = onOpenPullRequest,
                         onDismissWokeById = onDismissWokeById,
@@ -554,6 +578,12 @@ fun ThreadsScreen(
                             }
                         }
 
+                        if (state.isSearchOpen && state.searchUnavailableHosts.isNotEmpty()) {
+                            item(key = "threads-search-unavailable", contentType = ThreadsListItemContentType.FEEDBACK) {
+                                ThreadsSearchUnavailableNotice(state.searchUnavailableHosts)
+                            }
+                        }
+
                         item(key = "threads-decisions", contentType = ThreadsListItemContentType.DECISIONS) {
                             SplitDecisionInboxEntry(coreClient)
                         }
@@ -562,9 +592,8 @@ fun ThreadsScreen(
                                 si.goat.mobile.features.threads.newtask.NewTaskPendingDraftSection(coreClient, savedDrafts)
                             }
                         }
-                        threadsListAttentionAndGroupsHeader(groupsMount, state.selectedMachineId ?: preferredHubId.orEmpty(), onOpenThreadByRef)
-                        items(
-                            items = displayedListItems,
+                        fun entryItems(entries: List<ThreadListV2Entry>) = items(
+                            items = entries,
                             key = { entry -> entry.key },
                             contentType = ::threadListV2ContentType,
                         ) { entry ->
@@ -572,12 +601,17 @@ fun ThreadsScreen(
                                 is ThreadListV2Entry.BotsFoldHeader -> ThreadListV2BotsFoldHeader(
                                     entry = entry,
                                     onToggle = activeViewModel::toggleBotsFold,
+                                    modifier = Modifier.padding(top = 12.dp),
                                 )
 
                                 is ThreadListV2Entry.BotsFoldRow -> ThreadListV2BotsFoldRow(
                                     entry = entry,
                                     onOpenThread = { onOpenThreadByRef(entry.thread.environmentId, entry.thread.id) },
-                                    liveTickNowMs = if (entry.key in visibleActiveTickKeys) visibleTickNowMs else null,
+                                    loadAvatarImage = entry.bot?.let { bot ->
+                                        avatarLoaders.getOrPut(bot.id to bot.rosterEnvironmentId) {
+                                            { url -> coreClient.goatBotFull(bot.id, bot.rosterEnvironmentId).loadAvatarImage(url) }
+                                        }
+                                    },
                                 )
 
                                 is ThreadListV2Entry.PriorityHeader -> ThreadListV2PriorityHeader(
@@ -641,6 +675,19 @@ fun ThreadsScreen(
                             }
                         }
 
+                        val groupsAt = if (shownGroups == null) displayedListItems.size else threadGroupsIndex(displayedListItems)
+                        entryItems(displayedListItems.subList(0, groupsAt))
+                        shownGroups?.run { sections(onOpenThreadByRef) }
+                        entryItems(displayedListItems.subList(groupsAt, displayedListItems.size))
+
+                        // The bots' work is not a thread of the list: without one the list still says so (RN HomeScreen.tsx:992-1016).
+                        val onlyBots = displayedListItems.all { it is ThreadListV2Entry.BotsFoldHeader || it is ThreadListV2Entry.BotsFoldRow }
+                        if (onlyBots && savedDrafts.isEmpty() && !state.paging.isVisible) {
+                            item(key = "threads-empty-message", contentType = ThreadsListItemContentType.EMPTY_MESSAGE) {
+                                Box(Modifier.fillParentMaxHeight(EMPTY_MESSAGE_HEIGHT)) { ThreadsFilteredEmptyBody(state = state) }
+                            }
+                        }
+
                         if (state.paging.isVisible) {
                             item(key = "threads-paging-footer", contentType = ThreadsListItemContentType.PAGING_FOOTER) {
                                 ThreadListV2ShowMoreFooter(
@@ -667,17 +714,7 @@ fun ThreadsScreen(
             )
         }
 
-        ThreadParentPicker(
-            source = choosingParentFor,
-            threads = state.allThreads,
-            metadataByThreadId = state.metadataByThreadId,
-            bots = { coreClient.workspace.value.bots },
-            onDismiss = { choosingParentFor = null },
-            onPick = { source, parentId ->
-                choosingParentFor = null
-                activeViewModel.performRowAction(ThreadRowAction.SetParent(parentId), source)
-            },
-        )
+        ThreadsOrganizeSheets(organize, state, groups, hostAccess, coreClient, activeViewModel)
 
         state.rowActions.renameDialog?.let { dialog ->
             RenameThreadDialog(

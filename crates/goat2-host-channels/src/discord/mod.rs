@@ -14,6 +14,7 @@ mod outbox_store;
 pub mod rate_limit;
 pub mod rest;
 mod rest_interactions;
+mod rest_live;
 #[cfg(test)]
 mod tests;
 pub mod tools;
@@ -62,6 +63,8 @@ pub use self::rest::{
     DiscordGatewayBotInfo, DiscordOutboundFile, DiscordRestClient, DiscordRestError,
     DiscordSendMessageRequest, SendOutcome, build_byob_invite_url,
 };
+pub use self::rest_live::{DiscordLiveCall, DiscordReplySlot};
+pub(crate) use self::rest_live::{EPHEMERAL, SILENT};
 
 /// Default TTL (milliseconds) for a Discord connection control lease.
 pub const DEFAULT_DISCORD_LEASE_TTL_MS: u64 = 15_000;

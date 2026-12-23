@@ -26,15 +26,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.util.Locale
+import si.goat.mobile.R
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.settings.bot.AutomationPillButton
+import si.goat.mobile.features.settings.localizedSettingsText
 
 @Composable
 private fun rememberArchiveKorean(): Boolean {
@@ -67,7 +70,7 @@ internal fun DeletedThreadRecoverySection(
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
-                text = if (ko) "최근 삭제된 스레드 (7일 복구)" else "Recently deleted (7-day recovery)",
+                text = if (ko) "최근 삭제된 스레드 (7일 복구)" else localizedSettingsText("Recently deleted (7-day recovery)"),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = GoatTokens.emphasisWeight(FontWeight.SemiBold),
                 color = colors.foreground,
@@ -77,16 +80,28 @@ internal fun DeletedThreadRecoverySection(
                 text = if (ko) {
                     "삭제한 스레드는 최대 7일 동안 여기서 복원하거나 영구 삭제할 수 있습니다."
                 } else {
-                    "Deleted threads stay recoverable here for up to 7 days before permanent removal."
+                    localizedSettingsText("Deleted threads stay recoverable here for up to 7 days before permanent removal.")
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.foregroundMuted,
             )
         }
 
+        if (state.unreadMachines.isNotEmpty()) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = stringResource(R.string.b22_deleted_load_failed_on, state.unreadMachines.joinToString(", ")),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.danger,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = onRetry) { Text(stringResource(R.string.settings_suite_retry), color = colors.foreground) }
+            }
+        }
+
         if (state.statusMessage != null) {
             Text(
-                text = state.statusMessage,
+                text = localizedSettingsText(state.statusMessage),
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.foregroundMuted,
             )
@@ -121,7 +136,7 @@ internal fun DeletedThreadRecoverySection(
                                 color = colors.foreground,
                             )
                             Text(
-                                text = if (ko) "삭제된 스레드 불러오는 중…" else "Loading recently deleted threads…",
+                                text = if (ko) "삭제된 스레드 불러오는 중…" else localizedSettingsText("Loading recently deleted threads…"),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = colors.foregroundMuted,
                             )
@@ -131,12 +146,12 @@ internal fun DeletedThreadRecoverySection(
                     state.errorMessage != null && state.receipts.isEmpty() -> {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
-                                text = state.errorMessage,
+                                text = localizedSettingsText(state.errorMessage),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = colors.danger,
                             )
                             AutomationPillButton(
-                                label = if (ko) "다시 시도" else "Retry",
+                                label = if (ko) "다시 시도" else localizedSettingsText("Retry"),
                                 modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
                                 onClick = onRetry,
                             )
@@ -148,7 +163,7 @@ internal fun DeletedThreadRecoverySection(
                             text = if (ko) {
                                 "최근 7일 내 복구 가능한 삭제 스레드가 없습니다."
                             } else {
-                                "No recoverable deleted threads from the last 7 days."
+                                localizedSettingsText("No recoverable deleted threads from the last 7 days.")
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.foregroundMuted,
@@ -158,7 +173,7 @@ internal fun DeletedThreadRecoverySection(
                     else -> {
                         if (state.errorMessage != null) {
                             Text(
-                                text = state.errorMessage,
+                                text = localizedSettingsText(state.errorMessage),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.danger,
                             )
@@ -191,7 +206,7 @@ internal fun DeletedThreadRecoverySection(
             textContentColor = colors.foregroundMuted,
             title = {
                 Text(
-                    text = if (ko) "영구 삭제할까요?" else "Delete permanently?",
+                    text = if (ko) "영구 삭제할까요?" else localizedSettingsText("Delete permanently?"),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = GoatTokens.emphasisWeight(FontWeight.SemiBold),
                 )
@@ -201,7 +216,7 @@ internal fun DeletedThreadRecoverySection(
                     text = if (ko) {
                         "\"$displayTitle\" 스레드의 복구 데이터를 영구 삭제합니다. 이 작업은 되돌릴 수 없습니다."
                     } else {
-                        "Permanently delete recovery data for \"$displayTitle\"? This cannot be undone."
+                        localizedSettingsText("Permanently delete recovery data for \"$displayTitle\"? This cannot be undone.")
                     },
                     style = MaterialTheme.typography.bodyMedium,
                 )
@@ -216,7 +231,7 @@ internal fun DeletedThreadRecoverySection(
                     modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
                 ) {
                     Text(
-                        text = if (ko) "영구 삭제" else "Delete permanently",
+                        text = if (ko) "영구 삭제" else localizedSettingsText("Delete permanently"),
                         color = colors.danger,
                         style = MaterialTheme.typography.labelLarge,
                     )
@@ -228,7 +243,7 @@ internal fun DeletedThreadRecoverySection(
                     modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
                 ) {
                     Text(
-                        text = if (ko) "취소" else "Cancel",
+                        text = if (ko) "취소" else localizedSettingsText("Cancel"),
                         color = colors.foreground,
                         style = MaterialTheme.typography.labelLarge,
                     )
@@ -251,19 +266,17 @@ private fun DeletedThreadReceiptRow(
     val busy = pendingOp != null
     val restoringThis = pendingOp?.receiptId == receipt.receiptId && pendingOp.action == PendingReceiptAction.RESTORE
     val purgingThis = pendingOp?.receiptId == receipt.receiptId && pendingOp.action == PendingReceiptAction.PURGE
-    val title = receipt.title ?: if (ko) "제목 없는 스레드" else "Untitled thread"
+    val title = receipt.title ?: if (ko) "제목 없는 스레드" else localizedSettingsText("Untitled thread")
     val daysLeft = receipt.remainingDays()
-    val metaParts = buildList {
-        receipt.branch?.let(::add)
-        if (daysLeft != null) {
-            add(
-                if (ko) "${daysLeft}일 후 영구 삭제"
-                else if (daysLeft == 1L) "1 day left" else "$daysLeft days left",
-            )
-        } else if (receipt.expiresAt.isNotBlank()) {
-            add(if (ko) "만료: ${receipt.expiresAt}" else "Expires ${receipt.expiresAt}")
-        }
+    val expiryLine = when {
+        daysLeft != null ->
+            if (ko) "${daysLeft}일 후 영구 삭제"
+            else localizedSettingsText(if (daysLeft == 1L) "1 day left" else "$daysLeft days left")
+        receipt.expiresAt.isNotBlank() ->
+            if (ko) "만료: ${receipt.expiresAt}" else localizedSettingsText("Expires ${receipt.expiresAt}")
+        else -> null
     }
+    val metaParts = listOfNotNull(receipt.machine, receipt.branch, expiryLine)
 
     Column(
         modifier = Modifier
@@ -297,21 +310,21 @@ private fun DeletedThreadReceiptRow(
         ) {
             AutomationPillButton(
                 label = when {
-                    restoringThis -> if (ko) "복원 중…" else "Restoring…"
-                    else -> if (ko) "복원" else "Restore"
+                    restoringThis -> if (ko) "복원 중…" else localizedSettingsText("Restoring…")
+                    else -> if (ko) "복원" else localizedSettingsText("Restore")
                 },
                 modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
-                accessibilityLabel = if (ko) "$title 복원" else "Restore $title",
+                accessibilityLabel = if (ko) "$title 복원" else localizedSettingsText("Restore $title"),
                 enabled = !busy,
                 onClick = onRestore,
             )
             AutomationPillButton(
                 label = when {
-                    purgingThis -> if (ko) "삭제 중…" else "Deleting…"
-                    else -> if (ko) "영구 삭제" else "Delete permanently"
+                    purgingThis -> if (ko) "삭제 중…" else localizedSettingsText("Deleting…")
+                    else -> if (ko) "영구 삭제" else localizedSettingsText("Delete permanently")
                 },
                 modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
-                accessibilityLabel = if (ko) "$title 영구 삭제" else "Delete $title permanently",
+                accessibilityLabel = if (ko) "$title 영구 삭제" else localizedSettingsText("Delete $title permanently"),
                 destructive = true,
                 enabled = !busy,
                 onClick = onRequestPurge,

@@ -188,8 +188,8 @@ class NewTaskFlowRobolectricTest {
         ui.click("main")
         ui.assertShows("Branch: main")
         ui.click("Local")
-        ui.assertShows("Base branch: From main")
-        ui.click("Base branch: From main")
+        ui.assertShows("Base branch: From main (remote)")
+        ui.click("Base branch: From main (remote)")
         ui.assertShows("Start from remote")
         shot("05-base-branch", dark)
         back(session)
@@ -204,8 +204,8 @@ class NewTaskFlowRobolectricTest {
         ui.assertShows("Runtime, Full access")
         shot("06b-thread-settings", dark)
         // P1-1 & P2-6: full-screen Model picker card with status-bar padding and full-height list.
-        ui.click("Model Claude Sonnet 4. Change model")
-        ui.assertShows("Models")
+        ui.clickContaining("Change model")
+        ui.assertShows("Back to reasoning")
         shot("06c-model-picker", dark)
         back(session)
         back(session)
@@ -265,7 +265,7 @@ class NewTaskFlowRobolectricTest {
         ui.settle()
         try {
             ui.assertShows("Fix the relay backoff then measure it")
-            ui.assertShows("No threads in Mac Studio (Office)")
+            ui.assertAbsent("No threads in Mac Studio (Office)")
             shot("14-threads-pending-drafts-only", dark)
         } finally {
             controller.pause().stop().destroy()

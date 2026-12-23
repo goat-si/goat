@@ -14,11 +14,14 @@ use crate::bot::proactive::checkpoint::unclaim_cause;
 use crate::bot::proactive::drafts::{
     prepare_draft_send, send_confirmed_draft, update_discord_passive_token,
 };
-use crate::bot::proactive::store::{ProactiveStore, source_kind_str};
+use crate::bot::proactive::store::source_kind_str;
 
 /// Handles all authenticated owner `ClientFrame::ProactiveAction` requests.
 pub async fn handle_action(host: &Host, action: ProactiveAction) -> CommandReply {
-    let store = ProactiveStore::open(&host.options().data_dir)
+    let store = host
+        .bot_services()
+        .proactive
+        .store(host)
         .map_err(|e| command_error(Reason::Internal, e))?;
     let now = now_ms();
 
@@ -28,6 +31,8 @@ pub async fn handle_action(host: &Host, action: ProactiveAction) -> CommandReply
             | ProactiveAction::ListBriefings { .. }
             | ProactiveAction::ListAudit { .. }
             | ProactiveAction::UpdateDiscordToken { .. }
+            // The cycle takes a ticket for each phase, never across the model call.
+            | ProactiveAction::RunNow { .. }
     ) {
         let ticket = goat2_host_core::bot::runtime::BotWrite::admit(host)
             .map_err(|e| command_error(Reason::NotAllowed, e))?;

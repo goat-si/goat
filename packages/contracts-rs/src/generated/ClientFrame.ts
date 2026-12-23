@@ -360,6 +360,12 @@ directMode?: DirectMode,
  */
 penImpl?: PenImplChoice,
 /**
+ * Sets [crate::HostSettings::public_webhook_base_url]. Absent leaves it, an empty string clears it, null
+ * and an address that is not canonical are invalid. A person's setting: this frame is the only way to
+ * change it.
+ */
+publicWebhookBaseUrl?: string,
+/**
  * Sets [crate::HostSettings::automatic_runtime_updates]. Absent leaves it; null is invalid.
  * A person's setting: this frame is the only way to change it.
  */
@@ -590,7 +596,23 @@ voiceActive: boolean,
 /**
  * Whether OS banners are deliverable on this connection (permission granted and enabled).
  */
-bannersDeliverable: boolean, } | { "type": "upsert_mcp_server", reqId: string, clientRequestId: string, name: string, server: McpServerInput,
+bannersDeliverable: boolean, } | { "type": "push_seal_key", reqId: string,
+/**
+ * The account of the push relay registration (phone_hello.push.accountId).
+ */
+accountId: string,
+/**
+ * The device id this phone registered at the push relay.
+ */
+deviceId: string,
+/**
+ * The key id the phone holds together with its replay ledger.
+ */
+knownKid?: string,
+/**
+ * The phone cannot open sealed pushes any more: forget its key and ring it as before.
+ */
+disable?: boolean, } | { "type": "upsert_mcp_server", reqId: string, clientRequestId: string, name: string, server: McpServerInput,
 /**
  * Add or change this MCP server on another Pen-linked machine (only sent when
  * `host_status.remoteMcpEdit` is true): that machine stores it; the secret values travel
@@ -1011,7 +1033,15 @@ commitSha?: string, runId?: RunId, ignoreWhitespace?: boolean,
  * `origin/main`, or a full `refs/heads/` / `refs/remotes/` ref; v1 `baseRef`). Absent:
  * the host picks it as v1 does (configured base, upstream, remote default, main/master).
  */
-baseRef?: GitRefName, machine?: MachineRef, } | { "type": "vcs_patch", reqId: string, threadId: ThreadId, from: string, to: string, paths: Array<string>, ignoreWhitespace?: boolean, machine?: MachineRef, } | { "type": "vcs_diff_file_contents", reqId: string, threadId: ThreadId, from: string, to: string, oldPath: string, newPath: string, changeType: DiffFileChangeType, machine?: MachineRef, } | { "type": "checkpoint_restore", reqId: string, threadId: ThreadId, checkpointId: string, dryRun: boolean, expectedPlanHash?: string, } | { "type": "checkpoint_redo", reqId: string, threadId: ThreadId, redoId: string, } | { "type": "terminal_open", reqId: string, clientRequestId: string, threadId: ThreadId, cwd?: string, shell?: Array<string>, cols: number, rows: number, machine?: MachineRef, } | { "type": "terminal_open_tui", reqId: string, clientRequestId: string, threadId: ThreadId, cols: number, rows: number, machine?: MachineRef, } | { "type": "terminal_list", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, } | { "type": "terminal_close", reqId: string, clientRequestId: string, terminalId: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "terminal_clear", reqId: string, clientRequestId: string, terminalId: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "terminal_restart", reqId: string, clientRequestId: string, terminalId: string, cols: number, rows: number, threadId?: ThreadId, machine?: MachineRef, } | { "type": "list_refs", reqId: string, clientRequestId: string, cwd: string,
+baseRef?: GitRefName, machine?: MachineRef, } | { "type": "vcs_patch", reqId: string, threadId: ThreadId, from: string, to: string, paths: Array<string>, ignoreWhitespace?: boolean, machine?: MachineRef, } | { "type": "vcs_diff_file_contents", reqId: string, threadId: ThreadId, from: string, to: string, oldPath: string, newPath: string, changeType: DiffFileChangeType, machine?: MachineRef, } | { "type": "checkpoint_restore", reqId: string, threadId: ThreadId, checkpointId: string, dryRun: boolean, expectedPlanHash?: string,
+/**
+ * The thread's other machine (needs host status `remoteConversationBranching`).
+ */
+machine?: MachineRef, } | { "type": "checkpoint_redo", reqId: string, threadId: ThreadId, redoId: string,
+/**
+ * The thread's other machine (needs host status `remoteConversationBranching`).
+ */
+machine?: MachineRef, } | { "type": "terminal_open", reqId: string, clientRequestId: string, threadId: ThreadId, cwd?: string, shell?: Array<string>, cols: number, rows: number, machine?: MachineRef, } | { "type": "terminal_open_tui", reqId: string, clientRequestId: string, threadId: ThreadId, cols: number, rows: number, machine?: MachineRef, } | { "type": "terminal_list", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, } | { "type": "terminal_close", reqId: string, clientRequestId: string, terminalId: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "terminal_clear", reqId: string, clientRequestId: string, terminalId: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "terminal_restart", reqId: string, clientRequestId: string, terminalId: string, cols: number, rows: number, threadId?: ThreadId, machine?: MachineRef, } | { "type": "list_refs", reqId: string, clientRequestId: string, cwd: string,
 /**
  * Case-insensitive substring of the ref name (v1 `filterBranchesForListQuery`).
  */
@@ -1191,7 +1221,7 @@ machine?: MachineRef, relativePath: string, } | { "type": "create_directory", re
  * Another machine of this fleet makes it (mesh capability
  * `ui_remote_panels.add_project/1`); absent or this machine: this host. Phones never send it.
  */
-machine?: MachineRef, } | { "type": "native_app_icon_url", reqId: string, clientRequestId: string, app: NativeAppIconRef, } | { "type": "surface_icon_url", reqId: string, clientRequestId: string, iconHash: string, } | { "type": "workspace_asset_url", reqId: string, clientRequestId: string, cwd: string, relativePath: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "workspace_git_status", reqId: string, clientRequestId: string, cwd: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "workspace_search_entries", reqId: string, clientRequestId: string, input: ProjectSearchEntriesInput, threadId?: ThreadId, machine?: MachineRef, } | { "type": "workspace_search_contents", reqId: string, clientRequestId: string, input: ProjectSearchContentsInput, threadId?: ThreadId, machine?: MachineRef, } | { "type": "subscribe_workspace", subId: string, cwd: string, directories: Array<string>, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pong", at: string, } | { "type": "send_input", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef,
+machine?: MachineRef, } | { "type": "native_app_icon_url", reqId: string, clientRequestId: string, app: NativeAppIconRef, } | { "type": "surface_icon_url", reqId: string, clientRequestId: string, iconHash: string, } | { "type": "workspace_asset_url", reqId: string, clientRequestId: string, cwd: string, relativePath: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "workspace_git_status", reqId: string, clientRequestId: string, cwd: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "workspace_search_entries", reqId: string, clientRequestId: string, input: ProjectSearchEntriesInput, threadId?: ThreadId, machine?: MachineRef, } | { "type": "workspace_search_contents", reqId: string, clientRequestId: string, input: ProjectSearchContentsInput, threadId?: ThreadId, machine?: MachineRef, } | { "type": "subscribe_workspace", subId: string, cwd: string, directories: Array<string>, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pong", at: string, } | { "type": "client_ping", id: number, clientTsMs: number, } | { "type": "send_input", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef,
 /**
  * Mandatory for a pooled bot. Keep the original tuple across every retry.
  */

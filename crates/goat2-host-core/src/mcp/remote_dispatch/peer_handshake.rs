@@ -338,6 +338,11 @@ pub(super) async fn open_scoped_peer_rpc(
             .capabilities
             .iter()
             .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_WORKTREE_SCRIPTS),
+        supports_ui_branch: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_BRANCH),
         supports_wait_reply: hello
             .hello
             .capabilities

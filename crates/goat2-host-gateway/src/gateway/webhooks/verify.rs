@@ -50,11 +50,32 @@ impl WebhookIngressGateway {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
 
         // 1. Endpoint lookup.
-        if !state.endpoints.contains_key(&req.webhook_id) {
+        let sent_url_secret = match lookup_header_ci(&req.headers, "x-goat-internal-path-secret") {
+            HeaderLookup::Single(value) => Some(value),
+            HeaderLookup::Missing | HeaderLookup::Duplicate => None,
+        };
+        let Some(entry) = state.endpoints.get(&req.webhook_id) else {
+            url_secret::compare_with_unknown(sent_url_secret);
+            return Err(WebhookGatewayError::UnknownEndpoint);
+        };
+        let scheme = entry.endpoint.scheme;
+
+        // 1b. The declared URL secret comes before every other answer, which would otherwise show the endpoint exists.
+        let url_secret_ok = match &entry.endpoint.url_secret {
+            Some(declared) => declared.matches(sent_url_secret),
+            None => {
+                url_secret::compare_with_unknown(sent_url_secret);
+                sent_url_secret.is_none()
+                    || scheme == WebhookAuthScheme::BearerOrPathSecret
+                    || !req.refuse_undeclared_url_secret
+            }
+        };
+        if !url_secret_ok {
+            if let Some(ip) = source_ip {
+                let _ = state.record_unauth_ip_failure_and_check_limit(ip, now_ms);
+            }
             return Err(WebhookGatewayError::UnknownEndpoint);
         }
-
-        let scheme = state.endpoints[&req.webhook_id].endpoint.scheme;
 
         // Resolve delivery_id (for GitHub, fall back to X-GitHub-Delivery when delivery_id is None).
         let parsed_delivery_id = resolve_delivery_id(req, scheme);

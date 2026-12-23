@@ -98,7 +98,7 @@ public struct ThreadsTabDestinations {
         }
         var arrangeThreads: (@MainActor () -> Void)?
         if let viewModel {
-            arrangeThreads = { [weak viewModel] in viewModel?.groupsAndAttention.isArrangePresented = true }
+            arrangeThreads = { [weak viewModel] in viewModel?.threadGroups.isArrangePresented = true }
         }
         return ThreadsTabDestinations(
             newThread: newThread,

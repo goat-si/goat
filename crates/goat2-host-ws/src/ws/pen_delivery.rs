@@ -41,9 +41,13 @@ pub fn temp_web_sessions_for_pen_service(
 /// - `Client` -> listed-phone check -> dedicated phone router only (never `peer_router`),
 /// - `TemporaryWeb` -> revocation/TTL check -> dedicated phone router as read-only `TemporaryWeb`,
 /// - `Member` -> member check (`accept_delivery`) -> peer router only.
+///
+/// `links` learns which members open streams to this host.
+#[allow(clippy::too_many_arguments)] // reason: one destination per kind of caller, and what admits it
 pub fn dispatch_delivery(
     delivery: goat2_mesh::pen::Delivery,
     access: &PeerAccess,
+    links: Option<&goat2_host_mesh::pen_links::PenLinks>,
     phones: &Phones,
     temp_web: &TemporaryWebSessions,
     pairings: &mpsc::Sender<(PeerIo, goat2_mesh::pen::ServicePairing)>,
@@ -75,6 +79,9 @@ pub fn dispatch_delivery(
         }
         goat2_mesh::pen::ServiceFrom::Member(_) => {
             if let Some(peer) = accept_delivery(access, delivery) {
+                if let Some(links) = links {
+                    links.note_inbound_stream(&peer.1.node_id);
+                }
                 // the router's queue is as deep as the listener's live places: a full one closes the stream
                 let _ = peers.try_send(peer);
             }

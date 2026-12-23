@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use goat2_pen_net::clock::Cancel;
-use goat2_pen_net::uplink::{AcceptQueue, Uplink, UplinkOptions};
+use goat2_pen_net::uplink::{AcceptQueue, Uplink, UplinkOptions, WebhookBridge};
 use goat2_pen_proto::identity::PenIdentity;
 use goat2_pen_proto::strictjson::Value;
 use sha2::{Digest, Sha256};
@@ -168,6 +168,8 @@ pub struct Links {
     pub(super) me: Weak<Links>,
     pub(super) opts: LinkOptions,
     accept: Arc<AcceptQueue>,
+    /// The attached host's webhook messages, over every uplink.
+    webhooks: Arc<WebhookBridge>,
     id: OnceLock<Arc<PenIdentity>>,
     core: OnceLock<Weak<Core>>,
     pub(super) st: Mutex<State>,
@@ -197,6 +199,7 @@ impl Links {
             me: me.clone(),
             opts,
             accept,
+            webhooks: WebhookBridge::new(),
             id: OnceLock::new(),
             core: OnceLock::new(),
             st: Mutex::new(State::default()),
@@ -245,6 +248,11 @@ impl Links {
     /// The queue every uplink's relay sessions arrive on (P2-D answers them).
     pub fn accept_queue(&self) -> Arc<AcceptQueue> {
         Arc::clone(&self.accept)
+    }
+
+    /// Connects one host with the relays that offer webhooks.
+    pub fn webhooks(&self) -> &Arc<WebhookBridge> {
+        &self.webhooks
     }
 
     /// Counts the wakes from sleep (P2-F's addresses, P2-G's entitlement refresh, P2-D's relay winners follow it).
@@ -471,6 +479,7 @@ impl Links {
                 replaced_backoff: lo,
                 replaced_max_backoff: hi,
                 on_replaced: Some(callback(&me, w, |l, s, d: Duration| l.on_replaced(s, d))),
+                webhooks: Some(Arc::clone(&self.webhooks)),
                 ..UplinkOptions::default()
             };
             Slot {

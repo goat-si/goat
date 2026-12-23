@@ -115,7 +115,10 @@ func (d *Daemon) pushWithin(ctx context.Context, members []mesh.Member, limit ti
 				if err := ctx.Err(); err != nil {
 					res = "error: " + err.Error()
 				} else {
+					// Read before the push: a record signed while it runs may not be in it.
+					carried := d.recordSet()
 					res = pushOne(ctx, m, limit)
+					d.pushed.note(m.NodeID, carried, res)
 				}
 				out[i] = PushResult{NodeID: m.NodeID, Name: m.Name, Result: res}
 			}

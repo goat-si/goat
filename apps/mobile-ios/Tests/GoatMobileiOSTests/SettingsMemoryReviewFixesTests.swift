@@ -147,12 +147,9 @@ struct SettingsMemoryReviewFixesTests {
             await route.load()
             loadFinished = true
         }
-        let loadDeadline = ContinuousClock.now.advanced(by: .milliseconds(500))
-        while !loadFinished && ContinuousClock.now < loadDeadline {
-            // discipline-allow: test-fixed-sleep Bounds in-process hang check on a silent settings stream; no child process.
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        let completed = loadFinished
+        // The settings stream never emits and the providers stall for 30 s, so a load that waits for either cannot
+        // finish within this bound, while a busy machine still has room to finish a load that does not.
+        let completed = await waitUntilPolled("load() without the settings stream") { loadFinished }
         loadTask.cancel()
 
         #expect(completed, "load() must not block waiting for a silent settings stream or slow dream providers")

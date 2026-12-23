@@ -491,7 +491,10 @@ public struct ParsedMermaidDiagram: Sendable, Equatable {
     public let nodes: [MermaidNode]
     public let edges: [MermaidEdge]
     public let subgraphs: [MermaidSubgraph]
+    /// Participant ids, in the order they are drawn.
     public let participants: [String]
+    /// What a participant's box says, by id, where it is not the id itself (`participant U as 사용자`).
+    public let participantLabels: [String: String]
     public let sequenceMessages: [MermaidSequenceMessage]
     public let sequenceBlocks: [MermaidSequenceBlock]
     public let sequenceNotes: [MermaidSequenceNote]
@@ -520,6 +523,7 @@ public struct ParsedMermaidDiagram: Sendable, Equatable {
         edges: [MermaidEdge] = [],
         subgraphs: [MermaidSubgraph] = [],
         participants: [String] = [],
+        participantLabels: [String: String] = [:],
         sequenceMessages: [MermaidSequenceMessage] = [],
         sequenceBlocks: [MermaidSequenceBlock] = [],
         sequenceNotes: [MermaidSequenceNote] = [],
@@ -535,6 +539,7 @@ public struct ParsedMermaidDiagram: Sendable, Equatable {
         self.edges = edges
         self.subgraphs = subgraphs
         self.participants = participants
+        self.participantLabels = participantLabels
         self.sequenceMessages = sequenceMessages
         self.sequenceBlocks = sequenceBlocks
         self.sequenceNotes = sequenceNotes

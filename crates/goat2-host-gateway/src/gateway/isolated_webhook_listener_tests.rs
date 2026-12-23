@@ -437,3 +437,53 @@ async fn unix_socket_serves_one_request_and_refuses_a_non_socket() {
     assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
     assert_eq!(std::fs::read(&blocked).unwrap(), b"keep");
 }
+
+/// The address the owner's proxy forwards for a URL-token routine or a declared URL secret has a second segment. It is
+/// checked here and never stored.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_path_secret_is_checked_and_not_stored() {
+    const TOKEN: &str = "listener-url-token-0001";
+    let running = start(MAX_PAYLOAD_BYTES_CAP as usize).await;
+    running
+        .gateway
+        .register_endpoint(WebhookEndpoint::bearer_or_path_secret(
+            "wh-token",
+            WebhookSecret::new(TOKEN.as_bytes().to_vec()).unwrap(),
+        ))
+        .unwrap();
+    let addr = running.addr;
+    let post = move |path: String| {
+        tokio::task::spawn_blocking(move || {
+            let request = http_request(
+                &format!("POST {path} HTTP/1.1"),
+                &[
+                    ("Host", "localhost"),
+                    ("Content-Length", "2"),
+                    ("Connection", "close"),
+                ],
+                b"{}",
+            );
+            status_of(&exchange(addr, &request))
+        })
+    };
+    assert_eq!(post("/v1/hooks/wh-token".into()).await.unwrap(), 404);
+    assert_eq!(
+        post("/v1/hooks/wh-token/listener-url-token-0002".into())
+            .await
+            .unwrap(),
+        404
+    );
+    assert_eq!(
+        post(format!("/v1/hooks/wh-token/{TOKEN}/more"))
+            .await
+            .unwrap(),
+        404
+    );
+    assert_eq!(
+        post(format!("/v1/hooks/wh-token/{TOKEN}")).await.unwrap(),
+        200
+    );
+    let rows = running.store.pending_webhooks(8).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].path, "/v1/hooks/wh-token");
+}

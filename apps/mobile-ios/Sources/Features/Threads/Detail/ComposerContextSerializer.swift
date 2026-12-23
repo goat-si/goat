@@ -277,7 +277,7 @@ public enum ComposerContextSerializer {
                 let parsedID = ComposerRemoteThreadIDParser.parse(rawOrRemoteID)
                 let rawThreadID = parsedID.rawThreadID
                 let registered = threadRegistry.lookup(rawThreadID: rawThreadID)
-                let title = sanitizeLabel(occ.label.isEmpty ? (registered?.title ?? rawThreadID) : occ.label) ?? rawThreadID
+                let title = sanitizeLabel(occ.label.isEmpty ? (registered?.title ?? "") : occ.label) ?? GoatThreadTitle.untitled
                 let candidateNodeID = parsedID.remoteNodeID ?? registered?.machineID
                 let remoteMachine: ComposerWireContextRecord.MachineRef? = {
                     guard let nodeID = candidateNodeID?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -374,9 +374,9 @@ public enum ComposerContextSerializer {
 
     // MARK: - Closed Code Fence & Matched Inline Code Ranges (`composerCapabilityContext.ts:81-165`)
 
-    private struct UTF16Span { let start: Int; let end: Int }
+    struct UTF16Span { let start: Int; let end: Int }
 
-    private static func closedCodeRanges(in text: String) -> [UTF16Span] {
+    static func closedCodeRanges(in text: String) -> [UTF16Span] {
         guard text.contains("`") || text.contains("~") else { return [] }
         let units = Array(text.utf16)
         let fences = closedFencedCodeRanges(units: units)

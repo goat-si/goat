@@ -67,6 +67,10 @@ use sync::*;
 
 /// Periodic GC interval for sync journal cleanup and incremental SQLite vacuum.
 const PERIODIC_GC_INTERVAL: Duration = Duration::from_secs(60);
+/// When the session and receipt sidecars of idle threads are first swept after a start, and how
+/// often after that ([super::sidecar_gc]).
+const SIDECAR_SWEEP_DELAY: Duration = Duration::from_secs(10 * 60);
+const SIDECAR_SWEEP_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 /// Relative path of the per-device tombstone purge ACK tracker.
 const TOMBSTONE_ACKS_REL_PATH: &str = ".sync/tombstone_acks.json";
 /// Idle reaper poll interval for the Bekko idle auto-unload.
@@ -92,9 +96,23 @@ pub fn now_unix_ms() -> u64 {
 #[derive(Debug, Clone)]
 pub enum SyncTrigger {
     /// Sync all eligible bound peers (or a specific peer `device_id`).
-    SyncNow { device_id: Option<String> },
+    SyncNow {
+        device_id: Option<String>,
+        origin: SyncOrigin,
+    },
     /// A local synced write/forget occurred; notify connected peer sessions immediately.
     LocalWrite,
+    /// The Pen node opened a memory session to this host, so its Memory Sync is on.
+    PeerSession { node_id: String },
+}
+
+/// Who asked for a sync. Only a person ends the wait of a peer whose rounds failed or that refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyncOrigin {
+    /// Sync now, or turning Memory Sync on.
+    Person,
+    /// A connection, a ready mesh, or the dream engine.
+    Automatic,
 }
 
 /// A memory policy change refused (P0-01.8); nothing was changed.

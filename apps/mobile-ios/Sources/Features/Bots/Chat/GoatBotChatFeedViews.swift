@@ -11,11 +11,14 @@ struct GoatBotChatFeedRows: View {
     var scrollViewportSpace: String = "goat-bot-scroll-viewport"
     var onDividerFrameChange: ((CGRect?) -> Void)? = nil
     var onDisclosureToggle: (() -> Void)? = nil
+    /// Show more (true) or Show less on a long reply.
+    var onReplyToggle: ((Bool) -> Void)? = nil
 
     var body: some View {
         ForEach(viewModel.chatListItems) { item in
             feedItemView(item)
         }
+        .environment(\.threadWorkspaceMediaLoader, viewModel.workspaceMediaLoader)
     }
 
     @ViewBuilder
@@ -62,6 +65,8 @@ struct GoatBotChatFeedRows: View {
     @ViewBuilder
     private func rowView(_ row: GoatBotChatRow, _ position: GoatBotGroupPosition) -> some View {
         switch row.kind {
+        case .sessionCleared:
+            SessionClearedDividerView(entryID: row.id)
         case .bot:
             GoatBotBotReplyView(
                 row: row,
@@ -70,7 +75,7 @@ struct GoatBotChatFeedRows: View {
                 viewModel: viewModel,
                 botName: viewModel.bot?.name ?? "",
                 clock: viewModel.clock,
-                onDisclosureToggle: onDisclosureToggle
+                onReplyToggle: onReplyToggle
             )
         case .user:
             GoatBotUserBubbleView(row: row, position: position, maxWidth: width * GoatBotFullMetrics.userBubbleMaxFraction, viewModel: viewModel)
@@ -161,18 +166,18 @@ struct GoatBotAssistantBubbleCard<Content: View>: View {
 
 struct GoatBotBotReplyView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let row: GoatBotChatRow
     let position: GoatBotGroupPosition
     let maxWidth: CGFloat
     let viewModel: GoatBotFullViewModel
     let botName: String
     let clock: GoatBotClock
-    var onDisclosureToggle: (() -> Void)? = nil
+    var onReplyToggle: ((Bool) -> Void)? = nil
 
     private var prefersFullWidth: Bool {
         if viewModel.cardReplies[row.id] != nil { return true }
-        let blocks = viewModel.markdownByRowID[row.id] ?? MarkdownBlockParser.parseCached(row.text)
-        return blocks.contains { block in
+        return GoatBotReplyDocument.document(row.text, isStreaming: row.isStreaming).blocks.contains { block in
             switch block {
             case .codeBlock, .table, .mathBlock: return true
             default: return false
@@ -193,7 +198,7 @@ struct GoatBotBotReplyView: View {
                         eyeColor: palette.screen.color,
                         loadAvatar: viewModel.loadAvatar
                     )
-                    Text("\(botName) · Update · \(clock.time(row.createdAt))")
+                    Text(BotL10n.botUpdate(botName, at: clock.time(row.createdAt), GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                         .font(.caption)
                         .foregroundStyle(palette.foregroundMuted.color)
                 }
@@ -260,9 +265,14 @@ struct GoatBotBotReplyView: View {
                         text: row.text,
                         isStreaming: row.isStreaming,
                         surfaceFill: colors.fill,
-                        onWillToggleDisclosure: onDisclosureToggle
+                        onWillToggleDisclosure: onReplyToggle
                     ) {
+                        // The words carry the label, so the buttons under them keep their own.
                         prose(ink: ink)
+                            .accessibilityElement(children: .contain)
+                            .accessibilityLabel(
+                                row.isFailure ? BotL10n.failedReply(row.text, GoatL10n.effectiveTypographyLocale(environmentLocale: locale)) : row.text
+                            )
                     }
                     if !row.options.isEmpty {
                         GoatBotInlineQuestionOptionsView(
@@ -277,14 +287,13 @@ struct GoatBotBotReplyView: View {
             .goatBotMessageActions(row.text, actions: botActions) { action in
                 if action == .quoteReply { viewModel.quoteReply(text: row.text) }
             }
-            .accessibilityLabel(row.isFailure ? "Failed: \(row.text)" : row.text)
         }
     }
 
     @ViewBuilder
     private func prose(ink: Color) -> some View {
-        let blocks = viewModel.markdownByRowID[row.id] ?? MarkdownBlockParser.parseCached(row.text)
         if row.isFailure {
+            let blocks = viewModel.markdownByRowID[row.id] ?? MarkdownBlockParser.parseCached(row.text)
             if !blocks.isEmpty {
                 GoatBotMarkdownBlocksView(blocks: blocks, ink: ink)
             } else {
@@ -297,9 +306,9 @@ struct GoatBotBotReplyView: View {
                 .lineSpacing(7)
                 .fixedSize(horizontal: false, vertical: true)
             }
-        } else if !blocks.isEmpty {
+        } else if case let document = GoatBotReplyDocument.document(row.text, isStreaming: row.isStreaming), !document.blocks.isEmpty {
             ThreadMarkdownRendererView(
-                blocks: blocks,
+                parsedDocument: document,
                 insideBorderedSurface: true,
                 onOpenThreadReference: { viewModel.navigation.openThread($0) }
             )
@@ -401,11 +410,12 @@ struct GoatBotMarkdownBlocksView: View {
 /// A fenced code block with the feed's Copy action (FeedCells.swift:299-302).
 struct GoatBotCodeBlockView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let code: String
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 0) {
-            Button("Copy") { GoatBotPasteboard.copy(code) }
+            Button(BotL10n.copy(GoatL10n.effectiveTypographyLocale(environmentLocale: locale))) { GoatBotPasteboard.copy(code) }
                 .font(.caption.weight(.medium))
                 .foregroundStyle(palette.foregroundMuted.color)
                 .buttonStyle(.plain)
@@ -448,8 +458,10 @@ struct GoatBotUserBubbleView: View {
     let maxWidth: CGFloat
     let viewModel: GoatBotFullViewModel
 
+    private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
+
     static func localizedReadReceiptText(at date: Date, clock: GoatBotClock, locale: Locale = GoatL10n.activeLocale) -> String {
-        MobileFeatureL10n.formatString(.botReceiptRead, locale: locale, clock.time(date))
+        BotL10n.chatReadReceiptLine(clock.time(date), locale)
     }
 
     static func actions(for row: GoatBotChatRow, viewModel: GoatBotFullViewModel) -> [GoatBotBubbleAction] {
@@ -484,7 +496,7 @@ struct GoatBotUserBubbleView: View {
     }
 
     private func bubble(_ colors: GoatBotPersonMessageColors) -> some View {
-        Text(row.text)
+        Text(GoatBotUserText.attributed(row.displayText))
             .font(.callout)
             .lineSpacing(5)
             .foregroundStyle(colors.ink)
@@ -492,13 +504,19 @@ struct GoatBotUserBubbleView: View {
             .background(colors.fill, in: RoundedRectangle(cornerRadius: GoatBotFullMetrics.userBubbleRadius, style: .continuous))
             .opacity(row.delivery.isPending ? GoatBotFullMetrics.pendingOpacity : 1)
             .frame(maxWidth: max(maxWidth, 80), alignment: .trailing)
-            .accessibilityLabel("You, \(viewModel.clock.time(row.createdAt)): \(row.text)")
+            .tint(colors.ink)
+            .environment(\.openURL, OpenURLAction { url in
+                let open = ThreadInlineMarkdownRenderer.resolveOpenURL(url) { viewModel.navigation.openThread($0) }
+                if case .handledInternally = open { return .handled }
+                return .discarded
+            })
+            .accessibilityLabel(BotL10n.youSaid(row.plainText, at: viewModel.clock.time(row.createdAt), effectiveLocale))
     }
 
     private func withActions(_ message: some View, _ userActions: [GoatBotBubbleAction]) -> some View {
-        message.goatBotMessageActions(row.text, actions: userActions) { action in
+        message.goatBotMessageActions(row.plainText, actions: userActions) { action in
             switch action {
-            case .quoteReply: viewModel.quoteReply(text: row.text)
+            case .quoteReply: viewModel.quoteReply(text: row.plainText)
             case .retry: viewModel.retryTriggerAware(rowID: row.id)
             case .edit: Task { await viewModel.editMessageAction(rowID: row.id) }
             case .cancelQueued: Task { await viewModel.cancelQueued(rowID: row.id) }
@@ -515,9 +533,8 @@ struct GoatBotUserBubbleView: View {
             failedCaption(waiting: false, rejection: rejection, reason: reason)
         case .waitingForConnection:
             // Held while offline is not an error; once the chat can send again it reads as not delivered (H-36).
-            failedCaption(waiting: !viewModel.chatCanSend, rejection: nil, reason: nil)
+            failedCaption(waiting: !viewModel.isBotOnline, rejection: nil, reason: nil)
         case .read(let at) where position.showsTime:
-            let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
             captionText(Self.localizedReadReceiptText(at: at, clock: viewModel.clock, locale: effectiveLocale))
         default:
             if row.delivery.isPending, let receipt = goatBotReceiptText(row.delivery, clock: viewModel.clock) {
@@ -546,19 +563,19 @@ struct GoatBotUserBubbleView: View {
                         .foregroundStyle(palette.danger.color)
                 }
                 if rejection == nil && !waiting {
-                    captionButton("Retry", disabled: !viewModel.chatCanSend) { viewModel.retryTriggerAware(rowID: row.id) }
+                    captionButton(BotL10n.retry(effectiveLocale), disabled: !viewModel.chatCanCompose) { viewModel.retryTriggerAware(rowID: row.id) }
                 }
                 if viewModel.canEdit(rowID: row.id) {
-                    captionButton("Edit") { viewModel.editTriggerAware(rowID: row.id) }
+                    captionButton(BotL10n.edit(effectiveLocale)) { viewModel.editTriggerAware(rowID: row.id) }
                 }
-                captionButton("Discard") { viewModel.discardTriggerAware(rowID: row.id) }
+                captionButton(BotL10n.discard(effectiveLocale)) { viewModel.discardTriggerAware(rowID: row.id) }
             }
             if rejection == nil && !waiting, let reason {
                 Text(reason.text)
                     .font(.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .lineLimit(1)
-                    .accessibilityLabel("Reason: \(reason.text)")
+                    .accessibilityLabel(BotL10n.reason(reason.text, effectiveLocale))
             }
         }
     }

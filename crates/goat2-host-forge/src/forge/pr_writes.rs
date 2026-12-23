@@ -545,6 +545,23 @@ impl ForgeHost {
         ),
         ForgeHostError,
     > {
+        self.pr_write_context_in(cwd, pr, None).await
+    }
+
+    async fn pr_write_context_in(
+        &self,
+        cwd: PathBuf,
+        pr: goat2_contracts::PullRequestRef,
+        sweep: Option<&super::ForgeCredentialSweep>,
+    ) -> Result<
+        (
+            &ForgeService,
+            PullRequestRef,
+            Arc<dyn super::super::credentials::CredentialSource>,
+            CredentialSnapshot,
+        ),
+        ForgeHostError,
+    > {
         if !cwd.is_absolute() {
             return Err(ForgeHostError::InvalidRequest(
                 "cwd must be an absolute path.".into(),
@@ -559,13 +576,24 @@ impl ForgeHost {
             repository: pr.repository,
             number: pr.number,
         };
-        let (source, _) = self
-            .resolve_credential_source(Some(&request.host), Some(request.repository.as_str()))
-            .await?;
-        let snapshot = source
-            .snapshot()
-            .await
-            .map_err(|_| ForgeHostError::Unavailable("forge credential unavailable".into()))?;
+        let (source, snapshot) = match sweep {
+            Some(sweep) => {
+                self.resolve_credential_snapshot(&request.host, &request.repository, Some(sweep))
+                    .await?
+            }
+            None => {
+                let (source, _) = self
+                    .resolve_credential_source(
+                        Some(&request.host),
+                        Some(request.repository.as_str()),
+                    )
+                    .await?;
+                let snapshot = source.snapshot().await.map_err(|_| {
+                    ForgeHostError::Unavailable("forge credential unavailable".into())
+                })?;
+                (source, snapshot)
+            }
+        };
         Ok((service, request, source, snapshot))
     }
 

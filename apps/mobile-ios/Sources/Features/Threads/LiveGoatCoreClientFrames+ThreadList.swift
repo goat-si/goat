@@ -30,6 +30,9 @@ struct LiveThreadCardLifecycleRecord: Sendable {
     let providerInstanceID: String?
     var queueRevision: UInt64? = nil
     var heldNativeTurnID: String? = nil
+    var contextUsage: ThreadCardUsage? = nil
+    /// The card names an active run, also while that run waits for the person.
+    var hasActiveRun = false
 }
 
 struct LiveHostStatusCapabilities: Sendable, Equatable {
@@ -38,6 +41,9 @@ struct LiveHostStatusCapabilities: Sendable, Equatable {
     var remoteDeleteArchive = false
     var remoteMoreThreadCommands = false
     var softDeleteReceipts: Bool? = nil
+    var lanConnections: HostLanConnections? = nil
+    /// From the host's settings, not its status; nil until a `settings` frame arrives.
+    var snoozePresets: [ThreadsSnoozePresetSetting]? = nil
 }
 
 /// Thread-safe side store owned by `LiveGoatCoreClientFrames` holding live `ThreadCard` lifecycle
@@ -50,6 +56,50 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
     private var hostStatusByEnv: [String: LiveHostStatusCapabilities] = [:]
     private var providerDriversByEnv: [String: [String: String]] = [:]
     private var localVisitedAtMsByScopedID: [String: Int64] = [:]
+    private var inboxFeedByEnv: [String: LiveInboxFeedRecord] = [:]
+    private var catchUpByEnv: [String: (socketID: String, finished: Bool)] = [:]
+    private var searchGapsByQuery: [String: [HistorySearchUnavailableHost]] = [:]
+    let facts = LiveThreadListFacts()
+
+    func searchGaps(query: String) -> [HistorySearchUnavailableHost] { lock.withLock { searchGapsByQuery[query] ?? [] } }
+
+    func recordSearchGaps(_ hosts: [HistorySearchUnavailableHost], query: String) {
+        lock.withLock {
+            if searchGapsByQuery.count >= 16 { searchGapsByQuery.removeAll() }
+            searchGapsByQuery[query] = hosts.isEmpty ? nil : hosts
+        }
+    }
+
+    func inboxFeed(for environmentID: String) -> LiveInboxFeedRecord? { lock.withLock { inboxFeedByEnv[environmentID] } }
+
+    @discardableResult
+    func recordInboxFeed(_ record: LiveInboxFeedRecord, environmentID: String) -> Bool {
+        lock.withLock {
+            let changed = inboxFeedByEnv[environmentID] != record
+            inboxFeedByEnv[environmentID] = record
+            return changed
+        }
+    }
+
+    /// A new connection: its thread list and inbox are not complete yet.
+    func beginConnection(environmentID: String, socketID: String) {
+        lock.withLock {
+            guard catchUpByEnv[environmentID]?.socketID != socketID else { return }
+            catchUpByEnv[environmentID] = (socketID, false)
+            inboxFeedByEnv.removeValue(forKey: environmentID)
+        }
+    }
+
+    /// True when this ends a catch-up that was running.
+    func finishCatchUp(environmentID: String) -> Bool {
+        lock.withLock {
+            guard catchUpByEnv[environmentID]?.finished == false else { return false }
+            catchUpByEnv[environmentID]?.finished = true
+            return true
+        }
+    }
+
+    func isCatchingUp(_ environmentID: String) -> Bool { lock.withLock { catchUpByEnv[environmentID]?.finished == false } }
 
     private func adjustRemoteCountLocked(_ rec: LiveThreadCardLifecycleRecord, delta: Int) {
         guard let node = rec.remoteMachineNodeID else { return }
@@ -67,6 +117,9 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
             }
             hostStatusByEnv.removeValue(forKey: environmentID)
             providerDriversByEnv.removeValue(forKey: environmentID)
+            inboxFeedByEnv.removeValue(forKey: environmentID)
+            catchUpByEnv.removeValue(forKey: environmentID)
+            facts.forget(environmentID: environmentID)
         }
     }
 
@@ -106,14 +159,16 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
 
     @discardableResult
     func updateHostStatus(from root: [String: Any], environmentID: String) -> Bool {
-        let caps = LiveHostStatusCapabilities(
+        var caps = LiveHostStatusCapabilities(
             remoteMarkRead: (root["remoteMarkRead"] as? Bool) ?? false,
             remoteThreadCommands: (root["remoteThreadCommands"] as? Bool) ?? false,
             remoteDeleteArchive: (root["remoteDeleteArchive"] as? Bool) ?? false,
             remoteMoreThreadCommands: (root["remoteMoreThreadCommands"] as? Bool) ?? false,
-            softDeleteReceipts: root["softDeleteReceipts"] as? Bool
+            softDeleteReceipts: root["softDeleteReceipts"] as? Bool,
+            lanConnections: HostLanConnections(hostStatus: root)
         )
         return lock.withLock {
+            caps.snoozePresets = hostStatusByEnv[environmentID]?.snoozePresets
             let changed = hostStatusByEnv[environmentID] != caps
             hostStatusByEnv[environmentID] = caps
             return changed
@@ -121,6 +176,13 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
     }
 
     func hostStatus(for environmentID: String) -> LiveHostStatusCapabilities { lock.withLock { hostStatusByEnv[environmentID] ?? LiveHostStatusCapabilities() } }
+
+    /// Reads the snooze menu from this computer's own `settings` frame; another machine's settings carry `machine`.
+    func updateSettings(from root: [String: Any], environmentID: String) {
+        guard root["machine"] == nil || root["machine"] is NSNull, let settings = root["settings"] as? [String: Any] else { return }
+        let presets = ThreadsSnoozePresetSetting.list(fromSettings: settings)
+        lock.withLock { hostStatusByEnv[environmentID, default: LiveHostStatusCapabilities()].snoozePresets = presets }
+    }
 
     @discardableResult
     func updateProviders(from root: [String: Any], environmentID: String) -> Bool {
@@ -169,7 +231,8 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
 
     func buildThreadListLifecycle(forScopedID scopedID: String, hasLocalOutboxSend: Bool, isConnected: Bool, now: Date) -> ThreadListLifecycle {
         let (rec, visited) = lock.withLock { (lifecyclesByScopedID[scopedID], localVisitedAtMsByScopedID[scopedID]) }
-        return Self.makeLifecycle(record: rec, localVisitedMs: visited, hasLocalOutboxSend: hasLocalOutboxSend, isConnected: isConnected, nowMs: Int64(now.timeIntervalSince1970 * 1000.0))
+        return Self.makeLifecycle(record: rec, localVisitedMs: visited, hasLocalOutboxSend: hasLocalOutboxSend, isConnected: isConnected,
+                                  isMarkedUnread: facts.manualUnread.threadIDs.contains(scopedID), nowMs: Int64(now.timeIntervalSince1970 * 1000.0))
     }
 
     func buildLifecycleSnapshotBatch(
@@ -177,13 +240,14 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
         fallbackActiveEnv: String?, queuedScopedKeys: Set<String>, now: Date
     ) -> (lifecycles: [String: ThreadListLifecycle], hostStatusByEnv: [String: LiveHostStatusCapabilities], remoteHostStatusByNodeID: [String: LiveHostStatusCapabilities]) {
         let nowMs = Int64(now.timeIntervalSince1970 * 1000.0)
+        let markedUnread = facts.manualUnread.threadIDs
         return lock.withLock {
             var lifecycles: [String: ThreadListLifecycle] = [:], remoteCaps: [String: LiveHostStatusCapabilities] = [:]
             lifecycles.reserveCapacity(threadIDs.count)
             for id in threadIDs {
                 let rec = lifecyclesByScopedID[id]
                 let transport = rec?.transportEnvironmentID ?? HostScopedThreadID.environmentID(from: id) ?? fallbackActiveEnv ?? ""
-                lifecycles[id] = Self.makeLifecycle(record: rec, localVisitedMs: localVisitedAtMsByScopedID[id], hasLocalOutboxSend: queuedScopedKeys.contains(id), isConnected: connectedEnvs.contains(transport), nowMs: nowMs)
+                lifecycles[id] = Self.makeLifecycle(record: rec, localVisitedMs: localVisitedAtMsByScopedID[id], hasLocalOutboxSend: queuedScopedKeys.contains(id), isConnected: connectedEnvs.contains(transport), isMarkedUnread: markedUnread.contains(id), nowMs: nowMs)
                 if let rNode = rec?.remoteMachineNodeID, remoteCaps[rNode] == nil, let tEnv = rec?.transportEnvironmentID {
                     remoteCaps[rNode] = hostStatusByEnv[tEnv] ?? LiveHostStatusCapabilities()
                 }
@@ -196,20 +260,26 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
         }
     }
 
-    private static func makeLifecycle(record rec: LiveThreadCardLifecycleRecord?, localVisitedMs: Int64?, hasLocalOutboxSend: Bool, isConnected: Bool, nowMs: Int64) -> ThreadListLifecycle {
+    private static func makeLifecycle(record rec: LiveThreadCardLifecycleRecord?, localVisitedMs: Int64?, hasLocalOutboxSend: Bool, isConnected: Bool, isMarkedUnread: Bool, nowMs: Int64) -> ThreadListLifecycle {
         guard let rec else { return ThreadListLifecycle(canOperate: isConnected, hasQueuedSend: hasLocalOutboxSend) }
         let raisedHand = raisedHandWhileSnoozed(rec)
+        let isQueued = hasQueuedTurnStart(rec, nowMs: nowMs) || hasLocalOutboxSend
+        let isWoke = Self.isWoke(rec, localVisitedMs: localVisitedMs, raisedHand: raisedHand, nowMs: nowMs)
+        // Web offers it for a finished thread that is not running; a thread that already reads as unread needs no mark.
+        let isFinishedAndRead = rec.latestRunCompletedAtMs != nil && !rec.unread && !isWoke && !rec.isWorking && !rec.isWaiting
+            && !rec.needsInput && !rec.hasOpenApprovalOrOtherRequest && !isQueued
         var lifecycle = ThreadListLifecycle(
             settled: rec.settled, snoozedUntil: rec.snoozedUntil, isWorking: rec.isWorking,
-            canSnooze: !rec.hasOpenApprovalOrOtherRequest && !rec.hasChildAttention && !hasQueuedTurnStart(rec, nowMs: nowMs) && !hasLocalOutboxSend,
+            canSnooze: !rec.hasOpenApprovalOrOtherRequest && !rec.hasChildAttention && !isQueued,
             branch: rec.branch, remoteMachineName: rec.remoteMachineName, canOperate: isConnected,
-            canMarkUnread: false, canTurnIntoProject: false, turnIntoProjectBlocked: false,
+            canMarkUnread: isFinishedAndRead && !isMarkedUnread, canTurnIntoProject: false, turnIntoProjectBlocked: false,
             autoSettleDisabled: rec.autoSettleDisabled, needsInput: rec.needsInput,
             hasChildAttention: rec.hasChildAttention, isWaiting: rec.isWaiting,
-            isWoke: isWoke(rec, localVisitedMs: localVisitedMs, raisedHand: raisedHand, nowMs: nowMs),
+            isWoke: isWoke,
             hasQueuedSend: hasLocalOutboxSend, raisedHandWhileSnoozed: raisedHand, operateScopePending: false
         )
         lifecycle.wokeAt = rec.wokeAt
+        lifecycle.isMarkedUnread = isMarkedUnread
         return lifecycle
     }
 
@@ -303,21 +373,13 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
             remoteMachineNodeID: isRelayedRemote ? remoteNodeID : nil,
             remoteMachineName: isRelayedRemote ? (nonEmpty(remoteObj?["name"]) ?? remoteNodeID) : nil,
             autoSettleDisabled: nonEmpty(obj["autoSettleDisabledAt"]) != nil,
-            providerInstanceID: providerInstanceID, queueRevision: queueRevision, heldNativeTurnID: heldNativeTurnID
+            providerInstanceID: providerInstanceID, queueRevision: queueRevision, heldNativeTurnID: heldNativeTurnID,
+            contextUsage: ThreadCardUsage(card: obj), hasActiveRun: nonEmpty(obj["activeRunId"]) != nil
         )
     }
 
     static func defaultSnoozePresets(now: Date) -> [ThreadListSnoozePreset] {
-        let cal = Calendar.current
-        let q = Date(timeIntervalSince1970: floor(now.timeIntervalSince1970 / 60.0) * 60.0)
-        let in3H = q.addingTimeInterval(3 * 3600)
-        let tomorrow = cal.date(bySettingHour: 9, minute: 0, second: 0, of: cal.date(byAdding: .day, value: 1, to: q) ?? q.addingTimeInterval(86_400)) ?? q.addingTimeInterval(86_400)
-        let nextWeek = cal.date(bySettingHour: 9, minute: 0, second: 0, of: cal.date(byAdding: .day, value: 7, to: q) ?? q.addingTimeInterval(7 * 86_400)) ?? q.addingTimeInterval(7 * 86_400)
-        return [
-            ThreadListSnoozePreset(id: "in-3-hours", label: "In 3 hours", whenLabel: in3H.formatted(date: .omitted, time: .shortened), until: in3H),
-            ThreadListSnoozePreset(id: "tomorrow", label: "Tomorrow", whenLabel: tomorrow.formatted(date: .omitted, time: .shortened), until: tomorrow),
-            ThreadListSnoozePreset(id: "next-week", label: "Next week", whenLabel: nextWeek.formatted(date: .abbreviated, time: .shortened), until: nextWeek),
-        ]
+        ThreadsSnoozePresets.resolve(ThreadsSnoozePresetSetting.hostDefaults, now: now)
     }
 
     private static func nonEmpty(_ raw: Any?) -> String? {
@@ -381,8 +443,8 @@ extension LiveGoatCoreClientFrames {
         if let ny = obj["needsYou"] as? [String: Any] {
             switch ((ny["kind"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
             case "usage_limit": return .limited
-            case "question": return .input
-            case "decision", "handoff", "secret", "signin", "resend": return .request
+            case "question", "decision", "resend": return .input
+            case "handoff", "secret", "signin": return .request
             default: return .approval
             }
         }
@@ -435,7 +497,7 @@ extension LiveGoatCoreClientFrames {
                 guard let inst = threadList.lifecycleRecord(forScopedID: scopedID)?.providerInstanceID,
                       let driver = threadList.mappedDriver(forInstanceID: inst, environmentID: entry.summary.machineID, transportEnvironmentID: environmentID),
                       driver != entry.summary.providerID else { continue }
-                envCards[scopedID] = CardEntry(summary: entry.summary.copying(providerID: driver), updatedMs: entry.updatedMs, metadata: entry.metadata)
+                envCards[scopedID] = entry.replacing(summary: entry.summary.copying(providerID: driver))
                 changed = true
             }
             if changed { cardsByEnv[environmentID] = envCards }
@@ -448,7 +510,7 @@ extension LiveGoatCoreClientFrames {
         lock.withLock {
             for (envID, var envCards) in cardsByEnv where envCards[scopedID] != nil {
                 let e = envCards[scopedID]!
-                envCards[scopedID] = CardEntry(summary: e.summary.copying(unreadCount: asks), updatedMs: e.updatedMs, metadata: e.metadata)
+                envCards[scopedID] = e.replacing(summary: e.summary.copying(unreadCount: asks))
                 cardsByEnv[envID] = envCards
                 break
             }

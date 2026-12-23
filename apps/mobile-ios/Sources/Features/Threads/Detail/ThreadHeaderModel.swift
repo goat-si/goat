@@ -19,6 +19,8 @@ public enum ThreadChromeAction: Sendable, Equatable, Hashable {
     case findInThread
     case openSideChat
     case backToMainThread
+    /// Opens the thread this one was forked from or started by.
+    case openParentThread(ThreadParentLink)
     case archiveSideChat
     case openComputerUseHistory
     case followThread
@@ -43,6 +45,7 @@ public enum ThreadChromeAction: Sendable, Equatable, Hashable {
         case .findInThread: return .findInThread
         case .openSideChat: return .openSideChat
         case .backToMainThread: return .backToMainThread
+        case .openParentThread: return .openParentThread
         case .archiveSideChat: return .archiveSideChat
         case .openComputerUseHistory: return .openComputerUseHistory
         case .followThread: return .followThread
@@ -60,7 +63,7 @@ public enum ThreadChromeActionKind: Sendable, Equatable, Hashable, CaseIterable 
     case openReview, mergeBack, openGitOverview, openFiles
     case openTerminal, openNewTerminal, closeTerminals, runProjectScript
     case openBoard, copyThread, findInThread
-    case openSideChat, backToMainThread, archiveSideChat
+    case openSideChat, backToMainThread, openParentThread, archiveSideChat
     case openComputerUseHistory, followThread, stopFollowing
     case startNewTask, openHistorySearch
     case revertCheckpoint, undoCheckpointRevert
@@ -343,6 +346,15 @@ public enum ThreadHeaderLogic {
                 ))
             }
         }
+        if !snapshot.isDraft, let parent = snapshot.parentThread {
+            add(.openParentThread, ThreadMenuEntry(
+                id: "open-parent-thread",
+                title: isKo ? "상위 스레드 열기" : "Open parent thread",
+                subtitle: parent.title,
+                symbol: "arrow.turn.left.up",
+                action: .openParentThread(parent)
+            ))
+        }
         switch snapshot.sideChat {
         case .mainThread(let canOpen):
             if canOpen {
@@ -466,7 +478,7 @@ public enum ThreadHeaderLogic {
 
     /// The thread's first user message, as RN derives the unsent title from it.
     public static func firstPrompt(in messages: [ThreadMessageItem]) -> ThreadUnsentTitle.Prompt? {
-        messages.first { $0.role == .user }.map { ThreadUnsentTitle.Prompt(text: $0.body, attachmentCount: $0.attachments.count) }
+        messages.first { $0.role == .user }.map { ThreadUnsentTitle.Prompt(text: ThreadUserMessageText.plain($0.body), attachmentCount: $0.attachments.count) }
     }
 
     /// RN subtitle (iOS 26 glass header only): sync label, remote notice, side-chat line, then project · machine

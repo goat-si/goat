@@ -100,8 +100,11 @@ public struct ThreadBoardOutcome: Identifiable, Sendable, Equatable, Hashable {
 /// Active or departed agent member on the board.
 public struct ThreadBoardMember: Identifiable, Sendable, Equatable, Hashable {
     public let id: String
+    /// The member's name on the board, empty when it has none.
     public let alias: String
     public let threadTitle: String?
+    /// The thread the member is.
+    public let threadKey: String?
     public let hostName: String?
     public let status: ThreadBoardMemberStatus
     public let isActive: Bool
@@ -114,11 +117,13 @@ public struct ThreadBoardMember: Identifiable, Sendable, Equatable, Hashable {
         hostName: String? = nil,
         status: ThreadBoardMemberStatus = .waiting,
         isActive: Bool = true,
-        lastReadSeq: Int = 0
+        lastReadSeq: Int = 0,
+        threadKey: String? = nil
     ) {
         self.id = id
         self.alias = alias
         self.threadTitle = threadTitle
+        self.threadKey = threadKey
         self.hostName = hostName
         self.status = status
         self.isActive = isActive
@@ -135,7 +140,15 @@ public struct ThreadBoardMember: Identifiable, Sendable, Equatable, Hashable {
         if !cleanedAlias.isEmpty {
             return "@\(cleanedAlias)"
         }
-        return ThreadBoardFormatting.shortBoardID(id)
+        return ThreadBoardFormatting.shortBoardID(threadKey.map(HostScopedThreadID.rawThreadID(from:)) ?? id)
+    }
+
+    /// The same member under another thread title.
+    func titled(_ title: String?) -> ThreadBoardMember {
+        ThreadBoardMember(
+            id: id, alias: alias, threadTitle: title, hostName: hostName, status: status, isActive: isActive,
+            lastReadSeq: lastReadSeq, threadKey: threadKey
+        )
     }
 }
 
@@ -144,16 +157,26 @@ public struct ThreadBoardPost: Identifiable, Sendable, Equatable, Hashable {
     public let id: String
     public let seq: Int
     public let authorID: String
-    public let authorName: String
+    public internal(set) var authorName: String
     public let kind: ThreadBoardPostKind
     public let body: String
     public let channel: String
     public let timestampLabel: String
     public let isUrgent: Bool
-    public let isResolved: Bool
-    public let isAuthorDepartedOrDone: Bool
-    public let replyToSeq: Int?
+    public internal(set) var isResolved: Bool
+    /// The author left the board, or reported done after this post.
+    public internal(set) var isAuthorDepartedOrDone: Bool
+    public internal(set) var replyToSeq: Int?
     public let isExternalUntrusted: Bool
+    /// When the board recorded the post.
+    public let createdAt: Date?
+    public let replyToEventID: String?
+    /// First post of the conversation. Nil when the post starts one.
+    public let rootEventID: String?
+    /// An emergency waits for the person even after its author left.
+    public let isEmergency: Bool
+    /// Another open post of the same conversation still has its author.
+    public internal(set) var isConversationLive = false
 
     public init(
         id: String,
@@ -163,12 +186,16 @@ public struct ThreadBoardPost: Identifiable, Sendable, Equatable, Hashable {
         kind: ThreadBoardPostKind,
         body: String,
         channel: String = "main",
-        timestampLabel: String = "Just now",
+        timestampLabel: String = "",
         isUrgent: Bool = false,
         isResolved: Bool = false,
         isAuthorDepartedOrDone: Bool = false,
         replyToSeq: Int? = nil,
-        isExternalUntrusted: Bool = false
+        isExternalUntrusted: Bool = false,
+        createdAt: Date? = nil,
+        replyToEventID: String? = nil,
+        rootEventID: String? = nil,
+        isEmergency: Bool? = nil
     ) {
         self.id = id
         self.seq = seq
@@ -183,6 +210,11 @@ public struct ThreadBoardPost: Identifiable, Sendable, Equatable, Hashable {
         self.isAuthorDepartedOrDone = isAuthorDepartedOrDone
         self.replyToSeq = replyToSeq
         self.isExternalUntrusted = isExternalUntrusted
+        self.createdAt = createdAt
+        self.replyToEventID = replyToEventID
+        self.rootEventID = rootEventID
+        // Blocked and emergency posts are both urgent. When the source did not say which, it counts as an emergency.
+        self.isEmergency = isEmergency ?? (isUrgent || kind == .urgent)
     }
 
     /// True if this post requires human attention and has not yet been resolved.
@@ -190,28 +222,16 @@ public struct ThreadBoardPost: Identifiable, Sendable, Equatable, Hashable {
         !isResolved && (isUrgent || kind == .urgent || kind == .question)
     }
 
-    /// Mirrors RN `mobileAttention`: non-urgent questions whose author departed or finished
-    /// fold into stale attention; urgent/emergency escalations are never downgraded to stale.
+    /// RN `mobileAttention`: an open conversation whose authors all left or finished. An emergency never becomes stale.
+    /// The badge, the filters, the row label and Clear all share this one rule (ThreadBoardAttention keeps its inputs).
     public var isStaleAttention: Bool {
-        needsAttention && !isUrgent && kind != .urgent && isAuthorDepartedOrDone
+        needsAttention && !isEmergency && isAuthorDepartedOrDone && !isConversationLive
     }
 
     public func resolving() -> ThreadBoardPost {
-        ThreadBoardPost(
-            id: id,
-            seq: seq,
-            authorID: authorID,
-            authorName: authorName,
-            kind: kind,
-            body: body,
-            channel: channel,
-            timestampLabel: timestampLabel,
-            isUrgent: isUrgent,
-            isResolved: true,
-            isAuthorDepartedOrDone: isAuthorDepartedOrDone,
-            replyToSeq: replyToSeq,
-            isExternalUntrusted: isExternalUntrusted
-        )
+        var resolved = self
+        resolved.isResolved = true
+        return resolved
     }
 }
 
@@ -277,6 +297,25 @@ public struct ThreadBoardSnapshot: Sendable, Equatable {
             canResolve: canResolve,
             highWaterSeq: highWaterSeq ?? self.highWaterSeq
         )
+    }
+
+    /// Members and their posts under the titles of their threads, by raw thread id. The host sends no titles.
+    func named(_ titles: [String: String]) -> ThreadBoardSnapshot {
+        guard !titles.isEmpty else { return self }
+        var names: [String: String] = [:]
+        let members = members.map { member in
+            guard let key = member.threadKey, let title = titles[HostScopedThreadID.rawThreadID(from: key)],
+                  title != member.threadTitle else { return member }
+            names[member.id] = title
+            return member.titled(title)
+        }
+        guard !names.isEmpty else { return self }
+        return with(members: members, posts: posts.map { post in
+            guard let name = names[post.authorID] else { return post }
+            var post = post
+            post.authorName = name
+            return post
+        })
     }
 }
 

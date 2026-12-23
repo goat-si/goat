@@ -12,7 +12,7 @@ import { buildHar, type HarLog } from "./AutomationHar.ts";
 import { maskInspectReply, type InspectContext, type InspectTabRecord } from "./AutomationInspectActions.ts";
 import { refusal, type AgentTabRef, type AutomationReceipt, type AutomationRefusal } from "./AutomationPort.ts";
 import { parseThreadKey, type AutomationCdpSession, type AutomationTabSource } from "./AutomationPortsContract.ts";
-import type { AgentRouteKeeper, RouteSpec } from "./AutomationRoutes.ts";
+import { EffectRefusedError, ROUTE_MAX_PER_TAB, type AgentRouteKeeper, type RouteSpec } from "./AutomationRoutes.ts";
 import { createDocIdentityReader, liveOriginOf } from "./AutomationSecretFence.ts";
 import { createSecretRefresher } from "./AutomationSecretRefresh.ts";
 import { scrubLogUrl } from "./Observation.ts";
@@ -33,7 +33,7 @@ const PAPER: Readonly<Record<string, readonly [number, number]>> = {
 export interface AgentTabProfile { readonly profileId?: string; readonly incognito?: boolean }
 export interface PdfOptions { readonly landscape?: boolean; readonly printBackground?: boolean; readonly scale?: number; readonly paper?: string; readonly pageRanges?: string }
 export interface DownloadQuery { readonly filename?: string; readonly urlIncludes?: string; readonly timeoutMs: number }
-export interface DownloadInfo { readonly filename: string; readonly path: string; readonly bytes: number; readonly mimeType: string; readonly state: string; readonly url: string }
+export interface DownloadInfo { readonly filename: string; readonly path: string; readonly bytes: number; readonly mimeType: string; readonly state: string; readonly url: string; /** Why the browser refused it before it started. */ readonly reason?: string }
 export interface WaitResult { readonly status: "met" | "timeout"; readonly met: boolean }
 
 /** The Browser 4.1 methods of AutomationPort; all optional so an older build answers unsupported_op. */
@@ -114,6 +114,9 @@ export async function landAgentTabInProfile(input: {
 
 // --- Reads ---
 
+/** A download's URL as an agent may see it. blob: and data: records hold only their scheme (sanitizeDownloadUrl). */
+const agentDownloadUrl = (url: string): string => (url === "blob:" || url === "data:" ? url : scrubLogUrl(url));
+
 function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | null> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   return Promise.race([promise.catch(() => null), new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), ms); })]).finally(() => clearTimeout(timer));
@@ -192,7 +195,8 @@ export function createLeapfrogActions(ctx: LeapfrogContext) {
       if (typeof expression !== "string" || expression.trim().length === 0 || expression.length > MAX_WAIT_FUNCTION_CHARS) {
         return refusal("params_not_allowed", "waitForFunction takes an expression of 1 to 16384 characters.");
       }
-      if (checkBlockedEvaluateExpression(expression).blocked) return refusal("redaction_refused", "waitForFunction cannot read or modify browser cookies, storage, or credential APIs (document.cookie / cookieStore / localStorage / sessionStorage).");
+      const verdict = checkBlockedEvaluateExpression(expression);
+      if (verdict.blocked) return refusal("redaction_refused", verdict.reason.replace(/^evaluate/, "waitForFunction"));
       const session = await sessionOf(ctx.tabs, ref.tabId);
       if ("kind" in session) return session;
       const deadline = Math.min(performance.now() + options.timeoutMs, options.deadlineAt ?? Number.POSITIVE_INFINITY);
@@ -255,14 +259,16 @@ export function createLeapfrogActions(ctx: LeapfrogContext) {
       while (true) {
         const checked = ctx.live(ref);
         if ("kind" in checked) return checked;
-        // Only a download this tab started after the agent's latest action began, each answering one wait.
+        // Only a download this tab started after the agent's latest page action began, each answering one wait.
         const since = (checked.tab.lastEffectStartedAt ?? checked.tab.lastEffectAt ?? 0) - DOWNLOAD_START_GRACE_MS;
         const candidates = downloadsFor(ref.tabId)
           .filter((d) => d.startedAt >= since && !consumed.has(d.id))
           .filter((d) => query.filename === undefined || d.filename.toLowerCase().includes(query.filename.toLowerCase()))
-          .filter((d) => query.urlIncludes === undefined || scrubLogUrl(d.url).includes(query.urlIncludes))
+          .filter((d) => query.urlIncludes === undefined || agentDownloadUrl(d.url).includes(query.urlIncludes))
           .sort((a, b) => a.startedAt - b.startedAt);
-        const done = candidates.find((d) => d.state !== "progressing");
+        // A refused download answers only when no other one is still on its way.
+        const running = candidates.some((d) => d.state === "progressing");
+        const done = candidates.find((d) => d.state !== "progressing" && !(running && d.refusedReason !== undefined));
         if (done) {
           consumed.add(done.id);
           const bytes = done.receivedBytes > 0 ? done.receivedBytes : done.state === "completed" && done.totalBytes > 0 ? done.totalBytes : 0;
@@ -272,7 +278,8 @@ export function createLeapfrogActions(ctx: LeapfrogContext) {
             bytes,
             mimeType: done.mimeType.slice(0, 128),
             state: done.state,
-            url: scrubLogUrl(done.url),
+            url: agentDownloadUrl(done.url),
+            ...(done.refusedReason !== undefined ? { reason: done.refusedReason } : {}),
           };
           return maskInspectReply(ctx.sessions, ctx.threadKey, { status: "met" as const, met: true, download });
         }
@@ -363,6 +370,8 @@ export function createLeapfrogActions(ctx: LeapfrogContext) {
         ref,
         async () => {
           const added = await ctx.routes.add(ref.tabId, spec, options?.deadlineAt);
+          if (added === "too_many") throw new EffectRefusedError(refusal("params_not_allowed", "This tab already has " + ROUTE_MAX_PER_TAB + " routes; remove one with unroute first."));
+          if (added === "devtools_open") throw new EffectRefusedError(refusal("devtools_open", "DevTools holds this tab's debugger."));
           if (added !== "ok") throw new Error("route " + added);
         },
         options?.deadlineAt,

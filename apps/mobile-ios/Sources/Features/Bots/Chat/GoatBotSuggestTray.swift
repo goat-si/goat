@@ -10,6 +10,7 @@ struct GoatBotSuggestTray: View {
     }
 
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let items: [GoatBotSuggestion]
     let onSelect: (GoatBotSuggestion) -> Void
     let onDismiss: (() -> Void)?
@@ -32,20 +33,20 @@ struct GoatBotSuggestTray: View {
         self.onDismiss = onDismiss
     }
 
-    static func sectionTitle(for kind: GoatBotSuggestion.Kind) -> String {
+    static func sectionTitle(for kind: GoatBotSuggestion.Kind, locale: Locale = GoatL10n.activeLocale) -> String {
         switch kind {
-        case .bot: "Bots"
-        case .machine: "Machines"
-        case .thread: "Threads"
-        case .skill: "Skills"
-        case .command: "Commands"
+        case .bot: BotL10n.sectionBots(locale)
+        case .machine: BotL10n.sectionMachines(locale)
+        case .thread: BotL10n.sectionThreads(locale)
+        case .skill: BotL10n.sectionSkills(locale)
+        case .command: BotL10n.sectionCommands(locale)
         }
     }
 
-    static func groupedSections(_ items: [GoatBotSuggestion]) -> [Section] {
+    static func groupedSections(_ items: [GoatBotSuggestion], locale: Locale = GoatL10n.activeLocale) -> [Section] {
         var sections: [Section] = []
         for item in items {
-            let title = sectionTitle(for: item.kind)
+            let title = sectionTitle(for: item.kind, locale: locale)
             if let lastIdx = sections.indices.last, sections[lastIdx].title == title {
                 var updated = sections[lastIdx].items
                 updated.append(item)
@@ -57,6 +58,8 @@ struct GoatBotSuggestTray: View {
         return sections
     }
 
+    private var copyLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
+
     var body: some View {
         viewport
             .padding(.vertical, 4)
@@ -66,7 +69,7 @@ struct GoatBotSuggestTray: View {
                     .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
             }
             .accessibilityElement(children: .contain)
-            .accessibilityLabel("Suggestions")
+            .accessibilityLabel(BotL10n.suggestions(copyLocale))
     }
 
     @ViewBuilder
@@ -89,7 +92,7 @@ struct GoatBotSuggestTray: View {
     }
 
     private var rows: some View {
-        let sections = Self.groupedSections(items)
+        let sections = Self.groupedSections(items, locale: copyLocale)
         return VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(sections.enumerated()), id: \.element.id) { index, section in
                 sectionHeader(section.title, showsDismiss: index == 0 && onDismiss != nil)
@@ -118,7 +121,7 @@ struct GoatBotSuggestTray: View {
                         .contentShape(Rectangle().inset(by: -10))
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Dismiss suggestions")
+                .accessibilityLabel(BotL10n.dismissSuggestions(copyLocale))
             }
         }
         .padding(.horizontal, 16)
@@ -159,17 +162,17 @@ struct GoatBotSuggestTray: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(Self.accessibilityLabel(item))
+        .accessibilityLabel(Self.accessibilityLabel(item, locale: copyLocale))
     }
 
     /// RN accessibilityLabelOf (`GoatBotSuggestTray.tsx:14-20`).
-    static func accessibilityLabel(_ item: GoatBotSuggestion) -> String {
+    static func accessibilityLabel(_ item: GoatBotSuggestion, locale: Locale = GoatL10n.activeLocale) -> String {
         if item.action != nil { return "\(item.label), \(item.description)" }
         switch item.kind {
-        case .bot: return "Tag bot \(item.label)"
-        case .thread: return "Mention thread \(item.label)"
-        case .machine: return "Mention machine \(item.label)"
-        case .skill, .command: return "Insert \(item.label)"
+        case .bot: return BotL10n.tagBot(item.label, locale)
+        case .thread: return BotL10n.mentionThread(item.label, locale)
+        case .machine: return BotL10n.mentionMachine(item.label, locale)
+        case .skill, .command: return BotL10n.insertItem(item.label, locale)
         }
     }
 }
@@ -178,20 +181,23 @@ struct GoatBotSuggestTray: View {
 /// plus inline refusal notice when a hand-typed leading `@handle` matches no active bot.
 struct GoatBotTargetChipView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let target: GoatBotComposerTarget?
     let unknownHandle: String?
     let onClear: () -> Void
+
+    private var copyLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
 
     var body: some View {
         if target != nil || unknownHandle != nil {
             VStack(alignment: .leading, spacing: 4) {
                 if let target {
                     HStack(spacing: 4) {
-                        Text("To \(target.name)")
+                        Text(BotL10n.toBot(target.name, copyLocale))
                             .font(.caption.weight(.medium))
                             .foregroundStyle(palette.foreground.color)
                             .lineLimit(1)
-                            .accessibilityLabel("Sending to \(target.name)")
+                            .accessibilityLabel(BotL10n.sendingTo(target.name, copyLocale))
                         Button(action: onClear) {
                             Image(systemName: "xmark")
                                 .font(.system(size: 11, weight: .semibold))
@@ -203,14 +209,14 @@ struct GoatBotTargetChipView: View {
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("Stop sending to \(target.name)")
+                        .accessibilityLabel(BotL10n.stopSendingTo(target.name, copyLocale))
                     }
                     .padding(.leading, 12)
                     .background(palette.card.color, in: Capsule())
                     .overlay(Capsule().strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.hairlineWidth))
                 }
                 if let unknownHandle {
-                    Text("No active bot is named \(unknownHandle). Pick one from the @ list.")
+                    Text(BotL10n.noActiveBot(named: unknownHandle, copyLocale))
                         .font(.caption)
                         .foregroundStyle(palette.danger.color)
                         .fixedSize(horizontal: false, vertical: true)

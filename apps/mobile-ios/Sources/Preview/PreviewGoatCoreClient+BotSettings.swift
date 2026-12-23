@@ -139,7 +139,7 @@ extension PreviewGoatCoreClient {
             case let .revokeGrant(id):
                 guard previewConnectorGrants.contains(where: { $0.id == id }) else { throw GoatCoreError.rpcFailure(message: "Grant not found") }
                 previewConnectorGrants.removeAll { $0.id == id }
-            case let .decideApproval(id, hash, _):
+            case let .decideApproval(id, hash, _), let .approveAction(id, hash, _):
                 guard previewConnectorApprovals.contains(where: { $0.id == id && $0.hash == hash }) else { throw GoatCoreError.rpcFailure(message: "Approval not found") }
                 previewConnectorApprovals.removeAll { $0.id == id }
             case let .saveSecret(connectorID, slotName, value):

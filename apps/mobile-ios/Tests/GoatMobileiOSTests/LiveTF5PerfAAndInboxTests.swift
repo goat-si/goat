@@ -812,6 +812,8 @@ final class LiveTF5PerfAAndInboxTests: XCTestCase {
         _ = await bootstrap.awaitCutoverMigration(waitForUnlock: false)
         _ = try await bootstrap.coreClient.loadWorkspaceSnapshot()
         let liveClient = try XCTUnwrap(bootstrap.existingLiveClientIfInitialized() as? LiveGoatCoreClient)
+        // Only the home machine dials on load (two-socket governor); connecting another one is an explicit user action.
+        _ = try await liveClient.reconnectMachine(id: "env-secondary")
 
         let sockActive = try XCTUnwrap(spyBridge.inner.openedSockets.first(where: { $0.socketID.contains("env-active") })?.socketID)
         let sockSecondary = try XCTUnwrap(spyBridge.inner.openedSockets.first(where: { $0.socketID.contains("env-secondary") })?.socketID)
@@ -1055,6 +1057,8 @@ final class LiveTF5PerfAAndInboxTests: XCTestCase {
         _ = await bootstrap.awaitCutoverMigration(waitForUnlock: false)
         _ = try await bootstrap.coreClient.loadWorkspaceSnapshot()
         let liveClient = try XCTUnwrap(bootstrap.existingLiveClientIfInitialized() as? LiveGoatCoreClient)
+        // Only the home machine dials on load (two-socket governor); connecting another one is an explicit user action.
+        _ = try await liveClient.reconnectMachine(id: "env-b")
 
         let sockA = try XCTUnwrap(spyBridge.inner.openedSockets.first(where: { $0.socketID.contains("env-a") })?.socketID)
         let sockB = try XCTUnwrap(spyBridge.inner.openedSockets.first(where: { $0.socketID.contains("env-b") })?.socketID)
@@ -1131,6 +1135,8 @@ final class LiveTF5PerfAAndInboxTests: XCTestCase {
         ])
         let client = LiveGoatCoreClient(bridge: spyBridge, identity: .preview, machineStore: store, enableNetworkMonitor: false)
         _ = try await client.loadWorkspaceSnapshot()
+        // Only the home machine dials on load (two-socket governor); connecting another one is an explicit user action.
+        _ = try await client.reconnectMachine(id: "env-b")
         let sockA = try XCTUnwrap(spyBridge.inner.openedSockets.first(where: { $0.socketID.contains("env-a") })?.socketID)
         let sockB = try XCTUnwrap(spyBridge.inner.openedSockets.first(where: { $0.socketID.contains("env-b") })?.socketID)
         spyBridge.inner.triggerWake(with: NativeChangeBatch(changes: [

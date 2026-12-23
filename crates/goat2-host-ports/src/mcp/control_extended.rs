@@ -184,6 +184,12 @@ pub struct WorkflowRunArgs {
     pub allow_workspace_write: Option<bool>,
     #[serde(default)]
     pub timeout_ms: Option<u64>,
+    /// Loopback ports the script may use; needs `network: "loopback_only"`.
+    #[serde(default)]
+    pub allow_local_ports: Option<Vec<u16>>,
+    /// Paths outside the workspace a person must approve for this run.
+    #[serde(default)]
+    pub filesystem_ask: Option<Vec<goat2_host_projects::sandbox::FilesystemAskRule>>,
 }
 
 /// `skill.list` arguments.
@@ -461,7 +467,7 @@ pub struct SettingSchemaSpec {
     pub reason: Option<&'static str>,
 }
 
-pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 61] = [
+pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 62] = [
     SettingSchemaSpec {
         key: "defaultExecutionMachine",
         value_type: "string",
@@ -963,6 +969,17 @@ pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 61] = [
         ),
     },
     SettingSchemaSpec {
+        key: "publicWebhookBaseUrl",
+        value_type: "string|null",
+        description: "Public https address senders use to reach this host's webhooks.",
+        writable_by: "person_only",
+        readable_by_agent: false,
+        allowed_values: None,
+        reason: Some(
+            "A person chooses the public address webhook senders are given for this machine.",
+        ),
+    },
+    SettingSchemaSpec {
         key: "cliProxyEndpoint",
         value_type: "string|null",
         description: "Optional loopback or Tailscale endpoint URL for the secondary CLI proxy.",
@@ -1017,7 +1034,7 @@ pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 61] = [
         readable_by_agent: false,
         allowed_values: None,
         reason: Some(
-            "Proactive bot harvesting, channel opt-ins, and briefing schedules are person-only.",
+            "Proactive bot harvesting, channel opt-ins, and briefing schedules are person-only. The main bot changes them only when the person asks in its own chat, with bot.proactive_update, and never opens a channel.",
         ),
     },
     SettingSchemaSpec {

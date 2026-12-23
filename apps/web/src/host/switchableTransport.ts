@@ -100,6 +100,10 @@ export class SwitchableTransport implements Transport {
     this.inner?.wake?.(reason);
   }
 
+  getSmoothedRttMs(): number | null {
+    return this.inner?.getSmoothedRttMs?.() ?? null;
+  }
+
   reconnectNow(): void {
     if (this.closed) return;
     this.inner?.reconnectNow?.();

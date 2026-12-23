@@ -110,7 +110,7 @@ async fn p3d_notify_authorization() {
         );
     }
     assert_eq!(
-        e.notify_raw(vec![b' '; 9 << 10], &host_ent).await,
+        e.notify_raw(vec![b' '; 65 << 10], &host_ent).await,
         (413, "body too large\n".into())
     );
 

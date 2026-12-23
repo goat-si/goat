@@ -704,6 +704,8 @@ crate::open_enum! {
     Fixed => "fixed",
     /// The bot work watchdog (a stalled worker).
     Watchdog => "watchdog",
+    /// The main bot's own proactive briefing or nudge.
+    Proactive => "proactive",
     }
 }
 

@@ -772,7 +772,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
   const statusLine = useThreadStatusLineNode({ card, client, onUnsnooze, onUnsettle });
   const timelineRuns = runsProp ?? deriveHandoffTimelineRuns(projected.runs, lines, card?.engine);
   const branchCtrl = useTimelineBranchController({
-    client, threadId, isRemoteThread, stopped, isWorking, isRevertingCheckpoint, composedRuns: composed?.runs ?? null, branches: projectedLines.branches, runs: projectedLines.runs,
+    client, threadId, isRemoteThread, remoteMachineKnown: card?.machine != null && card.kind !== "bot", stopped, isWorking, isRevertingCheckpoint, composedRuns: composed?.runs ?? null, branches: projectedLines.branches, runs: projectedLines.runs,
     readyHostTurns, supportsConversationRollback, threadStartCheckpointAvailable, completedRunCount, onConfirmRestoreFiles: confirmRestoreFiles,
   });
 

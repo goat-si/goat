@@ -216,6 +216,7 @@ func (d *Daemon) handleOpen(ctx context.Context, c relay.Conn) {
 			return
 		}
 		defer d.unregister(k)
+		d.offline.ForgetPeer(l.remote)
 		d.markSeen(sec.RemoteStatic, true, relayOf(c))
 		d.noteMemberRelay(relayOf(c))
 		switch sec.Payload.Stream {

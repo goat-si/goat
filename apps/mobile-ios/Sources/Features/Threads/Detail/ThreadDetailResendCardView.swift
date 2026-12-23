@@ -132,7 +132,7 @@ public struct ThreadDetailResendCardView: View {
             if !previewInputs.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(previewInputs) { input in
-                        Text(input.text.trimmingCharacters(in: .whitespacesAndNewlines))
+                        Text(ThreadUserMessageText.plain(input.text).trimmingCharacters(in: .whitespacesAndNewlines))
                             .font(.system(size: 13))
                             .foregroundStyle(palette.foregroundMuted.color)
                             .lineLimit(2)

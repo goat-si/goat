@@ -1,14 +1,13 @@
 //! Token-free Discord interaction callback and webhook helpers on `DiscordRestClient`.
 
 use reqwest::header::CONTENT_TYPE;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::attachments::{MultipartField, MultipartFile, build_multipart_form_data};
 
 use super::format::allowed_mentions_none;
 use super::rest::{
-    DiscordOutboundFile, DiscordRestClient, DiscordRestError, SendOutcome, build_file_payload_json,
-    validate_path_segment,
+    DiscordOutboundFile, DiscordRestClient, DiscordRestError, SendOutcome, validate_path_segment,
 };
 
 impl DiscordRestClient {
@@ -89,13 +88,23 @@ impl DiscordRestClient {
         interaction_token: &str,
         ephemeral: bool,
     ) -> Result<(), DiscordRestError> {
-        let inter_id = validate_path_segment("interaction_id", interaction_id)?;
-        let token = validate_path_segment("interaction_token", interaction_token)?;
         let payload = if ephemeral {
             json!({ "type": 5, "data": { "flags": 64 } })
         } else {
             json!({ "type": 5 })
         };
+        self.ack_interaction_impl(interaction_id, interaction_token, payload)
+            .await
+    }
+
+    pub(super) async fn ack_interaction_impl(
+        &self,
+        interaction_id: &str,
+        interaction_token: &str,
+        payload: Value,
+    ) -> Result<(), DiscordRestError> {
+        let inter_id = validate_path_segment("interaction_id", interaction_id)?;
+        let token = validate_path_segment("interaction_token", interaction_token)?;
         let route_key = "POST /interactions/callback".to_owned();
         self.rate_limiter.acquire(&route_key).await;
         let url = format!("{}/interactions/{inter_id}/{token}/callback", self.base_url);
@@ -138,6 +147,8 @@ impl DiscordRestClient {
         let payload = json!({
             "content": content,
             "allowed_mentions": allowed_mentions_none(),
+            // Discord keeps the Stop button of a progress message otherwise.
+            "components": [],
         });
         let route_key = format!("PATCH /webhooks/{app_id}/interaction/@original");
         self.rate_limiter.acquire(&route_key).await;
@@ -189,4 +200,25 @@ impl DiscordRestClient {
         let result = self.http.post(&url).json(&payload).send().await;
         self.classify_send_response(&route_key, result).await
     }
+}
+
+pub(super) fn build_file_payload_json(
+    content: Option<&str>,
+    reply_to_message_id: Option<&str>,
+    filename: &str,
+) -> String {
+    let mut obj = json!({
+        "allowed_mentions": allowed_mentions_none(),
+        "attachments": [{ "id": 0, "filename": filename }],
+    });
+    if let Some(text) = content.filter(|t| !t.is_empty()) {
+        obj["content"] = Value::String(text.to_owned());
+    }
+    if let Some(reply_id) = reply_to_message_id.map(str::trim).filter(|s| !s.is_empty()) {
+        obj["message_reference"] = json!({
+            "message_id": reply_id,
+            "fail_if_not_exists": false,
+        });
+    }
+    obj.to_string()
 }

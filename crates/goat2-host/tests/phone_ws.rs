@@ -192,6 +192,7 @@ async fn setup_harness_with_phones(
             dispatch_delivery(
                 delivery,
                 &dispatch_access,
+                None,
                 &dispatch_phones,
                 &dispatch_temp_web,
                 &pairings_tx,

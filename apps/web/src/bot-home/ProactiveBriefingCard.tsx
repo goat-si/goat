@@ -12,6 +12,7 @@ import type {
 import { computeProactiveSnoozeUntilMs, type ProactiveSnoozePreset } from "@goat2/client";
 import { useClient, useHostContext, useHostSelector } from "../host/HostProvider.tsx";
 import { useWebT } from "../i18n/index.ts";
+import { ProactiveControlRow } from "./ProactiveControls.tsx";
 import { ProactiveDraftModal } from "./ProactiveDraftModal.tsx";
 import {
   proactiveSourceLabelKey,
@@ -23,9 +24,14 @@ export interface ProactiveBriefingCardProps {
 }
 
 const SNOOZE_PRESETS: readonly ProactiveSnoozePreset[] = ["1h", "4h", "tomorrow_morning"];
+const COLLAPSED_ITEMS = 3;
 
 function isSafeHttpUrl(url: string | undefined): url is string {
   return typeof url === "string" && /^https?:\/\//iu.test(url.trim());
+}
+
+function isPullRequestUrl(url: string): boolean {
+  return /\/(?:pull|merge_requests|pull-requests)\/\d+/iu.test(url);
 }
 
 export function ProactiveBriefingCard({ onOpenThread }: ProactiveBriefingCardProps): ReactNode {
@@ -44,6 +50,9 @@ export function ProactiveBriefingCard({ onOpenThread }: ProactiveBriefingCardPro
   const [activeDraft, setActiveDraft] = useState<ProactiveDraft | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [expandedId, setExpandedId] = useState<string | null>(null);
+  // A briefing this card marked read by opening one of its items stays up, so the other items remain reachable.
+  const [openedBriefing, setOpenedBriefing] = useState<ProactiveBriefing | null>(null);
 
   const statusBriefingId = proactiveStatus?.latestBriefing?.id ?? null;
   const statusBriefingStatus = proactiveStatus?.latestBriefing?.status ?? null;
@@ -82,9 +91,10 @@ export function ProactiveBriefingCard({ onOpenThread }: ProactiveBriefingCardPro
     fetchedBriefing !== null &&
     proactiveStatus?.latestBriefing?.id === fetchedBriefing.id &&
     proactiveStatus.latestBriefing.status !== "unread";
-  const briefing = statusLatest ?? (fetchedSuperseded ? null : fetchedBriefing);
+  const unreadBriefing = statusLatest ?? (fetchedSuperseded || fetchedBriefing?.status !== "unread" ? null : fetchedBriefing);
+  const briefing = unreadBriefing ?? openedBriefing;
 
-  if (!briefing || briefing.status !== "unread" || dismissedIds.has(briefing.id)) {
+  if (!briefing || dismissedIds.has(briefing.id)) {
     return null;
   }
 
@@ -92,6 +102,21 @@ export function ProactiveBriefingCard({ onOpenThread }: ProactiveBriefingCardPro
   if (visibleItems.length === 0) {
     return null;
   }
+  const expanded = expandedId === briefing.id;
+  const shownItems = expanded ? visibleItems : visibleItems.slice(0, COLLAPSED_ITEMS);
+  const foldedCount = visibleItems.length - COLLAPSED_ITEMS;
+
+  const markRead = async () => {
+    setOpenedBriefing({ ...briefing, status: "read" });
+    if (briefing.status !== "unread") return;
+    setError(null);
+    try {
+      const res = await runProactiveAction(client, { action: "mark_briefing_read", briefingId: briefing.id });
+      if (!res.ok) setError(res.errorMessage ?? tr("botHome.proactive.actionFailed"));
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : tr("botHome.proactive.actionFailed"));
+    }
+  };
 
   const handleDismiss = async () => {
     if (busyKey !== null) return;
@@ -108,6 +133,8 @@ export function ProactiveBriefingCard({ onOpenThread }: ProactiveBriefingCardPro
         return;
       }
       setDismissedIds((prev) => new Set(prev).add(briefing.id));
+      // An older briefing kept up after opening an item must not come back once a newer one is dismissed.
+      setOpenedBriefing(null);
     } catch (err: unknown) {
       setBusyKey(null);
       setError(err instanceof Error ? err.message : tr("botHome.proactive.actionFailed"));
@@ -250,17 +277,19 @@ export function ProactiveBriefingCard({ onOpenThread }: ProactiveBriefingCardPro
         >
           <div style={{ display: "flex", flex: "1 1 240px", flexDirection: "column", gap: 2, minWidth: 0 }}>
             <div style={{ alignItems: "center", display: "flex", gap: 7, minWidth: 0 }}>
-              <span
-                aria-hidden="true"
-                data-proactive-unread-dot=""
-                style={{
-                  backgroundColor: "var(--blue, var(--goat2-accent-blue, #0169CC))",
-                  borderRadius: 999,
-                  flexShrink: 0,
-                  height: 7,
-                  width: 7,
-                }}
-              />
+              {briefing.status === "unread" ? (
+                <span
+                  aria-hidden="true"
+                  data-proactive-unread-dot=""
+                  style={{
+                    backgroundColor: "var(--blue, var(--goat2-accent-blue, #0169CC))",
+                    borderRadius: 999,
+                    flexShrink: 0,
+                    height: 7,
+                    width: 7,
+                  }}
+                />
+              ) : null}
               <h3
                 style={{
                   color: "var(--fg-primary)",
@@ -352,8 +381,9 @@ export function ProactiveBriefingCard({ onOpenThread }: ProactiveBriefingCardPro
           </div>
         ) : null}
 
-        <div style={{ display: "flex", flexDirection: "column" }}>
-          {visibleItems.map((item) => {
+        {/* The card sits above the composer: a long list scrolls here so the conversation stays in view. */}
+        <div data-proactive-items="" style={{ maxHeight: "44vh", overflowY: "auto" }}>
+          {shownItems.map((item) => {
             const draft = item.draftId ? draftsById[item.draftId] : undefined;
             const draftActionable =
               item.draftId !== undefined &&
@@ -410,6 +440,14 @@ export function ProactiveBriefingCard({ onOpenThread }: ProactiveBriefingCardPro
                   >
                     <SummaryPreview text={item.summary} />
                   </div>
+                  {item.whySurfaced ? (
+                    <div
+                      data-proactive-why-surfaced=""
+                      style={{ color: "var(--fg-faint)", fontSize: 12, lineHeight: "16px" }}
+                    >
+                      {item.whySurfaced}
+                    </div>
+                  ) : null}
                 </div>
 
                 <div style={{ alignItems: "center", display: "flex", flexWrap: "wrap", gap: 6 }}>
@@ -419,7 +457,10 @@ export function ProactiveBriefingCard({ onOpenThread }: ProactiveBriefingCardPro
                       className="bh-button"
                       data-variant="outline"
                       data-proactive-open-thread={item.threadId}
-                      onClick={() => onOpenThread(item.threadId ?? "")}
+                      onClick={() => {
+                        void markRead();
+                        onOpenThread(item.threadId ?? "");
+                      }}
                     >
                       {tr("botHome.proactive.openThread")}
                     </button>
@@ -433,12 +474,13 @@ export function ProactiveBriefingCard({ onOpenThread }: ProactiveBriefingCardPro
                       className="bh-button"
                       data-variant="outline"
                       data-proactive-open-pr=""
+                      onClick={() => void markRead()}
                       style={{
                         color: "var(--blue, var(--goat2-accent-blue, #0169CC))",
                         textDecoration: "none",
                       }}
                     >
-                      {tr("botHome.proactive.openPr")}
+                      {tr(isPullRequestUrl(item.externalUrl) ? "botHome.proactive.openPr" : "botHome.proactive.openLink")}
                     </a>
                   ) : null}
 
@@ -520,6 +562,26 @@ export function ProactiveBriefingCard({ onOpenThread }: ProactiveBriefingCardPro
               </div>
             );
           })}
+        </div>
+
+        {foldedCount > 0 ? (
+          <div style={{ borderTop: "1px solid var(--border-subtle)", padding: "4px 6px" }}>
+            <button
+              type="button"
+              className="bh-button"
+              data-variant="quiet"
+              data-proactive-show-more=""
+              aria-expanded={expanded}
+              onClick={() => setExpandedId(expanded ? null : briefing.id)}
+              style={{ width: "100%" }}
+            >
+              {expanded ? tr("botHome.proactive.showLess") : tr("botHome.proactive.showMore", { count: foldedCount })}
+            </button>
+          </div>
+        ) : null}
+
+        <div style={{ borderTop: "1px solid var(--border-subtle)", padding: "4px 6px" }}>
+          <ProactiveControlRow />
         </div>
 
         {error ? (

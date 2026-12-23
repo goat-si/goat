@@ -23,13 +23,22 @@ struct NewTaskDraftComposer: View {
     @State private var cursorRequest: Int?
     @State private var externalMutationRevision: UInt64 = 0
     @State private var draftOriginTracker = ComposerDraftOriginTracker()
-    @State private var voice: VoiceInputViewModel = ComposerDictationEngine.makeVoiceInput()
+    /// Records the next dictation of this composer. `voice` is the one to show.
+    @State private var nextVoice: VoiceInputViewModel = ComposerDictationEngine.makeVoiceInput()
+    @Environment(\.liveVoiceRootHostID) private var voiceRootHostID
+    /// Used only without a root voice overlay, where nothing else would show an open microphone.
+    @State private var ownDictationStore = GlobalVoiceInputStore()
+    @State private var voiceComposerID = UUID()
+
+    private var dictationStore: GlobalVoiceInputStore { voiceRootHostID == nil ? ownDictationStore : .shared }
+    private var dictationOwnerKey: String { "new-task:" + viewModel.draftId }
+    private var voice: VoiceInputViewModel { dictationStore.voiceInput(for: dictationOwnerKey) ?? nextVoice }
 
     private var composerCursor: Int {
         #if os(iOS)
-        min(cursorUTF16, (viewModel.text as NSString).length)
+        min(cursorUTF16, (viewModel.composerText as NSString).length)
         #else
-        (viewModel.text as NSString).length
+        (viewModel.composerText as NSString).length
         #endif
     }
 
@@ -106,14 +115,21 @@ struct NewTaskDraftComposer: View {
                     onNavigate: onNavigate
                 ) { nextText, nextCursor in
                     draftOriginTracker.resetPending()
-                    viewModel.text = nextText
+                    let caret = viewModel.applyComposerText(nextText, cursorUTF16: nextCursor)
                     externalMutationRevision &+= 1
-                    cursorUTF16 = nextCursor
-                    cursorRequest = nextCursor
+                    cursorUTF16 = caret
+                    cursorRequest = caret
                 }
             }
+            .modifier(ComposerDictationPresence(
+                store: dictationStore,
+                composerID: voiceComposerID,
+                ownerKey: dictationOwnerKey,
+                draft: dictationDraft,
+                isShown: true
+            ))
         }
-        .onChange(of: viewModel.text) { _, nextText in
+        .onChange(of: viewModel.composerText) { _, nextText in
             updateWrapLatch(draftLength: nextText.count, editorHeight: measuredEditorHeight)
             if !draftOriginTracker.consumeEditorEmitIfMatching(nextText) {
                 externalMutationRevision &+= 1
@@ -157,10 +173,10 @@ struct NewTaskDraftComposer: View {
         #if os(iOS)
         ComposerTextEditor(
             text: Binding(
-                get: { viewModel.text },
+                get: { viewModel.composerText },
                 set: { next in
                     draftOriginTracker.recordEditorEmit(next)
-                    viewModel.text = next
+                    viewModel.composerText = next
                 }
             ),
             placeholder: "Ask anything",
@@ -190,12 +206,12 @@ struct NewTaskDraftComposer: View {
         } action: { _, newHeight in
             guard abs(measuredEditorHeight - newHeight) > 0.5 else { return }
             measuredEditorHeight = newHeight
-            updateWrapLatch(draftLength: viewModel.text.count, editorHeight: newHeight)
+            updateWrapLatch(draftLength: viewModel.composerText.count, editorHeight: newHeight)
         }
         #else
         TextField(
             "",
-            text: $viewModel.text,
+            text: $viewModel.composerText,
             prompt: Text("Ask anything").foregroundStyle(palette.iconMuted.color),
             axis: .vertical
         )
@@ -211,7 +227,7 @@ struct NewTaskDraftComposer: View {
             proxy.size.height
         } action: { _, newHeight in
             measuredEditorHeight = newHeight
-            updateWrapLatch(draftLength: viewModel.text.count, editorHeight: newHeight)
+            updateWrapLatch(draftLength: viewModel.composerText.count, editorHeight: newHeight)
         }
         .accessibilityLabel("Ask anything")
         #endif
@@ -237,7 +253,7 @@ struct NewTaskDraftComposer: View {
                 voice: voice,
                 onStart: startDictation,
                 onConfirm: finishDictation,
-                onCancel: { Task { await voice.cancel() } }
+                onCancel: { Task { await dictationStore.cancel() } }
             )
             .disabled(viewModel.isInteractionLocked)
             .opacity(viewModel.isInteractionLocked ? 0.5 : 1)
@@ -250,42 +266,49 @@ struct NewTaskDraftComposer: View {
         }
     }
 
-    private var draftVoiceSnapshot: VoiceDraftSnapshot {
-        let cursor = composerCursor
-        return VoiceDraftSnapshot(
-            ownerKey: viewModel.draftId,
-            text: viewModel.text,
-            selectionStart: cursor,
-            selectionEnd: cursor,
-            revision: 0
+    /// Bound to the draft's model, so the words still land in this draft after the screen is gone. On screen the caret
+    /// decides where they go and follows them.
+    private var dictationDraft: VoiceDraftEndpoint {
+        let viewModel = viewModel
+        let owner = dictationOwnerKey
+        let store = dictationStore
+        return VoiceDraftEndpoint(
+            read: {
+                let cursor = store.isShown(owner) ? composerCursor : (viewModel.composerText as NSString).length
+                return VoiceDraftSnapshot(ownerKey: owner, text: viewModel.composerText, selectionStart: cursor, selectionEnd: cursor, revision: 0)
+            },
+            commit: { text, cursor in
+                guard store.isShown(owner) else { return viewModel.composerText = text }
+                commitTranscript(text, cursor)
+            }
         )
     }
 
     private func commitTranscript(_ text: String, _ cursor: Int) {
         draftOriginTracker.resetPending()
-        viewModel.text = text
+        viewModel.composerText = text
         externalMutationRevision &+= 1
         cursorUTF16 = cursor
         cursorRequest = cursor
     }
 
     private func startDictation() {
-        Task {
-            await voice.start(draftSnapshot: draftVoiceSnapshot, readDraft: { draftVoiceSnapshot }, onCommit: commitTranscript)
-        }
+        let recording = voice
+        // The recording belongs to this draft from now on. Another draft shown here starts with a fresh one.
+        if recording === nextVoice { nextVoice = ComposerDictationEngine.makeVoiceInput() }
+        let label = GoatL10n.isKoreanLocale() ? "새 작업" : "New task"
+        Task { await dictationStore.start(recording, ownerKey: dictationOwnerKey, label: label, hostID: voiceRootHostID) }
     }
 
     private func finishDictation() {
-        Task {
-            _ = await voice.stopAndTranscribe(readCurrentDraft: { draftVoiceSnapshot }, onCommit: commitTranscript)
-        }
+        Task { await dictationStore.finish() }
     }
 
     private var stopAndSendButton: some View {
         let style = capsuleStyle
         return Button {
             Task {
-                let transcript = await voice.stopAndTranscribe(readCurrentDraft: { draftVoiceSnapshot }, onCommit: commitTranscript)
+                let transcript = await dictationStore.finish()
                 guard ComposerDictationButtons.shouldSendAfterStop(
                     transcript: transcript,
                     phaseAfter: voice.state.phase,
@@ -422,12 +445,14 @@ extension NewTaskDraftViewModel {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("goat-newtask-picks", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let ext = payload.fileExtension.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let name = "pasted-image-\(id.prefix(8)).\(ext.isEmpty ? "png" : ext)"
-        let url = folder.appendingPathComponent("\(id)-\(name)")
-        try payload.data.write(to: url, options: .atomic)
+        let image = try ComposerImageFit.sendable(
+            payload.data, name: "pasted-image-\(id.prefix(8)).\(ext.isEmpty ? "png" : ext)", mimeType: payload.mimeType
+        )
+        let url = folder.appendingPathComponent("\(id)-\(image.name)")
+        try image.data.write(to: url, options: .atomic)
         return ComposerAttachmentItem(
-            id: "att-\(id)", fileName: name, mimeType: payload.mimeType,
-            sizeLabel: StorageCacheBreakdown.formatBytes(Int64(payload.data.count)), localURI: url.absoluteString
+            id: "att-\(id)", fileName: image.name, mimeType: image.mimeType,
+            sizeLabel: StorageCacheBreakdown.formatBytes(Int64(image.data.count)), localURI: url.absoluteString
         )
     }
 }
@@ -489,7 +514,7 @@ private struct NewTaskDraftAttachmentPickers: ViewModifier {
                 ) { results in
                     isPhotoPickerPresented = false
                     guard !results.isEmpty else { return }
-                    Task { await importPickerResults(results) }
+                    viewModel.flow.addPastedImages(draftId: viewModel.draftId) { await importPickerResults(results) }
                 }
                 .ignoresSafeArea()
             }
@@ -512,7 +537,7 @@ private struct NewTaskDraftAttachmentPickers: ViewModifier {
             .onChange(of: photoSelection) { _, picked in
                 guard !picked.isEmpty else { return }
                 photoSelection = []
-                Task { await importPhotos(picked) }
+                viewModel.flow.addPastedImages(draftId: viewModel.draftId) { await importPhotos(picked) }
             }
         #endif
     }

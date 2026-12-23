@@ -36,6 +36,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -73,7 +77,10 @@ internal fun GoatBotHomeWorkSection(
     val unavailable = GoatBotHomeWorkLogic.workUnavailableMessage(snapshot, botName)
     val tasks = snapshot?.workTasks.orEmpty()
     val showList = workEnabled || (snapshot != null && snapshot.refusedBy == null && tasks.isNotEmpty())
-    val partition = GoatBotHomeWorkLogic.partitionTasks(tasks, state.showAllFinishedTasks)
+    val partition = GoatBotHomeWorkLogic.partitionTasks(tasks, showAllFinished = true)
+    val expanded = state.showAllFinishedTasks
+    var revealLimit by rememberSaveable(snapshot?.botId) { mutableStateOf(GoatBotWorkFold.REVEAL_STEP) }
+    val visible = GoatBotWorkFold.visible(partition, revealLimit.takeIf { expanded })
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
@@ -188,14 +195,13 @@ internal fun GoatBotHomeWorkSection(
                             }
                         }
                     } else {
-                        val ordered = partition.running + partition.waiting + partition.visibleFinished
-                        ordered.forEachIndexed { index, task ->
+                        visible.tasks.forEachIndexed { index, task ->
                             if (index > 0) {
                                 HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
                             }
                             val workExpanded = task.taskId in state.expandedWorkTaskIds
                             GoatBotWorkTaskRow(
-                                task = task,
+                                listed = task,
                                 openable = workEnabled,
                                 workExpanded = workExpanded,
                                 onToggleWork = { viewModel.toggleWorkTaskExpanded(task.taskId) },
@@ -210,21 +216,19 @@ internal fun GoatBotHomeWorkSection(
                                 )
                             }
                         }
-                        if (partition.hasHiddenFinished) {
+                        if (visible.hiddenCount > 0 || expanded) {
                             HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = GoatTokens.MinTouchTarget)
-                                    .clickable(role = Role.Button, onClick = viewModel::toggleShowAllFinishedTasks),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = if (state.showAllFinishedTasks) stringResource(R.string.bot_roster_show_less) else stringResource(R.string.bot_home_show_more),
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = colors.foreground,
-                                )
-                            }
+                            GoatBotWorkFoldFooter(
+                                hiddenCount = visible.hiddenCount,
+                                expanded = expanded,
+                                onShowMore = {
+                                    if (expanded) revealLimit += GoatBotWorkFold.REVEAL_STEP else viewModel.toggleShowAllFinishedTasks()
+                                },
+                                onShowLess = {
+                                    revealLimit = GoatBotWorkFold.REVEAL_STEP
+                                    viewModel.toggleShowAllFinishedTasks()
+                                },
+                            )
                         }
                         if (partition.snoozed.isNotEmpty()) {
                             GoatBotSnoozedTasksSection(
@@ -442,14 +446,15 @@ private fun GoatBotTaskSearchBlock(
 
 @Composable
 private fun GoatBotWorkTaskRow(
-    task: GoatBotWorkTask,
+    listed: GoatBotWorkTask,
     openable: Boolean,
     workExpanded: Boolean = false,
     onToggleWork: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
+    val task = listed.localized()
     val colors = GoatTheme.colors
-    val label = GoatBotHomeWorkLogic.taskAccessibilityLabel(task)
+    val label = GoatBotHomeWorkLogic.taskAccessibilityLabel(task, task.localizedWords())
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
@@ -556,7 +561,7 @@ private fun GoatBotWorkTaskRow(
                         modifier = Modifier.size(13.dp),
                     )
                     Text(
-                        text = kind.label,
+                        text = kind.localizedLabel(),
                         style = MaterialTheme.typography.labelMedium,
                         color = colors.foregroundMuted,
                         maxLines = 1,
@@ -570,7 +575,7 @@ private fun GoatBotWorkTaskRow(
                 modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
             ) {
                 Text(
-                    text = if (workExpanded) "Hide work" else "Show work",
+                    text = stringResource(if (workExpanded) R.string.b22_bot_hide_work else R.string.b22_bot_show_work),
                     style = MaterialTheme.typography.labelMedium,
                     color = colors.foregroundMuted,
                 )

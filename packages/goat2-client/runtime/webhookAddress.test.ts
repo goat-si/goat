@@ -55,6 +55,13 @@ describe("webhookAddress", () => {
     );
     expect(kept.address).toBe("https://hooks.example.com/base/v1/hooks/scheduled-task%3Ahook");
     expect(kept.note).toBeNull();
+    const withToken = webhookAddress(
+      { path: "/v1/hooks/sched_1/url-token", url: null, hasSecret: false },
+      null,
+      undefined,
+      "https://hooks.example.com",
+    );
+    expect(withToken.address).toBe("https://hooks.example.com/v1/hooks/sched_1/url-token");
   });
 
   it("ignores an invalid public base and keeps the endpoint url first", () => {

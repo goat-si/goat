@@ -479,3 +479,46 @@ fn the_shared_service_is_one_per_directory_while_held_and_reopens_after() {
     assert!(reopened.store.verify(&bot("b1"), Some(&key)).is_ok());
     assert!(reopened.store.take_bot_slot(&bot("b1")).is_ok());
 }
+
+/// RFC 6839: `application/json` and any `application/<subtype>+json` whose subtype is an RFC 6838 name.
+#[test]
+fn json_media_types_include_structured_suffixes() {
+    let long_ok = format!("application/{}+json", "a".repeat(122));
+    let too_long = format!("application/{}+json", "a".repeat(123));
+    for accepted in [
+        "application/json",
+        "Application/JSON; charset=utf-8",
+        "application/json ;charset=utf-8",
+        "application/cloudevents+json",
+        "application/vnd.github.v3+json",
+        "APPLICATION/Problem+JSON; charset=utf-8",
+        "application/a+b+json",
+        long_ok.as_str(),
+    ] {
+        assert!(is_json_content_type(Some(accepted)), "{accepted}");
+    }
+    for refused in [
+        "",
+        "json",
+        "application/",
+        "application/+json",
+        "application/json+xml",
+        "application/jsonx",
+        "application/x+jsonx",
+        "text/plain+json",
+        "text/json",
+        "application/ json",
+        "application /json",
+        "application/cloud events+json",
+        "application/x +json",
+        "application/.x+json",
+        "application/a/b+json",
+        "application/x@y+json",
+        "application/\u{e9}+json",
+        "application/xml; type=application/json",
+        too_long.as_str(),
+    ] {
+        assert!(!is_json_content_type(Some(refused)), "{refused}");
+    }
+    assert!(!is_json_content_type(None));
+}

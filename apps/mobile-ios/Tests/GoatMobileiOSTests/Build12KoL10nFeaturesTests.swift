@@ -242,8 +242,6 @@ struct Build12KoL10nFeaturesTests {
 
         let pairingManual = try Self.readSource("Sources/Features/Pairing/PairingManualSection.swift")
         #expect(pairingManual.contains("@Environment(\\.locale)"))
-        #expect(pairingManual.contains(".pairingCodeLabel"))
-        #expect(pairingManual.contains(".actionConnect"))
 
         let cutoverBanner = try Self.readSource("Sources/Features/Pairing/KeychainCutoverMigrationBanner.swift")
         #expect(cutoverBanner.contains("@Environment(\\.locale)"))

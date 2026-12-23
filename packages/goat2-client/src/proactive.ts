@@ -7,11 +7,12 @@ import type {
   ProactiveAction,
   ProactiveBotSettings,
   ProactiveStatusSnapshot,
+  QuietHoursSettings,
 } from "@goat2/contracts-rs";
 
-/** Default quiet/opt-in Proactive Bot settings matching Rust `ProactiveBotSettings::default()`. */
+/** Default (on) Proactive Bot settings matching Rust `ProactiveBotSettings::default()`. */
 export const DEFAULT_PROACTIVE_BOT_SETTINGS: ProactiveBotSettings = {
-  enabled: false,
+  enabled: true,
   proactivityLevel: "balanced",
   morningBriefingEnabled: true,
   morningBriefingTime: "08:30",
@@ -72,6 +73,59 @@ export function computeProactiveSnoozeUntilMs(
   next.setDate(next.getDate() + 1);
   next.setHours(8, 30, 0, 0);
   return next.getTime();
+}
+
+/** Minutes since midnight for a strict 24-hour HH:MM, or null. */
+function parseWallClockMinutes(raw: string): number | null {
+  const match = /^(\d{2}):(\d{2})$/u.exec(raw.trim());
+  if (!match) return null;
+  const hours = Number(match[1]);
+  const minutes = Number(match[2]);
+  return hours > 23 || minutes > 59 ? null : hours * 60 + minutes;
+}
+
+function minutesOfDayIn(nowMs: number, timezone: string | undefined): number | null {
+  const zone = timezone?.trim() ?? "";
+  const lower = zone.toLowerCase();
+  const now = new Date(nowMs);
+  if (zone === "" || lower === "local") return now.getHours() * 60 + now.getMinutes();
+  if (lower === "utc" || lower === "z") return now.getUTCHours() * 60 + now.getUTCMinutes();
+  const offset = /^([+-])(\d{2}):(\d{2})$/u.exec(zone);
+  if (offset) {
+    const hours = Number(offset[2]);
+    const minutes = Number(offset[3]);
+    if (hours > 23 || minutes > 59) return null;
+    const shifted = new Date(nowMs + (offset[1] === "-" ? -1 : 1) * (hours * 60 + minutes) * 60_000);
+    return shifted.getUTCHours() * 60 + shifted.getUTCMinutes();
+  }
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: zone,
+      hourCycle: "h23",
+      hour: "2-digit",
+      minute: "2-digit",
+    }).formatToParts(now);
+    const part = (type: string) => Number(parts.find((entry) => entry.type === type)?.value);
+    const total = part("hour") * 60 + part("minute");
+    return Number.isFinite(total) ? total : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether the notification quiet hours window is active at nowMs, with the host's rules
+ * (goat2-host-kit push::quiet_hours): off, equal start and end, or an unreadable time or zone mean inactive.
+ * A "local" or absent zone is the zone of the machine running this code.
+ */
+export function isQuietHoursActive(quiet: QuietHoursSettings | undefined, nowMs: number): boolean {
+  if (!quiet?.enabled) return false;
+  const start = parseWallClockMinutes(quiet.start);
+  const end = parseWallClockMinutes(quiet.end);
+  if (start === null || end === null || start === end) return false;
+  const now = minutesOfDayIn(nowMs, quiet.timezone);
+  if (now === null) return false;
+  return start < end ? now >= start && now < end : now >= start || now < end;
 }
 
 /**

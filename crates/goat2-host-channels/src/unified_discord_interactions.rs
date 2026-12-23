@@ -7,12 +7,13 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use zeroize::Zeroizing;
 
 use crate::bridge_client::BridgeError;
 use crate::discord::rest::SendOutcome;
+use crate::live_progress::discord::OriginalReply;
 
 /// 14-minute safety margin under Discord's 15-minute interaction token TTL.
 pub(super) const DISCORD_INTERACTION_TTL_MS: u64 = 14 * 60 * 1000;
@@ -28,7 +29,8 @@ pub(super) struct PendingDiscordInteraction {
     pub(super) external_scope_id: String,
     pub(super) is_direct_message: bool,
     pub(super) ephemeral: bool,
-    pub(super) original_edited: bool,
+    /// Its `@original` message, shared with live progress.
+    pub(super) original: Arc<OriginalReply>,
     pub(super) expires_at_ms: u64,
 }
 
@@ -40,7 +42,7 @@ impl fmt::Debug for PendingDiscordInteraction {
             .field("external_scope_id", &self.external_scope_id)
             .field("is_direct_message", &self.is_direct_message)
             .field("ephemeral", &self.ephemeral)
-            .field("original_edited", &self.original_edited)
+            .field("spent", &self.original.spent())
             .field("expires_at_ms", &self.expires_at_ms)
             .finish()
     }
@@ -104,9 +106,9 @@ impl DiscordInteractionTracker {
             }
         }
         let queue = g.by_thread.entry(thread_id.to_owned()).or_default();
-        // Drop already-edited older entries when a new turn arrives on the same thread so the
+        // Drop used-up older entries when a new turn arrives on the same thread so the
         // fresh interaction's deferred spinner gets resolved first.
-        while queue.front().is_some_and(|e| e.original_edited) {
+        while queue.front().is_some_and(|e| e.original.spent()) {
             queue.pop_front();
         }
         while queue.len() >= MAX_PENDING_PER_THREAD {
@@ -151,12 +153,12 @@ impl DiscordInteractionTracker {
         }
     }
 
-    /// Evicts already-edited interaction tokens on a thread when an ambient plain message arrives
+    /// Evicts used-up interaction tokens on a thread when an ambient plain message arrives
     /// so replies to the plain message do not reuse a stale slash command interaction webhook.
     pub(super) fn evict_edited_for_thread(&self, thread_id: &str) {
         let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(q) = g.by_thread.get_mut(thread_id) {
-            q.retain(|e| !e.original_edited);
+            q.retain(|e| !e.original.spent());
             if q.is_empty() {
                 g.by_thread.remove(thread_id);
             }
@@ -181,29 +183,15 @@ impl DiscordInteractionTracker {
         g.by_thread.get(tid).and_then(|q| q.front().cloned())
     }
 
-    /// Marks the interaction's `@original` slot as edited (called on `Delivered` OR `Ambiguous`
-    /// so a subsequent chunk never overwrites `@original`). For single-shot notices, removes the
-    /// notice entry once edited.
-    pub(super) fn mark_original_edited(
-        &self,
-        connection_id: &str,
-        idempotency_key: &str,
-        token: &str,
-    ) {
+    /// The interaction whose reply shows this progress message.
+    pub(super) fn showing(&self, message: &str, now_ms: u64) -> Option<PendingDiscordInteraction> {
         let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        let notice_key = (connection_id.to_owned(), idempotency_key.to_owned());
-        if let Some(entry) = g.by_notice_key.get(&notice_key)
-            && entry.interaction_token.as_str() == token
-        {
-            g.by_notice_key.remove(&notice_key);
-            return;
-        }
-        if let Some(tid) = parse_reply_thread_id(idempotency_key)
-            && let Some(q) = g.by_thread.get_mut(tid)
-            && let Some(entry) = q.iter_mut().find(|e| e.interaction_token.as_str() == token)
-        {
-            entry.original_edited = true;
-        }
+        prune_locked(&mut g, now_ms);
+        g.by_thread
+            .values()
+            .flatten()
+            .find(|e| e.original.shows(message))
+            .cloned()
     }
 
     pub(super) fn remove_for_outbox(
@@ -271,5 +259,23 @@ pub(super) fn is_byob_discord_interaction_expired(outcome: &SendOutcome) -> bool
                 code: Some(10015 | 10062 | 50027),
                 ..
             }
+    )
+}
+
+/// Someone deleted the reply itself; its interaction still takes follow-up messages.
+const UNKNOWN_MESSAGE: u64 = 10008;
+
+pub(super) fn is_managed_original_gone(res: &Result<serde_json::Value, BridgeError>) -> bool {
+    matches!(res, Err(BridgeError::HttpStatus { code, .. })
+        if code.strip_prefix("discord_upstream_") == Some(&UNKNOWN_MESSAGE.to_string()))
+}
+
+pub(super) fn is_byob_original_gone(outcome: &SendOutcome) -> bool {
+    matches!(
+        outcome,
+        SendOutcome::Permanent {
+            code: Some(UNKNOWN_MESSAGE),
+            ..
+        }
     )
 }

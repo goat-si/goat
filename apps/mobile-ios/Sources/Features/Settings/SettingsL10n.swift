@@ -1,8 +1,8 @@
 import Foundation
 
-/// Lightweight Settings-scoped localization lookup backed by the consolidated
-/// `Resources/Localizable.xcstrings` catalog (811+ keys) with English defaults preserved for tests.
+/// Settings text in the 9 locales of `Resources/Localizable.xcstrings`.
 enum SettingsL10n {
+    /// Text with a catalog key of its own.
     static func string(
         _ key: String,
         en: String,
@@ -20,8 +20,14 @@ enum SettingsL10n {
         return en
     }
 
+    /// Text looked up by its English source. A literal, with or without values in it, takes this one.
+    static func pair(en: GoatL10nSourceText, ko: GoatL10nSourceText, locale: Locale? = nil) -> String {
+        GoatL10n.sourceText(en, ko: ko.text, locale: locale)
+    }
+
+    /// The same for English held in a constant.
+    @_disfavoredOverload
     static func pair(en: String, ko: String, locale: Locale? = nil) -> String {
-        let effectiveLocale = locale ?? GoatL10n.activeLocale
-        return GoatL10n.isKoreanLocale(effectiveLocale) ? ko : en
+        GoatL10n.sourceText(GoatL10nSourceText(stringLiteral: en), ko: ko, locale: locale)
     }
 }

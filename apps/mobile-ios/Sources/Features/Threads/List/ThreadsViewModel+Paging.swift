@@ -552,16 +552,12 @@ extension ThreadsViewModel {
                 // AND always run `lazyFoldableDescendants` for indexed roots so a single unindexed page-2 row
                 // never disables lazy 8/25 caps for the entire list!
                 let effectiveBotSessionIDs = knownBotSessionThreadIDs.union(liveIndex.botSessionThreadIDs)
-                let runningBotIDs = Set(ThreadGoatBotVisibility.runningBotCodingThreads(
-                    in: liveThreads,
-                    lifecycle: lifecycle,
-                    machineID: machineFilter
-                ).map(\.id))
+                let runningBots = ThreadGoatBotVisibility.runningBotCodingThreads(in: liveThreads, lifecycle: lifecycle, machineID: machineFilter)
                 let hiddenBotIDs = ThreadGoatBotVisibility.hiddenBotThreadIDs(
                     in: liveThreads,
                     knownBotSessionThreadIDs: effectiveBotSessionIDs,
                     hidesObservationThreads: hidesGoatBotThreads,
-                    foldedBotThreadIDs: runningBotIDs
+                    foldedBotThreadIDs: Set(runningBots.map(\.id))
                 )
                 let indexedRoots = listed.filter { liveIndex.liveCandidateIDs.contains($0.id) }
                 let unindexedRoots = listed.filter { !liveIndex.liveCandidateIDs.contains($0.id) }
@@ -621,6 +617,10 @@ extension ThreadsViewModel {
                             listed.append(child)
                         }
                     }
+                }
+                // The bots fold draws these, whoever launched them; the partition keeps them out of the rows.
+                for bot in runningBots where seen.insert(bot.id).inserted && seenCanonical.insert(canonicalDedupKey(bot)).inserted {
+                    listed.append(bot)
                 }
             }
         }

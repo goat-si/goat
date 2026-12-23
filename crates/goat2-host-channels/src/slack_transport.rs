@@ -8,6 +8,8 @@ use async_trait::async_trait;
 use serde_json::Value;
 use tokio::sync::mpsc;
 
+use crate::slack_native::error::NATIVE_UNAVAILABLE_ERRORS;
+
 /// Events reported by the transport outside request answers.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SlackBridgeEvent {
@@ -43,6 +45,12 @@ pub enum SlackTransportError {
         slack_error: String,
         message: String,
     },
+    /// Slack still limits the method after the transport's own retries.
+    #[error("the Slack transport failed (ratelimited): {message}")]
+    RateLimited {
+        message: String,
+        retry_after_ms: Option<u64>,
+    },
     #[error("the Slack transport failed ({code}): {message}")]
     Failed { code: String, message: String },
     #[error("the Slack transport did not answer within {0:?}")]
@@ -61,16 +69,8 @@ impl SlackTransportError {
     /// The workspace or app cannot use this Slack method (Lane 1 `SLACK_NATIVE_UNAVAILABLE_ERRORS`):
     /// the host falls back (a reaction for a status, the outbox for a stream).
     pub fn native_unavailable(&self) -> bool {
-        matches!(
-            self.slack_error(),
-            Some(
-                "unknown_method"
-                    | "method_not_supported"
-                    | "not_allowed"
-                    | "missing_scope"
-                    | "feature_not_enabled"
-            )
-        )
+        self.slack_error()
+            .is_some_and(|code| NATIVE_UNAVAILABLE_ERRORS.contains(&code))
     }
 }
 
@@ -180,6 +180,10 @@ pub(crate) fn transport_error(error: &Value) -> SlackTransportError {
     match code.as_str() {
         "refused" => SlackTransportError::Refused(message),
         "unavailable" => SlackTransportError::Unavailable(message),
+        "ratelimited" => SlackTransportError::RateLimited {
+            message,
+            retry_after_ms: error.get("retryAfterMs").and_then(Value::as_u64),
+        },
         "slack_error" => SlackTransportError::Slack {
             slack_error: error
                 .get("slackError")

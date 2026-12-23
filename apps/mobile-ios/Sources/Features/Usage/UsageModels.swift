@@ -301,6 +301,8 @@ public struct UsageLimitAccount: Sendable, Equatable, Identifiable {
     public var sourceLabel: String?
     public var zeroSpendCap: Bool?
     public var checkedAt: Date?
+    /// Why the host has no limits for this account, when it said so.
+    public var unreadableReason: String?
 
     public init(
         id: String,
@@ -317,7 +319,8 @@ public struct UsageLimitAccount: Sendable, Equatable, Identifiable {
         signedInLabels: [String] = [],
         sourceLabel: String? = nil,
         zeroSpendCap: Bool? = nil,
-        checkedAt: Date? = nil
+        checkedAt: Date? = nil,
+        unreadableReason: String? = nil
     ) {
         self.id = id
         self.provider = provider
@@ -334,6 +337,7 @@ public struct UsageLimitAccount: Sendable, Equatable, Identifiable {
         self.sourceLabel = sourceLabel
         self.zeroSpendCap = zeroSpendCap
         self.checkedAt = checkedAt
+        self.unreadableReason = unreadableReason
     }
 }
 

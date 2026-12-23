@@ -325,6 +325,7 @@ public extension GoatL10nKey {
         case .notificationsGenericBotReply: return "New bot reply"
         case .notificationsGenericNeedsAttention: return "Needs your attention"
         case .notificationsGenericTurnFinished: return "Turn finished"
+        case .notificationsGenericSealed: return "New notification"
         case .notificationsGenericTurnFailed: return "Turn failed"
         case .adaptiveCopyPrFailure: return "Failed to copy PR link"
         case .adaptiveCopyPrSuccess: return "PR link copied"

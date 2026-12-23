@@ -15,6 +15,8 @@ use openraft::BasicNode;
 use openraft::ServerState;
 use openraft::async_runtime::WatchReceiver;
 
+mod support;
+
 #[derive(Default)]
 struct InMemCluster {
     nodes: Mutex<BTreeMap<NodeId, Arc<ControlNode>>>,
@@ -47,7 +49,7 @@ async fn start_node(cluster: &Arc<InMemCluster>, id: NodeId) -> Arc<ControlNode>
     let node = Arc::new(
         ControlNode::start(
             NodeConfig::voter(id, LineageId::first(), timings),
-            cluster.clone(),
+            support::Network::new(cluster.clone(), timings, module_path!()),
             MemLogStore::default(),
             StateMachineStore::default(),
             goat2_control::node::system_clock(),

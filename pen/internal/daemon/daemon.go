@@ -21,6 +21,7 @@ import (
 	"github.com/goat-si/goat/apps/pen/internal/magicdns"
 	"github.com/goat-si/goat/apps/pen/internal/mdns"
 	"github.com/goat-si/goat/apps/pen/internal/mesh"
+	"github.com/goat-si/goat/apps/pen/internal/pathrace"
 	"github.com/goat-si/goat/apps/pen/internal/relay"
 	"github.com/goat-si/goat/apps/pen/internal/session"
 	"github.com/goat-si/goat/apps/pen/internal/state"
@@ -210,6 +211,10 @@ type Options struct {
 	// UplinkRenewTimeout bounds the wait for a relay to take a renewed uplink (uplink_renew.go); zero uses the
 	// defaults (tests shorten them).
 	UplinkRenewGap, UplinkRenewTimeout time.Duration
+	// UplinkInBandTimeout bounds the wait for a relay's answer to an in-band renewal; zero uses the default (tests).
+	UplinkInBandTimeout time.Duration
+	// HandoverAfter times the wait for the old uplink's 4409 in a renewal (time.After); tests drive it.
+	HandoverAfter func(time.Duration) <-chan time.Time
 	// HasHostPhones, when set, reports whether the host's <data_dir>/mesh/phones.json currently lists paired phones
 	// (fail-closed T2 guard for solo mesh transitions even before service.register).
 	HasHostPhones func() bool
@@ -390,6 +395,11 @@ type Daemon struct {
 	dash       *dashboard
 	dashClosed bool
 
+	// offline remembers which relays just answered that a member is offline, for op service.dial (offline_dial.go).
+	offline *pathrace.OfflineMemory
+	// pushed is what each member's last push carried (push_book.go).
+	pushed pushBook
+
 	// presence paces the syncs a polled dashboard starts so its online column stays true.
 	presenceMu      sync.Mutex
 	presenceAt      time.Time
@@ -483,6 +493,8 @@ type seenInfo struct {
 	Online bool
 	// Relay carried the member's last session with this node.
 	Relay string
+	// sightings counts how often the member was seen online (noteDialOffline).
+	sightings uint64
 }
 
 // LeftMarker is written by goat2-pen leave; goat2-pen up --foreground (a service restart) then refuses to start.
@@ -584,6 +596,7 @@ func New(opt Options) (*Daemon, error) {
 		d.sshUser = opt.SSHUser
 	}
 	d.accept = make(chan relay.Conn, relay.MaxSessions)
+	d.offline = pathrace.NewOfflineMemory(d.now, opt.Awake)
 	d.traffic = newTrafficWindow(d.now)
 	d.revocations = NewRevocationCache(opt.RevocationMaxEntries, opt.RevocationDefaultTTL, d.now)
 	d.ownerGuard = NewOwnerLineageGuard(d.now)
@@ -772,6 +785,14 @@ type uplinkSlot struct {
 	// this slot's socket (4409) meanwhile, which is the relay taking the renewal uplink.
 	renewal               atomic.Pointer[uplinkSlot]
 	replacedDuringRenewal atomic.Bool
+	// lostDuringRenewal records that this slot's socket ended during its renewal for any other reason than a 4409.
+	lostDuringRenewal atomic.Bool
+	// takesOver is set on a renewal uplink until it first came up: renewSlot decides whom that first up is news to.
+	takesOver atomic.Bool
+	// oldEnded closes on a renewal uplink once the socket it renews has ended, by its 4409 or otherwise. What the end
+	// was (replacedDuringRenewal, lostDuringRenewal) is recorded before.
+	oldEnded     chan struct{}
+	oldEndedOnce sync.Once
 	// taken closes once the relay took this renewal uplink: its first pong, or the 4409 the old socket got for it.
 	taken     chan struct{}
 	takenOnce sync.Once
@@ -811,6 +832,8 @@ func (sl *uplinkSlot) dialedDigest() [32]byte {
 }
 
 func (sl *uplinkSlot) markTaken() { sl.takenOnce.Do(func() { close(sl.taken) }) }
+
+func (sl *uplinkSlot) markOldEnded() { sl.oldEndedOnce.Do(func() { close(sl.oldEnded) }) }
 
 func (sl *uplinkSlot) markDropped() { sl.droppedOnce.Do(func() { close(sl.dropped) }) }
 
@@ -874,11 +897,18 @@ func (d *Daemon) addSlotLocked(url, source string) {
 func (d *Daemon) newSlotLocked(url, source string, renews *uplinkSlot) *uplinkSlot {
 	ctx, cancel := context.WithCancel(d.runCtx)
 	sl := &uplinkSlot{url: url, source: source, cancel: cancel, state: "connecting", taken: make(chan struct{}),
-		dropped: make(chan struct{})}
+		dropped: make(chan struct{}), oldEnded: make(chan struct{})}
 	if renews != nil {
 		sl.renews.Store(renews)
+		sl.takesOver.Store(true)
 		renews.replacedDuringRenewal.Store(false)
+		renews.lostDuringRenewal.Store(false)
+		// The mark first, then the look: a loss before the mark shows in connected, one after it reaches OnState's
+		// renewal branch.
 		renews.renewal.Store(sl)
+		if !renews.connected.Load() {
+			renews.lostDuringRenewal.Store(true)
+		}
 	}
 	sl.up = relay.NewUplinkInto(url, d.id, d.accept)
 	sl.up.Entitlement = func() string {
@@ -906,8 +936,13 @@ func (d *Daemon) newSlotLocked(url, source string, renews *uplinkSlot) *uplinkSl
 		if sl.retired.Load() {
 			return
 		}
-		if !up && sl.renewal.Load() != nil {
-			// Most likely the relay replacing this socket with the renewal uplink; renewSlot settles the state.
+		if fresh := sl.renewal.Load(); !up && fresh != nil {
+			// Most likely the relay replacing this socket with the renewal uplink (OnReplaced follows); renewSlot
+			// settles the state.
+			if !sl.up.Replaced() {
+				sl.lostDuringRenewal.Store(true)
+				fresh.markOldEnded()
+			}
 			return
 		}
 		d.onUplink(sl, up)
@@ -926,6 +961,7 @@ func (d *Daemon) newSlotLocked(url, source string, renews *uplinkSlot) *uplinkSl
 		}
 		if fresh := sl.renewal.Load(); fresh != nil {
 			sl.replacedDuringRenewal.Store(true)
+			fresh.markOldEnded()
 			fresh.markTaken()
 			return
 		}
@@ -1106,8 +1142,11 @@ func (d *Daemon) stopUplinks(why string) {
 
 func (d *Daemon) onUplink(sl *uplinkSlot, up bool) {
 	if up {
+		d.offline.Reset()
 		d.setUplinkState(sl, "up")
-		d.spawn(func() { d.pushAll(d.runCtx) })
+		if !sl.takesOver.Swap(false) {
+			d.spawn(func() { d.pushAll(d.runCtx) })
+		}
 	} else if sl.get() == "up" {
 		d.setUplinkState(sl, "connecting")
 	}
@@ -1151,7 +1190,7 @@ func (d *Daemon) relayStates() []RelayState {
 // uplinkState is "up" when any uplink is up, else the best state among them.
 func (d *Daemon) uplinkState() string {
 	d.upMu.Lock()
-	halted, slots := d.halted, d.slots
+	halted, slots := d.halted, slices.Clone(d.slots)
 	d.upMu.Unlock()
 	if halted != "" {
 		return halted
@@ -1232,6 +1271,7 @@ func (d *Daemon) markSeen(noisePub []byte, online bool, via string) {
 	s.Online = online
 	if online {
 		s.At = d.now()
+		s.sightings++
 	}
 	if via != "" {
 		s.Relay = via
@@ -1309,6 +1349,7 @@ func (d *Daemon) viewChanged() {
 	}
 	d.publishSnapshotLocked()
 	d.mu.Unlock()
+	d.offline.Reset()
 	for _, l := range doomed {
 		l.sec.Close(4401)
 		if l.abort != nil {

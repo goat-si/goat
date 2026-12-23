@@ -26,6 +26,7 @@ import si.goat.mobile.features.bots.chat.GoatBotRoutineSchedule
 import si.goat.mobile.features.bots.chat.GoatBotSessionCleared
 import si.goat.mobile.features.bots.chat.GoatBotUserAttachment
 import si.goat.mobile.features.bots.chat.GoatBotWorkSection
+import si.goat.mobile.features.bots.chat.GoatBotUserText
 import si.goat.mobile.features.bots.chat.GoatBotWorkTask
 import si.goat.mobile.features.bots.chat.GoatBotWorkThreadRef
 import si.goat.mobile.features.bots.chat.formatBotMessageClock
@@ -45,6 +46,7 @@ import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
 import si.goat.mobile.features.threads.PendingApproval
 import si.goat.mobile.core.rpc.PoolOwnerRecord
 import si.goat.mobile.features.threads.ProviderApprovalDecision
+import si.goat.mobile.features.threads.ProviderApprovalOption
 import si.goat.mobile.features.threads.ProviderRequestKind
 import si.goat.mobile.features.threads.SubagentRunStatus
 import si.goat.mobile.features.threads.ThreadMessageKind
@@ -140,25 +142,13 @@ internal object LiveGoatBotFullSupport {
             "computer-use", "computer_use" -> GoatBotApprovalKind.COMPUTER_USE
             else -> GoatBotApprovalKind.COMMAND
         }
-        val options = if (payload.allowsSessionApproval) {
-            listOf(
-                GoatBotApprovalOption("accept", "Allow once", true),
-                GoatBotApprovalOption("acceptForSession", "Allow session", true),
-                GoatBotApprovalOption("decline", "Decline", false),
-            )
-        } else {
-            listOf(
-                GoatBotApprovalOption("accept", "Allow once", true),
-                GoatBotApprovalOption("decline", "Decline", false),
-            )
-        }
         return GoatBotApprovalRequest(
             requestId = payload.approvalId,
             kind = kind,
             appName = payload.title,
             detail = payload.command.ifBlank { payload.riskLabel },
             reason = payload.reason.orEmpty(),
-            options = options,
+            options = approvalChoices(payload.request?.options),
             requiresBiometric = true,
         )
     }
@@ -191,10 +181,24 @@ internal object LiveGoatBotFullSupport {
             ?: pending.reason?.takeIf { it.isNotBlank() }
             ?: pending.appName?.takeIf { it.isNotBlank() }
             ?: "Approval needed"
-        val mappedOptions = pending.options?.map { opt ->
+        return GoatBotApprovalRequest(
+            requestId = pending.requestId,
+            kind = mappedKind,
+            appName = pending.appName?.takeIf { it.isNotBlank() } ?: summary,
+            detail = summary,
+            reason = pending.reason.orEmpty(),
+            options = approvalChoices(pending.options),
+            requiresBiometric = true,
+        )
+    }
+
+    /** The request's own choices. One that lists none may not allow a session grant, so it gets the two plain answers. */
+    private fun approvalChoices(offered: List<ProviderApprovalOption>?): List<GoatBotApprovalOption> =
+        offered?.map { opt ->
             val outcome = when (opt.decision) {
                 ProviderApprovalDecision.ACCEPT -> "accept"
                 ProviderApprovalDecision.ACCEPT_FOR_SESSION -> "acceptForSession"
+                ProviderApprovalDecision.ACCEPT_ALWAYS -> "acceptAlways"
                 ProviderApprovalDecision.DECLINE -> "decline"
                 ProviderApprovalDecision.CANCEL -> "cancel"
             }
@@ -202,22 +206,12 @@ internal object LiveGoatBotFullSupport {
                 id = outcome,
                 label = opt.label,
                 approves = opt.decision == ProviderApprovalDecision.ACCEPT ||
-                    opt.decision == ProviderApprovalDecision.ACCEPT_FOR_SESSION,
+                    opt.decision == ProviderApprovalDecision.ACCEPT_FOR_SESSION || opt.decision == ProviderApprovalDecision.ACCEPT_ALWAYS,
             )
         }?.takeIf { it.isNotEmpty() } ?: listOf(
             GoatBotApprovalOption("accept", "Allow once", true),
             GoatBotApprovalOption("decline", "Decline", false),
         )
-        return GoatBotApprovalRequest(
-            requestId = pending.requestId,
-            kind = mappedKind,
-            appName = pending.appName?.takeIf { it.isNotBlank() } ?: summary,
-            detail = summary,
-            reason = pending.reason.orEmpty(),
-            options = mappedOptions,
-            requiresBiometric = true,
-        )
-    }
 
     fun projectEntries(
         scopedKey: String?,
@@ -435,17 +429,20 @@ internal object LiveGoatBotFullSupport {
             ?.takeUnless(GoatBotReplySanitizer::couldBeSuppressedStreamingPrefix)
             ?.let { GoatBotReplySanitizer.sanitizeBotAssistantText(it, streaming = true) }
             ?.takeIf { it.isNotBlank() }
+        val waiting = scopedKey?.let { LiveGoatBotOutbox.waiting(it, threadSnap) }.orEmpty()
+        LiveGoatBotOutbox.project(projected, waiting, maxOf(lastTs + 1L, runtime.clockMs()))
+        reconcileOptimisticMessages(projected, optimisticMessages)
+        // Last and newest, so a waiting message never takes the place of the reply that is being written.
         if (streamingDelta != null && rawTid != null) {
             projected.add(
                 GoatBotEntry.Bot(
                     id = "streaming-$rawTid",
                     text = streamingDelta,
-                    createdAtMillis = maxOf(lastTs + 1L, runtime.clockMs()),
+                    createdAtMillis = maxOf(projected.maxOfOrNull { it.createdAtMillis } ?: 0L, runtime.clockMs()) + 1L,
                     tone = GoatBotBotTone.REPLY,
                 ),
             )
         }
-        reconcileOptimisticMessages(projected, optimisticMessages)
         return projected
     }
 
@@ -499,7 +496,8 @@ internal object LiveGoatBotFullSupport {
                 val stateStr = t.string("state")?.lowercase().orEmpty()
                 val done = t.optBoolean("done", stateStr in setOf("done", "completed", "finished", "failed", "cancelled", "stopped"))
                 val section = when (stateStr) {
-                    "waiting", "waiting_user", "waiting_reset", "needs_you", "blocked" -> GoatBotWorkSection.WAITING
+                    // waiting_reset resumes by itself when the usage limit resets, so nobody has to answer it.
+                    "waiting", "waiting_user", "needs_you", "blocked" -> GoatBotWorkSection.WAITING
                     "done", "completed", "finished", "failed", "cancelled", "stopped" -> GoatBotWorkSection.FINISHED
                     else -> if (done) GoatBotWorkSection.FINISHED else GoatBotWorkSection.RUNNING
                 }
@@ -559,6 +557,7 @@ internal object LiveGoatBotFullSupport {
                         taskId = id,
                         title = t.optString("title", id),
                         section = section,
+                        state = stateStr.takeIf { it.isNotEmpty() && t.string("statusLabel") == null },
                         statusLabel = statusLabel,
                         lastActivityLabel = t.string("lastActivityLabel") ?: t.string("since").orEmpty(),
                         startedLabel = t.string("startedLabel"),
@@ -585,7 +584,7 @@ internal object LiveGoatBotFullSupport {
                 val obj = arr.optJSONObject(i) ?: continue
                 val text = obj.string("text")
                 if (text != null) {
-                    add(GoatBotPeekActivityItem.Message(key = obj.string("key") ?: "msg-$i", text = text))
+                    add(GoatBotPeekActivityItem.Message(key = obj.string("key") ?: "msg-$i", text = GoatBotUserText.shown(text, isExcerpt = true)))
                 } else if (obj.has("completedSteps") || obj.has("liveStep")) {
                     val stepsArr = obj.optJSONArray("completedSteps") ?: JSONArray()
                     val steps = buildList(stepsArr.length()) {

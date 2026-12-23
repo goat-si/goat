@@ -446,6 +446,9 @@ func (p *FCMProvider) Send(ctx context.Context, t PushTarget, m PushMessage) (Pu
 			data["badge"] = strconv.Itoa(*m.Badge)
 		}
 	}
+	if m.Sealed != nil {
+		msg = fcmSealedMessage(t.Token, m, ttl)
+	}
 	body, err := json.Marshal(fcmSendBody{Message: msg})
 	if err != nil {
 		return PushFailed, errors.New("fcm: encoding message failed")

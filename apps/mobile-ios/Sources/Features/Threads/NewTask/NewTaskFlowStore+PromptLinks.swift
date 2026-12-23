@@ -3,10 +3,11 @@ import Foundation
 /// RN `usePromptLinkResolver` (`apps/mobile/src/features/prompt-links/usePromptLinkResolver.ts`) for
 /// `goat2://new?prompt=&repo=&pr=&provider=&model=`.
 extension NewTaskFlowStore {
-    /// Takes a link from `GoatNavigator.promptLinkHandler`. It waits while the snapshot loads or a machine is still
-    /// connecting (RN `waitingForShells`), then opens a draft.
+    /// Takes a link from `GoatNavigator.promptLinkHandler`. It waits while the snapshot loads, a machine is still
+    /// connecting, or the first one did not answer with its projects yet (RN `waitingForShells`), then opens a draft.
     public func receivePromptLink(_ link: Result<NewThreadLink, PromptLinkError>) {
         pendingPromptLink = link
+        endPromptLinkWait()
         if context == nil || needsContextReload {
             Task { await self.reloadIfNeeded() }
         }
@@ -15,13 +16,44 @@ extension NewTaskFlowStore {
 
     func processPendingPromptLink() {
         guard let link = pendingPromptLink, context != nil, !isLoadingContext, !isAnyEnvironmentConnecting else { return }
+        if case .success = link, context?.isAwaitingMachines == true, !hasPromptLinkWaitExpired {
+            waitForMachines()
+            return
+        }
         pendingPromptLink = nil
+        endPromptLinkWait()
         switch link {
         case .failure(let error):
             alert = NewTaskFlowAlert(title: "Could not open link", message: error.message)
         case .success(let parsed):
             resolve(parsed)
         }
+    }
+
+    /// Looks again until the machines answered. The list of projects can arrive without a new workspace snapshot, so this
+    /// does not only wait for one. A machine that never sends its projects does not hold the link for longer than the limit;
+    /// one that is connecting gets the time its dial takes.
+    private func waitForMachines() {
+        guard promptLinkWait == nil else { return }
+        let limit = promptLinkWaitLimit, interval = promptLinkWaitInterval
+        promptLinkWait = Task { @MainActor [weak self] in
+            var deadline = ContinuousClock.now + limit
+            while ContinuousClock.now < deadline {
+                try? await Task.sleep(for: interval)
+                guard !Task.isCancelled, let self, self.pendingPromptLink != nil else { return }
+                await self.refreshContext()
+                if self.isAnyEnvironmentConnecting { deadline = ContinuousClock.now + limit }
+            }
+            guard !Task.isCancelled, let self else { return }
+            self.hasPromptLinkWaitExpired = true
+            self.processPendingPromptLink()
+        }
+    }
+
+    private func endPromptLinkWait() {
+        promptLinkWait?.cancel()
+        promptLinkWait = nil
+        hasPromptLinkWaitExpired = false
     }
 
     private func resolve(_ link: NewThreadLink) {

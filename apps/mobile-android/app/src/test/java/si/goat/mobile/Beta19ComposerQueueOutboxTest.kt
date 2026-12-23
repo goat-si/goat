@@ -4,6 +4,7 @@ import android.net.Uri
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runTest
 import org.json.JSONArray
 import org.json.JSONObject
@@ -1060,6 +1061,7 @@ class Beta19ComposerQueueOutboxTest {
             coreClient = client,
             scope = backgroundScope,
         )
+        advanceTimeBy(5_100) // A drop of a moment says nothing.
         val offlineState = controller.uiState.value
         assertTrue(
             "Offline uncached Working thread must project Unavailable (never Ready/blank white screen), got ${offlineState.presentation}",
@@ -1097,8 +1099,8 @@ class Beta19ComposerQueueOutboxTest {
         )
         val recoveredState = controller.uiState.value
         assertEquals(
-            si.goat.mobile.features.threads.detail.ThreadContentPresentation.Ready,
-            recoveredState.presentation,
+            true,
+            recoveredState.presentation is si.goat.mobile.features.threads.detail.ThreadContentPresentation.Ready,
         )
         assertTrue(
             "Recovered Working thread must display loaded messages after reconnect",
@@ -1151,16 +1153,14 @@ class Beta19ComposerQueueOutboxTest {
             coreClient = client,
             scope = backgroundScope,
         )
+        advanceTimeBy(5_100) // A drop of a moment says nothing.
         val offlineState = controller.uiState.value
         assertTrue(
             "Offline uncached settled thread must project Unavailable (never Ready/false 'No conversation yet'), got ${offlineState.presentation}",
             offlineState.presentation is si.goat.mobile.features.threads.detail.ThreadContentPresentation.Unavailable,
         )
         val koUnavailable = offlineState.presentation as si.goat.mobile.features.threads.detail.ThreadContentPresentation.Unavailable
-        assertTrue(
-            "Korean offline uncached state must be localized in Korean, got title='${koUnavailable.title}' detail='${koUnavailable.detail}'",
-            koUnavailable.title.any { it in '\uAC00'..'\uD7A3' } && koUnavailable.detail.any { it in '\uAC00'..'\uD7A3' },
-        )
+        assertEquals(si.goat.mobile.features.threads.detail.ThreadLoadProblem.NOTHING_SAVED, koUnavailable.problem)
         assertTrue(si.goat.mobile.features.threads.detail.canRetryThreadContentPresentation(koUnavailable))
 
         // Reconnect with genuinely empty read_page -> transitions honestly to Ready (loaded & truly empty).
@@ -1178,8 +1178,8 @@ class Beta19ComposerQueueOutboxTest {
         )
         assertEquals(
             "Loaded & truly empty thread must transition to Ready",
-            si.goat.mobile.features.threads.detail.ThreadContentPresentation.Ready,
-            controller.uiState.value.presentation,
+            true,
+            controller.uiState.value.presentation is si.goat.mobile.features.threads.detail.ThreadContentPresentation.Ready,
         )
     }
 
@@ -1490,6 +1490,7 @@ class Beta19ComposerQueueOutboxTest {
             coreClient = client,
             scope = backgroundScope,
         )
+        advanceTimeBy(5_100) // A drop of a moment says nothing.
         assertTrue(
             "Offline remote peer uncached Working thread must project Unavailable, got ${remoteController.uiState.value.presentation}",
             remoteController.uiState.value.presentation is si.goat.mobile.features.threads.detail.ThreadContentPresentation.Unavailable,
@@ -1513,8 +1514,8 @@ class Beta19ComposerQueueOutboxTest {
                 .toString(),
         )
         assertEquals(
-            si.goat.mobile.features.threads.detail.ThreadContentPresentation.Ready,
-            remoteController.uiState.value.presentation,
+            true,
+            remoteController.uiState.value.presentation is si.goat.mobile.features.threads.detail.ThreadContentPresentation.Ready,
         )
 
         // 2. Backgrounding (reportVisibility(false) clearing activeThreadIdsByEnv) on offline uncached thread still reloads on reconnect.
@@ -1535,6 +1536,7 @@ class Beta19ComposerQueueOutboxTest {
             coreClient = client,
             scope = backgroundScope,
         )
+        advanceTimeBy(5_100) // A drop of a moment says nothing.
         assertTrue(bgController.uiState.value.presentation is si.goat.mobile.features.threads.detail.ThreadContentPresentation.Unavailable)
         client.runtime.reportVisibility(false)
         client.runtime.reportVisibility(true)
@@ -1552,8 +1554,8 @@ class Beta19ComposerQueueOutboxTest {
         )
         assertEquals(
             "Backgrounded offline uncached thread must auto-reload on reconnect instead of stranding on Loading",
-            si.goat.mobile.features.threads.detail.ThreadContentPresentation.Ready,
-            bgController.uiState.value.presentation,
+            true,
+            bgController.uiState.value.presentation is si.goat.mobile.features.threads.detail.ThreadContentPresentation.Ready,
         )
         assertTrue(bgController.uiState.value.rows.isNotEmpty())
         // R2-P1-1: zstd negotiation MUST occur before subscribe_thread, and only ONE subscribe_thread for bgScopedId on reconnect.

@@ -3,6 +3,7 @@ import { findThreadCard } from "../host/threadIdentity.ts";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import type { HostClient } from "../host/client.ts";
+import { useHostStatusFlag } from "../host/hostStatusFlag.ts";
 import { isTurnSummaryReverted, useCheckpointRollbackStore } from "../state/checkpointRollback.ts";
 import type { DiffList, TurnCheckpoint } from "../host/wire.ts";
 import type { TurnDiffSummary } from "../types.ts";
@@ -98,6 +99,7 @@ export function useTurnDiffFromHost(turnSummary: TurnDiffSummary, threadId: stri
   const epoch = useCheckpointRollbackStore((s) => threadId ? (s.diffEpochByThread[threadId] ?? 0) : 0);
   const revertedState = useCheckpointRollbackStore((s) => threadId ? (s.revertedByThread[threadId] ?? null) : null);
   const hostCheckpoints = useCheckpointRollbackStore((s) => threadId ? s.checkpointsByThread[threadId] : undefined);
+  const keepsRevertMarks = useHostStatusFlag(client, (c) => c.checkpointRevertMarkers?.());
   const cwd = useSyncExternalStore(
     client?.subscribe ?? (() => () => {}),
     () => {
@@ -155,7 +157,7 @@ export function useTurnDiffFromHost(turnSummary: TurnDiffSummary, threadId: stri
   }, [client, threadId, turnSummary.runId, key, identity, isGitRepo]);
   const resolved = hostDiff ? turnDiffFromHost(turnSummary, hostDiff) : turnSummary;
   const hostTurns = hostCheckpoints?.loaded === true && !hostCheckpoints.error ? hostCheckpoints.turns : undefined;
-  const hostMark = hostRevertedMark(hostTurns, turnSummary.runId, client?.checkpointRevertMarkers?.() ?? null);
+  const hostMark = hostRevertedMark(hostTurns, turnSummary.runId, keepsRevertMarks);
   if (hostMark === false) return resolved.reverted === true ? { ...resolved, reverted: false } : resolved;
   const reverted = hostMark ?? isTurnSummaryReverted(resolved, revertedState);
   return reverted ? (resolved.reverted === true ? resolved : { ...resolved, reverted: true }) : resolved;

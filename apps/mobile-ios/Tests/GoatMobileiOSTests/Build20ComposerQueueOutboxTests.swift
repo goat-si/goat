@@ -1057,18 +1057,22 @@ final class Build20ComposerQueueOutboxTests: XCTestCase {
             isMachineOffline: true,
             feed: ThreadFeedSource(entries: [], latestRun: nil)
         )
-        let workingEn = try XCTUnwrap(ThreadFeedPlaceholderView.loadedContent(for: workingOffline, locale: en))
-        XCTAssertEqual(workingEn.kind, .offlineUncached)
-        XCTAssertTrue(workingEn.showsRetry)
-        XCTAssertEqual(workingEn.title, "Host offline")
-        XCTAssertTrue(workingEn.detail.contains("mac-studio"))
-        XCTAssertNotEqual(workingEn.title, "No conversation yet")
-
-        let workingKo = try XCTUnwrap(ThreadFeedPlaceholderView.loadedContent(for: workingOffline, locale: ko))
-        XCTAssertEqual(workingKo.kind, .offlineUncached)
-        XCTAssertEqual(workingKo.title, "호스트 오프라인")
-        XCTAssertTrue(workingKo.detail.contains("mac-studio"))
-        XCTAssertEqual(ThreadFeedPlaceholderView.retryLabel(locale: ko), "다시 시도")
+        // What the thread screen shows for a thread, as ThreadDetailView reads it.
+        func screenBody(_ detail: ThreadDetailSnapshot, _ locale: Locale) async -> ThreadOpenPresentation.Body {
+            let screen = ThreadDetailViewModel(threadID: detail.summary.id, machineID: "env-hub", client: Build20SpyCoreClient(detail: detail))
+            await screen.load()
+            return screen.openPresentation(locale: locale).body
+        }
+        func failure(_ body: ThreadOpenPresentation.Body) throws -> ThreadOpenPresentation.Failure {
+            guard case .failure(let failure) = body else { struct Unexpected: Error { let body: ThreadOpenPresentation.Body }; throw Unexpected(body: body) }
+            return failure
+        }
+        let workingEn = try failure(await screenBody(workingOffline, en))
+        XCTAssertEqual(workingEn.title, "Couldn't load messages")
+        XCTAssertEqual(workingEn.message, "No saved messages on this device. They load when mac-studio is back online.")
+        let workingKo = try failure(await screenBody(workingOffline, ko))
+        XCTAssertEqual(workingKo.title, "메시지를 불러오지 못했습니다")
+        XCTAssertEqual(workingKo.message, "이 기기에 저장된 메시지가 없습니다. mac-studio에 다시 연결되면 불러옵니다.")
 
         let settledOffline = ThreadDetailSnapshot(
             summary: ThreadSummary(
@@ -1095,10 +1099,8 @@ final class Build20ComposerQueueOutboxTests: XCTestCase {
             isMachineOffline: true,
             feed: ThreadFeedSource(entries: [], latestRun: nil)
         )
-        let settledEn = try XCTUnwrap(ThreadFeedPlaceholderView.loadedContent(for: settledOffline, locale: en))
-        XCTAssertEqual(settledEn.kind, .offlineUncached)
-        XCTAssertTrue(settledEn.showsRetry)
-        XCTAssertNotEqual(settledEn.title, "No conversation yet")
+        let settledEn = try failure(await screenBody(settledOffline, en))
+        XCTAssertEqual(settledEn, workingEn)
 
         // Cached messages while offline MUST still render the cached feed (nil placeholder).
         let cachedMsg = ThreadMessageItem(
@@ -1117,7 +1119,8 @@ final class Build20ComposerQueueOutboxTests: XCTestCase {
             isMachineOffline: true,
             feed: nil
         )
-        XCTAssertNil(ThreadFeedPlaceholderView.loadedContent(for: cachedOffline, locale: en))
+        let cachedBody = await screenBody(cachedOffline, en)
+        XCTAssertEqual(cachedBody, .messages)
 
         // Auto-reload when connection recovers (`.goatLiveWorkspaceDidChange` -> `handleLiveWorkspaceDidChangeNotification`).
         let spy = Build20SpyCoreClient(detail: workingOffline)

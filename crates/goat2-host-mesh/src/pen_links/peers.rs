@@ -49,6 +49,16 @@ impl PenLinks {
             .clone()
     }
 
+    pub(super) fn probe_waits(&self) -> std::sync::MutexGuard<'_, super::probe_wait::ProbeWaits> {
+        self.probe_waits.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Records that the Pen node opened a stream to this host's GOAT service: GOAT runs there, so the next reachability
+    /// sweep probes it even when it answered no probe before.
+    pub fn note_inbound_stream(&self, pen_node_id: &str) {
+        self.probe_waits().clear(pen_node_id);
+    }
+
     /// Registers a lightweight hook invoked whenever a bound peer link connects (receives `device_id`).
     pub fn set_on_peer_connected(&self, hook: Option<PeerConnectedCallback>) {
         *self

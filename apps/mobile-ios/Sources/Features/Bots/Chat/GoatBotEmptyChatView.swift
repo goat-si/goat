@@ -7,22 +7,29 @@ public struct GoatBotStarterPrompt: Identifiable, Sendable, Equatable {
     public let label: String
     public let draft: String
 
-    public static let mainStarters: [GoatBotStarterPrompt] = [
-        GoatBotStarterPrompt(id: "research", icon: .book, label: "Research & summarize", draft: "Research and summarize "),
-        GoatBotStarterPrompt(id: "plan", icon: .pencil, label: "Plan & draft", draft: "Help me plan and draft "),
-        GoatBotStarterPrompt(id: "routine", icon: .repeat, label: "Set up a routine", draft: "Set up a routine: "),
-        GoatBotStarterPrompt(id: "coding", icon: .code, label: "Start a coding task", draft: "Start a coding task: "),
-    ]
+    public static var mainStarters: [GoatBotStarterPrompt] { starters(isMember: false) }
 
-    public static let memberStarters: [GoatBotStarterPrompt] = [
-        GoatBotStarterPrompt(id: "status", icon: .briefcase, label: "Check status", draft: "Give me a quick status update on "),
-        GoatBotStarterPrompt(id: "plan-next", icon: .pencil, label: "Plan next steps", draft: "Help me plan the next steps for "),
-        GoatBotStarterPrompt(id: "routine", icon: .repeat, label: "Set up a routine", draft: "Set up a routine: "),
-        GoatBotStarterPrompt(id: "coding", icon: .code, label: "Run a coding task", draft: "Start a coding task: "),
-    ]
+    public static var memberStarters: [GoatBotStarterPrompt] { starters(isMember: true) }
 
-    public static func starters(isMember: Bool) -> [GoatBotStarterPrompt] {
-        isMember ? memberStarters : mainStarters
+    public static func starters(isMember: Bool, locale: Locale = GoatL10n.activeLocale) -> [GoatBotStarterPrompt] {
+        if isMember {
+            return [
+                prompt("status", .briefcase, BotL10n.starterStatus(locale), BotL10n.draftStatus(locale)),
+                prompt("plan-next", .pencil, BotL10n.starterNextSteps(locale), BotL10n.draftNextSteps(locale)),
+                prompt("routine", .repeat, BotL10n.starterRoutine(locale), BotL10n.draftRoutine(locale)),
+                prompt("coding", .code, BotL10n.starterRunCoding(locale), BotL10n.draftCoding(locale)),
+            ]
+        }
+        return [
+            prompt("research", .book, BotL10n.starterResearch(locale), BotL10n.draftResearch(locale)),
+            prompt("plan", .pencil, BotL10n.starterPlanDraft(locale), BotL10n.draftPlan(locale)),
+            prompt("routine", .repeat, BotL10n.starterRoutine(locale), BotL10n.draftRoutine(locale)),
+            prompt("coding", .code, BotL10n.starterCoding(locale), BotL10n.draftCoding(locale)),
+        ]
+    }
+
+    private static func prompt(_ id: String, _ icon: GoatBotChipIconKind, _ label: String, _ draft: String) -> GoatBotStarterPrompt {
+        GoatBotStarterPrompt(id: id, icon: icon, label: label, draft: draft)
     }
 }
 
@@ -31,15 +38,18 @@ public struct GoatBotStarterPrompt: Identifiable, Sendable, Equatable {
 /// when the bot chat is ready and empty, or the offline message when disconnected.
 struct GoatBotEmptyChatView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let botName: String
     let isConnected: Bool
     let isMember: Bool
     let canSend: Bool
     let onSelectStarter: (String) -> Void
 
+    private var copyLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
+
     var body: some View {
         if !isConnected {
-            Text("Messages show here once \(botName)'s computer is back online.")
+            Text(BotL10n.messagesWhenBackOnline(botName, copyLocale))
                 .font(.subheadline)
                 .foregroundStyle(palette.foregroundMuted.color)
                 .multilineTextAlignment(.center)
@@ -51,7 +61,7 @@ struct GoatBotEmptyChatView: View {
                 GoatBotGlyphView(size: 56, inkColor: palette.icon.color, eyeColor: palette.card.color)
                     .accessibilityHidden(true)
 
-                Text("Ask \(botName) for anything. It answers here and starts work in its own threads.")
+                Text(BotL10n.askBotForAnything(botName, copyLocale))
                     .font(.subheadline)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .multilineTextAlignment(.center)
@@ -59,7 +69,7 @@ struct GoatBotEmptyChatView: View {
 
                 if canSend {
                     GoatBotCenteredWrapLayout(horizontalSpacing: 8, verticalSpacing: 8) {
-                        ForEach(GoatBotStarterPrompt.starters(isMember: isMember)) { starter in
+                        ForEach(GoatBotStarterPrompt.starters(isMember: isMember, locale: copyLocale)) { starter in
                             Button {
                                 onSelectStarter(starter.draft)
                             } label: {
@@ -87,7 +97,7 @@ struct GoatBotEmptyChatView: View {
                     }
                     .padding(.top, 4)
                     .accessibilityElement(children: .contain)
-                    .accessibilityLabel("Starter prompts")
+                    .accessibilityLabel(BotL10n.starterPrompts(copyLocale))
                 }
             }
             .padding(.horizontal, 16)

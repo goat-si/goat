@@ -35,6 +35,7 @@ import androidx.compose.ui.unit.sp
 import si.goat.mobile.R
 import si.goat.mobile.features.richcontent.code.HighlightedCodeBlock
 import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.LocalGoatTextAppearance
 
 /**
  * Renders a display LaTeX formula natively with Compose [TextMeasurer] and [Canvas].
@@ -48,7 +49,7 @@ fun NativeMathBlock(
     fallbackCode: String = tex,
     isFinal: Boolean = true,
 ) {
-    val parsed = remember(tex) { parseMathTex(tex) }
+    val parsed = remember(tex) { parseMathTex(tex, display = true) }
     when (parsed) {
         is MathParseResult.Unsupported -> {
             HighlightedCodeBlock(
@@ -68,6 +69,8 @@ fun NativeMathBlock(
     }
 }
 
+private val DISPLAY_FORMULA_STYLE = TextStyle(fontSize = 18.sp)
+
 @Composable
 internal fun NativeMathCanvas(
     ast: MathNode,
@@ -78,7 +81,8 @@ internal fun NativeMathCanvas(
     val ink = colors.foreground
     val density = LocalDensity.current
     val textMeasurer = rememberTextMeasurer()
-    val baseFontSizePx = with(density) { 18.sp.toPx() }
+    val fontSize = LocalGoatTextAppearance.current.text(DISPLAY_FORMULA_STYLE).fontSize
+    val baseFontSizePx = with(density) { fontSize.toPx() }
 
     val layout = remember(ast, baseFontSizePx, density) {
         layoutMath(ast, baseFontSizePx, composeMathTextMeasurer(textMeasurer, density, ink))
@@ -153,6 +157,7 @@ internal fun DrawScope.drawMathLayout(
                 )
             }
             is MathDrawOp.Radical -> drawRadical(op, padX, padY, ink)
+            is MathDrawOp.HorizontalBrace -> drawHorizontalBrace(op, padX, padY, ink)
             is MathDrawOp.Delimiter -> drawDelimiter(op, padX, padY, ink)
         }
     }
@@ -221,6 +226,26 @@ private fun DrawScope.drawRadical(op: MathDrawOp.Radical, padX: Float, padY: Flo
         lineTo(x0 + hw + op.bodyWidth, y0 + op.strokeWidth * 0.5f)
     }
     drawPath(path = path, color = color, style = stroke)
+}
+
+private fun DrawScope.drawHorizontalBrace(op: MathDrawOp.HorizontalBrace, padX: Float, padY: Float, color: Color) {
+    val left = op.x + padX
+    val right = left + op.width
+    val center = (left + right) * 0.5f
+    val tip = if (op.over) op.y + padY else op.y + padY + op.height
+    val ends = if (op.over) op.y + padY + op.height else op.y + padY
+    val middle = (tip + ends) * 0.5f
+    val curl = minOf(op.height, op.width * 0.25f)
+    val path = Path().apply {
+        moveTo(left, ends)
+        quadraticTo(left, middle, left + curl, middle)
+        lineTo(center - curl, middle)
+        quadraticTo(center, middle, center, tip)
+        quadraticTo(center, middle, center + curl, middle)
+        lineTo(right - curl, middle)
+        quadraticTo(right, middle, right, ends)
+    }
+    drawPath(path = path, color = color, style = Stroke(op.strokeWidth, cap = StrokeCap.Round, join = StrokeJoin.Round))
 }
 
 private fun DrawScope.drawDelimiter(op: MathDrawOp.Delimiter, padX: Float, padY: Float, color: Color) {

@@ -459,6 +459,16 @@ public final class WorkspaceViewModel {
         threadTitlesByID[id]
     }
 
+    /// What the list knows about a thread before it loads. Reads the observed titles, so a title that arrives later shows.
+    func threadTitleSeed(threadID: String, machineID: String?) -> ThreadTitleSeed? {
+        let listed = threadTitlesByID[threadID]
+        let candidates = deliveryThreadIndex.matchingCandidates(for: threadID).map(\.thread)
+        let summary = candidates.first { machineID == nil || $0.machineID == machineID } ?? (candidates.count == 1 ? candidates[0] : nil)
+        let machineName = summary?.machineName.nonEmptyFrameValue ?? machines.first { $0.id == machineID }?.name
+        guard listed != nil || summary != nil || machineName != nil else { return nil }
+        return ThreadTitleSeed(title: listed ?? summary?.title, projectName: summary?.projectLabel, machineName: machineName)
+    }
+
     public var accountInitials: String {
         // RN's avatar shows "G" until GOAT 2 accounts land (`WorkspaceTabHeader.tsx:74`, `WorkspaceRootScreen.tsx:360`).
         "G"
@@ -500,6 +510,7 @@ public final class WorkspaceViewModel {
                 )
             }
         )
+        created.opening.titleSeed = { [weak self] in self?.threadTitleSeed(threadID: threadID, machineID: resolvedMachineID) }
         detailViewModels[key] = created
         touchDetailAccessOrder(key)
         trimDetailViewModelsToLRUCap()

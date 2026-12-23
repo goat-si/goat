@@ -4,6 +4,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import si.goat.mobile.core.models.ALL_TIME_USAGE_WINDOW
 import si.goat.mobile.core.models.usageTotalsKey
+import si.goat.mobile.features.threads.newtask.LiveNewTaskDefaults
 import si.goat.mobile.features.threads.newtask.NewTaskStartJournal
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
@@ -18,6 +19,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.core.ffi.RustBackfillMachineRef
 import si.goat.mobile.core.media.LiveAttachmentUpload
+import si.goat.mobile.core.models.CoreConnectionState
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.models.NewTaskBranch
 import si.goat.mobile.core.models.NewTaskBranchPage
@@ -53,6 +55,12 @@ import si.goat.mobile.features.notes.LiveNotesHostCalls
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.ComposerModelOption
 import si.goat.mobile.features.threads.ComposerSelection
+import si.goat.mobile.features.threads.ThreadProjectLabel
+import si.goat.mobile.features.threads.find.ThreadSearchAnswer
+import si.goat.mobile.features.threads.find.ThreadSearchMatches
+import si.goat.mobile.features.threads.find.ThreadSearchReply
+import si.goat.mobile.features.threads.find.ThreadSearchTarget
+import si.goat.mobile.features.threads.find.unavailableSearchHostNames
 import si.goat.mobile.features.usage.LiveGoatCoreClientUsageAndCatalog
 import si.goat.mobile.features.usage.ScopedLedgerResultStatus
 import si.goat.mobile.features.usage.ScopedUsageLedgerData
@@ -84,6 +92,7 @@ internal class LiveNewTaskAndHistoryCalls(
     private val fleetProjectsByEnv = ConcurrentHashMap<String, List<NewTaskProject>>()
     private val fleetModelsByEnv = ConcurrentHashMap<String, List<ComposerModelOption>>()
     private val fleetDefaultSelectionByEnv = ConcurrentHashMap<String, ComposerSelection>()
+    private val defaults = LiveNewTaskDefaults(runtime)
 
     private fun freshCid(): String = "crq-${UUID.randomUUID()}"
 
@@ -94,9 +103,11 @@ internal class LiveNewTaskAndHistoryCalls(
     ): NewTaskCatalog {
         val fleetByEnvId = runtimeCatalog.environments.associateBy { it.environmentId }
         val envs = workspace.hosts.map { host ->
+            val paired = fleetByEnvId[host.id]?.takeIf { it.fleet == null }
             val phase = when {
                 host.isOnline || runtime.isConnected(host.id) -> NewTaskConnectionPhase.CONNECTED
                 host.authExpired -> NewTaskConnectionPhase.ERROR
+                paired?.phase == NewTaskConnectionPhase.CONNECTING || paired?.phase == NewTaskConnectionPhase.RECONNECTING -> paired.phase
                 else -> NewTaskConnectionPhase.OFFLINE
             }
             NewTaskEnvironment(
@@ -107,9 +118,9 @@ internal class LiveNewTaskAndHistoryCalls(
                 canWriteSourceControl = phase == NewTaskConnectionPhase.CONNECTED,
             )
         }
-        val frameProjects = runtime.frames.allProjects().map { (envId, proj) ->
-            NewTaskProject(environmentId = envId, id = proj.id, title = proj.title, workspaceRoot = proj.workspaceRoot, isArchived = proj.archived)
-        }
+        val pendingProjects = envs.filter { runtime.isDirectlyConnected(it.environmentId) && !runtime.frames.cardsStore.hasReportedProjects(it.environmentId) }
+            .mapTo(HashSet()) { it.environmentId }
+        val frameProjects = runtime.frames.allNewTaskProjects()
         val seenKeys = frameProjects.mapTo(HashSet(frameProjects.size * 2)) { it.environmentId to it.id }
         val projects = ArrayList<NewTaskProject>(frameProjects.size + fleetProjectsByEnv.size * 4).apply {
             addAll(frameProjects)
@@ -123,25 +134,28 @@ internal class LiveNewTaskAndHistoryCalls(
             val parsed = HostScopedThreadId.parse(thread.id, thread.environmentId)
             projectRefByEnvAndTitle[parsed.environmentId to thread.projectName]?.let { threadProjects[parsed.threadId] = it }
         }
-        return NewTaskCatalog(
-            attached = true, isLoadingConnections = workspace.isLoading, hasConnections = envs.isNotEmpty(),
-            hasLoadedProjects = projects.isNotEmpty() || envs.none { it.phase == NewTaskConnectionPhase.CONNECTED },
+        return defaults.applyTo(NewTaskCatalog(
+            attached = true, hasConnections = envs.isNotEmpty(), pendingProjectEnvironmentIds = pendingProjects,
+            // The runtime names its machines once the saved computers are read; an unreadable storage is not waited for.
+            isLoadingConnections = workspace.isLoading || (!runtimeCatalog.attached && workspace.connectionState !is CoreConnectionState.Error),
+            hasLoadedProjects = projects.isNotEmpty() || pendingProjects.isEmpty(),
             environments = envs, projects = projects, threadProjects = threadProjects,
-            lastProject = lastProject, useLastProject = true,
-        )
+            lastProject = lastProject,
+        ))
     }
 
     val newTaskCatalog: StateFlow<NewTaskCatalog> = combine(
-        runtime.workspaceFlow, runtime.frames.projectsVersion, runtime.newTaskCatalogFlow, lastProjectFlow, fleetProjectsVersion,
+        runtime.workspaceFlow, runtime.frames.projectsVersion, runtime.newTaskCatalogFlow, lastProjectFlow, combine(fleetProjectsVersion, defaults.version) { a, b -> a + b },
     ) { workspace, _, runtimeCatalog, lastProject, _ ->
         buildNewTaskCatalog(workspace, runtimeCatalog, lastProject)
     }.stateInWhileSubscribedOnDemand(runtime.scope, NewTaskCatalog(attached = true)) {
         buildNewTaskCatalog(runtime.workspaceFlow.value, runtime.newTaskCatalogFlow.value, lastProjectFlow.value)
     }
 
-    suspend fun loadNewTaskModels(environmentId: String): CoreValueResult<NewTaskModelCatalog> {
+    suspend fun loadNewTaskModels(environmentId: String, projectId: String): CoreValueResult<NewTaskModelCatalog> {
         val models = runtime.frames.usageAndCatalog.availableModels(environmentId).ifEmpty { fleetModelsByEnv[environmentId].orEmpty() }
-        val defaultSelection = fleetDefaultSelectionByEnv[environmentId]?.takeIf { sel -> models.any { it.id == sel.modelId } }
+        val defaultSelection = defaults.projectModel(environmentId, projectId, models)
+            ?: fleetDefaultSelectionByEnv[environmentId]?.takeIf { sel -> models.any { it.id == sel.modelId } }
             ?: models.firstOrNull()?.let { ComposerSelection(modelId = it.id, modelLabel = it.label, providerInstanceId = it.providerInstanceId) }
         return CoreValueResult.Success(NewTaskModelCatalog(models = models, defaultSelection = defaultSelection))
     }
@@ -351,6 +365,7 @@ internal class LiveNewTaskAndHistoryCalls(
 
     fun rememberNewTaskProject(ref: NewTaskProjectRef): CoreActionResult {
         lastProjectFlow.value = ref
+        defaults.rememberProject(ref)
         return CoreActionResult.Accepted
     }
 
@@ -449,11 +464,19 @@ internal class LiveNewTaskAndHistoryCalls(
         val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return
         val options = root.optJSONObject("machineNewThreadOptions") ?: root.optJSONObject("options") ?: root
         options.optJSONArray("projects")?.let { projectsArr ->
+            defaults.recordProjects(machineEnvironmentId, projectsArr)
             fleetProjectsByEnv[machineEnvironmentId] = buildList(projectsArr.length()) {
                 for (i in 0 until projectsArr.length()) {
                     val p = projectsArr.optJSONObject(i) ?: continue
                     val id = p.optString("id", "").trim().ifEmpty { continue }
-                    add(NewTaskProject(environmentId = machineEnvironmentId, id = id, title = p.optString("title", id).trim().ifEmpty { id }, workspaceRoot = p.optString("workspaceRoot", "").trim(), isArchived = p.optBoolean("archived", false)))
+                    val repositoryKey = ThreadProjectLabel.repositoryGroupingKey(p)
+                    add(
+                        NewTaskProject(
+                            environmentId = machineEnvironmentId, id = id, title = p.optString("title", id).trim().ifEmpty { id },
+                            workspaceRoot = p.optString("workspaceRoot", "").trim(), scopeKey = repositoryKey ?: "$machineEnvironmentId:$id",
+                            repositoryKey = repositoryKey, isArchived = p.optBoolean("archived", false),
+                        ),
+                    )
                 }
             }
             fleetProjectsVersion.value += 1L
@@ -492,8 +515,11 @@ internal class LiveNewTaskAndHistoryCalls(
         }
     }
 
-    suspend fun rememberNewTaskExecutionMachine(hostEnvironmentId: String, machineEnvironmentId: String): CoreActionResult =
-        actions.rpcToAction(hostEnvironmentId, "update_settings", JSONObject().put("defaultExecutionMachine", machineEnvironmentId))
+    /** Kept on this phone only: the computer's own "Default machine" setting is the person's to change. */
+    fun rememberNewTaskExecutionMachine(hostEnvironmentId: String, machineEnvironmentId: String): CoreActionResult {
+        defaults.rememberMachine(hostEnvironmentId, machineEnvironmentId)
+        return CoreActionResult.Accepted
+    }
 
     fun loadPaletteProjects(): CoreValueResult<List<PaletteProject>> = CoreValueResult.Success(
         runtime.frames.allProjects().map { (envId, proj) -> PaletteProject(envId, proj.id, proj.title, proj.workspaceRoot, proj.pinned, proj.archived) },
@@ -530,42 +556,31 @@ internal class LiveNewTaskAndHistoryCalls(
                 return CoreValueResult.Failure("Thread-scoped search requires a direct connection to this computer.", isUnavailable = true, errorCode = "not_available")
             }
         } else targetsByTransport
-        val matches = coroutineScope {
-            dispatchTargets.entries.map { (transportEnv, routing) ->
-                val (includeLocal, remoteHosts) = routing
+        val answers = coroutineScope {
+            dispatchTargets.map { (transportEnv, routing) ->
+                val target = ThreadSearchTarget(transportEnv, includesLocal = routing.first, relayedHostIds = routing.second)
                 async {
                     val params = JSONObject().put("query", trimmedQuery).put("limit", 30).apply {
                         if (cleanScope != null) put("scope", cleanScope)
                         if (isThreadOrSubtree) put("threadId", rawThreadId)
-                        else if (!includeLocal && remoteHosts.isNotEmpty()) put("hosts", JSONArray(remoteHosts.take(32)))
+                        else if (!target.includesLocal && target.relayedHostIds.isNotEmpty()) put("hosts", JSONArray(target.relayedHostIds.take(32)))
                         if (cleanScope == "project" && !projectIds.isNullOrEmpty()) put("projectIds", JSONArray(projectIds.take(200)))
                     }
-                    val res = runtime.performCanonicalRpc(transportEnv, "search_threads", params, freshCid())
-                    if (res !is CoreValueResult.Success) return@async emptyList()
-                    val root = runCatching { JSONObject(res.value) }.getOrNull() ?: return@async emptyList()
-                    val wrapper = root.optJSONObject("searchThreads") ?: root
-                    val arr = wrapper.optJSONArray("matches") ?: wrapper.optJSONArray("hits")
-                        ?: root.optJSONArray("matches") ?: root.optJSONArray("hits") ?: return@async emptyList()
-                    buildList(arr.length()) {
-                        for (i in 0 until arr.length()) {
-                            val h = arr.optJSONObject(i) ?: continue
-                            val hitEnv = h.optNonNullString("host").trim().ifEmpty { transportEnv }
-                            if (explicitFilter.isNotEmpty() && hitEnv !in explicitFilter) continue
-                            add(
-                                ThreadMessageSearchMatch(
-                                    hitEnv, h.optNonNullString("threadId"), h.optNonNullString("messageId").ifBlank { "hit-$i" },
-                                    h.optNonNullString("source").ifBlank { "assistant" }, h.optNonNullString("snippet"),
-                                    if (h.has("quality") && !h.isNull("quality")) h.optDouble("quality") else null,
-                                    if (h.has("hits") && !h.isNull("hits")) h.optInt("hits") else null,
-                                    h.optNonNullString("messageCreatedAt").ifBlank { null },
-                                ),
-                            )
-                        }
-                    }
+                    val result = runtime.performCanonicalRpc(transportEnv, "search_threads", params, freshCid())
+                    result to ThreadSearchAnswer(target, (result as? CoreValueResult.Success)?.let { ThreadSearchReply.parse(it.value, transportEnv) })
                 }
-            }.awaitAll().flatten().distinctBy { Triple(it.environmentId, it.threadId, it.messageId) }
+            }.awaitAll()
         }
-        return CoreValueResult.Success(matches)
+        if (answers.all { (_, answer) -> answer.reply == null }) {
+            // No machine answered, which is not the same as no match.
+            return answers.firstNotNullOfOrNull { (result, _) -> result as? CoreValueResult.Failure }
+                ?: CoreValueResult.Failure("The computers sent an answer this app could not read.", errorCode = "invalid_response")
+        }
+        val matches = answers.flatMap { (_, answer) -> answer.reply?.matches.orEmpty() }
+            .filter { explicitFilter.isEmpty() || it.environmentId in explicitFilter }
+            .distinctBy { Triple(it.environmentId, it.threadId, it.messageId) }
+        val unavailable = unavailableSearchHostNames(answers.map { it.second }, requested.toSet(), runtime.workspaceFlow.value.hosts)
+        return CoreValueResult.Success(ThreadSearchMatches(matches, unavailable))
     }
 
     /** [window] is the range the person picked; without one the ledger covers all time. */

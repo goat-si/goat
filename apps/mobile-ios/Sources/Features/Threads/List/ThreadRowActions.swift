@@ -7,6 +7,7 @@ public enum ThreadRowAction: Hashable, Sendable {
     case archive
     case unsnooze
     case snooze(until: Date)
+    case snoozeFor(minutes: Int)
     case customSnooze
     case stop
     case markRead
@@ -31,6 +32,29 @@ public enum ThreadRowAction: Hashable, Sendable {
     case moveToTopLevel
     case setGroupMembership(groupID: String, included: Bool)
     case newGroupWithThread
+}
+
+extension ThreadRowAction {
+    /// When this action wakes the thread, if it snoozes it.
+    func snoozeUntil(now: Date) -> Date? {
+        switch self {
+        case .snooze(let until): return until
+        case .snoozeFor(let minutes): return now.addingTimeInterval(Double(minutes) * 60)
+        default: return nil
+        }
+    }
+}
+
+extension ThreadRowMenuEntry {
+    /// A duration shows no clock time: it counts from the pick, and the menu may have been built well before that.
+    static func snoozeChoices(_ presets: [ThreadListSnoozePreset]) -> [ThreadRowMenuEntry] {
+        presets.map { preset in
+            ThreadRowMenuEntry(
+                preset.label, preset.minutes.map { .snoozeFor(minutes: $0) } ?? .snooze(until: preset.until),
+                subtitle: preset.minutes == nil ? preset.whenLabel : nil
+            )
+        }
+    }
 }
 
 /// One long-press menu row; `children` makes it a submenu (Snooze, Auto-settle behavior).
@@ -238,7 +262,7 @@ public enum ThreadRowActionResolver {
         // RN leads every row's menu with Copy thread, remote rows included (`thread-list-v2-items.tsx:1373-1374`).
         let copyThread = ThreadRowMenuEntry("Copy thread", .copyThread, image: "doc.on.doc")
         let copyID = ThreadRowMenuEntry("Copy thread ID", .copyThreadID, image: "doc.on.doc")
-        if ctx.life.isRemote { return [copyThread] + remoteMenu(ctx) + [copyID] }
+        if ctx.life.isRemote { return [copyThread] + remoteMenu(ctx) + [copyID] + remoteRemoval(ctx) }
         var entries: [ThreadRowMenuEntry] = [copyThread]
         if ctx.life.branch != nil && ctx.canStartThreadOnBranch {
             entries.append(ThreadRowMenuEntry(ThreadOrganizeCopy.newThreadOnBranch(ctx.locale), .newThreadOnBranch, image: "square.and.pencil"))
@@ -269,8 +293,7 @@ public enum ThreadRowActionResolver {
     }
 
     static func snoozeEntries(_ ctx: ThreadRowActionContext) -> [ThreadRowMenuEntry] {
-        ctx.presets.map { ThreadRowMenuEntry($0.label, .snooze(until: $0.until), subtitle: $0.whenLabel) }
-            + [ThreadRowMenuEntry("Custom…", .customSnooze)]
+        ThreadRowMenuEntry.snoozeChoices(ctx.presets) + [ThreadRowMenuEntry("Custom…", .customSnooze)]
     }
 
     private static func arrangement(_ ctx: ThreadRowActionContext, includeMoves: Bool) -> [ThreadRowMenuEntry] {
@@ -378,6 +401,17 @@ public enum ThreadRowActionResolver {
         if ctx.calls.contains(.rename) {
             entries.append(ThreadRowMenuEntry("Rename", .rename, image: "square.and.pencil"))
         }
+        if ctx.life.canMarkUnread && ctx.calls.contains(.markUnread) {
+            entries.append(ThreadRowMenuEntry("Mark unread", .markUnread, image: "envelope.badge"))
+        }
         return entries + parentEntries(ctx) + groupEntries(ctx) + autoSettleEntries(ctx)
+    }
+
+    /// Web keeps Archive and Delete on another machine's rows (`threadMenu.ts:72-76`), under their own host capability.
+    private static func remoteRemoval(_ ctx: ThreadRowActionContext) -> [ThreadRowMenuEntry] {
+        guard ctx.life.canOperate && ctx.capabilities.contains(.remoteDeleteArchive) else { return [] }
+        let archive = ThreadRowMenuEntry("Archive", .archive, image: "archivebox")
+        return ctx.calls.contains(.delete)
+            ? [archive, ThreadRowMenuEntry("Delete", .delete, image: "trash", destructive: true)] : [archive]
     }
 }

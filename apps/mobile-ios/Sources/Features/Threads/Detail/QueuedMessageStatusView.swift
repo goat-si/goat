@@ -65,6 +65,7 @@ public struct QueuedMessageWaitReasonView: View {
                     .foregroundStyle(metaColor)
                     .multilineTextAlignment(.trailing)
 
+                if entry.waitReason == .deliveryUncertain { UncertainDeliveryActionsView(onResend: onRetry) }
                 if QueuedMessagePresentation.offersRetry(for: entry.waitReason), let onRetry {
                     Button("Retry", action: onRetry)
                         .font(GoatTokens.Typography.caption.weight(.medium))

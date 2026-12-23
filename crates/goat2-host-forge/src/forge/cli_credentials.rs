@@ -148,6 +148,9 @@ impl CliCredentialProblem {
 }
 
 type Resolution = Result<CredentialSnapshot, CliCredentialProblem>;
+/// (normalized host, routed login and whether an owner or repository rule chose it): repositories
+/// with the same key read the same login.
+pub(crate) type RouteKey = (String, Option<(String, bool)>);
 pub type AccountChoicesGetter = Arc<dyn Fn() -> HashMap<String, String> + Send + Sync>;
 
 /// Reads the CLI login on demand; every call runs gh again (no token is kept between calls).
@@ -245,6 +248,22 @@ impl CliCredentials {
                     host: host.to_owned(),
                 },
             })
+    }
+
+    /// What decides which login `(host, repository)` reads now, without running `gh`.
+    pub(crate) fn route_key(
+        &self,
+        host: &str,
+        repository: Option<&str>,
+    ) -> Result<RouteKey, CliCredentialProblem> {
+        let host = normalize_host(host).ok_or(CliCredentialProblem::InvalidHost)?;
+        let route = self.effective_route(&host, repository)?.map(|matched| {
+            (
+                matched.login.to_ascii_lowercase(),
+                matched.scope != AccountRouteScope::Host,
+            )
+        });
+        Ok((host, route))
     }
 
     /// Return the configured routed GitHub login for `(host, repository)` without running `gh`.

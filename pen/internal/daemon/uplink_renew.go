@@ -32,6 +32,9 @@ const (
 	// defaultUplinkRenewTimeout bounds the wait for a renewed uplink to be taken by its relay; past it the renewal of
 	// that relay is given up and its old uplink keeps running (it redials with the current token when it drops).
 	defaultUplinkRenewTimeout = 20 * time.Second
+	// handoverWait is how long a taken renewal waits for the old uplink's 4409. The relay sends it before it answers
+	// the new uplink's first ping, but on another connection, so it may arrive a little later.
+	handoverWait = 2 * time.Second
 )
 
 func (d *Daemon) uplinkRenewGap() time.Duration {
@@ -100,7 +103,15 @@ func (d *Daemon) renewUplinksRun(run, ctx context.Context) {
 			sl.up.Redial()
 		}
 	}
-	renewed := 0
+	renewed, inBand := 0, false
+	defer func() {
+		// A member can miss a push without ever noticing: its connection stalled and recovered. Only this node knows
+		// that the push failed, so each renewal repeats it, once for all uplinks renewed in band (renewSlot sees to
+		// the others). That bounds how long a revoke signed here stays unknown to a member that is back.
+		if inBand && run.Err() == nil {
+			d.spawn(func() { d.pushBehind(run) })
+		}
+	}()
 	for _, sl := range slots {
 		if ctx.Err() != nil {
 			return
@@ -110,7 +121,9 @@ func (d *Daemon) renewUplinksRun(run, ctx context.Context) {
 		}
 		// A relay that takes in-band renewals (contract v1.21) gets the token on the live socket: no new socket, and
 		// the sessions the uplink carries go on. Others, and a renewal the relay refuses, replace the socket.
-		if d.renewInBand(ctx, sl, tok, want) {
+		renewedInBand, silent := d.renewInBand(ctx, sl, tok, want)
+		if renewedInBand {
+			inBand = true
 			continue
 		}
 		if renewed > 0 {
@@ -122,38 +135,52 @@ func (d *Daemon) renewUplinksRun(run, ctx context.Context) {
 			case <-t.C:
 			}
 		}
-		if d.renewSlot(run, sl) {
+		if d.renewSlot(run, sl, silent) {
 			renewed++
 		}
 	}
 }
 
-// inBandRenewTimeout bounds the wait for a relay's answer to an in-band renewal.
-const inBandRenewTimeout = 10 * time.Second
+// defaultInBandRenewTimeout bounds the wait for a relay's answer to an in-band renewal.
+const defaultInBandRenewTimeout = 10 * time.Second
 
-// renewInBand hands sl's relay tok on its live socket; true once the relay took it.
-func (d *Daemon) renewInBand(ctx context.Context, sl *uplinkSlot, tok string, want [32]byte) bool {
-	if !sl.up.AuthRefreshOffered() {
-		return false
+func (d *Daemon) inBandRenewTimeout() time.Duration {
+	if d.opt.UplinkInBandTimeout > 0 {
+		return d.opt.UplinkInBandTimeout
 	}
-	rctx, cancel := context.WithTimeout(ctx, inBandRenewTimeout)
+	return defaultInBandRenewTimeout
+}
+
+// renewInBand hands sl's relay tok on its live socket; renewed once the relay took it. silent reports that the relay
+// was asked and nothing came back, neither a yes nor a no: the socket may be dead.
+func (d *Daemon) renewInBand(ctx context.Context, sl *uplinkSlot, tok string, want [32]byte) (renewed, silent bool) {
+	if !sl.up.AuthRefreshOffered() {
+		return false, false
+	}
+	rctx, cancel := context.WithTimeout(ctx, d.inBandRenewTimeout())
 	defer cancel()
 	if err := sl.up.RefreshAuth(rctx, tok); err != nil {
 		if !errors.Is(err, relay.ErrAuthRefreshUnsupported) && ctx.Err() == nil {
 			d.opt.Logf("%s: in-band entitlement renewal failed (%v); renewing the uplink socket", sl.url, err)
 		}
-		return false
+		return false, !errors.Is(err, relay.ErrAuthRefreshRefused)
 	}
 	sl.setDialed(want)
 	d.opt.Logf("%s: uplink renewed in band with the refreshed entitlement", sl.url)
-	return true
+	return true, false
 }
 
 // renewSlot replaces old with a fresh uplink to the same relay once the relay took the fresh one; false when old is
 // no longer a live slot or the relay did not take the fresh uplink in time (old then keeps running).
 // It waits until the relay took the fresh uplink, UplinkRenewTimeout passed, a restart of the uplinks dropped the
 // renewal, or the daemon stopped (ctx).
-func (d *Daemon) renewSlot(ctx context.Context, old *uplinkSlot) bool {
+//
+// It also decides whom the renewal is news to. Only an old uplink that the relay reached until the end, shown by its
+// 4409, kept this node in touch with its mesh: then just the members that missed a push hear from it. A connection can
+// be dead for a minute before this node notices, and a revoke that a member could not deliver meanwhile is fetched by
+// syncing with everyone. So without the 4409, after any other end of the old uplink, and when it did not answer an
+// in-band renewal (silent), the renewal counts as a recovery.
+func (d *Daemon) renewSlot(ctx context.Context, old *uplinkSlot, silent bool) bool {
 	d.relaysMu.Lock()
 	d.upMu.Lock()
 	if d.halted != "" || d.runCtx == nil || !slices.Contains(d.slots, old) {
@@ -184,6 +211,21 @@ func (d *Daemon) renewSlot(ctx context.Context, old *uplinkSlot) bool {
 	default:
 	}
 
+	if taken && !silent && !old.lostDuringRenewal.Load() {
+		after := d.opt.HandoverAfter
+		if after == nil {
+			after = time.After
+		}
+		// Any end of the old socket ends the wait: once lost, the old uplink dials again within half a second, and the
+		// relay would replace the new one with it unless the old slot is retired by then.
+		select {
+		case <-fresh.oldEnded:
+		case <-after(handoverWait):
+		case <-fresh.dropped:
+		case <-ctx.Done():
+		}
+	}
+
 	d.relaysMu.Lock()
 	d.upMu.Lock()
 	tracked := slices.Contains(d.renewing, fresh)
@@ -195,6 +237,7 @@ func (d *Daemon) renewSlot(ctx context.Context, old *uplinkSlot) bool {
 		fresh.cancel()
 		d.noteAbandonedRenewalLocked(old.url)
 		replaced := old.replacedDuringRenewal.Load()
+		running := d.halted == ""
 		d.upMu.Unlock()
 		// The old slot's drops were held back while the renewal ran: report what it is now, under relaysMu, which
 		// orders this with the slot's own later callbacks (they no longer see the renewal).
@@ -213,6 +256,10 @@ func (d *Daemon) renewSlot(ctx context.Context, old *uplinkSlot) bool {
 		if !taken && ctx.Err() == nil {
 			d.opt.Logf("%s: the relay did not take the renewed uplink in time; keeping the current one", old.url)
 		}
+		if running && ctx.Err() == nil && !fresh.takesOver.Load() {
+			// The new uplink was up for a moment, which nobody was told, and nothing shows that the old one works.
+			d.spawn(func() { d.pushAll(d.runCtx) })
+		}
 		return false
 	}
 	old.retired.Store(true)
@@ -226,6 +273,11 @@ func (d *Daemon) renewSlot(ctx context.Context, old *uplinkSlot) bool {
 	d.relaysMu.Unlock()
 	d.writeDaemonJSON(d.now())
 	d.opt.Logf("%s: uplink renewed with the refreshed entitlement", old.url)
+	push := d.pushAll
+	if old.replacedDuringRenewal.Load() && !old.lostDuringRenewal.Load() && !silent {
+		push = d.pushBehind
+	}
+	d.spawn(func() { push(d.runCtx) })
 	return true
 }
 

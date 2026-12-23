@@ -6,6 +6,7 @@ use crate::channels::attachments::{HostAttachmentStageSink, staging_dir_for_host
 use crate::core::commands::{AgentSendError as SendErr, send_with_agent_attachments};
 use goat2_contracts::{AppEventProvider, ChatAttachment, limits::BLOB_THRESHOLD_BYTES as CAP};
 use goat2_host_channels::app_event_sink::AppEventEnvelope;
+use goat2_host_channels::slack_agent::live::SlackMessage;
 pub(crate) use goat2_host_channels::slack_bridge::conversation_of;
 use goat2_host_channels::slack_bridge::inbound_event;
 use goat2_host_channels::{slack_attachments_extract as ext, slack_oauth as oauth};
@@ -247,6 +248,7 @@ async fn go(h: &Host, rt: &Rt, tid: &ThreadId, m: Meta<'_>, ea: (&Ev, &Acc), ba:
     let addr = conversation_of(ev).1;
     let target = oauth::slack_agent_target(cid, ev, &addr);
     rt.agent.note_inbound(tid.as_str(), target.clone());
+    let since_ms = now_ms();
     let key = format!("slack:{cid}:{mk}");
     let ceil = acc.effective_runtime_mode.clone();
     let mk_in = |text, attachments| NewInput {
@@ -282,10 +284,14 @@ async fn go(h: &Host, rt: &Rt, tid: &ThreadId, m: Meta<'_>, ea: (&Ev, &Acc), ba:
     };
     match res {
         Ok(_) => {
-            if created {
-                ag::rename_session(rt, &target, ev.lease_seq, &ev.text);
-            }
-            ag::respin_status(rt, tid.as_str());
+            super::live(h, rt).follow(SlackMessage {
+                thread: tid,
+                target,
+                text: &ev.text,
+                linked: acc.linked,
+                since_ms,
+                created,
+            });
             Ok(true)
         }
         Err(SendErr::Refused(r)) if r.code == Reason::NotAllowed => {
@@ -515,10 +521,7 @@ pub(crate) async fn scan_thread(h: &Host, rt: &Rt, thread_id: &str) {
             rt.flush.notify_one();
             return;
         }
-        if let Some(started) = scan.run_started {
-            let active = started || card.as_ref().is_some_and(|c| c.active_run_id.is_some());
-            ag::run_changed(h, rt, &conv.thread_id, active);
-        }
+        rt.live.outbox_read(&tid, last);
         for req_id in &scan.resolved {
             ag::request_resolved(rt, &conv.connection_id, seq, req_id.as_str());
         }

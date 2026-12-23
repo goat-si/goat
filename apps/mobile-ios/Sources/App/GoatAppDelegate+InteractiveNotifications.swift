@@ -105,7 +105,8 @@ public enum ForegroundNotificationPolicy {
 
     public static func notificationTargetsActiveConversation(
         userInfo: [AnyHashable: Any],
-        presence: ForegroundPresenceSnapshot
+        presence: ForegroundPresenceSnapshot,
+        resolveMachine: (String) -> String = { $0 }
     ) -> Bool {
         guard presence.isVisible else { return false }
         let payload = flattenedPayload(userInfo)
@@ -138,13 +139,14 @@ public enum ForegroundNotificationPolicy {
             }
         }
 
+        candidateEnvID = candidateEnvID.map(resolveMachine)
         for activeThread in presence.activeThreadIDs {
             let activeRaw = HostScopedThreadID.rawThreadID(from: activeThread)
             let activeEnv = HostScopedThreadID.environmentID(from: activeThread) ?? presence.activeEnvironmentID
             for notifThread in candidateThreadIDs {
                 let targetRaw = HostScopedThreadID.rawThreadID(from: notifThread)
                 guard !activeRaw.isEmpty, activeRaw == targetRaw else { continue }
-                let targetEnv = HostScopedThreadID.environmentID(from: notifThread) ?? candidateEnvID
+                let targetEnv = HostScopedThreadID.environmentID(from: notifThread).map(resolveMachine) ?? candidateEnvID
                 if let activeEnv, !activeEnv.isEmpty, let targetEnv, !targetEnv.isEmpty, activeEnv != targetEnv {
                     continue
                 }
@@ -170,7 +172,8 @@ public enum ForegroundNotificationPolicy {
         identifier: String,
         userInfo: [AnyHashable: Any],
         isRemotePush: Bool,
-        presence: ForegroundPresenceSnapshot
+        presence: ForegroundPresenceSnapshot,
+        resolveMachine: (String) -> String = { $0 }
     ) -> ForegroundNotificationDisposition {
         if GoatDeepLink.isSilentNotificationDismiss(userInfo) {
             return .suppress
@@ -181,7 +184,7 @@ public enum ForegroundNotificationPolicy {
         if presence.isAppActive {
             return .suppress
         }
-        if notificationTargetsActiveConversation(userInfo: userInfo, presence: presence) {
+        if notificationTargetsActiveConversation(userInfo: userInfo, presence: presence, resolveMachine: resolveMachine) {
             return .suppress
         }
         return .showBannerAndSound
@@ -525,6 +528,10 @@ public enum InteractiveNotificationActionCoordinator {
         timeoutSeconds: TimeInterval = defaultTimeoutSeconds
     ) async -> InteractiveNotificationActionOutcome {
         guard isInteractiveAction(actionIdentifier) else { return .ignored }
+        var payload = payload
+        if let live = await LiveGoatCoreClient.resolveLiveClient(from: client) {
+            payload = payload.resolvingPushMachine(live.pairedEnvironmentID(forPushMachine:))
+        }
         let clampedTimeout = max(0.05, timeoutSeconds)
 
         if actionIdentifier == approveActionIdentifier || actionIdentifier == denyActionIdentifier {
@@ -547,7 +554,7 @@ public enum InteractiveNotificationActionCoordinator {
         guard let cleanReply = sanitizeReplyText(userText) else {
             return .rejected("Reply text is empty.")
         }
-        return await runWithTimeout(seconds: clampedTimeout) {
+        return await runWithTimeout(seconds: clampedTimeout) { [payload] in
             do {
                 if let requestID = payload.requestID {
                     try await client.answerDecision(decisionID: requestID, answer: cleanReply)

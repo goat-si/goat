@@ -40,7 +40,7 @@ private val ThreadFeedGroupedEntry.assistant: ThreadFeedMessage?
 private val ThreadFeedGroupedEntry.isCompaction: Boolean
     get() = group?.activities?.firstOrNull()?.kind == ThreadFeedItemKind.COMPACTION
 
-private fun substantiveReply(text: String): Boolean {
+internal fun isSubstantiveReply(text: String): Boolean {
     val trimmed = text.trim().trim('\uFEFF', '\u0085')
     if (trimmed.codePointCount(0, trimmed.length) >= 260) return true
     return trimmed.lineSequence().any { line ->
@@ -126,7 +126,7 @@ fun deriveRunFolds(
             val message = entry.assistant
             val retained = message != null && (message.phase == ThreadFeedAnswerPhase.FINAL_ANSWER ||
                 (message.phase == null && !message.item.isStreaming &&
-                    message.lifecycle == ThreadFeedLifecycle.COMPLETED && substantiveReply(message.item.body)))
+                    message.lifecycle == ThreadFeedLifecycle.COMPLETED && isSubstantiveReply(message.item.body)))
             val prominent = entry.group?.activities?.any {
                 it.isProminent || it.questionAnswer != null || it.kind == ThreadFeedItemKind.NOTIFICATION ||
                     it.kind == ThreadFeedItemKind.HANDOFF || it.subagent?.status?.isActive == true

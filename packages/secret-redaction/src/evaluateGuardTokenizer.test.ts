@@ -8,7 +8,7 @@ describe("cookie guard tokenizer string handling", () => {
     }
   });
 
-  it("folds quoted and template strings while retaining escapes", () => {
+  it("folds quoted and template strings and decodes escapes as V8 does", () => {
     expect(tokenizeJsForCookieGuard(String.raw`'a\x62' + "c\u0064"`).tokens).toEqual([
       { kind: "str", value: "abcd" },
     ]);
@@ -16,7 +16,7 @@ describe("cookie guard tokenizer string handling", () => {
       { kind: "str", value: "abc" },
     ]);
     expect(tokenizeJsForCookieGuard(String.raw`'a\'b'`).tokens).toEqual([
-      { kind: "str", value: String.raw`a\'b` },
+      { kind: "str", value: "a'b" },
     ]);
     expect(tokenizeJsForCookieGuard(String.raw`cook\u0069e`).tokens).toEqual([
       { kind: "ident", value: "cookie" },

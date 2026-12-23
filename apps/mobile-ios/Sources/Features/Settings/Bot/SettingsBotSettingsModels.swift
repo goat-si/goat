@@ -58,6 +58,8 @@ final class SettingsBotChannelsModel {
         case let .testPing(platform, id), let .reconnect(platform, id), let .issueLinkCode(platform, id),
              let .unlinkUser(platform, id, _), let .updateRouting(platform, id, _):
             return "connection:" + linkKey(platform: platform, connectionID: id)
+        case let .setScope(platform, id, _): return "connection:" + linkKey(platform: platform, connectionID: id)
+        case let .setToolOptIns(id, _, _, _): return "connection:" + linkKey(platform: .slack, connectionID: id)
         case let .configureByob(platform, _, _, _, _): return "configure:" + platform.rawValue
         case let .startOAuth(platform, _), let .completeOAuth(platform, _, _): return "connect:" + platform.rawValue
         case let .legacyTestPing(id), let .legacyReconnect(id), let .legacyIssueLinkCode(id),
@@ -81,7 +83,37 @@ final class SettingsBotChannelsModel {
     /// goat2-native-dev returns since its redeploy from goat2 d5287d171323 (issue #6662), so Slack and Discord follow
     /// this check alone.
     @ObservationIgnored private let acceptsScheme: @MainActor (String) -> Bool
-    var canRetry: Bool { error != nil }
+    var canRetry: Bool {
+        if case .offline = snapshot { return true }
+        return error != nil
+    }
+    /// How soon the list is read again by itself, or nil while nothing on it is about to change: a connection that is
+    /// connecting settles in seconds (TRANSITIONAL_REFRESH_MS, botChannelHostAdapter.ts), a computer comes back whenever.
+    var recheckInterval: Duration? {
+        switch snapshot {
+        case .offline, .noComputer: return .seconds(5)
+        case let .available(_, connections):
+            return connections.contains { ["connecting", "reconnecting"].contains($0.status) } ? .seconds(2) : nil
+        case let .legacySlack(.ready(_, config?)):
+            return ["connecting", "reconnecting"].contains(config.status) ? .seconds(2) : nil
+        default: return nil
+        }
+    }
+    /// Reads the list again while it is about to change. The page restarts this when the interval changes.
+    func followStatus(wait: @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) async {
+        while !Task.isCancelled, let interval = recheckInterval {
+            do { try await wait(interval) } catch { return }
+            await recheck()
+        }
+    }
+    /// A quiet read: it keeps link codes and messages, never shows a spinner, and gives way to anything the person does.
+    func recheck() async {
+        guard !busy else { return }
+        let checked = revision
+        guard let next = try? await load(), checked == revision, !busy, snapshot != next else { return }
+        snapshot = next
+        error = nil
+    }
     var showsPlatforms: Bool { if case .available = snapshot { return true }; return false }
     var platforms: [SettingsBotChannelPlatform] { SettingsBotChannelPlatform.allCases }
     var notice: String? {
@@ -202,8 +234,9 @@ final class SettingsBotChannelsModel {
         case .issueLinkCode, .legacyIssueLinkCode: "link"
         case .unlinkUser, .legacyUnlinkUser: "unlink"
         case .updateRouting: "routing"
+        case .setScope: "scope"
         case .configureByob: "byob"
-        case .legacySetToolOptIns: "tools"
+        case .setToolOptIns, .legacySetToolOptIns: "tools"
         case .startOAuth, .completeOAuth: "oauth"
         }
     }
@@ -245,6 +278,17 @@ final class SettingsBotChannelsModel {
                 }
                 completedFeedback = actionFeedback
                 feedbackByAction[key] = actionFeedback
+            case let .ping(ok, message, connection):
+                if let connection { applyPingedConnection(connection) }
+                let shown = message.map(SettingsChannelPresentation.redact)
+                guard ok else {
+                    actionError = shown ?? Self.pingUnanswered(operation)
+                    errorsByAction[key] = actionError
+                    return false
+                }
+                actionFeedback = shown
+                completedFeedback = shown
+                feedbackByAction[key] = shown
             case let .message(message):
                 actionFeedback = SettingsChannelPresentation.redact(message)
                 completedFeedback = actionFeedback
@@ -264,7 +308,7 @@ final class SettingsBotChannelsModel {
             let needsRefresh: Bool
             switch operation {
             case .configureByob: needsRefresh = true
-            case .unlinkUser, .legacyUnlinkUser, .legacySetToolOptIns, .updateRouting:
+            case .unlinkUser, .legacyUnlinkUser, .legacySetToolOptIns, .updateRouting, .setScope, .setToolOptIns:
                 if case .connection = result { needsRefresh = false } else { needsRefresh = true }
             default: needsRefresh = false
             }
@@ -296,6 +340,18 @@ final class SettingsBotChannelsModel {
         } else { connections.append(updated) }
         snapshot = .available(computer: computer, connections: connections)
     }
+    /// A ping answers with the connection alone, so the linked accounts already on screen stay.
+    private func applyPingedConnection(_ pinged: SettingsBotChannelConnection) {
+        guard case let .available(_, existing) = snapshot,
+              let shown = existing.first(where: { $0.id == pinged.id && $0.platform == pinged.platform }) else { return }
+        var updated = pinged
+        updated.linkedUsers = shown.linkedUsers
+        applyConnection(updated)
+    }
+    private static func pingUnanswered(_ operation: SettingsBotChannelOperation) -> String {
+        if case let .testPing(platform, _) = operation { return "\(platform.label) did not answer the ping." }
+        return "Slack did not answer the ping."
+    }
     func refresh(preservingSnapshotOnFailure: Bool = false) async {
         revision &+= 1
         let requestRevision = revision
@@ -309,8 +365,9 @@ final class SettingsBotChannelsModel {
         } catch {
             guard requestRevision == revision else { return }
             if !preservingSnapshotOnFailure { snapshot = nil }
-            // Keep generic refresh fallback per SettingsBotRegressionTests.channelRefreshFailureKeepsLoadedViewAndDoesNotSucceed.
-            self.error = "The action could not be completed. Try again."
+            // The computer's own words when it gave any (useMobileBotChannels.ts:137), without tokens. A save whose reload
+            // fails keeps its own general message (SettingsBotRegressionTests).
+            self.error = SettingsChannelPresentation.loadFailure(error)
         }
         loading = false
     }
@@ -389,6 +446,11 @@ final class SettingsBotConnectorsModel {
     private var busyRevision: UInt64?
     private var pendingOAuthState: String?
     private var loading = false
+    /// The paired computers and the one this page shows. Empty when the client does not tell them apart.
+    private(set) var computers: [SettingsConnectorComputer] = []
+    private(set) var selectedComputerID: String?
+    @ObservationIgnored private let computerService: (any SettingsConnectorComputersServing)?
+    var selectedComputer: SettingsConnectorComputer? { computers.first { $0.id == selectedComputerID } }
     var busy: Bool { loading || busyRevision == revision }
     init(load: @escaping @MainActor () async throws -> SettingsBotConnectorsSnapshot,
          canOpen: @escaping @MainActor (SettingsRouteName) -> Bool,
@@ -400,8 +462,10 @@ final class SettingsBotConnectorsModel {
              throw GoatCoreError.coreBindingNotAttached(operation: "performSettingsConnectorAction")
          }, openURL: @escaping @MainActor (URL) async throws -> Void = { _ in
              throw GoatCoreError.rpcFailure(message: "System browser unavailable")
-         }, acceptsScheme: @escaping @MainActor (String) -> Bool = { _ in true }) {
+         }, acceptsScheme: @escaping @MainActor (String) -> Bool = { _ in true },
+         computerService: (any SettingsConnectorComputersServing)? = nil) {
         self.load = load; self.canOpen = canOpen; self.onOpen = onOpen; self.callbackScheme = callbackScheme; self.setEnabled = setEnabled; self.performAction = perform; self.openURL = openURL
+        self.computerService = computerService
         self.acceptsScheme = acceptsScheme
     }
     /// Whether this build registers a URL scheme (P12U-02; the Settings builders pass GoatDeepLink.acceptsScheme). Hosts with goat2 #6717 accept goat2-native and
@@ -440,7 +504,11 @@ final class SettingsBotConnectorsModel {
         defer { if busyRevision == actionRevision { busyRevision = nil } }
         error = nil
         do {
-            let url = try await performAction(action)
+            let url: URL? = if let computerService, let selectedComputerID {
+                try await computerService.performConnectorAction(environmentID: selectedComputerID, action)
+            } else {
+                try await performAction(action)
+            }
             guard revision == actionRevision else { return false }
             if case .startOAuth = action {
                 guard let url, url.scheme?.lowercased() == "https", url.host != nil, url.user == nil else {
@@ -472,16 +540,40 @@ final class SettingsBotConnectorsModel {
         let requestRevision = revision
         loading = true
         do {
-            let next = try await load()
-            guard revision == requestRevision else { return }
+            guard let next = try await loadSnapshot(requestRevision), revision == requestRevision else { return }
             snapshot = next; error = nil
         } catch {
             guard revision == requestRevision else { return }
             if !preservingSnapshotOnFailure { snapshot = nil }
             // Keep generic refresh fallback per SettingsBotRegressionTests.connectorRefreshFailureKeepsLoadedViewAndDoesNotSucceed.
-            self.error = "The action could not be completed. Try again."
+            self.error = if let computer = selectedComputer, !computer.connected {
+                "\(computer.label) is offline. Connect it or choose another computer."
+            } else {
+                "The action could not be completed. Try again."
+            }
         }
         loading = false
+    }
+    /// Nil when a newer refresh took over. The first connected computer is shown until the person picks one, and a picked
+    /// one stays while it is paired, even offline.
+    private func loadSnapshot(_ requestRevision: UInt64) async throws -> SettingsBotConnectorsSnapshot? {
+        guard let computerService, let listed = try await computerService.connectorComputers() else { return try await load() }
+        guard revision == requestRevision else { return nil }
+        computers = listed
+        if selectedComputer == nil {
+            selectedComputerID = (listed.first(where: \.connected) ?? listed.first)?.id
+            snapshot = nil
+        }
+        guard let selectedComputerID else { return .noComputer }
+        return try await computerService.loadConnectors(environmentID: selectedComputerID)
+    }
+    /// Shows another computer. Its connectors replace the old ones at once, so none is shown under the wrong name.
+    func selectComputer(_ id: String) async {
+        guard id != selectedComputerID, busyRevision != revision, computers.contains(where: { $0.id == id }) else { return }
+        selectedComputerID = id
+        snapshot = nil
+        error = nil
+        await refresh()
     }
     func toggle(_ connector: SettingsBotConnector) async {
         guard !busy, connector.onboardingState != "pending_approval" else { return }
@@ -489,7 +581,11 @@ final class SettingsBotConnectorsModel {
         busyRevision = actionRevision
         defer { if busyRevision == actionRevision { busyRevision = nil } }
         do {
-            try await setEnabled(connector.id, !connector.enabled)
+            if let computerService, let selectedComputerID {
+                try await computerService.setConnectorEnabled(environmentID: selectedComputerID, id: connector.id, enabled: !connector.enabled)
+            } else {
+                try await setEnabled(connector.id, !connector.enabled)
+            }
             guard revision == actionRevision else { return }
             await refresh(preservingSnapshotOnFailure: true)
         } catch {

@@ -12,6 +12,7 @@ import si.goat.mobile.features.threads.ThreadListItemMetadata
 import si.goat.mobile.features.threads.ThreadListStatus
 import si.goat.mobile.features.threads.ThreadRunBoundary
 import si.goat.mobile.features.threads.resolveThreadChildKind
+import si.goat.mobile.features.threads.list.childThreadPreview
 import si.goat.mobile.navigation.GoatThreadRef
 
 /**
@@ -48,13 +49,16 @@ fun groupThreadAgentsEntries(entries: List<SubagentEntry>): ThreadAgentsSheetSec
 /**
  * Whether [ThreadAgentsSheet] can actually stop [entry] via `stopThreadRun` on its child thread
  * (RN `resolveSubagentStopTarget`, `threadAgentsPresentation.ts:212-259`).
- * Provider-native subagents and unresolved remote children are never shown a dead Stop button.
+ * An agent the provider runs itself is stopped through its parent (`stop_agents`), and only when the host can name its run.
+ * Unresolved remote children are never shown a dead Stop button.
  */
 fun canStopAgentSheetEntry(entry: SubagentEntry): Boolean =
-    entry.status.isActive &&
-        !entry.isProviderNative &&
-        !entry.childThreadId.isNullOrBlank() &&
-        (entry.remoteHost == null || !entry.childEnvironmentId.isNullOrBlank())
+    nativeStopTarget(entry) != null || (
+        entry.status.isActive &&
+            !entry.isProviderNative &&
+            !entry.childThreadId.isNullOrBlank() &&
+            (entry.remoteHost == null || !entry.childEnvironmentId.isNullOrBlank())
+        )
 
 /**
  * Derives the floating capsule [SubagentPillSegment] strictly matching RN
@@ -208,7 +212,7 @@ fun projectThreadAgentsSheetSections(
         } else {
             null
         }
-        val detail = summary.lastMessagePreview.takeIf { it.isNotBlank() } ?: meta?.lastError
+        val detail = childThreadPreview(summary.lastMessagePreview) ?: meta?.lastError
         val workspaceBranch = !meta?.branchName.isNullOrBlank()
         val workspaceLabel = meta?.branchName?.takeIf { it.isNotBlank() }
             ?: summary.projectName.takeIf { it.isNotBlank() }

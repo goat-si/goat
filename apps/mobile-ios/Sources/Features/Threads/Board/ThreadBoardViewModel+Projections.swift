@@ -12,7 +12,9 @@ extension ThreadBoardViewModel {
     }
 
     func commitFullSnapshot(_ incoming: ThreadBoardSnapshot) {
-        let uniquePosts = Self.deduplicateLatest(incoming.posts)
+        let uniquePosts = ThreadBoardAttention.linked(
+            Self.deduplicateLatest(incoming.posts), members: Self.deduplicateLatest(incoming.members)
+        )
         let normalizedPosts: [ThreadBoardPost]
         if Self.isSortedAscending(uniquePosts) {
             normalizedPosts = uniquePosts
@@ -52,6 +54,7 @@ extension ThreadBoardViewModel {
         channelTabs = []
         urgentEscalations = []
         actionableAttentionCount = 0
+        staleAttention = []
         filteredPosts = []
         visiblePosts = []
     }
@@ -83,6 +86,7 @@ extension ThreadBoardViewModel {
         postBySeq = bySeq
         urgentEscalations = urgentsAsc.reversed()
         actionableAttentionCount = actionable
+        staleAttention = preSortedPosts.filter(\.isStaleAttention)
 
         // Prioritize active members: needsYou -> working -> remaining active (preserving relative order).
         var needsYouMembers: [ThreadBoardMember] = []
@@ -205,7 +209,26 @@ extension ThreadBoardViewModel {
 
     // MARK: - Incremental O(1) Post Upsert
 
-    func upsertPost(_ post: ThreadBoardPost) {
+    /// Adds or replaces a post. A done post, a question or an urgent post can change what other posts of the board mean,
+    /// so those are judged again.
+    func upsertPost(_ incoming: ThreadBoardPost) {
+        var post = incoming
+        if let parent = post.replyToEventID.flatMap({ postIndexByID[$0] }) { post.replyToSeq = sortedPosts[parent].seq }
+        insertPost(post)
+        guard ThreadBoardAttention.affectsOthers(post), postIndexByID[post.id] != nil,
+              let current = snapshot ?? lastLoadedSnapshot, current.threadID == threadID else { return }
+        let linked = ThreadBoardAttention.linked(sortedPosts, members: current.members)
+        guard linked != sortedPosts else {
+            staleAttention = sortedPosts.filter(\.isStaleAttention)
+            return
+        }
+        let updated = current.with(posts: linked)
+        lastLoadedSnapshot = updated
+        if case .loaded = loadState { loadState = .loaded(updated) }
+        rebuildAllProjections(from: updated, preSortedPosts: linked)
+    }
+
+    private func insertPost(_ post: ThreadBoardPost) {
         switch loadState {
         case .idle, .failed:
             return
@@ -388,7 +411,7 @@ extension ThreadBoardViewModel {
     }
 
     static func isUnresolvedUrgent(_ post: ThreadBoardPost) -> Bool {
-        !post.isResolved && (post.isUrgent || post.kind == .urgent)
+        !post.isResolved && (post.isUrgent || post.kind == .urgent) && !post.isStaleAttention
     }
 
     static func isActionableAttention(_ post: ThreadBoardPost) -> Bool {

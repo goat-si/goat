@@ -13,7 +13,7 @@ public struct ConversationFindEntry: Identifiable, Sendable, Equatable, Hashable
 
     public init(message: ThreadMessageItem) {
         self.id = message.id
-        self.text = message.body
+        self.text = message.role == .user ? ThreadUserMessageText.plain(message.body) : message.body
     }
 }
 

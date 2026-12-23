@@ -71,6 +71,7 @@ import si.goat.mobile.features.settings.pages.providers
 import si.goat.mobile.features.settings.routeFor
 import si.goat.mobile.features.settings.pages.section
 import si.goat.mobile.features.settings.settingsHubShowsBack
+import si.goat.mobile.features.settings.visibleSnapshot
 
 /**
  * RN-parity Settings list (route Settings). Entry contract: opened from the account avatar menu (RN
@@ -81,10 +82,9 @@ import si.goat.mobile.features.settings.settingsHubShowsBack
 fun SettingsHubScreen(viewModel: SettingsSuiteViewModel, actions: SettingsActions, modifier: Modifier = Modifier) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { if (state.loadState is SettingsSuiteLoadState.Idle) viewModel.load() }
-    val connectedEnvIds = remember(state.loadState) {
-        (state.loadState as? SettingsSuiteLoadState.Loaded)
-            ?.snapshot
-            ?.environments
+    val shown = state.visibleSnapshot
+    val connectedEnvIds = remember(shown) {
+        shown?.environments
             ?.filter { it.connected }
             ?.map { it.id }
             .orEmpty()
@@ -180,8 +180,9 @@ fun SettingsHubScreen(viewModel: SettingsSuiteViewModel, actions: SettingsAction
                 SettingsScopeMenuButton(viewModel = viewModel, state = state)
             }
         }
-        when (val load = state.loadState) {
-            SettingsSuiteLoadState.Idle, SettingsSuiteLoadState.Loading -> Column(
+        val load = state.loadState
+        when {
+            shown == null && load !is SettingsSuiteLoadState.Failed -> Column(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 32.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -189,7 +190,7 @@ fun SettingsHubScreen(viewModel: SettingsSuiteViewModel, actions: SettingsAction
                 CircularProgressIndicator(color = colors.foreground, strokeWidth = 2.dp, modifier = Modifier.size(24.dp))
                 Text(stringResource(R.string.settings_suite_loading_settings), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
             }
-            is SettingsSuiteLoadState.Failed -> Column(
+            load is SettingsSuiteLoadState.Failed -> Column(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -202,7 +203,7 @@ fun SettingsHubScreen(viewModel: SettingsSuiteViewModel, actions: SettingsAction
                 ) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(stringResource(R.string.settings_suite_load_failed), style = MaterialTheme.typography.titleMedium, color = colors.danger)
-                        Text(load.message, style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
+                        Text(localizedSettingsText(load.message), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
                         Surface(
                             color = colors.card,
                             shape = RoundedCornerShape(999.dp),
@@ -218,8 +219,8 @@ fun SettingsHubScreen(viewModel: SettingsSuiteViewModel, actions: SettingsAction
                     }
                 }
             }
-            is SettingsSuiteLoadState.Loaded -> {
-                val snapshot = load.snapshot
+            shown != null -> {
+                val snapshot = shown
                 val visibility = SettingsSurface.resolve(snapshot.environments, state.effectiveScope, snapshot.hasCloudConfig, snapshot.goatConnectEnabled, snapshot.legacyPrimarySelection)
                 val computerUse = SettingsChecklist.computerUseSignal(snapshot)
                 val steps = SettingsChecklist.steps(visibility, computerUse?.platform)
@@ -237,7 +238,8 @@ fun SettingsHubScreen(viewModel: SettingsSuiteViewModel, actions: SettingsAction
                     SettingsChecklistStep.COMPUTER_USE -> SettingsChecklist.computerUseCompleted(computerUse)
                 }
                 // The checklist draws, and counts, only steps whose screen is registered (N5-303, N6-303).
-                val shownSteps = openableChecklistSteps(steps, computerUse?.id, actions)
+                // Its account and provider steps are known only after the load, so it waits rather than count too few.
+                val shownSteps = if (load is SettingsSuiteLoadState.Loaded) openableChecklistSteps(steps, computerUse?.id, actions) else emptyList()
                 var reviewOpen by remember { mutableStateOf(false) }
                 LazyColumn(
                     contentPadding = PaddingValues(start = 20.dp, top = 16.dp, end = 20.dp, bottom = 16.dp + dock.bottomClearance),
@@ -254,7 +256,7 @@ fun SettingsHubScreen(viewModel: SettingsSuiteViewModel, actions: SettingsAction
                         ) {
                             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(
-                                    text = activeClone.stage?.ifBlank { null } ?: "Cloning repository",
+                                    text = activeClone.stage?.ifBlank { null } ?: localizedSettingsText("Cloning repository"),
                                     style = MaterialTheme.typography.titleSmall,
                                     color = colors.foreground,
                                     maxLines = 1,
@@ -322,7 +324,7 @@ fun SettingsHubScreen(viewModel: SettingsSuiteViewModel, actions: SettingsAction
                                             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
                                             verticalArrangement = Arrangement.spacedBy(8.dp),
                                         ) {
-                                            Text(recoveryCopy, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+                                            Text(localizedSettingsText(recoveryCopy), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
                                             Surface(
                                                 color = colors.card,
                                                 shape = RoundedCornerShape(12.dp),
@@ -379,13 +381,13 @@ fun SettingsHubScreen(viewModel: SettingsSuiteViewModel, actions: SettingsAction
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Text(
-                                SettingsSearch.EMPTY_TITLE,
+                                localizedSettingsText(SettingsSearch.EMPTY_TITLE),
                                 style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold),
                                 color = colors.foreground,
                                 textAlign = TextAlign.Center,
                             )
                             Text(
-                                SettingsSearch.emptyDetail(state.query),
+                                localizedSettingsText(SettingsSearch.emptyDetail(state.query)),
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = colors.foregroundMuted,
                                 textAlign = TextAlign.Center,

@@ -159,6 +159,7 @@ describe("Desktop updater P1-1 & P2-2 security hardening", () => {
     await assert.rejects(() => dlAdapter.downloadUpdate(), /HTTPS/i);
     assert.deepEqual(downloadRequested, [
       "https://updates.example.com/desktop/latest.json",
+      "https://updates.example.com/files/delta-manifest-linux-x64.json",
       "https://updates.example.com/files/goat2-1.2.0.dmg",
     ]);
 

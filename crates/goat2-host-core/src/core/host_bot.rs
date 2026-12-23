@@ -31,6 +31,8 @@ pub struct BotState {
     bot_channels: Mutex<Option<Arc<UnifiedBotChannelsManager>>>,
     /// Persistent scheduled tasks (interval, fixed_time, webhook) and background ticker.
     scheduled_tasks: Arc<crate::scheduled_tasks::ScheduledTaskService>,
+    /// Who started a run, for `thread.send` and the remote cross-thread check.
+    run_origins: goat2_host_ports::core::run_origin::RunOrigins,
     /// Multi-client surface presence registry (WS UI & paired phones; 0 new Inner fields).
     presence: Arc<goat2_host_kit::presence_registry::PresenceRegistry>,
 }
@@ -53,6 +55,7 @@ impl BotState {
             slack: Mutex::new(None),
             bot_channels: Mutex::new(None),
             scheduled_tasks,
+            run_origins: Default::default(),
             presence: Arc::new(goat2_host_kit::presence_registry::PresenceRegistry::new()),
         }
     }
@@ -75,6 +78,11 @@ impl BotState {
     /// The open decision items every `subscribe_inbox` reads.
     pub fn inbox_feed(&self) -> &inbox_feed::InboxFeed {
         &self.inbox_feed
+    }
+
+    /// Who started a run, read from its thread's log.
+    pub fn run_origins(&self) -> &goat2_host_ports::core::run_origin::RunOrigins {
+        &self.run_origins
     }
 
     /// Multi-client presence registry for connected desktop/web/mobile surfaces.
@@ -180,13 +188,15 @@ impl Host {
         ) {
             Ok(mgr) => {
                 mgr.set_app_event_sink(self.scheduled_tasks().clone());
-                mgr.start(Arc::new(HostUnifiedChannelSink(Arc::downgrade(
-                    &self.inner,
-                ))));
+                mgr.start(self.channel_sink());
                 self.inner.bot.lock_bot_channels().replace(Arc::new(mgr));
             }
             Err(err) => tracing::warn!(%err, "unified bot channels did not open"),
         }
+    }
+    /// This host as channel runtimes see it. It does not keep the host open.
+    pub fn channel_sink(&self) -> Arc<dyn UnifiedChannelInboundSink> {
+        Arc::new(HostUnifiedChannelSink(Arc::downgrade(&self.inner)))
     }
     pub(crate) async fn shutdown_bot_channels(&self) {
         let taken = self.inner.bot.lock_bot_channels().take();
@@ -381,10 +391,39 @@ impl UnifiedChannelInboundSink for HostUnifiedChannelSink {
         Ok(result)
     }
     async fn is_thread_running(&self, tid: &ThreadId) -> bool {
-        self.0
-            .upgrade()
-            .and_then(|i| i.store.card(tid))
-            .is_some_and(|c| c.active_run_id.is_some())
+        self.host()
+            .is_ok_and(|h| h.runtime_of(tid).is_some_and(|rt| rt.busy))
+    }
+    async fn watch_thread_live(
+        &self,
+        tid: &ThreadId,
+    ) -> Option<tokio::sync::broadcast::Receiver<crate::api::ThreadLive>> {
+        let host = self.host().ok()?;
+        crate::bot::output_allowed(&host, tid).await.ok()?;
+        Some(host.watch(tid).0)
+    }
+    async fn watch_thread_text(
+        &self,
+        tid: &ThreadId,
+    ) -> Option<(
+        tokio::sync::broadcast::Receiver<crate::api::ThreadLive>,
+        Vec<crate::api::StreamingItem>,
+    )> {
+        let host = self.host().ok()?;
+        crate::bot::output_allowed(&host, tid).await.ok()?;
+        Some(host.watch(tid))
+    }
+    fn thread_streams(&self, tid: &ThreadId, stream: u64) -> bool {
+        self.host()
+            .is_ok_and(|h| h.live_streams(tid, &[stream]).contains(&stream))
+    }
+    fn active_run(&self, tid: &ThreadId) -> Option<String> {
+        let card = self.host().ok()?.store().card(tid)?;
+        Some(card.active_run_id?.as_str().to_owned())
+    }
+    fn live_output_allowed(&self, tid: &ThreadId) -> bool {
+        self.host()
+            .is_ok_and(|h| crate::bot::output_still_valid(&h, tid).is_ok())
     }
     async fn interrupt_thread(
         &self,
@@ -469,8 +508,15 @@ mod bot_channel_sink_tests {
         host.shutdown().await;
     }
     async fn open_host(dir: &std::path::Path) -> Host {
-        let (store, _) = crate::store::LaneAStore::open(dir).unwrap();
         let engine = Arc::new(crate::engine::fake::FakeEngine::new(Default::default()));
+        open_host_with(dir, engine).await
+    }
+
+    async fn open_host_with(
+        dir: &std::path::Path,
+        engine: Arc<crate::engine::fake::FakeEngine>,
+    ) -> Host {
+        let (store, _) = crate::store::LaneAStore::open(dir).unwrap();
         let host = Host::open(
             HostOptions::new(dir.to_path_buf(), 1, "t".into(), "/tmp".into()),
             Arc::new(store),
@@ -617,6 +663,58 @@ mod bot_channel_sink_tests {
         assert_eq!(entries.iter().filter(|l| matches!(&l.event, LogEvent::InputAccepted(i) if i.client_request_id == msg.client_request_id)).count(), 1);
         msg.text = "changed".into();
         assert!(sink.deliver_inbound(msg).await.is_err());
+        host.shutdown().await;
+    }
+
+    /// A channel's live progress: the run's events arrive while it is busy, and nothing may be shown once the
+    /// Hub freezes this machine's writes.
+    #[tokio::test]
+    async fn a_channel_run_is_busy_and_watched_until_it_ends_or_output_is_frozen() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Arc::new(crate::engine::fake::FakeEngine::new(
+            crate::engine::fake::FakeScript {
+                auto_finish: false,
+                ..Default::default()
+            },
+        ));
+        let host = open_host_with(dir.path(), engine.clone()).await;
+        let sink = HostUnifiedChannelSink(Arc::downgrade(&host.inner));
+        let msg = inbound(ChannelPlatform::Telegram, "thr_telegram_conv_live", "go");
+        let tid = sink.deliver_inbound(msg).await.unwrap();
+        assert!(sink.is_thread_running(&tid).await);
+        let mut live = sink.watch_thread_live(&tid).await.expect("watched");
+        assert!(sink.live_output_allowed(&tid));
+        let within = std::time::Duration::from_secs(10);
+        let finish = async {
+            while engine.active_turn(&tid).is_none() || !engine.finish_turn(&tid, "Done.") {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            loop {
+                if let crate::api::ThreadLive::Line(line) = live.recv().await.unwrap()
+                    && matches!(line.event, LogEvent::RunFinished(_))
+                {
+                    return;
+                }
+            }
+        };
+        tokio::time::timeout(within, finish)
+            .await
+            .expect("run.finished");
+        let idle = async {
+            while sink.is_thread_running(&tid).await {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(within, idle).await.expect("idle");
+
+        let (_, streaming) = sink.watch_thread_text(&tid).await.expect("the live text");
+        assert!(streaming.is_empty() && !sink.thread_streams(&tid, 1));
+        assert_eq!(sink.active_run(&tid), None);
+
+        let _still_draining = host.bot_admission().freeze(dir.path());
+        assert!(!sink.live_output_allowed(&tid));
+        assert!(sink.watch_thread_live(&tid).await.is_none());
+        assert!(sink.watch_thread_text(&tid).await.is_none());
         host.shutdown().await;
     }
 

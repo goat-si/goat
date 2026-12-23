@@ -8,6 +8,7 @@ import type {
   ProactiveLevel,
   ProactiveSourceKind,
   ProactiveStatusSnapshot,
+  QuietHoursSettings,
 } from "@goat2/contracts-rs";
 import { computeProactiveSnoozeUntilMs, DEFAULT_PROACTIVE_BOT_SETTINGS } from "@goat2/client";
 import { useClient, useHostContext, useHostSelector } from "../../host/HostProvider.tsx";
@@ -19,7 +20,11 @@ import {
   parseCsvTokens,
   proactiveOutcomeLabelKey,
   runProactiveAction,
+  PROACTIVE_SETTINGS_ANCHOR,
+  updateProactiveSettings,
+  type ProactiveSettingsChange,
 } from "../../bot-home/proactiveClient.ts";
+import { ProactiveStatusHeader } from "./ProactiveStatusHeader.tsx";
 import { BotCard, InlineError } from "./ui.tsx";
 
 export interface ProactiveBotCardProps {
@@ -59,6 +64,9 @@ export function ProactiveBotCard({ editable }: ProactiveBotCardProps): ReactNode
   const liveStatus = useHostSelector((s) => s.state.proactiveStatus, Object.is);
 
   const [settings, setSettings] = useState<ProactiveBotSettings>(DEFAULT_PROACTIVE_BOT_SETTINGS);
+  // Controls stay disabled until the host's own settings arrive, so the card never offers to change a guess.
+  const [loaded, setLoaded] = useState(false);
+  const [quietHours, setQuietHours] = useState<QuietHoursSettings | undefined>(undefined);
   const [status, setStatus] = useState<ProactiveStatusSnapshot | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -85,6 +93,8 @@ export function ProactiveBotCard({ editable }: ProactiveBotCardProps): ReactNode
       if (!next) return;
       const normalized = normalizeProactiveSettings(next.proactiveBot);
       setSettings(normalized);
+      setLoaded(true);
+      setQuietHours(next.notifications?.quietHours);
       setTimezoneDraft(normalized.timezone ?? "");
       setCooldownDraft(String(normalized.nudgeCooldownMinutes));
       setSlackChannelsDraft(normalized.sources.slackChannelIds.join(", "));
@@ -93,7 +103,25 @@ export function ProactiveBotCard({ editable }: ProactiveBotCardProps): ReactNode
     return stop;
   }, [client]);
 
-  // oxlint-disable-next-line goat/react-effect-budget -- Load initial ProactiveStatusSnapshot (including write-only Discord token configured state) on open connection.
+  // The newest answer wins, whether it came from the live cards feed or from a command.
+  const [seenLive, setSeenLive] = useState(liveStatus);
+  if (liveStatus !== seenLive) {
+    setSeenLive(liveStatus);
+    if (liveStatus) setStatus(liveStatus);
+  }
+  // Pausing, turning off and rescheduling move the next briefing, so those settings read the status again.
+  const scheduleKey = JSON.stringify([
+    settings.enabled,
+    settings.paused,
+    settings.pausedUntilMs,
+    settings.proactivityLevel,
+    settings.morningBriefingEnabled,
+    settings.morningBriefingTime,
+    settings.morningBriefingWeekdays,
+    settings.timezone,
+  ]);
+
+  // oxlint-disable-next-line goat/react-effect-budget -- Load the ProactiveStatusSnapshot (including write-only Discord token configured state) on open connection and after schedule changes.
   useEffect(() => {
     if (connection !== "open") return;
     let active = true;
@@ -107,32 +135,30 @@ export function ProactiveBotCard({ editable }: ProactiveBotCardProps): ReactNode
     return () => {
       active = false;
     };
-  }, [client, connection]);
+  }, [client, connection, scheduleKey]);
 
-  const effectiveStatus = liveStatus ?? status;
-  const disabled = !editable || saving;
+  const effectiveStatus = status ?? liveStatus ?? null;
+  const locked = !editable || saving || !loaded;
+  // Off means off: everything under the master switch is disabled, not only dimmed.
+  const disabled = locked || !settings.enabled;
+  // Native fields keep their full ink when disabled, so they are dimmed like the buttons beside them.
+  const inputStyle = { ...compactInputStyle, opacity: disabled ? 0.5 : 1 };
   const nowMs = now().getTime();
   const isPausedUntil =
     settings.pausedUntilMs !== undefined && settings.pausedUntilMs > nowMs;
   const isPaused = settings.paused || isPausedUntil;
 
-  const commitSettings = async (next: ProactiveBotSettings) => {
-    if (!editable || saving) return;
+  const commitSettings = async (change: ProactiveSettingsChange) => {
+    if (locked) return;
     setSaving(true);
     setError(null);
     const previous = settings;
-    setSettings(next);
-    try {
-      const res = await client.updateSettings({ proactiveBot: next });
-      setSaving(false);
-      if (!res.ok) {
-        setSettings(previous);
-        setError(res.error?.message ?? tr("settings.bot.commandFailed"));
-      }
-    } catch (err: unknown) {
-      setSaving(false);
+    setSettings(change(previous));
+    const res = await updateProactiveSettings(client, change);
+    setSaving(false);
+    if (!res.ok) {
       setSettings(previous);
-      setError(err instanceof Error ? err.message : tr("settings.bot.commandFailed"));
+      setError(res.errorMessage ?? tr("botHome.proactive.saveFailed"));
     }
   };
 
@@ -169,55 +195,49 @@ export function ProactiveBotCard({ editable }: ProactiveBotCardProps): ReactNode
   };
 
   const toggleWeekday = (day: number) => {
-    const exists = settings.morningBriefingWeekdays.includes(day);
-    const nextDays = exists
-      ? settings.morningBriefingWeekdays.filter((d) => d !== day)
-      : [...settings.morningBriefingWeekdays, day].sort((a, b) => a - b);
-    void commitSettings({ ...settings, morningBriefingWeekdays: nextDays });
+    const add = !settings.morningBriefingWeekdays.includes(day);
+    void commitSettings((latest) => ({
+      ...latest,
+      morningBriefingWeekdays: add
+        ? [...new Set([...latest.morningBriefingWeekdays, day])].sort((a, b) => a - b)
+        : latest.morningBriefingWeekdays.filter((d) => d !== day),
+    }));
   };
 
   const handleSaveTimezone = () => {
     const trimmed = timezoneDraft.trim();
-    const { timezone: _old, ...rest } = settings;
-    void commitSettings(trimmed.length > 0 ? { ...rest, timezone: trimmed } : rest);
+    if (trimmed === (settings.timezone ?? "")) return;
+    void commitSettings(({ timezone: _old, ...rest }) => (trimmed.length > 0 ? { ...rest, timezone: trimmed } : rest));
   };
 
   const handleSaveCooldown = () => {
     const parsed = Number.parseInt(cooldownDraft, 10);
     const clamped = Number.isFinite(parsed) ? Math.min(1440, Math.max(5, parsed)) : 30;
     setCooldownDraft(String(clamped));
-    void commitSettings({ ...settings, nudgeCooldownMinutes: clamped });
+    void commitSettings((latest) => ({ ...latest, nudgeCooldownMinutes: clamped }));
   };
 
   const handlePauseFor = (preset: "1h" | "4h") => {
     const until = computeProactiveSnoozeUntilMs(now().getTime(), preset);
-    void commitSettings({ ...settings, paused: false, pausedUntilMs: until });
+    void commitSettings((latest) => ({ ...latest, paused: false, pausedUntilMs: until }));
   };
 
   const handlePauseIndefinitely = () => {
-    const { pausedUntilMs: _old, ...rest } = settings;
-    void commitSettings({ ...rest, paused: true });
+    void commitSettings(({ pausedUntilMs: _old, ...rest }) => ({ ...rest, paused: true }));
   };
 
   const handleResume = () => {
-    const { pausedUntilMs: _old, ...rest } = settings;
-    void commitSettings({ ...rest, paused: false });
+    void commitSettings(({ pausedUntilMs: _old, ...rest }) => ({ ...rest, paused: false }));
   };
 
   const handleSaveSlackChannels = () => {
     const idsList = parseCsvTokens(slackChannelsDraft);
-    void commitSettings({
-      ...settings,
-      sources: { ...settings.sources, slackChannelIds: idsList },
-    });
+    void commitSettings((latest) => ({ ...latest, sources: { ...latest.sources, slackChannelIds: idsList } }));
   };
 
   const handleSaveDiscordChannels = () => {
     const idsList = parseCsvTokens(discordChannelsDraft);
-    void commitSettings({
-      ...settings,
-      sources: { ...settings.sources, discordChannelIds: idsList },
-    });
+    void commitSettings((latest) => ({ ...latest, sources: { ...latest.sources, discordChannelIds: idsList } }));
   };
 
   const handleDiscordTokenAction = async (token: string | undefined) => {
@@ -305,7 +325,7 @@ export function ProactiveBotCard({ editable }: ProactiveBotCardProps): ReactNode
     setRunMessage(null);
     setError(null);
     try {
-      const res = await runProactiveAction(client, { action: "run_now" });
+      const res = await runProactiveAction(client, { action: "run_now", forceIncludeRecent: true });
       setRunBusy(false);
       if (!res.ok) {
         setError(res.errorMessage ?? tr("settings.bot.commandFailed"));
@@ -347,9 +367,17 @@ export function ProactiveBotCard({ editable }: ProactiveBotCardProps): ReactNode
       title={tr("settings.bot.proactive.title")}
       description={tr("settings.bot.proactive.description")}
       data="proactive"
+      id={PROACTIVE_SETTINGS_ANCHOR}
       busy={saving || runBusy || tokenBusy}
     >
-      {/* Master Opt-In */}
+      {/* The chat is the main way to control this. The card below is the secondary place. */}
+      <span data-proactive-talk-note="" style={{ color: "var(--fg-muted)", fontSize: 12, lineHeight: "17px" }}>
+        {tr("settings.bot.proactive.talkNote")}
+      </span>
+
+      <ProactiveStatusHeader settings={settings} status={effectiveStatus} quietHours={quietHours} nowMs={nowMs} />
+
+      {/* Master switch */}
       <div
         style={{
           alignItems: "center",
@@ -368,10 +396,10 @@ export function ProactiveBotCard({ editable }: ProactiveBotCardProps): ReactNode
         </div>
         <Toggle
           on={settings.enabled}
-          disabled={disabled}
+          disabled={locked}
           label={tr("settings.bot.proactive.enableTitle")}
           onChange={(next) => {
-            void commitSettings({ ...settings, enabled: next });
+            void commitSettings((latest) => ({ ...latest, enabled: next }));
           }}
         />
       </div>
@@ -397,7 +425,7 @@ export function ProactiveBotCard({ editable }: ProactiveBotCardProps): ReactNode
                 aria-checked={active}
                 data-proactive-level={level}
                 disabled={disabled}
-                onClick={() => void commitSettings({ ...settings, proactivityLevel: level })}
+                onClick={() => void commitSettings((latest) => ({ ...latest, proactivityLevel: level }))}
                 style={{
                   appearance: "none",
                   backgroundColor: active ? "var(--fg-primary)" : "var(--surface-well)",
@@ -438,7 +466,7 @@ export function ProactiveBotCard({ editable }: ProactiveBotCardProps): ReactNode
             on={settings.morningBriefingEnabled}
             disabled={disabled}
             label={tr("settings.bot.proactive.morningTitle")}
-            onChange={(next) => void commitSettings({ ...settings, morningBriefingEnabled: next })}
+            onChange={(next) => void commitSettings((latest) => ({ ...latest, morningBriefingEnabled: next }))}
           />
         </div>
 
@@ -453,12 +481,14 @@ export function ProactiveBotCard({ editable }: ProactiveBotCardProps): ReactNode
             id={ids + "-time"}
             type="time"
             data-proactive-time-input=""
+            aria-describedby={settings.morningBriefingTime === DEFAULT_PROACTIVE_BOT_SETTINGS.morningBriefingTime ? ids + "-time-note" : undefined}
             value={settings.morningBriefingTime}
             disabled={disabled}
-            onChange={(e) =>
-              void commitSettings({ ...settings, morningBriefingTime: e.currentTarget.value })
-            }
-            style={{ ...compactInputStyle, fontVariantNumeric: "tabular-nums", width: 112 }}
+            onChange={(e) => {
+              const value = e.currentTarget.value;
+              void commitSettings((latest) => ({ ...latest, morningBriefingTime: value }));
+            }}
+            style={{ ...inputStyle, fontVariantNumeric: "tabular-nums", width: 112 }}
           />
 
           <label
@@ -476,9 +506,16 @@ export function ProactiveBotCard({ editable }: ProactiveBotCardProps): ReactNode
             disabled={disabled}
             onChange={(e) => setTimezoneDraft(e.currentTarget.value)}
             onBlur={handleSaveTimezone}
-            style={{ ...compactInputStyle, width: 168 }}
+            style={{ ...inputStyle, width: 168 }}
           />
         </div>
+
+        {/* The host spreads the untouched default over 15 minutes; a time the person picked is kept. */}
+        {settings.morningBriefingTime === DEFAULT_PROACTIVE_BOT_SETTINGS.morningBriefingTime ? (
+          <span id={ids + "-time-note"} data-proactive-time-note="" style={{ color: "var(--fg-muted)", fontSize: 12, lineHeight: "17px" }}>
+            {tr("settings.bot.proactive.timeDefaultNote")}
+          </span>
+        ) : null}
 
         <div style={{ alignItems: "center", display: "flex", flexWrap: "wrap", gap: 6 }}>
           {WEEKDAYS.map((day) => {
@@ -533,7 +570,7 @@ export function ProactiveBotCard({ editable }: ProactiveBotCardProps): ReactNode
             disabled={disabled}
             label={tr("settings.bot.proactive.nudgesTitle")}
             onChange={(next) =>
-              void commitSettings({ ...settings, contextualNudgesEnabled: next })
+              void commitSettings((latest) => ({ ...latest, contextualNudgesEnabled: next }))
             }
           />
         </div>
@@ -554,7 +591,7 @@ export function ProactiveBotCard({ editable }: ProactiveBotCardProps): ReactNode
             disabled={disabled}
             onChange={(e) => setCooldownDraft(e.currentTarget.value)}
             onBlur={handleSaveCooldown}
-            style={{ ...compactInputStyle, fontVariantNumeric: "tabular-nums", width: 88 }}
+            style={{ ...inputStyle, fontVariantNumeric: "tabular-nums", width: 88 }}
           />
         </div>
       </div>
@@ -611,10 +648,7 @@ export function ProactiveBotCard({ editable }: ProactiveBotCardProps): ReactNode
             disabled={disabled}
             label={tr("settings.bot.proactive.sourceThreads")}
             onChange={(next) =>
-              void commitSettings({
-                ...settings,
-                sources: { ...settings.sources, threadsEnabled: next },
-              })
+              void commitSettings((latest) => ({ ...latest, sources: { ...latest.sources, threadsEnabled: next } }))
             }
           />
         </div>
@@ -628,10 +662,7 @@ export function ProactiveBotCard({ editable }: ProactiveBotCardProps): ReactNode
             disabled={disabled}
             label={tr("settings.bot.proactive.sourceGithub")}
             onChange={(next) =>
-              void commitSettings({
-                ...settings,
-                sources: { ...settings.sources, githubEnabled: next },
-              })
+              void commitSettings((latest) => ({ ...latest, sources: { ...latest.sources, githubEnabled: next } }))
             }
           />
         </div>
@@ -646,10 +677,7 @@ export function ProactiveBotCard({ editable }: ProactiveBotCardProps): ReactNode
               disabled={disabled}
               label={tr("settings.bot.proactive.sourceSlack")}
               onChange={(next) =>
-                void commitSettings({
-                  ...settings,
-                  sources: { ...settings.sources, slackEnabled: next },
-                })
+                void commitSettings((latest) => ({ ...latest, sources: { ...latest.sources, slackEnabled: next } }))
               }
             />
           </div>
@@ -662,7 +690,7 @@ export function ProactiveBotCard({ editable }: ProactiveBotCardProps): ReactNode
               placeholder={tr("settings.bot.proactive.slackChannelsPlaceholder")}
               disabled={disabled}
               onChange={(e) => setSlackChannelsDraft(e.currentTarget.value)}
-              style={{ ...compactInputStyle, flex: "1 1 220px", minWidth: 0 }}
+              style={{ ...inputStyle, flex: "1 1 220px", minWidth: 0 }}
             />
             <Button disabled={disabled} onClick={handleSaveSlackChannels}>
               {tr("settings.bot.save")}
@@ -680,10 +708,7 @@ export function ProactiveBotCard({ editable }: ProactiveBotCardProps): ReactNode
               disabled={disabled}
               label={tr("settings.bot.proactive.sourceDiscord")}
               onChange={(next) =>
-                void commitSettings({
-                  ...settings,
-                  sources: { ...settings.sources, discordEnabled: next },
-                })
+                void commitSettings((latest) => ({ ...latest, sources: { ...latest.sources, discordEnabled: next } }))
               }
             />
           </div>
@@ -696,7 +721,7 @@ export function ProactiveBotCard({ editable }: ProactiveBotCardProps): ReactNode
               placeholder={tr("settings.bot.proactive.discordChannelsPlaceholder")}
               disabled={disabled}
               onChange={(e) => setDiscordChannelsDraft(e.currentTarget.value)}
-              style={{ ...compactInputStyle, flex: "1 1 220px", minWidth: 0 }}
+              style={{ ...inputStyle, flex: "1 1 220px", minWidth: 0 }}
             />
             <Button disabled={disabled} onClick={handleSaveDiscordChannels}>
               {tr("settings.bot.save")}
@@ -728,19 +753,19 @@ export function ProactiveBotCard({ editable }: ProactiveBotCardProps): ReactNode
                 data-proactive-discord-token-input=""
                 value={discordTokenDraft}
                 placeholder={tr("settings.bot.proactive.discordTokenPlaceholder")}
-                disabled={!editable || tokenBusy}
+                disabled={!editable || !settings.enabled || tokenBusy}
                 onChange={(e) => setDiscordTokenDraft(e.currentTarget.value)}
-                style={{ ...compactInputStyle, flex: "1 1 200px", minWidth: 0 }}
+                style={{ ...inputStyle, flex: "1 1 200px", minWidth: 0 }}
               />
               <Button
-                disabled={!editable || tokenBusy || discordTokenDraft.trim().length === 0}
+                disabled={!editable || !settings.enabled || tokenBusy || discordTokenDraft.trim().length === 0}
                 onClick={() => void handleDiscordTokenAction(discordTokenDraft.trim())}
               >
                 {tr("settings.bot.proactive.saveToken")}
               </Button>
               {discordConfigured ? (
                 <Button
-                  disabled={!editable || tokenBusy}
+                  disabled={!editable || !settings.enabled || tokenBusy}
                   onClick={() => void handleDiscordTokenAction(undefined)}
                 >
                   {tr("settings.bot.proactive.clearToken")}
@@ -813,7 +838,7 @@ export function ProactiveBotCard({ editable }: ProactiveBotCardProps): ReactNode
       {/* Manual Run & Recent Activity Log */}
       <div style={rowDividerStyle}>
         <div style={{ alignItems: "center", display: "flex", flexWrap: "wrap", gap: 8 }}>
-          <Button primary disabled={!editable || runBusy} onClick={() => void handleRunNow()}>
+          <Button primary disabled={disabled || runBusy} onClick={() => void handleRunNow()}>
             {runBusy ? tr("botHome.proactive.running") : tr("botHome.proactive.runNow")}
           </Button>
           <Button disabled={connection !== "open"} onClick={handleToggleAudit}>

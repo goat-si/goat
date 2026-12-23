@@ -2,21 +2,7 @@ import { describe, expect, it } from "vitest";
 import { handleFetch, handleScheduled } from "./index.ts";
 import { syncRevocationFeed } from "./revocation.ts";
 import { WS_CLOSE_REVOKED, WS_CLOSE_STALE_REVOCATION } from "./types.ts";
-import { createBridgeTestContext, signEntitlementJws } from "./testing/harness.ts";
-
-async function waitForCondition(predicate: () => boolean, maxTicks = 200): Promise<void> {
-  const globalTimers = globalThis as { readonly setImmediate?: (cb: () => void) => unknown };
-  for (let i = 0; i < maxTicks; i += 1) {
-    if (predicate()) return;
-    await new Promise<void>((resolve) => {
-      if (typeof globalTimers.setImmediate === "function") {
-        globalTimers.setImmediate(resolve);
-      } else {
-        queueMicrotask(resolve);
-      }
-    });
-  }
-}
+import { createBridgeTestContext, signEntitlementJws, waitForCondition } from "./testing/harness.ts";
 
 describe("Pen Ed25519 JWS auth & mandatory fail-closed revocation gate", () => {
   it("accepts valid Ed25519 host/uplink JWS across uplink scopes and refreshes unknown kid", async () => {

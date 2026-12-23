@@ -27,6 +27,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -37,6 +38,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.util.Locale
+import si.goat.mobile.R
 import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
@@ -60,6 +62,8 @@ internal fun BotWorkStallAndApiUi(
     onWaitStall: (StalledBotWorkItem) -> Unit,
     onStopStall: (StalledBotWorkItem) -> Unit,
     modifier: Modifier = Modifier,
+    canStop: Boolean = true,
+    onOpenTask: ((StalledBotWorkItem) -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
     val ko = rememberBotWorkKorean()
@@ -114,7 +118,8 @@ internal fun BotWorkStallAndApiUi(
                             busy = item.workerThreadId in state.busyThreadIds,
                             ko = ko,
                             onWait = { onWaitStall(item) },
-                            onStop = { confirmStopItem = item },
+                            onStop = { confirmStopItem = item }.takeIf { canStop },
+                            onOpen = onOpenTask?.let { open -> { open(item) } },
                         )
                     }
                 }
@@ -217,6 +222,8 @@ internal fun BotStallDock(
     onWaitStall: (StalledBotWorkItem) -> Unit,
     onStopStall: (StalledBotWorkItem) -> Unit,
     modifier: Modifier = Modifier,
+    canStop: Boolean = true,
+    onOpenTask: ((StalledBotWorkItem) -> Unit)? = null,
 ) {
     val stalls = state.stalledItems.filter { !it.runId.isNullOrBlank() }
     if (stalls.isEmpty()) return
@@ -242,7 +249,8 @@ internal fun BotStallDock(
                     busy = item.workerThreadId in state.busyThreadIds,
                     ko = ko,
                     onWait = { onWaitStall(item) },
-                    onStop = { confirmStopItem = item },
+                    onStop = { confirmStopItem = item }.takeIf { canStop },
+                    onOpen = onOpenTask?.let { open -> { open(item) } },
                 )
             }
             state.actionError?.let { Text(text = it, style = MaterialTheme.typography.bodySmall, color = colors.danger) }
@@ -268,7 +276,8 @@ private fun StalledWorkRow(
     busy: Boolean,
     ko: Boolean,
     onWait: () -> Unit,
-    onStop: () -> Unit,
+    onStop: (() -> Unit)?,
+    onOpen: (() -> Unit)?,
 ) {
     val colors = GoatTheme.colors
     val hasRunId = !item.runId.isNullOrBlank()
@@ -313,14 +322,25 @@ private fun StalledWorkRow(
                 enabled = !busy && hasRunId,
                 onClick = onWait,
             )
-            AutomationPillButton(
-                label = if (ko) "작업 중지" else "Stop run",
-                accessibilityLabel = "${if (ko) "작업 중지" else "Stop run"}, ${item.title}",
-                modifier = pillMinTouch,
-                destructive = true,
-                enabled = !busy && hasRunId,
-                onClick = onStop,
-            )
+            // A host without work_stall_stop could end a newer run, so its stall opens the task instead (BotStallDock.tsx).
+            if (onStop != null) {
+                AutomationPillButton(
+                    label = if (ko) "작업 중지" else "Stop run",
+                    accessibilityLabel = "${if (ko) "작업 중지" else "Stop run"}, ${item.title}",
+                    modifier = pillMinTouch,
+                    destructive = true,
+                    enabled = !busy && hasRunId,
+                    onClick = onStop,
+                )
+            } else if (onOpen != null) {
+                val openTask = stringResource(R.string.b22_bot_open_task)
+                AutomationPillButton(
+                    label = openTask,
+                    accessibilityLabel = "$openTask, ${item.title}",
+                    modifier = pillMinTouch,
+                    onClick = onOpen,
+                )
+            }
         }
     }
 }

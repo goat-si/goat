@@ -661,6 +661,7 @@ async fn session(
                 dispatch_delivery(
                     delivery,
                     &access,
+                    pen_links.as_deref(),
                     &mesh.phones,
                     &temp_web_sessions,
                     &pairings,

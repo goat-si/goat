@@ -1,4 +1,7 @@
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use goat2_contracts::sealed_push::{
+    SEALED_PUSH_TTL_SEC, SealedPushEnvelope, sealed_notify_message,
+};
 use ring::{
     digest,
     rand::{SecureRandom, SystemRandom},
@@ -215,9 +218,12 @@ pub fn build_notify(
             ts_ms,
         },
         &NotifyRouting::default(),
+        None,
     )
 }
 
+/// Signs a notify for the named devices, or for every device of the account without them. Routing ids that are not
+/// opaque are left out; without any the older pen-push/1 domain is signed.
 pub fn build_notify_with_routing(
     signer: &impl PushSigner,
     account_id: &str,
@@ -225,7 +231,9 @@ pub fn build_notify_with_routing(
     event_id: &str,
     opts: NotifyOptions,
     routing: &NotifyRouting,
+    targets: Option<Vec<String>>,
 ) -> NotifyBody {
+    let named = targets.as_deref().unwrap_or_default();
     let clean = NotifyRouting {
         thread_id: sanitize_opaque_id(routing.thread_id.as_deref()),
         bot_id: sanitize_opaque_id(routing.bot_id.as_deref()),
@@ -234,13 +242,13 @@ pub fn build_notify_with_routing(
     let has_routing =
         clean.thread_id.is_some() || clean.bot_id.is_some() || clean.environment_id.is_some();
     let msg = if has_routing {
-        notify_message_v2(account_id, event_id, kind.as_str(), &[], opts, &clean)
+        notify_message_v2(account_id, event_id, kind.as_str(), named, opts, &clean)
     } else {
         notify_message(
             account_id,
             event_id,
             kind.as_str(),
-            &[],
+            named,
             opts.ttl_sec,
             opts.badge_hint,
             opts.ts_ms,
@@ -250,12 +258,64 @@ pub fn build_notify_with_routing(
         account_id: account_id.into(),
         event_id: event_id.into(),
         kind: kind.as_str().into(),
-        target_device_ids: None,
+        target_device_ids: targets,
         ttl_sec: opts.ttl_sec,
         badge_hint: opts.badge_hint,
         thread_id: clean.thread_id,
         bot_id: clean.bot_id,
         environment_id: clean.environment_id,
+        ts_ms: opts.ts_ms,
+        pub_key: URL_SAFE_NO_PAD.encode(signer.public_key()),
+        signature: URL_SAFE_NO_PAD.encode(signer.sign(&msg)),
+    }
+}
+
+/// The body of a sealed notify. It names no kind, thread, bot or environment: the relay learns the devices and carries
+/// their envelopes. Without envelopes it only asks which of the account's devices have none.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SealedNotifyBody {
+    pub account_id: String,
+    pub event_id: String,
+    pub sealed_envelopes: Vec<SealedPushEnvelope>,
+    /// Devices the relay leaves out of its answer: the host will not ring them with routing ids.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub withheld_device_ids: Vec<String>,
+    pub ttl_sec: u32,
+    /// Only with clears: the icon badge iOS sets without waking the app.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub badge_hint: Option<u32>,
+    pub ts_ms: i64,
+    pub pub_key: String,
+    pub signature: String,
+}
+
+/// Signs a sealed notify under pen-push/3.
+pub fn build_sealed_notify(
+    signer: &impl PushSigner,
+    account_id: &str,
+    event_id: &str,
+    opts: NotifyOptions,
+    withheld_device_ids: Vec<String>,
+    sealed_envelopes: Vec<SealedPushEnvelope>,
+) -> SealedNotifyBody {
+    let ttl_sec = opts.ttl_sec.unwrap_or(SEALED_PUSH_TTL_SEC);
+    let msg = sealed_notify_message(
+        account_id,
+        event_id,
+        ttl_sec,
+        opts.badge_hint,
+        opts.ts_ms,
+        &withheld_device_ids,
+        &sealed_envelopes,
+    );
+    SealedNotifyBody {
+        account_id: account_id.into(),
+        event_id: event_id.into(),
+        sealed_envelopes,
+        withheld_device_ids,
+        ttl_sec,
+        badge_hint: opts.badge_hint,
         ts_ms: opts.ts_ms,
         pub_key: URL_SAFE_NO_PAD.encode(signer.public_key()),
         signature: URL_SAFE_NO_PAD.encode(signer.sign(&msg)),
@@ -385,7 +445,8 @@ mod tests {
             badge_hint: Some(3),
             ts_ms: 10,
         };
-        let body = build_notify_with_routing(&signer, "a", PushKind::NeedsYou, "e", opts, &routing);
+        let body =
+            build_notify_with_routing(&signer, "a", PushKind::NeedsYou, "e", opts, &routing, None);
         assert_eq!(body.thread_id.as_deref(), Some("thr_123"));
         assert_eq!(body.bot_id, None);
         assert_eq!(body.environment_id.as_deref(), Some(expected_env.as_str()));
@@ -425,6 +486,7 @@ mod tests {
                 ts_ms: 11,
             },
             &invalid,
+            None,
         );
         assert!(fallback.thread_id.is_none());
         assert!(fallback.bot_id.is_none());

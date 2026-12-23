@@ -247,6 +247,12 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 remote_worktree_scripts: bool,
+                /// This host forwards `rewind_branch`, `switch_branch`, `checkpoint_restore` and `checkpoint_redo` naming
+                /// another machine to that machine (`ui_thread_control.branch/1`). Omitted when false; an older
+                /// host refuses the machine, so a client never sends these frames for a remote thread.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                remote_conversation_branching: bool,
                 /// This host accepts `background` on `run_storage_cleanup` and
                 /// `respond_worktree_cleanup_preview` and sends `storage_cleanup_run` frames (lane WC).
                 /// Omitted when false; older hosts refuse the field.
@@ -932,6 +938,21 @@ macro_rules! host_frame_status {
                 #[ts(optional)]
                 preview: Option<String>,
                 via_push: bool,
+            },
+            /// The answer to a paired phone's push_seal_key, on its own end-to-end encrypted socket only. confirmed
+            /// is true once the host seals with this key; pushSealKey (32 bytes, base64url) is there only while the
+            /// phone still has to confirm it. After a disable keyEpoch is 0 and kid is empty.
+            PushSealKey {
+                req_id: String,
+                environment_id: String,
+                account_id: String,
+                device_id: String,
+                key_epoch: u32,
+                kid: String,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                push_seal_key: Option<crate::PushSealKeyMaterial>,
+                confirmed: bool,
             },
         }
     };

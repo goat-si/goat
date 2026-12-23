@@ -151,6 +151,7 @@ public struct ComposerSendPresentation: Sendable, Equatable {
         }
         guard input.run.phase == .running else { return .auto }
         guard input.run.canSteer else { return .queue }
+        if input.collectsFollowUps, action == .primary { return .auto }
         let followUp = input.followUp
         switch action {
         case .primary:
@@ -210,6 +211,8 @@ public struct ComposerTrailingControlInput: Sendable, Equatable {
     public var isEditingQueuedMessage: Bool
     public var isLocalCommand: Bool
     public var deliveryDeferred: Bool
+    /// The thread merges follow-ups into one next run, so a plain send leaves the mode to the thread.
+    public var collectsFollowUps: Bool
 
     public init(
         draftIsEmpty: Bool,
@@ -218,7 +221,8 @@ public struct ComposerTrailingControlInput: Sendable, Equatable {
         followUp: ComposerFollowUpBehavior,
         isEditingQueuedMessage: Bool,
         isLocalCommand: Bool,
-        deliveryDeferred: Bool
+        deliveryDeferred: Bool,
+        collectsFollowUps: Bool = false
     ) {
         self.draftIsEmpty = draftIsEmpty
         self.isStopping = isStopping
@@ -227,6 +231,7 @@ public struct ComposerTrailingControlInput: Sendable, Equatable {
         self.isEditingQueuedMessage = isEditingQueuedMessage
         self.isLocalCommand = isLocalCommand
         self.deliveryDeferred = deliveryDeferred
+        self.collectsFollowUps = collectsFollowUps
     }
 }
 

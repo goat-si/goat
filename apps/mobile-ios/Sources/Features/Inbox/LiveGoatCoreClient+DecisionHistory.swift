@@ -1,7 +1,7 @@
 import Foundation
 
-/// Build 17 S3-01: Real `decision.list` RPC seam with `includeClosed` support, kept strictly inside
-/// `Sources/Features/Inbox` so there is zero overlap with `Sources/Features/Threads`.
+/// Lists a machine's decisions for the Decisions screen, kept inside `Sources/Features/Inbox` so there is zero overlap with
+/// `Sources/Features/Threads`.
 public protocol DecisionHistoryRPCClientCalls: Sendable {
     func listDecisionHistory(
         environmentID: String,
@@ -193,6 +193,9 @@ extension LiveGoatCoreClient: DecisionHistoryRPCClientCalls {
         )
     }
 
+    /// The host's open requests, from the inbox list its connection already keeps. No host answers `decision.list` over a phone's
+    /// socket (`ClientFrame`, `crates/goat2-contracts/src/subscribe.rs`), so none is sent, and closed requests stay unknown
+    /// here whatever `includeClosed` says.
     public func listDecisionHistory(
         environmentID: String,
         includeClosed: Bool,
@@ -200,61 +203,15 @@ extension LiveGoatCoreClient: DecisionHistoryRPCClientCalls {
     ) async throws -> DecisionHistoryPage {
         let route = try resolveDecisionHistoryRoute(environmentID: environmentID)
         _ = try requireAttachedSocket(for: route.transportEnvironmentID)
-        let clampedLimit = max(1, min(limit, DecisionHistoryRules.pageLimit))
-
-        var params: [String: Any] = ["limit": clampedLimit]
-        if !includeClosed {
-            params["status"] = "open"
+        // The host refuses an inbox over one frame to the subscription made on connect, which does not take parts
+        // (`feeds_inbox.rs`). Only a connection without a list asks again; the fixed subscription id replaces itself.
+        if frames.threadList.inboxFeed(for: route.transportEnvironmentID) == nil {
+            reloadInboxFeed(environmentIDs: [route.transportEnvironmentID])
         }
-        if let machine = route.remoteMachineWire {
-            params["machine"] = machine
-            if let nodeID = route.targetNodeID, !nodeID.isEmpty {
-                params["host"] = nodeID
-            }
-        }
-
-        do {
-            let rawJSON = try await performCanonicalRPCWithStructuredError(
-                environmentID: route.transportEnvironmentID,
-                method: "decision.list",
-                paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
-                clientRequestID: UUID().uuidString
-            )
-            return Self.parseDecisionHistoryPage(
-                rawJSON: rawJSON,
-                environmentID: route.targetMachineID,
-                defaultHostName: route.hostName,
-                includeClosed: includeClosed,
-                limit: clampedLimit
-            )
-        } catch {
-            // Current GOAT 2 Host WS (`ClientFrame`) rejects `decision.list` with `bad_frame` /
-            // `"not a valid client frame"` (RN `decisionMethod.ts:476-515` serves `decision.list`
-            // from `subscribe_inbox` snapshots for both open-only and omitted-status queries).
-            // Fall back cleanly to the host's live `subscribe_inbox` snapshot on unsupported-frame
-            // errors; fail closed for all real RPC / permission / network / offline errors.
-            guard Self.isUnsupportedDecisionListError(error) else {
-                throw Self.unwrapDecisionHistoryError(error)
-            }
-            return try inboxSnapshotFallbackPage(
-                route: route,
-                limit: clampedLimit
-            )
-        }
+        return inboxPage(route: route, limit: max(1, min(limit, DecisionHistoryRules.pageLimit)))
     }
 
-    private func inboxSnapshotFallbackPage(
-        route: DecisionHistoryTargetRoute,
-        limit: Int
-    ) throws -> DecisionHistoryPage {
-        let socketID = try requireAttachedSocket(for: route.transportEnvironmentID)
-        try? bridge.subscribeTopic(
-            socketID: socketID,
-            environmentID: route.transportEnvironmentID,
-            topic: "subscribe_inbox",
-            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(["acceptParts": true]),
-            cursor: nil
-        )
+    private func inboxPage(route: DecisionHistoryTargetRoute, limit: Int) -> DecisionHistoryPage {
         let matchingItems: [InboxDecisionItem]
         if route.remoteMachineWire != nil {
             matchingItems = frames.liveInboxItems().filter { item in
@@ -312,222 +269,6 @@ extension LiveGoatCoreClient: DecisionHistoryRPCClientCalls {
             truncated: matchingItems.count > capped.count,
             unavailableHosts: []
         )
-    }
-
-    static func parseDecisionHistoryPage(
-        rawJSON: String?,
-        environmentID: String,
-        defaultHostName: String,
-        includeClosed: Bool,
-        limit: Int
-    ) -> DecisionHistoryPage {
-        let root = LiveGoatCoreClientProjections.parseJSONObject(rawJSON) ?? [:]
-        let container = (root["result"] as? [String: Any])
-            ?? (root["decisionList"] as? [String: Any])
-            ?? root
-        let rawItems = (container["items"] as? [[String: Any]])
-            ?? (container["decisions"] as? [[String: Any]])
-            ?? []
-        let rawUnavailable = (container["unavailableHosts"] as? [[String: Any]]) ?? []
-        let unavailableHosts: [DecisionHistoryUnavailableHost] = rawUnavailable.compactMap { entry in
-            guard let host = (entry["host"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty else {
-                return nil
-            }
-            let message = (entry["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
-                ?? (entry["code"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
-                ?? "Host unavailable"
-            return DecisionHistoryUnavailableHost(host: host, message: message)
-        }
-
-        var decoded: [DecisionHistoryItem] = []
-        var seenCanonicalKeys = Set<String>()
-        decoded.reserveCapacity(min(rawItems.count, limit))
-        for obj in rawItems {
-            guard let item = parseDecisionHistoryItem(
-                obj,
-                environmentID: environmentID,
-                defaultHostName: defaultHostName,
-                includeClosed: includeClosed
-            ) else {
-                continue
-            }
-            let fromObj = obj["from"] as? [String: Any]
-            let machineObj = obj["machine"] as? [String: Any]
-            // P1-2: dedup by remote owner (`from.host` / `machine.nodeId`) first so distinct peers
-            // relayed by one hub never collide under `from.environmentId`.
-            let ownerKey = (fromObj?["host"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
-                ?? (machineObj?["nodeId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
-                ?? item.environmentID?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
-                ?? environmentID
-            let canonicalKey = "\(ownerKey)\u{1F}\(item.id)"
-            guard seenCanonicalKeys.insert(canonicalKey).inserted else { continue }
-            decoded.append(item)
-        }
-
-        let capped = Array(decoded.prefix(max(1, limit)))
-        let serverTruncated = (container["truncated"] as? Bool) ?? false
-        return DecisionHistoryPage(
-            items: capped,
-            truncated: serverTruncated || decoded.count > capped.count,
-            unavailableHosts: unavailableHosts
-        )
-    }
-
-    private static func parseDecisionHistoryItem(
-        _ obj: [String: Any],
-        environmentID: String,
-        defaultHostName: String,
-        includeClosed: Bool
-    ) -> DecisionHistoryItem? {
-        let rawKind = ((obj["kind"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        // RN `decisionMethod.ts:127`: `usage_limit` is never a decision inbox / history item.
-        if rawKind == "usage_limit" { return nil }
-
-        guard let itemID = (obj["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty else {
-            return nil
-        }
-        let status = parseDecisionStatus(obj["status"] as? String)
-        if !includeClosed && status != .open {
-            return nil
-        }
-
-        let fromObj = obj["from"] as? [String: Any]
-        let pendingObj = obj["pending"] as? [String: Any]
-        let dockObj = obj["dock"] as? [String: Any]
-        let machineObj = obj["machine"] as? [String: Any]
-
-        let resolvedEnvID = (fromObj?["environmentId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
-            ?? (machineObj?["nodeId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
-            ?? environmentID
-        let resolvedHost = (fromObj?["host"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
-            ?? (machineObj?["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
-            ?? (machineObj?["nodeId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
-            ?? defaultHostName
-
-        if let rawThreadID = (fromObj?["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
-            ?? (pendingObj?["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
-            ?? (dockObj?["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty {
-            DecisionHistoryThreadLookup.register(
-                environmentID: environmentID,
-                itemID: itemID,
-                threadID: rawThreadID,
-                machineID: resolvedEnvID
-            )
-            if resolvedEnvID != environmentID {
-                DecisionHistoryThreadLookup.register(
-                    environmentID: resolvedEnvID,
-                    itemID: itemID,
-                    threadID: rawThreadID,
-                    machineID: resolvedEnvID
-                )
-            }
-        }
-
-        let title = (obj["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
-            ?? (fromObj?["threadTitle"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
-            ?? itemID
-        let context = (obj["context"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
-            ?? (obj["summary"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
-            ?? ""
-        let requiredProfile = (obj["requiredProfile"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
-            ?? "owner"
-        let humanRequired = (obj["humanRequired"] as? Bool) ?? false
-
-        let rawQuestions = (pendingObj?["questions"] as? [[String: Any]]) ?? []
-        let pendingQuestions: [DecisionHistoryQuestion] = rawQuestions.enumerated().compactMap { index, qObj in
-            let qID = (qObj["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty ?? "q-\(index)"
-            let qText = (qObj["question"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
-                ?? (qObj["prompt"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
-                ?? ""
-            guard !qText.isEmpty else { return nil }
-            let qOptions: [DecisionHistoryQuestionOption] = ((qObj["options"] as? [[String: Any]]) ?? []).compactMap { opt in
-                let label = (opt["label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
-                    ?? (opt["value"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
-                    ?? ""
-                guard !label.isEmpty else { return nil }
-                return DecisionHistoryQuestionOption(
-                    label: label,
-                    description: (opt["description"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "",
-                    value: (opt["value"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
-                )
-            }
-            return DecisionHistoryQuestion(id: qID, question: qText, options: qOptions)
-        }
-
-        let rawOptions = (obj["options"] as? [[String: Any]]) ?? []
-        let options: [DecisionHistoryOption] = rawOptions.compactMap { opt in
-            let optID = (opt["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
-            let label = (opt["label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty ?? optID ?? ""
-            guard !label.isEmpty else { return nil }
-            let consequence = (opt["consequence"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
-            return DecisionHistoryOption(id: optID ?? label, label: label, consequence: consequence)
-        }
-
-        let recommendedID = (obj["recommended"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
-            ?? (obj["recommendedOptionId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
-        let answer = (obj["answer"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
-        let answeredBy = (obj["answeredBy"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
-        let answeredByLabel = (obj["answeredByLabel"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
-        let expiresAt = LiveGoatCoreClientFrames.parseRFC3339Ms(obj["expiresAt"] as? String)
-            .map { Date(timeIntervalSince1970: Double($0) / 1000.0) }
-
-        return DecisionHistoryItem(
-            id: itemID,
-            environmentID: resolvedEnvID,
-            host: resolvedHost,
-            title: title,
-            context: context,
-            status: status,
-            requiredProfile: requiredProfile,
-            humanRequired: humanRequired,
-            pendingQuestions: pendingQuestions,
-            options: options,
-            recommendedOptionID: recommendedID,
-            answer: answer,
-            answeredBy: answeredBy,
-            answeredByLabel: answeredByLabel,
-            expiresAt: expiresAt
-        )
-    }
-
-    private static func parseDecisionStatus(_ raw: String?) -> DecisionHistoryStatus {
-        switch (raw ?? "open").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "answered": return .answered
-        case "expired": return .expired
-        case "withdrawn": return .withdrawn
-        default: return .open
-        }
-    }
-
-    private static func isUnsupportedDecisionListError(_ error: any Error) -> Bool {
-        if let structured = error as? LiveStructuredRPCError {
-            let reason = structured.reason.lowercased()
-            let msg = structured.message.lowercased()
-            if reason == "bad_frame"
-                || reason == "unsupported"
-                || reason == "unknown_method"
-                || reason == "method_not_found"
-                || reason == "not_implemented" {
-                return true
-            }
-            return msg.contains("not a valid client frame")
-                || msg.contains("unknown variant")
-                || msg.contains("unknown method")
-                || msg.contains("method not found")
-                || msg.contains("not supported")
-        }
-        let desc = error.localizedDescription.lowercased()
-        return desc.contains("not a valid client frame")
-            || desc.contains("unknown variant")
-            || desc.contains("unknown method")
-            || desc.contains("method not found")
-    }
-
-    private static func unwrapDecisionHistoryError(_ error: any Error) -> any Error {
-        if let structured = error as? LiveStructuredRPCError {
-            return GoatCoreError.rpcFailure(message: structured.message)
-        }
-        return error
     }
 }
 

@@ -59,6 +59,8 @@ class NewTaskDraftController(
     private val store: NewTaskFlowStore,
     private val scope: CoroutineScope,
     private val clockMs: () -> Long = System::currentTimeMillis,
+    /** Makes every file of a draft this app's own before its message is queued; the name of one that cannot be read, or null. */
+    private val keepFiles: suspend (requestId: String) -> String? = { null },
 ) {
     fun addContextRecord(requestId: String, record: NewTaskContextWireRecord) {
         store.update(requestId) { draft ->
@@ -87,10 +89,28 @@ class NewTaskDraftController(
      * done for this project is kept; an idle, failed or abandoned one (its scope ended) is requested again.
      */
     fun ensureLoaded(requestId: String, project: NewTaskProject) {
+        applyDefaults(requestId, project)
         val state = store.get(requestId)
         if (!isSettled(state.modelsFor, state.models, project, modelsKey(requestId))) loadModels(requestId, project.ref)
         if (project.isGitRepo && !isSettled(state.branchesFor, state.branches, project, branchesKey(requestId))) {
             loadBranches(requestId, project.ref)
+        }
+    }
+
+    /**
+     * Gives the draft its project's workspace and its machine's "Start from remote" (web defaultWorkspaceForProject,
+     * newThreadDraft.ts:204-215) until the person chooses. A message that was queued or sent stays as it is.
+     */
+    fun applyDefaults(requestId: String, project: NewTaskProject) {
+        val machine = coreClient.newTaskCatalog.value.environment(project.environmentId)
+        store.update(requestId) {
+            if (it.queued != null || it.sent?.params != null || it.submitting || it.startResult != null) return@update it
+            val worktree = project.isGitRepo && project.defaultWorkspaceMode == NewTaskWorkspaceMode.WORKTREE
+            it.copy(
+                workspaceMode = if (it.keepsWorkspace) it.workspaceMode else if (worktree) NewTaskWorkspaceMode.WORKTREE else NewTaskWorkspaceMode.LOCAL,
+                // A computer that has not said starts new worktrees from the remote, as the setting's own default.
+                startFromOrigin = if (it.startFromOriginChosen || it.pullRequestReference != null) it.startFromOrigin else machine?.worktreesStartFromRemote ?: true,
+            )
         }
     }
 
@@ -128,7 +148,8 @@ class NewTaskDraftController(
                         val kept = state.selection?.takeIf { selection -> models.any { it.id == selection.modelId } }
                         val default = result.value.defaultSelection?.takeIf { selection -> models.any { it.id == selection.modelId } }
                             ?: models.firstOrNull()?.defaultSelection()
-                        val fallback = kept ?: default
+                        // Only a model the person picked, or one already waiting to be sent, outlives the project's own.
+                        val fallback = if (state.selectionChosen || state.queued != null || state.sent?.params != null) kept ?: default else default
                         val notice = state.pendingNotice
                         val linked = notice?.provider?.let { resolveLinkedModel(models, it, notice.model) }
                         state.copy(
@@ -137,6 +158,7 @@ class NewTaskDraftController(
                             unavailableModelIds = result.value.unavailableModelIds,
                             turnedOffModelIds = result.value.turnedOffModelIds,
                             // An offline machine may list no models yet; the draft keeps its own.
+                            selectionChosen = state.selectionChosen || linked?.selection != null,
                             selection = linked?.selection ?: fallback ?: state.selection.takeIf { models.isEmpty() },
                             pendingNotice = if (linked == null) {
                                 notice
@@ -209,15 +231,15 @@ class NewTaskDraftController(
     fun setWorkspaceMode(requestId: String, mode: NewTaskWorkspaceMode) {
         edit(requestId) {
             if (mode == NewTaskWorkspaceMode.LOCAL) {
-                it.copy(workspaceMode = mode, selectedBranch = null, worktreePath = null, pullRequestReference = null)
+                it.copy(workspaceMode = mode, workspaceChosen = true, selectedBranch = null, worktreePath = null, pullRequestReference = null)
             } else {
-                it.copy(workspaceMode = mode)
+                it.copy(workspaceMode = mode, workspaceChosen = true)
             }
         }
     }
 
     fun setStartFromOrigin(requestId: String, value: Boolean) {
-        edit(requestId) { it.copy(startFromOrigin = value) }
+        edit(requestId) { it.copy(startFromOrigin = value, startFromOriginChosen = true) }
     }
 
     fun setText(requestId: String, text: String) {
@@ -225,7 +247,11 @@ class NewTaskDraftController(
     }
 
     fun setSelection(requestId: String, selection: ComposerSelection) {
-        edit(requestId) { it.copy(selection = selection) }
+        edit(requestId) {
+            // The pickers send the whole selection, also when only the runtime mode changed.
+            val sameModel = it.selection?.copy(runtimeMode = selection.runtimeMode) == selection
+            it.copy(selection = selection, selectionChosen = it.selectionChosen || !sameModel)
+        }
     }
 
     /** RN flow.setRuntimeMode (NewTaskThreadSettings' Runtime menu). */
@@ -551,9 +577,20 @@ class NewTaskDraftController(
         }
         if (deferred) {
             if (automatic) return NewTaskStartOutcome.Queued
-            store.update(requestId) {
+            if (!store.claimSubmit(requestId)) return NewTaskStartOutcome.Ignored
+            val lost = try {
+                keepFiles(requestId)
+            } finally {
+                store.updateExisting(requestId) { it.copy(submitting = false) }
+            }
+            if (lost != null) return NewTaskStartOutcome.Refused("Attachment not available", "“$lost” can no longer be read. Remove it and add it again.")
+            store.updateExisting(requestId) {
                 it.copy(
                     selection = selection,
+                    // The task waits as it was shown, whatever the defaults are when it is sent.
+                    workspaceChosen = true,
+                    startFromOriginChosen = true,
+                    selectionChosen = true,
                     // The branch list is gone after a restart, so a worktree keeps the base it was queued with.
                     selectedBranch = if (it.workspaceMode == NewTaskWorkspaceMode.WORKTREE) branch else it.selectedBranch,
                     queued = NewTaskQueuedStart(clockMs(), selection.modelId),
@@ -561,6 +598,8 @@ class NewTaskDraftController(
                     startResult = NewTaskStartOutcome.Queued,
                 )
             }
+            // Not awaited: this draft's send must be over before the outbox can take it when the machine returns right now.
+            scope.launch(Dispatchers.IO) { store.flush() }
             return NewTaskStartOutcome.Queued
         }
         if (!store.claimSubmit(requestId)) return NewTaskStartOutcome.Ignored
@@ -653,6 +692,7 @@ class NewTaskDraftController(
                 store.updateExisting(requestId) {
                     it.withoutPendingStart().copy(submitting = false, startResult = started, queued = null, deliveryError = null)
                 }
+                coreClient.rememberNewTaskExecutionMachine(project.environmentId, project.environmentId)
                 started
             }
         }

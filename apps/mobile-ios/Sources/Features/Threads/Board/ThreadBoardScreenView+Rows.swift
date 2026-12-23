@@ -208,6 +208,71 @@ extension ThreadBoardScreenView {
         .padding(.bottom, 6)
     }
 
+    /// Items whose authors finished or left, closed by default (RN MobileBoardAttention.tsx).
+    @ViewBuilder
+    func staleAttentionLazySlices(snapshot: ThreadBoardSnapshot, addTopGap: Bool) -> some View {
+        let items = viewModel.staleAttention
+        let isExpanded = viewModel.isStaleAttentionExpanded
+        let canResolve = snapshot.canResolve && !snapshot.isReadOnly
+
+        HStack(spacing: 8) {
+            Button {
+                viewModel.isStaleAttentionExpanded.toggle()
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(palette.iconMuted.color)
+                        .frame(width: 14)
+                    Text(ThreadBoardL10n.finishedTitle(locale: effectiveLocale))
+                        .font(GoatTokens.Typography.caption)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                    Text("\(items.count)")
+                        .font(GoatTokens.Typography.badge)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                        .goatTabularDigits()
+                    Spacer(minLength: 4)
+                }
+                .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(isExpanded ? .isSelected : [])
+
+            if canResolve {
+                Button {
+                    Task { _ = await viewModel.clearStaleAttention() }
+                } label: {
+                    Text(
+                        viewModel.isClearingStaleAttention
+                            ? ThreadBoardL10n.clearing(locale: effectiveLocale)
+                            : ThreadBoardL10n.clearAll(locale: effectiveLocale)
+                    )
+                    .font(GoatTokens.Typography.caption)
+                    .fontWeight(.semibold)
+                    .foregroundStyle(palette.foreground.color)
+                    .frame(minWidth: GoatTokens.Layout.minTouchTarget, minHeight: GoatTokens.Layout.minTouchTarget)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(viewModel.isClearingStaleAttention)
+                .opacity(viewModel.isClearingStaleAttention ? 0.45 : 1)
+                .accessibilityLabel(ThreadBoardL10n.clearAllLabel(items.count, locale: effectiveLocale))
+            }
+        }
+        .padding(.horizontal, GoatTokens.Layout.cardPadding)
+        .threadBoardCardSlice(isExpanded ? .top : .single, palette: palette, showTopHairline: false)
+        .padding(.top, addTopGap ? GoatTokens.Layout.sectionSpacing : 0)
+
+        if isExpanded {
+            let lastID = items.last?.id
+            ForEach(items) { item in
+                escalationRow(item, canResolve: canResolve)
+                    .threadBoardCardSlice(item.id == lastID ? .bottom : .middle, palette: palette, showTopHairline: true)
+            }
+        }
+    }
+
     func escalationRow(_ item: ThreadBoardPost, canResolve: Bool) -> some View {
         let isResolving = viewModel.resolvingPostIDs.contains(item.id)
         return HStack(alignment: .center, spacing: 10) {
@@ -221,9 +286,10 @@ extension ThreadBoardScreenView {
                         .font(GoatTokens.Typography.badge)
                         .foregroundStyle(palette.foregroundMuted.color)
                         .goatTabularDigits()
-                    Text(item.timestampLabel)
+                    Text(ThreadBoardL10n.time(of: item, locale: effectiveLocale))
                         .font(GoatTokens.Typography.badge)
                         .foregroundStyle(palette.foregroundMuted.color)
+                        .goatTabularDigits()
                 }
                 if item.isExternalUntrusted {
                     Text("External content")
@@ -285,9 +351,12 @@ extension ThreadBoardScreenView {
                         .foregroundStyle(palette.foregroundMuted.color)
                 }
                 Spacer(minLength: 4)
-                Text(post.timestampLabel)
+                Text(ThreadBoardL10n.time(of: post, locale: effectiveLocale))
                     .font(GoatTokens.Typography.badge)
                     .foregroundStyle(palette.foregroundMuted.color)
+                    .goatTabularDigits()
+                    .lineLimit(1)
+                    .fixedSize()
             }
 
             if post.isExternalUntrusted {
@@ -303,7 +372,7 @@ extension ThreadBoardScreenView {
                 )
 
             HStack(spacing: 10) {
-                if post.isUrgent && !post.isResolved {
+                if post.isUrgent && !post.isResolved && !post.isStaleAttention {
                     Text("Urgent")
                         .font(GoatTokens.Typography.badge)
                         .foregroundStyle(palette.danger.color)
@@ -325,7 +394,7 @@ extension ThreadBoardScreenView {
                     Button {
                         viewModel.jumpToPost(seq: replyToSeq)
                     } label: {
-                        Text("Reply to \(ThreadBoardFormatting.seqLabel(replyToSeq))")
+                        Text(ThreadBoardL10n.replyTo(replyToSeq, locale: effectiveLocale))
                             .font(GoatTokens.Typography.badge)
                             .foregroundStyle(palette.foregroundMuted.color)
                             .goatTabularDigits()
@@ -336,7 +405,11 @@ extension ThreadBoardScreenView {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Jump to update \(replyToSeq)")
+                    .accessibilityLabel(ThreadBoardL10n.jumpTo(replyToSeq, locale: effectiveLocale))
+                } else if post.replyToEventID != nil {
+                    Text(ThreadBoardL10n.replyUnavailable(locale: effectiveLocale))
+                        .font(GoatTokens.Typography.badge)
+                        .foregroundStyle(palette.foregroundMuted.color)
                 }
 
                 Spacer()
@@ -388,7 +461,7 @@ extension ThreadBoardScreenView {
     }
 
     func postIconColor(for post: ThreadBoardPost) -> Color {
-        if post.isResolved {
+        if post.isResolved || post.isStaleAttention {
             return palette.iconMuted.color
         }
         if post.isUrgent || post.kind == .urgent {

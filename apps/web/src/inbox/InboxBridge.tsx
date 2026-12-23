@@ -180,11 +180,15 @@ export function InboxBridge(): null {
     resolve: async (body) => {
       const now = client.getSnapshot();
       const view = now.state.threads[body.threadId];
+      const openInThread = view?.caughtUp === true &&
+        deriveThreadCached(view).openRequests.some((item) => item.requestId === body.requestId);
       const current = hostInbox ? client.liveInbox === hostInbox && hostInbox.items.some((item) => {
         const id = item.from.threadId || item.dock?.threadId || item.pending?.threadId;
-        return item.status === "open" && id && threadKey(id, item.machine) === body.threadId &&
-          (item.pending?.requestId ?? item.dock?.requestId ?? item.id) === body.requestId;
-      }) : view?.caughtUp && deriveThreadCached(view).openRequests.some((item) => item.requestId === body.requestId);
+        if (item.status !== "open" || !id || threadKey(id, item.machine) !== body.threadId) return false;
+        // Another machine's ask is a summary that names no request: its thread, read from that machine, names it.
+        const named = item.pending?.requestId ?? item.dock?.requestId;
+        return named === undefined ? openInThread : named === body.requestId;
+      }) : openInThread;
       if (!connected || now.connection !== "open" || now.accessRefused || now.disconnectCount !== epoch ||
           !current) {
         return { ok: false, message: t("inbox.error.notConnected") };

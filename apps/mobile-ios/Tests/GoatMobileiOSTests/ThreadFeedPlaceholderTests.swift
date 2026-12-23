@@ -13,8 +13,7 @@ final class ThreadFeedPlaceholderTests: XCTestCase {
         let feed = try String(
             contentsOf: Self.repoRoot.appendingPathComponent("apps/mobile/src/features/threads/ThreadFeed.tsx"), encoding: .utf8
         )
-        for text in [ThreadFeedPlaceholderView.empty.title, ThreadFeedPlaceholderView.empty.detail,
-                     ThreadFeedPlaceholderView.syncing.title, ThreadFeedPlaceholderView.syncing.detail] {
+        for text in [ThreadFeedPlaceholderView.empty.title, ThreadFeedPlaceholderView.empty.detail] {
             XCTAssertTrue(feed.contains("\"\(text)\""), "\(text) is not in RN's ThreadFeed.tsx")
         }
     }

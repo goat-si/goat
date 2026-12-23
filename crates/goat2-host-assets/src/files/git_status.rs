@@ -6,14 +6,14 @@
 //! a separate read from the listing: a folder lists without waiting for git (PRD: first tree paint
 //! within 200 ms in a 25,000-file repository), and the colours arrive after.
 
+use std::path::PathBuf;
+use std::sync::LazyLock;
+use std::time::Duration;
+
 use goat2_contracts::{
     WorkspaceGitStatus, WorkspaceGitStatusEntry, WorkspaceGitStatusList, limits,
 };
-
-use std::collections::HashMap;
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use goat2_host_kit::coalesce::BlockingCoalescer;
 
 use super::ignore_rules::{
     GIT_OUTPUT_MAX, ReadFailure, Repo, read_command, run_git, run_read, run_read_within,
@@ -45,6 +45,11 @@ fn slow_status(
             .map(|(code, out)| (code, out, true)),
     }
 }
+
+/// Several viewers of a folder ask at the same moment (a folder change, a reconnect): they share one
+/// read. Keyed by the normalized folder, because paths are relative to it; `None` is a failed read.
+pub(super) static READS: LazyLock<BlockingCoalescer<PathBuf, Option<WorkspaceGitStatusList>>> =
+    LazyLock::new(Default::default);
 
 /// Git status may run clean/process drivers selected by attributes. Driver names are
 /// arbitrary, so enumerating config and overriding individual names is racy. Give
@@ -160,60 +165,24 @@ fn copy_exclude(repo: &Repo, dir: &std::path::Path) -> Option<()> {
 }
 
 /// The changed paths under `cwd`, relative to it. No entries when `cwd` is not in a git work tree.
-/// Blocking: run on a blocking thread. Across the WSL bridge, callers of one folder share one run.
+/// Blocking: run on a blocking thread. Calls for one folder at the same time share a read that begins
+/// after them. Across the WSL bridge a caller that first waited for such a read can get its answer
+/// after its client stopped waiting; the client then keeps the colours it has.
 pub fn git_status(cwd: &str) -> Result<WorkspaceGitStatusList, FilesError> {
     let root = normalize_root(cwd)?;
-    if goat2_host_kit::wsl::slow_git_path(&root) {
-        shared(&root, || {
-            with_git_deadline(CROSS_MOUNT_TOTAL, || status_of(&root, true))
-        })
-    } else {
-        status_of(&root, false)
-    }
-}
-
-type Flight = Arc<Mutex<Option<WorkspaceGitStatusList>>>;
-static FLIGHTS: std::sync::OnceLock<Mutex<HashMap<PathBuf, Flight>>> = std::sync::OnceLock::new();
-
-/// Runs `read` once for callers of `root` that arrive while it runs. They get its answer, or an
-/// error when it failed. Nothing is kept for later callers.
-fn shared(
-    root: &std::path::Path,
-    read: impl FnOnce() -> Result<WorkspaceGitStatusList, FilesError>,
-) -> Result<WorkspaceGitStatusList, FilesError> {
-    struct Landed<'a>(&'a std::path::Path);
-    impl Drop for Landed<'_> {
-        fn drop(&mut self) {
-            if let Some(flights) = FLIGHTS.get() {
-                flights
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .remove(self.0);
+    READS
+        .run_blocking(root.clone(), || {
+            if goat2_host_kit::wsl::slow_git_path(&root) {
+                with_git_deadline(CROSS_MOUNT_TOTAL, || read_list(&root, true))
+            } else {
+                read_list(&root, false)
             }
-        }
-    }
-    let flight = Flight::default();
-    // Held before the flight is visible, so whoever finds it waits for the answer.
-    let mut answer = flight.lock().unwrap_or_else(PoisonError::into_inner);
-    {
-        let mut flights = FLIGHTS
-            .get_or_init(Mutex::default)
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if let Some(running) = flights.get(root).cloned() {
-            drop(flights);
-            let answer = running.lock().unwrap_or_else(PoisonError::into_inner);
-            return answer.clone().ok_or(FilesError::GitStatus);
-        }
-        flights.insert(root.to_path_buf(), Arc::clone(&flight));
-    }
-    let _landed = Landed(root);
-    let result = read();
-    *answer = result.as_ref().ok().cloned();
-    result
+        })
+        .ok_or(FilesError::GitStatus)
 }
 
-fn status_of(root: &std::path::Path, slow: bool) -> Result<WorkspaceGitStatusList, FilesError> {
+/// `None` when git could not start, failed or ran past its bounds.
+fn read_list(root: &std::path::Path, slow: bool) -> Option<WorkspaceGitStatusList> {
     let empty = WorkspaceGitStatusList {
         entries: Vec::new(),
         truncated: false,
@@ -222,28 +191,23 @@ fn status_of(root: &std::path::Path, slow: bool) -> Result<WorkspaceGitStatusLis
     // Whether `cwd` is in a work tree, and where in it: porcelain paths are relative to the
     // repository root. Inside `.git` or a bare repository git answers "false" (and `status` would
     // fail): nothing to colour there either.
-    let Some((code, out)) = run_git(
+    let (code, out) = run_git(
         root,
         &["rev-parse", "--is-inside-work-tree", "--show-prefix"],
         None,
-    ) else {
-        return Err(FilesError::GitStatus);
-    };
+    )?;
     if code != 0 {
         // Not in a repository: nothing to colour.
-        return Ok(empty);
+        return Some(empty);
     }
     let out = String::from_utf8_lossy(&out);
     // Line 1 is "true"; the rest is the prefix, which may itself hold a newline (a folder name can).
     let Some(("true", rest)) = out.split_once('\n') else {
-        return Ok(empty);
+        return Some(empty);
     };
     let prefix = rest.trim_end_matches(['\n', '\r']).to_owned();
-    let (code, out, degraded) = read_status(root, slow).ok_or(FilesError::GitStatus)?;
-    if code != 0 {
-        return Err(FilesError::GitStatus);
-    }
-    Ok(WorkspaceGitStatusList {
+    let (code, out, degraded) = read_status(root, slow)?;
+    (code == 0).then(|| WorkspaceGitStatusList {
         degraded_reason: degraded.then(|| CROSS_MOUNT_SLOW.to_owned()),
         ..parse(&out, &prefix)
     })
@@ -459,15 +423,15 @@ mod tests {
         git(root, &["commit", "-qm", "init"]);
         std::fs::write(root.join("tracked"), "changed").unwrap();
         std::fs::write(root.join("new"), "n").unwrap();
-        let list = status_of(root, true).unwrap();
+        let list = read_list(root, true).unwrap();
         assert_eq!(list.entries.len(), 2);
         assert_eq!(list.degraded_reason, None);
         // No time left at all: an error, never an empty list that looks clean.
-        assert!(matches!(
-            with_git_deadline(Duration::ZERO, || status_of(root, true)),
-            Err(FilesError::GitStatus)
-        ));
-        assert_eq!(status_of(root, false).unwrap().entries, list.entries);
+        assert_eq!(
+            with_git_deadline(Duration::ZERO, || read_list(root, true)),
+            None
+        );
+        assert_eq!(read_list(root, false).unwrap().entries, list.entries);
     }
 
     #[test]
@@ -483,58 +447,6 @@ mod tests {
             run_read_within(&mut missing, None, Duration::from_secs(5)),
             Err(ReadFailure::Failed)
         );
-    }
-
-    #[test]
-    fn callers_of_one_folder_share_a_run_and_nothing_is_kept() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        let root = std::path::Path::new("/shared-run-test");
-        let runs = AtomicUsize::new(0);
-        let list = || WorkspaceGitStatusList {
-            entries: vec![entry("a", WorkspaceGitStatus::Added)],
-            truncated: false,
-            degraded_reason: None,
-        };
-        let (started, wait_started) = std::sync::mpsc::channel();
-        let (release, released) = std::sync::mpsc::channel::<()>();
-        std::thread::scope(|scope| {
-            let (runs, list) = (&runs, &list);
-            let leader = scope.spawn(move || {
-                shared(root, || {
-                    runs.fetch_add(1, Ordering::SeqCst);
-                    started.send(()).unwrap();
-                    released.recv().unwrap();
-                    Ok(list())
-                })
-            });
-            wait_started.recv().unwrap();
-            let follower = scope.spawn(|| {
-                shared(root, || {
-                    runs.fetch_add(1, Ordering::SeqCst);
-                    Ok(list())
-                })
-            });
-            // The map and the leader hold the flight. A third holder is the follower, waiting.
-            let joined = || {
-                let flights = FLIGHTS.get().unwrap().lock().unwrap();
-                flights
-                    .get(root)
-                    .is_some_and(|flight| Arc::strong_count(flight) >= 3)
-            };
-            let deadline = std::time::Instant::now() + Duration::from_secs(10);
-            while !joined() && std::time::Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            release.send(()).unwrap();
-            assert_eq!(leader.join().unwrap().unwrap(), list());
-            assert_eq!(follower.join().unwrap().unwrap(), list());
-        });
-        assert_eq!(runs.load(Ordering::SeqCst), 1);
-        assert!(matches!(
-            shared(root, || Err(FilesError::GitStatus)),
-            Err(FilesError::GitStatus)
-        ));
-        assert_eq!(shared(root, || Ok(list())).unwrap(), list());
     }
 
     #[test]
