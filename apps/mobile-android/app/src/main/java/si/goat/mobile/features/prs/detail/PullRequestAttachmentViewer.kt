@@ -1,5 +1,13 @@
 package si.goat.mobile.features.prs.detail
 
+import si.goat.mobile.designsystem.theme.GoatTokens
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -56,8 +64,14 @@ internal fun PullRequestAttachmentViewer(
         val loaded = loadImage(attachment.uri)
         if (loaded == null) onUnavailable() else image = loaded
     }
-    image?.let { bitmap ->
-        Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        val bitmap = image
+        if (bitmap == null) {
+            // Closing the dialog cancels the download.
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(color = GoatTokens.DarkPrimaryInk, strokeWidth = 2.dp, modifier = Modifier.size(28.dp))
+            }
+        } else {
             ImageLightboxView(
                 images = listOf(
                     LightboxImageItem(

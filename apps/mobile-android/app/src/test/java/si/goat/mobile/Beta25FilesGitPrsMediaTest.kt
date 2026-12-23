@@ -299,6 +299,43 @@ class Beta25FilesGitPrsMediaTest {
         }
     }
 
+    @Test
+    fun dv02_unsavedTextIsThereAgainWhenTheScreenWentAwayWithoutAQuestion() {
+        answerFile()
+        mount(file("kept.txt")) {
+            click("File actions")
+            click("Edit")
+            type("Contents of kept.txt", "mine\n")
+        }
+        answerFile("theirs\n", "v2")
+        mount(file("kept.txt")) {
+            assertNotNull("${texts()}", find("mine\n"))
+            click("Save")
+            assertEquals("the version the text was written on", "v1", writes().last().getString("expectedVersion"))
+        }
+        mount(file("kept.txt")) { assertNull("saved text does not come back", find("Save")) }
+    }
+
+    @Test
+    fun dv02_aDeletedFileThatIsBackIsNotReplacedWithoutAsking() {
+        answerFile()
+        refusals["workspace_write_file"] = "not_found" to "The file was deleted on disk."
+        mount(file("a.txt")) {
+            click("File actions")
+            click("Edit")
+            type("Contents of a.txt", "mine\n")
+            click("Save")
+            assertNotNull("${texts()}", find("This file was deleted on the computer"))
+            refusals.clear()
+            answerFile("back again\n", "v9")
+            click("Create again")
+            assertNotNull("${texts()}", find("This file changed on the computer"))
+            assertEquals("nothing was written over it", 1, writes().size)
+            click("Use the computer’s version")
+            click("Close editor")
+        }
+    }
+
     // DV-12 and DV-13: find in the file, go to a line ----------------------------------------------------------------------
 
     @Test
@@ -468,6 +505,7 @@ class Beta25FilesGitPrsMediaTest {
             click("origin/release")
         }
         assertEquals("origin/release", sent("git_checkout_branch").single().getString("branch"))
+        assertEquals(120_000L, bridge.sentRpcs.last { it.method == "git_checkout_branch" }.timeoutMs)
     }
 
     @Test
@@ -506,6 +544,7 @@ class Beta25FilesGitPrsMediaTest {
         assertEquals("private", request.getString("visibility"))
         assertEquals("origin", request.getString("remoteName"))
         assertEquals("ssh", request.getString("protocol"))
+        assertEquals(120_000L, bridge.sentRpcs.last { it.method == "publish_repository" }.timeoutMs)
     }
 
     @Test
@@ -548,6 +587,18 @@ class Beta25FilesGitPrsMediaTest {
     }
 
     @Test
+    fun rp10_textWrittenForOneBranchIsNotOfferedOnAnother() {
+        answerGit()
+        mount(GoatRoute.GitConfirm(ref, "create_pr")) { type("Title", "For one") }
+        mount(GoatRoute.GitConfirm(ref, "create_pr")) { assertNotNull("the sheet keeps it", find("For one")) }
+        answerGit(ref = "feat/old")
+        mount(GoatRoute.GitConfirm(ref, "create_pr")) {
+            assertNotNull("${texts()}", find("Push and create"))
+            assertNull(find("For one"))
+        }
+    }
+
+    @Test
     fun d4new19_gitWorkGetsTwoMinutes() {
         answerGit()
         mount(GoatRoute.GitConfirm(ref, "create_pr")) { click("Push and create") }
@@ -587,7 +638,10 @@ class Beta25FilesGitPrsMediaTest {
         open("$link/files") { assertEquals(GoatRouteName.PullRequestFiles, navigator.topRoute?.name) }
         open("$link/commits") { assertNotNull("${texts()}", find("Activity type, Commits")) }
         open("$link#discussion_r55") { assertEquals(GoatRouteName.PullRequestDiscussion, navigator.topRoute?.name) }
-        open("$link#issuecomment-7") { assertNotNull("${texts()}", find("Activity type, All activity")) }
+        open("$link#issuecomment-7") {
+            assertNotNull("${texts()}", find("Activity type, All activity"))
+            assertNotNull("the comment is on screen: ${texts()}", find("Thanks"))
+        }
         assertNull("no browser", startedUrl())
     }
 
@@ -604,6 +658,7 @@ class Beta25FilesGitPrsMediaTest {
         answerPullRequest(body = "<video src=\"https://github.com/user-attachments/assets/demo.mp4\"></video>")
         onPullRequest {
             click("Open attachment Video")
+            assertNotNull("the player is open: ${texts()}", find("Close fullscreen video Video"))
             assertNull("no browser", startedUrl())
         }
     }
@@ -617,8 +672,12 @@ class Beta25FilesGitPrsMediaTest {
         onPullRequest {
             val shown = texts()
             assertTrue("$shown", "설명" in shown)
+            assertTrue("the state is a state, not the verb: $shown", "열림" in shown)
             val english = shown.filter { text -> ENGLISH_COPY.any { it == text } }
             assertEquals("$shown", emptyList<String>(), english)
+            click("활동")
+            assertNotNull("${texts()}", find("jun님이 댓글을 남겼어요"))
+            assertTrue("${texts()}", texts().none { "commented" in it || "started a discussion" in it })
         }
     }
 
@@ -769,6 +828,7 @@ class Beta25FilesGitPrsMediaTest {
         val ENGLISH_COPY = setOf(
             "Description", "Overview", "Activity", "Open", "Checks", "All checks passed", "Branch", "No conflicts", "Reviews", "Request a review",
             "Squash and merge", "More actions", "No description provided.", "Merge options", "Labels", "Add labels", "Request review", "Current",
+            "Changed files", "No text changes available.", "Show test files", "Hide test files",
         )
     }
 }

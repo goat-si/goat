@@ -28,6 +28,8 @@ internal fun ProvideForgeLinks(coreClient: GoatCoreClient, environmentId: String
     CompositionLocalProvider(LocalForgeLinkOpener provides opener, content = content)
 }
 
+private val OUTSIDE_SCHEMES = listOf("https://", "http://", "mailto:")
+
 private fun openForgeLink(
     url: String,
     environmentId: String,
@@ -38,7 +40,7 @@ private fun openForgeLink(
 ) {
     val route = ForgeLinks.route(url, environmentId, projectId, coreClient.newTaskCatalog.value.projects)
     if (route == null || !navigator.canDraw(route)) {
-        if (url.startsWith("https://", ignoreCase = true) || url.startsWith("http://", ignoreCase = true)) openExternalUrl(context, url)
+        if (OUTSIDE_SCHEMES.any { url.startsWith(it, ignoreCase = true) }) openExternalUrl(context, url)
         return
     }
     if (route is GoatRoute.PullRequest) PullRequestAnchorRequests.offer(route, url)

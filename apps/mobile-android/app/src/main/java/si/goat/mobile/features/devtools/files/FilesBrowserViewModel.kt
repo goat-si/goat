@@ -561,7 +561,7 @@ class FilesBrowserViewModel(
             }
             if (gen != previewGeneration) return@launch
             if (res is CoreValueResult.Failure && liveRpc != null && WorkspaceFileRichSupport.isBinaryRefusal(res)) {
-                showAsset(path, WorkspaceFileRichKind.EXTERNAL_BINARY, knownSizeBytes, gen)
+                showAsset(path, WorkspaceFileRichKind.EXTERNAL_BINARY, knownSizeBytes, gen, refusal = res.message)
                 return@launch
             }
             if (res is CoreValueResult.Failure && openedAsFolder(path, res, gen)) return@launch
@@ -628,8 +628,8 @@ class FilesBrowserViewModel(
         }
     }
 
-    /** Fetches [path] as bytes and offers what fits them: a viewer, or Open and Share for a file no viewer here can draw. */
-    private suspend fun showAsset(path: String, kind: WorkspaceFileRichKind, knownSizeBytes: Long?, gen: Long) {
+    /** Shows [path] in the viewer that fits its bytes, or offers Open and Share. [refusal] is why it could not be read as text. */
+    private suspend fun showAsset(path: String, kind: WorkspaceFileRichKind, knownSizeBytes: Long?, gen: Long, refusal: String? = null) {
         val loaded = loadAsset(path)
         if (gen != previewGeneration) return
         val (meta, media) = when (loaded) {
@@ -640,7 +640,7 @@ class FilesBrowserViewModel(
                 binaryPreview(path, shown, size, maxOf(MAX_TEXT_PREVIEW_BYTES, size)) to WorkspaceRichMediaState.Ready(shown, loaded.value)
             }
             is CoreValueResult.Failure ->
-                binaryPreview(path, kind, knownSizeBytes ?: 0L) to WorkspaceRichMediaState.Failed(kind, loaded.message)
+                binaryPreview(path, kind, knownSizeBytes ?: 0L) to WorkspaceRichMediaState.Failed(kind, refusal ?: loaded.message)
         }
         _uiState.update {
             it.copy(selectedFilePath = path, previewState = FilePreviewLoadState.Loaded(meta), richMediaState = media)

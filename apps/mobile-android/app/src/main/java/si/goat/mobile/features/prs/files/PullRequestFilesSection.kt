@@ -1,5 +1,6 @@
 package si.goat.mobile.features.prs.files
 
+import si.goat.mobile.features.prs.ui.pullRequestTranslator
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -97,6 +98,7 @@ internal fun LazyListScope.pullRequestFilesSectionItems(
 
 @Composable
 private fun FilesSectionHeader(state: PullRequestFilesUiState, onToggleHideTestFiles: () -> Unit) {
+    val tr = pullRequestTranslator()
     val colors = GoatTheme.colors
     if (state.unavailableMessage != null) {
         Text(
@@ -108,7 +110,7 @@ private fun FilesSectionHeader(state: PullRequestFilesUiState, onToggleHideTestF
         return
     }
     if (state.error != null && state.parsed !is PullRequestParsedDiff.Files) {
-        PullRequestEmptyState(title = "Couldn't load this ${state.terminology.singular}", detail = state.error)
+        PullRequestEmptyState(title = tr("Couldn't load this ${state.terminology.singular}"), detail = state.error)
     }
     val files = state.parsed as? PullRequestParsedDiff.Files
     if (!state.isLoading && files == null) return
@@ -117,21 +119,21 @@ private fun FilesSectionHeader(state: PullRequestFilesUiState, onToggleHideTestF
             .fillMaxWidth()
             .heightIn(min = 68.dp)
             .padding(vertical = 12.dp)
-            .then(if (state.isLoading) Modifier.semantics { contentDescription = "Loading changed files" } else Modifier),
+            .then(if (state.isLoading) Modifier.semantics { contentDescription = tr("Loading changed files") } else Modifier),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(
-                text = "Changed files",
+                text = tr("Changed files"),
                 style = MaterialTheme.typography.titleMedium,
                 color = colors.foreground,
                 modifier = Modifier.semantics { heading() },
             )
             val caption = if (state.isLoading) {
-                state.detail?.let { pr -> if (pr.changedFiles == 1) "1 file" else "${pr.changedFiles} files" }
+                state.detail?.let { pr -> tr(if (pr.changedFiles == 1) "1 file" else "${pr.changedFiles} files") }
             } else {
-                state.summaryDescription
+                state.summaryDescription?.let { translatedParts(it, tr) }
             }
             caption?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted) }
             if (!state.isLoading) state.breakdown?.let { ChangeBreakdownLine(breakdown = it) }
@@ -144,3 +146,6 @@ private fun FilesSectionHeader(state: PullRequestFilesUiState, onToggleHideTestF
         FileFilterMenuButton(hideTestFiles = state.hideTestFiles, onToggle = onToggleHideTestFiles)
     }
 }
+
+/** [summary] joins its parts with a dot; each part is a phrase of its own. */
+internal fun translatedParts(summary: String, tr: (String) -> String): String = summary.split(" · ").joinToString(" · ", transform = tr)

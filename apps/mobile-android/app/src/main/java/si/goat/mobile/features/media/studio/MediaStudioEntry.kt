@@ -1,5 +1,8 @@
 package si.goat.mobile.features.media.studio
 
+import si.goat.mobile.features.git.LiveHostRuntimeRegistry
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.media.LiveMediaHostCalls
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.core.media.MediaBinaryPayload
 import si.goat.mobile.core.media.MediaByteStream
@@ -40,6 +43,14 @@ fun isDeviceMediaUri(path: String): Boolean {
 internal fun relayedMediaDraft(draft: MediaStudioDraft): MediaStudioDraft =
     withMediaStudioMode(draft, MediaStudioMode.IMAGE).let {
         if (it.references.isEmpty() && it.maskPath == null) it else it.copy(references = emptyList(), maskPath = null)
+    }
+
+/** The calls of a studio for [environmentId]: through the computer [relayedBy] when the phone does not reach it directly. */
+internal fun mediaCallsFor(client: GoatCoreClient, environmentId: String, relayedBy: String?, refusal: String): MediaHostCalls =
+    if (relayedBy != null && LiveHostRuntimeRegistry.reachesLiveHosts(client)) {
+        FleetRoutedMediaHostCalls(client, environmentId, LiveMediaHostCalls.encodeFleetTarget(relayedBy, environmentId), refusal)
+    } else {
+        client
     }
 
 /**

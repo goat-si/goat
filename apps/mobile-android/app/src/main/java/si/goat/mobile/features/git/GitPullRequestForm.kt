@@ -26,12 +26,17 @@ import si.goat.mobile.navigation.GoatThreadRef
  * the screen turns, so the text waits here until the pull request exists.
  */
 internal object GitPullRequestDrafts {
-    private val drafts = ConcurrentHashMap<GoatThreadRef, GitPullRequestDraft>()
+    private val drafts = ConcurrentHashMap<GoatThreadRef, Pair<String?, GitPullRequestDraft>>()
 
-    fun of(ref: GoatThreadRef): GitPullRequestDraft = drafts[ref] ?: GitPullRequestDraft()
+    fun of(ref: GoatThreadRef): GitPullRequestDraft = drafts[ref]?.second ?: GitPullRequestDraft()
 
-    fun put(ref: GoatThreadRef, draft: GitPullRequestDraft) {
-        drafts[ref] = draft
+    fun put(ref: GoatThreadRef, branch: String?, draft: GitPullRequestDraft) {
+        drafts[ref] = branch to draft
+    }
+
+    /** Drops text that was written for another branch than [branch]. */
+    fun keepFor(ref: GoatThreadRef, branch: String?) {
+        drafts.computeIfPresent(ref) { _, kept -> kept.takeIf { it.first == null || it.first == branch } }
     }
 
     fun clear(ref: GoatThreadRef) {

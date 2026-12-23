@@ -49,6 +49,9 @@ class PullRequestTranslator(source: List<String>, target: List<String>) : (Strin
         patterns = parsed.sortedByDescending { it.literal }
     }
 
+    /** [text] when it is one whole phrase of the app. For text that may come from the computer, where a pattern could hit by chance. */
+    fun phrase(text: String): String = exact[normalize(text)] ?: text
+
     override fun invoke(text: String): String {
         val key = normalize(text)
         exact[key]?.let { return it }

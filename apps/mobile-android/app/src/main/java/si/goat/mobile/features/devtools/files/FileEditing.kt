@@ -90,7 +90,19 @@ internal class FileEditor(
         if (revision != null && canEdit(revision)) _state.value = FileEditState(revision, revision.text)
     }
 
-    fun update(draft: String) = _state.update { if (it == null || it.isSaving) it else it.copy(draft = draft, error = null) }
+    /** Opens the editor again with text that was not saved when its screen went away, for example through a notification. */
+    fun resume(revision: WorkspaceFileRevision?) {
+        if (_state.value != null || !canEdit(revision)) return
+        FileEditDrafts.of(key(revision!!.path))?.let { _state.value = it }
+    }
+
+    fun update(draft: String) = _state.update { editing ->
+        if (editing == null || editing.isSaving) editing else editing.copy(draft = draft, error = null).also(::keep)
+    }
+
+    private fun key(path: String): String = target().let { listOf(it.transportEnvId, it.machineRef?.toString(), it.rawThreadId, path).joinToString("\u0000") }
+
+    private fun keep(editing: FileEditState) = FileEditDrafts.put(key(editing.original.path), editing.takeIf { it.isDirty })
 
     /** Closes the editor, after a question when there is unsaved text. */
     fun requestClose() = _state.update {
@@ -104,7 +116,10 @@ internal class FileEditor(
     fun keepEditing() = _state.update { it?.copy(confirmsDiscard = false, conflict = null) }
 
     fun discard() {
-        if (_state.value?.isSaving != true) _state.value = null
+        val editing = _state.value ?: return
+        if (editing.isSaving) return
+        FileEditDrafts.put(key(editing.original.path), null)
+        _state.value = null
     }
 
     fun save() {
@@ -115,6 +130,7 @@ internal class FileEditor(
     /** Drops the edit and shows what is on the computer now. */
     fun useLatest() {
         val latest = (_state.value?.conflict as? FileSaveConflict.Changed)?.latest ?: return
+        FileEditDrafts.put(key(latest.path), null)
         _state.value = FileEditState(latest, latest.text)
     }
 
@@ -139,14 +155,24 @@ internal class FileEditor(
             val format = JSONObject().put("encoding", file.encoding).put("bom", file.bom).put("lineEnding", file.lineEnding)
             val params = where.params().put("relativePath", file.path).put("contents", editing.draft).put("textFormat", format)
             expectedVersion?.let { params.put("expectedVersion", it) }
-            val next = when (val written = rpc.performLiveViewRpc(where.transportEnvId, METHOD_WORKSPACE_WRITE_FILE, params, freshId())) {
-                is CoreValueResult.Success -> null
-                is CoreValueResult.Failure -> afterRefusal(rpc, where, started, written)
-            }
+            val next = recreatedMeanwhile(rpc, where, started, expectedVersion)
+                ?: when (val written = rpc.performLiveViewRpc(where.transportEnvId, METHOD_WORKSPACE_WRITE_FILE, params, freshId())) {
+                    is CoreValueResult.Success -> null
+                    is CoreValueResult.Failure -> afterRefusal(rpc, where, started, written)
+                }
+            if (next == null) FileEditDrafts.put(key(file.path), null)
             if (_state.value != started) return@launch
             _state.value = next
             if (next == null) onSaved(file.path)
         }
+    }
+
+    /** A write without a version replaces what is there, so a file that is back is a conflict and not a new file. */
+    private suspend fun recreatedMeanwhile(rpc: LiveViewHostRpc, where: LiveFilesTarget, editing: FileEditState, version: String?): FileEditState? {
+        if (version != null) return null
+        val params = where.params().put("relativePath", editing.original.path)
+        val read = rpc.performLiveViewRpc(where.transportEnvId, METHOD_WORKSPACE_READ_FILE, params, freshId()) as? CoreValueResult.Success ?: return null
+        return editing.copy(isSaving = false, conflict = FileSaveConflict.Changed(WorkspaceFileRevision.parse(editing.original.path, read.value)))
     }
 
     /** Null when the text is on the computer after all: the answer to an earlier save can get lost. */
@@ -185,6 +211,23 @@ internal class FileEditor(
 
         fun isDeleted(failure: CoreValueResult.Failure): Boolean =
             failure.errorCode == "deleted_on_disk" || DELETED.containsMatchIn(failure.message)
+    }
+}
+
+/** Unsaved text of edited files while the app runs, newest last. */
+internal object FileEditDrafts {
+    private const val MAX = 20
+    private val drafts = LinkedHashMap<String, FileEditState>()
+
+    @Synchronized
+    fun of(key: String): FileEditState? = drafts[key]?.copy(isSaving = false, error = null, conflict = null, confirmsDiscard = false)
+
+    @Synchronized
+    fun put(key: String, editing: FileEditState?) {
+        drafts.remove(key)
+        if (editing == null) return
+        drafts[key] = editing
+        if (drafts.size > MAX) drafts.remove(drafts.keys.first())
     }
 }
 

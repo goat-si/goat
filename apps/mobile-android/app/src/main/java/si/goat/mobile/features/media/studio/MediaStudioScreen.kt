@@ -1,5 +1,6 @@
 package si.goat.mobile.features.media.studio
 
+import si.goat.mobile.features.git.LiveHostRuntimeRegistry
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
@@ -110,18 +111,8 @@ fun MediaStudioDestination(
     val relayedNotice = fleetTransportEnvId?.let {
         stringResource(R.string.b25_media_relayed, environment.label.ifBlank { route.environmentId })
     }
-    val isLiveClient = coreClient is si.goat.mobile.core.rpc.LiveGoatCoreClient ||
-        coreClient is si.goat.mobile.core.rpc.CutoverGatedGoatCoreClient
-    val routedHostCalls = remember(coreClient, isLiveClient, route.environmentId, fleetTransportEnvId, relayedNotice) {
-        if (fleetTransportEnvId != null && isLiveClient) {
-            val wireTarget = si.goat.mobile.core.media.LiveMediaHostCalls.encodeFleetTarget(
-                fleetTransportEnvId,
-                route.environmentId,
-            )
-            FleetRoutedMediaHostCalls(coreClient, route.environmentId, wireTarget, relayedNotice.orEmpty())
-        } else {
-            coreClient
-        }
+    val routedHostCalls = remember(coreClient, route.environmentId, fleetTransportEnvId, relayedNotice) {
+        mediaCallsFor(coreClient, route.environmentId, fleetTransportEnvId, relayedNotice.orEmpty())
     }
 
     val scope = rememberCoroutineScope()
@@ -141,8 +132,8 @@ fun MediaStudioDestination(
         UnifiedMediaCache.initCacheDir(appContext.cacheDir)
         true
     }
-    val hostScopeTag = remember(coreClient, isLiveClient) {
-        if (isLiveClient) "live"
+    val hostScopeTag = remember(coreClient) {
+        if (LiveHostRuntimeRegistry.reachesLiveHosts(coreClient)) "live"
         else "client@${System.identityHashCode(coreClient)}"
     }
     val loadBitmap: suspend (String, Int) -> ImageBitmap? = remember(route.environmentId, routedHostCalls, hostScopeTag) {

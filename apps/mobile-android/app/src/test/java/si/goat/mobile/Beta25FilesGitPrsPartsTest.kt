@@ -16,6 +16,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -29,10 +31,16 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowDialog
 import org.w3c.dom.Element
+import si.goat.mobile.app.CutoverMigrationState
 import si.goat.mobile.core.media.MediaStudioMode
 import si.goat.mobile.core.media.PreviewMediaHostCalls
 import si.goat.mobile.core.models.NewTaskProject
+import si.goat.mobile.core.persistence.HotShellOverlayGoatCoreClient
+import si.goat.mobile.core.rpc.CutoverGatedGoatCoreClient
+import si.goat.mobile.core.rpc.LiveGoatCoreClient
+import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
+import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.devtools.DiffFileDetail
 import si.goat.mobile.features.devtools.DiffFileStatus
 import si.goat.mobile.features.devtools.DiffFileSummaryItem
@@ -45,10 +53,12 @@ import si.goat.mobile.features.devtools.files.FileFind
 import si.goat.mobile.features.devtools.files.WorkspaceFilePaths
 import si.goat.mobile.features.devtools.files.WorkspaceFileRevision
 import si.goat.mobile.features.mcpapp.McpAppTestComposeHost
+import si.goat.mobile.features.media.studio.FleetRoutedMediaHostCalls
 import si.goat.mobile.features.media.studio.MediaStudioContent
 import si.goat.mobile.features.media.studio.MediaStudioController
 import si.goat.mobile.features.media.studio.MediaStudioDraft
 import si.goat.mobile.features.media.studio.MediaStudioReference
+import si.goat.mobile.features.media.studio.mediaCallsFor
 import si.goat.mobile.features.media.studio.relayedMediaDraft
 import si.goat.mobile.features.prs.data.ForgeLink
 import si.goat.mobile.features.prs.data.ForgeLinks
@@ -83,7 +93,7 @@ class Beta25FilesGitPrsPartsTest {
         val arrays = resources(locale).getElementsByTagName("string-array")
         val array = (0 until arrays.length).map { arrays.item(it) as Element }.single { it.getAttribute("name") == name }
         val items = array.getElementsByTagName("item")
-        return (0 until items.length).map { items.item(it).textContent.replace("\\'", "'").replace("\\\"", "\"") }
+        return (0 until items.length).map { items.item(it).textContent.replace("\\'", "'").replace("\\\"", "\"").replace("\\u0020", " ") }
     }
 
     private fun slots(text: String) = Regex("\\{\\d|%\\d\\$[sd]").findAll(text).map { it.value }.sorted().toList()
@@ -111,6 +121,10 @@ class Beta25FilesGitPrsPartsTest {
         assertEquals("a branch called like a label stays a name", "Open과(와) 충돌해요", korean("Conflicts with Open"))
         assertEquals("the longest phrase wins", "5개 중 3개 통과", korean("3 of 5 passed"))
         assertEquals("unknown text stays", "Fix the parser", korean("Fix the parser"))
+        val refusal = "Could not identify the fork and parent repositories."
+        assertEquals("a message of the computer stays whole", refusal, korean.phrase(refusal))
+        assertEquals("다시 시도하세요.", korean.phrase("Try again."))
+        assertEquals("님이 승인했어요", korean(" approved"))
         val english = PullRequestTranslator(array("", "b25_pr_source"), array("", "b25_pr_text"))
         for (text in listOf("Description", "Conflicts with main", "3 of 5 passed", "Checks, All checks passed")) assertEquals(text, english(text))
     }
@@ -298,6 +312,23 @@ class Beta25FilesGitPrsPartsTest {
         assertEquals("a goat", draft.prompt)
         assertEquals(emptyList<MediaStudioReference>(), draft.references)
         assertNull(draft.maskPath)
+    }
+
+    @Test
+    fun d4new03_theClientOfTheAppRoutesARelayedStudio() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val live = LiveGoatCoreClient(penChannel = PenChannel.DEV, bridge = FakeNativeClientBridge(), ioDispatcher = Dispatchers.Unconfined)
+        val cutover = MutableStateFlow<CutoverMigrationState>(CutoverMigrationState.NoLegacyData)
+        // The chain GoatNativeApplication builds.
+        val app = HotShellOverlayGoatCoreClient(
+            gated = CutoverGatedGoatCoreClient(PenChannel.DEV, cutoverState = cutover, underlyingProvider = { live }, scope = scope, ioDispatcher = Dispatchers.Unconfined),
+            cutoverState = cutover, hotShellWorkspace = MutableStateFlow(null), scope = scope, dispatcher = Dispatchers.Unconfined,
+        )
+        val refused = runBlocking { mediaCallsFor(app, "peer", relayedBy = "hub", refusal = "Pair directly").deleteMediaItem("peer", "item") }
+        assertEquals("direct_pairing_required", (refused as CoreValueResult.Failure).errorCode)
+        assertTrue(mediaCallsFor(app, "peer", relayedBy = "hub", refusal = "") is FleetRoutedMediaHostCalls)
+        assertTrue("a paired computer is called as it is", mediaCallsFor(app, "hub", relayedBy = null, refusal = "") === app)
+        scope.cancel()
     }
 
     @Test

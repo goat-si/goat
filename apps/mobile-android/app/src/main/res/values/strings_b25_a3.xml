@@ -54,9 +54,15 @@
     <string name="b25_git_published">Repository published</string>
     <string name="b25_git_published_no_commit">There is no commit to push yet. Commit, then push.</string>
     <string-array name="b25_pr_source" translatable="false">
+        <item>\u0020approved</item>
+        <item>\u0020commented</item>
+        <item>\u0020requested changes</item>
+        <item>\u0020started a discussion</item>
         <item>#{0} · Offline</item>
+        <item>1 changed file</item>
         <item>1 file</item>
         <item>1 stop</item>
+        <item>1 test file hidden</item>
         <item>A contract to check</item>
         <item>A product call</item>
         <item>A risk to judge</item>
@@ -93,6 +99,7 @@
         <item>Branch</item>
         <item>Branch, {0*}</item>
         <item>Cancelled</item>
+        <item>Changed files</item>
         <item>Changes requested</item>
         <item>Checked</item>
         <item>Checking for a saved guide…</item>
@@ -107,6 +114,7 @@
         <item>Close this merge request without merging its changes?</item>
         <item>Close this pull request without merging its changes?</item>
         <item>Closed</item>
+        <item>Code</item>
         <item>Collapse description</item>
         <item>Collapsed</item>
         <item>Combine the commits into one commit.</item>
@@ -145,6 +153,7 @@
         <item>Disable auto-merge?</item>
         <item>Discussion</item>
         <item>Discussion reply</item>
+        <item>Docs</item>
         <item>Draft</item>
         <item>Edit</item>
         <item>Edit comment</item>
@@ -162,15 +171,20 @@
         <item>Failed</item>
         <item>Fast-forward merge</item>
         <item>Filter activity, {0} hidden</item>
+        <item>Filter review files</item>
         <item>Finish review</item>
         <item>Finish tour</item>
         <item>Fix failing checks</item>
+        <item>Generated</item>
         <item>Get a tour of the change, with code excerpts and notes on what needs a closer look.</item>
         <item>Guide</item>
         <item>Guide options</item>
         <item>Has conflicts</item>
+        <item>Hide test files</item>
         <item>Keep the commits and add a merge commit.</item>
+        <item>Load more files</item>
         <item>Load more replies</item>
+        <item>Loading changed files</item>
         <item>Loading guide…</item>
         <item>Loading pull request details</item>
         <item>Loading stop…</item>
@@ -192,6 +206,7 @@
         <item>Merge {0} into {1} using {2*}. Layers above #{3} stay open.</item>
         <item>Merge {0} stack layers?</item>
         <item>Merged</item>
+        <item>Mocks</item>
         <item>More actions</item>
         <item>More activity is available on the provider.</item>
         <item>Neutral</item>
@@ -206,11 +221,14 @@
         <item>No conflicts</item>
         <item>No conflicts with {0}</item>
         <item>No description provided.</item>
+        <item>No non-test files loaded yet</item>
+        <item>No text changes available.</item>
         <item>None assigned</item>
         <item>Not reported</item>
         <item>Notes on this stop</item>
         <item>Oldest</item>
         <item>Oldest first</item>
+        <item>Only test files changed</item>
         <item>Open</item>
         <item>Open a new merge request that reverses these changes?</item>
         <item>Open a new pull request that reverses these changes?</item>
@@ -237,6 +255,7 @@
         <item>Reconnect to merge.</item>
         <item>Refresh the stack before merging.</item>
         <item>Refresh the stack to load its latest revisions before merging.</item>
+        <item>Renamed from {0}</item>
         <item>Reopen merge request</item>
         <item>Reopen pull request</item>
         <item>Reopen the closed layers before merging this stack.</item>
@@ -247,6 +266,7 @@
         <item>Reply</item>
         <item>Reply posted.</item>
         <item>Reply…</item>
+        <item>Repository root</item>
         <item>Request a review</item>
         <item>Request review</item>
         <item>Resolve</item>
@@ -255,6 +275,7 @@
         <item>Resolve the branch conflicts before merging.</item>
         <item>Resolved</item>
         <item>Resolved or dismissed</item>
+        <item>Retry loading files</item>
         <item>Retry stack lookup</item>
         <item>Review guide</item>
         <item>Review guides are disabled for this server.</item>
@@ -269,6 +290,7 @@
         <item>Share…</item>
         <item>Show less</item>
         <item>Show more</item>
+        <item>Show test files</item>
         <item>Skipped</item>
         <item>Squash</item>
         <item>Squash and merge</item>
@@ -286,6 +308,9 @@
         <item>Stop {0}: {1}</item>
         <item>Submit review</item>
         <item>Submit review · {0}</item>
+        <item>Test files are hidden from this review.</item>
+        <item>Test files included</item>
+        <item>Tests</item>
         <item>The provider could not complete this action.</item>
         <item>There are no open layers to merge through this merge request.</item>
         <item>There are no open layers to merge through this pull request.</item>
@@ -316,6 +341,8 @@
         <item>Updated {0} ago</item>
         <item>Updating…</item>
         <item>View commit {0}, {1}</item>
+        <item>View diff for {0}, {1} additions, {2} deletions</item>
+        <item>View diff for {0}, {1} additions, {2} deletions, viewed</item>
         <item>View file diff</item>
         <item>View reviewers on provider</item>
         <item>Watch MR</item>
@@ -332,13 +359,9 @@
         <item>You can read the previous guide, or rewrite it for the latest changes.</item>
         <item>Your account cannot merge this merge request.</item>
         <item>Your account cannot merge this pull request.</item>
-        <item>approved</item>
         <item>behind {0}</item>
-        <item>commented</item>
         <item>merge request</item>
-        <item>requested changes</item>
         <item>source control</item>
-        <item>started a discussion</item>
         <item>the overview</item>
         <item>through 1 file</item>
         <item>through {0} files</item>
@@ -348,6 +371,7 @@
         <item>{0} approved</item>
         <item>{0} awaiting action</item>
         <item>{0} behind {1}</item>
+        <item>{0} changed files</item>
         <item>{0} check failing</item>
         <item>{0} checks failing</item>
         <item>{0} completed</item>
@@ -363,6 +387,9 @@
         <item>{0} reviewers</item>
         <item>{0*} stack ({1})</item>
         <item>{0} stops</item>
+        <item>{0} test files hidden</item>
+        <item>{0} viewed</item>
+        <item>{0} visible files</item>
         <item>{0} waiting for approval</item>
         <item>{0*} · auto-merge off</item>
         <item>{0*} · auto-merge on</item>
@@ -370,9 +397,15 @@
         <item>{0}:{1}–{2} is not in the loaded diff.</item>
     </string-array>
     <string-array name="b25_pr_text">
+        <item>\u0020approved</item>
+        <item>\u0020commented</item>
+        <item>\u0020requested changes</item>
+        <item>\u0020started a discussion</item>
         <item>#{0} · Offline</item>
+        <item>1 changed file</item>
         <item>1 file</item>
         <item>1 stop</item>
+        <item>1 test file hidden</item>
         <item>A contract to check</item>
         <item>A product call</item>
         <item>A risk to judge</item>
@@ -409,6 +442,7 @@
         <item>Branch</item>
         <item>Branch, {0}</item>
         <item>Cancelled</item>
+        <item>Changed files</item>
         <item>Changes requested</item>
         <item>Checked</item>
         <item>Checking for a saved guide…</item>
@@ -423,6 +457,7 @@
         <item>Close this merge request without merging its changes?</item>
         <item>Close this pull request without merging its changes?</item>
         <item>Closed</item>
+        <item>Code</item>
         <item>Collapse description</item>
         <item>Collapsed</item>
         <item>Combine the commits into one commit.</item>
@@ -461,6 +496,7 @@
         <item>Disable auto-merge?</item>
         <item>Discussion</item>
         <item>Discussion reply</item>
+        <item>Docs</item>
         <item>Draft</item>
         <item>Edit</item>
         <item>Edit comment</item>
@@ -478,15 +514,20 @@
         <item>Failed</item>
         <item>Fast-forward merge</item>
         <item>Filter activity, {0} hidden</item>
+        <item>Filter review files</item>
         <item>Finish review</item>
         <item>Finish tour</item>
         <item>Fix failing checks</item>
+        <item>Generated</item>
         <item>Get a tour of the change, with code excerpts and notes on what needs a closer look.</item>
         <item>Guide</item>
         <item>Guide options</item>
         <item>Has conflicts</item>
+        <item>Hide test files</item>
         <item>Keep the commits and add a merge commit.</item>
+        <item>Load more files</item>
         <item>Load more replies</item>
+        <item>Loading changed files</item>
         <item>Loading guide…</item>
         <item>Loading pull request details</item>
         <item>Loading stop…</item>
@@ -508,6 +549,7 @@
         <item>Merge {0} into {1} using {2}. Layers above #{3} stay open.</item>
         <item>Merge {0} stack layers?</item>
         <item>Merged</item>
+        <item>Mocks</item>
         <item>More actions</item>
         <item>More activity is available on the provider.</item>
         <item>Neutral</item>
@@ -522,11 +564,14 @@
         <item>No conflicts</item>
         <item>No conflicts with {0}</item>
         <item>No description provided.</item>
+        <item>No non-test files loaded yet</item>
+        <item>No text changes available.</item>
         <item>None assigned</item>
         <item>Not reported</item>
         <item>Notes on this stop</item>
         <item>Oldest</item>
         <item>Oldest first</item>
+        <item>Only test files changed</item>
         <item>Open</item>
         <item>Open a new merge request that reverses these changes?</item>
         <item>Open a new pull request that reverses these changes?</item>
@@ -553,6 +598,7 @@
         <item>Reconnect to merge.</item>
         <item>Refresh the stack before merging.</item>
         <item>Refresh the stack to load its latest revisions before merging.</item>
+        <item>Renamed from {0}</item>
         <item>Reopen merge request</item>
         <item>Reopen pull request</item>
         <item>Reopen the closed layers before merging this stack.</item>
@@ -563,6 +609,7 @@
         <item>Reply</item>
         <item>Reply posted.</item>
         <item>Reply…</item>
+        <item>Repository root</item>
         <item>Request a review</item>
         <item>Request review</item>
         <item>Resolve</item>
@@ -571,6 +618,7 @@
         <item>Resolve the branch conflicts before merging.</item>
         <item>Resolved</item>
         <item>Resolved or dismissed</item>
+        <item>Retry loading files</item>
         <item>Retry stack lookup</item>
         <item>Review guide</item>
         <item>Review guides are disabled for this server.</item>
@@ -585,6 +633,7 @@
         <item>Share…</item>
         <item>Show less</item>
         <item>Show more</item>
+        <item>Show test files</item>
         <item>Skipped</item>
         <item>Squash</item>
         <item>Squash and merge</item>
@@ -602,6 +651,9 @@
         <item>Stop {0}: {1}</item>
         <item>Submit review</item>
         <item>Submit review · {0}</item>
+        <item>Test files are hidden from this review.</item>
+        <item>Test files included</item>
+        <item>Tests</item>
         <item>The provider could not complete this action.</item>
         <item>There are no open layers to merge through this merge request.</item>
         <item>There are no open layers to merge through this pull request.</item>
@@ -632,6 +684,8 @@
         <item>Updated {0} ago</item>
         <item>Updating…</item>
         <item>View commit {0}, {1}</item>
+        <item>View diff for {0}, {1} additions, {2} deletions</item>
+        <item>View diff for {0}, {1} additions, {2} deletions, viewed</item>
         <item>View file diff</item>
         <item>View reviewers on provider</item>
         <item>Watch MR</item>
@@ -648,13 +702,9 @@
         <item>You can read the previous guide, or rewrite it for the latest changes.</item>
         <item>Your account cannot merge this merge request.</item>
         <item>Your account cannot merge this pull request.</item>
-        <item>approved</item>
         <item>behind {0}</item>
-        <item>commented</item>
         <item>merge request</item>
-        <item>requested changes</item>
         <item>source control</item>
-        <item>started a discussion</item>
         <item>the overview</item>
         <item>through 1 file</item>
         <item>through {0} files</item>
@@ -664,6 +714,7 @@
         <item>{0} approved</item>
         <item>{0} awaiting action</item>
         <item>{0} behind {1}</item>
+        <item>{0} changed files</item>
         <item>{0} check failing</item>
         <item>{0} checks failing</item>
         <item>{0} completed</item>
@@ -679,6 +730,9 @@
         <item>{0} reviewers</item>
         <item>{0} stack ({1})</item>
         <item>{0} stops</item>
+        <item>{0} test files hidden</item>
+        <item>{0} viewed</item>
+        <item>{0} visible files</item>
         <item>{0} waiting for approval</item>
         <item>{0} · auto-merge off</item>
         <item>{0} · auto-merge on</item>

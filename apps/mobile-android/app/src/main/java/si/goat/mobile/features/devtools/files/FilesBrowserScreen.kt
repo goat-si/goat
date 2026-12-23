@@ -213,6 +213,7 @@ fun FilesBrowserScreen(
     }
 
     val editing by viewModel.editor.state.collectAsStateWithLifecycle()
+    LaunchedEffect(state.fileRevision) { viewModel.editor.resume(state.fileRevision) }
     editing?.let {
         FileEditorPane(it, viewModel.editor, modifier)
         return

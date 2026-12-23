@@ -1,5 +1,6 @@
 package si.goat.mobile.features.prs.files
 
+import si.goat.mobile.features.prs.ui.pullRequestTranslator
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -53,8 +54,9 @@ internal fun DirectoryRow(
     collapsed: Boolean,
     onClick: () -> Unit,
 ) {
+    val tr = pullRequestTranslator()
     val colors = GoatTheme.colors
-    val label = directory.ifEmpty { "Repository root" }
+    val label = directory.ifEmpty { tr("Repository root") }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -63,7 +65,7 @@ internal fun DirectoryRow(
             .padding(top = 12.dp, bottom = 6.dp)
             .semantics(mergeDescendants = true) {
                 contentDescription = label
-                stateDescription = if (collapsed) "Collapsed" else "Expanded"
+                stateDescription = if (collapsed) tr("Collapsed") else tr("Expanded")
             },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -99,12 +101,13 @@ internal fun PullRequestFileRow(
     enabled: Boolean,
     onClick: () -> Unit,
 ) {
+    val tr = pullRequestTranslator()
     val colors = GoatTheme.colors
     val fileName = file.path.substringAfterLast('/')
     val a11yLabel = if (viewed) {
-        "View diff for ${file.path}, ${file.additions} additions, ${file.deletions} deletions, viewed"
+        tr("View diff for ${file.path}, ${file.additions} additions, ${file.deletions} deletions, viewed")
     } else {
-        "View diff for ${file.path}, ${file.additions} additions, ${file.deletions} deletions"
+        tr("View diff for ${file.path}, ${file.additions} additions, ${file.deletions} deletions")
     }
     Column(Modifier.fillMaxWidth()) {
         Row(
@@ -143,7 +146,7 @@ internal fun PullRequestFileRow(
                 }
                 if (file.previousPath != null) {
                     Text(
-                        text = "Renamed from ${file.previousPath}",
+                        text = tr("Renamed from ${file.previousPath}"),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.foregroundMuted,
                         maxLines = 1,
@@ -242,13 +245,14 @@ internal fun PullRequestDiffStats(
 /** ChangeBreakdownLine (PullRequestFiles.tsx:266-285). */
 @Composable
 internal fun ChangeBreakdownLine(breakdown: PullRequestChangeBreakdown) {
+    val tr = pullRequestTranslator()
     val formatter = remember { NumberFormat.getIntegerInstance(Locale.getDefault()) }
     val parts = listOf(
-        "Code" to breakdown.code,
-        "Tests" to breakdown.tests,
-        "Mocks" to breakdown.mocks,
-        "Generated" to breakdown.generated,
-        "Docs" to breakdown.docs,
+        tr("Code") to breakdown.code,
+        tr("Tests") to breakdown.tests,
+        tr("Mocks") to breakdown.mocks,
+        tr("Generated") to breakdown.generated,
+        tr("Docs") to breakdown.docs,
     ).mapNotNull { (label, count) ->
         if (count.additions == 0 && count.deletions == 0) {
             null

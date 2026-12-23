@@ -96,7 +96,10 @@ class GitConfirmController(
     fun load() {
         scope.launch {
             when (val result = gitHostCalls.loadGitStatus(ref.environmentId, ref.threadId, refresh = false)) {
-                is CoreValueResult.Success -> _uiState.update { it.copy(status = result.value) }
+                is CoreValueResult.Success -> {
+                    GitPullRequestDrafts.keepFor(ref, result.value.refName)
+                    _uiState.update { it.copy(status = result.value, pullRequest = GitPullRequestDrafts.of(ref)) }
+                }
                 is CoreValueResult.Failure -> actionStore.showError(ref, result.message)
             }
             if (!_uiState.value.createsPullRequest) return@launch
@@ -108,7 +111,7 @@ class GitConfirmController(
     }
 
     fun updatePullRequest(draft: GitPullRequestDraft) {
-        GitPullRequestDrafts.put(ref, draft)
+        GitPullRequestDrafts.put(ref, _uiState.value.status?.refName, draft)
         _uiState.update { it.copy(pullRequest = draft) }
     }
 

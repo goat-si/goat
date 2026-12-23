@@ -124,7 +124,7 @@ internal fun GuideNoticeCard(
                 modifier = if (compact) Modifier else Modifier.heightIn(min = 76.dp),
             ) {
                 Text(
-                    text = tr(notice.description),
+                    text = tr.phrase(notice.description),
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.foregroundMuted,
                 )

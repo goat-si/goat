@@ -165,6 +165,8 @@ fun PullRequestDetailRouteScreen(
             null -> Unit
         }
     }
+    // A place that never loaded is forgotten with the screen, so a later visit does not jump there.
+    DisposableEffect(ownRoute) { onDispose { PullRequestAnchorRequests.done(ownRoute) } }
     val detailHost = remember(state.detail?.url) { changeRequestHost(state.detail?.url) }
     BindPullRequestDetailSubscription(
         coreClient = coreClient,
@@ -562,7 +564,7 @@ internal fun PullRequestDetailScreen(
             onDismissRequest = onDismissAlert,
             containerColor = colors.card,
             title = { Text(tr(alert.title), style = MaterialTheme.typography.titleLarge, color = colors.foreground) },
-            text = { Text(tr(alert.message), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted) },
+            text = { Text(tr.phrase(alert.message), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted) },
             confirmButton = {
                 TextButton(onClick = onDismissAlert) {
                     Text(stringResource(R.string.action_ok), style = MaterialTheme.typography.labelLarge, color = colors.foreground)
