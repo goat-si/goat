@@ -76,6 +76,8 @@ fn call() -> ObserveCall {
         return_bytes: 64 * 1024,
         jpeg: true,
         model_fit: true,
+        notifications_ok: true,
+        person_inputs: 0,
     }
 }
 

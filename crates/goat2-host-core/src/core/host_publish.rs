@@ -626,7 +626,10 @@ impl Host {
                 self.inner.files.html_renders().end_run(id, &done.run_id);
                 self.inner.mcp.cell_recovery().end_run(id, &done.run_id);
                 self.inner.mcp.end_turn_code_tasks(id);
-                self.inner.screen.engine_router().notify_turn_ended_bg(id);
+                self.inner
+                    .screen
+                    .engine_router()
+                    .run_finished_bg(id, done.run_id.as_str());
             }
             if let LogEvent::RequestResolved(resolved) = &line.event {
                 self.inner

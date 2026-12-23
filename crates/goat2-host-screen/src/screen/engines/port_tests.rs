@@ -78,6 +78,9 @@ impl TabPort for FakeBuiltin {
             _ => ok(),
         }
     }
+    fn backend_of(&self, _: &ThreadId, _: Option<&str>) -> Option<goat2_contracts::EngineBackend> {
+        Some(goat2_contracts::EngineBackend::Desktop)
+    }
 }
 
 impl FakeBuiltin {
@@ -211,6 +214,7 @@ async fn explicit_chrome_operations_are_refused_without_an_authorizer() {
             tab_id: ScreenRelayTabId::new("tab-1").unwrap(),
             expected_origin: None,
             expected_url: None,
+            mention_id: None,
         },
     ];
     for request in requests {
@@ -271,6 +275,7 @@ async fn chrome_handle_is_reauthorized_after_run_changes() {
         tab_id: ScreenRelayTabId::new("chrome-1").unwrap(),
         expected_origin: None,
         expected_url: None,
+        mention_id: None,
     };
     assert!(is_ok(&port.send(&thread(), open, soon()).await));
     authorizer.0.store(2, Ordering::SeqCst);
@@ -279,6 +284,7 @@ async fn chrome_handle_is_reauthorized_after_run_changes() {
             &thread(),
             ScreenTabRequest::Close {
                 tab_ref: tab_ref(THREAD, "chrome-1"),
+                by_person: None,
             },
             soon(),
         )
@@ -597,6 +603,7 @@ async fn closing_an_external_tab_forgets_it_and_unknown_tabs_go_to_goat_browser(
     ));
     let close = ScreenTabRequest::Close {
         tab_ref: tab_ref(THREAD, "aside-1"),
+        by_person: None,
     };
     assert!(is_ok(&port.send(&thread(), close, soon()).await));
     // The id is forgotten: a stale call no longer reaches Aside.
@@ -707,36 +714,109 @@ async fn only_an_engine_that_could_not_serve_falls_through() {
     }
 }
 
+fn listing(tabs: serde_json::Value) -> TabSend {
+    TabSend::Answered(ScreenTabOutcome::Ok {
+        tab_ref: None,
+        value: ScreenRelayValue::new(json!({ "tabs": tabs })),
+        truncated: false,
+        receipt: None,
+    })
+}
+
+/// One listing covers every engine the thread has tabs in. An engine that cannot list still has its tab named, and
+/// another thread's listing holds none of them.
 #[tokio::test]
-async fn listing_tabs_never_answers_from_goat_browser_while_aside_holds_one() {
-    let aside = FakeExternal::serving(BrowserEngine::Aside, EngineDiagnosisState::Ready);
+async fn a_listing_merges_the_threads_tabs_of_every_engine() {
+    let aside = FakeExternal::new(
+        BrowserEngine::Aside,
+        EngineDiagnosisState::Ready,
+        Box::new(|request| match request {
+            ScreenTabRequest::Open { .. } => opened(&key(THREAD), "aside-1"),
+            _ => refused(ScreenTabRefusalReason::UnsupportedOp),
+        }),
+    );
     let (port, builtin) = routing_port(EngineSelection::Auto, vec![aside.clone()]);
-    assert!(is_ok(
-        &port
-            .send(&thread(), ScreenTabRequest::ListTabs {}, soon())
-            .await
-    ));
-    assert!(is_ok(
-        &port
-            .send(&thread(), open("https://example.com/"), soon())
-            .await
-    ));
+    port.send(&thread(), open("https://example.com/"), soon())
+        .await;
     let listed = port
         .send(&thread(), ScreenTabRequest::ListTabs {}, soon())
         .await;
-    assert!(matches!(
-        listed,
-        TabSend::Answered(ScreenTabOutcome::Refused {
-            reason: ScreenTabRefusalReason::UnsupportedOp,
-            ..
-        })
-    ));
+    assert_eq!(
+        listed_tabs(&listed),
+        [json!({"tabId": "aside-1", "engine": "aside"})]
+    );
     assert_eq!(builtin.ops(), ["list_tabs"]);
-    // Another thread without external tabs still lists GOAT browser's.
-    let other = ThreadId::new("thr_b");
-    assert!(is_ok(
-        &port
-            .send(&other, ScreenTabRequest::ListTabs {}, soon())
-            .await
-    ));
+    let other = port
+        .send(
+            &ThreadId::new("thr_b"),
+            ScreenTabRequest::ListTabs {},
+            soon(),
+        )
+        .await;
+    assert!(listed_tabs(&other).is_empty(), "{other:?}");
+}
+
+/// An engine that shows all of the person's tabs answers with this thread's own ones only.
+#[tokio::test]
+async fn a_merged_listing_leaves_out_the_persons_other_tabs() {
+    let ego = FakeExternal::new(
+        BrowserEngine::Ego,
+        EngineDiagnosisState::Ready,
+        Box::new(|request| match request {
+            ScreenTabRequest::Open { .. } => opened(&key(THREAD), "ego-1"),
+            _ => listing(json!([
+                {"tabId": "ego-1", "title": "Mine"},
+                {"tabId": "ego-2", "title": "The person's mail"}
+            ])),
+        }),
+    );
+    let (port, _) = routing_port(EngineSelection::Auto, vec![ego]);
+    port.send(&thread(), open("https://example.com/"), soon())
+        .await;
+    let listed = port
+        .send(&thread(), ScreenTabRequest::ListTabs {}, soon())
+        .await;
+    assert_eq!(
+        listed_tabs(&listed),
+        [json!({"tabId": "ego-1", "title": "Mine", "engine": "ego"})]
+    );
+}
+
+/// GOAT browser serves its own claims; it is not reached through an extension. The choice names the backend.
+#[tokio::test]
+async fn a_builtin_claim_goes_to_goat_browser_and_reports_its_backend() {
+    let (port, builtin) = routing_port(EngineSelection::Default, vec![]);
+    let mark = port.choice_mark();
+    let claim = |engine| ScreenTabRequest::ClaimExternalTab {
+        engine,
+        profile: None,
+        tab_id: ScreenRelayTabId::new("mine").unwrap(),
+        expected_origin: None,
+        expected_url: None,
+        mention_id: None,
+    };
+    let sent = port
+        .send(&thread(), claim(BrowserEngine::Builtin), soon())
+        .await;
+    assert!(is_ok(&sent), "{sent:?}");
+    assert_eq!(builtin.ops(), ["claim_external_tab"]);
+    let choice = port.choice_since(&thread(), mark).unwrap();
+    assert_eq!(choice.engine, BrowserEngine::Builtin);
+    assert_eq!(
+        choice.backend,
+        Some(goat2_contracts::EngineBackend::Desktop)
+    );
+    for (engine, reason) in [
+        (
+            BrowserEngine::Chrome,
+            ScreenTabRefusalReason::Unknown("chrome_access_refused".into()),
+        ),
+        (BrowserEngine::Aside, ScreenTabRefusalReason::Unavailable),
+    ] {
+        let sent = port.send(&thread(), claim(engine), soon()).await;
+        assert!(
+            matches!(&sent, TabSend::Answered(ScreenTabOutcome::Refused { reason: got, .. }) if *got == reason),
+            "{sent:?}"
+        );
+    }
 }

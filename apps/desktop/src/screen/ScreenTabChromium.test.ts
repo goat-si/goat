@@ -3,8 +3,7 @@
 // clicks, typing and key presses come back confirmed in one hop while a no-op stays unverifiable.
 // Skipped when no Chrome or Chromium is installed (set GOAT2_TEST_CHROME to point at one).
 import assert from "node:assert/strict";
-import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync } from "node:fs";
+import type { ChildProcess } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import * as NodeHttp from "node:http";
 import type { AddressInfo } from "node:net";
@@ -14,7 +13,7 @@ import { after, before, describe, it } from "node:test";
 import { createAutomationActions, type ActionContext } from "../preview/automation/AutomationActions.ts";
 import { createAutomationDomHelpers, type LiveSession } from "../preview/automation/AutomationDomHelpers.ts";
 import type { AgentTabRef, AutomationPort, AutomationRefusal, CdpLease } from "../preview/automation/AutomationPort.ts";
-import { cleanHostTestEnv } from "../test-fixtures/cleanTestEnv.ts";
+import { CHROME, Cdp, launchChrome } from "./testing/chromeBrowser.ts";
 import { serveExtendedTabOp } from "./ScreenTabOps.ts";
 import type { ScreenTabOutcome } from "./ScreenTabVerify.ts";
 
@@ -58,77 +57,7 @@ const PAGE = `<!doctype html>
   </script>
 </body></html>`;
 
-const CHROME = [
-  process.env["GOAT2_TEST_CHROME"],
-  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-  "/Applications/Chromium.app/Contents/MacOS/Chromium",
-  "/usr/bin/google-chrome",
-  "/usr/bin/chromium",
-  "/usr/bin/chromium-browser",
-].find((path): path is string => typeof path === "string" && path.length > 0 && existsSync(path));
-
 const REF: AgentTabRef = { threadId: "env:thread", tabId: "tab-1", generation: 1 };
-
-class Cdp {
-  private nextId = 0;
-  private readonly pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
-  private readonly ws: WebSocket;
-  constructor(ws: WebSocket) {
-    this.ws = ws;
-    ws.addEventListener("message", (event) => {
-      const msg = JSON.parse(String(event.data)) as { id?: number; result?: unknown; error?: { message?: string } };
-      const waiter = msg.id === undefined ? undefined : this.pending.get(msg.id);
-      if (!waiter || msg.id === undefined) return;
-      this.pending.delete(msg.id);
-      if (msg.error) waiter.reject(new Error(msg.error.message ?? "cdp error"));
-      else waiter.resolve(msg.result ?? {});
-    });
-  }
-  static async connect(url: string): Promise<Cdp> {
-    const ws = new WebSocket(url);
-    await new Promise<void>((resolve, reject) => {
-      ws.addEventListener("open", () => resolve(), { once: true });
-      ws.addEventListener("error", () => reject(new Error("websocket error")), { once: true });
-    });
-    return new Cdp(ws);
-  }
-  send(method: string, params: Record<string, unknown> = {}): Promise<unknown> {
-    this.nextId += 1;
-    const id = this.nextId;
-    return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
-      this.ws.send(JSON.stringify({ id, method, params }));
-    });
-  }
-  close(): void {
-    this.ws.close();
-  }
-}
-
-async function launchChrome(dir: string): Promise<{ child: ChildProcess; browserWs: string }> {
-  const executable = CHROME as string;
-  const child = spawn(
-    executable,
-    ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${dir}`, "--no-first-run", "--no-default-browser-check", "--disable-gpu", "--disable-extensions", "about:blank"],
-    { stdio: ["ignore", "ignore", "pipe"], env: cleanHostTestEnv() },
-  );
-  // The child proves it started with its DevTools line before anything is timed.
-  const browserWs = await new Promise<string>((resolve, reject) => {
-    let buffered = "";
-    // discipline-allow: test-fixed-sleep upper bound on Chrome printing its ready line; the child proves it started before anything is timed
-    const timer = setTimeout(() => reject(new Error("Chrome did not print its DevTools endpoint in 20s")), 20_000);
-    child.stderr?.on("data", (chunk: Buffer) => {
-      buffered += chunk.toString("utf8");
-      const match = /DevTools listening on (ws:\/\/\S+)/.exec(buffered);
-      if (match?.[1]) {
-        clearTimeout(timer);
-        resolve(match[1]);
-      }
-    });
-    child.once("exit", () => reject(new Error("Chrome exited before it was ready")));
-  });
-  return { child, browserWs };
-}
 
 describe("Desktop browser path on real Chrome: in-page waitFor and single-hop verification", { skip: CHROME === undefined ? "no Chrome or Chromium installed" : false }, () => {
   let dir = "";
@@ -237,7 +166,7 @@ describe("Desktop browser path on real Chrome: in-page waitFor and single-hop ve
       clearTimeout(timer);
     }
     await new Promise<void>((resolve) => (server ? server.close(() => resolve()) : resolve()));
-    if (dir) await rm(dir, { recursive: true, force: true });
+    if (dir) await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
   it("waitFor resolves a generic [data-testid] div and split inline text in under 50 ms without observe()", async () => {

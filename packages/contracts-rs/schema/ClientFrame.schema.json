@@ -8876,6 +8876,7 @@
             "restricted_url",
             "tab_discarded",
             "user_owned_tab",
+            "unclaimed_tab",
             "stale_tab_mention",
             "file_access_not_enabled",
             "unsupported_oopif_upload"
