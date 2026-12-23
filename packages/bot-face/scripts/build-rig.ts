@@ -7,7 +7,7 @@ import {
   GOAT_BOT_HEAD_PATH,
   GOAT_BOT_HEAD_STROKE_WIDTH,
   goatBotSplitEyeArt,
-} from "../../goat2-client/src/shared/botFaceHead.ts";
+} from "@goat2/client/bot-face-head";
 import type {
   FaceRig,
   RigArt,
@@ -30,7 +30,7 @@ export const RIG_PATH = fileURLToPath(new URL("../rig/face-rig.json", import.met
 const STATES: readonly FaceState[] = ["idle", "reading", "working", "connecting", "waiting", "failed", "finished", "sleeping"];
 const EYE_POINTS = 44;
 const PART_POINTS = 40;
-const OUTLINE_POINTS = 144;
+const OUTLINE_POINTS = 180;
 /** The mouth's stroke in GoatBotFace.tsx and BotFaceV1.tsx. */
 const MOUTH_STROKE = 1.05;
 const GOAT_EYES = [[8.9, 12.4], [15.1, 12.4]] as const;
@@ -361,7 +361,7 @@ const states: Record<FaceState, RigState> = {
     blink: true,
     bag: ["glance", "glance", "up", "inspect", "flick"],
     first: [0.9, 0.9],
-    pause: [1.1, 2.4],
+    pause: [1.4, 2.6],
     calmPause: 3,
   },
   reading: {
@@ -433,10 +433,10 @@ const sizes: readonly RigSize[] = [
     jump: 0.5,
     breathMouth: false,
     replace: { spin: "nod", flip: "nod", wake: "wakeLids" },
-    bounds: [0, 0, 24, 24],
+    bounds: [0, 0.5, 24, 23.5],
   },
-  { name: "medium", minPx: 28, fps: 30, touch: false, turn: 1, jump: 0.5, breathMouth: false, replace: {}, bounds: [0, -3, 24, 24] },
-  { name: "hero", minPx: 56, fps: 60, touch: true, turn: 1, jump: 1, breathMouth: true, replace: {}, bounds: [-1, -5, 25, 24] },
+  { name: "medium", minPx: 28, fps: 30, touch: false, turn: 1, jump: 0.5, breathMouth: false, replace: {}, bounds: [0, 0.5, 24, 23.5] },
+  { name: "hero", minPx: 56, fps: 60, touch: true, turn: 1, jump: 1, breathMouth: true, replace: {}, bounds: [0, -1, 24, 23.5] },
 ];
 
 export function buildRig(): FaceRig {
@@ -468,6 +468,7 @@ export function buildRig(): FaceRig {
       doubleAfter: 0.36,
       gazeJump: 34,
       swapAt: 0.08,
+      mouth: 0.65,
     },
     follow: { headYaw: 0.82, headPitch: 0.85, roll: 0.16, tx: 0.018, lead: 0.4, leadYaw: 17, squashWiden: 0.75 },
     ears: { lift: [1.6, -26, 34], turn: [0.035, 34], gaze: 0.05, limit: [-30, 46] },

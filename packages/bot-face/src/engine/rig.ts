@@ -231,6 +231,8 @@ export interface FaceRig {
     readonly gazeJump: number;
     /** On a state change the eyes swap this long after the blink starts. */
     readonly swapAt: number;
+    /** A mouth closes by this share of what the lids close. */
+    readonly mouth: number;
   };
   readonly follow: {
     /** Head turn as a share of the gaze, away from the state's pose. */
