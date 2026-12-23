@@ -7,7 +7,8 @@ import type { HostSettings, MachineRef } from "@goat2/contracts-rs";
 import { DEFAULT_HOST_SETTINGS } from "../settings/scopedHostSettings.ts";
 import { accountsTestHost, buttonNamed, click, type } from "./__tests__/accountsTestHost.tsx";
 import { accountsOf, heldBack, onDefaultAccount } from "./accounts.ts";
-import { moveEdits } from "./accountChanges.ts";
+import { moveEdits, nextOpenAccount } from "./accountChanges.ts";
+import { readAccountSettings } from "./accountView.ts";
 import { useProviderEntries } from "./context.tsx";
 import { NO_HOST_ACCOUNTS, hostAccountsReducer, shownAccountSettings } from "./hostAccounts.ts";
 import { ModelPicker } from "./ModelPickerPanel.tsx";
@@ -175,6 +176,24 @@ describe("account rules", () => {
   });
 
   it("takes a refused rule back", async () => {
+    host.updateSettings.mockResolvedValue({ ok: false, error: { message: "Not saved." } } as never);
+    host.render(<Page id="codex" />);
+    await click(toggle("Switch to the next account at a limit"));
+    expect(toggle("Switch to the next account at a limit").getAttribute("aria-checked")).toBe("true");
+    expect($('[role="alert"]')?.textContent).toContain("Not saved.");
+  });
+
+  it("shows automatic switching off once a person turned it off, and turns it on again", async () => {
+    await host.updateSettings({ automaticAccountSwitching: false });
+    host.updateSettings.mockClear();
+    host.render(<Page id="codex" />);
+    expect(toggle("Switch to the next account at a limit").getAttribute("aria-checked")).toBe("false");
+    await click(toggle("Switch to the next account at a limit"));
+    expect(host.updateSettings).toHaveBeenCalledExactlyOnceWith({ automaticAccountSwitching: true });
+    expect(toggle("Switch to the next account at a limit").getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("takes a refused spending rule back", async () => {
     host.updateSettings.mockResolvedValue({ ok: false, error: { message: "Not saved." } } as never);
     host.render(<Page id="codex" />);
     await click(toggle("Allow Codex extra credits"));
@@ -405,6 +424,20 @@ describe("account settings state", () => {
     expect(onDefaultAccount(last, host.fake.entries, view)).toEqual({ ...last, instanceId: "codex" });
     expect(onDefaultAccount({ ...last, model: "only-there" }, host.fake.entries, view).instanceId).toBe("codex-2");
     expect(onDefaultAccount(last, host.fake.entries, { ...view, accounts: { ...view.accounts, paused: { codex: ["codex"] } } }).instanceId).toBe("codex-2");
+  });
+
+  it.each([[undefined, true], [true, true], [false, false]])("never picks a paid key by itself with automatic switching stored as %s", (stored, on) => {
+    const { policy, prefs } = readAccountSettings(settings(stored === undefined ? {} : { automaticAccountSwitching: stored }));
+    expect(policy.automaticAccountSwitching).toBe(on);
+    expect(policy.excludeApiKeysFromAutoSwitch).toBe(true);
+    const view = { order: [], accounts: { ...prefs, policy } };
+    const keyed = host.fake.entries.map((e) => (e.instanceId === "codex" ? { ...e, probe: { ...e.probe, auth: { ...e.probe.auth, type: "apiKey" } } } : e));
+    const accounts = accountsOf(keyed, keyed.find((e) => e.instanceId === "codex") ?? keyed[0]!, view);
+    expect(accounts.map((e) => e.instanceId)).toEqual(["codex-2", "codex"]);
+    expect(onDefaultAccount({ instanceId: "codex-2", model: "gpt-6.1-sol" }, keyed, view).instanceId).toBe("codex-2");
+    expect(nextOpenAccount(accounts, "codex-2", "gpt-6.1-sol", NOW, view)).toBeNull();
+    // The same account signed in with a plan is offered, so the key is what keeps it out.
+    expect(nextOpenAccount(host.fake.entries.filter((e) => e.driver === "codex"), "codex-2", "gpt-6.1-sol", NOW, view)?.instanceId).toBe("codex");
   });
 
   it("never moves a new chat to an account that is limited, spends credits, or is billed per use without being chosen", () => {
