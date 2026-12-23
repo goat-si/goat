@@ -137,6 +137,12 @@ class Beta26BotRawTest {
     }
 
     @Test
+    fun aReportOfAnotherTimeDoesNotCount() = runTest {
+        val early = reported(2, "thr-w", "completed", "ok").put("at", "2026-12-23T07:00:00Z")
+        assertEquals("An hour before", 0, open(early, fallback(3, "Clean up finished: ok")).results().size)
+    }
+
+    @Test
     fun aReportAfterTheLineDoesNotCount() = runTest {
         val chat = open(fallback(2, "Clean up finished: ok"), reported(3, "thr-w", "completed", "ok"))
         assertEquals(1, chat.entries().count { it is GoatBotEntry.Bot })
@@ -219,6 +225,11 @@ class Beta26BotRawTest {
     fun aBriefingHasItsHeader() = runTest {
         val chat = open(notified(2, "Two reviews wait for you.", "proactive"), said(3, "assistant_message", "Anything else?"))
         assertEquals(listOf(true, false), chat.entries().filterIsInstance<GoatBotEntry.Bot>().map { it.proactive })
+    }
+
+    @Test
+    fun aBriefingNamesItselfOnScreen() {
+        assertTrue(render(GoatBotEntry.Bot("p", "Two reviews wait.", 1_000L, proactive = true)).has("GOAT · Update"))
     }
 
     // ---- Failures ----

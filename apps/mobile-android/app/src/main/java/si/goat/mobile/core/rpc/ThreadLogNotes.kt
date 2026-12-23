@@ -69,6 +69,8 @@ internal object ThreadLogNotes {
             if (isPage && first != null && notes.newestSeq > 0L && first > notes.newestSeq + 1) {
                 // A request can have closed in the hole. The page's own list, if it has one, names the ones still open.
                 changed = notes.open.values.removeAll { it.seq < first }
+                notes.listSeq = -1L
+                notes.listed = emptyList()
             }
             for (line in lines.sortedBy { it.optLong("seq", Long.MAX_VALUE) }) if (notes.add(line)) changed = true
             seqs.maxOrNull()?.let { notes.newestSeq = maxOf(notes.newestSeq, it) }

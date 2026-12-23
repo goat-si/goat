@@ -296,7 +296,7 @@ internal class LiveGoatCoreClientThreadFrames(
             if (waiter.scopedThreadId == scopedId) failBackfillWaiter(reqId, "thread reset")
         }
         latestSeqByThread.remove(scopedId)
-        evictThread(scopedId)
+        evictThread(scopedId); ThreadLogNotes.forget(rawThreadId)
         onThreadReset(scopedId)
         threadFlows[scopedId]?.update { current ->
             (current ?: defaultThreadSnapshot(scopedId)).copy(

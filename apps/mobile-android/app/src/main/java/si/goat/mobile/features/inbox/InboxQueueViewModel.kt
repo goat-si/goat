@@ -427,9 +427,14 @@ class InboxQueueViewModel(
         closing.remove(id)?.cancel()
         fun isInUse(state: InboxActionState) = id in state.pending || id in state.busy
         if (!isInUse(state.value)) return client.closeInboxRequest(id)
-        closing[id] = scope.launch {
-            state.first { !isInUse(it) }
-            client.closeInboxRequest(id)
+        val job = scope.launch { state.first { !isInUse(it) } }
+        closing[id] = job
+        // Also when the page goes away first and takes this scope along. A card that opened again removed the job.
+        job.invokeOnCompletion {
+            if (closing[id] === job) {
+                closing.remove(id)
+                client.closeInboxRequest(id)
+            }
         }
     }
 

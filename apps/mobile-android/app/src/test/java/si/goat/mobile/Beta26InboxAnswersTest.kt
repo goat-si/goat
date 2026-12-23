@@ -140,6 +140,8 @@ class Beta26InboxAnswersTest {
         val rt = pc.client.runtime
         assertTrue("The person did not open the thread", rt.activeThreadIdsByEnv.isEmpty())
         assertTrue(rt.screenThreads.isEmpty())
+        val presence = pc.bridge.sentRawTextFrames.map { it.second }.filter { "set_client_presence" in it }
+        assertTrue("No computer hears of a visit: ${presence}", presence.none { "thr-r" in it })
     }
 
     @Test
@@ -299,6 +301,70 @@ class Beta26InboxAnswersTest {
         advanceTimeBy(10_000)
         runCurrent()
         assertEquals("The older one waits for its turn", "req-1", pc.item().requestId)
+    }
+
+    @Test
+    fun a3_aNewerRequestOfTheSameKindLendsTheOpenCardNothing() = runTest {
+        fun secret(id: String, label: String, seq: Long) = line(seq, "request.opened") {
+            put("requestId", id).put("kind", "secret").put("summary", label)
+                .put("secret", JSONObject().put("kind", "secret").put("label", label).put("reason", "For ${label}"))
+        }
+        val pc = opened("secret", "Stripe key", secret("sec-a", "Stripe key", 5))
+        // The computer names a card by thread and kind, so the summary of the newer request arrives for the same card.
+        pc.lines("thr-r", secret("sec-b", "OpenAI key", 6), machine = REMOTE)
+        pc.inbox(summary("secret", "OpenAI key"))
+        pc.pump()
+        val item = pc.item()
+        assertEquals(listOf("Stripe key", "For Stripe key", "sec-a"), listOf(item.title, item.detail, item.requestId))
+        reset()
+        val decided = opened("decision", "Something else", decision("dec-1", "Ship it?"))
+        assertEquals("The last resort shows the question it answers", "Ship it?" to "dec-1", decided.item().title to decided.item().requestId)
+    }
+
+    @Test
+    fun a3_aRequestThatComesBackIsNotGivenUp() = runTest {
+        val pc = opened("approval", "Run a command", approval("req-1", "Run a command", "ls", seq = 5))
+        pc.lines("thr-r", line(6, "request.resolved") { put("requestId", "req-1").put("outcome", "accept") }, machine = REMOTE)
+        assertFalse(pc.item().responseCapability == InboxResponseCapability.LIVE)
+        advanceTimeBy(2_000)
+        pc.lines("thr-r", approval("req-1", "Run a command", "ls", seq = 7), approval("req-2", "Run a command", "rm -r build", seq = 8), machine = REMOTE)
+        advanceTimeBy(10_000)
+        runCurrent()
+        assertEquals("req-1", pc.item().requestId)
+    }
+
+    @Test
+    fun a3_aLogThatStartsAgainIsReadFromItsStart() = runTest {
+        val open = JSONObject().put("requestId", "old").put("kind", "question").put("origin", "agent").put("summary", "Old?")
+        val pc = opened("question", "Which region?", line(90, "checkpoint") { put("fold", JSONObject().put("openRequests", JSONArray().put(open))) })
+        assertEquals("old", pc.item().requestId)
+        pc.emit(
+            JSONObject().put("type", "thread_reset").put("threadId", "thr-r").put("machine", JSONObject().put("nodeId", REMOTE).put("name", "macmini")),
+        )
+        assertTrue(ThreadLogNotes.openRequests("thr-r").isEmpty())
+        ThreadLogNotes.record("thr-r", listOf(question("ask-1", "Which region?", seq = 3)))
+        assertEquals(listOf("ask-1"), ThreadLogNotes.openRequests("thr-r").map { it.requestId })
+    }
+
+    @Test
+    fun a3_anApprovalShowsItsExplanationAndItsCommand() = runTest {
+        val pc = opened("approval", "Run a command", approval("req-1", "Run a command", "rm -r build").put("context", "The old output is in the way."))
+        assertTrue("${pc.item()}", "in the way" in pc.item().detail.orEmpty() && "rm -r build" in pc.item().approvalReason.orEmpty())
+    }
+
+    @Test
+    fun a3_aPageThatGoesAwayDuringAnAnswerLetsGoOfItsRequest() = runTest {
+        val pc = opened("approval", "Run a command", approval("req-1", "Run a command", "ls"))
+        pc.hold("resolve_request")
+        val page = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val vm = InboxQueueViewModel(pc.client, page)
+        val item = pc.item()
+        assertTrue(vm.approve(item, "accept", grouped = false))
+        vm.closeRequest(item)
+        assertEquals("The answer still needs it", InboxRequestState.READY, pc.item().requestState)
+        page.cancel()
+        runCurrent()
+        assertEquals(InboxRequestState.NEEDS_LOADING, pc.item().requestState)
     }
 
     @Test
