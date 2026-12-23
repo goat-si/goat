@@ -126,7 +126,7 @@ extension SettingsBotConnectorsModel {
 
     /// False for an app the computer says nobody can connect yet.
     func canSignIn(_ connectorID: String) -> Bool {
-        guard canStartOAuth else { return false }
+        guard canStartOAuth, !isClosedGoogleApp(connectorID) else { return false }
         guard case let .detailed(_, _, _, _, _, catalog) = snapshot, let connector = connectors.first(where: { $0.id == connectorID }) else { return true }
         let entry = catalog.entries.first { $0.id == connector.catalogPresetID } ?? catalog.entries.first { $0.id == connectorID }
         return entry?.unavailableReason == nil
@@ -342,7 +342,10 @@ extension SettingsBotConnectorsModel {
 
     // MARK: Google client and install
 
-    func showGoogleSetup(_ connectorID: String) { signIn.sheet = .googleSetup(connectorID: connectorID, name: name(connectorID)) }
+    func showGoogleSetup(_ connectorID: String) {
+        guard !isClosedGoogleApp(connectorID) else { return refuseGoogleApp() }
+        signIn.sheet = .googleSetup(connectorID: connectorID, name: name(connectorID))
+    }
 
     /// Closes the Google steps only when they are still what is on screen.
     func closeGoogleSetup(_ connectorID: String) {
@@ -351,6 +354,10 @@ extension SettingsBotConnectorsModel {
 
     /// Saves the client on the computer, the ID first. False keeps the sheet open, and saving again is safe.
     func saveGoogleClient(_ connectorID: String, clientID: String, secret: String) async -> Bool {
+        guard !isClosedGoogleApp(connectorID) else {
+            refuseGoogleApp()
+            return false
+        }
         let id = clientID.trimmingCharacters(in: .whitespacesAndNewlines), secret = secret.trimmingCharacters(in: .whitespacesAndNewlines)
         guard ConnectAppsGoogle.isClientID(id), !secret.isEmpty,
               await perform(.saveSecret(connectorID: connectorID, slotName: "oauth_client_id", value: id)) else { return false }

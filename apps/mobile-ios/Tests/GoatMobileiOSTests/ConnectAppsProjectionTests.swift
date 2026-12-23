@@ -8,7 +8,7 @@ final class ConnectAppsProjectionTests: XCTestCase {
 
     private func app(_ connector: SettingsBotConnector, _ activity: ConnectAppsActivity? = nil, approvals: [SettingsConnectorApproval] = []) throws -> ConnectApp {
         let projection = ConnectAppsProjection.make(ConnectAppsInput(
-            connectors: [connector], builtIns: F.builtIns(), catalog: SettingsConnectorCatalog(entries: F.entries), approvals: approvals,
+            connectors: [connector], builtIns: F.builtIns(), catalog: F.catalog(), approvals: approvals,
             activity: activity.map { [connector.id: $0] } ?? [:]
         ))
         return try XCTUnwrap(projection.apps.first { $0.connector?.id == connector.id })
@@ -107,7 +107,7 @@ final class ConnectAppsProjectionTests: XCTestCase {
     // MARK: Apps that are not on the computer
 
     func testAPhoneThatMayNotAddAppsNeverOffersConnect() throws {
-        let projection = ConnectAppsProjection.make(ConnectAppsInput(builtIns: F.builtIns(), catalog: SettingsConnectorCatalog(entries: F.entries)))
+        let projection = ConnectAppsProjection.make(ConnectAppsInput(builtIns: F.builtIns(), catalog: F.catalog()))
         XCTAssertEqual(projection.apps.count, 17)
         for app in projection.apps where !app.isChannel {
             let closed = ["figma", "apple-apps"].contains(app.id)
@@ -120,8 +120,8 @@ final class ConnectAppsProjectionTests: XCTestCase {
     }
 
     func testAPhoneThatMayAddAppsInstallsThemExceptMacOnes() throws {
-        let projection = ConnectAppsProjection.make(ConnectAppsInput(catalog: SettingsConnectorCatalog(
-            entries: F.entries + [F.entry("mac-notes", "Mac Notes", auth: "local_stdio", oauth: false, mac: true)], phoneCanInstall: true
+        let projection = ConnectAppsProjection.make(ConnectAppsInput(catalog: F.catalog(
+            F.entries + [F.entry("mac-notes", "Mac Notes", auth: "local_stdio", oauth: false, mac: true)], phoneCanInstall: true
         )))
         XCTAssertEqual(projection.apps.first { $0.id == "notion" }?.action, .install)
         XCTAssertEqual(projection.apps.first { $0.id == "gmail" }?.action, .install)
@@ -130,7 +130,7 @@ final class ConnectAppsProjectionTests: XCTestCase {
     }
 
     func testAChannelWithoutItsPageOffersNoButtonToIt() {
-        var input = ConnectAppsInput(builtIns: F.builtIns(), catalog: SettingsConnectorCatalog(entries: F.entries))
+        var input = ConnectAppsInput(builtIns: F.builtIns(), catalog: F.catalog())
         (input.opensChannels, input.opensSourceControl) = (false, false)
         let channels = ConnectAppsProjection.make(input).apps.filter(\.isChannel)
         XCTAssertEqual(channels.count, 4)
@@ -143,12 +143,10 @@ final class ConnectAppsProjectionTests: XCTestCase {
         let gmail = F.connector("gmail", state: "needs_auth", health: "needs_auth")
         XCTAssertEqual(try app(gmail).action, .setUpClient)
         let ready = ConnectAppsProjection.make(ConnectAppsInput(
-            connectors: [gmail], catalog: SettingsConnectorCatalog(entries: [F.entry("gmail", "Gmail", auth: "oauth_dcr")])
+            connectors: [gmail], catalog: F.catalog([F.entry("gmail", "Gmail", auth: "oauth_dcr")])
         ))
         XCTAssertEqual(ready.apps.first?.action, .connect)
         XCTAssertEqual(ready.apps.first?.signInMode, .oneTap)
-        let older = ConnectAppsProjection.make(ConnectAppsInput(connectors: [gmail]))
-        XCTAssertEqual(older.apps.first?.action, .setUpClient, "a computer that sends no catalog")
     }
 
     // MARK: Count, dot, topics, sections, search
@@ -156,7 +154,7 @@ final class ConnectAppsProjectionTests: XCTestCase {
     func testTheCountHoldsHealthyAppsAndConnectedChannels() {
         let projection = ConnectAppsProjection.make(ConnectAppsInput(
             connectors: [F.connector("notion"), F.connector("linear", health: "degraded"), F.connector("figma", enabled: false)],
-            builtIns: F.builtIns(connected: ["slack", "github"]), catalog: SettingsConnectorCatalog(entries: F.entries), activity: ["notion": .connecting]
+            builtIns: F.builtIns(connected: ["slack", "github"]), catalog: F.catalog(), activity: ["notion": .connecting]
         ))
         XCTAssertEqual(projection.connectedCount, 3)
         XCTAssertEqual(projection.installed.map(\.brandID).sorted(), ["figma", "github", "linear", "notion", "slack"])
@@ -176,7 +174,7 @@ final class ConnectAppsProjectionTests: XCTestCase {
     }
 
     func testOnlyTopicsWithAnAppAreOffered() {
-        XCTAssertEqual(ConnectAppsProjection.make(ConnectAppsInput(catalog: SettingsConnectorCatalog(entries: F.entries))).topics, ConnectAppsTopic.allCases)
+        XCTAssertEqual(ConnectAppsProjection.make(ConnectAppsInput(catalog: F.catalog())).topics, ConnectAppsTopic.allCases)
         let few = SettingsConnectorCatalog(entries: [F.entry("notion", "Notion"), F.entry("vault", "Vault", topic: "passwords")])
         let projection = ConnectAppsProjection.make(ConnectAppsInput(catalog: few))
         XCTAssertEqual(projection.topics, [.productivity])
@@ -197,7 +195,7 @@ final class ConnectAppsProjectionTests: XCTestCase {
     func testEveryAppIsListedOnceAndProblemsComeFirst() {
         let projection = ConnectAppsProjection.make(ConnectAppsInput(
             connectors: [F.connector("gmail"), F.connector("notion", accounts: [F.account(needsSignIn: true)]), F.connector("notes-server", name: "Notes server")],
-            builtIns: F.builtIns(), catalog: SettingsConnectorCatalog(entries: F.entries)
+            builtIns: F.builtIns(), catalog: F.catalog()
         ))
         let listed = projection.sections.flatMap(\.apps).map(\.id)
         XCTAssertEqual(Set(listed).count, listed.count)
@@ -209,13 +207,13 @@ final class ConnectAppsProjectionTests: XCTestCase {
     }
 
     func testAChannelInBothListsShowsOnce() {
-        let projection = ConnectAppsProjection.make(ConnectAppsInput(builtIns: F.builtIns(connected: ["slack"]), catalog: SettingsConnectorCatalog(entries: F.entries)))
+        let projection = ConnectAppsProjection.make(ConnectAppsInput(builtIns: F.builtIns(connected: ["slack"]), catalog: F.catalog()))
         XCTAssertEqual(projection.apps.filter { $0.brandID == "slack" }.map(\.state), [.connected])
         XCTAssertEqual(ConnectAppsProjection.make(ConnectAppsInput(builtIns: F.builtIns())).apps.count, 4, "an older computer without a catalog")
     }
 
     func testSearchFindsAWordWhileItIsBeingTyped() {
-        let projection = ConnectAppsProjection.make(ConnectAppsInput(catalog: SettingsConnectorCatalog(entries: F.entries)))
+        let projection = ConnectAppsProjection.make(ConnectAppsInput(catalog: F.catalog()))
         func found(_ query: String, _ topic: ConnectAppsTopic? = nil) -> [String] {
             projection.matching(query, topic: topic) { ConnectAppsWords.search($0, locale: Locale(identifier: "ko")) }.map(\.brandID)
         }

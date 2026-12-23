@@ -144,7 +144,9 @@ struct ConnectAppsPageView: View {
         }
         if let connector {
             HStack(spacing: 8) {
-                if app.hostState == .connected || app.action == .confirmAI, app.signInMode != .unavailable {
+                // An app that is closed now can still hold an older sign-in, and that one must be able to end.
+                let isSignedInButClosed = connector.isSignedIn && (app.isUnavailable || app.note == .aiChanged)
+                if app.hostState == .connected || app.action == .confirmAI || isSignedInButClosed, app.signInMode != .unavailable {
                     if model.canSignIn(connector.id) { quiet(.actionSignInAgain) { leaveAnd { Task { await model.signIn(to: connector.id) } } } }
                     quiet(.signOut) { asksToSignOut = true }
                 }

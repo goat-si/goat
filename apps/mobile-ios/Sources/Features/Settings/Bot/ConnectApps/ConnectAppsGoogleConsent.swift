@@ -130,12 +130,30 @@ extension SettingsBotConnectorsModel {
         isGoogle(connectorID) || ConnectAppsGoogle.isSignInPage(address.url)
     }
 
+    /// False without an answer of the computer that says so.
+    var offersGoogleApps: Bool {
+        guard case let .detailed(_, _, _, _, _, catalog) = snapshot else { return false }
+        return catalog.offersGoogleApps
+    }
+
+    func isClosedGoogleApp(_ connectorID: String) -> Bool { isGoogle(connectorID) && !offersGoogleApps }
+
+    func installsClosedGoogleApp(approvalID: String) -> Bool {
+        guard case let .detailed(_, _, _, approvals, _, _) = snapshot, let approval = approvals.first(where: { $0.id == approvalID }),
+              case .install = approval.details else { return false }
+        return isClosedGoogleApp(approval.connectorID)
+    }
+
     private func isGoogle(_ connectorID: String) -> Bool {
         ConnectAppsGoogle.isWorkspaceApp(connectorID: connectorID, presetID: connectors.first { $0.id == connectorID }?.catalogPresetID)
     }
 
     @discardableResult
     func askForGoogleConsent(_ connectorID: String, signsIn: Bool) -> Bool {
+        guard offersGoogleApps else {
+            refuseGoogleApp()
+            return false
+        }
         guard let question = googleQuestion(connectorID) else { return true }
         signIn.guideError = nil
         signIn.sheet = .googleConsent(connectorID: connectorID, name: name(connectorID), transfer: question, signsIn: signsIn)

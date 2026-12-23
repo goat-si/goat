@@ -230,11 +230,14 @@ public struct SettingsConnectorCatalog: Equatable, Sendable {
     public let aiTransferPerProvider: [String: SettingsGoogleAITransfer]
     /// False when the computer did not answer which bots may use what.
     public let botsAreKnown: Bool
-    public init(entries: [SettingsConnectorCatalogEntry], recommendedIDs: [String] = [], phoneCanInstall: Bool = false, reviewTools: [String: [String]] = [:], ownClientIDs: Set<String> = [], aiTransfer: SettingsGoogleAITransfer? = nil, aiTransferPerBot: [String: SettingsGoogleAITransfer] = [:], aiTransferPerProvider: [String: SettingsGoogleAITransfer] = [:], botsAreKnown: Bool = true) {
+    /// The computer says that signing out also deletes what it read from Google. Older computers send nothing, which means no.
+    public let googleDisconnectPurgeSupported: Bool
+    public init(entries: [SettingsConnectorCatalogEntry], recommendedIDs: [String] = [], phoneCanInstall: Bool = false, reviewTools: [String: [String]] = [:], ownClientIDs: Set<String> = [], aiTransfer: SettingsGoogleAITransfer? = nil, aiTransferPerBot: [String: SettingsGoogleAITransfer] = [:], aiTransferPerProvider: [String: SettingsGoogleAITransfer] = [:], botsAreKnown: Bool = true, googleDisconnectPurgeSupported: Bool = false) {
         self.entries = entries; self.recommendedIDs = recommendedIDs; self.phoneCanInstall = phoneCanInstall
         self.reviewTools = reviewTools; self.ownClientIDs = ownClientIDs
         self.aiTransfer = aiTransfer; self.aiTransferPerBot = aiTransferPerBot; self.aiTransferPerProvider = aiTransferPerProvider
         self.botsAreKnown = botsAreKnown
+        self.googleDisconnectPurgeSupported = googleDisconnectPurgeSupported
     }
     public static let empty = SettingsConnectorCatalog(entries: [])
 }

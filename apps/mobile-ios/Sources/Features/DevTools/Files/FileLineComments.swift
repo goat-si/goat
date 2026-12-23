@@ -4,11 +4,13 @@ import SwiftUI
 enum FileLineComment {
     static func sectionID(_ path: String) -> String { "file:\(path)" }
 
+    /// The comment becomes part of a message, which is saved and sent, so it quotes no keys.
     static func target(path: String, lines: [String], selection: ClosedRange<Int>) -> ReviewCommentTarget? {
         guard selection.lowerBound >= 1, selection.upperBound <= lines.count else { return nil }
+        let shown = FileSecrets.hidingKeys(in: lines, of: path)
         let rows = selection.map { number in
             ReviewRenderableLineRow(
-                id: "\(sectionID(path)):\(number)", change: .context, oldLineNumber: number, newLineNumber: number, content: lines[number - 1]
+                id: "\(sectionID(path)):\(number)", change: .context, oldLineNumber: number, newLineNumber: number, content: shown[number - 1]
             )
         }
         return ReviewCommentTarget(

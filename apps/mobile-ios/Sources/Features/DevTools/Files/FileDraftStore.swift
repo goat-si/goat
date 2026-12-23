@@ -9,6 +9,8 @@ import UIKit
 ///
 /// The app's own store also keeps the text on disk with the version it started from, because the system can end the app at any
 /// time. A save after that still names this version, so a file that changed meanwhile is not overwritten.
+///
+/// Text with keys in it stays in memory only, as in the rest of the app.
 @MainActor
 final class FileDraftStore {
     static let shared = FileDraftStore(folder: defaultFolder)
@@ -150,6 +152,11 @@ struct FileDraftRecord: Codable, Equatable, Sendable {
         FileDraftStore.Key(scope: FilesScope(environmentId: environmentID, threadId: threadID, projectId: projectID, cwd: cwd), path: path)
     }
 
+    var holdsSecret: Bool {
+        FileSecrets.isSecretFile(path) || FileSecrets.isSecretFile(filePath)
+            || ComposerSecretScanner.containsSecret(draft) || ComposerSecretScanner.containsSecret(original)
+    }
+
     var textFormat: WorkspaceFileTextFormat? {
         guard let encoding, let bom, let lineEnding else { return nil }
         return WorkspaceFileTextFormat(encoding: encoding, bom: bom, lineEnding: lineEnding)
@@ -160,8 +167,45 @@ struct FileDraftRecord: Codable, Equatable, Sendable {
 final class FileDraftDisk: Sendable {
     private let folder: URL
     private let queue = DispatchQueue(label: "goat.file-drafts", qos: .userInitiated)
+    /// Only touched on the queue.
+    private nonisolated(unsafe) var isClean = false
 
-    init(folder: URL) { self.folder = folder }
+    init(folder: URL) {
+        self.folder = folder
+        queue.async { [self] in clean() }
+    }
+
+    /// Build 27 stored text with keys in it. This deletes those records, and ones nobody can read back, before anything else
+    /// happens here. A phone that was not unlocked yet cannot read its files, so an unfinished round is made again.
+    private func clean() {
+        guard !isClean else { return }
+        guard FileManager.default.fileExists(atPath: folder.path) else {
+            isClean = true
+            return
+        }
+        leaveOutOfBackups()
+        var isDone = true
+        let files = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.isRegularFileKey])?.allObjects as? [URL] ?? []
+        for file in files where (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true {
+            do {
+                let data = try Data(contentsOf: file)
+                if let record = try? JSONDecoder().decode(FileDraftRecord.self, from: data), !record.holdsSecret { continue }
+                try FileManager.default.removeItem(at: file)
+            } catch {
+                isDone = false
+                GoatCoreLog.warning("A stored file text could not be checked for keys: \(type(of: error))")
+            }
+        }
+        isClean = isDone
+    }
+
+    private func leaveOutOfBackups() {
+        var folder = folder, values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        do { try folder.setResourceValues(values) } catch {
+            GoatCoreLog.warning("Unsaved file texts could not be left out of backups: \(error)")
+        }
+    }
 
     private func file(of key: FileDraftStore.Key) -> URL {
         let parts = [key.scope.environmentId, key.scope.threadId, key.scope.projectId, key.scope.cwd, key.path]
@@ -176,20 +220,26 @@ final class FileDraftDisk: Sendable {
     private static func read(_ file: URL) -> FileDraftRecord? {
         guard let data = try? Data(contentsOf: file) else { return nil }
         do { return try JSONDecoder().decode(FileDraftRecord.self, from: data) } catch {
-            GoatCoreLog.warning("An unsaved file text could not be read back: \(error)")
+            GoatCoreLog.warning("An unsaved file text could not be read back: \(type(of: error))")
             return nil
         }
     }
 
     func record(of key: FileDraftStore.Key) -> FileDraftRecord? {
-        queue.sync { Self.read(file(of: key)).flatMap { $0.key == key ? $0 : nil } }
+        queue.sync {
+            clean()
+            return Self.read(file(of: key)).flatMap { $0.key == key ? $0 : nil }
+        }
     }
 
     func write(_ record: FileDraftRecord) {
         queue.async { [self] in
+            clean()
+            let file = file(of: record.key)
+            guard !record.holdsSecret else { return delete(file) }
             do {
-                let file = file(of: record.key)
                 try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+                leaveOutOfBackups()
                 var options: Data.WritingOptions = [.atomic]
                 #if os(iOS)
                 // The app may be asked to write while the phone is locked.
@@ -203,12 +253,13 @@ final class FileDraftDisk: Sendable {
     }
 
     func remove(_ key: FileDraftStore.Key) {
-        queue.async { [self] in
-            let file = file(of: key)
-            guard FileManager.default.fileExists(atPath: file.path) else { return }
-            do { try FileManager.default.removeItem(at: file) } catch {
-                GoatCoreLog.warning("A file text that is no longer needed could not be deleted: \(error)")
-            }
+        queue.async { [self] in delete(file(of: key)) }
+    }
+
+    private func delete(_ file: URL) {
+        guard FileManager.default.fileExists(atPath: file.path) else { return }
+        do { try FileManager.default.removeItem(at: file) } catch {
+            GoatCoreLog.warning("A file text that is no longer needed could not be deleted: \(error)")
         }
     }
 

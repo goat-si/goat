@@ -540,6 +540,10 @@ final class SettingsBotConnectorsModel {
     @discardableResult
     func perform(_ action: SettingsConnectorAction) async -> Bool {
         guard !busy else { return false }
+        if opensClosedGoogleApp(action) {
+            refuseGoogleApp()
+            return false
+        }
         if case let .startOAuth(server, scheme) = action {
             guard canSignIn(server), scheme == callbackScheme, googleConsentAllows(server), await googleConsentIsRecorded(server) else { return false }
             if signIn.authorize != nil { return await runSignIn(server) }
@@ -556,8 +560,12 @@ final class SettingsBotConnectorsModel {
                 await withdrawGoogleConsent(server)
                 guard revision == actionRevision else { return false }
             }
-            if case .startOAuth = action {
+            if case let .startOAuth(server, _) = action {
                 let address = try SettingsConnectorSignInAddress(url)
+                if !offersGoogleApps, sendsGoogleData(server, address) {
+                    refuseGoogleApp()
+                    return false
+                }
                 pendingOAuthState = address.state
                 try await openURL(address.url)
                 guard revision == actionRevision else { return false }
@@ -570,6 +578,20 @@ final class SettingsBotConnectorsModel {
             if case .startOAuth = action { pendingOAuthState = nil }
             self.error = Self.hostRefusal(error)
             return false
+        }
+    }
+    /// Says why nothing happens. A question or an old notice about the app would only lead back here.
+    func refuseGoogleApp() {
+        signIn.sheet = nil
+        dismissSignInNotice()
+        error = ConnectAppsText.stateNotReleased.string()
+    }
+    /// Signing out, turning off and taking access away always work.
+    private func opensClosedGoogleApp(_ action: SettingsConnectorAction) -> Bool {
+        switch action {
+        case .startOAuth(let id, _), .install(let id), .reconsent(let id, _): isClosedGoogleApp(id)
+        case .decideApproval(let id, _, true): installsClosedGoogleApp(approvalID: id)
+        default: false
         }
     }
     func send(_ action: SettingsConnectorAction) async throws -> URL? {
@@ -658,7 +680,11 @@ final class SettingsBotConnectorsModel {
             return false
         }
         // The try it belongs to knows its app, and asks about Google data where that is needed.
-        if signIn.notice?.attempt?.address.accepts(rawURL) == true { finishWithAddress() }
+        if signIn.notice?.attempt?.address.accepts(rawURL) == true {
+            finishWithAddress()
+            // The question about Google data is on screen, or the app is closed. The address waits.
+            if signIn.attempt == nil { return false }
+        }
         if signIn.attempt?.isGuided == true, signIn.attempt?.address.accepts(rawURL) == true { return await submitGuideAddress(rawURL) }
         guard !callback.isFromGoogle else {
             error = ConnectAppsText.guideWrongAddress.string()
@@ -734,6 +760,7 @@ final class SettingsBotConnectorsModel {
     }
     func toggle(_ connector: SettingsBotConnector) async {
         guard !busy, connector.onboardingState != "pending_approval" else { return }
+        if !connector.enabled, isClosedGoogleApp(connector.id) { return refuseGoogleApp() }
         let actionRevision = revision
         busyRevision = actionRevision
         defer { if busyRevision == actionRevision { busyRevision = nil } }
@@ -760,28 +787,4 @@ enum SettingsConnectorOAuthStartError: Error {
 /// A channel connect step that failed, with RN's sentence for it (runConnectPlatformFlow, useMobileBotChannels.ts:218-373).
 struct SettingsChannelConnectFailure: Error {
     let message: String
-}
-
-/// Extracts and redacts host RPC rejection messages for Settings Bot models (`S1-P1-5`),
-/// falling back to a concise caller-supplied message only when the error carries no host detail.
-enum SettingsBotErrorFormatter {
-    static func message(_ error: any Error, fallback: String) -> String {
-        if case let .rpcFailure(raw) = error as? GoatCoreError {
-            let redacted = SettingsChannelPresentation.redact(raw).trimmingCharacters(in: .whitespacesAndNewlines)
-            if !redacted.isEmpty { return redacted }
-        }
-        return fallback
-    }
-}
-
-extension SettingsBotChannelsModel {
-    static let browserFallback = "Couldn't open system browser."
-    /// RN host_error: the computer's message with secrets redacted; a call that got no answer reads as unreachable
-    /// (useMobileBotChannels.ts:290-295,388).
-    static func hostMessage(_ error: any Error) -> String {
-        message(error, fallback: "Couldn't reach the computer. Try again.")
-    }
-    static func message(_ error: any Error, fallback: String) -> String {
-        SettingsBotErrorFormatter.message(error, fallback: fallback)
-    }
 }

@@ -23,3 +23,20 @@ enum ConnectAppsGoogle {
         return id.lowercased().hasSuffix(clientIDSuffix) && id.count > clientIDSuffix.count && !id.contains(where: \.isWhitespace)
     }
 }
+
+extension SettingsConnectorCatalog {
+    /// Google apps open only on a computer that can hold the person to their answer: it names the AI with a fingerprint, so an
+    /// agreement is recorded and enforced there, and it deletes the Google data it read when the person signs out.
+    var offersGoogleApps: Bool {
+        guard googleDisconnectPurgeSupported, let aiTransfer, aiTransfer.isNamed else { return false }
+        return aiTransferPerBot.values.allSatisfy { $0.isNamed || !$0.needsConsent }
+    }
+
+    func isClosedGoogleApp(connectorID: String, presetID: String?) -> Bool {
+        !offersGoogleApps && ConnectAppsGoogle.isWorkspaceApp(connectorID: connectorID, presetID: presetID)
+    }
+}
+
+private extension SettingsGoogleAITransfer {
+    var isNamed: Bool { fingerprint?.contains { !$0.isWhitespace } == true }
+}
