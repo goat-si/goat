@@ -168,6 +168,7 @@
   "botHome.proactive.source.github": "GitHub",
   "botHome.proactive.source.slack": "Slack",
   "botHome.proactive.source.threads": "Thread",
+  "botHome.proactive.source.web": "Web",
   "botHome.proactive.turnOff": "Desativar",
   "botHome.proactive.turnedOffToast": "Avisos proativos desativados",
   "botHome.proactive.undo": "Desfazer",

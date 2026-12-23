@@ -109,6 +109,8 @@ private final class FakeAX: WindowAXFunctions {
   var childCounts: [String: WindowAXCount] = [:]
   var missingSubrole = false
   var duplicateTarget = false
+  /// Any other attribute, by "element:name"; it takes precedence over every table above.
+  var attributes: [String: WindowAXAttribute] = [:]
   var unknownMapping = false
   var cannotComplete = false
   var duringAttribute: (() -> Void)?
@@ -138,6 +140,7 @@ private final class FakeAX: WindowAXFunctions {
     duringAttribute?()
     if cannotComplete { return .failure }
     let k = key(element)
+    if let value = attributes["\(k):\(name)"] { return value }
     if name == "AXFocusedUIElement", let focusOverride { return .element(WindowAXElement(focusOverride as NSString)) }
     if name == "AXRole", let role = roles[k] { return .string(role) }
     if name == "AXSubrole", let subrole = subroles[k] { return subrole }
@@ -232,6 +235,7 @@ private final class WatchFixture {
         readyCoverage = coverage
         events.append("ready")
       case .changed: events.append("changed")
+      case .resized: events.append("resized")
       case .received: received += 1
       case .ignored: ignored += 1
       case .destroyed: events.append("destroyed")
@@ -272,6 +276,93 @@ private func calculator(_ api: FakeAX) {
   api.roles["keypad"] = "AXGroup"; api.subroles["keypad"] = .absent; api.parents["keypad"] = "window"
   api.childrenMap["keypad"] = .elements(keys.map(el))
   api.childrenMap["window"] = .elements((["keypad", "display", "calc-focus"] + labels).map(el))
+}
+
+/// A browser window: a toolbar with its buttons beside a tab whose page sits a few groups down.
+private func browser(_ api: FakeAX, loaded: WindowAXAttribute = .flag(true), reload: [String: String] = [:]) {
+  let el = { (name: String) in WindowAXElement(name as NSString) }
+  for name in ["split", "bar", "tabs", "scroll"] { api.subroles[name] = .absent }
+  api.roles = ["split": "AXSplitGroup", "bar": "AXToolbar", "tabs": "AXTabGroup", "scroll": "AXScrollArea",
+    "page": "AXWebArea", "back": "AXButton", "reload": "AXButton", "address": "AXTextField"]
+  api.childrenMap = ["window": .elements([el("split")]), "split": .elements([el("tabs"), el("bar")]),
+    "bar": .elements([el("back"), el("address"), el("reload")]), "tabs": .elements([el("scroll")]),
+    "scroll": .elements([el("page")]), "page": .elements([el("article")])]
+  api.attributes["back:AXDescription"] = .string("Go back")
+  api.attributes["page:AXLoaded"] = loaded
+  for (name, value) in reload { api.attributes["reload:\(name)"] = .string(value) }
+}
+
+private func pageLoadFixture() {
+  func answer(_ f: WatchFixture) -> [Bool] {
+    var answers: [Bool] = []
+    f.watch.pageLoading { answers.append($0) }
+    check(answers.isEmpty, "the probe runs on the observer executor")
+    f.executor.drain()
+    return answers
+  }
+  let f = WatchFixture()
+  f.start()
+  browser(f.api, reload: ["AXIdentifier": "ReloadButton", "AXDescription": "Reload this page"])
+  f.api.queries = []
+  check(answer(f) == [false], "a loaded page at rest is not loading")
+  check(!f.api.queries.contains { $0.hasPrefix("article") || $0 == "page:AXChildren" }, "the page is never entered")
+  check(!f.api.queries.contains { $0.hasPrefix("address:") && $0 != "address:AXRole" }, "a text field is never read")
+  f.api.queries = []
+  f.api.attributes["page:AXLoaded"] = .flag(false)
+  check(answer(f) == [true], "AXLoaded false is loading")
+  check(f.api.queries.filter { $0.hasSuffix("AXChildren") || $0.hasSuffix("AXRole") }.isEmpty,
+    "the page and the button are cached: \(f.api.queries)")
+  f.api.attributes["page:AXLoaded"] = .flag(true)
+  f.api.attributes["reload:AXDescription"] = .string("Stop")
+  check(answer(f) == [true], "the reload button showing stop is loading")
+  f.api.attributes["reload:AXDescription"] = .string("Reload this page")
+  check(answer(f) == [false], "the button back at rest is not loading")
+
+  // A navigation replaces the page element.
+  f.api.attributes["page:AXLoaded"] = .error(-25202)
+  f.api.childrenMap["scroll"] = .elements([WindowAXElement("next-page" as NSString)])
+  f.api.roles["next-page"] = "AXWebArea"
+  f.api.attributes["next-page:AXLoaded"] = .flag(false)
+  check(answer(f) == [true], "the replaced page is found again at once")
+
+  // Nothing to go by: a native window, another toolbar's stop button, a hidden flag.
+  let native = WatchFixture()
+  native.start()
+  check(answer(native) == [false], "a window without a page is not loading")
+  native.api.queries = []
+  check(answer(native) == [false] && !native.api.queries.contains { $0.hasSuffix("AXChildren") },
+    "a window without a page is never walked again")
+  let other = WatchFixture()
+  other.start()
+  browser(other.api, loaded: .unsupported, reload: ["AXDescription": "Stop"])
+  check(answer(other) == [false], "a stop button nobody saw reload is not a load")
+  let first = WatchFixture()
+  first.start()
+  browser(first.api, loaded: .unsupported, reload: ["AXDescription": "Stop loading this page"])
+  check(answer(first) == [true], "a load already under way is recognised")
+
+  // Bounds: a wide window stops at the node limit, a slow one at the time budget.
+  let wide = WatchFixture()
+  wide.start()
+  wide.api.hugeTree = true
+  wide.api.queries = []
+  check(answer(wide) == [false], "an endless toolbar gives no answer")
+  check(wide.api.queries.filter { $0.hasSuffix(":AXRole") }.count <= PageLoadProbe.nodeLimit, "the walk is bounded")
+  var clock: Int64 = 0
+  let slowApi = FakeAX()
+  browser(slowApi, loaded: .flag(false))
+  slowApi.duringAttribute = { clock += 100 }
+  let slow = PageLoadProbe(api: slowApi, admitted: { true }, now: { clock })
+  check(!slow.isLoading(slowApi.window) && slowApi.queries.count <= 4, "a slow app ends the walk: \(slowApi.queries)")
+
+  // The approval can go away in between: no answer, and nothing more is read.
+  let revoked = WatchFixture()
+  revoked.start()
+  browser(revoked.api, loaded: .flag(false))
+  revoked.admitted = false
+  revoked.api.queries = []
+  check(answer(revoked).isEmpty && revoked.api.queries.isEmpty, "a revoked app is not probed")
+  revoked.unsupported("a revoked app ends the watch")
 }
 
 private func runObserverFixture(_ scenario: String) {
@@ -685,6 +776,15 @@ private func runObserverFixture(_ scenario: String) {
     moved.watch.check { movedAnswers.append($0) }
     moved.executor.drain()
     check(movedAnswers == [false], "focus that moved into a secure field during the walk refuses: \(movedAnswers)")
+  case "resize":
+    let f = WatchFixture()
+    f.start()
+    f.send(f.api.window, "AXResized")
+    f.send(f.api.child, "AXResized")
+    f.send(f.api.window, "AXMoved")
+    check(f.events == ["ready", "resized", "changed", "changed"], "only the window's own resize is one: \(f.events)")
+  case "page-load":
+    pageLoadFixture()
   case "sample-gate":
     let safe = WatchFixture()
     safe.start()

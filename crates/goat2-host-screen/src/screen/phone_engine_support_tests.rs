@@ -882,6 +882,47 @@ fn no_refusal_sends_the_agent_to_the_clipboard() {
     }
 }
 
+/// A companion phone is bound, or refused, without the sidecar and without a wait for adb.
+#[tokio::test]
+async fn a_companion_phone_is_bound_only_while_it_is_connected() {
+    use crate::screen::phone_port::{AllowAllPhonePolicy, AppLimits};
+    use goat2_phone::CompanionDriverRegistrar as _;
+    use std::time::Duration;
+
+    let id = "bridge-0123456789abcdef";
+    let driver = Arc::new(goat2_phone::MockPhoneDriver::new(id));
+    let adapter = Arc::new(Goat2PhoneAdapter::default());
+    let engine =
+        Goat2PhoneEngine::with_access_policy(adapter.clone(), Arc::new(AllowAllPhonePolicy));
+    let bind = || {
+        let ctx = PhoneCallCtx {
+            thread: ThreadId::new("bind-test"),
+            run_id: goat2_contracts::RunId::new("bind-test"),
+            turn_id: "turn".into(),
+            cell_id: "cell".into(),
+            call_id: 1,
+            binding: None,
+            target_ref: None,
+            limits: AppLimits::default(),
+            deadline: tokio::time::Instant::now() + Duration::from_secs(10),
+            secret_requests: None,
+            cursor_batch_hook: None,
+        };
+        engine.call(
+            ctx,
+            PhoneMethod::PhoneBind,
+            serde_json::json!({ "deviceId": id }),
+        )
+    };
+    assert_eq!(bind().await.unwrap_err().code(), "device_not_found");
+    adapter
+        .register_companion(driver.descriptor(), driver.clone())
+        .await;
+    bind().await.unwrap();
+    adapter.unregister_companion(id).await;
+    assert_eq!(bind().await.unwrap_err().code(), "device_not_found");
+}
+
 /// The user name of a login belongs in an ordinary field, where a companion phone takes no vault value.
 #[tokio::test]
 async fn fill_login_is_refused_on_a_companion_phone() {

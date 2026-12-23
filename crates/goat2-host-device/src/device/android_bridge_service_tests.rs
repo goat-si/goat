@@ -290,8 +290,10 @@ async fn a_paired_phone_is_listed_next_to_usb_phones_and_starts_read_only() {
     host.open(&paired.id).await;
     assert_eq!(host.svc.state().await.sessions.len(), 1);
 
+    let usb_grants = host.svc.android_control_generation();
     paired.phone.cut();
     host.offline(&paired.id).await;
+    assert_eq!(host.svc.android_control_generation(), usb_grants);
     let gone = host.look(&paired.id).await;
     assert_ne!(gone.verdict, CommandVerdict::Confirmed);
 }

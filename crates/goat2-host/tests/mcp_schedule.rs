@@ -314,7 +314,7 @@ async fn mcp_schedule_describe_crud_idempotency_and_scheduler_status() {
     assert_eq!(mismatch["status"], "error");
     assert_eq!(mismatch["error"]["reason"], "idempotency_mismatch");
 
-    // 6. A signed webhook routine is created (B-01) and its secret never comes back.
+    // 6. A webhook routine is the person's to set up, not a worker thread's, and a secret it sent never comes back.
     let wh_created = goat_call(
         &env.mcp_url,
         &token,
@@ -335,12 +335,8 @@ async fn mcp_schedule_describe_crud_idempotency_and_scheduler_status() {
         }),
     )
     .await;
-    assert_eq!(wh_created["status"], "ok", "{wh_created}");
-    assert_eq!(wh_created["value"]["webhookAuth"], "hmac");
-    assert!(
-        wh_created["value"].get("webhookPath").is_none(),
-        "the URL token never reaches an agent"
-    );
+    assert_eq!(wh_created["status"], "error", "{wh_created}");
+    assert_eq!(wh_created["error"]["reason"], "not_main_bot");
     assert!(
         !wh_created.to_string().contains("super-secret-do-not-leak"),
         "raw webhook secret must never appear in tool output"
@@ -409,8 +405,8 @@ async fn mcp_schedule_describe_crud_idempotency_and_scheduler_status() {
     // 7. schedule.list (and legacy alias list_scheduled_tasks)
     let listed = goat_call(&env.mcp_url, &token, "list_scheduled_tasks", json!({})).await;
     assert_eq!(listed["status"], "ok");
-    // Interval, fixed time and the webhook routine created in step 6.
-    assert_eq!(listed["value"]["tasks"].as_array().unwrap().len(), 3);
+    // Interval and fixed time; the webhook routine of step 6 was refused.
+    assert_eq!(listed["value"]["tasks"].as_array().unwrap().len(), 2);
 
     // 8. schedule.update: unbinding important_updates without policy change is refused
     let bad_unbind = goat_call(
@@ -425,8 +421,8 @@ async fn mcp_schedule_describe_crud_idempotency_and_scheduler_status() {
     .await;
     assert_eq!(bad_unbind["status"], "error");
 
-    // schedule.update refuses a signed webhook trigger without its secret with invalid_params
-    // (the task is left unchanged); freshSession ships (B-14, covered below).
+    // A worker thread cannot turn its timer into a webhook routine either (the task is left
+    // unchanged); freshSession ships (B-14, covered below).
     let upd_wh = goat_call(
         &env.mcp_url,
         &token,
@@ -438,7 +434,7 @@ async fn mcp_schedule_describe_crud_idempotency_and_scheduler_status() {
     )
     .await;
     assert_eq!(upd_wh["status"], "error");
-    assert_eq!(upd_wh["error"]["reason"], "invalid_params");
+    assert_eq!(upd_wh["error"]["reason"], "not_main_bot");
 
     // Pause clears nextRunAt; resume recomputes it
     let paused = goat_call(

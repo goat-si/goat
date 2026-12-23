@@ -3,4 +3,5 @@
 
 pub use goat2_host_forge::*;
 
+pub mod quota_diagnostics;
 pub mod ws;

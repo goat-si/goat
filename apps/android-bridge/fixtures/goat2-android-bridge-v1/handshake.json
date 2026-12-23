@@ -1,0 +1,10 @@
+{
+  "path": "/android-bridge/v1",
+  "penService": "goat2",
+  "token": "test-token-0123456789abcdefghijklmnopqrstuv",
+  "deviceId": "11111111-2222-4333-8444-555555555555",
+  "nonce": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+  "deviceProof": "d1e6763af5970674c46fe467fd27fd629649f7157c2ea079bcf9f5eb1e5d3c45",
+  "hostProof": "30e93e81e5e50ec71af7188718e3cbcc8a6bdb1fbc3edca9de8de1b879dbdf00",
+  "pairingCode": "goat2-bridge://pair?v=1&endpoint=wss%3A%2F%2Fhost.example%3A8443%2Fandroid-bridge%2Fv1&token=test-token-0123456789abcdefghijklmnopqrstuv"
+}

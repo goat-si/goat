@@ -1,3 +1,4 @@
+import "../i18n/groups/providers.ts";
 import { useLatestRef } from "../lib/useLatest";
 import { raise } from "../lib/raise.ts";
 import { useEffect, useState, useSyncExternalStore } from "react";

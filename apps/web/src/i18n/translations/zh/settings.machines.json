@@ -17,6 +17,7 @@
   "settings.machines.details": "详情",
   "settings.machines.detailsCopied": "已复制",
   "settings.machines.detailsCopy": "复制",
+  "settings.machines.detailsCopyFailed": "无法复制。请选中文本后自行复制。",
   "settings.machines.detailsEndpoint": "主机端点",
   "settings.machines.detailsLastSeen": "最后在线",
   "settings.machines.detailsMcpUrl": "MCP URL",

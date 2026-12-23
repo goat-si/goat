@@ -218,6 +218,7 @@ impl DeviceService {
             #[cfg(feature = "native-rust-ios")]
             android_bridge_rows: Vec::new(),
             missing_devices: HashMap::new(),
+            left_android_phones: HashMap::new(),
             shutting_down: false,
         }));
         let android_keep_awake_store = data_dir.join("device").join("android-keep-awake.json");
@@ -283,6 +284,7 @@ impl DeviceService {
                 let probe: PresenceProbe = Arc::new(|| Box::pin(probe_device_presence()));
                 probe
             }),
+            reconnect_pause: StdMutex::new(Arc::new(|pause| Box::pin(tokio::time::sleep(pause)))),
             phone_bridge: StdRwLock::new(None),
             human_input_sink: StdRwLock::new(None),
             simulator_probe: StdMutex::new({
