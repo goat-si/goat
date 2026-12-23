@@ -1,6 +1,8 @@
 import Foundation
 
 extension NewTaskDraftViewModel {
+    var secretScope: String { "draft-task:\(draftId)" }
+
     /// Starts or queues the new thread following RN `NewTaskDraftScreen.handleStart` guard order.
     @discardableResult
     public func send() async -> GoatThreadRef? {
@@ -40,6 +42,8 @@ extension NewTaskDraftViewModel {
             )
             return nil
         }
+
+        guard ComposerSecretState.shared.allowsText(trimmedText, in: secretScope) else { return nil }
 
         // Fleet path (RN #6520, NewTaskDraftScreen.tsx:874-876, 938-989).
         if let target = fleetTarget, let fleetClient {

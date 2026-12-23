@@ -1,3 +1,5 @@
+// Parity-Pair: crates/goat2-client-core/src/internal_delivery/turn_echo.rs
+// Parity-Pair: crates/goat2-client-core/src/mobile_ui_contracts/feed_rules.rs
 // Shared pure helpers for bot thread `user.notified` multi-bubble dedup and user request message ids.
 // Lives in @goat2/client so both GOAT 2 (`bot-home/`) and the v1 seam (`projectThread.ts`)
 // share identical logic without going through the web surfaces barrel.

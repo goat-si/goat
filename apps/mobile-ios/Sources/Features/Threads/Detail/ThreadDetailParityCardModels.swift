@@ -14,6 +14,8 @@ public struct ThreadSecretRequestCard: Sendable, Equatable, Hashable {
     public let siteOrigin: String?
     public let canRespond: Bool
     public let resolutionLabel: String?
+    /// Saved items, connection and preview, when the host sends them.
+    public let vault: SecretVaultDetails?
 
     public init(
         decisionID: String,
@@ -24,7 +26,8 @@ public struct ThreadSecretRequestCard: Sendable, Equatable, Hashable {
         delivery: String? = nil,
         siteOrigin: String? = nil,
         canRespond: Bool = true,
-        resolutionLabel: String? = nil
+        resolutionLabel: String? = nil,
+        vault: SecretVaultDetails? = nil
     ) {
         self.decisionID = decisionID
         self.label = label
@@ -35,6 +38,7 @@ public struct ThreadSecretRequestCard: Sendable, Equatable, Hashable {
         self.siteOrigin = siteOrigin
         self.canRespond = canRespond
         self.resolutionLabel = resolutionLabel
+        self.vault = vault
     }
 
     public var isPending: Bool { resolutionLabel == nil }
@@ -68,7 +72,8 @@ public struct ThreadSecretRequestCard: Sendable, Equatable, Hashable {
             delivery: delivery,
             siteOrigin: siteOrigin,
             canRespond: canRespond,
-            resolutionLabel: outcomeLabel
+            resolutionLabel: outcomeLabel,
+            vault: vault
         )
     }
 }

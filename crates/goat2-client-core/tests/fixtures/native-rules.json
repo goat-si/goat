@@ -1,0 +1,53 @@
+{
+  "description": "Rules of crates/goat2-client-core that only the native apps use (tests/native_rules_golden.rs). The expected values are the answers of the TypeScript rules these were ported from, recorded while both existed (2026-12-23). A case with rustExpect is a recorded difference, and difference says why.",
+  "sections": {
+    "defaultBranchConfirmation": [
+      {"name":"commit on the default branch","input":{"action":"commit","isDefaultBranch":true},"expect":false},
+      {"name":"commit","input":{"action":"commit","isDefaultBranch":false},"expect":false},
+      {"name":"push on the default branch","input":{"action":"push","isDefaultBranch":true},"expect":true},
+      {"name":"push","input":{"action":"push","isDefaultBranch":false},"expect":false},
+      {"name":"create_pr on the default branch","input":{"action":"create_pr","isDefaultBranch":true},"expect":true},
+      {"name":"create_pr","input":{"action":"create_pr","isDefaultBranch":false},"expect":false},
+      {"name":"commit_push on the default branch","input":{"action":"commit_push","isDefaultBranch":true},"expect":true},
+      {"name":"commit_push","input":{"action":"commit_push","isDefaultBranch":false},"expect":false},
+      {"name":"commit_push_pr on the default branch","input":{"action":"commit_push_pr","isDefaultBranch":true},"expect":true},
+      {"name":"commit_push_pr","input":{"action":"commit_push_pr","isDefaultBranch":false},"expect":false}
+    ],
+    "historyConstants": [
+      {"name":"historyPageSize","input":{"constant":"historyPageSize"},"expect":30},
+      {"name":"historyHitsPerThread","input":{"constant":"historyHitsPerThread"},"expect":5},
+      {"name":"historyContextMessages","input":{"constant":"historyContextMessages"},"expect":1}
+    ],
+    "pullRequestQuery": [
+      {"name":"blank","input":{"query":""},"expect":{"text":"","draft":null,"review":null,"checks":null,"labels":[],"excludedLabels":[],"author":null}},
+      {"name":"fix login","input":{"query":"fix login"},"expect":{"text":"fix login","draft":null,"review":null,"checks":null,"labels":[],"excludedLabels":[],"author":null}},
+      {"name":"is:draft","input":{"query":"is:draft"},"expect":{"text":"","draft":null,"review":null,"checks":null,"labels":[],"excludedLabels":[],"author":null}},
+      {"name":"draft:false is:open","input":{"query":"draft:false is:open"},"expect":{"text":"","draft":"hide","review":null,"checks":null,"labels":[],"excludedLabels":[],"author":null}},
+      {"name":"review:approved checks:failing","input":{"query":"review:approved checks:failing"},"expect":{"text":"","draft":null,"review":"approved","checks":"failing","labels":[],"excludedLabels":[],"author":null}},
+      {"name":"status:success","input":{"query":"status:success"},"expect":{"text":"","draft":null,"review":null,"checks":"passing","labels":[],"excludedLabels":[],"author":null}},
+      {"name":"label:bug label:ui,api","input":{"query":"label:bug label:ui,api"},"expect":{"text":"","draft":null,"review":null,"checks":null,"labels":[["bug"],["ui","api"]],"excludedLabels":[],"author":null}},
+      {"name":"-label:wip","input":{"query":"-label:wip"},"expect":{"text":"","draft":null,"review":null,"checks":null,"labels":[],"excludedLabels":["wip"],"author":null}},
+      {"name":"author:me crash","input":{"query":"author:me crash"},"expect":{"text":"crash","draft":null,"review":null,"checks":null,"labels":[],"excludedLabels":[],"author":"me"}},
+      {"name":"label:\"good first issue\" text","input":{"query":"label:\"good first issue\" text"},"expect":{"text":"text","draft":null,"review":null,"checks":null,"labels":[["good first issue"]],"excludedLabels":[],"author":null}},
+      {"name":"author:@octo","input":{"query":"author:@octo"},"expect":{"text":"","draft":null,"review":null,"checks":null,"labels":[],"excludedLabels":[],"author":"@octo"}},
+      {"name":"review:none","input":{"query":"review:none"},"expect":{"text":"","draft":null,"review":"none","checks":null,"labels":[],"excludedLabels":[],"author":null}},
+      {"name":"nonsense:value left","input":{"query":"nonsense:value left"},"expect":{"text":"left","draft":null,"review":null,"checks":null,"labels":[["nonsense:value"]],"excludedLabels":[],"author":null}},
+      {"name":"LABEL:Bug","input":{"query":"LABEL:Bug"},"expect":{"text":"","draft":null,"review":null,"checks":null,"labels":[["Bug"]],"excludedLabels":[],"author":null}},
+      {"name":"spaced   words","input":{"query":"  spaced   words  "},"expect":{"text":"spaced words","draft":null,"review":null,"checks":null,"labels":[],"excludedLabels":[],"author":null}}
+    ],
+    "runStatus": [
+      {"name":"dispatching","input":{"status":"dispatching","dispatchFailed":false},"expect":{"label":"Dispatching","tone":"info"}},
+      {"name":"queued","input":{"status":"queued","dispatchFailed":false},"expect":{"label":"Queued","tone":"info"}},
+      {"name":"running","input":{"status":"running","dispatchFailed":false},"expect":{"label":"Running","tone":"info"}},
+      {"name":"completed","input":{"status":"completed","dispatchFailed":false},"expect":{"label":"Completed","tone":"success"}},
+      {"name":"completed after a failed dispatch","input":{"status":"completed","dispatchFailed":true},"expect":{"label":"Completed","tone":"success"}},
+      {"name":"failed","input":{"status":"failed","dispatchFailed":false},"expect":{"label":"Failed","tone":"error"}},
+      {"name":"failed after a failed dispatch","input":{"status":"failed","dispatchFailed":true},"expect":{"label":"Dispatch failed","tone":"error"}},
+      {"name":"interrupted","input":{"status":"interrupted","dispatchFailed":false},"expect":{"label":"Interrupted","tone":"warning"}},
+      {"name":"cancelled","input":{"status":"cancelled","dispatchFailed":false},"expect":{"label":"Cancelled","tone":"outline"}},
+      {"name":"rolled_back","input":{"status":"rolled_back","dispatchFailed":false},"expect":{"label":"Rolled back","tone":"warning"}},
+      {"name":"a_newer_status","input":{"status":"a_newer_status","dispatchFailed":false},"expect":{"label":"Outcome unavailable","tone":"outline"}},
+      {"name":"blank","input":{"status":"","dispatchFailed":false},"expect":{"label":"Outcome unavailable","tone":"outline"}}
+    ]
+  }
+}

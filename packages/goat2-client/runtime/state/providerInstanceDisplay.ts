@@ -142,4 +142,3 @@ export function openCodexRouteSummary(
 export function supportsProviderHome(driver: string): boolean {
   return driver === "codex" || driver === "claudeAgent" || driver === "opencode" || driver === "pi";
 }
-

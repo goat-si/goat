@@ -1,3 +1,4 @@
+// Parity-Pair: crates/goat2-client-core/src/indexes/remote_id.rs
 // Machine-scoped thread identity, shared by the web store and the phone runtime. Two encodings exist, each persisted by
 // its client, so they stay distinct:
 // - store keys (web HostClient cards map, sidebar, links): a remote thread is `:remote:["<nodeId>","<threadId>"]`, a local

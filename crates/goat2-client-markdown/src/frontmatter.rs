@@ -1,3 +1,4 @@
+// Parity-Pair: packages/goat2-client/src/shared/markdownFrontmatter.ts
 //! Leading YAML frontmatter detection/masking and GFM task checkbox toggling.
 //!
 //! Matches `packages/goat2-client/src/shared/markdownFrontmatter.ts` and

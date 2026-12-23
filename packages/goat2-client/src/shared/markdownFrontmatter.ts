@@ -1,3 +1,4 @@
+// Parity-Pair: crates/goat2-client-markdown/src/frontmatter.rs
 const LEADING_FRONTMATTER =
   /^\uFEFF?---[ \t]*(?:\r\n|\r|\n)(?:[\s\S]*?(?:\r\n|\r|\n))??(?:---|\.\.\.)[ \t]*(?=\r\n|\r|\n|$)/;
 

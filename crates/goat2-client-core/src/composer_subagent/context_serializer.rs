@@ -1,3 +1,4 @@
+// Parity-Pair: packages/goat2-client/src/composerContext.ts
 //! R-20D (Part 3): Canonical `ComposerContextRecord` wire serializer & `<goat_context version="1">`
 //! capability/context envelope expander, display extractor, and draft collapser.
 //!

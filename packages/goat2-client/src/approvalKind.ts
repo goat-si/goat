@@ -1,3 +1,4 @@
+// Parity-Pair: crates/goat2-client-core/src/domains/bot_session/approvals.rs
 // Host approval kinds narrowed to the request kinds a client's decision UI knows (the web inbox feed,
 // apps/web/src/inbox/feed.ts).
 

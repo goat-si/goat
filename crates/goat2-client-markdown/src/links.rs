@@ -1,3 +1,5 @@
+// Parity-Pair: packages/goat2-client/src/shared/markdownLinks.ts
+// Parity-Pair: packages/goat2-client/src/shared/fileLinks.ts
 //! Link classification: what a link opens, or why it must not open.
 //!
 //! File links follow `packages/goat2-client/src/shared/markdownLinks.ts` (`parseMarkdownFileLink`) and

@@ -303,7 +303,7 @@ async fn control_plane_paths_are_discoverable_via_describe() {
         ),
         ("mcp_server", vec!["mcp_server.list", "mcp_server.status"]),
         ("skill", vec!["skill.list", "skill.set_enabled"]),
-        ("secret", vec!["secret.list"]),
+        ("secret", vec!["secret.list", "secret.fetch"]),
         ("channel", vec!["channel.list", "channel.status"]),
     ] {
         let grouped = call(&url, "good", "goat_describe", json!({"path": resource})).await;

@@ -64,6 +64,10 @@
       "types": "./src/testing/fleetCounterScenario.ts",
       "import": "./src/testing/fleetCounterScenario.ts"
     },
+    "./testing/shared-golden": {
+      "types": "./src/testing/sharedGolden.test-utils.ts",
+      "import": "./src/testing/sharedGolden.test-utils.ts"
+    },
     "./testing/fleetLiveHeads": {
       "types": "./src/testing/fleetLiveHeadsScenario.ts",
       "import": "./src/testing/fleetLiveHeadsScenario.ts"
@@ -575,6 +579,26 @@
     "./control-media-envelope": {
       "types": "./src/controlMediaEnvelope.ts",
       "import": "./src/controlMediaEnvelope.ts"
+    },
+    "./secret-paste": {
+      "types": "./src/secrets/secretPaste.ts",
+      "import": "./src/secrets/secretPaste.ts"
+    },
+    "./secret-pending-keys": {
+      "types": "./src/secrets/secretPendingKeys.ts",
+      "import": "./src/secrets/secretPendingKeys.ts"
+    },
+    "./secret-request-drafts": {
+      "types": "./src/secrets/secretRequestDrafts.ts",
+      "import": "./src/secrets/secretRequestDrafts.ts"
+    },
+    "./secret-request-extras": {
+      "types": "./src/secrets/secretRequestExtras.ts",
+      "import": "./src/secrets/secretRequestExtras.ts"
+    },
+    "./secret-request-presentation": {
+      "types": "./src/secrets/secretRequestPresentation.ts",
+      "import": "./src/secrets/secretRequestPresentation.ts"
     }
   },
   "scripts": {

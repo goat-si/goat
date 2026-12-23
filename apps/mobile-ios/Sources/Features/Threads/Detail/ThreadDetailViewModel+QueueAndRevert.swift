@@ -78,6 +78,27 @@ public enum ThreadQueueControlLogic {
 /// Host queue RPCs strictly operate on server `hostQueuedInputs` (`inputId`s), never local offline `outbox-*` IDs (P1-8).
 @MainActor
 extension ThreadDetailViewModel {
+    public func beginEditingQueuedMessage(_ entry: OutboxMessageEntry) {
+        if editingQueuedEntry == nil {
+            stashedDraftBeforeQueuedEdit = draftText
+        }
+        editingQueuedEntry = entry
+        draftText = queuedEditText(entry.text)
+        requestComposerFocus()
+    }
+
+    public func cancelEditingQueuedMessage() {
+        guard let entry = editingQueuedEntry else { return }
+        editingQueuedEntry = nil
+        let stashed = stashedDraftBeforeQueuedEdit
+        stashedDraftBeforeQueuedEdit = nil
+        if draftText == queuedEditText(entry.text) {
+            draftText = stashed ?? ""
+        } else {
+            addReviewComments(from: stashed ?? "")
+        }
+    }
+
     public var canUseThreadOpsControl: Bool {
         client is any GoatThreadOpsControlClientProtocol
     }

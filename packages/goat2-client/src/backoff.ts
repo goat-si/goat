@@ -1,3 +1,4 @@
+// Parity-Pair: crates/goat2-client-core/src/supervisor/backoff.rs
 // Exponential retry ladders shared by the Web host transport (apps/web/src/host/transport.ts reconnect, client.ts inbox
 // resync) and, until it was retired, the React Native phone runtime. Each caller keeps its own policy; only the ladder is shared.
 

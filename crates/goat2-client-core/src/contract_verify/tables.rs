@@ -5,6 +5,7 @@ pub(super) const STRICTLY_LOCAL_UI_ONLY_METHODS: &[&str] = &[
     "fleet_routing",
     "artifact_save_to_workspace",
     "live_view_remote_guard",
+    "offload_thread",
     "import_goat1_threads",
     "desktop_screen_attach",
     "set_machine_enabled",

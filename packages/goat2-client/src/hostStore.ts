@@ -1,3 +1,5 @@
+// Parity-Pair: crates/goat2-client-core/src/feed_projection/replay_gap.rs
+// Parity-Pair: crates/goat2-client-core/src/steer_order.rs
 // Pure folds over host frames (docs/structure/30_wire.md, crates/goat2-contracts subscribe.rs + log.rs).
 // No I/O here: HostClient feeds frames in and sends whatever `apply` asks for (resync_item).
 import type {

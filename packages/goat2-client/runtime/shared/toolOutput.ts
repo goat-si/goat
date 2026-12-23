@@ -1,3 +1,4 @@
+// Parity-Pair: crates/goat2-client-core/src/thread_control/tool_failure.rs
 import {
   GOAT_MCP_APP_OUTPUT_KEY as MCP_APP_OUTPUT_KEY,
   LEGACY_MCP_APP_OUTPUT_KEY,

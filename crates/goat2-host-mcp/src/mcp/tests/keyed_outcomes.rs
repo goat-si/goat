@@ -452,3 +452,81 @@ async fn an_uncertain_failure_replays_as_unknown_in_memory_too() {
     assert_eq!(r["error"]["reason"], "outcome_unknown", "{r}");
     assert_eq!(host.calls.load(Ordering::SeqCst), 1);
 }
+
+fn fetch_call(id: &str) -> Value {
+    json!({"path": "secret.fetch", "args": {
+        "secret": "SHOP_KEY", "url": "https://api.example.com/pay", "method": "POST",
+        "headers": {"Authorization": "Bearer {{secret}}"}, "clientRequestId": id,
+    }})
+}
+
+/// What the fake site answers to the next secret.fetch.
+fn site_reply(host: &Fake) {
+    *host.create_result.lock().unwrap() = Some(SurfaceResult::ok(json!({
+        "status": 201, "headers": {"x-new": "private-header"},
+        "finalUrl": "https://api.example.com/pay", "body": "private-reply", "truncated": false,
+    })));
+}
+
+/// One approval covers one send: the same id never reaches the site again, also after a restart, and
+/// nothing the site said is written to disk.
+#[tokio::test]
+async fn a_repeated_secret_fetch_never_sends_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = Some(dir.path().to_path_buf());
+    let (url, first) = serve_with(data.clone()).await;
+    site_reply(&first);
+    let (a, b) = tokio::join!(
+        call(&url, "good", "goat_call", fetch_call("k1")),
+        call(&url, "good", "goat_call", fetch_call("k1"))
+    );
+    for reply in [&a, &b] {
+        assert_eq!(reply["value"]["status"], 201, "{reply}");
+    }
+    assert!(a.to_string().contains("private-reply") || b.to_string().contains("private-reply"));
+    let sends = |host: &Fake| {
+        let routes = host.routes.lock().unwrap();
+        routes.iter().filter(|route| **route == "secret.fetch").count()
+    };
+    assert_eq!(sends(&first), 1);
+
+    // Two days later the usual receipts are gone, and the approval can still stand.
+    let later = keys::now_ms() + 2 * keys::KEY_LIFETIME_MS;
+    drop(keys::KeyStore::open(dir.path(), later).unwrap());
+    let (url, second) = serve_with(data).await;
+    for server in [&url, &url] {
+        let again = call(server, "good", "goat_call", fetch_call("k1")).await;
+        assert_eq!(again["value"]["status"], 201, "{again}");
+        assert_eq!(again["value"]["alreadySent"], true, "{again}");
+        assert!(!again.to_string().contains("private"), "{again}");
+    }
+    assert_eq!(sends(&second), 0);
+    site_reply(&second);
+    let new_id = call(&url, "good", "goat_call", fetch_call("k2")).await;
+    assert_eq!(new_id["value"]["body"], "private-reply", "{new_id}");
+    assert_eq!(sends(&second), 1);
+}
+
+/// A failure on the way may have reached the site, so its id stays used. A refusal before any
+/// connection leaves the id free.
+#[tokio::test]
+async fn a_failed_secret_fetch_frees_its_id_only_when_nothing_was_sent() {
+    let (url, host) = serve().await;
+    for (code, reason, frees) in [
+        (ErrorCode::Unavailable, "request_failed", false),
+        (ErrorCode::Timeout, "timeout", false),
+        (ErrorCode::FailedPrecondition, "redirect_refused", false),
+        (ErrorCode::Cancelled, "no_active_run", false),
+        (ErrorCode::PermissionDenied, "host_not_allowed", true),
+        (ErrorCode::Unavailable, "dns_failed", true),
+    ] {
+        host.routes.lock().unwrap().clear();
+        *host.create_result.lock().unwrap() = Some(SurfaceResult::err(code, reason, "x", false));
+        let failed = call(&url, "good", "goat_call", fetch_call(reason)).await;
+        assert_eq!(failed["error"]["reason"], reason, "{failed}");
+        let again = call(&url, "good", "goat_call", fetch_call(reason)).await;
+        assert_eq!(again["status"] == "ok", frees, "{reason}: {again}");
+        let sends = host.routes.lock().unwrap().len();
+        assert_eq!(sends, if frees { 2 } else { 1 }, "{reason}");
+    }
+}

@@ -2,6 +2,7 @@ import { ProviderDriverKind, ProviderInstanceId } from "@goat2/contracts";
 import { describe, expect, it } from "vitest";
 
 import {
+  supportsProviderHome,
   resolveProviderInstanceDisplayName,
   openCodexRouteSummary,
   normalizeProviderAccentColor,
@@ -143,5 +144,13 @@ describe("OpenCodex Home routing", () => {
     );
     expect(openCodexRouteSummary(undefined)).toBeUndefined();
   });
-      });
-
+  it("offers Home routing only to the four adapters", () => {
+    expect(["codex", "claudeAgent", "opencode", "pi", "cursor"].map(supportsProviderHome)).toEqual([
+      true,
+      true,
+      true,
+      true,
+      false,
+    ]);
+  });
+});

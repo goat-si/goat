@@ -1,3 +1,4 @@
+// Parity-Pair: packages/goat2-client/src/shared/composerTrigger.ts
 //! R-20D (Parts 1 & 2): Canonical Composer `$`, `@`, `/`, `#` Trigger Parser (UTF-16 safe),
 //! mention category/capability helpers, typed `/slash` catalog builder & send-intercept router,
 //! clean token replacement, and file link serializer.
