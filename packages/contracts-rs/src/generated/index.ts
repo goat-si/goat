@@ -549,6 +549,7 @@ export type * from "./GoatBotAlertsKnown.ts";
 export type * from "./GoatProjectFile.ts";
 export type * from "./GoatProjectFileScript.ts";
 export type * from "./GoatProjectFileWorktree.ts";
+export type * from "./GoogleDataPendingPurge.ts";
 export type * from "./GoogleDisconnectPreview.ts";
 export type * from "./GoogleDisconnectPreviewRequest.ts";
 export type * from "./GoogleDisconnectPurgeRequest.ts";

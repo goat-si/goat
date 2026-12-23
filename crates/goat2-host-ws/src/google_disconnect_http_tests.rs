@@ -133,3 +133,110 @@ async fn only_an_explicit_confirmation_removes_anything() {
     assert!(!text().contains(CANARY));
     host.shutdown().await;
 }
+
+/// Native clients open new Google connections on this field alone. This host does not enforce the AI
+/// transfer choice yet, so it says false to every client, also to one that shows the preview.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_snapshot_keeps_new_google_connections_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, _) = host(dir.path());
+    let ws: Arc<dyn WsHost> = Arc::new(host.clone());
+    assert!(ws.google_disconnect_api().is_some() && !ws.google_ai_transfer_enforced());
+    let guard = HttpGuard::new(HttpGuardConfig::for_server(None));
+    let app =
+        crate::connectors_http::router(ws, dir.path().to_path_buf(), "ui-token".into(), guard);
+    let app = serve(app).await;
+    for query in ["", "?clientCapabilities=googleDisconnectPreview"] {
+        let snapshot: Value = reqwest::Client::new()
+            .get(format!(
+                "{app}{}{query}",
+                goat2_contracts::CONNECTORS_SNAPSHOT_PATH
+            ))
+            .bearer_auth("ui-token")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(
+            snapshot["googleDisconnectPurgeSupported"],
+            json!(false),
+            "{query}"
+        );
+        // A host from before this field leaves it out, which reads as false.
+        let mut older = snapshot;
+        older
+            .as_object_mut()
+            .unwrap()
+            .remove("googleDisconnectPurgeSupported");
+        let older: goat2_contracts::ConnectorsSnapshot = serde_json::from_value(older).unwrap();
+        assert!(!older.google_disconnect_purge_supported);
+    }
+    host.shutdown().await;
+}
+
+/// The sign-out and removal that shipped clients send carry no confirmation.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_older_clients_sign_out_and_removal_delete_nothing_and_say_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, store) = host(dir.path());
+    host.connectors_service()
+        .unwrap()
+        .install_from_catalog_human("gmail", goat2_contracts::ConnectorPlacement::RemoteUrl)
+        .unwrap();
+    let ws: Arc<dyn WsHost> = Arc::new(host.clone());
+    let guard = || HttpGuard::new(HttpGuardConfig::for_server(None));
+    let app = crate::connectors_http::router(
+        ws.clone(),
+        dir.path().to_path_buf(),
+        "ui-token".into(),
+        guard(),
+    )
+    .merge(crate::mcp_oauth_http::router(
+        ws.mcp_oauth_api().unwrap(),
+        "ui-token".into(),
+        guard(),
+        None,
+    ))
+    .merge(router(ws, "ui-token".into(), guard()));
+    let app = serve(app).await;
+    let lines = || store.read_after(&ThreadId::new("mail"), 0).unwrap();
+    let before = lines();
+    let snapshot = async || -> Value {
+        reqwest::Client::new()
+            .get(format!(
+                "{app}{}",
+                goat2_contracts::CONNECTORS_SNAPSHOT_PATH
+            ))
+            .bearer_auth("ui-token")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap()
+    };
+    let token = Some("ui-token");
+    let revoke = goat2_contracts::MCP_OAUTH_REVOKE_PATH;
+    post(&app, revoke, token, json!({"server": "gmail"})).await;
+    let uninstall = goat2_contracts::CONNECTORS_UNINSTALL_PATH;
+    let (status, answer) = post(&app, uninstall, token, json!({"connectorId": "gmail"})).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["purged"], json!(false));
+    assert_eq!(answer["remainingDataPendingPurge"], json!(true));
+    assert_eq!(lines(), before);
+    assert_eq!(
+        snapshot().await["googleDataPendingPurge"][0]["connectorId"],
+        "gmail"
+    );
+
+    // The confirmed disconnect works without the connector and resolves it.
+    let confirmed = json!({"connectorId": "gmail", "confirmPurge": true});
+    let (status, result) = post(&app, GOOGLE_DISCONNECT_PURGE_PATH, token, confirmed).await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(result["purgedThreads"], 1);
+    assert!(!serde_json::to_string(&lines()).unwrap().contains(CANARY));
+    assert_eq!(snapshot().await["googleDataPendingPurge"], json!([]));
+    host.shutdown().await;
+}

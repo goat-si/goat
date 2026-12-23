@@ -261,6 +261,34 @@ impl McpOAuthBroker {
         )
     }
 
+    /// An ordinary sign-out or removal of `server` deletes nothing. Record that its data stays, when it is a
+    /// Google Workspace connector that is installed or that a thread called. Returns the connector if
+    /// that is new.
+    pub fn note_unpurged(&self, server: &str) -> Result<Option<&'static str>, String> {
+        let Some(svc) = self.connectors_service() else {
+            return Ok(None);
+        };
+        let record = svc.registry.get(server);
+        let preset = record.as_ref().and_then(|r| r.catalog_preset_id.as_deref());
+        let Some(id) = goat2_contracts::google_workspace_connector(preset.unwrap_or(server)) else {
+            return Ok(None);
+        };
+        if record.is_none() && svc.google_access.threads(id).is_empty() {
+            return Ok(None);
+        }
+        let new = svc
+            .google_purges
+            .note_unpurged(id, &goat2_host_kit::util::now_rfc3339())?;
+        Ok(new.then_some(id))
+    }
+
+    /// Whether `url` is a Google Workspace connector's server that `server` reaches under another name.
+    /// Its rows would not be recognised, so what they return would be stored and a disconnect would
+    /// not find it.
+    pub(crate) fn renamed_google_server(server: &str, url: &str) -> Option<&'static str> {
+        goat2_contracts::google_connector_of_url(url).filter(|id| *id != server)
+    }
+
     /// Whether a confirmed disconnect of `server` has not finished: signing in again now would add
     /// data to what it is removing.
     pub(crate) fn disconnect_unfinished(&self, server: &str) -> bool {
@@ -446,6 +474,10 @@ impl McpOAuthBroker {
                 .filter(|(_, c)| matches!(c, McpServerConfig::Http { .. }))
                 .map(|(name, _)| self.connection(&settings, name))
                 .collect(),
+            google_data_pending_purge: self
+                .connectors_service()
+                .map(|svc| svc.google_purges.unpurged())
+                .unwrap_or_default(),
         }
     }
 }

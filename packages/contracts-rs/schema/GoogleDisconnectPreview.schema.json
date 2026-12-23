@@ -16,6 +16,96 @@
       ],
       "type": "object"
     },
+    "GoogleDisconnectResult": {
+      "description": "What a confirmed disconnect removed.",
+      "properties": {
+        "connectorId": {
+          "type": "string"
+        },
+        "keptEngineSessions": {
+          "items": {
+            "$ref": "#/$defs/KeptEngineSession"
+          },
+          "type": "array"
+        },
+        "pendingCleanup": {
+          "description": "Another program was using a file, so old pages of it are cleared later.",
+          "type": "boolean"
+        },
+        "purgedMemoryEntries": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "purgedThreads": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "removedRecoveryCopies": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "uncertainThreads": {
+          "description": "Conversations whose data may still be there ([GoogleDisconnectPreview::uncertain_threads]).",
+          "items": {
+            "$ref": "#/$defs/ThreadId"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "connectorId",
+        "purgedThreads",
+        "purgedMemoryEntries",
+        "removedRecoveryCopies",
+        "uncertainThreads",
+        "keptEngineSessions",
+        "pendingCleanup"
+      ],
+      "type": "object"
+    },
+    "KeptEngineSession": {
+      "properties": {
+        "engine": {
+          "description": "The provider's driver kind, such as `codex`.",
+          "type": "string"
+        },
+        "reason": {
+          "$ref": "#/$defs/KeptEngineSessionReason"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "threadId",
+        "engine",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "KeptEngineSessionReason": {
+      "anyOf": [
+        {
+          "enum": [
+            "used_outside_goat",
+            "not_comparable",
+            "engine_cannot_delete",
+            "not_found",
+            "retry_later"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "ThreadId": {
       "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
       "type": "string"
@@ -64,6 +154,17 @@
       "description": "Always true: nothing of this can be brought back.",
       "type": "boolean"
     },
+    "lastResult": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/GoogleDisconnectResult"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "What the last finished disconnect of this connector did, also when it finished after a restart\nand nobody got its answer. `pendingCleanup` says how it stands now."
+    },
     "lostRecoveryCopies": {
       "description": "Deleted conversations that could still be restored and no longer can.",
       "format": "uint32",
@@ -85,7 +186,7 @@
       "type": "array"
     },
     "uncertainThreads": {
-      "description": "Conversations that could not be read, so their data may stay.",
+      "description": "Conversations whose data may stay: they could not be read, were deleted for good, or ran on an\nengine that hid which tool it called before GOAT kept a record of its own.",
       "items": {
         "$ref": "#/$defs/ThreadId"
       },

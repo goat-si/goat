@@ -4,8 +4,6 @@
 //! `state_<n>.sqlite` (the thread's first message as its preview) until they are vacuumed, so both
 //! databases are returned to the host.
 
-use std::path::Path;
-
 use goat2_engine_api::{McpEndpoint, SessionRemoval, SessionRemoved};
 use serde_json::json;
 
@@ -63,21 +61,25 @@ pub(super) async fn remove_thread(
     drop(inbound);
     let databases = || {
         let layout = instance_layout(&options, Some(&removal.target));
-        let home = layout
-            .as_ref()
-            .map(|l| l.shared().to_path_buf())
-            .or_else(|| {
-                let options = instance_options(&options, removal.target.launch.as_ref());
-                codex_home(&options)
-            });
-        home.map(|home| thread_databases(&home)).unwrap_or_default()
+        let options = instance_options(&options, removal.target.launch.as_ref());
+        thread_databases(&crate::state_volume::resolve_codex_state_paths(
+            &options,
+            layout.as_ref(),
+        ))
     };
     match outcome.map_err(|e| redact_error(&redact, e))? {
-        Outcome::Deleted => Ok(SessionRemoved::Removed {
-            databases: databases(),
-        }),
+        Outcome::Deleted => {
+            let databases = databases()?;
+            // Codex keeps its threads in a database, so finding none means looking in the wrong place.
+            if databases.is_empty() {
+                return Err(EngineError::Transport(
+                    "the databases of the deleted Codex session were not found".into(),
+                ));
+            }
+            Ok(SessionRemoved::Removed { databases })
+        }
         Outcome::Missing => Ok(SessionRemoved::Missing {
-            databases: databases(),
+            databases: databases()?,
         }),
         Outcome::UsedElsewhere => Ok(SessionRemoved::UsedElsewhere),
     }
@@ -112,7 +114,7 @@ async fn remove(
         .await;
     let read = match read {
         Ok(read) => read,
-        Err(CallError::Rpc(error)) if says_missing(&error.message) => return Ok(Outcome::Missing),
+        Err(CallError::Rpc(error)) if says_missing(&error) => return Ok(Outcome::Missing),
         Err(error) => return Err(failed("thread/read", error)),
     };
     let Some(turns) = read.pointer("/thread/turns").and_then(Value::as_array) else {
@@ -130,12 +132,13 @@ async fn remove(
     }
 }
 
-/// Whether GOAT's log accounts for a turn: GOAT started it, or it holds no message (a compaction), or
-/// it began while GOAT ran one (a fork copies turns under new ids).
+/// Whether GOAT's log accounts for a turn: GOAT started it, it holds no message (a compaction), or it
+/// is a fork's copy, under a new id, of a turn GOAT ran in the source thread.
 fn explained(turn: &Value, removal: &SessionRemoval) -> bool {
+    let history = &removal.history;
     let known = turn["id"]
         .as_str()
-        .is_some_and(|id| removal.known_turns.contains(id));
+        .is_some_and(|id| history.turns.contains(id));
     let full = matches!(turn["itemsView"].as_str(), None | Some("full"));
     let message = turn["items"]
         .as_array()
@@ -144,14 +147,15 @@ fn explained(turn: &Value, removal: &SessionRemoval) -> bool {
         || (full && !message)
         || turn["startedAt"]
             .as_i64()
-            .is_some_and(|at| removal.explains(at.saturating_mul(1000)))
+            .is_some_and(|at| history.during_inherited_run(at.saturating_mul(1000)))
 }
 
-fn says_missing(message: &str) -> bool {
-    let message = message.to_ascii_lowercase();
-    message.contains("not found")
-        || message.contains("no rollout")
-        || message.contains("not loaded")
+/// Codex's two answers for a thread it does not have. A method it does not know is not one of them.
+fn says_missing(error: &crate::protocol::RpcError) -> bool {
+    const METHOD_NOT_FOUND: i64 = -32601;
+    let message = error.message.to_ascii_lowercase();
+    error.code != METHOD_NOT_FOUND
+        && (message.contains("no rollout found") || message.contains("thread not loaded"))
 }
 
 fn is_uuid(id: &str) -> bool {
@@ -162,37 +166,30 @@ fn is_uuid(id: &str) -> bool {
         })
 }
 
-/// The home Codex uses without a layout: `CODEX_HOME` of the launch or of the host, else `~/.codex`.
-fn codex_home(options: &CodexEngineOptions) -> Option<PathBuf> {
-    let set = options
-        .env_set
-        .iter()
-        .rev()
-        .find(|(name, _)| name == "CODEX_HOME")
-        .map(|(_, value)| value.clone())
-        .or_else(|| std::env::var_os("CODEX_HOME"))
-        .filter(|value| !value.is_empty());
-    set.map(PathBuf::from).or_else(|| {
-        let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
-        Some(Path::new(&home).join(".codex"))
-    })
-}
-
-fn thread_databases(home: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(home) else {
-        return Vec::new();
+/// Every history and state database in `folders`. A folder that is not there has none.
+fn thread_databases(folders: &[PathBuf]) -> Result<Vec<PathBuf>, EngineError> {
+    // The error is given without its path: home paths are never stored or logged.
+    let failed = |e: std::io::Error| {
+        EngineError::Transport(format!("reading the Codex database folder: {}", e.kind()))
     };
-    let mut found: Vec<PathBuf> = entries
-        .flatten()
-        .filter(|entry| {
-            entry.file_name().to_str().is_some_and(|name| {
+    let mut found = Vec::new();
+    for folder in folders {
+        let entries = match std::fs::read_dir(folder) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(failed(e)),
+        };
+        for entry in entries {
+            let entry = entry.map_err(failed)?;
+            if entry.file_name().to_str().is_some_and(|name| {
                 DATABASES.iter().any(|kind| name.starts_with(kind)) && name.ends_with(".sqlite")
-            })
-        })
-        .map(|entry| entry.path())
-        .collect();
+            }) {
+                found.push(entry.path());
+            }
+        }
+    }
     found.sort();
-    found
+    Ok(found)
 }
 
 #[cfg(test)]
@@ -213,8 +210,12 @@ mod tests {
                 server_url: None,
                 server_password: None,
             },
-            known_turns: ["turn-1".to_owned()].into(),
-            runs: vec![(1_000_000_000, 1_000_060_000)],
+            history: goat2_engine_api::SessionHistory {
+                turns: ["turn-1".to_owned()].into(),
+                runs: vec![(2_000_000_000, 2_000_060_000)],
+                inherited_runs: vec![(1_000_000_000, 1_000_060_000)],
+                ..Default::default()
+            },
         }
     }
 
@@ -231,10 +232,10 @@ mod tests {
             &turn("compacted", 5, "contextCompaction"),
             &removal
         ));
-        assert!(!explained(
-            &turn("typed", 2_000_000, "userMessage"),
-            &removal
-        ));
+        // Neither a time in one of the thread's own runs nor one right after a run proves anything.
+        for at in [2_000_030, 1_000_061, 5] {
+            assert!(!explained(&turn("typed", at, "userMessage"), &removal));
+        }
         assert!(!explained(
             &json!({"id": "x", "items": [{"type": "userMessage"}]}),
             &removal
@@ -256,5 +257,45 @@ mod tests {
         ] {
             assert!(!is_uuid(id), "{id}");
         }
+    }
+
+    #[test]
+    fn only_codexs_own_answer_says_a_thread_is_missing() {
+        let error = |code, message: &str| crate::protocol::RpcError {
+            code,
+            message: message.into(),
+            data: None,
+        };
+        assert!(says_missing(&error(-32600, "thread not loaded: 0199")));
+        assert!(says_missing(&error(
+            -32600,
+            "no rollout found for thread id 0199"
+        )));
+        assert!(!says_missing(&error(-32601, "Method not found")));
+        assert!(!says_missing(&error(-32601, "no rollout found")));
+        assert!(!says_missing(&error(-32603, "file not found")));
+    }
+
+    #[test]
+    fn databases_are_found_in_every_folder_and_an_unreadable_one_is_an_error() {
+        let dir = std::env::temp_dir().join(format!("goat2-codex-db-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (home, other) = (dir.join("home"), dir.join("sqlite"));
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(home.join("history.jsonl"), "").unwrap();
+        std::fs::write(home.join("state_5.sqlite"), "").unwrap();
+        std::fs::write(other.join("thread_history_1.sqlite"), "").unwrap();
+        std::fs::write(other.join("thread_history_1.sqlite-wal"), "").unwrap();
+        let folders = [other.clone(), home.clone(), dir.join("absent")];
+        assert_eq!(
+            thread_databases(&folders).unwrap(),
+            [
+                home.join("state_5.sqlite"),
+                other.join("thread_history_1.sqlite")
+            ]
+        );
+        assert!(thread_databases(&[home.join("history.jsonl")]).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

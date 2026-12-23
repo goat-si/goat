@@ -5945,6 +5945,13 @@ export const connectors_snapshot__basic = {
   },
   "connectors": [],
   "defaultWriteTier": "auto_review",
+  "googleDataPendingPurge": [
+    {
+      "connectorId": "google-drive",
+      "signedOutAt": "2026-12-23T10:00:00Z"
+    }
+  ],
+  "googleDisconnectPurgeSupported": false,
   "isLocal": true,
   "machineId": "local",
   "needsReauthOrDisconnectPurge": [
@@ -15348,7 +15355,8 @@ export const mcp_oauth_status_response__example = {
       "server": "sentry",
       "state": "signed_out"
     }
-  ]
+  ],
+  "googleDataPendingPurge": []
 } satisfies McpOAuthStatusResponse;
 
 export const mcp_server_config__http = {

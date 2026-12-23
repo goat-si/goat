@@ -429,3 +429,86 @@ fn the_cutoff_bounds_the_purge_and_deleted_sessions_are_never_resumed() {
     let card = store.card(&t).unwrap().unwrap();
     assert_eq!(card.engine_ref.unwrap().id, "later");
 }
+
+/// Claude's question ids are the whole question, and GOAT's message of an answer given after a restart
+/// repeats it.
+#[test]
+fn questions_go_with_their_ids_and_the_persons_own_answers_stay() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open_small(dir.path());
+    let t = tid("t");
+    store
+        .create_thread(Some(t.clone()), created("t", "/w"))
+        .unwrap();
+    let event = |value: serde_json::Value| -> LogEvent { serde_json::from_value(value).unwrap() };
+    let question = format!("Reply to {CANARY}?");
+    let other = format!("When, {CANARY}?");
+    let ask = |id: &str| {
+        json!({"id": id, "header": CANARY, "question": id,
+        "options": [{"label": format!("yes {CANARY}"), "description": CANARY}]})
+    };
+    let questions = json!([ask(&question), ask(&other)]);
+    let made = format!(
+        "Answer to the question interrupted by restart:\n\nQuestion: {question}\n- yes {CANARY}: \
+         {CANARY}\n\nQuestion: {other}\n- yes {CANARY}: {CANARY}\n\nAnswers:\n- {question}: \
+         yes {CANARY}\n- {other}: KEEP on friday\n- note: KEEP a note"
+    );
+    let LogEvent::InputAccepted(mut answer) = input("i2", &made) else {
+        panic!()
+    };
+    answer.client_request_id = "answer:q".into();
+    let first = store.append(&t, vec![input("i1", "KEEP hello"), started("r1", &["i1"])]);
+    first.unwrap();
+    store
+        .append(
+            &t,
+            vec![
+                event(json!({"type": "request.opened", "requestId": "q", "runId": "r1",
+                    "kind": "question", "summary": CANARY, "restartQuestions": questions})),
+                event(json!({"type": "request.resolved", "requestId": "q", "outcome": "answered",
+                    "answers": {question.clone(): format!("yes {CANARY}"), other.clone(): "KEEP on friday"}})),
+                LogEvent::InputAccepted(answer),
+                event(json!({"type": "request.opened", "requestId": "d", "runId": "r1",
+                    "kind": "decision", "summary": CANARY, "recommended": CANARY,
+                    "options": [{"id": CANARY, "label": CANARY, "consequence": CANARY}]})),
+                event(json!({"type": "request.resolved", "requestId": "d", "outcome": "decided",
+                    "optionId": CANARY})),
+                finished("r1", RunOutcome::Completed),
+            ],
+        )
+        .unwrap();
+    let purge = purge_of(&store, Some(1));
+    store.purge_connector_data(&t, &purge, &[]).unwrap();
+    let log = std::fs::read_to_string(dir.path().join("threads/t/goat.jsonl")).unwrap();
+    assert!(!log.contains(CANARY), "{log}");
+    // The answer's own line, the message made of it and the checkpoint's queue.
+    assert_eq!(log.matches("KEEP on friday").count(), 3, "{log}");
+    assert!(log.contains("KEEP a note") && log.contains("KEEP hello"));
+    assert!(
+        log.contains(r#""optionId":"option-1""#) && log.contains(r#""recommended":"option-1""#)
+    );
+    assert!(log.contains(r#""question-2":"KEEP on friday""#));
+}
+
+/// A deleted conversation is read from the copy of its folder, with the seqs and times it had.
+#[test]
+fn a_copied_log_reads_as_the_store_reads_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open_small(dir.path());
+    fill(&store);
+    let folder = dir.path().join("threads/t");
+    let copy = goat2_thread_store::read_copied_log(&folder).unwrap();
+    let seqs: Vec<u64> = copy.iter().map(|line| line.seq).collect();
+    assert_eq!(seqs, (1..=copy.len() as u64).collect::<Vec<_>>());
+    assert_eq!(
+        copy.last().unwrap().seq,
+        store.card(&tid("t")).unwrap().unwrap().applied_seq
+    );
+
+    let log = folder.join("goat.jsonl");
+    let mut cut = std::fs::read(&log).unwrap();
+    cut.truncate(cut.len() - 5);
+    std::fs::write(&log, cut).unwrap();
+    let short = goat2_thread_store::read_copied_log(&folder).unwrap();
+    assert_eq!(short, copy[..copy.len() - 1]);
+}

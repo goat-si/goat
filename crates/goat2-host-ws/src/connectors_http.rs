@@ -369,9 +369,18 @@ async fn resolve_builtin_github_connected(
     }
 }
 
+/// For another host. It asks on its own behalf, so no client capability comes with it.
 async fn get_local_snapshot_only(
     State(s): State<ConnectorsHttpState>,
     headers: HeaderMap,
+) -> Response {
+    local_snapshot(s, headers, None).await
+}
+
+async fn local_snapshot(
+    s: ConnectorsHttpState,
+    headers: HeaderMap,
+    query: Option<&str>,
 ) -> Response {
     let svc = match service_or_503(&s, &headers) {
         Ok(v) => v,
@@ -391,6 +400,8 @@ async fn get_local_snapshot_only(
         );
     }
     let mut snap = svc.snapshot(machine_id, true, Some(channels));
+    snap.google_disconnect_purge_supported =
+        crate::google_disconnect_http::purge_supported(&*s.host, query);
     if let Some(oauth) = s.host.mcp_oauth_api() {
         snap.needs_reauth_or_disconnect_purge = snap
             .connectors
@@ -671,7 +682,7 @@ async fn get_snapshot(
             };
         }
     }
-    get_local_snapshot_only(State(s), headers).await
+    local_snapshot(s, headers, query.as_deref()).await
 }
 
 #[derive(Deserialize)]
@@ -1073,12 +1084,26 @@ async fn post_uninstall(
     }
     svc.proxy_pool.evict_connector(&req.connector_id);
     svc.health.reset(&req.connector_id);
+    let preset = svc
+        .registry
+        .get(&req.connector_id)
+        .and_then(|record| record.catalog_preset_id);
+    let google = preset.unwrap_or_else(|| req.connector_id.clone());
     match svc.registry.remove(&req.connector_id) {
-        Ok(removed) => finish(
-            &s,
-            &headers,
-            json_response(StatusCode::OK, json!({ "removed": removed })),
-        ),
+        Ok(removed) => {
+            let mut answer = json!({ "removed": removed });
+            if goat2_contracts::google_workspace_connector(&google).is_some() {
+                // Only the confirmed disconnect deletes conversation data (google_disconnect_http).
+                answer["purged"] = json!(false);
+                answer["remainingDataPendingPurge"] = json!(
+                    svc.google_purges
+                        .unpurged()
+                        .iter()
+                        .any(|pending| pending.connector_id == google)
+                );
+            }
+            finish(&s, &headers, json_response(StatusCode::OK, answer))
+        }
         Err(err) => finish(
             &s,
             &headers,

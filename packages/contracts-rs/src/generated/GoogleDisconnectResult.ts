@@ -7,7 +7,7 @@ import type { ThreadId } from "./ThreadId.ts";
  */
 export type GoogleDisconnectResult = { connectorId: string, purgedThreads: number, purgedMemoryEntries: number, removedRecoveryCopies: number,
 /**
- * Conversations that could not be read. Their data may still be there.
+ * Conversations whose data may still be there ([GoogleDisconnectPreview::uncertain_threads]).
  */
 uncertainThreads: Array<ThreadId>, keptEngineSessions: Array<KeptEngineSession>,
 /**

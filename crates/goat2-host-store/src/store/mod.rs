@@ -41,7 +41,7 @@ pub use goat2_thread_store::FlushWaker as StoreFlushWaker;
 /// Cold storage of idle threads (lane A `Store::compact_cold_thread`).
 pub use goat2_thread_store::{ColdPolicy, ColdReport};
 /// Removing a connector's data from a thread (lane A `Store::purge_connector_data`).
-pub use goat2_thread_store::{ConnectorPurge, ConnectorPurgeReport};
+pub use goat2_thread_store::{ConnectorPurge, ConnectorPurgeReport, read_copied_log, sqlite_space};
 pub use goat2_thread_store::{Result as StoreResult, StartupReport, StoreError};
 use goat2_thread_store::{Store, StoreOptions};
 

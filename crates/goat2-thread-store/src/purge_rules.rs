@@ -5,9 +5,13 @@
 //! epoch or an engine session that the purge replaces. From the start on, everything a person did
 //! not write is replaced by a tombstone.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use goat2_contracts::{BranchExecutionMode, NativeItemRef, NativeRefStrength, UserInputQuestion};
+use goat2_contracts::{
+    BranchExecutionMode, HandoffLocation, HandoffTitle, NativeItemRef, NativeRefStrength,
+    RequestId, UserInputQuestion,
+};
+use serde_json::{Map, Value};
 
 use crate::contract::*;
 
@@ -72,7 +76,22 @@ pub(crate) struct Rules<'a> {
     pub purge: &'a ConnectorPurge,
     /// Inputs whose text was removed: a later edit of one goes too.
     removed_inputs: HashSet<InputId>,
+    /// Questions asked so far, by the id they had. Claude's ids are the whole question.
+    questions: HashMap<String, Question>,
+    /// Decision options offered so far, by request and the id the agent gave them.
+    options: HashMap<(RequestId, String), String>,
 }
+
+struct Question {
+    new_id: String,
+    text: String,
+    /// The answers the agent offered. Choosing one repeats the agent's words.
+    offered: Vec<String>,
+}
+
+/// How GOAT starts the message it makes of an answer given after a restart
+/// (`message_answer` in goat2-host-ports). It repeats the question and its choices.
+const RESTART_ANSWER: &str = "Answer to the question interrupted by restart:\n";
 
 fn gone() -> String {
     CONNECTOR_DISCONNECT_TOMBSTONE_TEXT.to_owned()
@@ -87,6 +106,14 @@ fn written_by_person(input: &InputAccepted) -> bool {
         && !matches!(input.creation_source, Some(CreationSource::Mcp))
 }
 
+impl Question {
+    /// Whether an answer is one the agent offered, or several of them as Claude joins them.
+    fn offers(&self, answer: &str) -> bool {
+        let offered = |text: &str| self.offered.iter().any(|one| one == text);
+        offered(answer) || answer.split(", ").all(offered)
+    }
+}
+
 fn chosen_by_person(source: Option<&TitleSource>) -> bool {
     matches!(source, Some(TitleSource::Person))
 }
@@ -96,6 +123,8 @@ impl<'a> Rules<'a> {
         Self {
             purge,
             removed_inputs: HashSet::new(),
+            questions: HashMap::new(),
+            options: HashMap::new(),
         }
     }
 
@@ -150,7 +179,12 @@ impl<'a> Rules<'a> {
     fn remove(&mut self, event: &mut LogEvent) {
         match event {
             // A thread another thread made got its title from that thread's agent.
-            LogEvent::ThreadCreated(e) if e.parent.is_some() || e.launched_by.is_some() => {
+            // An ordinary fork repeats its source's title, which can be an automatic one.
+            LogEvent::ThreadCreated(e)
+                if e.parent.is_some()
+                    || e.launched_by.is_some()
+                    || (e.forked_from.is_some() && e.title.ends_with(" fork")) =>
+            {
                 e.title = gone();
             }
             LogEvent::ThreadChanged(e) => {
@@ -172,13 +206,18 @@ impl<'a> Rules<'a> {
                 e.attachments.clear();
                 e.context_records.clear();
             }
+            LogEvent::InputAccepted(e) => {
+                if let Some(own) = self.own_words(&e.text) {
+                    e.text = own;
+                }
+            }
             LogEvent::InputChanged(e)
                 if e.text.is_some() && self.removed_inputs.contains(&e.input_id) =>
             {
                 e.text = Some(gone());
             }
             LogEvent::ItemCompleted(e) => {
-                let removed = purge_item(&mut e.item, &self.purge.connector_id);
+                let removed = self.purge_item(&mut e.item);
                 if removed {
                     e.engine_locator = None;
                     e.blob = None;
@@ -187,14 +226,47 @@ impl<'a> Rules<'a> {
             LogEvent::RequestOpened(e) => {
                 e.summary = gone();
                 e.context = None;
-                e.restart_questions = None;
+                if let Some(mut questions) = e.restart_questions.take() {
+                    self.purge_questions(&mut questions);
+                }
                 e.code_cell_approval = None;
-                for option in e.options.iter_mut().flatten() {
+                for (n, option) in e.options.iter_mut().flatten().enumerate() {
+                    let new_id = format!("option-{}", n + 1);
+                    if e.recommended.as_ref() == Some(&option.id) {
+                        e.recommended = Some(new_id.clone());
+                    }
+                    let old = std::mem::replace(&mut option.id, new_id.clone());
+                    self.options.insert((e.request_id.clone(), old), new_id);
                     option.label = gone();
                     option.consequence = gone();
                 }
                 if let Some(item) = e.item.as_mut() {
-                    purge_item(item, &self.purge.connector_id);
+                    self.purge_item(item);
+                }
+                if let Some(secret) = e.secret.as_mut() {
+                    secret.label = gone();
+                    secret.reason = gone();
+                    secret.placeholder = None;
+                    secret.site_origin = None;
+                }
+                if let Some(handoff) = e.handoff.as_mut()
+                    && let (Ok(title), Ok(location)) = (
+                        HandoffTitle::parse(&gone()),
+                        HandoffLocation::parse(&gone()),
+                    )
+                {
+                    handoff.title = title;
+                    handoff.location = location;
+                }
+            }
+            LogEvent::RequestResolved(e) => {
+                if let Some(id) = e.option_id.as_mut()
+                    && let Some(new) = self.options.get(&(e.request_id.clone(), id.clone()))
+                {
+                    id.clone_from(new);
+                }
+                if let Some(answers) = e.answers.take() {
+                    e.answers = Some(self.purge_answers(answers));
                 }
             }
             LogEvent::RunFinished(e) => e.reason = None,
@@ -208,111 +280,193 @@ impl<'a> Rules<'a> {
     }
 }
 
-fn purge_questions(questions: &mut [UserInputQuestion]) {
-    for question in questions {
-        question.header = gone();
-        question.question = gone();
-        question.initial_answer = None;
-        for option in &mut question.options {
-            option.label = gone();
-            option.description = gone();
-            option.value = None;
-            option.preview = None;
-        }
+impl Rules<'_> {
+    /// The answers under the questions' new ids. A chosen answer goes, since its words are the agent's.
+    /// What the person typed stays.
+    fn purge_answers(&self, answers: Map<String, Value>) -> Map<String, Value> {
+        answers
+            .into_iter()
+            .enumerate()
+            .map(|(n, (id, mut answer))| {
+                let Some(asked) = self.questions.get(&id) else {
+                    return (format!("question-{}", n + 1), answer);
+                };
+                match &mut answer {
+                    Value::String(text) if asked.offers(text) => *text = gone(),
+                    Value::Array(chosen) => {
+                        for one in chosen {
+                            if one.as_str().is_some_and(|text| asked.offers(text)) {
+                                *one = gone().into();
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                (asked.new_id.clone(), answer)
+            })
+            .collect()
     }
-}
 
-/// Replace what an item says by the tombstone. The id, order, times and status stay, and so does
-/// the type where it has a text of its own; other rows become a tool row without any data. Returns
-/// false for an item that stays as it is.
-fn purge_item(item: &mut TurnItem, connector_id: &str) -> bool {
-    match &mut item.body {
-        // Ids and times only, or a person's own words.
-        TurnItemBody::ThreadCreated { .. } => return false,
-        TurnItemBody::UserMessage {
-            created_by,
-            creation_source,
-            sender_thread_id,
-            text,
-            attachments,
-            ..
-        } => {
-            if sender_thread_id.is_none()
-                && !matches!(created_by, Actor::Agent | Actor::System)
-                && *creation_source != CreationSource::Mcp
-            {
-                return false;
+    /// What the person said in a message GOAT made of their answer after a restart. None for any other
+    /// text. When the question is no longer known, the answer itself still is on its own line.
+    fn own_words(&self, text: &str) -> Option<String> {
+        let made = text.strip_prefix(RESTART_ANSWER)?;
+        let Some((_, answers)) = made.split_once("\n\nAnswers:") else {
+            return Some(gone());
+        };
+        let mut kept = Vec::new();
+        for asked in self.questions.values() {
+            if let Some((_, answer)) = answers.split_once(&format!("\n- {}: ", asked.text)) {
+                // Up to the next question or the note.
+                let end = self
+                    .questions
+                    .values()
+                    .map(|next| format!("\n- {}: ", next.text))
+                    .chain(["\n- note: ".to_owned()])
+                    .filter_map(|next| answer.find(&next))
+                    .min()
+                    .unwrap_or(answer.len());
+                let answer = &answer[..end];
+                if !asked.offers(answer) && answer != "(no answer)" {
+                    kept.push(answer.to_owned());
+                }
             }
-            *text = gone();
-            attachments.clear();
         }
-        TurnItemBody::AssistantMessage {
-            text, attachments, ..
-        } => {
-            *text = gone();
-            *attachments = None;
+        if let Some((_, note)) = answers.split_once("\n- note: ") {
+            kept.push(note.to_owned());
         }
-        TurnItemBody::Reasoning { text, .. } => *text = gone(),
-        TurnItemBody::ProposedPlan { markdown, .. } => *markdown = gone(),
-        TurnItemBody::TodoList {
-            steps, explanation, ..
-        } => {
-            for step in steps {
-                step.text = gone();
-            }
-            *explanation = None;
-        }
-        TurnItemBody::UserInputRequest { questions, .. } => purge_questions(questions),
-        TurnItemBody::ApprovalRequest {
-            prompt,
-            reason,
-            options,
-            ..
-        } => {
-            *prompt = Some(gone());
-            *reason = None;
-            for option in options.iter_mut().flatten() {
+        kept.sort();
+        Some(if kept.is_empty() {
+            gone()
+        } else {
+            kept.join("\n")
+        })
+    }
+
+    fn purge_questions(&mut self, questions: &mut [UserInputQuestion]) {
+        for (n, question) in questions.iter_mut().enumerate() {
+            let new_id = format!("question-{}", n + 1);
+            let old_id = std::mem::replace(&mut question.id, new_id.clone());
+            self.questions.insert(
+                old_id,
+                Question {
+                    new_id,
+                    text: question.question.clone(),
+                    offered: question
+                        .options
+                        .iter()
+                        .flat_map(|option| [Some(option.label.clone()), option.value.clone()])
+                        .flatten()
+                        .collect(),
+                },
+            );
+            question.header = gone();
+            question.question = gone();
+            question.initial_answer = None;
+            for option in &mut question.options {
                 option.label = gone();
-                option.warning = None;
+                option.description = gone();
+                option.value = None;
+                option.preview = None;
             }
-        }
-        TurnItemBody::Compaction { summary, .. } | TurnItemBody::Handoff { summary, .. } => {
-            *summary = Some(gone());
-        }
-        TurnItemBody::SystemNotice { message, .. } => *message = gone(),
-        TurnItemBody::Subagent {
-            prompt,
-            progress,
-            result,
-            ..
-        } => {
-            *prompt = gone();
-            *progress = None;
-            *result = Some(gone());
-        }
-        body => {
-            let tool_name = match &mut *body {
-                TurnItemBody::DynamicTool { tool_name, .. } => tool_name.take(),
-                other => Some(other.type_tag().to_owned()),
-            };
-            *body = TurnItemBody::DynamicTool {
-                tool_name,
-                input: serde_json::Value::Null,
-                output: None,
-                output_omitted: Some(true),
-                tool_summary: Some(gone()),
-                output_meta: None,
-            };
         }
     }
-    item.title = None;
-    item.native_item_ref = Some(NativeItemRef {
-        driver: CONNECTOR_DISCONNECT_TOMBSTONE_DRIVER.to_owned(),
-        native_id: Some(connector_id.to_owned()),
-        strength: NativeRefStrength::Strong,
-        fingerprint: None,
-        ordinal: None,
-        auto_review: None,
-    });
-    true
+
+    /// Replace what an item says by the tombstone. The id, order, times and status stay, and so does
+    /// the type where it has a text of its own; other rows become a tool row without any data. Returns
+    /// false for an item that stays as it is.
+    fn purge_item(&mut self, item: &mut TurnItem) -> bool {
+        match &mut item.body {
+            // Ids and times only, or a person's own words.
+            TurnItemBody::ThreadCreated { .. } => return false,
+            TurnItemBody::UserMessage {
+                created_by,
+                creation_source,
+                sender_thread_id,
+                text,
+                attachments,
+                ..
+            } => {
+                if sender_thread_id.is_none()
+                    && !matches!(created_by, Actor::Agent | Actor::System)
+                    && *creation_source != CreationSource::Mcp
+                {
+                    if let Some(own) = self.own_words(text) {
+                        *text = own;
+                    }
+                    return false;
+                }
+                *text = gone();
+                attachments.clear();
+            }
+            TurnItemBody::AssistantMessage {
+                text, attachments, ..
+            } => {
+                *text = gone();
+                *attachments = None;
+            }
+            TurnItemBody::Reasoning { text, .. } => *text = gone(),
+            TurnItemBody::ProposedPlan { markdown, .. } => *markdown = gone(),
+            TurnItemBody::TodoList {
+                steps, explanation, ..
+            } => {
+                for step in steps {
+                    step.text = gone();
+                }
+                *explanation = None;
+            }
+            TurnItemBody::UserInputRequest { questions, .. } => self.purge_questions(questions),
+            TurnItemBody::ApprovalRequest {
+                prompt,
+                reason,
+                options,
+                ..
+            } => {
+                *prompt = Some(gone());
+                *reason = None;
+                for option in options.iter_mut().flatten() {
+                    option.label = gone();
+                    option.warning = None;
+                }
+            }
+            TurnItemBody::Compaction { summary, .. } | TurnItemBody::Handoff { summary, .. } => {
+                *summary = Some(gone());
+            }
+            TurnItemBody::SystemNotice { message, .. } => *message = gone(),
+            TurnItemBody::Subagent {
+                prompt,
+                progress,
+                result,
+                ..
+            } => {
+                *prompt = gone();
+                *progress = None;
+                *result = Some(gone());
+            }
+            body => {
+                let tool_name = match &mut *body {
+                    TurnItemBody::DynamicTool { tool_name, .. } => tool_name.take(),
+                    other => Some(other.type_tag().to_owned()),
+                };
+                *body = TurnItemBody::DynamicTool {
+                    tool_name,
+                    input: serde_json::Value::Null,
+                    output: None,
+                    output_omitted: Some(true),
+                    tool_summary: Some(gone()),
+                    output_meta: None,
+                };
+            }
+        }
+        item.title = None;
+        item.native_item_ref = Some(NativeItemRef {
+            driver: CONNECTOR_DISCONNECT_TOMBSTONE_DRIVER.to_owned(),
+            native_id: Some(self.purge.connector_id.clone()),
+            strength: NativeRefStrength::Strong,
+            fingerprint: None,
+            ordinal: None,
+            auto_review: None,
+        });
+        true
+    }
 }

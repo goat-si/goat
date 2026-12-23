@@ -915,18 +915,6 @@ impl Host {
             })
     }
 
-    /// The thread's log was rewritten under a new epoch: its subscribers drop what they hold and
-    /// read it again.
-    pub(crate) fn reset_live(&self, id: &ThreadId, epoch: goat2_contracts::Epoch) {
-        self.stream_clear(id);
-        if let Some(entry) = self.inner.live.lock().expect("live").get_mut(id) {
-            let _ = entry.tx.send(ThreadLive::Reset {
-                epoch,
-                reason: goat2_contracts::ResetReason::EpochChanged,
-            });
-        }
-    }
-
     pub(crate) fn running_items_clear(&self, id: &ThreadId) {
         if let Some(entry) = self.inner.live.lock().expect("live").get_mut(id) {
             entry.running_items = HashMap::new();

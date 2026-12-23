@@ -5,17 +5,23 @@
 //! so finishing it after a restart can never reach data the person did not confirm
 //! (docs/design/devlog/2026-12-23-google-disconnect-data-purge.md).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
-use goat2_contracts::{EngineRef, Epoch, ThreadId, google_workspace_connector};
+use goat2_contracts::{
+    EngineRef, Epoch, GoogleDataPendingPurge, GoogleDisconnectResult, KeptEngineSession,
+    KeptEngineSessionReason, ThreadId, google_workspace_connector,
+};
+use goat2_engine_api::SessionHistory;
 use serde::{Deserialize, Serialize};
 
 const FOLDER: &str = "connector-purge";
 const PENDING_FILE: &str = "pending-cleanup.json";
+const RESULT_PREFIX: &str = "result-";
+const UNPURGED_FILE: &str = "signed-out-with-data.json";
 
 /// How far a confirmed disconnect got.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,6 +46,9 @@ pub struct PurgeJournal {
     /// Deleted threads whose recovery copies go.
     #[serde(default)]
     pub deleted: BTreeMap<ThreadId, DeletedThread>,
+    /// Threads whose data may stay, whatever this disconnect does.
+    #[serde(default)]
+    pub uncertain: BTreeSet<ThreadId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,6 +57,9 @@ pub struct DeletedThread {
     pub since: String,
     /// The delete receipts that hold copies.
     pub receipts: Vec<String>,
+    /// Engine sessions that held the data. An engine keeps them when GOAT deletes a thread.
+    #[serde(default)]
+    pub engine_sessions: Vec<EngineSession>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,6 +89,9 @@ pub struct EngineSession {
     pub thread_id: ThreadId,
     pub instance_id: String,
     pub engine_ref: EngineRef,
+    /// Which of its turns are GOAT's, read before the log is rewritten or dropped.
+    #[serde(default)]
+    pub history: SessionHistory,
 }
 
 /// Work left after a disconnect finished, because another program was using the file. It does not
@@ -103,6 +118,12 @@ pub struct PurgeJournals {
     dir: PathBuf,
     held: Mutex<BTreeMap<String, PurgeJournal>>,
     pending: Mutex<PendingCleanup>,
+    results: Mutex<BTreeMap<String, GoogleDisconnectResult>>,
+    /// Connectors signed out without a disconnect, with the first time.
+    unpurged: Mutex<BTreeMap<String, String>>,
+    /// Read-held while a thread is forked or restored, which can make a new thread out of old text. A
+    /// disconnect takes it for writing after it put up a fence, so what began earlier has finished.
+    pub changes: tokio::sync::RwLock<()>,
     /// Held by the one disconnect or cleanup that runs.
     pub running: tokio::sync::Mutex<()>,
 }
@@ -113,16 +134,24 @@ impl PurgeJournals {
         let dir = data_dir.join(FOLDER);
         fs::create_dir_all(&dir).map_err(|e| format!("connector purge folder: {e}"))?;
         let mut held = BTreeMap::new();
+        let mut results = BTreeMap::new();
         for id in goat2_contracts::GOOGLE_WORKSPACE_CONNECTOR_IDS {
+            if let Some(result) = read(&dir.join(format!("{RESULT_PREFIX}{id}.json")))? {
+                results.insert(id.to_owned(), result);
+            }
             if let Some(journal) = read::<PurgeJournal>(&dir.join(format!("{id}.json")))? {
                 held.insert(id.to_owned(), journal);
             }
         }
         let pending = read(&dir.join(PENDING_FILE))?.unwrap_or_default();
+        let unpurged = read(&dir.join(UNPURGED_FILE))?.unwrap_or_default();
         Ok(Self {
             dir,
             held: Mutex::new(held),
             pending: Mutex::new(pending),
+            results: Mutex::new(results),
+            unpurged: Mutex::new(unpurged),
+            changes: tokio::sync::RwLock::default(),
             running: tokio::sync::Mutex::default(),
         })
     }
@@ -160,6 +189,115 @@ impl PurgeJournals {
         let mut held = self.held();
         self.write(&format!("{}.json", journal.connector_id), &journal)?;
         held.insert(journal.connector_id.clone(), journal);
+        Ok(())
+    }
+
+    /// Whether a data folder holds an unfinished disconnect. For a host whose connector service did
+    /// not open, which then has no journal to ask.
+    pub fn left_in(data_dir: &Path) -> bool {
+        let Ok(entries) = fs::read_dir(data_dir.join(FOLDER)) else {
+            return data_dir.join(FOLDER).exists();
+        };
+        entries.into_iter().any(|entry| {
+            entry.is_ok_and(|entry| {
+                entry.file_name().to_str().is_some_and(|name| {
+                    name.strip_suffix(".json")
+                        .is_some_and(|id| google_workspace_connector(id).is_some())
+                })
+            })
+        })
+    }
+
+    /// Connectors that were signed out or removed while their data stayed.
+    pub fn unpurged(&self) -> Vec<GoogleDataPendingPurge> {
+        self.unpurged
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|(connector_id, at)| GoogleDataPendingPurge {
+                connector_id: connector_id.clone(),
+                signed_out_at: at.clone(),
+            })
+            .collect()
+    }
+
+    /// Record that `connector` is signed out while its data stays. Only a disconnect takes this back.
+    /// Returns whether it is new.
+    pub fn note_unpurged(&self, connector: &str, at: &str) -> Result<bool, String> {
+        let mut held = self.unpurged.lock().unwrap_or_else(|e| e.into_inner());
+        if held.contains_key(connector) {
+            return Ok(false);
+        }
+        let mut next = held.clone();
+        next.insert(connector.to_owned(), at.to_owned());
+        self.write(UNPURGED_FILE, &next)?;
+        *held = next;
+        Ok(true)
+    }
+
+    /// The data of `connector` is gone, or it was not signed out after all.
+    pub fn clear_unpurged(&self, connector: &str) -> Result<(), String> {
+        let mut held = self.unpurged.lock().unwrap_or_else(|e| e.into_inner());
+        if held.contains_key(connector) {
+            let mut next = held.clone();
+            next.remove(connector);
+            self.write(UNPURGED_FILE, &next)?;
+            *held = next;
+        }
+        Ok(())
+    }
+
+    /// What the last finished disconnect of `connector` did.
+    pub fn last_result(&self, connector: &str) -> Option<GoogleDisconnectResult> {
+        let mut result = self
+            .results
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(connector)
+            .cloned()?;
+        result.pending_cleanup = !self.pending().is_empty();
+        Some(result)
+    }
+
+    /// Keep the result of a disconnect for whoever asks later.
+    pub fn keep_result(&self, result: GoogleDisconnectResult) -> Result<(), String> {
+        let mut results = self.results.lock().unwrap_or_else(|e| e.into_inner());
+        self.write(
+            &format!("{RESULT_PREFIX}{}.json", result.connector_id),
+            &result,
+        )?;
+        results.insert(result.connector_id.clone(), result);
+        Ok(())
+    }
+
+    /// A later cleanup ended: replace what the kept results say of sessions that were to be tried
+    /// again by how it went. `kept` are the sessions that still stay.
+    pub fn retried(&self, kept: &[KeptEngineSession]) -> Result<(), String> {
+        let results: Vec<_> = self
+            .results
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .cloned()
+            .collect();
+        for mut result in results {
+            let before = result.kept_engine_sessions.clone();
+            result.kept_engine_sessions.retain_mut(|session| {
+                if session.reason != KeptEngineSessionReason::RetryLater {
+                    return true;
+                }
+                let now = kept
+                    .iter()
+                    .find(|k| k.thread_id == session.thread_id && k.engine == session.engine);
+                if let Some(now) = now {
+                    session.reason = now.reason.clone();
+                }
+                now.is_some()
+            });
+            if result.kept_engine_sessions != before {
+                self.keep_result(result)?;
+            }
+        }
         Ok(())
     }
 
@@ -260,6 +398,7 @@ mod tests {
                 },
             )]),
             deleted: BTreeMap::new(),
+            uncertain: BTreeSet::new(),
         }
     }
 
@@ -310,7 +449,9 @@ mod tests {
     fn an_unreadable_journal_stops_the_start_and_a_failed_write_changes_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let journals = PurgeJournals::open(dir.path()).unwrap();
+        assert!(!PurgeJournals::left_in(dir.path()));
         fs::write(dir.path().join(FOLDER).join("gmail.json"), b"{").unwrap();
+        assert!(PurgeJournals::left_in(dir.path()));
         assert!(PurgeJournals::open(dir.path()).is_err());
         fs::remove_dir_all(dir.path().join(FOLDER)).unwrap();
         assert!(journals.put(journal("t1")).is_err());

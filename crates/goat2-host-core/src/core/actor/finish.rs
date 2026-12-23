@@ -853,9 +853,10 @@ impl Actor {
 
     pub(super) async fn child_result_inner(
         &mut self,
-        outcome: ChildOutcome,
+        mut outcome: ChildOutcome,
         _delivered_in_wait: bool,
     ) {
+        self.strip_purged_child(&mut outcome);
         let child = self.host.inner.store.card(&outcome.child_thread_id);
         // A channel conversation (a Slack thread) wakes the model only for an escalation.
         let wakes = goat2_contracts::child_result_wakes_parent(

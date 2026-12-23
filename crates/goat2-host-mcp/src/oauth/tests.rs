@@ -2735,6 +2735,7 @@ async fn an_unfinished_disconnect_refuses_a_new_sign_in_and_every_request() {
         phase: PurgePhase::Confirmed,
         threads: Default::default(),
         deleted: Default::default(),
+        uncertain: Default::default(),
     };
     svc.google_purges.put(journal).unwrap();
     let api: &dyn McpOAuthApi = e.broker.as_ref();
@@ -2748,4 +2749,15 @@ async fn an_unfinished_disconnect_refuses_a_new_sign_in_and_every_request() {
 
     svc.google_purges.finish("gmail").unwrap();
     api.begin_login(login("gmail"), REDIRECT).await.unwrap();
+}
+
+/// A Google server under another name would write rows nobody recognises, so the gateway refuses it.
+#[test]
+fn a_renamed_google_server_is_known_by_its_address() {
+    let renamed = McpOAuthBroker::renamed_google_server;
+    let gmail = "https://gmailmcp.googleapis.com/mcp/v1";
+    assert_eq!(renamed("work-gmail", gmail), Some("gmail"));
+    assert_eq!(renamed("google-drive", gmail), Some("gmail"));
+    assert_eq!(renamed("gmail", gmail), None);
+    assert_eq!(renamed("work-gmail", "https://mail.example.org/mcp"), None);
 }

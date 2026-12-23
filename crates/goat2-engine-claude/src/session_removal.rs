@@ -80,8 +80,31 @@ fn transcripts(projects: &Path, id: &str) -> std::io::Result<Vec<PathBuf>> {
     Ok(files)
 }
 
-/// Whether every message a person can have typed was sent while GOAT ran a turn. None when a line
-/// cannot be read or a message has no time.
+/// The id GOAT gives the turn of the prompt `uuid`.
+pub(crate) fn turn_id_of(uuid: &str) -> String {
+    format!("turn:{uuid}")
+}
+
+/// Whether GOAT sent this message. None when nothing in it tells.
+fn sent_by_goat(entry: &Value, removal: &SessionRemoval) -> Option<bool> {
+    let history = &removal.history;
+    if entry["uuid"]
+        .as_str()
+        .is_some_and(|uuid| history.turns.contains(&turn_id_of(uuid)))
+    {
+        return Some(true);
+    }
+    // A message GOAT sent into a running turn, or a session from before turn ids named the prompt.
+    // Claude Code notes what started it, and `cli` is its terminal app.
+    let entrypoint = entry["entrypoint"].as_str()?;
+    let at = chrono::DateTime::parse_from_rfc3339(entry["timestamp"].as_str()?)
+        .ok()?
+        .timestamp_millis();
+    Some(entrypoint != "cli" && (history.during_run(at) || history.during_inherited_run(at)))
+}
+
+/// Whether GOAT sent every message in the transcript. None when a line cannot be read or one of them
+/// cannot be told.
 fn only_goats(path: &Path, removal: &SessionRemoval) -> std::io::Result<Option<bool>> {
     for line in BufReader::new(fs::File::open(path)?).lines() {
         let line = line?;
@@ -94,13 +117,9 @@ fn only_goats(path: &Path, removal: &SessionRemoval) -> std::io::Result<Option<b
         if !is_message(&entry) {
             continue;
         }
-        let at = entry["timestamp"]
-            .as_str()
-            .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok());
-        match at {
-            Some(at) if removal.explains(at.timestamp_millis()) => {}
-            Some(_) => return Ok(Some(false)),
-            None => return Ok(None),
+        match sent_by_goat(&entry, removal) {
+            Some(true) => {}
+            told => return Ok(told),
         }
     }
     Ok(Some(true))
@@ -146,14 +165,18 @@ mod tests {
                 server_url: None,
                 server_password: None,
             },
-            known_turns: Default::default(),
-            runs: vec![(at("2026-12-23T10:00:00Z"), at("2026-12-23T10:05:00Z"))],
+            history: goat2_engine_api::SessionHistory {
+                turns: ["turn:known".to_owned()].into(),
+                runs: vec![(at("2026-12-23T10:00:00Z"), at("2026-12-23T10:05:00Z"))],
+                ..Default::default()
+            },
         }
     }
 
     fn message(at: &str, text: &str) -> String {
-        json!({"type": "user", "timestamp": at, "message": {"role": "user", "content": text}})
-            .to_string()
+        json!({"type": "user", "timestamp": at, "entrypoint": "sdk-cli",
+               "message": {"role": "user", "content": text}})
+        .to_string()
     }
 
     fn result(at: &str) -> String {
@@ -219,7 +242,11 @@ mod tests {
         let path = home
             .path()
             .join(format!("projects/-synthetic-project/{GOAT}.jsonl"));
-        for text in ["{", r#"{"type":"user","message":{"content":"no time"}}"#] {
+        for text in [
+            "{",
+            r#"{"type":"user","entrypoint":"sdk-cli","message":{"content":"no time"}}"#,
+            r#"{"type":"user","timestamp":"2026-12-23T10:01:00Z","message":{"content":"by whom"}}"#,
+        ] {
             fs::write(&path, text).unwrap();
             assert_eq!(
                 remove(home.path(), &removal(GOAT)).unwrap(),
@@ -233,5 +260,30 @@ mod tests {
                 SessionRemoved::Unsupported
             );
         }
+    }
+
+    #[test]
+    fn only_a_prompt_goat_sent_is_goats() {
+        let entry = |uuid: &str, at: &str, entrypoint: &str| json!({"type": "user", "uuid": uuid, "timestamp": at, "entrypoint": entrypoint});
+        let removal = removal(GOAT);
+        let told = |entry: &Value| sent_by_goat(entry, &removal);
+        assert_eq!(told(&json!({"uuid": "known"})), Some(true));
+        assert_eq!(
+            told(&entry("steer", "2026-12-23T10:01:00Z", "sdk-cli")),
+            Some(true)
+        );
+        // The person's own terminal, also during a run, and half a minute after one.
+        assert_eq!(
+            told(&entry("x", "2026-12-23T10:01:00Z", "cli")),
+            Some(false)
+        );
+        assert_eq!(
+            told(&entry("x", "2026-12-23T10:05:30Z", "sdk-cli")),
+            Some(false)
+        );
+        assert_eq!(
+            told(&json!({"uuid": "x", "timestamp": "2026-12-23T10:01:00Z"})),
+            None
+        );
     }
 }

@@ -24,6 +24,16 @@ pub const GOOGLE_WORKSPACE_CONNECTOR_IDS: [&str; 6] = [
     "google-slides",
 ];
 
+/// The host of each connector's MCP server, in the order of [GOOGLE_WORKSPACE_CONNECTOR_IDS].
+const GOOGLE_WORKSPACE_MCP_HOSTS: [&str; 6] = [
+    "gmailmcp.googleapis.com",
+    "calendarmcp.googleapis.com",
+    "drivemcp.googleapis.com",
+    "docsmcp.googleapis.com",
+    "sheetsmcp.googleapis.com",
+    "slidesmcp.googleapis.com",
+];
+
 /// Key in a tool row's `outputMeta` that names the Google connectors its output came from.
 pub const GOOGLE_CONNECTOR_SOURCES_KEY: &str = "googleConnectorSources";
 
@@ -80,13 +90,19 @@ pub struct GoogleDisconnectPreview {
     pub affected_engine_sessions: u32,
     /// Deleted conversations that could still be restored and no longer can.
     pub lost_recovery_copies: u32,
-    /// Conversations that could not be read, so their data may stay.
+    /// Conversations whose data may stay: they could not be read, were deleted for good, or ran on an
+    /// engine that hid which tool it called before GOAT kept a record of its own.
     pub uncertain_threads: Vec<ThreadId>,
     /// Always true: nothing of this can be brought back.
     pub irreversible: bool,
     pub notices: Vec<DisconnectNotice>,
     /// Places the disconnect does not reach.
     pub non_automatic_locations: Vec<DisconnectNotice>,
+    /// What the last finished disconnect of this connector did, also when it finished after a restart
+    /// and nobody got its answer. `pendingCleanup` says how it stands now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub last_result: Option<GoogleDisconnectResult>,
 }
 
 crate::open_enum! {
@@ -98,6 +114,9 @@ crate::open_enum! {
         NotComparable => "not_comparable",
         /// GOAT cannot delete sessions of this engine.
         EngineCannotDelete => "engine_cannot_delete",
+        /// The engine did not find it. It was deleted before, or the engine's home folder changed and
+        /// it is still in the old one.
+        NotFound => "not_found",
         /// The engine could not be reached. GOAT tries again.
         RetryLater => "retry_later",
     }
@@ -112,6 +131,16 @@ pub struct KeptEngineSession {
     pub reason: KeptEngineSessionReason,
 }
 
+/// A Google Workspace connector that was signed out or removed without the confirmed disconnect. Nothing
+/// was deleted, and what its data reached may still be there until a confirmed disconnect runs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GoogleDataPendingPurge {
+    pub connector_id: String,
+    /// The first time, RFC 3339.
+    pub signed_out_at: String,
+}
+
 /// What a confirmed disconnect removed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -120,7 +149,7 @@ pub struct GoogleDisconnectResult {
     pub purged_threads: u32,
     pub purged_memory_entries: u32,
     pub removed_recovery_copies: u32,
-    /// Conversations that could not be read. Their data may still be there.
+    /// Conversations whose data may still be there ([GoogleDisconnectPreview::uncertain_threads]).
     pub uncertain_threads: Vec<ThreadId>,
     pub kept_engine_sessions: Vec<KeptEngineSession>,
     /// Another program was using a file, so old pages of it are cleared later.
@@ -140,6 +169,18 @@ pub fn google_workspace_connector(id: &str) -> Option<&'static str> {
     GOOGLE_WORKSPACE_CONNECTOR_IDS
         .into_iter()
         .find(|known| *known == id)
+}
+
+/// The connector whose MCP server `url` points at, under whatever name it was added.
+pub fn google_connector_of_url(url: &str) -> Option<&'static str> {
+    let rest = url.trim().split_once("://")?.1;
+    let authority = rest.split(['/', '?', '#', '\\']).next()?;
+    let host = authority.rsplit('@').next()?.split(':').next()?;
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    GOOGLE_WORKSPACE_MCP_HOSTS
+        .iter()
+        .position(|known| host == *known)
+        .map(|at| GOOGLE_WORKSPACE_CONNECTOR_IDS[at])
 }
 
 /// What GOAT adds to a connector's id to name its MCP server to an engine
@@ -178,6 +219,7 @@ const SEPARATORS: [char; 4] = ['_', ':', '.', '/'];
 pub fn google_connector_sources(item: &TurnItem) -> Vec<&'static str> {
     let TurnItemBody::DynamicTool {
         tool_name,
+        input,
         output_meta,
         ..
     } = &item.body
@@ -193,12 +235,40 @@ pub fn google_connector_sources(item: &TurnItem) -> Vec<&'static str> {
         .filter_map(Value::as_str)
         .filter_map(google_workspace_connector)
         .collect();
-    if let Some(named) = tool_name.as_deref().and_then(google_connector_of_tool_name) {
-        sources.push(named);
+    if let Some(name) = tool_name.as_deref() {
+        sources.extend(google_connector_of_tool_name(name));
+        sources.extend(google_connector_of_resource_read(name, input));
     }
     sources.sort_unstable();
     sources.dedup();
     sources
+}
+
+/// An engine's own tool for MCP resources (`ReadMcpResourceTool`, `read_mcp_resource`) names the server
+/// in its arguments.
+fn google_connector_of_resource_read(name: &str, input: &Value) -> Option<&'static str> {
+    let name = name.to_ascii_lowercase().replace('_', "");
+    if !name.contains("mcpresource") {
+        return None;
+    }
+    let server = input.get("server")?.as_str()?.to_ascii_lowercase();
+    google_workspace_connector(
+        &server
+            .strip_suffix(MCP_PROVIDER_NAME_SUFFIX)?
+            .replace('_', "-"),
+    )
+}
+
+/// The folder where Claude Code saves an MCP result that is too long for its context, inside the
+/// session's own folder. It then reads the result from there with its file tools.
+const SAVED_RESULTS_FOLDER: &str = "tool-results";
+
+/// Leave out what a tool returned when the row names Claude Code's folder of saved results, in a
+/// thread that called `connectors`. Returns whether the row changed.
+pub fn strip_saved_result_data(item: &mut TurnItem, connectors: &[&'static str]) -> bool {
+    let reads_saved = !connectors.is_empty()
+        && serde_json::to_string(&item.body).is_ok_and(|body| body.contains(SAVED_RESULTS_FOLDER));
+    reads_saved && strip_unnamed_tool_data(item, connectors)
 }
 
 /// Leave only the tool's name, its failure flag and the connector it came from on a row of a
@@ -282,7 +352,7 @@ pub fn strip_unnamed_tool_data(item: &mut TurnItem, connectors: &[&'static str])
 
 /// Whether a tool name states its MCP server in a form GOAT's drivers write: `mcp__<server>__<tool>`,
 /// `mcp::<server>::<tool>`, a server GOAT named, or GOAT's own server.
-fn names_an_mcp_server(name: &str) -> bool {
+pub fn names_an_mcp_server(name: &str) -> bool {
     let name = name.trim();
     if name.contains(char::is_whitespace) {
         return false;
@@ -440,5 +510,64 @@ mod tests {
         let before = item.clone();
         assert!(!strip_google_tool_data(&mut item));
         assert_eq!(item, before);
+    }
+
+    #[test]
+    fn a_connector_is_known_by_its_servers_address_under_any_name() {
+        for (url, id) in [
+            ("https://gmailmcp.googleapis.com/mcp/v1", Some("gmail")),
+            (
+                "https://DriveMCP.googleapis.com.:443/x",
+                Some("google-drive"),
+            ),
+            ("https://user@docsmcp.googleapis.com?x", Some("google-docs")),
+            ("https://gmailmcp.googleapis.com.example.org/", None),
+            ("https://example.org/gmailmcp.googleapis.com", None),
+            ("gmailmcp.googleapis.com", None),
+        ] {
+            assert_eq!(google_connector_of_url(url), id, "{url}");
+        }
+    }
+
+    fn tool(name: &str, input: Value) -> TurnItem {
+        serde_json::from_value(
+            serde_json::json!({"id": "tool", "threadId": "t", "ordinal": 1,
+            "status": "completed", "updatedAt": "2026-12-23T00:00:00Z", "type": "dynamic_tool",
+            "toolName": name, "input": input, "output": "CANARY"}),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_resource_read_is_a_row_of_the_server_it_names() {
+        for (name, server, id) in [
+            ("ReadMcpResourceTool", "gmail_goat", Some("gmail")),
+            (
+                "read_mcp_resource",
+                "google_drive_goat",
+                Some("google-drive"),
+            ),
+            ("ReadMcpResourceTool", "gmail", None),
+            ("Read", "gmail_goat", None),
+        ] {
+            let mut item = tool(name, serde_json::json!({"server": server, "uri": "x"}));
+            assert_eq!(
+                google_connector_sources(&item),
+                Vec::from_iter(id),
+                "{name} {server}"
+            );
+            assert_eq!(strip_google_tool_data(&mut item), id.is_some());
+        }
+    }
+
+    #[test]
+    fn a_read_of_a_saved_result_loses_it_in_a_thread_that_called_a_connector() {
+        let saved = serde_json::json!({"file_path": "/c/projects/p/s/tool-results/mcp-1.txt"});
+        let mut row = tool("Read", saved.clone());
+        assert!(!strip_saved_result_data(&mut row, &[]));
+        assert!(strip_saved_result_data(&mut row, &["gmail"]));
+        assert!(!serde_json::to_string(&row).unwrap().contains("CANARY"));
+        let mut other = tool("Read", serde_json::json!({"file_path": "/c/notes.txt"}));
+        assert!(!strip_saved_result_data(&mut other, &["gmail"]));
     }
 }

@@ -3,6 +3,20 @@
 
 use super::*;
 
+impl Host {
+    /// The thread's log was rewritten under a new epoch: its subscribers drop what they hold and
+    /// read it again.
+    pub(crate) fn reset_live(&self, id: &ThreadId, epoch: goat2_contracts::Epoch) {
+        self.stream_clear(id);
+        if let Some(entry) = self.inner.live.lock().expect("live").get_mut(id) {
+            let _ = entry.tx.send(crate::api::ThreadLive::Reset {
+                epoch,
+                reason: goat2_contracts::ResetReason::EpochChanged,
+            });
+        }
+    }
+}
+
 impl Actor {
     /// Take what a Google Workspace connector returned out of a row before it is stored or sent to
     /// a client. In a run that called one, that includes rows whose server the engine did not name.
@@ -13,6 +27,13 @@ impl Actor {
         let Some(connectors) = self.host.inner.mcp.connectors() else {
             return;
         };
+        // Claude reads a long result back from the file it saved it in, also in a later run.
+        if goat2_contracts::strip_saved_result_data(
+            item,
+            &connectors.google_access.called_by(&self.id),
+        ) {
+            return;
+        }
         let session = self.session.as_ref();
         // These engines always name the server of an MCP call.
         if session.is_some_and(|s| {
@@ -45,7 +66,6 @@ impl Actor {
             | Msg::ApprovedInput(..)
             | Msg::Wake(..)
             | Msg::BoardWake(..)
-            | Msg::ChildResult { .. }
             | Msg::OpenTui(..)
             | Msg::SwitchProvider { .. }
             | Msg::ReconcileBotProvider { .. }
@@ -67,6 +87,13 @@ impl Actor {
                 "This conversation is being cleared after a disconnect. Try again in a moment.",
             )
         })
+    }
+
+    /// A child that is being cleared reports without its words, which can repeat the removed data.
+    pub(super) fn strip_purged_child(&self, outcome: &mut ChildOutcome) {
+        if self.host.purge_fences(&outcome.child_thread_id) {
+            outcome.summary = goat2_contracts::CONNECTOR_DISCONNECT_TOMBSTONE_TEXT.to_owned();
+        }
     }
 
     /// [Msg::StopForPurge]. The queue and the person's hold on it stay as they are.

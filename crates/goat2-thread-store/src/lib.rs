@@ -12,6 +12,7 @@
 mod blob;
 mod blocking;
 pub mod contract;
+mod copied_log;
 mod error;
 pub mod find;
 pub mod fold;
@@ -45,6 +46,7 @@ pub use blob::{
 };
 /// Blocking store work from async code without parking a Tokio worker.
 pub use blocking::{lock_off_async_workers, off_async_workers};
+pub use copied_log::read_copied_log;
 pub use error::{Result, StoreError};
 pub use find::{FIND_MATCHES_MAX_BYTES, ThreadFindScan};
 /// The Windows device-name rule the store applies to new thread folders, for callers naming files.

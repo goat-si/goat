@@ -27,6 +27,7 @@
             "used_outside_goat",
             "not_comparable",
             "engine_cannot_delete",
+            "not_found",
             "retry_later"
           ],
           "type": "string"
@@ -76,7 +77,7 @@
       "type": "integer"
     },
     "uncertainThreads": {
-      "description": "Conversations that could not be read. Their data may still be there.",
+      "description": "Conversations whose data may still be there ([GoogleDisconnectPreview::uncertain_threads]).",
       "items": {
         "$ref": "#/$defs/ThreadId"
       },

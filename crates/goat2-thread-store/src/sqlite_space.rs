@@ -389,10 +389,17 @@ pub enum Compacted {
 
 /// Rewrite the database at `path` without the pages its deleted rows left, and empty its WAL. For a
 /// file another program owns: SQLite's locks alone decide whether it is free, and this never waits
-/// long. `free` is the space left on its volume. A missing file is done.
+/// long. `free` is the space left on its volume. A file that is gone from a folder that is there is
+/// done. One that cannot be reached (an unmounted volume, no permission) is an error.
 pub fn compact_deleted(path: &Path, free: u64) -> rusqlite::Result<Compacted> {
-    let Ok(size) = std::fs::metadata(path).map(|meta| meta.len()) else {
-        return Ok(Compacted::Done);
+    let size = match std::fs::metadata(path) {
+        Ok(meta) => meta.len(),
+        Err(e)
+            if e.kind() == io::ErrorKind::NotFound && path.parent().is_some_and(Path::is_dir) =>
+        {
+            return Ok(Compacted::Done);
+        }
+        Err(_) => return Err(rusqlite::Error::InvalidPath(path.to_path_buf())),
     };
     let wal = std::fs::metadata(path.with_extension("sqlite-wal")).map_or(0, |meta| meta.len());
     if free < size.saturating_add(wal).saturating_mul(2) {

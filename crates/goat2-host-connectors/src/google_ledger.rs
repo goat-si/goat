@@ -12,10 +12,14 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use goat2_contracts::{RunId, ThreadId, google_workspace_connector};
+use goat2_contracts::{
+    GOOGLE_WORKSPACE_CONNECTOR_IDS, RunId, ThreadId, google_workspace_connector,
+};
 use serde::{Deserialize, Serialize};
 
 const FOLDER: &str = "connector-access";
+/// Holds the time this record began. Calls before it left no entry.
+const BEGAN_FILE: &str = "began";
 
 /// The first request a thread sent to one connector.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,6 +51,7 @@ pub struct AccessPoint {
 /// runs called which connector.
 pub struct GoogleAccessLedger {
     dir: PathBuf,
+    began: String,
     entries: Mutex<BTreeMap<(String, String), GoogleAccess>>,
     calls: Mutex<HashMap<ThreadId, Vec<Call>>>,
 }
@@ -78,11 +83,36 @@ impl GoogleAccessLedger {
                 .map_err(|e| format!("connector access entry: {e}"))?;
             entries.insert(key(&entry.connector_id, &entry.thread_id), entry);
         }
+        let began_path = dir.join(BEGAN_FILE);
+        let began = match fs::read_to_string(&began_path) {
+            Ok(began) => began,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let now = goat2_host_kit::util::now_rfc3339();
+                fs::write(&began_path, &now).map_err(|e| format!("connector access: {e}"))?;
+                now
+            }
+            Err(e) => return Err(format!("connector access: {e}")),
+        };
         Ok(Self {
             dir,
+            began,
             entries: Mutex::new(entries),
             calls: Mutex::default(),
         })
+    }
+
+    /// When this record began.
+    pub fn began(&self) -> &str {
+        &self.began
+    }
+
+    /// The connectors `thread` ever called and that were not disconnected since.
+    pub fn called_by(&self, thread: &ThreadId) -> Vec<&'static str> {
+        let entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        GOOGLE_WORKSPACE_CONNECTOR_IDS
+            .into_iter()
+            .filter(|id| entries.contains_key(&key(id, thread)))
+            .collect()
     }
 
     /// Record that `thread` is about to send a request to `connector_id`. Only the first one is
@@ -305,7 +335,11 @@ mod tests {
             .record("github", &thread("t1"), at(1), "2026-12-23T10:00:00Z")
             .unwrap();
         assert!(ledger.threads("github").is_empty());
-        assert_eq!(fs::read_dir(dir.path().join(FOLDER)).unwrap().count(), 0);
+        let left: Vec<_> = fs::read_dir(dir.path().join(FOLDER))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(left, [BEGAN_FILE]);
     }
 
     #[test]

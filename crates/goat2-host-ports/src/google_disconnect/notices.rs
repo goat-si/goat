@@ -47,7 +47,7 @@ pub(super) fn non_automatic_locations() -> Vec<DisconnectNotice> {
         ),
         (
             "goat_side_records",
-            "Bot briefings and drafts, saved code and screen cell results, and memory pages that merged several sources and no longer name this one",
+            "Messages agents posted to boards, bot briefings and drafts, saved code and screen cell results, and memory pages that merged several sources and no longer name this one",
         ),
         (
             "other_conversations",
@@ -55,7 +55,11 @@ pub(super) fn non_automatic_locations() -> Vec<DisconnectNotice> {
         ),
         (
             "engine_sessions",
-            "Engine sessions you also used outside GOAT, sessions of engines that cannot delete them, sessions an engine made for its own subagents, and sessions you forked in its terminal app",
+            "Engine sessions you also used outside GOAT, sessions GOAT cannot tell from yours or cannot find, sessions of engines that cannot delete them, sessions an engine made for its own subagents, and sessions you forked in its terminal app",
+        ),
+        (
+            "own_servers",
+            "What a Google server you set up yourself returned, in an engine or as your own MCP server",
         ),
         (
             "engine_memories",

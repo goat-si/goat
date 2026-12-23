@@ -13,6 +13,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use goat2_contracts::{
+    CONNECTORS_CLIENT_CAPABILITIES_PARAM, GOOGLE_DISCONNECT_PREVIEW_CAPABILITY,
     GOOGLE_DISCONNECT_PREVIEW_PATH, GOOGLE_DISCONNECT_PURGE_PATH, GoogleDisconnectPreviewRequest,
     GoogleDisconnectPurgeRequest,
 };
@@ -107,6 +108,30 @@ async fn purge(
     finish(&s, &headers, answer.await)
 }
 
+/// `googleDisconnectPurgeSupported` for the client that sent `query`. Native clients open new Google
+/// connections on this alone, so each of the three has to hold.
+pub(crate) fn purge_supported(host: &dyn WsHost, query: Option<&str>) -> bool {
+    all_in_place(
+        host.google_disconnect_api().is_some(),
+        host.google_ai_transfer_enforced(),
+        shows_preview(query),
+    )
+}
+
+fn all_in_place(removes_data: bool, enforces_ai_transfer: bool, shows_preview: bool) -> bool {
+    removes_data && enforces_ai_transfer && shows_preview
+}
+
+/// Whether the client said that it shows the preview. One that says nothing does not.
+fn shows_preview(query: Option<&str>) -> bool {
+    url::form_urlencoded::parse(query.unwrap_or_default().as_bytes())
+        .filter(|(key, _)| key == CONNECTORS_CLIENT_CAPABILITIES_PARAM)
+        .any(|(_, list)| {
+            list.split(',')
+                .any(|one| one == GOOGLE_DISCONNECT_PREVIEW_CAPABILITY)
+        })
+}
+
 type Admitted<T> = Result<(Arc<dyn GoogleDisconnectApi>, T), Box<Response>>;
 
 /// The checks both routes make before they touch anything: token, this machine, body, service.
@@ -180,4 +205,33 @@ fn finish(
         attach_origin_cors(guard, headers, &mut response);
     }
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_google_connections_open_only_when_all_three_hold() {
+        for n in 0..8u8 {
+            let [removes, enforces, shows] = [n & 1 != 0, n & 2 != 0, n & 4 != 0];
+            assert_eq!(all_in_place(removes, enforces, shows), n == 7, "{n}");
+        }
+        assert!(shows_preview(Some(
+            "clientCapabilities=googleDisconnectPreview"
+        )));
+        assert!(shows_preview(Some(
+            "machine=m&clientCapabilities=a%2CgoogleDisconnectPreview"
+        )));
+        for query in [
+            None,
+            Some(""),
+            Some("clientCapabilities="),
+            Some("clientCapabilities=googleDisconnectPreviewSoon"),
+            Some("clientCapabilities=true"),
+            Some("googleDisconnectPreview"),
+        ] {
+            assert!(!shows_preview(query), "{query:?}");
+        }
+    }
 }

@@ -1,11 +1,16 @@
 //! A whole confirmed disconnect against a scratch host with a fake engine. Every text is synthetic.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use goat2_contracts::*;
 use serde_json::json;
 
+use std::collections::{BTreeMap, BTreeSet};
+
+use goat2_host_ports::connectors::google_purge::{PurgeJournal, PurgePhase, PurgeThread};
+
 use super::*;
+use crate::api::Reason;
 use crate::core::HostOptions;
 use crate::core::actor::NewInput;
 use crate::core::commands::ask;
@@ -188,9 +193,10 @@ impl Fixture {
         self.connectors()
             .install_from_catalog_human(connector, ConnectorPlacement::RemoteUrl)
             .unwrap();
-        let server =
-            serde_json::from_value(json!({"transport": "http", "url": "https://synthetic.invalid/mcp"}))
-                .unwrap();
+        let server = serde_json::from_value(
+            json!({"transport": "http", "url": "https://synthetic.invalid/mcp"}),
+        )
+        .unwrap();
         self.host
             .inner
             .settings
@@ -350,6 +356,13 @@ async fn a_confirmed_disconnect_removes_what_the_data_reached_and_nothing_else()
     let f = Fixture::new();
     f.remember("mail", &format!("fact {CANARY}")).await;
     f.remember("plain", "KEEP fact").await;
+    let saved = |thread| {
+        let folder = goat2_host_kit::output_spill::thread_folder(f.dir.path(), thread);
+        std::fs::create_dir_all(&folder).unwrap();
+        folder.join("output-1.txt")
+    };
+    std::fs::write(saved("mail"), CANARY).unwrap();
+    std::fs::write(saved("plain"), "KEEP saved output").unwrap();
     f.install("gmail");
     f.install("google-drive");
     assert!(!f.files_with(CANARY).is_empty());
@@ -364,6 +377,7 @@ async fn a_confirmed_disconnect_removes_what_the_data_reached_and_nothing_else()
     assert_eq!(f.files_with(CANARY), Vec::<PathBuf>::new());
     assert_eq!(["drive", "plain"].map(|name| f.log(name)), untouched);
     assert!(!f.files_with("KEEP fact").is_empty());
+    assert_eq!(f.files_with("KEEP saved output").len(), 1);
     let mail = f.log("mail");
     for n in 1..=3 {
         assert!(mail.contains(&format!("KEEP person message {n}")), "{n}");
@@ -391,8 +405,12 @@ async fn a_confirmed_disconnect_removes_what_the_data_reached_and_nothing_else()
         .iter()
         .find(|r| r.session.id == "session-mail")
         .unwrap();
-    assert!(mail.known_turns.contains("turn-mail-2") && mail.known_turns.contains("turn-mail-3"));
-    assert_eq!(mail.runs.len(), 3);
+    assert!(
+        ["turn-mail-2", "turn-mail-3"]
+            .iter()
+            .all(|turn| mail.history.turns.contains(*turn))
+    );
+    assert_eq!(mail.history.runs.len(), 3);
 
     let connectors = f.connectors();
     assert!(connectors.google_purges.all().is_empty());
@@ -451,6 +469,7 @@ async fn a_running_thread_is_stopped_and_only_a_persons_message_waits() {
             },
         )]),
         deleted: BTreeMap::new(),
+        uncertain: BTreeSet::new(),
     };
     f.connectors().google_purges.put(journal).unwrap();
     let agent = ask(host, &live, |tx| {
@@ -492,6 +511,7 @@ async fn a_disconnect_cut_short_goes_on_after_a_restart() {
             phase: PurgePhase::Confirmed,
             threads: BTreeMap::new(),
             deleted: BTreeMap::new(),
+            uncertain: BTreeSet::new(),
         })
         .unwrap();
     let Fixture { dir, host, .. } = f;
@@ -503,6 +523,9 @@ async fn a_disconnect_cut_short_goes_on_after_a_restart() {
     f.host.resume_google_purges().await;
     assert!(f.connectors().google_purges.all().is_empty());
     assert_eq!(f.files_with(CANARY), Vec::<PathBuf>::new());
+    // Nobody waited for that answer, so the next preview brings it.
+    let last = f.host.preview("gmail").await.unwrap().last_result.unwrap();
+    assert_eq!((last.purged_threads, last.pending_cleanup), (3, false));
     assert!(f.log("plain").contains("KEEP plain answer"));
     f.host.shutdown().await;
 }
@@ -525,8 +548,18 @@ async fn a_deleted_conversation_that_can_be_restored_loses_its_copy() {
         "what was made from it stays affected"
     );
 
+    assert_eq!(preview.affected_engine_sessions, 3);
+
     let result = f.host.purge("gmail").await.unwrap();
     assert_eq!(result.removed_recovery_copies, 1);
+    // The engine still had the deleted conversation's session.
+    let removed = f.engine.removed_sessions();
+    let mail = removed
+        .iter()
+        .find(|r| r.session.id == "session-mail")
+        .unwrap();
+    assert!(mail.history.turns.contains("turn-mail-2"));
+    assert!(!removed.iter().any(|r| r.session.id == "session-plain"));
     assert_eq!(f.files_with(CANARY), Vec::<PathBuf>::new());
     let receipts = crate::thread_actions::read_delete_receipts(f.dir.path()).unwrap();
     let left: Vec<_> = receipts.iter().map(|r| r.thread_id.as_str()).collect();
@@ -547,5 +580,148 @@ async fn an_expired_or_refused_sign_in_deletes_nothing() {
     assert_eq!(["mail", "child", "fork"].map(|name| f.log(name)), before);
     assert!(connectors.google_purges.all().is_empty());
     assert!(f.engine.removed_sessions().is_empty());
+    f.host.shutdown().await;
+}
+
+/// The sender was made, wrote to `friend`, used Gmail later and was then deleted.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_from_before_the_data_leaves_its_reader_alone() {
+    let f = Fixture::new();
+    let store = &f.host.inner.store;
+    let pause = async || {
+        // discipline-allow: test-fixed-sleep only moves the log's clock forward, nothing is awaited
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    store.create(&id("sender"), created("sender")).unwrap();
+    pause().await;
+    store.create(&id("friend"), created("friend")).unwrap();
+    let mut from_sender = run(1, "friend", None, "KEEP friend answer");
+    let LogEvent::InputAccepted(input) = &mut from_sender[0] else {
+        panic!()
+    };
+    input.sender_thread_id = Some(id("sender"));
+    store.append(&id("friend"), from_sender).unwrap();
+    pause().await;
+    store
+        .append(&id("sender"), run(1, "sender", GMAIL, CANARY))
+        .unwrap();
+    f.host
+        .delete_thread_with_receipt(&id("sender"))
+        .await
+        .unwrap();
+    let before = f.log("friend");
+
+    let result = f.host.purge("gmail").await.unwrap();
+    assert_eq!(result.removed_recovery_copies, 1);
+    assert_eq!(f.log("friend"), before);
+    assert_eq!(f.files_with(CANARY), Vec::<PathBuf>::new());
+    f.host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_disconnect_waits_for_a_fork_that_has_begun() {
+    let f = Fixture::new();
+    let connectors = f.connectors().clone();
+    let begun = connectors.google_purges.changes.read().await;
+    let host = f.host.clone();
+    let purge = tokio::spawn(async move { host.purge("gmail").await });
+    eventually("the disconnect is confirmed", || {
+        !connectors.google_purges.all().is_empty()
+    })
+    .await;
+    // The fork appears only now, with a copy of the data.
+    let store = &f.host.inner.store;
+    let source = store.card(&id("mail")).unwrap();
+    store
+        .create(
+            &id("late"),
+            ThreadCreated {
+                forked_from: Some(ForkedFrom {
+                    thread_id: id("mail"),
+                    epoch: Some(source.epoch),
+                    seq: source.applied_seq,
+                    run_id: None,
+                }),
+                engine_ref: Some(session("late")),
+                ..created(&format!("{CANARY} fork"))
+            },
+        )
+        .unwrap();
+    assert!(!purge.is_finished());
+    drop(begun);
+    purge.await.unwrap().unwrap();
+    assert_eq!(f.files_with(CANARY), Vec::<PathBuf>::new());
+    let removed = f.engine.removed_sessions();
+    assert!(removed.iter().any(|r| r.session.id == "session-late"));
+    f.host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_conversation_that_is_gone_for_good_is_reported() {
+    let f = Fixture::new();
+    let connectors = f.connectors();
+    connectors
+        .google_access
+        .record(
+            "gmail",
+            &id("gone"),
+            Default::default(),
+            &crate::util::now_rfc3339(),
+        )
+        .unwrap();
+    let preview = f.host.preview("gmail").await.unwrap();
+    assert_eq!(preview.uncertain_threads, [id("gone")]);
+    let result = f.host.purge("gmail").await.unwrap();
+    assert_eq!(result.uncertain_threads, [id("gone")]);
+    assert!(connectors.google_access.threads("gmail").is_empty());
+    f.host.shutdown().await;
+}
+
+/// What an older client sends to sign out: no confirmation, so nothing is deleted, and that is kept
+/// and said until a confirmed disconnect.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_ordinary_sign_out_deletes_nothing_and_says_so_until_the_disconnect() {
+    use goat2_host_ports::mcp_oauth::McpOAuthApi;
+
+    let f = Fixture::new();
+    f.install("gmail");
+    f.remember("mail", &format!("fact {CANARY}")).await;
+    let names = ["mail", "child", "fork", "early", "drive", "plain"];
+    let before = names.map(|name| f.log(name));
+    let files = f.files_with(CANARY);
+    let oauth: Arc<dyn McpOAuthApi> = f.host.inner.mcp.oauth().unwrap().clone();
+
+    let _ = oauth.revoke_account("gmail", None).await;
+    let _ = oauth.revoke("gmail").await;
+    f.host.resume_google_purges().await;
+    assert_eq!(names.map(|name| f.log(name)), before);
+    assert_eq!(f.files_with(CANARY), files);
+    assert!(f.engine.removed_sessions().is_empty());
+    let connectors = f.connectors();
+    assert!(connectors.google_purges.all().is_empty());
+    let pending = oauth.status().google_data_pending_purge;
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].connector_id, "gmail");
+
+    // The record outlives a restart, and the disconnect still finds everything afterwards.
+    let Fixture { dir, host, .. } = f;
+    drop(oauth);
+    host.shutdown().await;
+    drop(host);
+    let (host, engine) = open(dir.path());
+    let f = Fixture { dir, host, engine };
+    let unpurged = || f.connectors().google_purges.unpurged();
+    assert_eq!(unpurged(), pending);
+    assert_eq!(f.host.preview("gmail").await.unwrap().affected_threads, 3);
+    assert_eq!(unpurged(), pending, "a preview resolves nothing");
+
+    let result = f.host.purge("gmail").await.unwrap();
+    assert_eq!(result.purged_threads, 3);
+    assert_eq!(f.files_with(CANARY), Vec::<PathBuf>::new());
+    assert!(unpurged().is_empty());
+    // The same old sign-out again: there is no data left to speak of.
+    let oauth: Arc<dyn McpOAuthApi> = f.host.inner.mcp.oauth().unwrap().clone();
+    let _ = oauth.revoke("gmail").await;
+    assert!(unpurged().is_empty());
     f.host.shutdown().await;
 }

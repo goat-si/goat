@@ -10,8 +10,8 @@
 use std::collections::BTreeMap;
 
 use goat2_contracts::{
-    LogEvent, LogLine, ThreadId, TurnItemBody, connector_disconnect_tombstone,
-    google_connector_sources,
+    EngineDriver, LogEvent, LogLine, ThreadId, TurnItemBody, connector_disconnect_tombstone,
+    google_connector_sources, names_an_mcp_server,
 };
 
 use crate::google_ledger::GoogleAccess;
@@ -33,6 +33,10 @@ pub struct ThreadFacts {
     /// Per connector, the first row that a tool of it produced.
     pub rows: BTreeMap<&'static str, u64>,
     pub created_at: String,
+    /// When an engine that does not always name a call's MCP server first wrote a row without one.
+    pub unnamed_row_at: Option<String>,
+    /// Whether the engine of the current run is one of those.
+    hides_names: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,11 +71,19 @@ impl ThreadFacts {
                     )
                     .collect();
             }
-            LogEvent::RunStarted(_) => self.runs.push(Run {
-                start_seq: line.seq,
-                started_at: at.clone(),
-                finished_at: None,
-            }),
+            LogEvent::RunStarted(started) => {
+                if let Some(engine) = &started.engine_ref {
+                    self.hides_names = !matches!(
+                        engine.driver,
+                        EngineDriver::Codex | EngineDriver::ClaudeAgent
+                    );
+                }
+                self.runs.push(Run {
+                    start_seq: line.seq,
+                    started_at: at.clone(),
+                    finished_at: None,
+                });
+            }
             LogEvent::RunFinished(_) => {
                 if let Some(run) = self.runs.last_mut() {
                     run.finished_at = Some(at.clone());
@@ -97,13 +109,15 @@ impl ThreadFacts {
                 self.received
                     .push((line.seq, at.clone(), child.child_thread_id.clone()));
             }
+            // A row an earlier disconnect emptied holds nothing any more.
             LogEvent::ItemCompleted(done)
-                // A row an earlier disconnect emptied holds nothing any more.
-                if matches!(done.item.body, TurnItemBody::DynamicTool { .. })
-                    && connector_disconnect_tombstone(&done.item).is_none() =>
+                if connector_disconnect_tombstone(&done.item).is_none() =>
             {
                 for connector in google_connector_sources(&done.item) {
                     self.rows.entry(connector).or_insert(line.seq);
+                }
+                if self.hides_names && self.unnamed_row_at.is_none() && unnamed(&done.item.body) {
+                    self.unnamed_row_at = Some(at.clone());
                 }
             }
             _ => {}
@@ -139,6 +153,40 @@ impl ThreadFacts {
             .find(|run| run.start_seq <= seq)
             .map_or(self.created_at.as_str(), |run| run.started_at.as_str())
     }
+}
+
+/// Whether a row can be a connector's call whose name the engine lost.
+fn unnamed(body: &TurnItemBody) -> bool {
+    match body {
+        TurnItemBody::DynamicTool { tool_name, .. } => {
+            !tool_name.as_deref().is_some_and(names_an_mcp_server)
+        }
+        TurnItemBody::CommandExecution { .. }
+        | TurnItemBody::FileChange { .. }
+        | TurnItemBody::FileSearch { .. }
+        | TurnItemBody::WebSearch { .. } => true,
+        _ => false,
+    }
+}
+
+/// Threads outside `found` that may have called a connector all the same: rows without a server's name
+/// from before the gateway kept its own record, which `began` says.
+pub fn uncertain(
+    threads: &BTreeMap<ThreadId, ThreadFacts>,
+    found: &BTreeMap<ThreadId, Affected>,
+    began: &str,
+) -> Vec<ThreadId> {
+    threads
+        .iter()
+        .filter(|(id, facts)| {
+            !found.contains_key(*id)
+                && facts
+                    .unnamed_row_at
+                    .as_deref()
+                    .is_some_and(|at| before(at, began))
+        })
+        .map(|(id, _)| id.clone())
+        .collect()
 }
 
 /// Whether time `a` is before `b`. Times that cannot be read count as not before, which keeps a run in.

@@ -13,7 +13,9 @@ use goat2_engine_codex::{CodexEngineFactory, CodexEngineOptions};
 use goat2_thread_store::sqlite_space::{Compacted, compact_deleted};
 use serde_json::{Value, json};
 
-use crate::engine::{EngineFactory, ProviderTarget, SessionRemoval, SessionRemoved};
+use crate::engine::{
+    EngineFactory, ProviderTarget, SessionHistory, SessionRemoval, SessionRemoved,
+};
 
 const GOAT: &str = "SYNTHETIC-CANARY-goat";
 const MIXED: &str = "SYNTHETIC-CANARY-mixed";
@@ -186,8 +188,10 @@ fn removal(home: &Path, thread: &str, known: &str) -> SessionRemoval {
             server_url: None,
             server_password: None,
         },
-        known_turns: [known.to_owned()].into(),
-        runs: Vec::new(),
+        history: SessionHistory {
+            turns: [known.to_owned()].into(),
+            ..SessionHistory::default()
+        },
     }
 }
 

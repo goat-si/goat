@@ -40,9 +40,26 @@ pub(crate) fn remove(
         Some(false) => return Ok(SessionRemoved::UsedElsewhere),
         None => return Ok(SessionRemoved::NotComparable),
     }
+    // An agent can write into its session's folder, so a file there does not prove that a subagent was
+    // started here. GOAT's log and the child's own messages have to agree.
     let mut paths = Vec::new();
-    for child in children(&data.join("brain").join(&id)) {
-        paths.extend(named(&data, &child).map_err(failed)?);
+    for child in children(&data.join("brain").join(&id)).map_err(failed)? {
+        let ours = removal
+            .history
+            .subagents
+            .iter()
+            .any(|known| known.eq_ignore_ascii_case(&child));
+        let files = named(&data, &child).map_err(failed)?;
+        if files.is_empty() {
+            continue;
+        }
+        if !ours
+            || transcript_path(profile, &child).and_then(|path| only_goats(&path, removal))
+                != Some(true)
+        {
+            return Ok(SessionRemoved::NotComparable);
+        }
+        paths.extend(files);
     }
     // The session itself goes last: while it exists, a removal that was cut short is found again.
     paths.extend(own);
@@ -94,21 +111,27 @@ fn named(data: &Path, id: &str) -> std::io::Result<Vec<PathBuf>> {
 }
 
 /// The subagent conversations the session's folder records.
-fn children(brain: &Path) -> Vec<String> {
-    let Ok(entries) = fs::read_dir(brain.join(".system_generated").join("subagents")) else {
-        return Vec::new();
+fn children(brain: &Path) -> std::io::Result<Vec<String>> {
+    let entries = match fs::read_dir(brain.join(".system_generated").join("subagents")) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
     };
-    entries
-        .flatten()
-        .filter_map(|entry| {
-            let name = entry.file_name().into_string().ok()?;
-            let id = name.strip_suffix(".json")?.to_ascii_lowercase();
-            is_valid_session_id(&id).then_some(id)
-        })
-        .collect()
+    let mut found = Vec::new();
+    for entry in entries {
+        let name = entry?.file_name();
+        if let Some(id) = name.to_str().and_then(|name| name.strip_suffix(".json"))
+            && is_valid_session_id(id)
+        {
+            found.push(id.to_ascii_lowercase());
+        }
+    }
+    Ok(found)
 }
 
-/// Whether every message was sent while GOAT ran a turn. None when that cannot be told.
+/// Whether every message was sent while GOAT ran a turn. None when that cannot be told. The profile is
+/// GOAT's own, and GOAT runs no turn while the person has the session open in the terminal app, so the
+/// time tells whose a message is.
 fn only_goats(transcript: &Path, removal: &SessionRemoval) -> Option<bool> {
     for line in fs::read_to_string(transcript).ok()?.lines() {
         if line.trim().is_empty() {
@@ -117,7 +140,7 @@ fn only_goats(transcript: &Path, removal: &SessionRemoval) -> Option<bool> {
         let step: Value = serde_json::from_str(line).ok()?;
         if step["type"] == "USER_INPUT" {
             let at = crate::items::parse_rfc3339_ms(step["created_at"].as_str()?)?;
-            if !removal.explains(at) {
+            if !removal.history.during_run(at) && !removal.history.during_inherited_run(at) {
                 return Some(false);
             }
         }
@@ -148,8 +171,11 @@ mod tests {
                 server_url: None,
                 server_password: None,
             },
-            known_turns: Default::default(),
-            runs: vec![(1_798_020_000_000, 1_798_020_300_000)],
+            history: goat2_engine_api::SessionHistory {
+                runs: vec![(1_798_020_000_000, 1_798_020_300_000)],
+                subagents: [CHILD.to_owned()].into(),
+                ..Default::default()
+            },
         }
     }
 
@@ -170,9 +196,9 @@ mod tests {
         fs::write(folder.join(format!("{id}.pb")), "CANARY").unwrap();
     }
 
-    /// Five seconds into the run, and hours after it.
+    /// Five seconds into the run, and half a minute after it.
     const DURING: &str = "2026-12-23T10:00:05Z";
-    const AFTER: &str = "2026-12-23T12:30:00Z";
+    const AFTER: &str = "2026-12-23T10:05:30Z";
 
     #[test]
     fn one_session_and_its_subagents_go_and_others_stay() {
@@ -185,6 +211,15 @@ mod tests {
         ));
         fs::create_dir_all(&subagents).unwrap();
         fs::write(subagents.join(format!("{CHILD}.json")), "{}").unwrap();
+
+        // A record of a session GOAT did not see start here proves nothing, so nothing goes.
+        let planted = subagents.join(format!("{OTHER}.json"));
+        fs::write(&planted, "{}").unwrap();
+        assert_eq!(
+            remove(profile.path(), &removal(GOAT)).unwrap(),
+            SessionRemoved::NotComparable
+        );
+        fs::remove_file(planted).unwrap();
 
         let gone = SessionRemoved::Removed { databases: vec![] };
         assert_eq!(remove(profile.path(), &removal(GOAT)).unwrap(), gone);

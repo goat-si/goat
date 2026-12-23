@@ -185,6 +185,9 @@ impl ConnectorService {
             default_write_tier: self.tool_tiers.default_write_tier(),
             // The sign-in store is not known here: the caller fills it in.
             needs_reauth_or_disconnect_purge: Vec::new(),
+            // Neither are the host's guards or the client: only the caller can open it.
+            google_disconnect_purge_supported: false,
+            google_data_pending_purge: self.google_purges.unpurged(),
         }
     }
 

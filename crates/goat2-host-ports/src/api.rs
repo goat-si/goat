@@ -1074,6 +1074,12 @@ pub trait WsHost: Send + Sync + 'static {
     fn mcp_oauth_api(&self) -> Option<std::sync::Arc<dyn crate::mcp_oauth::McpOAuthApi>> {
         None
     }
+    /// Whether this host stops Google Workspace data from reaching an AI provider the person did not
+    /// allow. True only from a host that enforces it on every send. Reporting the policy, or its
+    /// fingerprint, is not enough.
+    fn google_ai_transfer_enforced(&self) -> bool {
+        false
+    }
     /// The confirmed disconnect of Google Workspace connectors.
     fn google_disconnect_api(
         &self,

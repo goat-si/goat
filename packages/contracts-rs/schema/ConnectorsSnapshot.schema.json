@@ -818,6 +818,23 @@
         }
       ]
     },
+    "GoogleDataPendingPurge": {
+      "description": "A Google Workspace connector that was signed out or removed without the confirmed disconnect. Nothing\nwas deleted, and what its data reached may still be there until a confirmed disconnect runs.",
+      "properties": {
+        "connectorId": {
+          "type": "string"
+        },
+        "signedOutAt": {
+          "description": "The first time, RFC 3339.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "connectorId",
+        "signedOutAt"
+      ],
+      "type": "object"
+    },
     "RequestId": {
       "description": "A human-in-the-loop request (approval, question, sign-in).",
       "type": "string"
@@ -1073,6 +1090,19 @@
         }
       ],
       "description": "The tier a write tool without its own tier gets. Absent keeps the D5 defaults (external\nsends and high-risk actions ask, other writes run)."
+    },
+    "googleDataPendingPurge": {
+      "default": [],
+      "description": "Connectors whose data stayed after an ordinary sign-out or removal. Never say that it was\ndeleted: offer the disconnect preview, which works without the connector.",
+      "items": {
+        "$ref": "#/$defs/GoogleDataPendingPurge"
+      },
+      "type": "array"
+    },
+    "googleDisconnectPurgeSupported": {
+      "default": false,
+      "description": "Whether the client that asked may offer new Google Workspace connections: this host removes the\ndata at a disconnect, it enforces the person's choice about AI transfer, and the client said that\nit shows the disconnect preview ([GOOGLE_DISCONNECT_PREVIEW_CAPABILITY]). False or absent means\nthat new connections stay closed.",
+      "type": "boolean"
     },
     "isLocal": {
       "type": "boolean"

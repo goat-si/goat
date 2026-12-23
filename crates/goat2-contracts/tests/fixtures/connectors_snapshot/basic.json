@@ -31,6 +31,13 @@
   },
   "connectors": [],
   "defaultWriteTier": "auto_review",
+  "googleDataPendingPurge": [
+    {
+      "connectorId": "google-drive",
+      "signedOutAt": "2026-12-23T10:00:00Z"
+    }
+  ],
+  "googleDisconnectPurgeSupported": false,
   "isLocal": true,
   "machineId": "local",
   "needsReauthOrDisconnectPurge": [
