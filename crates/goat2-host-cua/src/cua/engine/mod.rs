@@ -100,6 +100,7 @@ use super::refusal_routing::{
     project_safe_next_call,
 };
 use super::screen_error::{ScreenRunError, fail};
+use crate::screen::app_basis::answered_from_notifications;
 use crate::screen::app_port::{
     AppAvailabilityDiagnostic, AppAvailabilityReason, AppCallCtx, AppEngine, AppError, AppImage,
     AppMethod, AppReadiness, AppReply, CuaActivityState, Effect, TurnEndReason,
@@ -521,6 +522,8 @@ struct Inner {
     ephemeral_frames: crate::cua::desktop::ephemeral_screenshot::EphemeralScreenshotStore,
     active_recordings: crate::cua::native_recording::ActiveNativeRecordingTracker,
     silent_freeze: crate::cua::desktop::silent_freeze::SilentFreezeTracker,
+    /// Whether the timer that forgets old screenshot fingerprints runs.
+    shot_sweep: bool,
 }
 
 impl Inner {

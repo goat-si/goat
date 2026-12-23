@@ -4,6 +4,7 @@
 // only when logs() or analyze() asks for the console. V8 keeps the document's latest messages meanwhile and replays them
 // before it answers Runtime.enable, so the first read still holds what the page logged earlier.
 import type { AgentTab } from "./AutomationAgentTab.ts";
+import { createNetworkIdleTracker } from "./AutomationNetworkIdle.ts";
 import { createNetworkRecorder } from "./AutomationNetworkRecorder.ts";
 import type { AutomationTabSource } from "./AutomationPortsContract.ts";
 import { DEFAULT_LOGS_LIMITS, HTTP_METHODS, LOG_BUFFER, MASK_LOOKAHEAD, type LogEntry, type LogKind } from "./Observation.ts";
@@ -122,9 +123,14 @@ export function createLogCollectors(deps: {
     /** What an earlier collector already kept; a reattached debugger replays it. */
     const replayedUntil = collector.consoleSeenAt;
     const recorder = tab.network ?? (tab.network = createNetworkRecorder());
+    // Every start is a fresh tracker. Only a tab the agent opened is followed from its first request: a person's tab, a
+    // popup and a collector that resumes after DevTools held the debugger may have requests open nobody saw.
+    const idle = createNetworkIdleTracker(now(), tab.origin === "agent" && tab.isPopup !== true && earlier === undefined);
+    tab.networkIdle = idle;
     const offEvent = session.onEvent((method, params) => {
       const p = (params ?? {}) as Record<string, unknown>;
       recorder.feed(method, p, now());
+      idle.feed(method, p, now());
       if (method === "Runtime.consoleAPICalled") addConsole(CONSOLE_KINDS[String(p["type"])] ?? "console.log", consoleText(p), p["timestamp"]);
       else if (method === "Runtime.exceptionThrown") {
         const details = (p["exceptionDetails"] ?? {}) as { text?: string; exception?: { description?: string } };
@@ -155,6 +161,7 @@ export function createLogCollectors(deps: {
       offEvent();
       offDetach();
       tab.logs = undefined;
+      if (tab.networkIdle === idle) tab.networkIdle = undefined;
       pending.set(runtimeTabId, collector);
     });
     collector.stop = () => {
@@ -164,6 +171,10 @@ export function createLogCollectors(deps: {
     tab.logs = collector;
     if (collector.consoleWanted) void collector.enableConsole();
     void session.send("Page.enable", {}).catch(() => undefined);
+    void session.send("Page.getFrameTree", {}).then((tree) => {
+      const frame = (tree as { frameTree?: { frame?: { id?: unknown; url?: unknown } } } | null)?.frameTree?.frame;
+      if (typeof frame?.id === "string" && typeof frame.url === "string") idle.seed({ id: frame.id, url: frame.url });
+    }).catch(() => undefined);
     // No response-body buffers: logs() never reads bodies (review P2 on a2706b1).
     void session.send("Network.enable", { maxTotalBufferSize: 0, maxResourceBufferSize: 0, maxPostDataSize: 0 }).catch(() => undefined);
     return true;

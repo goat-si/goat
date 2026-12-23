@@ -86,6 +86,13 @@ protocol WindowAXExecutor: AnyObject {
   func start(_ body: @escaping () -> Void)
   func enqueue(_ body: @escaping () -> Void)
   func finish()
+  /// Delivers callbacks already waiting for this thread. Call it only from the thread itself.
+  /// False when some may still wait, or the executor finished meanwhile.
+  func drainPending() -> Bool
+}
+
+extension WindowAXExecutor {
+  func drainPending() -> Bool { true }
 }
 
 private final class WindowAXSampleCheck {

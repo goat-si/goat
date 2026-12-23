@@ -19,7 +19,8 @@ use base64::Engine as _;
 use goat2_contracts::live_access::{LiveAccessMode, LiveAccessSurface};
 use goat2_contracts::remote_phone::{
     REMOTE_PHONE_TIMEOUT_MAX_MS, RemoteDeviceClass, RemotePhoneEffect, RemotePhoneImage,
-    RemotePhoneMethod, RemotePhoneOutcome, RemotePhoneRequest,
+    RemotePhoneInvalid, RemotePhoneMethod, RemotePhoneOutcome, RemotePhoneRequest,
+    SKIP_UNCHANGED_KEYS,
 };
 use goat2_contracts::{RunId, ThreadId};
 use goat2_host_kit::live_access::LiveAccessFence;
@@ -168,10 +169,26 @@ impl RoutingPhoneEngine {
                 "This phone call cannot be sent to another machine as given; nothing was sent.",
             ));
         }
-        let outcome = transport
+        // An owner older than skipUnchanged refuses the call for naming it, before running anything.
+        // It is only a wish for less data, so ask again without it.
+        let mut plain_args = request.args.clone();
+        let plain = drop_skip_unchanged(&mut plain_args).then(|| RemotePhoneRequest {
+            args: plain_args,
+            ..request.clone()
+        });
+        let mut outcome = transport
             .call(peer, &ctx.thread, request, ctx.deadline)
             .await
             .map_err(|failure| transport_error(failure, remote))?;
+        if let (Some(plain), RemotePhoneOutcome::Refused { code, effect, .. }) = (plain, &outcome)
+            && code == RemotePhoneInvalid::UnknownArg.reason()
+            && *effect == RemotePhoneEffect::NotSent
+        {
+            outcome = transport
+                .call(peer, &ctx.thread, plain, ctx.deadline)
+                .await
+                .map_err(|failure| transport_error(failure, remote))?;
+        }
         let mut reply = outcome_reply(outcome)?;
         if let Some(obj) = reply.value.as_object_mut() {
             obj.insert("host".into(), json!(peer));
@@ -197,8 +214,29 @@ impl RoutingPhoneEngine {
     }
 }
 
+/// Takes the skipUnchanged wish out of a call and out of the steps of a batch. True when there was one.
+fn drop_skip_unchanged(args: &mut serde_json::Map<String, Value>) -> bool {
+    let mut found = false;
+    for key in SKIP_UNCHANGED_KEYS {
+        found |= args.remove(key).is_some();
+    }
+    let steps = args.get_mut("steps").and_then(Value::as_array_mut);
+    for step in steps.into_iter().flatten() {
+        if let Some(step) = step.get_mut("args").and_then(Value::as_object_mut) {
+            found |= drop_skip_unchanged(step);
+        }
+    }
+    found
+}
+
 #[async_trait]
 impl PhoneEngine for RoutingPhoneEngine {
+    fn finish_run(&self, run_id: &str) {
+        if let Some(local) = self.local.as_ref() {
+            local.finish_run(run_id);
+        }
+    }
+
     /// This host's readiness gates the cell only while it has no remote route: with one, every
     /// local call checks it again ([Self::call_local]) and a remote call is the owner's to admit.
     async fn readiness(&self, thread: &ThreadId) -> PhoneReadiness {
@@ -332,6 +370,23 @@ impl PhoneEngine for RoutingPhoneEngine {
 
     fn wait_auths(&self) -> Option<tokio::sync::watch::Receiver<Vec<super::ActivePhoneWaitAuth>>> {
         self.local.as_ref().and_then(|local| local.wait_auths())
+    }
+
+    fn companion_registrar(&self) -> Option<Arc<dyn goat2_phone::CompanionDriverRegistrar>> {
+        self.local
+            .as_ref()
+            .and_then(|local| local.companion_registrar())
+    }
+
+    async fn admit_companion_control(
+        &self,
+        device_id: &str,
+        thread_id: &str,
+    ) -> Result<u64, &'static str> {
+        match self.local.as_ref() {
+            Some(local) => local.admit_companion_control(device_id, thread_id).await,
+            None => Err("phone_engine_unavailable"),
+        }
     }
 
     fn note_human_input(

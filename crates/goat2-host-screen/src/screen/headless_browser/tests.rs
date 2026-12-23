@@ -490,6 +490,7 @@ async fn fallback_tab_owner_affinity_prevents_cross_backend_routing() {
             &ThreadId::new("t1"),
             ScreenTabRequest::Close {
                 tab_ref: headless_tab,
+                by_person: None,
             },
             soon(),
         )
@@ -724,7 +725,7 @@ async fn an_incapable_desktop_has_its_agent_tabs_closed_when_the_policy_turns_re
     assert!(matches!(
         &sent[0],
         goat2_contracts::subscribe::HostFrame::ScreenTabRequest {
-            request: ScreenTabRequest::Close { tab_ref: closed },
+            request: ScreenTabRequest::Close { tab_ref: closed, .. },
             ..
         } if closed.tab_id.as_str() == "tab-1"
     ));
@@ -779,10 +780,169 @@ async fn an_incapable_desktop_attaching_under_a_restrictive_policy_has_its_agent
         sent.iter().any(|frame| matches!(
             frame,
             goat2_contracts::subscribe::HostFrame::ScreenTabRequest {
-                request: ScreenTabRequest::Close { tab_ref: closed },
+                request: ScreenTabRequest::Close { tab_ref: closed, .. },
                 ..
             } if closed.tab_id.as_str() == "tab-2"
         )),
         "{sent:?}"
     );
+}
+
+fn select_tab(id: &str, mention: Option<&str>) -> ScreenTabRequest {
+    ScreenTabRequest::SelectTab {
+        tab_id: ScreenRelayTabId::new(id),
+        url: None,
+        mention_id: mention.and_then(ScreenRelayTabId::new),
+        identity: None,
+    }
+}
+
+fn ops(desktop: &FakeDesktop) -> Vec<String> {
+    desktop
+        .requests()
+        .iter()
+        .map(|(_, _, request)| {
+            serde_json::to_value(request).unwrap()["op"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect()
+}
+
+/// The person's mention is what lets the desktop bind a tab they opened. A plain select stays a select, and only a
+/// desktop that does not know claims gets the select instead.
+#[tokio::test]
+async fn a_mentioned_tab_is_claimed_and_only_an_older_desktop_gets_the_select() {
+    use super::super::claim_run;
+    let thread = ThreadId::new("t1");
+    for (reason, expected) in [
+        (None, vec!["claim_external_tab"]),
+        (
+            Some(ScreenTabRefusalReason::UnsupportedOp),
+            vec!["claim_external_tab", "select_tab"],
+        ),
+        (
+            Some(ScreenTabRefusalReason::TabClosed),
+            vec!["claim_external_tab"],
+        ),
+    ] {
+        let relay = make_relay(true);
+        let desktop = FakeDesktop::attach(&relay, move |req| {
+            Some(match (req, &reason) {
+                (ScreenTabRequest::ClaimExternalTab { .. }, Some(reason)) => {
+                    ScreenTabOutcome::Refused {
+                        reason: reason.clone(),
+                        receipt: None,
+                    }
+                }
+                _ => ScreenTabOutcome::Ok {
+                    tab_ref: Some(tab_ref("env:t1", "mine", 5)),
+                    value: None,
+                    truncated: false,
+                    receipt: None,
+                },
+            })
+        });
+        let port = FallbackTabPort::new(relay, None);
+        let sent = port.send(&thread, select_tab("mine", Some("tab_1")), soon());
+        claim_run::scope("run", sent).await;
+        assert_eq!(ops(&desktop), expected);
+        let claim = desktop.requests().remove(0).2;
+        assert!(
+            matches!(&claim, ScreenTabRequest::ClaimExternalTab { engine, tab_id, mention_id: Some(mention), .. }
+                if *engine == goat2_contracts::BrowserEngine::Builtin && tab_id.as_str() == "mine" && mention.as_str() == "tab_1"),
+            "{claim:?}"
+        );
+        port.send(&thread, select_tab("mine", None), soon()).await;
+        assert_eq!(ops(&desktop).last().unwrap(), "select_tab");
+        assert_eq!(desktop.requests().len(), expected.len() + 1);
+    }
+}
+
+/// A claim records which browser holds the tab, so a later call never falls through to the other one.
+#[tokio::test]
+async fn a_claimed_tab_stays_with_the_desktop_after_it_detaches() {
+    let dir = TempDir::new().unwrap();
+    let headless = scripted_browser(&dir);
+    let relay = make_relay(true);
+    let desktop = FakeDesktop::attach(&relay, |_| {
+        Some(ScreenTabOutcome::Ok {
+            tab_ref: Some(tab_ref("env:t1", "mine", 5)),
+            value: None,
+            truncated: false,
+            receipt: None,
+        })
+    });
+    let port = FallbackTabPort::new(relay.clone(), Some(headless.clone()));
+    let thread = ThreadId::new("t1");
+    let claim = port.send(&thread, select_tab("mine", Some("tab_1")), soon());
+    super::super::claim_run::scope("run", claim).await;
+    assert_eq!(
+        port.backend_of(&thread, Some("mine")),
+        Some(EngineBackend::Desktop)
+    );
+    relay.detach(desktop.seq);
+    let status = ScreenTabRequest::Status {
+        tab_ref: tab_ref("env:t1", "mine", 5),
+    };
+    assert!(matches!(
+        port.send(&thread, status, soon()).await,
+        TabSend::Answered(ScreenTabOutcome::Refused {
+            reason: ScreenTabRefusalReason::Disconnected,
+            ..
+        })
+    ));
+    assert_eq!(headless.scripted_calls(), 0);
+}
+
+/// One listing names the tabs of both browsers and says which serves each.
+#[tokio::test]
+async fn a_listing_covers_desktop_and_headless_tabs_and_names_the_backend() {
+    let dir = TempDir::new().unwrap();
+    let headless = scripted_browser(&dir);
+    let relay = make_relay(true);
+    let port = FallbackTabPort::new(relay.clone(), Some(headless));
+    let thread = ThreadId::new("t1");
+    port.send(&thread, open_req("https://headless.test"), soon())
+        .await;
+    assert_eq!(
+        port.backend_of(&thread, Some("tab-1")),
+        Some(EngineBackend::Headless)
+    );
+    let _desktop = FakeDesktop::attach(&relay, |_| {
+        Some(ScreenTabOutcome::Ok {
+            tab_ref: None,
+            value: ScreenRelayValue::new(
+                json!({"tabs": [{"tabId": "desk", "owner": "unclaimed", "origin": "https://a.test", "title": "A"}]}),
+            ),
+            truncated: false,
+            receipt: None,
+        })
+    });
+    let listed = port
+        .send(&thread, ScreenTabRequest::ListTabs {}, soon())
+        .await;
+    let tabs: Vec<_> = listed_tabs(&listed)
+        .into_iter()
+        .map(|tab| (tab["tabId"].clone(), tab["backend"].clone()))
+        .collect();
+    assert_eq!(
+        tabs,
+        [
+            (json!("desk"), json!("desktop")),
+            (json!("tab-1"), json!("headless"))
+        ]
+    );
+    // The headless tab is still reachable by its id, and a new tab now opens in the desktop.
+    assert!(matches!(
+        port.send(&thread, select_tab("tab-1", None), soon()).await,
+        TabSend::Answered(ScreenTabOutcome::Ok { tab_ref: Some(tab), .. }) if tab.tab_id.as_str() == "tab-1"
+    ));
+    assert_eq!(port.backend_of(&thread, None), Some(EngineBackend::Desktop));
+    // Another thread's listing holds none of these headless tabs.
+    let other = port
+        .send(&ThreadId::new("t2"), ScreenTabRequest::ListTabs {}, soon())
+        .await;
+    assert_eq!(listed_tabs(&other).len(), 1);
 }

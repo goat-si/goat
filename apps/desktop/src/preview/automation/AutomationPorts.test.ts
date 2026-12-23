@@ -2,7 +2,7 @@
 import { strict as assert } from "node:assert";
 import { test, type TestContext } from "node:test";
 import type { DesktopPreviewTabState } from "../previewContracts.ts";
-import { hasCompleteMetadataSources, readObservationCookies } from "../Manager.ts";
+import { hasCompleteMetadataSources, readObservationCookies } from "./ObservationMetadata.ts";
 import { eventFrame } from "../../screen/ScreenRelay.ts";
 import type { AgentTabRef, AutomationEvent, CdpLease } from "./AutomationPort.ts";
 import { MAX_AGENT_TABS_PER_THREAD, runtimeTabIdFor } from "./AutomationPorts.ts";

@@ -64,6 +64,7 @@ impl CuaAppEngine {
                 code: "appNotApproved",
                 ..
             } => {
+                inner.forget_window_screenshots(&ctx.thread, pid, window_id);
                 self.suppress_overlay_for_privacy("app_excluded");
                 return Err(not_sent(
                     "app_excluded",
@@ -72,6 +73,7 @@ impl CuaAppEngine {
                 ));
             }
             CapturePrivacyVerdict::Refused { .. } => {
+                inner.forget_window_screenshots(&ctx.thread, pid, window_id);
                 self.suppress_overlay_for_privacy("secure_input");
                 return Err(secure_refusal());
             }
@@ -79,6 +81,7 @@ impl CuaAppEngine {
         if !bound_secure_rects.is_empty() || bound_basis_unknown {
             // Driver's cached backing frame is unredacted; refuse cached_zoom fail-closed rather
             // than returning an unredacted crop over a window containing secure fields.
+            inner.forget_window_screenshots(&ctx.thread, pid, window_id);
             return Err(redaction_failed_refusal("cached_zoom_secure_window"));
         }
         if !fresh_frame {

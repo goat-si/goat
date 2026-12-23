@@ -34,6 +34,7 @@ pub mod account_join;
 pub mod caller_authority;
 pub mod code_join;
 pub mod control_plane;
+pub mod device_replacement;
 pub mod identity;
 pub mod machine_check;
 pub mod machine_invite;

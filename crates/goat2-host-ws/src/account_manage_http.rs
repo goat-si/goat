@@ -176,6 +176,10 @@ pub(super) fn clear_host_account_caches(state: &AccountHttpState) {
         let _ = std::fs::remove_file(dir.join("account").join("state.json"));
         let temp_web = super::shared_temp_web_sessions_for_data_dir(dir);
         let _ = temp_web.revoke_all();
+        // A request to take over the Hub belongs to the fleet this computer is leaving.
+        if let Err(error) = goat2_host_mesh::device_replacement::cancel(dir) {
+            tracing::warn!(%error, "device replacement request not withdrawn");
+        }
     }
 }
 
