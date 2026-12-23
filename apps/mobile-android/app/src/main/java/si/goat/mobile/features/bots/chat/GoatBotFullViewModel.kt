@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import si.goat.mobile.features.bots.LiveGoatBotSendAndProactive
 import si.goat.mobile.features.bots.proactive.BotProactiveController
 import si.goat.mobile.features.threads.ComposerSelection
 import si.goat.mobile.features.threads.detail.ComposerDispatchMode
@@ -200,23 +201,31 @@ class GoatBotFullViewModel(
         }
     }
 
-    fun setComposerTarget(target: GoatBotComposerTarget?) = edit { it.copy(composerTarget = target) }
+    /** An edited message stays with the bot it waits for, so it takes no recipient. */
+    fun setComposerTarget(target: GoatBotComposerTarget?) = edit { if (it.editingQueuedId != null) it else it.copy(composerTarget = target) }
 
-    /** [routedTo] is the other bot the staged context writes this message to. */
-    fun send(routedTo: GoatBotComposerTarget? = null) {
+    /** [context] goes with this message alone and may write it to another bot. */
+    fun send(context: GoatBotSendContext? = null) {
         val state = _uiState.value
-        if (state.isSending || !state.canSubmit || waitingMessages.saveEdit()) return
+        if (state.isSending || state.isSwitchingChat || !state.canSubmit || waitingMessages.saveEdit()) return
         val text = state.composerText
         val staged = state.attachments
-        val clearing = routedTo == null && staged.isEmpty() && GoatBotComposerRules.isClearCommand(text)
+        val isRouted = context?.isRouted == true
+        val clearing = !isRouted && staged.isEmpty() && GoatBotComposerRules.isClearCommand(text)
         val outgoing = ComposerContextWireCodec.expandCapabilityMentionsForSend(text.trim())
         edit { it.copy(isSending = true, actionErrorMessage = null) }
         viewModelScope.launch {
             try {
                 writeMutex.withLock {
-                    if (routedTo == null) GoatBotFollowUpBridge.stage(state.snapshot, state.followUpChoice) else GoatBotFollowUpBridge.clear(state.snapshot)
+                    if (!isRouted) GoatBotFollowUpBridge.stage(state.snapshot, state.followUpChoice) else GoatBotFollowUpBridge.clear(state.snapshot)
                     val result = when {
+                        // Another chat may have opened while this one waited for its turn to send.
+                        isAnotherChat(state.snapshot, _uiState.value.snapshot) -> M4CResult.Failure(M4CServiceError.ValidationFailed(LiveGoatBotSendAndProactive.CHAT_CHANGED))
                         clearing -> service.resetSession()
+                        context != null -> when (val uploaded = if (staged.isEmpty()) M4CResult.Success(staged) else service.uploadAttachments(staged, context)) {
+                            is M4CResult.Failure -> M4CResult.Failure(uploaded.error)
+                            is M4CResult.Success -> service.sendMessageWithContext(outgoing, uploaded.value, context)
+                        }
                         staged.isNotEmpty() -> when (val uploaded = service.uploadAttachments(staged)) {
                             is M4CResult.Failure -> M4CResult.Failure(uploaded.error)
                             is M4CResult.Success -> service.sendMessageWithAttachments(outgoing, uploaded.value)

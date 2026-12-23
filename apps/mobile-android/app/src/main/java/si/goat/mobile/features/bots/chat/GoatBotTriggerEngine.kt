@@ -71,57 +71,19 @@ object GoatBotPendingDraftBridge {
 }
 
 /**
- * Staged `contextRecords` + optional handle-stripped text for bot chat `send_input` (`P0-2`),
- * consumed inside `LiveGoatBotFullService.sendMessageInternal` so `expectedPoolOwner`, remote
- * `machine`, and uploaded `attachments` are always preserved.
+ * What one bot-chat message carries besides its text. It travels with that message through the upload and the send, so a
+ * message that fails leaves nothing behind for the next one.
  */
-internal data class StagedBotSendContext(
+class GoatBotSendContext(
+    /** The chat the message was written in. */
+    val threadId: String?,
     val contextRecords: JSONArray,
-    val overrideText: String? = null,
-)
-
-internal object GoatBotSendContextBridge {
-    private val staged = ConcurrentHashMap<String, StagedBotSendContext>()
-
-    private fun key(environmentId: String?, threadId: String?): String {
-        val env = environmentId?.trim().orEmpty()
-        val rawTid = threadId?.trim()?.takeIf { it.isNotEmpty() }?.let {
-            HostScopedThreadId.parse(it, env).threadId.trim()
-        }.orEmpty()
-        return "$env::$rawTid"
-    }
-
-    fun stage(
-        environmentId: String?,
-        threadId: String?,
-        contextRecords: JSONArray,
-        overrideText: String? = null,
-    ) {
-        val k = key(environmentId, threadId)
-        if (contextRecords.length() == 0 && overrideText == null) {
-            staged.remove(k)
-            return
-        }
-        staged[k] = StagedBotSendContext(contextRecords, overrideText)
-    }
-
-    fun take(environmentId: String?, threadId: String?): StagedBotSendContext? =
-        staged.remove(key(environmentId, threadId))
-
-    /** Whether the message about to go is written to another bot than the one of its chat. */
-    fun isRouted(environmentId: String?, threadId: String?): Boolean =
-        staged[key(environmentId, threadId)]?.contextRecords?.let(::namesRecipient) == true
-
-    fun namesRecipient(contextRecords: JSONArray): Boolean =
-        (0 until contextRecords.length()).any { contextRecords.optJSONObject(it)?.optString("kind") == "bot" }
-
-    fun clear(environmentId: String?, threadId: String?) {
-        staged.remove(key(environmentId, threadId))
-    }
-
-    fun clearForTest() {
-        staged.clear()
-    }
+    /** The text without the typed handle, or null when the text stays as it was written. */
+    val text: String? = null,
+) {
+    /** Whether the message is written to another bot than the one of its chat. */
+    val isRouted: Boolean
+        get() = (0 until contextRecords.length()).any { contextRecords.optJSONObject(it)?.optString("kind") == "bot" }
 }
 
 data class GoatBotTriggerSkill(

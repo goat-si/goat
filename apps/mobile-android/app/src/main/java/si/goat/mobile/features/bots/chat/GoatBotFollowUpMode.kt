@@ -28,7 +28,7 @@ import si.goat.mobile.features.threads.resolveThreadControlOperationsClient
 import si.goat.mobile.features.threads.ServerQueueAndHoldStore
 
 /**
- * Carries the chosen mode of the next message to the live service, as [GoatBotSendContextBridge] carries its context.
+ * Carries the chosen mode of the next message to the live service.
  * The chat holds a wrapper of that service whose send call takes the text alone.
  */
 internal object GoatBotFollowUpBridge {
