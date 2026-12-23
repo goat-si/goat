@@ -74,8 +74,18 @@ enum WorkspaceChipMetrics {
     static let iconSize: CGFloat = 14
 }
 
-/// The capsule of a chip. Its glass or fill covers the 34 pt pill and nothing around it.
-private struct WorkspaceChipPill: ViewModifier {
+/// The space a chip's words get inside the 34 pt pill.
+private struct WorkspaceChipPadding: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .padding(.horizontal, WorkspaceChipMetrics.horizontalPadding)
+            .padding(.vertical, WorkspaceChipMetrics.verticalPadding)
+            .frame(minHeight: WorkspaceChipMetrics.height)
+    }
+}
+
+/// The capsule of a chip. Its glass or fill covers the pill and nothing around it.
+private struct WorkspaceChipSurface: ViewModifier {
     @Environment(\.goatPalette) private var palette
     @Environment(\.reviewForceMaterialFallback) private var forcesOpaque
     let isSelected: Bool
@@ -83,22 +93,18 @@ private struct WorkspaceChipPill: ViewModifier {
 
     func body(content: Content) -> some View {
         let shape = Capsule(style: .continuous)
-        let pill = content
-            .padding(.horizontal, WorkspaceChipMetrics.horizontalPadding)
-            .padding(.vertical, WorkspaceChipMetrics.verticalPadding)
-            .frame(minHeight: WorkspaceChipMetrics.height)
         if isGlass, !isSelected, !forcesOpaque {
-            pill.workspaceFloatingGlass(palette, in: shape, interactive: true)
+            content.workspaceFloatingGlass(palette, in: shape, interactive: true)
         } else {
-            pill
+            content
                 .background(isSelected ? palette.primary.color : palette.card.color, in: shape)
                 .overlay(shape.strokeBorder(isSelected ? Color.clear : palette.border.color, lineWidth: GoatTokens.Layout.borderWidth))
         }
     }
 }
 
-/// The chip of a filter strip, the same for a Button and a Menu. The style draws the glass on the pill and then adds the clear
-/// 44 pt touch area: glass on the label of a Menu is stretched over that whole area on iOS 26.
+/// The chip of a filter strip. The style draws the pill and then adds the clear 44 pt touch area. A Menu uses
+/// `workspaceChipMenu`, which looks the same.
 struct WorkspaceChipStyle: ButtonStyle {
     var isSelected = false
     var isGlass = false
@@ -117,19 +123,56 @@ private struct WorkspaceChipBody<Label: View>: View {
 
     var body: some View {
         label
-            .modifier(WorkspaceChipPill(isSelected: isSelected, isGlass: isGlass))
+            .modifier(WorkspaceChipPadding())
+            .modifier(WorkspaceChipSurface(isSelected: isSelected, isGlass: isGlass))
             .opacity(isEnabled ? (isPressed ? 0.72 : 1) : 0.45)
             .frame(minHeight: GoatTokens.Layout.minTouchTarget)
             .contentShape(Rectangle())
     }
 }
 
+/// The words of a menu chip and its touch area, without the pill.
+private struct WorkspaceChipMenuStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+    @Binding var pillHeight: CGFloat
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .modifier(WorkspaceChipPadding())
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { pillHeight = $0 }
+            .opacity(isEnabled ? (configuration.isPressed ? 0.72 : 1) : 0.45)
+            .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+            .contentShape(Rectangle())
+    }
+}
+
+/// Glass anywhere inside a Menu, its button style included, is stretched over the whole 44 pt touch area on iOS 27. The pill
+/// is drawn behind the Menu instead, as tall as the words with their padding.
+private struct WorkspaceChipMenuModifier: ViewModifier {
+    @Environment(\.isEnabled) private var isEnabled
+    let isSelected: Bool
+    let isGlass: Bool
+    @State private var pillHeight = WorkspaceChipMetrics.height
+
+    func body(content: Content) -> some View {
+        content
+            .menuStyle(.button)
+            .buttonStyle(WorkspaceChipMenuStyle(pillHeight: $pillHeight))
+            .menuIndicator(.hidden)
+            .background {
+                Color.clear
+                    .frame(height: pillHeight)
+                    .modifier(WorkspaceChipSurface(isSelected: isSelected, isGlass: isGlass))
+                    .opacity(isEnabled ? 1 : 0.45)
+                    .accessibilityHidden(true)
+            }
+    }
+}
+
 extension View {
     /// Draws a Menu as a chip.
     func workspaceChipMenu(isSelected: Bool = false, isGlass: Bool = false) -> some View {
-        menuStyle(.button)
-            .buttonStyle(WorkspaceChipStyle(isSelected: isSelected, isGlass: isGlass))
-            .menuIndicator(.hidden)
+        modifier(WorkspaceChipMenuModifier(isSelected: isSelected, isGlass: isGlass))
     }
 }
 
@@ -221,7 +264,8 @@ struct RNCompactChip<Leading: View>: View {
 
     var body: some View {
         WorkspaceChipLabel(label: label, isSelected: isSelected, trailingSymbol: trailingSymbol, leading: leading)
-            .modifier(WorkspaceChipPill(isSelected: isSelected, isGlass: isGlass))
+            .modifier(WorkspaceChipPadding())
+            .modifier(WorkspaceChipSurface(isSelected: isSelected, isGlass: isGlass))
             .opacity(isDisabled ? 0.45 : 1.0)
             .frame(minHeight: GoatTokens.Layout.minTouchTarget)
             .contentShape(Rectangle())

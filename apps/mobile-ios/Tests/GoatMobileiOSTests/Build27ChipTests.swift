@@ -39,7 +39,7 @@ final class Build27ChipTests: XCTestCase {
     }
 
     /// Glass on the label of a Menu, or a glass group around menus, brings the tall chip back.
-    func testMenusGetTheirPillFromTheStyle() throws {
+    func testMenusGetTheirPillFromBehind() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Sources")
         func source(_ path: String) throws -> String { try String(contentsOf: root.appendingPathComponent(path), encoding: .utf8) }
