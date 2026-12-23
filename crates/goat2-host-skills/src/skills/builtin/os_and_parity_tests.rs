@@ -1022,3 +1022,33 @@ fn phone_use_skills_and_references_cover_alpha20_flag_secure_key_chords_and_driv
         );
     }
 }
+
+#[test]
+fn menu_and_state_mark_guidance_is_in_the_skill_and_its_references() {
+    let mac = computer_use_skill_md_for_os(HostOsProfile::MacOs);
+    assert!(mac.contains("menus stay closed"));
+    assert!(mac.contains("`menu_item_disabled`"));
+    for profile in HostOsProfile::ALL {
+        let md = computer_use_skill_md_for_os(profile);
+        for mark in ["`[on]`", "`[off]`", "`[selected]`"] {
+            assert!(md.contains(mark), "{profile:?} lacks {mark}");
+        }
+    }
+    let workflows = include_str!("../references/workflows.md");
+    let errors = include_str!("../references/errors.md");
+    let playbook = include_str!("../references/playbooks/multi-window-appkit.md");
+    assert!(workflows.contains("`[on]`") && workflows.contains("`[off]`"));
+    // Each place that names the refusal's own rule also keeps the agent out of the foreground.
+    for (name, text, rule) in [
+        ("skill", mac.as_str(), "do not take the foreground"),
+        ("workflows", workflows, "Do not call `app.bringToFront()`"),
+        ("errors", errors, "Do not call `app.bringToFront()`"),
+        ("playbook", playbook, "keep the app in the background"),
+    ] {
+        assert!(
+            text.lines()
+                .any(|line| line.contains("menu_item_disabled") && line.contains(rule)),
+            "{name} lacks the menu_item_disabled rule"
+        );
+    }
+}

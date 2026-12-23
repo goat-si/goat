@@ -796,3 +796,45 @@ async fn c3_promise_all_same_target_press_key_uses_single_batch_fast_path_with_o
     let shortcuts: Vec<Option<&str>> = recorded.iter().map(|c| c.shortcut.as_deref()).collect();
     assert_eq!(shortcuts, vec![Some("Enter"), Some("Tab"), Some("Escape")]);
 }
+
+/// A disabled menu item reaches the cell as a refusal it can adapt to, with every field of the host's
+/// guidance, and the state marks of a read reach it as they are.
+#[test]
+fn a_disabled_menu_item_and_state_marks_reach_the_cell_unchanged() {
+    let refusal = json!({
+        "recoverable": true,
+        "effectStarted": false,
+        "nothingSent": true,
+        "code": "driver_refused",
+        "refusalCode": "menu_item_disabled",
+        "recoveryAction": "use_different_tool",
+        "reason": "The menu item is disabled right now; the command did not run.",
+        "nextStep": "Do not take the foreground or click the menu open for this.",
+        "nextCall": "await app.observe()",
+    });
+    let mut refused = AppReply {
+        value: json!({
+            "category": "refused",
+            "result": null,
+            "warnings": [],
+            "evidence": ["driver:code=menu_item_disabled"],
+            "refusal": refusal.clone(),
+        }),
+        effect: Effect::NotSent,
+        image: None,
+    };
+    let out = super::format_app_reply_response(AppMethod::InvokeMenu, &mut refused);
+    assert!(out.halts_batch && !out.halts_cell);
+    assert!(out.response.get("error").is_none());
+    assert_eq!(out.response["result"]["c"], "refused");
+    assert_eq!(out.response["result"]["r"], refusal);
+
+    let text = "- [1] AXCheckBox \"Wi-Fi\" [on]\n- [2] AXButton (Bluetooth) [off]\n- [3] AXRow \"b.txt\" [selected]";
+    let mut read = AppReply {
+        value: json!({"observationId": "o1", "indexedText": text, "elements": []}),
+        effect: Effect::NotSent,
+        image: None,
+    };
+    let out = super::format_app_reply_response(AppMethod::GetWindowState, &mut read);
+    assert_eq!(out.response["result"]["v"]["indexedText"], text);
+}

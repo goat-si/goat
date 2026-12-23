@@ -77,6 +77,15 @@ pub async fn run_observe(
     } else {
         None
     };
+    // The driver's diff compares its own text, which does not say whether a toggle is on or which tab is
+    // selected: it reports no change after a click on one. Such a window is read whole and compared here.
+    let since = since.filter(|_| {
+        !bound
+            .rows
+            .iter()
+            .flatten()
+            .any(super::super::state_badges::driver_text_leaves_out_state)
+    });
     let mut reader = Reader {
         driver,
         call,

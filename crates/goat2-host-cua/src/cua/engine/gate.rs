@@ -429,11 +429,11 @@ impl CuaAppEngine {
             )
             .await;
         }
-        let rpc_deadline =
+        let mut rpc_deadline =
             self.capped_input_rpc_deadline(tokio::time::Instant::now(), ctx.deadline, &forwarded);
         // Same-cell paste: the clipboard must still hold the cell's own copy at the last moment
-        // before the driver posts the paste; a copy reads the counter it is measured against.
-        let copy_before = match clipboard_intent {
+        // before the paste is sent; a copy reads the counter it is measured against.
+        let clipboard_ready = || match clipboard_intent {
             Some(crate::cua::desktop::clipboard_owner::ClipboardIntent::Paste { owned }) => {
                 if !crate::cua::desktop::clipboard_owner::paste_still_owned(
                     owned,
@@ -443,27 +443,86 @@ impl CuaAppEngine {
                         &crate::cua::desktop::guards::clipboard_paste_refusal(),
                     ));
                 }
-                None
+                Ok(None)
             }
             Some(crate::cua::desktop::clipboard_owner::ClipboardIntent::Copy) => {
-                Some(self.pasteboard.change_count())
+                Ok(Some(self.pasteboard.change_count()))
             }
-            None => None,
+            None => Ok(None),
         };
+        let mut copy_before = clipboard_ready()?;
         // A batch audit, approval or pause can outlive the display checked at admission.
         #[cfg(target_os = "linux")]
         if let Some(error) = self.linux_input_refusal() {
             return Err(error);
         }
-        let mut reply = driver
-            .call_envelope(tool, forwarded.clone(), rpc_deadline)
-            .await;
+        // A menu command first goes to the helper, which leaves the menus closed. The person can stop, pause
+        // or copy while the helper is asked, so everything checked above is checked again before it presses
+        // and again before the driver runs in its place.
+        let still_ready = || {
+            if self.is_emergency_stopped() {
+                return Err(Self::emergency_stopped_error());
+            }
+            if self.pause().is_paused() {
+                return Err(Self::screen_paused_error());
+            }
+            clipboard_ready()
+        };
+        let mut pressed = None;
+        let mut menu_item_disabled = false;
+        if tool == "invoke_menu" {
+            let counter = std::sync::Mutex::new(copy_before);
+            let may_send = || {
+                let ready = still_ready();
+                if let Ok(before) = &ready {
+                    *counter.lock().unwrap_or_else(|e| e.into_inner()) = *before;
+                }
+                ready.is_ok()
+            };
+            let bundle_id = inner.bound.get(key).and_then(|b| b.bundle_id.as_deref());
+            match self
+                .press_closed_menu(driver, bundle_id, &forwarded, ctx.deadline, &may_send)
+                .await
+            {
+                closed_menu::ClosedMenu::Answered(envelope) => {
+                    copy_before = *counter.lock().unwrap_or_else(|e| e.into_inner());
+                    pressed = Some(EnvelopeReply {
+                        envelope,
+                        images: Vec::new(),
+                    });
+                }
+                closed_menu::ClosedMenu::Driver { disabled } => {
+                    menu_item_disabled = disabled;
+                    copy_before = still_ready()?;
+                    rpc_deadline = self.capped_input_rpc_deadline(
+                        tokio::time::Instant::now(),
+                        ctx.deadline,
+                        &forwarded,
+                    );
+                }
+            }
+        }
+        let by_helper = pressed.is_some();
+        let mut reply = match pressed {
+            Some(reply) => reply,
+            None => {
+                driver
+                    .call_envelope(tool, forwarded.clone(), rpc_deadline)
+                    .await
+            }
+        };
         drop(span);
         if copy_before.is_some() {
             inner.clipboard_copy_before = copy_before;
         }
-        let mut person_stopped = self.dispatch_embedded_daemon_signals(inner, &reply.envelope);
-        Self::record_driver_call_outcome_for_tool(inner, Some(tool), &reply.envelope);
+        let mut person_stopped = if by_helper {
+            // A stop ends a driver call; the helper's press cannot be called back.
+            self.is_emergency_stopped()
+        } else {
+            let stopped = self.dispatch_embedded_daemon_signals(inner, &reply.envelope);
+            Self::record_driver_call_outcome_for_tool(inner, Some(tool), &reply.envelope);
+            stopped
+        };
         let mut driver_dropped = false;
         if is_driver_connection_lost(&reply.envelope)
             || inner
@@ -626,7 +685,11 @@ impl CuaAppEngine {
             bound.pending_paint_freeze_check = true;
         }
         drop(_resumed_cursor_guard);
-        Ok(reply.envelope)
+        Ok(if menu_item_disabled {
+            closed_menu::name_disabled_item(reply.envelope)
+        } else {
+            reply.envelope
+        })
     }
 
     /// Dispatches one input through the gates. Tier 1 Hard-Block refusals (and any error where
