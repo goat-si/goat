@@ -15,6 +15,9 @@ provider, Gemini included, keep working. The host decides; clients only show the
 - Gemini API keys are blocked by default. A person can attest that one exact key is on paid billing
   (Option A, relayed by the coordinator thread on 2026-12-23). Transfer consent is still required.
 - Antigravity `oauth-personal` stays blocked with its own reason, with or without telemetry disabled.
+- Cursor, with any sign-in, and Grok account sign-ins are blocked until official terms or an opt-out
+  guide exist (owner decision relayed by the coordinator thread on 2026-12-23). A Grok session that
+  uses an xAI API key stays `commercial_or_api_confirm`.
 - Both commands are available on the local UI and the owner phone.
 - Deleting data on disconnect runs in another lane.
 
@@ -34,7 +37,11 @@ provider, Gemini included, keep working. The host decides; clients only show the
 | `paidGeminiKeyAttested?` | a matching attestation is stored |
 
 Reasons: `gemini_api_key_unverified_billing`, `antigravity_personal_telemetry_unverified`,
-`gemini_key_not_ruled_out`, `unknown_provider_or_plan`.
+`gemini_key_not_ruled_out`, `unverified_provider_training_policy`, `unknown_provider_or_plan`.
+
+The four policy values are fixed with the clients, so a blocked Cursor or Grok account is sent as
+`free_gemini_blocked` with the reason `unverified_provider_training_policy`. Clients must choose their
+text from `reason`, or they would call Cursor a Gemini plan.
 
 - `POST /api/connectors/google-ai-transfer/consent` with `connectorId`, `fingerprint`, `consented`.
 - `POST /api/connectors/google-ai-transfer/paid-gemini-key` with `providerInstanceId`,
@@ -62,16 +69,18 @@ Pure logic in `goat2-host-connectors`, for a whole provider instance. First matc
 1. A Gemini API key is in use: blocked. A matching paid attestation makes it
    `commercial_or_api_confirm`. An Antigravity `agent-platform` sign-in that uses an API key counts here.
 2. Antigravity `oauth-personal`: blocked.
-3. OpenCode or Pi: any unattested Gemini key in the instance blocks it, because a subagent or helper
+3. Cursor, and Grok unless its sign-in kind is `api_key`: blocked. Grok reports account sign-ins as
+   `cached_token`, and a missing or unknown kind is blocked too.
+4. OpenCode or Pi: any unattested Gemini key in the instance blocks it, because a subagent or helper
    model can pick another provider. The probes must keep each provider's type and base URL. If they
    cannot be listed, or a key sits where the host cannot read it, the instance is blocked with
    `gemini_key_not_ruled_out` and the paid checkbox is not offered.
-4. A runtime the host itself has verified as local: `local_only`. A loopback address proves nothing,
+5. A runtime the host itself has verified as local: `local_only`. A loopback address proves nothing,
    since a local proxy can forward anywhere. Nothing sets this today, so local endpoints ask for
    confirmation until a verified local runtime exists.
-5. An explicit per-driver list of API, Team, Business and Enterprise sign-ins:
+6. An explicit per-driver list of API, Team, Business and Enterprise sign-ins:
    `commercial_or_api_confirm`. `derive_auth_source` is not used, because it guesses.
-6. Everything else: `personal_plan_confirm`.
+7. Everything else: `personal_plan_confirm`.
 
 Key detection includes `GOOGLE_GENERATIVE_AI_API_KEY`. A missing, cached or timed-out probe counts as
 unknown. Voice and media Gemini keys use the reserved ids `live-voice:gemini` and `media-gen:gemini`.
@@ -117,6 +126,9 @@ No raw key, email or token is stored, logged or returned.
 | Other machines | refuse a peer that cannot carry taint, remote launch and bot conversation copies included |
 | Background models | title, git and PR text, prompt suggestions, extraction, dreaming, proactive messages, auto review, schedule filter, Artifacts AI and cache keep-warm take a taint argument. Refused targets leave the candidate list. With none left the job is skipped, and auto review asks a person |
 | Voice and media | check the stored key before session context, added context, speech or media requests |
+| Scheduled routines | every firing starts a normal turn, so the turn and tool checks above apply, team routines included |
+| MCP event triggers | an event from a Workspace connector puts its payload in the prompt, so it taints the run before the input is queued |
+| Proactive checks | they read threads, GitHub, Slack and Discord and call no MCP connector; a test keeps it so. Items from tainted threads carry taint into the message writer |
 
 ## Known limits
 
