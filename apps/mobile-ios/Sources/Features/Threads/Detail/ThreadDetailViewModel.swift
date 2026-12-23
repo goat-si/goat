@@ -683,7 +683,8 @@ public final class ThreadDetailViewModel {
                 if let remoteNode = myRemote?.nodeID {
                     validEnvs.insert(remoteNode)
                 }
-                if !validEnvs.contains(notifEnv) {
+                let paired = info["pairedEnvironmentId"] as? String
+                if !validEnvs.contains(notifEnv), !(paired.map(validEnvs.contains) ?? false) {
                     return false
                 }
             }

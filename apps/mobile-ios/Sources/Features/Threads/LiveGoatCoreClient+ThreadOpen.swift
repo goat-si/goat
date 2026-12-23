@@ -79,6 +79,8 @@ public enum ThreadOpenClientResolver {
 
 extension LiveGoatCoreClient.ReadPageTarget {
     var subscriptionKey: String { LiveGoatCoreClient.threadSubscriptionKey(rawThreadID: wireThreadID, remoteNodeID: remoteMachineNodeID) }
+    /// The machine as the thread's frames name it: its node ID when a hub relays it, else the paired environment.
+    var ownerNodeID: String { remoteMachineNodeID ?? logicalEnvironmentID }
 }
 
 extension LiveGoatCoreClient: ThreadOpenClient {
@@ -186,7 +188,8 @@ extension LiveGoatCoreClient: ThreadOpenClient {
     // MARK: Loading
 
     /// Reads the newest `limit` lines, then subscribes. The replay of a subscription is far larger than the page and shares
-    /// its socket, so the page goes first. Without a socket this returns what the device has.
+    /// its socket, so the page goes first, but only for a moment: on a slow link the live stream starts beside it. Without a
+    /// socket this returns what the device has.
     func loadThread(threadID: String, machineID: String?, limit: Int) async throws -> ThreadOpenPage {
         recoverInterruptedUploads()
         let target = try resolveReadPageTarget(threadID: threadID, machineID: machineID)
@@ -199,11 +202,19 @@ extension LiveGoatCoreClient: ThreadOpenClient {
         seedRelayedLifecycle(target)
         let providers = hydrateProviders(target)
         let pageJSON: String?
+        let wait = threadOpens.timing.subscribeWait
+        let slowPage = Task { [weak self] in
+            try await Task.sleep(for: wait)
+            try Task.checkCancellation()
+            guard let self, let target = try? self.resolveReadPageTarget(threadID: threadID, machineID: machineID) else { return }
+            self.subscribe(target)
+        }
+        defer { slowPage.cancel() }
         do {
             pageJSON = try await readNewestPage(target, socketID: socketID, limit: limit)
         } catch {
             // Live updates can still arrive when the page did not.
-            if !(error is CancellationError), !Task.isCancelled, ThreadOpenFailure(error).kind != .deleted { subscribe(target) }
+            if !(error is CancellationError), !Task.isCancelled, ![.deleted, .outdated].contains(ThreadOpenFailure(error).kind) { subscribe(target) }
             throw error
         }
         subscribe(target)
@@ -223,9 +234,10 @@ extension LiveGoatCoreClient: ThreadOpenClient {
     /// A focused thread screen owns the active surface (RN `penActiveScope.ts`); a load, also of a covered thread, sets its own
     /// surface only while no screen claimed one. Read and published under the lock a claim takes.
     private func claimSurface(_ target: ReadPageTarget) {
+        publishFocusedThreadSurface()
         surfaceLock.withLock {
             let surface = focusedThreadSurface
-                ?? NativeClientSurface.thread(environmentID: target.logicalEnvironmentID, threadID: target.wireThreadID)
+                ?? NativeClientSurface.thread(environmentID: target.ownerNodeID, threadID: target.wireThreadID)
             bridge.setActiveSurface(surface)
             suspensionParticipant.recordForegroundSurface(surface)
         }
@@ -324,11 +336,12 @@ extension LiveGoatCoreClient: ThreadOpenClient {
     // MARK: Replays
 
     /// Notes each `thread_caught_up` after the recovery state read it. The recovery hook is in place since the socket's dial.
-    private func followReplays() {
+    func followReplays() {
         guard let previous = frames.onHostFrameRouted, threadOpens.claimFrameFollow() else { return }
         let opens = threadOpens, streams = threadStreams
-        frames.onHostFrameRouted = { event in
+        frames.onHostFrameRouted = { [weak self] event in
             previous(event)
+            if event.domain == .threadLifecycle { self?.followCursor(event) }
             if event.domain == .threadStream || event.domain == .threadLifecycle, let subID = event.subID, let threadID = event.threadID {
                 streams.note(
                     subID, environmentID: event.environmentID,
@@ -361,13 +374,7 @@ extension LiveGoatCoreClient: ThreadOpenClient {
 
     /// The subscription of the thread on screen, which never makes room for another.
     func focusedThreadSubscriptionScopes(environmentID: String) -> Set<String> {
-        let focused: (environmentID: String, threadID: String)? = surfaceLock.withLock {
-            guard case .thread(let env, let raw) = focusedThreadSurface, !raw.isEmpty else { return nil }
-            return (env, raw)
-        }
-        guard let focused, let target = try? resolveReadPageTarget(
-            threadID: HostScopedThreadID.format(environmentID: focused.environmentID, threadID: focused.threadID), machineID: focused.environmentID
-        ), target.transportEnvironmentID == environmentID else { return [] }
+        guard let target = focusedThreadTarget(), target.transportEnvironmentID == environmentID else { return [] }
         return ["\(LiveHostRpcSessionCoordinator.threadScopePrefix)\(environmentID)::\(target.subscriptionKey)"]
     }
 
@@ -376,19 +383,11 @@ extension LiveGoatCoreClient: ThreadOpenClient {
         for subscription in evicted {
             let environmentID = subscription.environmentID
             let key = String(subscription.scopeID.dropFirst("\(LiveHostRpcSessionCoordinator.threadScopePrefix)\(environmentID)::".count))
-            guard lock.withLock({ () -> Bool in
-                guard socketIDByEnv[environmentID] == socketID else { return false }
-                subscribedThreadsByEnv[environmentID]?.remove(key)
-                return true
-            }) else { continue }
-            threadOpens.endReplay(environmentID: environmentID, key: key)
-            do {
-                try (bridge as? any NativeTopicUnsubscribeBridge)?.unsubscribeTopic(
-                    socketID: socketID, environmentID: environmentID, topic: subscription.topic, paramsJSON: subscription.sentParamsJSON
-                )
-            } catch {
-                GoatCoreLog.warning("unsubscribe failed env=\(environmentID) thread=\(key): \(error)")
-            }
+            endThreadFeed(
+                environmentID: environmentID, key: key, socketID: socketID, topic: subscription.topic, sentParamsJSON: subscription.sentParamsJSON
+            )
+            // Else a failure of the reopened thread, before it caught up again, would look like another thread's.
+            connectionRecovery.forgetThread(environmentID: environmentID, key: key)
         }
     }
 

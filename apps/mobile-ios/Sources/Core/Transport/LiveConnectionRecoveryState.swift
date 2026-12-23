@@ -33,10 +33,12 @@ final class LiveConnectionRecoveryState: @unchecked Sendable {
     private var heartbeatGeneration: UInt64 = 0
     private var settleWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
     private var onlinePeersByEnv: [String: Set<String>] = [:]
-    /// environment -> subscription id -> thread key ("nodeId::threadId") of relayed threads that caught up.
+    /// environment -> subscription id -> key ("threadId", or "nodeId::threadId" for a relayed one) of threads that caught up.
     private var liveThreadSubsByEnv: [String: [String: String]] = [:]
     /// environment -> thread key -> its pending retry.
     private var threadRetriesByEnv: [String: [String: ThreadRetry]] = [:]
+    /// environment -> thread key -> its machine: feeds the host refused in a way that asking again does not change.
+    private var refusedThreadsByEnv: [String: [String: String]] = [:]
 
     func claimHookInstall() -> Bool { lock.withLock { defer { hooksInstalled = true }; return !hooksInstalled } }
     var currentIntervals: Intervals { lock.withLock { intervals } }
@@ -112,7 +114,7 @@ final class LiveConnectionRecoveryState: @unchecked Sendable {
         }
     }
 
-    /// The relayed thread caught up: its subscription is live and its retry schedule ends.
+    /// The thread caught up: its subscription is live and its retry schedule ends.
     func noteThreadLive(environmentID: String, key: String, subID: String?) {
         let timer = lock.withLock { () -> DispatchWorkItem? in
             if let subID {
@@ -134,6 +136,24 @@ final class LiveConnectionRecoveryState: @unchecked Sendable {
 
     func isThreadLive(environmentID: String, key: String) -> Bool {
         lock.withLock { liveThreadSubsByEnv[environmentID]?.values.contains(key) ?? false }
+    }
+
+    /// The feed is gone: evicted, or about to be opened anew. Nothing known about the old one applies to the next.
+    func forgetThread(environmentID: String, key: String) {
+        lock.withLock { () -> DispatchWorkItem? in
+            liveThreadSubsByEnv[environmentID] = liveThreadSubsByEnv[environmentID]?.filter { $0.value != key }
+            refusedThreadsByEnv[environmentID]?.removeValue(forKey: key)
+            return threadRetriesByEnv[environmentID]?.removeValue(forKey: key)?.timer
+        }?.cancel()
+    }
+
+    func noteThreadRefused(environmentID: String, key: String, nodeID: String) {
+        lock.withLock { refusedThreadsByEnv[environmentID, default: [:]][key] = nodeID }
+    }
+
+    /// True while a retry is scheduled or the host refused the feed. Only a renewal asks before that.
+    func holdsThread(environmentID: String, key: String) -> Bool {
+        lock.withLock { threadRetriesByEnv[environmentID]?[key]?.timer != nil || refusedThreadsByEnv[environmentID]?[key] != nil }
     }
 
     func scheduleThreadRetry(
@@ -160,7 +180,7 @@ final class LiveConnectionRecoveryState: @unchecked Sendable {
         }
     }
 
-    /// Takes the waiting retries of one machine, or of all with nil, so the caller can run them now.
+    /// Takes the waiting retries and the refused feeds of one machine, or of all with nil, so the caller can run them now.
     func takeWaitingThreadRetries(nodeID: String?) -> [(environmentID: String, key: String)] {
         var timers: [DispatchWorkItem] = []
         let due = lock.withLock { () -> [(environmentID: String, key: String)] in
@@ -170,6 +190,12 @@ final class LiveConnectionRecoveryState: @unchecked Sendable {
                     guard let timer = retry.timer else { continue }
                     timers.append(timer); found.append((env, key))
                     threadRetriesByEnv[env]?[key]?.timer = nil
+                }
+            }
+            for (env, refused) in refusedThreadsByEnv {
+                for (key, refusedBy) in refused where nodeID == nil || refusedBy == nodeID {
+                    found.append((env, key))
+                    refusedThreadsByEnv[env]?.removeValue(forKey: key)
                 }
             }
             return found
@@ -182,6 +208,7 @@ final class LiveConnectionRecoveryState: @unchecked Sendable {
     func forgetThreads(environmentID: String) {
         let timers = lock.withLock { () -> [DispatchWorkItem] in
             liveThreadSubsByEnv.removeValue(forKey: environmentID)
+            refusedThreadsByEnv.removeValue(forKey: environmentID)
             return threadRetriesByEnv.removeValue(forKey: environmentID)?.values.compactMap(\.timer) ?? []
         }
         timers.forEach { $0.cancel() }

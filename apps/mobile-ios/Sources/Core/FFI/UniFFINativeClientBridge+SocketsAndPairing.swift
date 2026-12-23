@@ -270,6 +270,7 @@ extension UniFFINativeClientBridge {
                 topic: FfiStreamTopic(environmentId: environmentID, topic: topic, cursor: cursor),
                 paramsJson: paramsJSON
             )
+            if topic == "subscribe_thread" { noteThreadSubscription(outbound.subscriptionId, scopeID: scopeID) }
             try handle.sendText(socketId: socketID, text: outbound.payloadJson)
         } catch {
             throw Self.mapNativeClientError(error)

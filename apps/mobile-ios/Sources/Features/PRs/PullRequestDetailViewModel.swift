@@ -696,6 +696,8 @@ public final class PullRequestDetailViewModel {
     // MARK: - PAR-11 Live PR Subscription & PAR-13 Diff File Contents
 
     public private(set) var liveUpdateCount: Int = 0
+    /// The last state the host sent, kept while the screen is covered.
+    @ObservationIgnored private var lastLiveDetailJSON: String?
 
     /// Subscribes to `subscribe_pull_request` for this PR while the detail screen is mounted;
     /// cancels cleanly and emits `unsubscribe` on view disappear.
@@ -703,23 +705,27 @@ public final class PullRequestDetailViewModel {
         guard let liveSubs = coordinator.underlyingClient as? any GoatLiveSubscriptionsClientProtocol else {
             return
         }
-        var lastDetailJSON: String?
+        var isFirst = true
         for await event in liveSubs.subscribePullRequest(target: target) {
             if Task.isCancelled { break }
-            if let previous = lastDetailJSON {
-                guard event.rawDetailJSON != previous else { continue }
-                lastDetailJSON = event.rawDetailJSON
-                liveUpdateCount &+= 1
-                await loadAll()
-            } else {
-                // Skip redundant reload on the initial snapshot when `detail` is already loaded.
-                lastDetailJSON = event.rawDetailJSON
-                if detail == nil {
-                    liveUpdateCount &+= 1
-                    await loadAll()
-                }
-            }
+            let previous = lastLiveDetailJSON
+            lastLiveDetailJSON = event.rawDetailJSON
+            guard event.rawDetailJSON != previous else { isFirst = false; continue }
+            // The first snapshot of a stay repeats what was just loaded, unless the pull request changed while another screen
+            // covered this one and nobody listened.
+            if isFirst, let detail, !showsOlderState(than: event, detail) { isFirst = false; continue }
+            isFirst = false
+            liveUpdateCount &+= 1
+            await loadAll()
         }
+    }
+
+    private func showsOlderState(than event: LivePullRequestSubscriptionEvent, _ detail: PullRequestDetailRecord) -> Bool {
+        guard let root = LiveGoatCoreClientProjections.parseJSONObject(event.rawDetailJSON) else { return true }
+        let live = LiveGoatCoreClient.parsePullRequestDetailRecord(root, target: target, environmentLabel: detail.entry.environmentLabel)
+        // A comment changes nothing but the time.
+        let namesUpdate = (root["summary"] as? [String: Any])?["updatedAt"] is String
+        return live.differsInContent(from: detail) || (namesUpdate && live.entry.updatedAtMs != detail.entry.updatedAtMs)
     }
 
     /// Loads full old/new diff file contents via `pull_request_diff_file_contents` (`PAR-13`).

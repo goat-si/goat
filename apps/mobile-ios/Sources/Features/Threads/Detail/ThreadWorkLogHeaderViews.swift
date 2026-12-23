@@ -128,14 +128,17 @@ public struct ThreadWorkToggleRowView: View {
                 HStack(alignment: .top, spacing: ThreadWorkLogMetrics.iconGap) {
                     ThreadWorkLogGlyphView(.thought, color: iconColor)
                         .frame(width: ThreadWorkLogMetrics.iconSlot, height: ThreadWorkLogMetrics.iconSlot)
-                    Text(thought)
-                        .font(ThreadWorkLogMetrics.labelFont)
-                        .lineSpacing(GoatTypography.hangulLineSpacing(for: thought, locale: effectiveLocale))
-                        .foregroundStyle(palette.foregroundMuted.color)
-                        .lineLimit(4)
-                        .truncationMode(.tail)
-                        .padding(.vertical, 2)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    ThreadLiveReasoningText(liveItemID: model.liveThoughtItemID, text: thought) { text in
+                        let line = model.liveThoughtItemID == nil ? text : ThreadWorkLogText.liveThought(text)
+                        Text(line)
+                            .font(ThreadWorkLogMetrics.labelFont)
+                            .lineSpacing(GoatTypography.hangulLineSpacing(for: line, locale: effectiveLocale))
+                            .foregroundStyle(palette.foregroundMuted.color)
+                            .lineLimit(4)
+                            .truncationMode(.tail)
+                            .padding(.vertical, 2)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 }
                 .padding(.horizontal, 2)
                 .contentShape(Rectangle())

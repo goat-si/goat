@@ -175,13 +175,15 @@ public struct ThreadFeedRowView: View {
                     ForEach(model.rows) { row in
                         if let detail = row.activity.detail,
                            !detail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            ThreadMarkdownRendererView(
-                                blocks: MarkdownBlockParser.parseCached(detail),
-                                isMutedProse: true,
-                                trailingFenceOpen: (row.activity.isStreaming || row.activity.lifecycle == .inProgress)
-                                    && ThreadRichFenceRoute.endsInsideOpenFence(detail)
-                            )
-                            .environment(\.genUiHost, GenUiHostActions(openFile: openFeedFile))
+                            ThreadLiveReasoningText(liveItemID: row.activity.liveReasoningItemID, text: detail) { detail in
+                                ThreadMarkdownRendererView(
+                                    blocks: MarkdownBlockParser.parseCached(detail),
+                                    isMutedProse: true,
+                                    trailingFenceOpen: (row.activity.isStreaming || row.activity.lifecycle == .inProgress)
+                                        && ThreadRichFenceRoute.endsInsideOpenFence(detail)
+                                )
+                                .environment(\.genUiHost, GenUiHostActions(openFile: openFeedFile))
+                            }
                         }
                     }
                 }

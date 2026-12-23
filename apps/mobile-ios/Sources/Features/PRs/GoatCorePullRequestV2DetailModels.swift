@@ -285,6 +285,20 @@ public struct PullRequestDetailRecord: Sendable, Equatable {
     }
 }
 
+extension PullRequestDetailRecord {
+    /// Whether the pull request itself differs. What this person may do and auto-merge can come from other answers, the state of
+    /// all checks is derived from them, and the update time can be the time a machine looked last.
+    func differsInContent(from other: PullRequestDetailRecord) -> Bool {
+        let a = entry, b = other.entry
+        return a.title != b.title || a.state != b.state || a.isDraft != b.isDraft || a.mergeability != b.mergeability
+            || a.headSha != b.headSha || a.headBranch != b.headBranch || a.baseBranch != b.baseBranch || a.labels != b.labels
+            || a.reviewDecision != b.reviewDecision || a.additions != b.additions || a.deletions != b.deletions
+            || a.changedFiles != b.changedFiles || body != other.body || checks != other.checks || reviewers != other.reviewers
+            || mergeBlockedReason != other.mergeBlockedReason || behindBy != other.behindBy || reactions != other.reactions
+            || mergeQueue != other.mergeQueue
+    }
+}
+
 public struct PullRequestStackLayer: Identifiable, Sendable, Equatable, Hashable, Codable {
     public var id: String { "\(repository)#\(number)" }
     public let projectId: String

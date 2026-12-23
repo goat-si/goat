@@ -105,8 +105,8 @@ extension LiveGoatCoreClientFeedProjection {
             guard !text.isEmpty, seenEntryIDs.insert(id).inserted else { return }
             entries.append(.activity(ThreadFeedActivity(
                 id: id, createdAt: fallbackDate, runID: runID,
-                kind: .reasoning, lifecycle: .completed, action: .other,
-                label: hostTitle, detail: text
+                kind: .reasoning, lifecycle: isRunning ? .inProgress : .completed, action: .other,
+                label: hostTitle, detail: text, isStreaming: isRunning
             )))
 
         case "command_execution":

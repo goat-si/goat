@@ -1,18 +1,33 @@
 import Foundation
 import ObjectiveC
 
-/// The host's name of each open thread stream, which `resync_item` needs. The frames of the stream carry it.
+/// The host's name of each open thread stream, which `resync_item` needs and which its errors carry. The bridge tells it when
+/// the stream opens. Without that the frames of the stream do.
 final class ThreadStreamSubscriptions: @unchecked Sendable {
-    private struct Stream { let subID: String; let socketID: String }
+    private struct Stream { let subID: String; let socketID: String; let isFromBridge: Bool }
     private let lock = NSLock()
     private var streams: [String: Stream] = [:]
 
     private static func slot(_ environmentID: String, _ key: String) -> String { "\(environmentID)|\(key)" }
 
-    func note(_ subID: String, environmentID: String, key: String, socketID: String) {
+    func note(_ subID: String, environmentID: String, key: String, socketID: String, isFromBridge: Bool = false) {
         lock.withLock {
-            if streams.count >= 64 { streams.removeAll() }
-            streams[Self.slot(environmentID, key)] = Stream(subID: subID, socketID: socketID)
+            let slot = Self.slot(environmentID, key)
+            // Frames of a feed that was just replaced can still arrive, and they name the old one.
+            if !isFromBridge, let known = streams[slot], known.isFromBridge, known.socketID == socketID { return }
+            if streams.count >= 64, streams[slot] == nil { streams.removeAll() }
+            streams[slot] = Stream(subID: subID, socketID: socketID, isFromBridge: isFromBridge)
+        }
+    }
+
+    func forget(environmentID: String, key: String) { lock.withLock { _ = streams.removeValue(forKey: Self.slot(environmentID, key)) } }
+
+    /// The thread a subscription belongs to.
+    func key(subID: String, environmentID: String, socketID: String) -> String? {
+        let prefix = Self.slot(environmentID, "")
+        return lock.withLock {
+            streams.first { $0.value.subID == subID && $0.value.socketID == socketID && $0.key.hasPrefix(prefix) }
+                .map { String($0.key.dropFirst(prefix.count)) }
         }
     }
 

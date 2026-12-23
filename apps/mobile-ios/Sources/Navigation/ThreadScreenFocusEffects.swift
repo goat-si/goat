@@ -7,6 +7,8 @@ import SwiftUI
 /// - The Pen active scope: claimed while focused, released on blur (`ThreadPenFocusScope.tsx`).
 /// - The return landing: a return to a thread that changed lands at the newest message (`useThreadFeedReturnLanding.ts:173-178`).
 ///   RN keeps the covered screen live; native refreshes the uncovered thread in place, and that refresh is the catch-up.
+/// - The live feed: a thread whose messages are held already is read again and its feed opened anew on every entry, also by a
+///   newly pushed screen. The view model outlives its screen, and nothing passed it events while no screen showed the thread.
 /// - A relayed thread's machine: held linked while the thread is shown (`useRelayedThreadMachineInterest.ts`).
 /// RN's `viewLiveThread` (`ThreadComposer.tsx:651-663`) moves an open voice call to the focused thread; the native app has no voice
 /// call, so there is nothing for it to move.
@@ -55,11 +57,15 @@ final class ThreadScreenFocusState {
             )
             returnLanding = tracker
             tracker.open()
+            // The first load belongs to the screen's task.
+            if !isDraft, viewModel.holdsNewestPage { refreshOnReturn(viewModel) }
         }
         guard !isDraft else { return }
         holdMachineInterest(viewModel)
         if let surface = viewModel.client as? any ThreadFocusSurfaceClient {
             surfaceClaim = claims.claim(surface, threadID: viewModel.threadID, machineID: viewModel.machineID)
+            // After the claim: the transport drops the text of a thread that is not the active surface.
+            if viewModel.holdsNewestPage { surface.renewThreadSubscription(threadID: viewModel.threadID, machineID: viewModel.machineID) }
         }
         // A tracker stopped because the client lacked the read call starts again on the next focus, so a client that
         // gains the call (a reconnect, a host update) is visited.
@@ -92,10 +98,16 @@ final class ThreadScreenFocusState {
         isAppAway = true
     }
     func appReturned(_ viewModel: ThreadDetailViewModel) {
+        let wasAway = isAppAway
         isAppAway = false
         returnLanding?.returned(.app)
         guard isFocused else { return }
         if !isDraftSession { holdMachineInterest(viewModel) }
+        // The transport dropped the text written so far when the app left. A connection that ended meanwhile brings its own feed.
+        if wasAway, surfaceClaim != nil, viewModel.holdsNewestPage {
+            (viewModel.client as? any ThreadFocusSurfaceClient)?
+                .renewThreadSubscription(threadID: viewModel.threadID, machineID: viewModel.machineID)
+        }
         if viewModel.isDetailLoaded {
             refreshOnReturn(viewModel)
         }

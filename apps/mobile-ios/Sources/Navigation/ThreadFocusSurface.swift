@@ -5,6 +5,17 @@ import Foundation
 public protocol ThreadFocusSurfaceClient: Sendable {
     func focusThreadSurface(threadID: String, machineID: String?)
     func releaseThreadSurface()
+    /// Opens the thread's live feed anew, after its surface was claimed.
+    func renewThreadSubscription(threadID: String, machineID: String?)
+}
+
+extension ThreadFocusSurfaceClient {
+    public func renewThreadSubscription(threadID: String, machineID: String?) {}
+}
+
+struct FocusedThreadRequest: Equatable, Sendable {
+    let threadID: String
+    let machineID: String?
 }
 
 /// RN `penActiveScope.ts`: a focused thread screen claims the scope and releases it on blur. Claims stack, the newest live
@@ -49,23 +60,45 @@ extension LiveGoatCoreClient: ThreadFocusSurfaceClient {
             explicit: machineID ?? HostScopedThreadID.environmentID(from: threadID)
         ) else { return }
         let rawThreadID = HostScopedThreadID.rawThreadID(from: threadID)
-        let surface = NativeClientSurface.thread(
-            environmentID: environmentID,
-            threadID: rawThreadID
-        )
-        // Under the surface lock, as in `loadThreadDetail`, so a load can never publish a surface a claim just replaced.
         surfaceLock.withLock {
-            focusedThreadSurface = surface
-            bridge.setActiveSurface(surface)
-            suspensionParticipant.recordForegroundSurface(surface)
+            focusedThread = FocusedThreadRequest(threadID: threadID, machineID: machineID)
+            focusedThreadSurface = .thread(environmentID: environmentID, threadID: rawThreadID)
         }
+        publishFocusedThreadSurface(always: true)
         try? RustThreadSessionBridge.shared.setActiveSurface(
             .thread(environmentID: environmentID, threadID: rawThreadID)
         )
     }
 
+    /// Where the thread on screen is read from now.
+    func focusedThreadTarget() -> ReadPageTarget? {
+        let (request, surface) = surfaceLock.withLock { (focusedThread, focusedThreadSurface) }
+        if let request { return try? resolveReadPageTarget(threadID: request.threadID, machineID: request.machineID) }
+        guard case .thread(let environmentID, let rawThreadID) = surface, !rawThreadID.isEmpty else { return nil }
+        return try? resolveReadPageTarget(
+            threadID: HostScopedThreadID.format(environmentID: environmentID, threadID: rawThreadID), machineID: environmentID
+        )
+    }
+
+    /// Tells the transport which thread is on screen, by the IDs its frames carry: the machine that owns it and the thread's
+    /// own ID there. Rust drops the live text of every other thread (`is_thread_visible`).
+    func publishFocusedThreadSurface(always: Bool = false) {
+        guard let request = surfaceLock.withLock({ focusedThread }) else { return }
+        let target = try? resolveReadPageTarget(threadID: request.threadID, machineID: request.machineID)
+        // Under the surface lock, as in `loadThreadDetail`, so a load can never publish a surface a claim just replaced.
+        surfaceLock.withLock {
+            guard focusedThread == request, let current = focusedThreadSurface else { return }
+            let surface = target.map { NativeClientSurface.thread(environmentID: $0.ownerNodeID, threadID: $0.wireThreadID) } ?? current
+            guard always || surface != current else { return }
+            focusedThreadSurface = surface
+            bridge.setActiveSurface(surface)
+            suspensionParticipant.recordForegroundSurface(surface)
+        }
+    }
+
     public func releaseThreadSurface() {
         surfaceLock.withLock {
+            focusedThread = nil
             focusedThreadSurface = nil
             bridge.setActiveSurface(.workspace)
             suspensionParticipant.recordForegroundSurface(.workspace)
@@ -83,6 +116,10 @@ extension CutoverGatedGoatCoreClient: ThreadFocusSurfaceClient {
     public func releaseThreadSurface() {
         (underlying as? any ThreadFocusSurfaceClient)?.releaseThreadSurface()
     }
+
+    public func renewThreadSubscription(threadID: String, machineID: String?) {
+        (underlying as? any ThreadFocusSurfaceClient)?.renewThreadSubscription(threadID: threadID, machineID: machineID)
+    }
 }
 
 /// The app's client is the gate over this deferred client (`GoatAppBootstrap.coreClient`). A surface hint goes to the
@@ -94,5 +131,9 @@ extension DeferredLiveGoatCoreClient: ThreadFocusSurfaceClient {
 
     func releaseThreadSurface() {
         (resolvedClientIfReady() as? any ThreadFocusSurfaceClient)?.releaseThreadSurface()
+    }
+
+    func renewThreadSubscription(threadID: String, machineID: String?) {
+        (resolvedClientIfReady() as? any ThreadFocusSurfaceClient)?.renewThreadSubscription(threadID: threadID, machineID: machineID)
     }
 }

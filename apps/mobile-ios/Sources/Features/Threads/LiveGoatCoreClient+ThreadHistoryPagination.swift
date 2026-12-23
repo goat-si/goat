@@ -432,6 +432,7 @@ extension LiveGoatCoreClient: ThreadHistoryPaginationClient {
         let resolvedWireID = wireThreadID ?? rawThreadID
         let activeMarkdown = bridge.activeMarkdownSnapshot(environmentID: transportEnvID, threadID: resolvedWireID)
             ?? (envID != transportEnvID ? bridge.activeMarkdownSnapshot(environmentID: envID, threadID: resolvedWireID) : nil)
+            ?? remoteMachineNodeID.flatMap { $0 != envID ? bridge.activeMarkdownSnapshot(environmentID: $0, threadID: resolvedWireID) : nil }
             ?? (resolvedWireID != rawThreadID ? bridge.activeMarkdownSnapshot(environmentID: transportEnvID, threadID: rawThreadID) : nil)
         let inheritedLines = LiveGoatCoreClientProjections.extractInheritedHistoryLines(fromSegments: parsedPage.inheritedSegments)
         let projected = LiveGoatCoreClientProjections.projectThreadPage(lines: parsedPage.lines, inheritedLines: inheritedLines, activeMarkdownOverride: activeMarkdown)
