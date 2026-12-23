@@ -12,4 +12,19 @@ struct SettingsBotColorOption {
         .init(name: "Goat", value: "#1B4ED8"), .init(name: "Dusk", value: "#7259D6"),
         .init(name: "Heather", value: "#BE5A97"),
     ]
+
+    /// The preset a saved colour stands for. The web app saves names ("zinc"), the phone hex codes, in either case.
+    static func preset(for saved: String?) -> SettingsBotColorOption? {
+        guard let hex = BotFaceResolvedPresentation.resolveExplicitColorHex(saved) else { return nil }
+        let value = (hex.hasPrefix("#") ? hex : "#" + hex).uppercased()
+        return all.first { $0.value == value }
+    }
+
+    /// The picker row of a saved colour: its preset, or the colour itself for a custom one.
+    static func selection(_ saved: String) -> String { preset(for: saved)?.value ?? saved }
+
+    /// Whether two saved colours are the same choice, so that "zinc" and its hex code are no change.
+    static func isSame(_ first: String?, _ second: String?) -> Bool {
+        first.map(selection)?.lowercased() == second.map(selection)?.lowercased()
+    }
 }
