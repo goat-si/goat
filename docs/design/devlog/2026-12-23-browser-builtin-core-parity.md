@@ -134,6 +134,18 @@ reproduced against the real modules. All are fixed, each P1 with a test that fai
 
 Known difference: an older host with a newer desktop also shows `unclaimed` entries. Its agents cannot claim them.
 
+### Code review, round 2
+
+No P0. One P1 and two P2, all fixed in 467519d5ba.
+
+- P1: a long log scrolled to its end was reported as out of view, and one check could take over a second. The page script
+  now finds the text first and measures only its occurrences. For more than 64 occurrences in one text node it halves the
+  list, because a text runs down the page.
+- P2: a text without spaces was measured as one word. The same change covers it.
+- P2: emulation could start on a tab released while the debugger session was looked up. It checks the hold again.
+- Found while adding the shared case: verify answered no for the visible end of a very long text, because an observation
+  cuts it short. Both browsers now ask the page as well.
+
 ### Other choices
 
 - `waitFor` text counts only inside the viewport, as `verify` already does on Desktop. A miss that is only out of view
@@ -175,6 +187,13 @@ Baseline `3a9bd6149d`, before any change:
 - `cargo test -p goat2-host-screen --lib -- direct_cdp:: screen::engines:: screen::tabs:: screen::headless_browser::` with
   Chrome: 557 passed, 1 failed, 1 ignored. `a_function_wait_is_read_only_bounded_and_masked` also fails alone, three of three.
 - `node --test` on the desktop preview, automation and screen tests: 967 passed, 0 failed, 2 cancelled, 1 skipped.
+
+After merging the base at b1ce71ef16:
+
+- Desktop suite: 2,302 tests, 2,281 passed, 8 failed, 4 cancelled. Four failures (three PDF limits, one route release)
+  pass when their files run alone. The rest, in BrowserSession, compileCache, stopComputerUse and updaterAsarFs, fail
+  the same way on the base.
+- Desktop and web typecheck, check:parity, check:frontend, check-layers and check-discipline: no findings.
 
 ## Open Gaps
 

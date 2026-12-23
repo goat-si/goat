@@ -764,42 +764,6 @@ export function admitLeaseCall(
   return checkCdpParams(input.method, input.params);
 }
 
-/** A subscriber's bounded queue: past maxQueued, one overflow notice is delivered and the subscription ends. */
-/** Subscriber queue bounds: a requested size outside 1..MAX_QUEUED uses DEFAULT_QUEUED (review P2 on c29c7e5). */
-export const DEFAULT_QUEUED = 256;
-export const MAX_QUEUED = 4096;
-
-export function createBoundedQueue(requested: number, deliver: (event: AutomationEvent) => void, end: () => void) {
-  const maxQueued = Number.isInteger(requested) && requested > 0 ? Math.min(requested, MAX_QUEUED) : DEFAULT_QUEUED;
-  const queue: AutomationEvent[] = [];
-  let dropped = 0;
-  let ended = false;
-  return {
-    push(event: AutomationEvent): void {
-      if (ended) return;
-      if (queue.length >= maxQueued) {
-        // Everything not delivered: the queued events and this one.
-        dropped += queue.length + 1;
-        ended = true;
-        queue.length = 0;
-        deliver({ kind: "overflow", dropped });
-        end();
-        return;
-      }
-      queue.push(event);
-    },
-    drain(): void {
-      while (!ended && queue.length > 0) deliver(queue.shift() as AutomationEvent);
-    },
-    get size(): number {
-      return queue.length;
-    },
-    get ended(): boolean {
-      return ended;
-    },
-  };
-}
-
 /**
  * A request id: "<epoch>.<client>:<seq>". epoch is the desktop process's AutomationPort.epoch (32 hex), client is the
  * caller's namespace (P3-S: host-<hostGeneration>), seq a non-negative integer that grows per client.
@@ -996,6 +960,7 @@ export class DispatchExpiredError extends Error {
   }
 }
 
+export { createBoundedQueue } from "./AutomationEventQueue.ts";
 export {
   cancelRelayRequest,
   deadlineClock,

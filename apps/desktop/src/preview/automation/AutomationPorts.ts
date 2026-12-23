@@ -24,9 +24,11 @@ import { admitLeaseCall, AUTOMATION_PORT_VERSION, CDP_ALLOWED_EVENTS, createBoun
 import { MAX_AGENT_TABS, MAX_AGENT_TABS_PER_THREAD, runtimeTabIdFor, type AgentTabRenderer, type AutomationCdpSession, type AutomationTabSource } from "./AutomationPortsContract.ts";
 import { createLogCollectors, LOG_TIMESTAMP_THRESHOLD_MS } from "./AutomationPortLogs.ts";
 import type { AgentTab } from "./AutomationAgentTab.ts";
+import { createAgentTabLookups } from "./AutomationAgentTabLookups.ts";
 import { createAgentTabSleep } from "./AutomationAgentTabSleep.ts";
 import { createPersonTabs } from "./AutomationPersonTabs.ts";
 import { EffectRefusedError } from "./AutomationRoutes.ts";
+import { pageFavicon } from "./AutomationTabFavicon.ts";
 import { createAgentActivityTracker, finalizeAgentTabOpen } from "./AutomationTabReadiness.ts";
 import { importLocalStorageInIsolatedWorld, type LocalStorageImportInput } from "./localStorageImport.ts";
 import { dispatchVirtualClipboardPaste, type VirtualClipboardPasteInput } from "./virtualClipboardPaste.ts";
@@ -948,17 +950,7 @@ export function createAutomationPorts(deps: {
       readTabFavicon(ref: AgentTabRef) {
         if (disposed || ref.threadId !== threadKey || agentTabs.get(ref.tabId)?.threadKey !== threadKey || !held(ref)()) return null;
         const state = deps.tabs.state(ref.tabId);
-        const fav = state?.favicon;
-        if (!state || !fav || !fav.dataUrl.startsWith("data:image/png;base64,") || fav.dataUrl.length > 12_288) return null;
-        const currentUrl = state.navStatus.kind === "Success" || state.navStatus.kind === "Loading" ? state.navStatus.url : "";
-        let currentOrigin: string | null = null;
-        try {
-          const parsed = new URL(currentUrl);
-          currentOrigin = parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.origin : null;
-        } catch {
-          currentOrigin = null;
-        }
-        return currentOrigin !== null && fav.pageUrl === currentOrigin ? { origin: currentOrigin, dataUrl: fav.dataUrl } : null;
+        return state ? pageFavicon(state) : null;
       },
       dispose() {
         if (disposed) return;
@@ -978,13 +970,7 @@ export function createAutomationPorts(deps: {
   return {
     epoch,
     portFor,
-    isAgentTab: (runtimeTabId: string): boolean => { const t = agentTabs.get(runtimeTabId); return t !== undefined && !t.closed; },
-    agentThreadKey: (runtimeTabId: string): string | null => { const t = agentTabs.get(runtimeTabId); return t !== undefined && !t.closed ? t.threadKey : null; },
-    /** A tab the person opened and the agent claimed; and a popup the person had open under one. Both keep the person's own habits. */
-    isClaimedPersonTab: (runtimeTabId: string): boolean => agentTabs.get(runtimeTabId)?.claim !== undefined,
-    isPrivatePopup: personTabs.isPrivatePopup,
-    /** For an agent's page helper, asked when it starts: whether the agent that held the tab then still does. Never, without a record. */
-    holder: (runtimeTabId: string): (() => boolean) => { const t = agentTabs.get(runtimeTabId); return () => t !== undefined && agentTabs.get(runtimeTabId) === t; },
+    ...createAgentTabLookups(agentTabs), isPrivatePopup: personTabs.isPrivatePopup,
     /** An agent tab that must not hibernate now; the guest of a tab that may is about to close (AutomationAgentTabSleep.ts). */
     keepAgentTabAwake: (runtimeTabId: string): boolean => sleep.keepAwake(runtimeTabId),
     noteAgentTabSleeping: (runtimeTabId: string): void => sleep.noteSleeping(runtimeTabId),
@@ -994,8 +980,6 @@ export function createAutomationPorts(deps: {
     posterSecretGuard: (runtimeTabId: string): { readonly fenced: boolean; readonly filledSecrets: ReadonlyArray<string> } =>
       ({ fenced: fence.hasTabFence(runtimeTabId), filledSecrets: fence.allFilledSecrets() }),
     onFilledSecretsChanged: (listener: () => void): (() => void) => fence.onSecretsChanged(listener),
-    authorizedLoopbackOrigin: (runtimeTabId: string): string | null => { const t = agentTabs.get(runtimeTabId); return t !== undefined && !t.closed ? t.authorizedLoopbackOrigin : null; },
-    isExplicitAgentLoopbackNav: (runtimeTabId: string, targetUrl: string): boolean => { const t = agentTabs.get(runtimeTabId); return Boolean(t && !t.closed && t.inFlightAgentNavOrigin !== null && canonicalLoopbackOrigin(targetUrl) === t.inFlightAgentNavOrigin); },
     /** App quit: stop following tab state; every port answers disconnected and waiting opens settle. */
     destroy(): void {
       destroyed = true;
