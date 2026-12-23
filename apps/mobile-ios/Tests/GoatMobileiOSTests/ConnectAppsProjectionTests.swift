@@ -95,7 +95,7 @@ final class ConnectAppsProjectionTests: XCTestCase {
 
     func testAnAppWithoutASignInHereOffersNone() throws {
         for state in ["needs_auth", "installing"] {
-            try check(F.connector("apple-apps", state: state, health: "needs_auth", oauth: false), .notConnected, .details, .finishOnComputer)
+            try check(F.connector("own-server", state: state, health: "needs_auth", oauth: false), .notConnected, .details, .finishOnComputer)
         }
     }
 
@@ -110,7 +110,9 @@ final class ConnectAppsProjectionTests: XCTestCase {
         let projection = ConnectAppsProjection.make(ConnectAppsInput(builtIns: F.builtIns(), catalog: SettingsConnectorCatalog(entries: F.entries)))
         XCTAssertEqual(projection.apps.count, 17)
         for app in projection.apps where !app.isChannel {
-            XCTAssertEqual(app.action, .addOnComputer, app.name)
+            let closed = ["figma", "apple-apps"].contains(app.id)
+            XCTAssertEqual(app.action, closed ? .details : .addOnComputer, app.name)
+            XCTAssertEqual(app.isUnavailable, closed, app.name)
             XCTAssertEqual(app.state, .notConnected, app.name)
         }
         XCTAssertEqual(projection.apps.first { $0.brandID == "github" }?.action, .openSourceControl)
@@ -118,10 +120,13 @@ final class ConnectAppsProjectionTests: XCTestCase {
     }
 
     func testAPhoneThatMayAddAppsInstallsThemExceptMacOnes() throws {
-        let projection = ConnectAppsProjection.make(ConnectAppsInput(catalog: SettingsConnectorCatalog(entries: F.entries, phoneCanInstall: true)))
+        let projection = ConnectAppsProjection.make(ConnectAppsInput(catalog: SettingsConnectorCatalog(
+            entries: F.entries + [F.entry("mac-notes", "Mac Notes", auth: "local_stdio", oauth: false, mac: true)], phoneCanInstall: true
+        )))
         XCTAssertEqual(projection.apps.first { $0.id == "notion" }?.action, .install)
         XCTAssertEqual(projection.apps.first { $0.id == "gmail" }?.action, .install)
-        XCTAssertEqual(projection.apps.first { $0.id == "apple-apps" }?.action, .addOnComputer)
+        XCTAssertEqual(projection.apps.first { $0.id == "mac-notes" }?.action, .addOnComputer)
+        XCTAssertEqual(projection.apps.first { $0.id == "apple-apps" }?.action, .details)
     }
 
     func testAChannelWithoutItsPageOffersNoButtonToIt() {

@@ -84,6 +84,13 @@ struct ConnectAppsActionButton: View {
             }
             .foregroundStyle(palette.foregroundMuted.color)
             .fixedSize()
+        case _ where app.isUnavailable:
+            Text(title)
+                .goatScaledFont(size: 13, weight: .medium)
+                .foregroundStyle(palette.foregroundMuted.color)
+                .multilineTextAlignment(.trailing)
+                .lineLimit(2)
+                .frame(maxWidth: 110, alignment: .trailing)
         default:
             Button(action: onAct) {
                 HStack(spacing: 6) {

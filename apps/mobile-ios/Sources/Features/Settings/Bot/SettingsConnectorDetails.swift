@@ -361,7 +361,7 @@ struct SettingsConnectorItem: View {
                 }
 
                 if connector.oauthSupported {
-                    if model.canStartOAuth {
+                    if model.canSignIn(connector.id) {
                         Button {
                             Task { await model.perform(.startOAuth(server: connector.id, mobileScheme: model.callbackScheme)) }
                         } label: {
