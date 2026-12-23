@@ -144,7 +144,8 @@ pub struct OfferRequest<'a> {
 /// The request as the device shows it to the person. Every field must equal the signed one.
 #[derive(Debug, Clone, Copy)]
 pub struct Expected<'a> {
-    /// The node id pinned for this machine.
+    /// The node id this device knows for the machine from its own pairing with it. Never take it from a machine in
+    /// between, a machine list or the offer: whoever supplies this id can read the value.
     pub host_id: &'a str,
     pub thread_id: &'a str,
     pub request_id: &'a str,

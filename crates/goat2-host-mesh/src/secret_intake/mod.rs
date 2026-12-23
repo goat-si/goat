@@ -25,6 +25,9 @@ pub use keys::{HostKeys, IntakeKeys};
 
 /// Devices that may hold an open offer for one request at the same time.
 const MAX_OFFERS_PER_REQUEST: usize = 16;
+/// Of these, for phones that one linked machine vouches for. It names them itself, so it must not be able to fill
+/// the places of this machine's own phones.
+const MAX_OFFERS_PER_NODE: usize = 4;
 
 /// Why a sealed answer was refused. The text is fixed and never quotes input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -160,7 +163,10 @@ impl SecretIntake {
         {
             return Ok(wire::offer(&open.offer, request));
         }
-        if slots.len() >= MAX_OFFERS_PER_REQUEST && !slots.contains_key(&slot) {
+        let from_node = slots.keys().filter(|open| open.node == slot.node).count();
+        let full = slots.len() >= MAX_OFFERS_PER_REQUEST
+            || (slot.node.is_some() && from_node >= MAX_OFFERS_PER_NODE);
+        if full && !slots.contains_key(&slot) {
             return Err(IntakeError::TooManyOffers);
         }
         let (key, offer) = secret_seal::issue_offer(

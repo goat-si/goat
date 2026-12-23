@@ -179,3 +179,15 @@ fn local_answers_are_marked_per_thread() {
     assert_eq!(ledger.is_local("req_1", "thr_1"), Ok(true));
     assert_eq!(ledger.is_local("req_1", "thr_2"), Ok(false));
 }
+
+#[cfg(unix)]
+#[test]
+fn a_data_folder_may_be_reached_through_a_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let (real, link) = (dir.path().join("real"), dir.path().join("link"));
+    std::fs::create_dir(&real).unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    burn(&BurnLedger::open(&link).unwrap(), "req_1").unwrap();
+    let same = BurnLedger::open(&real).unwrap();
+    assert_eq!(burn(&same, "req_1"), Err(IntakeError::AlreadyUsed));
+}

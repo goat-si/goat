@@ -434,23 +434,31 @@ fn a_revoke_ends_open_offers_of_that_source_only() {
 }
 
 #[test]
-fn a_request_has_a_limited_number_of_offers() {
+fn one_linked_machine_cannot_take_every_offer() {
     let dir = tempfile::tempdir().unwrap();
     let host = intake(dir.path());
     let ids = ids("thr_1", "req_1");
     let key = sign_pub(&person(9));
-    let open = |device: &str| {
+    let open = |node: &str, device: &str| {
         let peer = Ingress::Peer {
-            node_id: "hub",
+            node_id: node,
             proxied_hop: 0,
             device_id: device,
             device_sign_pub: &key,
         };
         host.open(&ids.request(), &peer, NOW).map(|_| ())
     };
-    for n in 0..MAX_OFFERS_PER_REQUEST {
-        assert_eq!(open(&format!("d{n}")), Ok(()));
+    for n in 0..MAX_OFFERS_PER_NODE {
+        assert_eq!(open("hub", &format!("d{n}")), Ok(()));
     }
-    assert_eq!(open("one more"), Err(IntakeError::TooManyOffers));
-    assert_eq!(open("d0"), Ok(()));
+    assert_eq!(open("hub", "one more"), Err(IntakeError::TooManyOffers));
+    assert_eq!(open("hub", "d0"), Ok(()));
+    assert!(host.open(&ids.request(), &phone("phone_3"), NOW).is_ok());
+
+    let left = MAX_OFFERS_PER_REQUEST - MAX_OFFERS_PER_NODE - 1;
+    for n in 0..left {
+        assert_eq!(open(&format!("node_{n}"), "d"), Ok(()));
+    }
+    let last = host.open(&ids.request(), &phone("phone_4"), NOW);
+    assert_eq!(last.unwrap_err(), IntakeError::TooManyOffers);
 }

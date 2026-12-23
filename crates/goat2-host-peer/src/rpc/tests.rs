@@ -890,7 +890,7 @@ fn opencodex_child_link_is_closed_and_never_prints_its_key() {
 
 #[test]
 fn a_sealed_frame_names_its_device_and_no_other_frame_does() {
-    let device = json!({"id":"phone", "signPub":"key", "proxiedHop":0});
+    let device = json!({"id":"phone", "signPub":"k".repeat(43), "proxiedHop":0});
     let open = json!({"type":"open_secret_intake", "reqId":"r", "clientRequestId":"c", "threadId":"t",
             "requestId":"q"});
     let stop = json!({"type":"stop_thread", "reqId":"r", "clientRequestId":"c", "threadId":"t"});
@@ -912,6 +912,16 @@ fn a_sealed_frame_names_its_device_and_no_other_frame_does() {
     assert!(check(&open, None).is_err());
     assert_eq!(check(&stop, None), Ok(None));
     assert!(check(&stop, Some(&device)).is_err());
+    for (field, value) in [
+        ("id", String::new()),
+        ("id", "a".repeat(65)),
+        ("id", "a b".to_owned()),
+        ("signPub", "k".repeat(44)),
+    ] {
+        let mut bad = device.clone();
+        bad[field] = json!(value);
+        assert!(check(&open, Some(&bad)).is_err(), "{field}");
+    }
 
     for (field, value) in [
         ("machine", json!({"nodeId":"x", "name":"x"})),

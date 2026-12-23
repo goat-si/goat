@@ -274,8 +274,13 @@ enum OpenError {
 }
 
 fn open_connection(path: &Path) -> Result<Connection, OpenError> {
-    let dir = path.parent().ok_or(OpenError::Setting("folder"))?;
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(OpenError::Setting("path"));
+    };
     std::fs::create_dir_all(dir)?;
+    // The data folder may be reached through a link, which NOFOLLOW would refuse. The file itself may not be one.
+    let dir = &dir.canonicalize()?;
+    let path = &dir.join(name);
     create_owner_only(path)?;
     let conn = Connection::open_with_flags(
         path,
