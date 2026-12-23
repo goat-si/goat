@@ -104,6 +104,8 @@ data class ThreadUserMessageFooter(
     val intentBadge: String?,
     /** True while the message is not yet acknowledged: the time reads "Pending". */
     val pending: Boolean,
+    /** Says more than "Pending" about a message this phone still holds. */
+    val pendingLabel: String? = null,
     /** RN `PendingMessageWaitReason.tsx:124-136`: the reason the message waits, right aligned under the footer. */
     val waitReason: String? = null,
     val onRetry: (() -> Unit)? = null,
@@ -199,7 +201,7 @@ internal fun ThreadUserMessageRow(
                 Text("·", style = GoatTheme.textAppearance.text(FooterStyle), color = colors.foregroundMuted)
             }
             Text(
-                if (footer.pending) stringResource(R.string.b23t_pending) else item.timestampLabel,
+                if (footer.pending) footer.pendingLabel ?: stringResource(R.string.b23t_pending) else item.timestampLabel,
                 style = GoatTheme.textAppearance.text(FooterStyle), color = colors.foregroundMuted,
             )
             footer.onPromoteToSteer?.let { steer -> ReplyActionButton(Icons.Rounded.Bolt, stringResource(R.string.b23t_steer_now), steer) }

@@ -81,7 +81,7 @@ internal class LiveCloudAndNewTaskCalls(
     val newTaskCatalog: StateFlow<NewTaskCatalog> get() = newTaskAndHistory.newTaskCatalog
 
     suspend fun loadNewTaskModels(environmentId: String, projectId: String): CoreValueResult<NewTaskModelCatalog> =
-        newTaskAndHistory.loadNewTaskModels(environmentId)
+        newTaskAndHistory.loadNewTaskModels(environmentId, projectId)
 
     suspend fun loadNewTaskBranches(environmentId: String, projectId: String, query: String, cursor: String?): CoreValueResult<NewTaskBranchPage> =
         newTaskAndHistory.loadNewTaskBranches(environmentId, projectId, query, cursor)

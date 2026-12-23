@@ -141,6 +141,10 @@ fun NewTaskDraftScreen(
         // RN useRememberThreadProject: a registered project becomes the next New thread's default.
         if (catalog.project(ready.ref) != null) coreClient.rememberNewTaskProject(ready.ref)
     }
+    // The project's or the computer's settings may arrive, or change, while the draft is open.
+    LaunchedEffect(project?.ref, project?.defaultWorkspaceMode, catalog.environment(project?.environmentId)?.worktreesStartFromRemote) {
+        project?.let { controller.applyDefaults(requestId, it) }
+    }
     LaunchedEffect(state.pendingNotice) {
         val notice = state.pendingNotice?.takeIf { it.isReady } ?: return@LaunchedEffect
         alert = NewTaskAlert("Prompt from a link", notice.text)
@@ -608,6 +612,7 @@ private fun NoModelDraft(
                                 attachments = attachments,
                                 onRemove = { id -> if (!submitting) onRemoveAttachment(id) },
                                 onOpen = onOpenAttachment,
+                                canRemove = !submitting,
                             )
                         }
                     }

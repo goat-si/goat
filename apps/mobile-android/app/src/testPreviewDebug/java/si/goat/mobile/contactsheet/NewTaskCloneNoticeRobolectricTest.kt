@@ -20,7 +20,6 @@ import si.goat.mobile.navigation.GoatNavigationHost
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
-import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.open
 import si.goat.mobile.features.threads.detail.ThreadDraftStore
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
@@ -50,7 +49,6 @@ class NewTaskCloneNoticeRobolectricTest {
         val client = PreviewGoatCoreClient()
         val registry = GoatDestinationRegistry().apply {
             registerWorkspaceDestinations(client, ThreadDraftStore(), isPreviewDemoActive = true) { null }
-            register(GoatRouteName.AddProjectDestination) { Text("Clone destination") }
         }
         val nav = GoatNavigator(GoatNavigationState(), registry)
         activity.setContent {
@@ -66,7 +64,7 @@ class NewTaskCloneNoticeRobolectricTest {
             ui.assertShows("Prompt from a link")
             ui.assertShows("The prompt opens in a new task once the clone starts.")
             ui.click("OK")
-            ui.assertShows("Clone destination")
+            ui.assertShows("Destination folder")
             assertTrue("Expected AddProjectDestination after dismissing notice, got ${nav.topRoute}", nav.topRoute is GoatRoute.AddProjectDestination)
         } finally {
             controller.pause().stop().destroy()

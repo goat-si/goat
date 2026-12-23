@@ -743,4 +743,34 @@ describe("auto-save program guard and data: byte counting (C-Gate #1)", () => {
     assert.equal(size("data:,\u{1F600}a", 10), 5);
     assert.equal(size("data:,%zz%4", 10), 5, "a % without two hex digits is a plain character");
   });
+
+  it("keeps a bounded record of downloads refused before they started, apart from the history", () => {
+    const manager = createBrowserDownloadManager({
+      now: () => 5_000,
+      maxDownloadsPerWindow: 1,
+      isAgentOrBackground: (wc) => wc.id === 1,
+      getAgentDownloadsDir: () => "/tmp/goat2-agent-downloads",
+      pathExists: () => false,
+      mkdir: () => undefined,
+    });
+    const session = makeFakeDownloadSession();
+    manager.installOnSession(session);
+    const program = makeFakeDownloadItem({ url: "https://example.com/setup.exe", filename: "setup.exe" });
+    session.emitWillDownload(program, { id: 1 });
+    assert.equal(program.cancelCalls, 1);
+    session.emitWillDownload(makeFakeDownloadItem({ url: "blob:https://example.com/4b1c", filename: "two.csv" }), { id: 1 });
+    assert.deepEqual(
+      manager.listRefusedDownloads().map((r) => [r.filename, r.url, r.state, r.refusedReason, r.savePath, r.startedAt, r.webContentsId]),
+      [
+        ["setup.exe", "https://example.com/setup.exe", "cancelled", "program_blocked", "", 5_000, 1],
+        ["two.csv", "blob:", "cancelled", "download_limit", "", 5_000, 1],
+      ],
+    );
+    assert.deepEqual(manager.listDownloads(), [], "the person's history shows nothing that never started");
+    for (let i = 0; i < 100; i += 1) session.emitWillDownload(makeFakeDownloadItem({ url: "https://example.com/x", filename: i + ".csv" }), { id: 1 });
+    assert.equal(manager.listRefusedDownloads().length, 64);
+    assert.equal(manager.listRefusedDownloads().at(-1)?.filename, "99.csv");
+    manager.dispose();
+    assert.deepEqual(manager.listRefusedDownloads(), []);
+  });
 });

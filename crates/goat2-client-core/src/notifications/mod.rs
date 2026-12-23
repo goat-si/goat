@@ -16,7 +16,9 @@ mod privacy;
 mod push_normalizer;
 mod push_url;
 mod registry;
+pub mod replay_ledger;
 mod router;
+pub mod sealed_push;
 
 #[cfg(test)]
 mod tests;

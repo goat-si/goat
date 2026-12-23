@@ -661,7 +661,7 @@ class Beta22ToolsMediaTextSizeTablesTest {
 
     @Composable
     private fun Feed(rows: List<ThreadFeedRow>) = ThreadFeedList(
-        rows = rows, presentation = ThreadContentPresentation.Ready, listState = rememberLazyListState(),
+        rows = rows, presentation = ThreadContentPresentation.Ready(), listState = rememberLazyListState(),
         streamingState = mutableStateOf(""), hasFloatingChips = false,
         actions = ThreadFeedActions(
             onToggleRunFold = {}, onToggleWorkGroup = {}, onToggleWorkRow = { _, _ -> }, onCopy = {}, onRetryLoad = null,

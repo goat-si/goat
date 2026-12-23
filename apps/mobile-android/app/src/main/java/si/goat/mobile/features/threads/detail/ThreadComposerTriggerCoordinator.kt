@@ -189,10 +189,8 @@ internal class ThreadComposerTriggerCoordinator(
             emptyList()
         }
         val suggestions = if (popoverActive) filterComposerSuggestions(mergedSuggestions, trigger) else emptyList()
-        val modelHasPlan = effectiveSnapshot?.availableModels?.any { m ->
-            m.modes.any { it.equals("plan", ignoreCase = true) }
-        } == true
-        val providerOffersPlan = if (providerCatalog.hasCatalogEntry) providerCatalog.providerOffersPlan else modelHasPlan
+        // Only the provider's own word counts: a computer with Plan off refuses the change (merge_back.rs:218).
+        val providerOffersPlan = providerCatalog.providerOffersPlan
         val isLoadingTrigger = when (trigger?.trigger) {
             SuggestionTrigger.SKILL -> liveTriggerData.isLoadingSkills
             SuggestionTrigger.MENTION -> liveTriggerData.isLoadingFiles || liveTriggerData.isLoadingApps || liveTriggerData.isLoadingThreads || liveTriggerData.isLoadingSkills
@@ -207,7 +205,7 @@ internal class ThreadComposerTriggerCoordinator(
                 offersSideChat = !isSideChat,
                 offersClear = !isSideChat,
                 offersFork = !isSideChat,
-                offersPlanMode = modelHasPlan || providerOffersPlan,
+                offersPlanMode = providerOffersPlan,
                 providerOffersPlan = providerOffersPlan,
                 reservesFork = !isSideChat,
                 hasCompactableConversation = effectiveSnapshot?.items?.isNotEmpty() == true,

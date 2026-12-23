@@ -344,6 +344,7 @@
     <string name="notifications_generic_needs_attention">확인이 필요합니다</string>
     <string name="notifications_generic_turn_finished">작업이 끝났습니다</string>
     <string name="notifications_generic_turn_failed">작업이 실패했습니다</string>
+    <string name="notifications_generic_sealed">새 알림</string>
     <string name="settings_host_setting_not_saved">컴퓨터에 설정을 저장하지 못했어요.</string>
 
     <!-- Diagnostics -->

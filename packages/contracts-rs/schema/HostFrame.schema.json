@@ -27190,6 +27190,10 @@
       ],
       "type": "object"
     },
+    "PushSealKeyMaterial": {
+      "description": "A phone's root key on the wire: 32 bytes, base64url without padding. Sent once, on the paired phone's own\nend-to-end encrypted socket. Never printed by `Debug` and zeroized when dropped.",
+      "type": "string"
+    },
     "QueuedInput": {
       "description": "One queued (or held) input as it stands after `input.changed` edits.",
       "properties": {
@@ -42221,6 +42225,60 @@
         "kind",
         "threadId",
         "viaPush"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "The answer to a paired phone's push_seal_key, on its own end-to-end encrypted socket only. confirmed\nis true once the host seals with this key; pushSealKey (32 bytes, base64url) is there only while the\nphone still has to confirm it. After a disable keyEpoch is 0 and kid is empty.",
+      "properties": {
+        "accountId": {
+          "type": "string"
+        },
+        "confirmed": {
+          "type": "boolean"
+        },
+        "deviceId": {
+          "type": "string"
+        },
+        "environmentId": {
+          "type": "string"
+        },
+        "keyEpoch": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kid": {
+          "type": "string"
+        },
+        "pushSealKey": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PushSealKeyMaterial"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "push_seal_key",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "environmentId",
+        "accountId",
+        "deviceId",
+        "keyEpoch",
+        "kid",
+        "confirmed"
       ],
       "type": "object"
     },

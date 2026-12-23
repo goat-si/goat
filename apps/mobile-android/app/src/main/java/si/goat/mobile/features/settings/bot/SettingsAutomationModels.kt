@@ -48,7 +48,15 @@ enum class SettingsChannelStatus(val label: String) {
 enum class SettingsConnectorApprovalKind {
     DRAFT_TO_SEND,
     INSTALL,
+
+    /** One connector tool call that waits for a person. */
+    EXTERNAL_ACTION,
 }
+
+/** Shown where the computer did not report the fast reply settings, so changing them would erase the rest. */
+internal const val FAST_REPLIES_UNKNOWN = "This computer has not said whether fast replies are on. Change this in GOAT on the computer."
+internal const val FAST_REPLIES_DETAIL = "Quick messages may use a faster model from the same provider. The fast model is chosen in GOAT on the computer."
+internal const val BOT_ALERTS_FOOTER = "Choose which bot events from this computer alert you."
 
 /** Pure helpers for GOAT Bot settings (RN SettingsGoatBotRouteScreen.tsx:76-832). */
 object SettingsGoatBotLogic {
@@ -75,6 +83,10 @@ object SettingsGoatBotLogic {
         val allowed = snapshot.goatBot.writableEnvironmentIds ?: return true
         return environmentId in allowed
     }
+
+    /** The home computer's own answer to whether this phone may change its settings. */
+    fun canChangeAlerts(snapshot: SettingsSuiteSnapshot): Boolean =
+        currentHomeEnvironment(snapshot)?.let { it.connected && it.settingsWrite } == true
 
     /** Status summary above the Computers list (RN SettingsGoatBotRouteScreen.tsx:101-110). */
     fun homeStatusLabel(snapshot: SettingsSuiteSnapshot, busy: Boolean): String {
@@ -242,16 +254,40 @@ object SettingsConnectorsLogic {
     fun approvalTitle(approval: SettingsConnectorApproval): String = when (approval.kind) {
         SettingsConnectorApprovalKind.DRAFT_TO_SEND -> "Email Draft-to-Send approval"
         SettingsConnectorApprovalKind.INSTALL -> "Approve install: ${approval.name}"
+        SettingsConnectorApprovalKind.EXTERNAL_ACTION -> "Approve action: ${approval.name}"
     }
 
     fun approvalBadge(approval: SettingsConnectorApproval): String = when (approval.kind) {
         SettingsConnectorApprovalKind.DRAFT_TO_SEND -> "Enforced even at Full Access"
         SettingsConnectorApprovalKind.INSTALL -> "Human approval required"
+        SettingsConnectorApprovalKind.EXTERNAL_ACTION -> approval.actionClass?.label ?: "Human approval required"
     }
 
     fun approveButtonLabel(approval: SettingsConnectorApproval): String = when (approval.kind) {
         SettingsConnectorApprovalKind.DRAFT_TO_SEND -> "Approve & send"
         SettingsConnectorApprovalKind.INSTALL -> "Approve & install"
+        SettingsConnectorApprovalKind.EXTERNAL_ACTION -> "Allow once"
+    }
+
+    /** The "always" choices the computer accepts for this request. A standing grant needs an exact target. */
+    fun standingChoices(approval: SettingsConnectorApproval): List<Pair<SettingsApprovalScope, String>> = buildList {
+        if (SettingsApprovalScope.ALWAYS_FOR_TARGET in approval.allowedScopes && !approval.target.isNullOrBlank()) {
+            add(SettingsApprovalScope.ALWAYS_FOR_TARGET to "Always allow for ${approval.target}")
+        }
+        if (SettingsApprovalScope.ALWAYS_FOR_BOT in approval.allowedScopes) {
+            add(SettingsApprovalScope.ALWAYS_FOR_BOT to "Always allow for this bot")
+        }
+    }
+
+    /** Web ConnectorApprovalCard.tsx externalActionReason. */
+    fun heldReasonText(reason: String): String = when (reason) {
+        "needs_approval" -> "This tool is set to ask for your approval every time."
+        "auto_review_escalated" -> "Automatic review needs you to approve this action."
+        "external_send" -> "This action sends something outside GOAT."
+        "high_risk_one_shot" -> "This high-risk action can run only once with your approval."
+        "protected_action" ->
+            "This tool can delete data, expose secrets, run commands, change access, or send or pay outside GOAT, so it always asks first."
+        else -> "This action was held for approval ($reason)."
     }
 
     fun toolsSummary(approval: SettingsConnectorApproval): String =
@@ -266,6 +302,8 @@ object SettingsConnectorsLogic {
             if (approval.allowedDomains.isNotEmpty()) add("Domains: ${approval.allowedDomains.joinToString(", ")}")
             add(toolsSummary(approval))
         }.joinToString(" \u00b7 ")
+        SettingsConnectorApprovalKind.EXTERNAL_ACTION ->
+            listOfNotNull(approval.connectorId.ifBlank { null }, approval.target).joinToString(" \u00b7 ").ifBlank { approval.name }
     }
 }
 
@@ -317,8 +355,8 @@ private fun handleAutomationToggle(
     id: String,
     value: Boolean,
 ): M4CResult<SettingsSuiteSnapshot>? {
-    if (id == SettingsControlIds.GOAT_BOT_SESSION_ROUTING) {
-        return M4CResult.Success(snapshot.copy(goatBot = snapshot.goatBot.copy(sessionRouting = value)))
+    if (id == SettingsControlIds.GOAT_BOT_FAST_REPLIES) {
+        return M4CResult.Success(snapshot.copy(goatBot = snapshot.goatBot.copy(fastReplies = value)))
     }
     if (id.startsWith(SettingsControlIds.GOAT_BOT_MEMORY_ISOLATE_PREFIX)) {
         val botId = id.removePrefix(SettingsControlIds.GOAT_BOT_MEMORY_ISOLATE_PREFIX)
@@ -341,6 +379,11 @@ private fun handleAutomationChoose(
     id: String,
     index: Int,
 ): M4CResult<SettingsSuiteSnapshot>? {
+    if (id == SettingsControlIds.GOAT_BOT_ALERTS) {
+        val alerts = SettingsBotAlerts.entries.getOrNull(index)
+            ?: return M4CResult.Failure(M4CServiceError.ValidationFailed("Unknown alert choice."))
+        return M4CResult.Success(snapshot.copy(goatBot = snapshot.goatBot.copy(alerts = alerts)))
+    }
     if (id == SettingsControlIds.GOAT_BOT_MODEL_PICKER) {
         val choice = snapshot.goatBot.modelChoices.getOrNull(index)
             ?: return M4CResult.Failure(M4CServiceError.ValidationFailed("Unknown model choice."))
@@ -426,9 +469,31 @@ private fun handleAutomationAct(snapshot: SettingsSuiteSnapshot, id: String): M4
         val connectorId = id.removePrefix(SettingsControlIds.CONNECTOR_OAUTH_LOGIN_PREFIX)
         reconsentConnector(snapshot, connectorId)
     }
-    id.startsWith(SettingsControlIds.CONNECTOR_BOT_SELECT_PREFIX) -> M4CResult.Success(snapshot)
+    id.startsWith(SettingsControlIds.CONNECTOR_BOT_SELECT_PREFIX) ->
+        M4CResult.Success(snapshot.copy(connectorBotId = id.removePrefix(SettingsControlIds.CONNECTOR_BOT_SELECT_PREFIX)))
+    id.startsWith(SettingsControlIds.CONNECTOR_ALWAYS_TARGET_PREFIX) ->
+        dropApproval(snapshot, id.removePrefix(SettingsControlIds.CONNECTOR_ALWAYS_TARGET_PREFIX))
+    id.startsWith(SettingsControlIds.CONNECTOR_ALWAYS_BOT_PREFIX) ->
+        dropApproval(snapshot, id.removePrefix(SettingsControlIds.CONNECTOR_ALWAYS_BOT_PREFIX))
+    id.startsWith(SettingsControlIds.CONNECTOR_SIGN_OUT_PREFIX) -> {
+        val connectorId = id.removePrefix(SettingsControlIds.CONNECTOR_SIGN_OUT_PREFIX)
+        M4CResult.Success(
+            snapshot.copy(
+                connectors = snapshot.connectors.map {
+                    if (it.id == connectorId) it.copy(status = SettingsConnectorStatus.NEEDS_SIGN_IN, signedIn = false) else it
+                },
+            ),
+        )
+    }
+    id.startsWith(SettingsControlIds.CONNECTOR_GRANT_REVOKE_PREFIX) -> {
+        val key = id.removePrefix(SettingsControlIds.CONNECTOR_GRANT_REVOKE_PREFIX)
+        M4CResult.Success(snapshot.copy(connectorGrants = snapshot.connectorGrants.filterNot { it.key == key }))
+    }
     else -> null
 }
+
+private fun dropApproval(snapshot: SettingsSuiteSnapshot, approvalId: String): M4CResult<SettingsSuiteSnapshot> =
+    M4CResult.Success(snapshot.copy(connectorApprovals = snapshot.connectorApprovals.filterNot { it.id == approvalId }))
 
 private fun handleAutomationConfirmed(
     snapshot: SettingsSuiteSnapshot,

@@ -46,7 +46,7 @@ class NewThreadEntryPhoneRobolectricTest {
         ui.assertShows("What should we build")
         ui.assertShows("on Mac Studio (Office)")
         back()
-        ui.assertShows("Load older threads")
+        ui.assertShows("New thread")
         assertEquals(threadsBefore, activity.activeCoreClient.workspace.value.threads.size)
         controller.pause().stop().destroy()
     }

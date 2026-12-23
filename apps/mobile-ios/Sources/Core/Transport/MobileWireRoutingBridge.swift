@@ -605,7 +605,7 @@ enum MobileWireRoutingBridge {
     ]
     private static let fallbackRequestNoCidHeaderMethods: Set<String> = [
         "checkpoint_redo", "checkpoint_restore", "desktop_screen_attach", "find_in_thread", "history_backfill",
-        "live_view_input", "query_usage", "read_page", "subscribe_board", "unsubscribe_board",
+        "live_view_input", "push_seal_key", "query_usage", "read_page", "subscribe_board", "unsubscribe_board",
         "vcs_commits", "vcs_diff", "vcs_diff_file_contents", "vcs_patch",
     ]
     private static let fallbackRequiredMachineMethods: Set<String> = [

@@ -29,6 +29,8 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import si.goat.mobile.R
 import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.features.bots.work.BotChatApprovalCodec
+import si.goat.mobile.features.bots.work.ChatApprovalWord
 
 private val BottomPullDistance = 72.dp
 
@@ -123,8 +125,8 @@ internal fun rememberThreadRefresh(coreClient: GoatCoreClient, threadKey: String
 }
 
 /**
- * With an approval open the composer reads "Decline with feedback": sending answers the approval with the typed reason.
- * Commands and an empty draft go the usual way.
+ * With an approval open the composer reads "Decline with feedback": sending answers the approval with the typed reason, or
+ * with the word itself when that is a plain "yes" or "no", as on Web. Commands and an empty draft go the usual way.
  */
 internal fun declineApprovalWithDraft(viewModel: ThreadViewModel, controller: ThreadFeedController, filesNotice: String): Boolean {
     val draft = viewModel.uiState.value
@@ -136,7 +138,18 @@ internal fun declineApprovalWithDraft(viewModel: ThreadViewModel, controller: Th
         viewModel.showFeedback(filesNotice)
         return true
     }
-    return controller.declineWithFeedback(feedback) {
+    val decline = { controller.declineWithFeedback(feedback) {
         if (viewModel.uiState.value.draftText.trim() == feedback) viewModel.updateDraftText("")
-    }
+    } }
+    val word = BotChatApprovalCodec.classify(feedback)?.takeIf { approval.canOperateThread && approval.presentation.confirmsRequests } ?: return decline()
+    if (approval.respondingRequestId != null) return true
+    val requestId = approval.approval.requestId
+    val isStillOpen = { controller.uiState.value.let { it.approval?.requestId == requestId && !it.approvalClosed && it.respondingRequestId == null } }
+    viewModel.answerApproval(
+        shown = approval.approval,
+        isStillOpen = isStillOpen,
+        // A "no" that chat cannot deliver is still a reason to decline the same card. A "yes" never is.
+        otherwise = { word == ChatApprovalWord.DECLINE && isStillOpen() && decline() },
+    )
+    return true
 }

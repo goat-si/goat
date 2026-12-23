@@ -159,6 +159,7 @@ data class ComposerModelOption(
     val isUnavailable: Boolean = false,
     val subtitle: String? = null,
     val defaultEffort: String? = null,
+    val details: ComposerModelDetails = ComposerModelDetails(),
 ) {
     /** Stable composite key distinguishing shared slugs like `"default"` across providers. */
     val selectionKey: String get() = "${providerInstanceId.orEmpty()}::$id"

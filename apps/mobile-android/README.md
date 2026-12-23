@@ -23,12 +23,35 @@ Standalone pure Jetpack Compose + Material 3 Android client for GOAT 2 Native (M
 # Build debug APK (preview flavor)
 ./gradlew :app:assemblePreviewDebug
 
-# Build release APK (supply Play App Signing / upload keystore via env or -P properties)
+# Build release APK (supply Play App Signing / upload keystore and google-services.json via env or -P properties)
+GOAT_ANDROID_GOOGLE_SERVICES_FILE=/path/to/google-services.json \
 GOAT_ANDROID_KEYSTORE_FILE=... \
 GOAT_ANDROID_KEYSTORE_PASSWORD=... \
 GOAT_ANDROID_KEY_ALIAS=... \
 GOAT_ANDROID_KEY_PASSWORD=... \
 ./gradlew :app:assemblePreviewRelease
+```
+
+## Push notifications
+
+Push needs the `google-services.json` of the GOAT Firebase project. It is not in the repository, and Git ignores it here.
+Set `GOAT_ANDROID_GOOGLE_SERVICES_FILE` (or `-PgoatAndroidGoogleServicesFile`) to its path. A relative path starts at
+`apps/mobile-android`. The file must list the `applicationId` of the flavor you build, for example `si.goat.goat2.native` for
+`preview`.
+
+| Build | Without the file |
+|---|---|
+| Debug and tests | Builds without push. The manifest declares no messaging service. |
+| Release | Stops before compiling and says what is missing. |
+| Release with `-PgoatAllowReleaseWithoutPush=true` | Builds without push and prints a warning. |
+
+The last row is for shipping a Beta before the file exists. Nobody who installs that build gets notifications through Firebase, so
+say so in its release notes. `-PgoatEnableFirebaseMessaging=false` turns push off even when the file is there, and a release then
+needs `goatAllowReleaseWithoutPush` as well.
+
+```bash
+# Show for each flavor whether this configuration can receive push
+./gradlew -q :app:firebasePushReport
 ```
 
 ## Architecture & Cutover Contracts

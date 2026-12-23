@@ -12206,6 +12206,52 @@
       "type": "object"
     },
     {
+      "description": "A paired phone asks for the key this host seals its pushes with (capability push_seal/1), confirms it,\nor turns sealing off. Answered by the push_seal_key host frame. The host seals nothing for a key until\nthe phone names it here in knownKid; a request without one means the phone has lost its key.",
+      "properties": {
+        "accountId": {
+          "description": "The account of the push relay registration (phone_hello.push.accountId).",
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        },
+        "deviceId": {
+          "description": "The device id this phone registered at the push relay.",
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        },
+        "disable": {
+          "description": "The phone cannot open sealed pushes any more: forget its key and ring it as before.",
+          "type": "boolean"
+        },
+        "knownKid": {
+          "description": "The key id the phone holds together with its replay ledger.",
+          "maxLength": 64,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "push_seal_key",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "accountId",
+        "deviceId"
+      ],
+      "type": "object"
+    },
+    {
       "description": "Create or update an external MCP server (W4-3). Secret `env`/`headers` values are write-only,\npersisted in `FileSecretStore` only, digested in the command dedupe cache, and never stored in\n`settings.json` or echoed on `HostFrame::Settings`. This host only: its command, arguments,\nURL and secret values can hold credentials, which never cross Pen 2 (another machine's\nservers change through `patch_mcp_server`).",
       "properties": {
         "clientRequestId": {

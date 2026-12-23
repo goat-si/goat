@@ -155,6 +155,7 @@ private val ProviderApprovalDecision.inboxWireName: String
     get() = when (this) {
         ProviderApprovalDecision.ACCEPT -> "accept"
         ProviderApprovalDecision.ACCEPT_FOR_SESSION -> "acceptForSession"
+        ProviderApprovalDecision.ACCEPT_ALWAYS -> "acceptAlways"
         ProviderApprovalDecision.DECLINE -> "decline"
         ProviderApprovalDecision.CANCEL -> "cancel"
     }
@@ -162,6 +163,7 @@ private val ProviderApprovalDecision.inboxWireName: String
 private fun decisionOf(wire: String): ProviderApprovalDecision? = when (wire.trim()) {
     "accept" -> ProviderApprovalDecision.ACCEPT
     "acceptForSession", "accept_for_session" -> ProviderApprovalDecision.ACCEPT_FOR_SESSION
+    "acceptAlways", "accept_always" -> ProviderApprovalDecision.ACCEPT_ALWAYS
     "decline" -> ProviderApprovalDecision.DECLINE
     "cancel" -> ProviderApprovalDecision.CANCEL
     else -> null

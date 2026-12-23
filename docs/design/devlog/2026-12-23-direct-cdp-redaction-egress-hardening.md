@@ -79,9 +79,8 @@ Chrome extension session with file access turned off (covered by a scripted brow
 
 ## Open Gaps
 
-- `packages/secret-redaction/src/evaluateGuard.ts` mirrors the Rust guard and does not have the new rules yet.
-  The host checks every agent expression with the Rust guard before it reaches the desktop. Next step: port
-  `cookie_guard/host_access.rs` with its cases.
+- Closed: `packages/secret-redaction/src/evaluateGuard.ts` now has the rules of `cookie_guard/host_access.rs` and its cases
+  (see `2026-12-23-agent-browser-hardening.md`).
 - A WebSocket from a worker or a frame of another process is not announced, so it reaches only a loopback
   port already granted or used by a request. Inside a `data:` frame, any
   script with a URL (a `blob:` script, one named with `sourceURL`) still counts as the page's. A page that opens

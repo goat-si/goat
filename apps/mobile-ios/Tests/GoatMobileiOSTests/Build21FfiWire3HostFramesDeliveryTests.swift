@@ -3,7 +3,7 @@ import XCTest
 @testable import GoatMobileiOSCore
 
 /// Verification suite for iOS Build 21 FFI Wire 3:
-/// - R-19C Exhaustive 86-`HostFrame` router (`HostFrameRouter`, `HostFrameRouteKind`, `HostFrameDomain`)
+/// - R-19C Exhaustive 87-`HostFrame` router (`HostFrameRouter`, `HostFrameRouteKind`, `HostFrameDomain`)
 ///   tested against real `crates/goat2-contracts/tests/fixtures/host_frame/*.json` golden fixtures
 /// - U-P1-5 Previously unconsumed live HostFrames decoded against exact `goat2-contracts` wire schemas
 /// - R-19C `internal_delivery` & `gate_script` anti-spoofing / runtime-note parity
@@ -35,20 +35,20 @@ final class Build21FfiWire3HostFramesDeliveryTests: XCTestCase {
         return try String(contentsOf: url, encoding: .utf8)
     }
 
-    // MARK: - 1. R-19C Exhaustive 86-HostFrame Router Against Golden Contract Fixtures
+    // MARK: - 1. R-19C Exhaustive 87-HostFrame Router Against Golden Contract Fixtures
 
-    func testHostFrameRouterCoversAll85CanonicalWireTypesAndGoldenFixtures() throws {
+    func testHostFrameRouterCoversAll87CanonicalWireTypesAndGoldenFixtures() throws {
         let wireTypes = HostFrameRouter.knownWireTypes()
-        XCTAssertEqual(wireTypes.count, 86, "R-19C router must enumerate all 86 canonical HostFrame wire types")
-        XCTAssertEqual(Set(wireTypes).count, 86, "All 86 wire types must be unique")
-        XCTAssertEqual(HostFrameRouteKind.allCases.count, 86)
+        XCTAssertEqual(wireTypes.count, 87, "R-19C router must enumerate all 87 canonical HostFrame wire types")
+        XCTAssertEqual(Set(wireTypes).count, 87, "All 87 wire types must be unique")
+        XCTAssertEqual(HostFrameRouteKind.allCases.count, 87)
 
         // Route EVERY golden `host_frame/*.json` contract fixture on disk through `routeStrict`.
         let files = try FileManager.default.contentsOfDirectory(
             at: Self.goldenFixturesDir,
             includingPropertiesForKeys: nil
         ).filter { $0.pathExtension == "json" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
-        XCTAssertGreaterThanOrEqual(files.count, 86, "Expected golden fixtures covering all 86 HostFrame variants")
+        XCTAssertGreaterThanOrEqual(files.count, 87, "Expected golden fixtures covering all 87 HostFrame variants")
 
         var seenWireTypes = Set<String>()
         for file in files {

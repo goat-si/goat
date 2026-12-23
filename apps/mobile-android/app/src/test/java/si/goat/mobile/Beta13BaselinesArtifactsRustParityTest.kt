@@ -276,7 +276,8 @@ class Beta13BaselinesArtifactsRustParityTest {
             ]}
         """.trimIndent()
         bridge.rpcResponder = { req ->
-            if (req.method == "read_page") true to advancedJson else false to "err"
+            // The older lines, which Beta .24 fills in by itself, do not come here.
+            if (req.method == "read_page" && JSONObject(req.paramsJson).getInt("limit") != 70) true to advancedJson else false to "err"
         }
         client.runtime.outboxSync.loadThreadPage("env-mac::thr-advanced")
         val advancedSnap = client.observeThread("env-mac::thr-advanced").value!!

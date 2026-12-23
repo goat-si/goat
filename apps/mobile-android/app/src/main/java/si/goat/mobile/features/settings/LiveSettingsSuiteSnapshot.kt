@@ -171,8 +171,11 @@ internal fun LiveSettingsSuiteService.buildSnapshotImpl(): SettingsSuiteSnapshot
         memoryFactsByEnvironment = memoryCache.facts(),
         goatBot = buildGoatBotPrefs(ws, targetEnvId, hostSettings, toggles, hostToggles),
         channels = channelsHomeComputer()?.let { cachedChannelsByEnv[it.environmentId].orEmpty() } ?: cachedChannelsByEnv.values.flatten(),
-        connectors = targetEnvId?.let { cachedConnectorsByEnv[it] } ?: cachedConnectorsByEnv.values.flatten(),
-        connectorApprovals = targetEnvId?.let { cachedApprovalsByEnv[it] } ?: cachedApprovalsByEnv.values.flatten(),
+        connectors = if (targetEnvId == null) cachedConnectorsByEnv.values.flatten() else cachedConnectorsByEnv[targetEnvId].orEmpty(),
+        connectorApprovals = if (targetEnvId == null) cachedApprovalsByEnv.values.flatten() else cachedApprovalsByEnv[targetEnvId].orEmpty(),
+        connectorGrants = targetEnvId?.let { cachedConnectorGrantsByEnv[it] }.orEmpty(),
+        connectorBotId = targetEnvId?.let(::connectorBotIdImpl),
+        connectorsReachable = targetEnvId == null || !isRelayedImpl(targetEnvId),
         scheduledTasks = targetEnvId?.let { cachedTasksByEnv[it] }.orEmpty(),
         providers = buildProviders(ws, targetEnvId),
         server = run {
@@ -357,7 +360,7 @@ private fun LiveSettingsSuiteService.buildGoatBotPrefs(
     toggles: Map<String, Boolean>,
     hostToggles: Map<String, Boolean>,
 ): SettingsGoatBotPrefs {
-    val homeEnvId = chosenHomeEnvId ?: targetEnvId ?: ws.hosts.firstOrNull { it.isOnline || runtime.isConnected(it.id) }?.id ?: ws.hosts.firstOrNull()?.id
+    val homeEnvId = botPageEnvironmentImpl(targetEnvId)
     val mainBotId = resolvedMainBotId(homeEnvId)
     val rosterProfiles = homeEnvId?.let { runtime.frames.botRoster.machines.value[it]?.profiles?.values.orEmpty() }.orEmpty()
     val mainProfile = rosterProfiles.firstOrNull { it.entry.isMain } ?: rosterProfiles.firstOrNull { it.entry.id == mainBotId }
@@ -376,7 +379,7 @@ private fun LiveSettingsSuiteService.buildGoatBotPrefs(
     }
     return SettingsGoatBotPrefs(
         homeComputer = ws.hosts.firstOrNull { it.id == homeEnvId }?.name,
-        showGoatBotThreads = toggles[SettingsControlIds.GOAT_BOT_SHOW_THREADS] ?: toggles[SettingsControlIds.THREAD_SHOW_GOAT_BOT] ?: false,
+        showGoatBotThreads = toggles[SettingsControlIds.THREAD_SHOW_GOAT_BOT] ?: toggles[SettingsControlIds.GOAT_BOT_SHOW_THREADS] ?: false,
         keepMemorySeparate = cachedBotExcludeSharedMemoryByKey[botCacheKey(homeEnvId, mainBotId)] ?: toggles[SettingsControlIds.GOAT_BOT_SEPARATE_MEMORY] ?: false,
         autoWorker = hostToggles[SettingsControlIds.GOAT_BOT_AUTO_WORKER] ?: hostSettings?.optBoolean("autoWorker", false) ?: false,
         model = models.firstOrNull { it.id == activeModelId }?.label ?: activeModelId,
@@ -393,6 +396,7 @@ private fun LiveSettingsSuiteService.buildGoatBotPrefs(
             val providerId = it.providerInstanceId ?: it.provider.lowercase(Locale.US)
             SettingsModelChoice(id = "$providerId:${it.id}", label = it.label, provider = providerId, modelSlug = it.id)
         },
-        sessionRouting = cachedBotFastRoutingByKey[botCacheKey(homeEnvId, mainBotId)] ?: true,
+        fastReplies = fastRoutingImpl(homeEnvId, mainBotId)?.optBoolean("enabled", false),
+        alerts = botAlertsImpl(homeEnvId),
     )
 }

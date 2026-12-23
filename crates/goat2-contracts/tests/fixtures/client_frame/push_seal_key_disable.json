@@ -1,0 +1,7 @@
+{
+  "type": "push_seal_key",
+  "reqId": "req_2",
+  "accountId": "acct_1",
+  "deviceId": "paired-0123",
+  "disable": true
+}

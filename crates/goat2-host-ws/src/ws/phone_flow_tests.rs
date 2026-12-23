@@ -42,8 +42,14 @@ async fn reading_phone(
         })
         .collect();
     store.append(&id, events).unwrap();
-    let (mut socket, _, server, _, _) =
-        phone_socket_on(Arc::new(store), options, Client::Verified).await;
+    let (mut socket, _, server, _, _) = phone_socket_on(
+        Arc::new(store),
+        options,
+        PhoneServices::default(),
+        Arc::new(Phones::in_memory()),
+        Client::Verified,
+    )
+    .await;
     send(
         &mut socket,
         json!({"type":"subscribe_thread","subId":"s","threadId":"long","acceptBatches":true}),
