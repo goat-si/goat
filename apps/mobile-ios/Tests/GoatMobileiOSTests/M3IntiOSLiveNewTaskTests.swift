@@ -430,6 +430,8 @@ final class M3IntiOSLiveNewTaskTests: XCTestCase {
             case "create_project":
                 // Real flattened ProjectCreateResult
                 return (true, #"{"projectCreated":{"id":"proj-new","title":"fresh-app","workspaceRoot":"/Users/jun/fresh-app","pinnedAt":"2026-12-19T12:00:00Z"}}"#, nil)
+            case "forge_providers":
+                return (true, #"{"forgeProviders":[{"kind":"github","label":"GitHub","status":"available","publishAuth":{"status":"authenticated","account":"jun"}}]}"#, nil)
             default:
                 return (true, "{}", nil)
             }
@@ -441,10 +443,10 @@ final class M3IntiOSLiveNewTaskTests: XCTestCase {
         let loaded = try await pm.loadProjects()
         XCTAssertEqual(loaded.first?.isPinned, true)
 
-        // publish_repository derives expectedAccount from owner/repo and rejects missing owner
+        // publish_repository names the signed-in account, not the owner, and rejects a missing owner
         try await pm.publishRepository(environmentID: "env-mbp", cwd: "/Users/jun/fresh-app", providerID: "github", repository: "goat-si/fresh-app")
         let pubParams = decodeJSON(try XCTUnwrap(bridge.recordedRPCs.first(where: { $0.method == "publish_repository" })?.paramsJSON))
-        XCTAssertEqual(pubParams["expectedAccount"] as? String, "goat-si")
+        XCTAssertEqual(pubParams["expectedAccount"] as? String, "jun")
         do {
             try await pm.publishRepository(environmentID: "env-mbp", cwd: "/Users/jun/fresh-app", providerID: "github", repository: "fresh-app")
             XCTFail("Expected ownerless repository to fail client-side")

@@ -417,6 +417,39 @@ final class Build26GitPrsIssuesTests: XCTestCase {
         XCTAssertEqual(call.timeoutMs, 120_000)
     }
 
+    func testANewProjectIsPublishedByTheSignedInAccount() async throws {
+        let harness = try await makeHarness()
+        let answer: @Sendable (String) -> String = { auth in
+            #"{"forgeProviders":[{"kind":"github","label":"GitHub","status":"available","publishAuth":\#(auth)}]}"#
+        }
+        harness.bridge.base.rpcResponder = { method, _ in
+            (true, method == "forge_providers" ? answer(#"{"status":"authenticated","account":"jun"}"#) : "{}", nil)
+        }
+        let projects = LiveProjectsManagerClient(client: harness.client)
+        try await projects.publishRepository(
+            environmentID: Self.hubEnvID, cwd: "/Users/dev/new", providerID: "github", repository: "goat-si/new"
+        )
+        let call = try XCTUnwrap(harness.bridge.recorded.last { $0.method == "publish_repository" })
+        let sent = Self.object(call.paramsJSON)
+        XCTAssertEqual(sent["expectedAccount"] as? String, "jun", "the organisation owns the repository, the person publishes it")
+        XCTAssertEqual(sent["cwdOnlyIntent"] as? String, "project", "the host refuses a write without a thread or an intent")
+        XCTAssertEqual(call.timeoutMs, 120_000)
+
+        harness.bridge.base.rpcResponder = { method, _ in
+            (true, method == "forge_providers" ? answer(#"{"status":"unauthenticated","account":null}"#) : "{}", nil)
+        }
+        let before = harness.bridge.recorded.filter { $0.method == "publish_repository" }.count
+        do {
+            try await projects.publishRepository(
+                environmentID: Self.hubEnvID, cwd: "/Users/dev/new", providerID: "github", repository: "goat-si/new"
+            )
+            XCTFail("nobody is signed in")
+        } catch {
+            XCTAssertFalse(error.localizedDescription.isEmpty)
+        }
+        XCTAssertEqual(harness.bridge.recorded.filter { $0.method == "publish_repository" }.count, before)
+    }
+
     func testPublishWaitsForASignedInAccountAndAFullName() async throws {
         let harness = try await makeHarness()
         harness.bridge.base.rpcResponder = { method, _ in

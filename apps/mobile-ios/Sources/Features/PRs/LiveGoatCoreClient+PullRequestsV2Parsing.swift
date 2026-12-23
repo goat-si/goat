@@ -444,7 +444,8 @@ extension LiveGoatCoreClient {
                 reviewState: c["reviewState"] as? String,
                 createdAtMs: parseWireTimestampMs(c, msKey: "createdAtMs", rfcKey: "createdAt"),
                 canEdit: (c["canEdit"] as? Bool) ?? false,
-                reactions: parseReactions(c["reactions"] as? [[String: Any]])
+                reactions: parseReactions(c["reactions"] as? [[String: Any]]),
+                url: c["url"] as? String
             )
         }
         let rawThreads = (container["reviewThreads"] as? [[String: Any]])
@@ -465,7 +466,8 @@ extension LiveGoatCoreClient {
                 thread: thread,
                 starter: starter,
                 createdAtMs: createdAtMs,
-                nextCommentsCursor: t["nextCommentsCursor"] as? String
+                nextCommentsCursor: t["nextCommentsCursor"] as? String,
+                linkURLs: ((t["comments"] as? [[String: Any]]) ?? []).flatMap { [$0["url"], $0["reviewUrl"]].compactMap { $0 as? String } }
             )
         }
         let rawCommits = (container["commits"] as? [[String: Any]]) ?? []

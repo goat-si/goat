@@ -57,16 +57,16 @@ extension LiveGoatCoreClient: GoatGitRemoteClientProtocol {
         return Self.parseGitPublishAccount(LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:])
     }
 
-    static func parseGitPublishAccount(_ root: [String: Any]) -> GitPublishAccount {
+    static func parseGitPublishAccount(_ root: [String: Any], provider: String = "github") -> GitPublishAccount {
         let providers = (root["forgeProviders"] as? [[String: Any]])
             ?? ((root["forgeProviders"] as? [String: Any])?["providers"] as? [[String: Any]])
             ?? (root["providers"] as? [[String: Any]])
             ?? []
-        guard let github = providers.first(where: { $0["kind"] as? String == "github" }) else { return GitPublishAccount(login: nil) }
-        let auth = github["publishAuth"] as? [String: Any]
-        let isReady = github["status"] as? String == "available" && auth?["status"] as? String == "authenticated"
+        guard let status = providers.first(where: { $0["kind"] as? String == provider }) else { return GitPublishAccount(login: nil) }
+        let auth = status["publishAuth"] as? [String: Any]
+        let isReady = status["status"] as? String == "available" && auth?["status"] as? String == "authenticated"
         let login = (auth?["account"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-        return GitPublishAccount(login: isReady ? login : nil, detail: (auth?["detail"] as? String) ?? (github["detail"] as? String))
+        return GitPublishAccount(login: isReady ? login : nil, detail: (auth?["detail"] as? String) ?? (status["detail"] as? String))
     }
 
     public func publishThreadRepository(thread: GoatThreadRef, input: GitPublishInput) async throws -> GitPublishOutcome {

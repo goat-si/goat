@@ -2,6 +2,7 @@ import SwiftUI
 
 public struct PullRequestChecksRow: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var environmentLocale
     public let checks: [PrCheckRunItem]
     public let rollupState: PrCheckRollupState
     public let checksUrl: String?
@@ -47,6 +48,8 @@ public struct PullRequestChecksRow: View {
         }
     }
 
+    private var locale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: environmentLocale) }
+
     public var body: some View {
         let rollup = rollupVisual
         return VStack(alignment: .leading, spacing: 0) {
@@ -54,8 +57,8 @@ public struct PullRequestChecksRow: View {
                 HStack(spacing: 10) {
                     Image(systemName: rollup.symbol).font(.system(size: 15, weight: .semibold)).foregroundStyle(rollup.tint)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(rollupState.label).font(GoatTokens.Typography.rowTitle).foregroundStyle(palette.foreground.color)
-                        if !checks.isEmpty { Text("\(checks.count) check\(checks.count == 1 ? "" : "s")").font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color).goatTabularDigits() }
+                        Text(rollupState.localizedLabel(locale)).font(GoatTokens.Typography.rowTitle).foregroundStyle(palette.foreground.color)
+                        if !checks.isEmpty { Text(ForgeText.checkCount(checks.count, locale: locale)).font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color).goatTabularDigits() }
                     }
                     Spacer(minLength: 4)
                     Image(systemName: isExpanded ? "chevron.up" : "chevron.down").font(.system(size: 12, weight: .semibold)).foregroundStyle(palette.iconMuted.color)
@@ -66,7 +69,7 @@ public struct PullRequestChecksRow: View {
             if isExpanded {
                 VStack(alignment: .leading, spacing: 8) {
                     if let onFixFailingChecks {
-                        GoatSecondaryButton("Fix failing checks", systemImage: "wrench", isFullWidth: true, action: onFixFailingChecks)
+                        GoatSecondaryButton(ForgeText.fixFailingChecks.string(locale), systemImage: "wrench", isFullWidth: true, action: onFixFailingChecks)
                     }
                     ForEach(sortedChecks) { check in
                         let visual = checkVisual(for: check)
@@ -94,8 +97,8 @@ public struct PullRequestChecksRow: View {
                     if let onRerunAllChecks {
                         GoatSecondaryButton(ForgeText.rerunAll.string(), systemImage: "arrow.clockwise", isFullWidth: true, action: onRerunAllChecks)
                     }
-                    if canApproveWorkflows { GoatPrimaryButton("Approve workflows", systemImage: "checkmark.shield", isFullWidth: true, action: onApproveWorkflows) }
-                    if let checksUrl, let url = URL(string: checksUrl) { GoatSecondaryButton("Open checks on \(providerName)", systemImage: "arrow.up.right", isFullWidth: true) { onOpenChecks(url) } }
+                    if canApproveWorkflows { GoatPrimaryButton(ForgeText.approveWorkflows.string(locale), systemImage: "checkmark.shield", isFullWidth: true, action: onApproveWorkflows) }
+                    if let checksUrl, let url = URL(string: checksUrl) { GoatSecondaryButton(ForgeText.openChecksOn.format(locale, providerName), systemImage: "arrow.up.right", isFullWidth: true) { onOpenChecks(url) } }
                 }
                 .padding(.horizontal, GoatTokens.Layout.cardPadding).padding(.bottom, GoatTokens.Layout.cardPadding)
             }

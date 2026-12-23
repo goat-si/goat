@@ -22,32 +22,35 @@ public enum PullRequestNumberFormatting {
     }
 
     public static func stackLayerDetail(number: Int, position: Int, total: Int) -> String {
-        "#\(number) \u{00B7} \(position) of \(total)"
+        "#\(number) \u{00B7} \(stackPositionSummary(position: position, total: total))"
     }
 
     public static func stackPositionSummary(position: Int, total: Int) -> String {
-        "\(position) of \(total)"
+        ForgeText.stackPosition.format(GoatL10n.activeLocale, "\(position)", "\(total)")
     }
 
-    public static func stackLayerStatusLabel(state: PrState, isDraft: Bool) -> String {
+    public static func stackLayerStatusLabel(
+        state: PrState,
+        isDraft: Bool,
+        locale: Locale = GoatL10n.activeLocale
+    ) -> String {
         switch state {
-        case .merged: return "Merged"
-        case .closed: return "Closed"
-        case .draft: return "Draft"
-        case .open: return isDraft ? "Draft" : "Open"
+        case .merged: return ForgeText.statusMerged.string(locale)
+        case .closed: return ForgeText.statusClosed.string(locale)
+        case .draft: return ForgeText.statusDraft.string(locale)
+        case .open: return (isDraft ? ForgeText.statusDraft : .statusOpen).string(locale)
         }
     }
 
     /// Combined VoiceOver label for the Stack card header button (RN `PullRequestStackCard.tsx:46-52`).
     public static func stackHeaderAccessibilityLabel(position: Int, total: Int, isFresh: Bool) -> String {
-        isFresh
-            ? "Stack, \(position) of \(total)"
-            : "Stack, \(position) of \(total), showing saved stack"
+        let label = "\(ForgeText.stackTitle.string()), \(stackPositionSummary(position: position, total: total))"
+        return isFresh ? label : "\(label), \(ForgeText.stackSaved.string())"
     }
 
     /// VoiceOver state value for the Stack card header disclosure button (P18C-04, RN `accessibilityState.expanded`).
     public static func stackHeaderAccessibilityValue(isExpanded: Bool) -> String {
-        isExpanded ? "Expanded" : "Collapsed"
+        isExpanded ? ForgeText.expanded.string() : ForgeText.collapsed.string()
     }
 
     /// Combined VoiceOver label for each expanded Stack card layer row (RN `PullRequestStackCard.tsx:61-72`),
@@ -64,7 +67,7 @@ public enum PullRequestNumberFormatting {
     ) -> String {
         let primary = stackLayerPrimaryTitle(title: title, headBranch: headBranch)
         let detail = stackLayerDetail(number: number, position: position, total: total)
-        let trailing = isCurrent ? "Current" : stackLayerStatusLabel(state: state, isDraft: isDraft)
+        let trailing = isCurrent ? ForgeText.current.string() : stackLayerStatusLabel(state: state, isDraft: isDraft)
         return "\(primary), \(detail), \(trailing)"
     }
 
@@ -94,12 +97,12 @@ public struct PullRequestMergeButtonPresentation: Sendable, Equatable {
         stackCount: Int
     ) -> PullRequestMergeButtonPresentation {
         if mergeability == .conflicting {
-            return .init(title: "Resolve conflicts to merge", systemImage: "exclamationmark.triangle")
+            return .init(title: ForgeText.resolveToMerge.string(), systemImage: "exclamationmark.triangle")
         }
         if let autoMergeMethod {
-            return .init(title: "Auto-merge pending (\(autoMergeMethod.rawValue))", systemImage: "clock")
+            return .init(title: ForgeText.autoMergePending.format(GoatL10n.activeLocale, autoMergeMethod.rawValue), systemImage: "clock")
         }
-        let label = stackCount > 1 ? "\(method.rawValue) stack (\(stackCount))" : "Merge (\(method.rawValue))"
+        let label = stackCount > 1 ? ForgeText.mergeStackWith.format(GoatL10n.activeLocale, method.rawValue, "\(stackCount)") : ForgeText.mergeWith.format(GoatL10n.activeLocale, method.rawValue)
         return .init(title: label, systemImage: "arrow.triangle.merge")
     }
 }

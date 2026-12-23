@@ -6,6 +6,7 @@ public struct ForgeIssuesListView: View {
     @Environment(\.locale) private var locale
     @Environment(\.dismiss) private var dismiss
 
+    @Environment(GoatNavigator.self) private var navigator: GoatNavigator?
     @State private var viewModel: ForgeIssuesListViewModel
     @State private var selectedIssue: ForgeIssueListItem?
     @State private var showCreateSheet = false
@@ -115,7 +116,12 @@ public struct ForgeIssuesListView: View {
                         cwd: project.workspaceRoot,
                         issueRef: item.ref,
                         client: viewModel.client,
-                        onMutated: { Task { await viewModel.load(reset: true) } }
+                        onMutated: { Task { await viewModel.load(reset: true) } },
+                        onOpenPullRequest: navigator?.canOpen(.pullRequest) == true ? { route in
+                            // The pull request opens under this sheet, so the sheet has to go first.
+                            dismiss()
+                            navigator?.navigate(route)
+                        } : nil
                     )
                 }
             }

@@ -9,16 +9,22 @@ public struct ForgeIssueDetailView: View {
     @State private var viewModel: ForgeIssueDetailViewModel
     @State private var showCloseConfirmation = false
     @State private var showEditSheet = false
+    @State private var linkedIssue: ForgeIssueLink?
     private let onMutated: (() -> Void)?
+    private let onOpenPullRequest: ((GoatRoute) -> Void)?
 
+    /// onOpenPullRequest closes the sheet the issue is in and then opens the pull request. Without it, pull request links
+    /// open in the browser.
     public init(
         environmentID: String,
         cwd: String,
         issueRef: ForgeIssueRef,
         threadID: String? = nil,
         client: any ForgeIssuesClientProtocol,
-        onMutated: (() -> Void)? = nil
+        onMutated: (() -> Void)? = nil,
+        onOpenPullRequest: ((GoatRoute) -> Void)? = nil
     ) {
+        self.onOpenPullRequest = onOpenPullRequest
         self._viewModel = State(initialValue: ForgeIssueDetailViewModel(
             environmentID: environmentID,
             cwd: cwd,
@@ -123,9 +129,28 @@ public struct ForgeIssueDetailView: View {
         .sheet(isPresented: $showEditSheet) {
             ForgeIssueEditSheet(viewModel: viewModel, locale: effectiveLocale) { onMutated?() }
         }
+        .navigationDestination(item: $linkedIssue) { link in
+            ForgeIssueDetailView(
+                environmentID: link.environmentID, cwd: link.cwd, issueRef: link.ref, client: viewModel.client,
+                onMutated: onMutated, onOpenPullRequest: onOpenPullRequest
+            )
+        }
         .task(id: viewModel.issueRef.storageKey) {
             await viewModel.loadAll()
         }
+    }
+
+    private func openLink(_ url: URL) -> Bool {
+        switch viewModel.linkContext.destination(for: url) {
+        case .pullRequest(let route):
+            guard let onOpenPullRequest else { return false }
+            onOpenPullRequest(route)
+        case .issue(let link):
+            linkedIssue = link
+        case nil:
+            return false
+        }
+        return true
     }
 
     private func headerCard(_ detail: ForgeIssueDetail) -> some View {
@@ -192,6 +217,7 @@ public struct ForgeIssueDetailView: View {
                     isMutedProse: false,
                     insideBorderedSurface: true
                 )
+                .interceptsLinks(openLink)
             }
 
             if detail.bodyTruncated {
@@ -253,6 +279,7 @@ public struct ForgeIssueDetailView: View {
                                 isMutedProse: false,
                                 insideBorderedSurface: true
                             )
+                            .interceptsLinks(openLink)
                             if comment.truncated {
                                 HStack(spacing: 8) {
                                     Text(ForgeIssuesL10n.truncatedBodyNotice(locale: effectiveLocale))

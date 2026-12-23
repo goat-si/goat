@@ -474,6 +474,12 @@ public final class ForgeIssueDetailViewModel {
         }
     }
 
+    var linkContext: ForgeLinkContext {
+        let projects = client.availableIssueProjects()
+        let current = projects.first { $0.environmentId == environmentID && $0.workspaceRoot == cwd }
+        return ForgeLinkContext(environmentID: environmentID, projectID: current?.projectId, host: issueRef.host, projects: projects)
+    }
+
     /// The host replaces the whole set and takes at most 30 names, so saving more would drop the rest.
     public var hasTooMuchMetadata: Bool {
         guard let detail else { return false }

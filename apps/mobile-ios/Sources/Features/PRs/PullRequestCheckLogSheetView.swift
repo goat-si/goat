@@ -2,6 +2,7 @@ import SwiftUI
 
 struct PullRequestCheckLogSheetView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var environmentLocale
     @Environment(\.dismiss) private var dismiss
 
     let target: GoatPullRequestTarget
@@ -14,14 +15,16 @@ struct PullRequestCheckLogSheetView: View {
     @State private var result: PullRequestCheckLogResult?
     @State private var errorMessage: String?
 
+    private var locale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: environmentLocale) }
+
     var body: some View {
         NavigationStack {
             Group {
                 if isLoading && result == nil {
-                    GoatLoadingSkeletonView(label: "Loading check log…", rowCount: 4)
+                    GoatLoadingSkeletonView(label: ForgeText.logLoading.string(locale), rowCount: 4)
                 } else if let errorMessage, result == nil {
                     GoatErrorStateView(
-                        title: "Couldn't load check log",
+                        title: ForgeText.logFailed.string(locale),
                         message: errorMessage,
                         onRetry: { Task { await load() } }
                     )
@@ -43,12 +46,12 @@ struct PullRequestCheckLogSheetView: View {
                                     .background(palette.groupedCard.color)
                                     .clipShape(RoundedRectangle(cornerRadius: GoatTokens.Radius.card, style: .continuous))
                             } else {
-                                Text("No log output returned for this check run.")
+                                Text(ForgeText.logEmpty.string(locale))
                                     .font(GoatTokens.Typography.body)
                                     .foregroundStyle(palette.foregroundMuted.color)
                             }
                             if let raw = check.detailsURL, let url = URL(string: raw) {
-                                GoatSecondaryButton("Open on \(providerName)", systemImage: "arrow.up.right", isFullWidth: true) {
+                                GoatSecondaryButton(ForgeText.openOn.format(locale, providerName), systemImage: "arrow.up.right", isFullWidth: true) {
                                     onOpenExternal(url)
                                 }
                             }
@@ -65,7 +68,7 @@ struct PullRequestCheckLogSheetView: View {
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") { dismiss() }
+                    Button(GoatL10n.string(.actionDone, locale: locale)) { dismiss() }
                         .foregroundStyle(palette.foreground.color)
                 }
             }
@@ -80,7 +83,7 @@ struct PullRequestCheckLogSheetView: View {
 
     private func load() async {
         guard let url = check.detailsURL, !url.isEmpty else {
-            errorMessage = "This check run does not provide a log URL."
+            errorMessage = ForgeText.logNoURL.string(locale)
             return
         }
         isLoading = true
@@ -91,7 +94,7 @@ struct PullRequestCheckLogSheetView: View {
         } catch {
             let raw = ((error as? any LocalizedError)?.errorDescription ?? error.localizedDescription)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            errorMessage = raw.isEmpty ? "Couldn't load the check log." : raw
+            errorMessage = raw.isEmpty ? ForgeText.logFailed.string(locale) : raw
         }
     }
 }

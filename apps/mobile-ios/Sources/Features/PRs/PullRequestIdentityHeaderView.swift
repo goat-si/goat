@@ -4,11 +4,14 @@ import SwiftUI
 /// Rendered above the Overview / Guide / Activity segmented control across all three tabs.
 public struct PullRequestIdentityHeaderView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var environmentLocale
     public let viewModel: PullRequestDetailViewModel
 
     public init(viewModel: PullRequestDetailViewModel) {
         self.viewModel = viewModel
     }
+
+    private var locale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: environmentLocale) }
 
     public var body: some View {
         if let detail = viewModel.detail {
@@ -22,7 +25,7 @@ public struct PullRequestIdentityHeaderView: View {
                         deletions: entry.deletions,
                         compact: true
                     )
-                    Text(entry.changedFiles == 1 ? "1 file" : "\(entry.changedFiles) files")
+                    Text(ForgeText.fileCount(entry.changedFiles, locale: locale))
                         .font(GoatTokens.Typography.caption)
                         .foregroundStyle(palette.foregroundMuted.color)
                         .goatTabularDigits()
@@ -40,7 +43,7 @@ public struct PullRequestIdentityHeaderView: View {
                         avatarUrl: entry.author?.avatarUrl,
                         size: 20
                     )
-                    Text(entry.author?.login ?? "Unknown author")
+                    Text(entry.author?.login ?? ForgeText.unknownAuthor.string(locale))
                         .font(GoatTokens.Typography.caption)
                         .foregroundStyle(palette.foreground.color)
                         .lineLimit(1)
@@ -54,12 +57,12 @@ public struct PullRequestIdentityHeaderView: View {
                 }
 
                 HStack(spacing: 6) {
-                    branchCopyButton(branch: entry.baseBranch, roleLabel: "base branch")
+                    branchCopyButton(branch: entry.baseBranch, copyLabel: .copyBaseBranch)
                     Image(systemName: "arrow.left")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(palette.iconMuted.color)
                         .accessibilityHidden(true)
-                    branchCopyButton(branch: entry.headBranch, roleLabel: "head branch")
+                    branchCopyButton(branch: entry.headBranch, copyLabel: .copyHeadBranch)
                 }
             }
             .padding(GoatTokens.Layout.cardPadding)
@@ -68,10 +71,10 @@ public struct PullRequestIdentityHeaderView: View {
         }
     }
 
-    private func branchCopyButton(branch: String, roleLabel: String) -> some View {
+    private func branchCopyButton(branch: String, copyLabel: ForgeText) -> some View {
         Button {
             PullRequestClipboardHelper.copy(branch)
-            viewModel.showFeedback("Copied branch \(branch).", isError: false)
+            viewModel.showFeedback(ForgeText.branchCopied.format(locale, branch), isError: false)
         } label: {
             HStack(spacing: 4) {
                 Text(branch)
@@ -90,7 +93,7 @@ public struct PullRequestIdentityHeaderView: View {
             .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Copy \(roleLabel) \(branch)")
+        .accessibilityLabel(copyLabel.format(locale, branch))
     }
 
     @ViewBuilder
@@ -105,7 +108,7 @@ public struct PullRequestIdentityHeaderView: View {
                 mergeability: entry.mergeability,
                 size: 14
             )
-            Text(isDraft && isOpen ? "Draft" : entry.state.rawValue)
+            Text(PullRequestNumberFormatting.stackLayerStatusLabel(state: entry.state, isDraft: entry.isDraft, locale: locale))
                 .goatFont(.badge)
                 .foregroundStyle(badgeColors.foreground.color)
             if canWrite {
@@ -125,35 +128,35 @@ public struct PullRequestIdentityHeaderView: View {
                     Button {
                         Task { await viewModel.runAction(.ready) }
                     } label: {
-                        Label("Ready for review", systemImage: "checkmark.circle")
+                        Label(ForgeText.markReady.string(locale), systemImage: "checkmark.circle")
                     }
                 }
                 if isOpen && !isDraft {
                     Button {
                         Task { await viewModel.runAction(.draft) }
                     } label: {
-                        Label("Convert to draft", systemImage: "doc.badge.ellipsis")
+                        Label(ForgeText.convertToDraft.string(locale), systemImage: "doc.badge.ellipsis")
                     }
                 }
                 if isOpen {
                     Button(role: .destructive) {
                         viewModel.requestConfirmation(for: .close)
                     } label: {
-                        Label("Close", systemImage: "xmark.circle")
+                        Label(GoatL10n.string(.actionClose, locale: locale), systemImage: "xmark.circle")
                     }
                 }
                 if entry.state == .closed {
                     Button {
                         viewModel.requestConfirmation(for: .reopen)
                     } label: {
-                        Label("Reopen", systemImage: "arrow.uturn.left.circle")
+                        Label(ForgeText.reopen.string(locale), systemImage: "arrow.uturn.left.circle")
                     }
                 }
                 if entry.state == .merged {
                     Button(role: .destructive) {
                         viewModel.requestConfirmation(for: .revert)
                     } label: {
-                        Label("Revert", systemImage: "arrow.uturn.backward")
+                        Label(ForgeText.revert.string(locale), systemImage: "arrow.uturn.backward")
                     }
                 }
             } label: {
@@ -244,20 +247,23 @@ enum PullRequestThreadNavigationHelper {
 }
 
 /// Shared RN thread-chooser submenu items (`pullRequestAgentTasks.ts:20-48`):
-/// optional "Start a new thread", active threads, and a "Settled threads" submenu.
+/// optional ForgeText.startThread.string(locale), active threads, and a ForgeText.settledThreads.string(locale) submenu.
 struct PullRequestAgentThreadMenuContent: View {
+    @Environment(\.locale) private var environmentLocale
     let threads: [PullRequestLinkedThread]
     let allowArchived: Bool
     let canStartNew: Bool
     let onStartNew: () -> Void
     let onSelectThread: (PullRequestLinkedThread) -> Void
 
+    private var locale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: environmentLocale) }
+
     var body: some View {
         let active = threads.filter { !$0.isSettled }
         let settled = threads.filter(\.isSettled)
         if canStartNew {
             Button(action: onStartNew) {
-                Label("Start a new thread", systemImage: "plus")
+                Label(ForgeText.startThread.string(locale), systemImage: "plus")
             }
         }
         ForEach(active) { thread in
@@ -275,7 +281,7 @@ struct PullRequestAgentThreadMenuContent: View {
                     .disabled(!allowArchived && thread.isArchived)
                 }
             } label: {
-                Label("Settled threads", systemImage: "checkmark.circle")
+                Label(ForgeText.settledThreads.string(locale), systemImage: "checkmark.circle")
             }
         }
     }
