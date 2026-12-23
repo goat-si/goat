@@ -90,10 +90,9 @@ export function rowLine(e: ServerProviderEntry): string {
   return extra ? `${s.word} \u00b7 ${extra}` : s.word;
 }
 
-/** Detail header line: state, version, when it was checked. */
-export function headerLine(e: ServerProviderEntry, now: number, locale: import("../i18n/index.ts").WebLocale): string {
-  const s = providerState(e);
-  const parts = [s.word];
+/** Detail header line: state (or the word given for it), version, when it was checked. */
+export function headerLine(e: ServerProviderEntry, now: number, locale: import("../i18n/index.ts").WebLocale, word = providerState(e).word): string {
+  const parts = [word];
   if (e.probe.version) parts.push(`v${e.probe.version}`);
   parts.push(webT("providers.header.checked", { ago: ago(e.probe.checkedAt, now) }, locale));
   return parts.join(" \u00b7 ");

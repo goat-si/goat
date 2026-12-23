@@ -1,6 +1,7 @@
 // Settings > Providers: every account of one provider in one place, numbered in the order GOAT tries them (#1 is the
 // default). Each card shows who is signed in and the room left, and holds that account's own actions.
 import { useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { useWebT } from "../i18n/index.ts";
 import { HintTooltip } from "../HintTooltip.tsx";
 import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
@@ -34,11 +35,26 @@ export function AccountCardList({ accounts, view, current, now, busy, actions }:
   readonly actions: AccountCardActions;
 }) {
   const t = useWebT();
+  const list = useRef<HTMLOListElement>(null);
+  // These clicks move the card or take their own button away, which would drop the keyboard focus to the page.
+  const keepFocus = (instanceId: string, run: () => void, button?: string) => {
+    flushSync(run);
+    const card = list.current?.querySelector('[data-account-card="' + CSS.escape(instanceId) + '"]');
+    const target = (button ? card?.querySelector<HTMLElement>(button + ":not(:disabled)") : null)
+      ?? card?.querySelector<HTMLElement>("[data-account-move]:not(:disabled)") ?? card?.querySelector<HTMLElement>("[data-account-name]");
+    target?.focus();
+  };
+  const { onSetDefault, onMove } = actions;
+  const cardActions: AccountCardActions = {
+    ...actions,
+    onSetDefault: onSetDefault && ((id) => keepFocus(id, () => onSetDefault(id))),
+    onMove: onMove && ((id, step) => keepFocus(id, () => onMove(id, step), step < 0 ? '[data-account-move="up"]' : '[data-account-move="down"]')),
+  };
   return (
     <Section title={t("providers.account.title")}>
-      <ol data-account-cards="">
+      <ol ref={list} data-account-cards="">
         {accounts.map((e, i) => (
-          <AccountCard key={e.instanceId} e={e} accounts={accounts} view={view} position={i + 1} current={e.instanceId === current} now={now} busy={busy} actions={actions} />
+          <AccountCard key={e.instanceId} e={e} accounts={accounts} view={view} position={i + 1} current={e.instanceId === current} now={now} busy={busy} actions={cardActions} />
         ))}
       </ol>
     </Section>

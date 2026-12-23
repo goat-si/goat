@@ -423,8 +423,6 @@
   "providers.policy.excludeApiKeysNote": "GOAT never switches to an account that is billed per use.",
   "providers.policy.extraCredits": "Allow Codex extra credits",
   "providers.policy.extraCreditsNote": "When this is off, GOAT doesn't choose an account that is past its plan limit. A thread already on that account can still spend credits.",
-  "providers.policy.passiveOnly": "Read limits only from normal use",
-  "providers.policy.passiveOnlyNote": "GOAT sends no extra requests to check an account's limits. This version never does, so turning this off changes nothing yet.",
   "providers.policy.running": "Threads already running",
   "providers.policy.runningAsk": "Ask me",
   "providers.policy.runningKeep": "Stay on their account",

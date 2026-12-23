@@ -423,8 +423,6 @@
   "providers.policy.excludeApiKeysNote": "O GOAT nunca muda para uma conta cobrada por uso.",
   "providers.policy.extraCredits": "Permitir créditos extras do Codex",
   "providers.policy.extraCreditsNote": "Se desativado, o GOAT não escolhe uma conta que passou do limite do plano. Uma conversa que já usa essa conta ainda pode gastar créditos.",
-  "providers.policy.passiveOnly": "Ler limites só pelo uso normal",
-  "providers.policy.passiveOnlyNote": "O GOAT não envia solicitações extras para verificar limites. Esta versão nunca envia, então desativar ainda não muda nada.",
   "providers.policy.running": "Conversas já em andamento",
   "providers.policy.runningAsk": "Perguntar",
   "providers.policy.runningKeep": "Continuar na conta atual",

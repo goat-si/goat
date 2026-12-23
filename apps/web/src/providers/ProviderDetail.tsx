@@ -12,6 +12,7 @@ import { Button, DotMark, ErrorLine, FAINT, INK, Logo, MUTED, Row, Section, Togg
 import type { ProviderAccountEdit } from "@goat2/contracts-rs";
 import { accountsOf, editLanded, isPaused, moveEdits, orderWithDefault, orderWithMove, withAccountEdits, withoutRefused, type AccountEdit, type ShownEdit } from "./accounts.ts";
 import { AccountCardList, type AccountCardActions } from "./AccountCardList.tsx";
+import { heldStatus } from "./accountHealth.tsx";
 import { AccountPolicyRows } from "./AccountPolicyRows.tsx";
 import { AccountLogoutConfirm } from "./AccountLogoutConfirm.tsx";
 import { AccountSection } from "./AccountSection.tsx";
@@ -124,6 +125,10 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted,
   };
   const kept = providerOrder.accounts ?? null;
   const editHost = kept?.edit ?? null;
+  // The host's pause outlives the other accounts, and only the card can end it.
+  const shownEntry = account(e.instanceId) ?? e;
+  const cards = several || (kept !== null && accounts.length > 0 && isPaused({ ...shownEntry, enabled: true }, providerOrder));
+  const held = heldStatus(tr, shownEntry, providerOrder, now);
   /** Sends edits to a host that keeps the account settings; the hook shows them at once and takes a refused one back. */
   const patchAccounts = (edits: readonly ProviderAccountEdit[] | null) => {
     if (edits === null || editHost === null) return;
@@ -191,8 +196,8 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted,
         <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 2, minWidth: 0 }}>
           <h1 tabIndex={-1} style={{ margin: 0, ...text(18, INK, 600) }}>{t.name}{t.account ? <span style={{ color: FAINT }}> · {t.account}</span> : null}</h1>
           <div style={{ alignItems: "center", display: "flex", gap: 6 }}>
-            <DotMark dot={state.dot} />
-            <span data-provider-state="" style={text(12, MUTED)}>{headerLine(e, now, locale)}</span>
+            <DotMark dot={(held ?? state).dot} />
+            <span data-provider-state="" style={text(12, MUTED)}>{headerLine(e, now, locale, held?.word)}</span>
           </div>
         </div>
         <div style={{ alignItems: "center", display: "flex", flexWrap: "wrap", gap: 8 }}>
@@ -222,13 +227,13 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted,
       {state.need === "repair" && !state.busy ? <RepairCard e={e} onReinstall={e.setup?.canInstall ? install : null} busy={act.busy === "install"} /> : null}
       {state.need === "install" && !state.busy && e.enabled ? <InstallCard e={e} onInstall={e.setup?.canInstall ? install : null} busy={act.busy === "install"} /> : null}
       {e.install && (INSTALLING.has(e.install.phase) || e.install.phase === "failed") ? <InstallProgress e={e} onCancel={cancelInstall} onRetry={install} /> : null}
-      {several ? <AccountCardList accounts={accounts} view={providerOrder} current={e.instanceId} now={now} busy={act.busy !== null || (kept !== null && editHost === null)} actions={accountActions} /> : null}
+      {cards ? <AccountCardList accounts={accounts} view={providerOrder} current={e.instanceId} now={now} busy={act.busy !== null || (kept !== null && editHost === null)} actions={accountActions} /> : null}
       {kept && e.driver !== "acpRegistry" && e.probe.installed ? <AccountPolicyRows driver={e.driver} several={several} policy={kept.policy}
         onChange={savePolicy ? (patch) => { act.setError(null); void savePolicy(patch).then((refused) => { if (refused !== null) act.setError(refused); }); } : null} /> : null}
       <AccountSection e={e} onAddAccount={e.driver === "acpRegistry" ? null : () => setAdding(true)} autoSignIn={signInAfterInstall}
         onSignOut={several ? () => accountActions.onSignOut(e.instanceId) : undefined} />
-      {/* With several accounts the cards already show each one's limits. */}
-      {several && e.usage?.status !== "unavailable" ? null : <UsageSection e={e} now={now} />}
+      {/* The cards already show each account's limits. */}
+      {cards && e.usage?.status !== "unavailable" ? null : <UsageSection e={e} now={now} />}
       <ModelsSection key={e.instanceId} e={e} />
       <CodeModeSection e={e} />
       <CodexHooksSection key={`hooks:${e.instanceId}`} e={e} />

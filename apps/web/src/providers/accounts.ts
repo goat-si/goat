@@ -6,13 +6,13 @@ import type { ProviderAccountEdit } from "@goat2/contracts-rs";
 import { resolveProviderLoginState } from "@goat2/client";
 import { isStartableProviderEntry } from "./defaultSelection.ts";
 import { addedProviders, isUnserved, moveProvider } from "./view.ts";
-import type { AccountPrefs } from "./hostAccounts.ts";
+import type { AccountPolicy, AccountPrefs } from "./hostAccounts.ts";
 import type { ServerProviderEntry } from "./wire.ts";
 
 /** What decides numbering, the default and pauses (ProviderOrderState has both). */
 export interface AccountView {
   readonly order: ReadonlyArray<string>;
-  readonly accounts?: AccountPrefs | null;
+  readonly accounts?: (AccountPrefs & { readonly policy?: AccountPolicy }) | null;
 }
 /** Another machine's accounts while its settings are unknown: the built-in order. */
 export const NO_ACCOUNT_VIEW: AccountView = { order: [], accounts: null };
@@ -20,6 +20,19 @@ export const NO_ACCOUNT_VIEW: AccountView = { order: [], accounts: null };
 /** Whether no new work may start on the account. */
 export const isPaused = (e: ServerProviderEntry, view: AccountView): boolean =>
   !e.enabled || (view.accounts ? view.accounts.paused[e.driver]?.includes(e.instanceId) === true : e.accountHealth?.closedReason === "paused");
+
+/** The default a person chose. The host stores none for the built-in account, which is the default nobody had to choose. */
+const chosenDefault = (driver: string, view: AccountView): string | undefined => {
+  const id = view.accounts?.defaults[driver];
+  return id === driver ? undefined : id;
+};
+
+/** Whether the host leaves this driver's API key accounts out (account_select.rs resolve_driver_account): the rule is on,
+ * nobody chose a default, and a signed-in account that is not billed per use can stand in. */
+const leavesKeysOut = (entries: ReadonlyArray<ServerProviderEntry>, driver: string, view: AccountView): boolean =>
+  view.accounts != null && view.accounts.policy?.excludeApiKeysFromAutoSwitch !== false && chosenDefault(driver, view) === undefined &&
+  entries.some((x) => x.driver === driver && x.enabled && x.probe.installed && x.probe.status !== "error" && x.probe.status !== "disabled" &&
+    x.probe.auth.status === "authenticated" && !usesApiKey(x));
 
 /** Drivers whose host sign-in offers an API key under the method id "api-key" (goat2-engine-* auth.rs). */
 export const API_KEY_DRIVERS: ReadonlySet<string> = new Set(["codex", "claudeAgent", "cursor", "grok"]);
@@ -96,9 +109,11 @@ export function accountsOf(
     ? [prefs.defaults[e.driver] ?? e.driver, ...(prefs.order[e.driver] ?? []), ...entries.map((x) => x.instanceId)]
     : fullProviderOrder(entries, view.order);
   const at = new Map([...new Set(ranked)].map((id, i) => [id, i] as const));
+  const keysLast = leavesKeysOut(entries, e.driver, view);
+  const isKey = (x: ServerProviderEntry) => Number(keysLast && usesApiKey(x));
   return entries
     .filter((x) => accountGroupKey(x) === key && (isAccount(x) || (withBuiltIn && !isUnserved(x))))
-    .sort((a, b) => Number(b.enabled) - Number(a.enabled) || (at.get(a.instanceId) ?? 0) - (at.get(b.instanceId) ?? 0));
+    .sort((a, b) => Number(b.enabled) - Number(a.enabled) || isKey(a) - isKey(b) || (at.get(a.instanceId) ?? 0) - (at.get(b.instanceId) ?? 0));
 }
 
 /** 1 for the default account, 2 and up for the others; undefined when the provider has a single account. */
@@ -155,6 +170,8 @@ export function moveEdits(
   const at = accounts.indexOf(entry);
   const neighbour = accounts[at + step];
   if (!neighbour || neighbour.enabled !== entry.enabled) return null;
+  // The rule keeps these below the others, whatever the saved order says.
+  if (usesApiKey(entry) !== usesApiKey(neighbour) && leavesKeysOut(entries, entry.driver, view)) return null;
   const next = accounts.map((a, i) => (i === at ? neighbour : i === at + step ? entry : a));
   const first = next[0];
   if (!first) return null;
@@ -213,12 +230,17 @@ export function paidAccount(accounts: ReadonlyArray<ServerProviderEntry>, curren
   return accounts.find((e) => canTakeOver(e, current, model, now, view) && usesApiKey(e)) ?? null;
 }
 
-/** A new thread's pre-selected model on the provider's default account: an account picked for one thread stays there. */
+/** A new thread's pre-selected model on the provider's default account: an account picked for one thread stays there. It
+ * never moves to an account that is limited, out of room or spending credits, nor to one billed per use unless the person
+ * made that one the default. The selection then goes out by name, so the host's own rules would not stop it. */
 export function onDefaultAccount<S extends { readonly instanceId: string; readonly model: string }>(selection: S, entries: ReadonlyArray<ServerProviderEntry> | null, view: AccountView): S {
   const entry = entries?.find((e) => e.instanceId === selection.instanceId);
   if (!entries || !entry) return selection;
   const first = accountsOf(entries, entry, view)[0];
   if (!first || first === entry || isPaused(first, view) || !isStartableProviderEntry(first)) return selection;
+  // Time 0 counts every reported limit: one that has just ended only keeps the thread where it was.
+  if (heldBack(first, 0) || first.accountHealth?.status === "credits_active" || accountRemaining(first, 0) === 0) return selection;
+  if (usesApiKey(first) && chosenDefault(first.driver, view) !== first.instanceId) return selection;
   return first.probe.models.some((m) => m.slug === selection.model || m.aliases?.includes(selection.model) === true) ? { ...selection, instanceId: first.instanceId } : selection;
 }
 

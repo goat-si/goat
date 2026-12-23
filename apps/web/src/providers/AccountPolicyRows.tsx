@@ -24,9 +24,11 @@ export function AccountPolicyRows({ driver, several, policy, onChange }: {
 }) {
   const t = useWebT();
   if (!several && driver !== "codex") return null;
-  const row = (key: Exclude<keyof AccountPolicy, "runningSessionSwitchPolicy">, label: string, note: string, inverted = false) => (
+  // claudeOAuthUsageChecks has no row: the host asks Claude Code for the limits whatever it says (goat2-engine-claude
+  // probe.rs), so a switch for it would claim something that is not so.
+  const row = (key: "automaticAccountSwitching" | "excludeApiKeysFromAutoSwitch" | "codexAllowExtraCredits", label: string, note: string) => (
     <PolicyRow label={label} note={note}>
-      <Toggle on={policy[key] !== inverted} disabled={onChange === null} label={label} onChange={(on) => onChange?.({ [key]: on !== inverted })} />
+      <Toggle on={policy[key]} disabled={onChange === null} label={label} onChange={(on) => onChange?.({ [key]: on })} />
     </PolicyRow>
   );
   return (
@@ -35,7 +37,6 @@ export function AccountPolicyRows({ driver, several, policy, onChange }: {
         {several ? row("automaticAccountSwitching", t("providers.policy.autoSwitch"), t("providers.policy.autoSwitchTerms")) : null}
         {several ? row("excludeApiKeysFromAutoSwitch", t("providers.policy.excludeApiKeys"), t("providers.policy.excludeApiKeysNote")) : null}
         {driver === "codex" ? row("codexAllowExtraCredits", t("providers.policy.extraCredits"), t("providers.policy.extraCreditsNote")) : null}
-        {several && driver === "claudeAgent" ? row("claudeOAuthUsageChecks", t("providers.policy.passiveOnly"), t("providers.policy.passiveOnlyNote"), true) : null}
         {several ? (
           <PolicyRow label={t("providers.policy.running")} note={t("providers.policy.runningNote")}>
             <select aria-label={t("providers.policy.running")} value={policy.runningSessionSwitchPolicy} disabled={onChange === null}

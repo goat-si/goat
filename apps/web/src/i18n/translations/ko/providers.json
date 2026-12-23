@@ -423,8 +423,6 @@
   "providers.policy.excludeApiKeysNote": "사용한 만큼 요금이 청구되는 계정으로는 자동 전환하지 않아요.",
   "providers.policy.extraCredits": "Codex 추가 크레딧 사용 허용",
   "providers.policy.extraCreditsNote": "끄면 요금제 한도를 넘긴 계정을 GOAT가 고르지 않아요. 이미 그 계정을 쓰는 스레드는 크레딧을 쓸 수 있어요.",
-  "providers.policy.passiveOnly": "평소 사용 중에만 한도 확인",
-  "providers.policy.passiveOnlyNote": "계정 한도를 확인하려고 따로 요청을 보내지 않아요. 이 버전은 항상 그렇게 동작해서, 꺼도 아직 달라지는 것이 없어요.",
   "providers.policy.running": "이미 실행 중인 스레드",
   "providers.policy.runningAsk": "물어보기",
   "providers.policy.runningKeep": "쓰던 계정 유지",

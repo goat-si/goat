@@ -19,6 +19,8 @@ import { addedProviders, ago, catalog, iconOf, matches, moveProvider, providerSt
 import { DotMark, ErrorLine, FAINT, INK, LINE, Logo, MUTED, Plus, text } from "./ui.tsx";
 import { useWebT } from "../i18n/index.ts";
 import { SettingsBackToList, SettingsListDetail } from "../settings/SettingsListDetail.tsx";
+import { heldStatus } from "./accountHealth.tsx";
+import type { AccountView } from "./accounts.ts";
 import { useProviderOrder } from "./providerOrder.ts";
 import { ProviderOrderList } from "./ProviderOrderList.tsx";
 import { focusOpenedProvider } from "./providerFocus.ts";
@@ -168,6 +170,7 @@ function ProvidersWorkspace({ ui, setUi }: { ui: UiState; setUi: SetUi }) {
       onMove={moveTo}
       orderStatus={orderStatus}
       orderError={orderError}
+      view={providerOrder}
     />
   );
   return (
@@ -203,6 +206,7 @@ function ProvidersSidebar({
   onMove,
   orderStatus,
   orderError,
+  view,
 }: {
   entries: ReturnType<typeof addedProviders>;
   allEntries: ReadonlyArray<ServerProviderEntry> | null;
@@ -219,6 +223,7 @@ function ProvidersSidebar({
   onMove: ((instanceId: string, toIndex: number) => void) | null;
   orderStatus: string;
   orderError: string | null;
+  view: AccountView;
 }) {
   const tr = useWebT();
   const call = useProviderCall();
@@ -273,7 +278,7 @@ function ProvidersSidebar({
       </label>
       <div data-providers-list="" style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 2, overflow: "auto", minHeight: 0 }}>
         <ProviderOrderList status={orderStatus} onMove={trimmedQuery ? null : onMove} rows={shown.map((e) => {
-          const s = providerState(e);
+          const held = heldStatus(tr, e, view, now);
           const on = e.instanceId === selected;
           const reorderable = onMove !== null && !trimmedQuery && shown.length > 1;
           return { id: e.instanceId, name: title(e), row: (
@@ -283,8 +288,8 @@ function ProvidersSidebar({
               <span style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0 }}>
                 <span style={{ ...text(13, INK, 500), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{title(e)}</span>
                 <span style={{ alignItems: "center", display: "flex", gap: 6 }}>
-                  <DotMark dot={s.dot} />
-                  <span style={{ ...text(12, MUTED), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{rowLine(e)}</span>
+                  <DotMark dot={(held ?? providerState(e)).dot} />
+                  <span style={{ ...text(12, MUTED), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{held?.word ?? rowLine(e)}</span>
                 </span>
               </span>
             </button>

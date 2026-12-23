@@ -35,15 +35,16 @@ export function useThreadModelSelection({ card, newTarget, providerEntries }: {
   const welcome = useWelcomeDefault();
   const savedDefault = welcome ? withoutPersistence(welcome) : null;
   // The last-used model may have run on an account picked for one thread only; a new chat starts on the default account.
+  // The default chosen at setup names its account on purpose, so it stays as it is.
   const accountView = useProviderOrder({ scoped: false });
-  const preselected: Selection | null = newTarget.machine
+  const onDefault = (selection: Selection | null) => selection && onDefaultAccount(selection, providerEntries, accountView);
+  const localNewChatFallback: Selection | null = newTarget.machine
     ? null
     : lastUsedModel && (providerEntries === null || startableSelection(lastUsedModel, providerEntries, null).ok)
-      ? lastUsedModel
+      ? onDefault(lastUsedModel)
       : savedDefault && (providerEntries === null || startableSelection(savedDefault, providerEntries, null).ok)
         ? savedDefault
-        : firstHealthyProviderSelection(providerEntries);
-  const localNewChatFallback = preselected && onDefaultAccount(preselected, providerEntries, accountView);
+        : onDefault(firstHealthyProviderSelection(providerEntries));
   const newSelection =
     selectionForMachine(pickedNewSelection, selectionMachine, providerEntries, !card && newTarget.machine !== null, localNewChatFallback ?? savedDefault) ??
     (newTarget.machine ? null : localNewChatFallback);

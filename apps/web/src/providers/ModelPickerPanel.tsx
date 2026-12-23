@@ -215,6 +215,9 @@ export function ModelPicker({ entries, loaded = true, selection, activeSelection
     setOrderError(null);
     void saveDefault(entries, entry).then(setOrderError);
   };
+  // The bar goes with its own buttons, so the focus moves to the switcher, or to the search where no switcher shows.
+  const searchInput = useRef<HTMLInputElement>(null);
+  const leaveBar = () => (accountPill.current ?? searchInput.current)?.focus();
   // The bar shows only while the chosen model runs on an account other than the default.
   const chosenGroup = groupOf(selection.instanceId);
   const chosenAt = chosenGroup ? chosenGroup.accounts.findIndex((a) => a.instanceId === selection.instanceId) : -1;
@@ -250,12 +253,13 @@ export function ModelPicker({ entries, loaded = true, selection, activeSelection
       <div data-model-hero="">
         <label data-model-search="">
           <svg width="13" height="13" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7.2" cy="7.2" r="4.8" fill="none" stroke="currentColor" strokeWidth="1.5" /><path d="m11 11 3 3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" /></svg>
-          <input aria-label={t("providers.modelChip.searchModels")} placeholder={t("providers.modelChip.searchModels")} value={query}
+          <input ref={searchInput} aria-label={t("providers.modelChip.searchModels")} placeholder={t("providers.modelChip.searchModels")} value={query}
             onChange={(e) => { setQuery(e.target.value); if (scroller.current) scroller.current.scrollTop = 0; }} />
         </label>
         <div ref={scroller} data-model-list="">
           {sections.map((s) => (
-            <div key={s.key} role="group" aria-label={s.title} data-model-section={s.key}>
+            // One section per provider, whichever of its accounts shows: the switcher in it keeps the focus.
+            <div key={activeGroup?.key ?? s.key} role="group" aria-label={s.title} data-model-section={s.key}>
               <div style={{ paddingBottom: 3, paddingInline: 8, paddingTop: 7 }}>
                 <div style={{ alignItems: "center", display: "flex", gap: 6, justifyContent: "space-between" }}>
                   <div style={headerStyle}>{s.title}</div>
@@ -338,8 +342,8 @@ export function ModelPicker({ entries, loaded = true, selection, activeSelection
         </div>
         {chosenAccount ? (
           <AccountOverrideBar name={accountName(chosenAccount, chosenAt + 1)} scope={accountScope}
-            onSaveDefault={setDefault && !isPaused(chosenAccount, accountView) && !usesApiKey(chosenAccount) ? () => setDefault(chosenAccount) : null}
-            onRevert={revertTo && chosenGroup ? () => { setViewed((v) => ({ ...v, [chosenGroup.key]: revertTo.instanceId })); onPick(revertTo); } : null} />
+            onSaveDefault={setDefault && !isPaused(chosenAccount, accountView) && !usesApiKey(chosenAccount) ? () => { leaveBar(); setDefault(chosenAccount); } : null}
+            onRevert={revertTo && chosenGroup ? () => { leaveBar(); setViewed((v) => ({ ...v, [chosenGroup.key]: revertTo.instanceId })); onPick(revertTo); } : null} />
         ) : null}
         {accountMenu && activeGroup && activeGroup.accounts.length > 1 ? (
           <AccountMenu accounts={activeGroup.accounts} view={accountView} active={activeGroup.shown.instanceId} now={now} buttonRef={accountPill}

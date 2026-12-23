@@ -66,7 +66,10 @@ export function AddAccountModal({ provider: source, machine, onAdded, onClose }:
   const original = refused ? entries.find((e) => e.instanceId === refused.instanceId) : duplicate?.entry;
   const originalName = refused?.alias ?? (original ? title(original) : refused?.instanceId ?? "");
   const certain = refused !== null || duplicate?.certain === true;
-  const step = instanceId === null ? "name" : refused || duplicate ? "duplicate" : signedIn ? "ready" : "sign-in";
+  // A later check of a finished account must not start its sign-in over.
+  const [finished, setFinished] = useState(false);
+  const step = instanceId === null ? "name" : refused || duplicate ? "duplicate" : signedIn || finished ? "ready" : "sign-in";
+  if (step === "ready" && !finished) setFinished(true);
 
   const create = () => act.run("create", async () => {
     const id = nextInstanceId(entries, source.driver, (x) => isAccountIdHeld(node, x));
@@ -103,6 +106,7 @@ export function AddAccountModal({ provider: source, machine, onAdded, onClose }:
     else setRemoveFailed(true);
   };
   const tryAnother = async () => {
+    setFinished(false);
     // The host signed the slot out again, so it takes another account as it is.
     if (refused && created?.probe.auth.status !== "authenticated") { setAnswered(flow?.flowId ?? ""); return; }
     if (await discard()) { setAsked(null); setInstanceId(null); setRemoveFailed(false); }

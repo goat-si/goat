@@ -423,8 +423,6 @@
   "providers.policy.excludeApiKeysNote": "GOAT не переключается на аккаунты с оплатой за использование.",
   "providers.policy.extraCredits": "Разрешить дополнительные кредиты Codex",
   "providers.policy.extraCreditsNote": "Если выключено, GOAT не выбирает аккаунт, превысивший лимит тарифа. Тред, который уже работает на этом аккаунте, может тратить кредиты.",
-  "providers.policy.passiveOnly": "Узнавать лимиты только при обычной работе",
-  "providers.policy.passiveOnlyNote": "GOAT не отправляет дополнительных запросов для проверки лимитов. Эта версия никогда этого не делает, поэтому отключение пока ничего не меняет.",
   "providers.policy.running": "Уже запущенные треды",
   "providers.policy.runningAsk": "Спрашивать",
   "providers.policy.runningKeep": "Остаться на прежнем аккаунте",

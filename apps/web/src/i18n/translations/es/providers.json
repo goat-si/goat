@@ -423,8 +423,6 @@
   "providers.policy.excludeApiKeysNote": "GOAT nunca cambia a una cuenta que se cobra por uso.",
   "providers.policy.extraCredits": "Permitir créditos adicionales de Codex",
   "providers.policy.extraCreditsNote": "Si está desactivado, GOAT no elige una cuenta que superó el límite de su plan. Un hilo que ya usa esa cuenta puede seguir gastando créditos.",
-  "providers.policy.passiveOnly": "Leer los límites solo del uso normal",
-  "providers.policy.passiveOnlyNote": "GOAT no envía solicitudes adicionales para comprobar los límites. Esta versión nunca lo hace, así que desactivarlo aún no cambia nada.",
   "providers.policy.running": "Hilos ya en curso",
   "providers.policy.runningAsk": "Preguntarme",
   "providers.policy.runningKeep": "Seguir en su cuenta",

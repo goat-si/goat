@@ -423,8 +423,6 @@
   "providers.policy.excludeApiKeysNote": "GOAT 不会自动切换到按用量计费的账户。",
   "providers.policy.extraCredits": "允许使用 Codex 额外额度",
   "providers.policy.extraCreditsNote": "关闭后，GOAT 不会选择已超出套餐限额的账户。已在使用该账户的线程仍可能消耗额度。",
-  "providers.policy.passiveOnly": "仅从正常使用中读取限额",
-  "providers.policy.passiveOnlyNote": "GOAT 不会为检查账户限额发送额外请求。此版本从不发送，因此关闭后暂时没有变化。",
   "providers.policy.running": "正在运行的线程",
   "providers.policy.runningAsk": "询问我",
   "providers.policy.runningKeep": "保持原账户",

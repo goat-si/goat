@@ -1,7 +1,8 @@
 // The model picker's account controls, for a provider with two or more accounts: the pill in the list header, its menu
 // (a row moves only this thread, "Set default" changes the provider's default in one click) and the bar that says this
 // thread runs on another account than the default.
-import type { KeyboardEvent, RefObject } from "react";
+import type { KeyboardEvent, MouseEvent, RefObject } from "react";
+import { flushSync } from "react-dom";
 import { useWebT } from "../i18n/index.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { accountStatus } from "./accountHealth.tsx";
@@ -72,6 +73,12 @@ export function AccountMenu({ accounts, view, active, now, onPick, onSetDefault,
     }
     moveFocus(e);
   };
+  // The button goes once its account is the default; the focus stays on that account's row.
+  const makeDefault = (event: MouseEvent<HTMLElement>, e: ServerProviderEntry) => {
+    const menu = event.currentTarget.closest("[data-account-menu]");
+    flushSync(() => onSetDefault?.(e));
+    menu?.querySelector<HTMLElement>('[data-choice-row="' + CSS.escape(e.instanceId) + '"]')?.focus();
+  };
   return (
     <div role="menu" aria-label={t("providers.account.menuLabel", { provider })} data-account-menu="" onKeyDown={onKeyDown}
       onBlur={(e) => { const to = e.relatedTarget as Node | null; if (to && !e.currentTarget.contains(to) && to !== buttonRef.current) onClose(false); }}
@@ -94,7 +101,7 @@ export function AccountMenu({ accounts, view, active, now, onPick, onSetDefault,
             {i === 0 ? <span data-account-default="">{t("providers.account.default")}</span>
               : onSetDefault && !paused && !usesApiKey(e) ? (
                 <button type="button" role="menuitem" data-account-set-default="" tabIndex={on ? 0 : -1} aria-label={t("providers.account.setDefaultAria", { account: name, provider })}
-                  onClick={() => onSetDefault(e)}>{t("providers.account.setDefault")}</button>
+                  onClick={(event) => makeDefault(event, e)}>{t("providers.account.setDefault")}</button>
               ) : null}
           </div>
         );

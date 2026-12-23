@@ -18,7 +18,6 @@ import { useSettingsMachineScope } from "../settings/settingsScope.tsx";
 import { saveScopedHostSettings } from "../settings/scopedHostSettings.ts";
 import { NO_ACCOUNT_VIEW, orderWithDefault, type AccountView } from "./accounts.ts";
 import type { ServerProviderEntry } from "./wire.ts";
-import { commandKeepingUncertainKey } from "../host/uncertainWrites.ts";
 import { NO_HOST_ACCOUNTS, hostAccountsReducer, shownAccountSettings, type AccountPolicy, type AccountPrefs } from "./hostAccounts.ts";
 
 const NO_ORDER: readonly string[] = [];
@@ -158,7 +157,9 @@ export function useProviderOrder({ scoped, machine: other = null }: { scoped: bo
         dispatchAccounts({ type: "sent", key, id, change: { kind: "accounts", driver, edits } });
         const refused = await inTurn(async () => {
           for (const one of edits) {
-            const r = await commandKeepingUncertainKey(client, { type: "patch_provider_accounts", driver, edit: one, ...(remote ? { machine: remote } : {}) }, remote !== null);
+            // Each click is a new request. Every edit states the result it wants, so one that ran twice changes nothing,
+            // while a kept key would replay the answer from before a later edit.
+            const r = await client.command({ type: "patch_provider_accounts", driver, edit: one, ...(remote ? { machine: remote } : {}) });
             if (!r.ok) {
               if (r.error?.reason === "remote_outdated") dispatchAccounts({ type: "outdated", key });
               return r.error?.message ?? webT("providers.port.refused");
@@ -197,7 +198,7 @@ export function useAccountView({ elsewhere, machine }: { readonly elsewhere: boo
   const edit = accounts?.edit;
   const save = elsewhere || accounts ? null : state.save;
   return {
-    view: elsewhere ? { order: [], accounts } : state,
+    view: state,
     setDefault: edit ? (_entries, entry) => edit(entry.driver, [{ kind: "set_default", instanceId: entry.instanceId }])
       : save ? (entries, entry) => save(orderWithDefault(entries, entry.instanceId, state.order)) : null,
   };

@@ -423,8 +423,6 @@
   "providers.policy.excludeApiKeysNote": "従量課金のアカウントへ自動で切り替えることはありません。",
   "providers.policy.extraCredits": "Codexの追加クレジットを許可",
   "providers.policy.extraCreditsNote": "オフの場合、プランの上限を超えたアカウントをGOATは選びません。すでにそのアカウントを使っているスレッドはクレジットを使うことがあります。",
-  "providers.policy.passiveOnly": "通常の利用からのみ上限を確認",
-  "providers.policy.passiveOnlyNote": "アカウントの上限を確認するための追加リクエストは送信しません。このバージョンでは常に送信しないため、オフにしてもまだ何も変わりません。",
   "providers.policy.running": "実行中のスレッド",
   "providers.policy.runningAsk": "確認する",
   "providers.policy.runningKeep": "今のアカウントのまま",

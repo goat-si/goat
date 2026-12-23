@@ -31,18 +31,26 @@ PR 2 was merged into this branch, because pushed branches are not rebased here (
   clicked. They show at once and go back with the reason when refused. A pause leaves the account on and signed in.
 - **Another machine:** the picker, the composer mark and the limit bar read that machine's settings and change them there. A
   machine that answers `remote_outdated` falls back to the older way and hides the rules.
-- **Order:** the default comes first, as in the host's own search. Moving an account into the first place makes it the
+- **Order:** the default comes first, as in the host's own search. While API keys are left out, nobody chose a default and a
+  signed-in subscription exists, the host skips a built-in API key account, so it is not the default here either. Moving an account into the first place makes it the
   default. A paused account and an API key account cannot get there.
 - **Rules:** the notes say what the host does today. Automatic switching covers only work that names no account. With extra
   credits off, a thread already on the account can still spend them, because the host refuses only a paused account by name.
-  `claudeOAuthUsageChecks` and `runningSessionSwitchPolicy` are saved and have no effect yet, and their notes say so.
+  `runningSessionSwitchPolicy` is saved and has no effect yet, and its note says so. `claudeOAuthUsageChecks` has no row: the
+  Claude check asks Claude Code for the limits (`get_usage` in `goat2-engine-claude/src/probe.rs`) whatever the setting says, so
+  a "passive only" switch would be untrue. The row can come back once the host reads the setting.
 - **Health:** cards give the reason, the end of the limit and the appeal link. The picker shows a word in place of the
   percentage. The list is not sent again when a limit ends, so a stated end that has passed counts as over.
 - **Repeated sign-in:** the dialog names the account that has it and starts a new sign-in in the same slot.
 - **Limit bar:** an API key account is offered as "Continue with paid API", never as the next account.
-- **New chats** start on the default account. The last-used model also remembered an account picked for one thread, which
-  moved the next new chat too.
+- **New chats** on this machine start on the default account. The last-used model also remembered an account picked for one
+  thread, which moved the next new chat too. A chat never moves to an account that is limited, spends credits, or is billed
+  per use without being the chosen default. The default model chosen at setup keeps its account.
 - No command redeems a reset credit yet, so the bar has no button for it. Cards show how many are left.
+
+- **Review of `4e27e88607`** (independent): no P0, four P1, four P2, three P3. The two that could spend money came from the new
+  chat rule above. All are fixed, except that a new chat on another machine still waits for the person to pick a model there.
+- `seamContracts.test.ts` failed since PR 1 split `phone_policy.rs` again. Its reader now follows linked files at any depth.
 
 ## Known limits
 

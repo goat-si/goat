@@ -423,8 +423,6 @@
   "providers.policy.excludeApiKeysNote": "GOAT wechselt nie zu einem Konto mit nutzungsabhängiger Abrechnung.",
   "providers.policy.extraCredits": "Codex-Zusatzguthaben erlauben",
   "providers.policy.extraCreditsNote": "Wenn aus, wählt GOAT kein Konto, das über seinem Tariflimit liegt. Ein Thread, der dieses Konto schon nutzt, kann weiterhin Guthaben verbrauchen.",
-  "providers.policy.passiveOnly": "Limits nur aus normaler Nutzung lesen",
-  "providers.policy.passiveOnlyNote": "GOAT sendet keine zusätzlichen Anfragen, um Kontolimits zu prüfen. Diese Version tut das nie, daher ändert Ausschalten noch nichts.",
   "providers.policy.running": "Bereits laufende Threads",
   "providers.policy.runningAsk": "Nachfragen",
   "providers.policy.runningKeep": "Beim bisherigen Konto bleiben",

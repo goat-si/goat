@@ -14,7 +14,7 @@ export interface AccountPolicy {
   readonly automaticAccountSwitching: boolean;
   readonly excludeApiKeysFromAutoSwitch: boolean;
   readonly codexAllowExtraCredits: boolean;
-  /** Off is "passive only": limits come from normal use, never from a request GOAT sends to check them. */
+  /** Stored by the host, which does not act on it yet. */
   readonly claudeOAuthUsageChecks: boolean;
   readonly runningSessionSwitchPolicy: RunningSessionSwitchPolicy;
 }

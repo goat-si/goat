@@ -98,6 +98,40 @@ describe("account edits", () => {
     expect(edits().slice(-2)).toEqual([{ kind: "set_default", instanceId: "codex-2" }, { kind: "set_order", instanceIds: ["codex-2", "codex", "codex-3"] }]);
   });
 
+  it("can end the pause of an account that became the only one", async () => {
+    host.render(<Page id="codex" />);
+    await click(buttonNamed(card("codex"), "Pause Personal"));
+    await act(async () => { host.fake.entries.splice(host.fake.entries.findIndex((e) => e.instanceId === "codex-2"), 1); host.fake.run({ type: "refresh_providers" }); });
+    expect($("[data-provider-state]")?.textContent).toMatch(/^Paused/);
+    await click(buttonNamed(card("codex"), "Resume Personal"));
+    expect(edits().at(-1)).toEqual({ kind: "set_paused", instanceId: "codex", paused: false });
+    expect(cardIds()).toEqual([]);
+    expect($("[data-provider-state]")?.textContent).toMatch(/^Ready/);
+  });
+
+  it("keeps the focus on the account a click moved", async () => {
+    await addThird();
+    host.render(<Page id="codex" />);
+    move("codex-3", "up")?.focus();
+    await click(move("codex-3", "up"));
+    expect(document.activeElement).toBe(move("codex-3", "up"));
+    await click(move("codex-3", "up"));
+    expect(cardIds()[0]).toBe("codex-3");
+    expect(document.activeElement).toBe(move("codex-3", "down"));
+    await click(card("codex").querySelector("[data-account-set-default]"));
+    expect(card("codex").contains(document.activeElement)).toBe(true);
+  });
+
+  it("sends a repeated edit as a new request, never with the key of an unanswered one", async () => {
+    host.render(<Page id="codex" />);
+    host.patchRefusal.current = { reason: "no_answer", message: "No answer." };
+    await click(card("codex-2").querySelector("[data-account-set-default]"));
+    host.patchRefusal.current = null;
+    await click(card("codex-2").querySelector("[data-account-set-default]"));
+    expect(host.command.mock.calls.map((c) => c.length)).toEqual([1, 1]);
+    expect(cardIds()).toEqual(["codex-2", "codex"]);
+  });
+
   it("falls back to the older way when the machine answers that it is too old", async () => {
     host.patchRefusal.current = { reason: "remote_outdated", message: "Studio runs an older GOAT 2." };
     host.render(<Page id="codex" />);
@@ -143,7 +177,7 @@ describe("account rules", () => {
     expect($('[role="alert"]')?.textContent).toContain("Not saved.");
   });
 
-  it("asks a single Codex account only about its own credits, and Claude about usage checks", async () => {
+  it("asks a single Codex account only about its own credits, and has no switch for Claude usage checks", async () => {
     await act(async () => { host.fake.entries.splice(host.fake.entries.findIndex((e) => e.instanceId === "codex-2"), 1); host.fake.run({ type: "refresh_providers" }); });
     host.render(<Page id="codex" />);
     expect(rows()).toBe(1);
@@ -151,9 +185,7 @@ describe("account rules", () => {
     expect(rows()).toBe(0);
     await act(async () => { host.fake.run({ type: "set_provider_instance", instanceId: "claudeAgent-2", driver: "claudeAgent", enabled: true, displayName: "Team" }); });
     host.render(<Page id="claudeAgent" />);
-    expect(toggle("Read limits only from normal use").getAttribute("aria-checked")).toBe("true");
-    await click(toggle("Read limits only from normal use"));
-    expect(host.updateSettings).toHaveBeenLastCalledWith({ claudeOAuthUsageChecks: true });
+    expect([...document.querySelectorAll("[data-account-policy-row] [role=switch]")].map((b) => b.getAttribute("aria-label"))).toEqual(["Switch to the next account at a limit", "Leave out API key accounts"]);
   });
 });
 
@@ -208,6 +240,17 @@ describe("model picker", () => {
     expect(host.updateSettings).not.toHaveBeenCalled();
     expect(onPick).not.toHaveBeenCalled();
     expect($("[data-account-override-bar]")?.textContent).toContain("Personal");
+  });
+
+  it("keeps the focus in the picker when a click takes its own button away", async () => {
+    picker();
+    await click($("[data-account-pill]"));
+    await click($('[data-account-menu-row="codex-2"] [data-account-set-default]'));
+    expect(document.activeElement).toBe($('[data-choice-row="codex-2"]'));
+    await click($("[data-account-pill]"));
+    await click($("[data-account-save-default]"));
+    expect($("[data-account-override-bar]")).toBeNull();
+    expect(document.activeElement).toBe($("[data-account-pill]"));
   });
 
   it("cannot pick a paused account, and says what keeps the others from working", async () => {
@@ -278,6 +321,15 @@ describe("a sign-in the host refuses as a repeat", () => {
     expect(step()).toBe("sign-in");
     await act(async () => { host.fake.completeAuth("codex-3", "side@example.com"); });
     expect(step()).toBe("ready");
+    // A later check of the finished account starts nothing over.
+    const starts = host.sent("providerAuth.start").length;
+    await act(async () => {
+      const e = host.fake.entries.find((x) => x.instanceId === "codex-3");
+      if (e) Object.assign(e, { probe: { ...e.probe, status: "warning", auth: { status: "unknown" }, message: "Checking status…" }, authFlow: undefined });
+      host.fake.run({ type: "refresh_providers" });
+    });
+    expect(step()).toBe("ready");
+    expect(host.sent("providerAuth.start")).toHaveLength(starts);
   });
 });
 
@@ -317,5 +369,28 @@ describe("account settings state", () => {
     expect(onDefaultAccount(last, host.fake.entries, view)).toEqual({ ...last, instanceId: "codex" });
     expect(onDefaultAccount({ ...last, model: "only-there" }, host.fake.entries, view).instanceId).toBe("codex-2");
     expect(onDefaultAccount(last, host.fake.entries, { ...view, accounts: { ...view.accounts, paused: { codex: ["codex"] } } }).instanceId).toBe("codex-2");
+  });
+
+  it("never moves a new chat to an account that is limited, spends credits, or is billed per use without being chosen", () => {
+    const last = { instanceId: "codex-2", model: "gpt-6.1-sol" };
+    const at = (accounts: object = {}) => ({ order: [], accounts: { defaults: {}, order: {}, paused: {}, ...accounts } });
+    const personal = (patch: object) => host.fake.entries.map((e) => (e.instanceId === "codex" ? { ...e, ...patch } : e));
+    for (const accountHealth of [{ status: "closed", closedReason: "credits_protected" }, { status: "cooldown", closedReason: "quota_exhausted", cooldownUntil: "2026-12-23T02:00:00.000Z" }, { status: "credits_active" }]) {
+      expect(onDefaultAccount(last, personal({ accountHealth }), at()).instanceId).toBe("codex-2");
+    }
+    const codex = host.fake.entries.find((e) => e.instanceId === "codex");
+    if (!codex) throw new Error("no entry");
+    const keyed = personal({ probe: { ...codex.probe, auth: { ...codex.probe.auth, type: "apiKey" } } });
+    // The host leaves a built-in API key out while a subscription is signed in, so the subscription is the default.
+    expect(accountsOf(keyed, codex, at()).map((e) => e.instanceId)).toEqual(["codex-2", "codex"]);
+    expect(moveEdits(keyed, "codex", -1, at())).toBeNull();
+    expect(onDefaultAccount(last, keyed, at()).instanceId).toBe("codex-2");
+    // With the rule off the key is the default nobody chose, and a chat still does not move onto it.
+    const off = at({ policy: { automaticAccountSwitching: false, excludeApiKeysFromAutoSwitch: false, codexAllowExtraCredits: false, claudeOAuthUsageChecks: false, runningSessionSwitchPolicy: "ask" } });
+    expect(accountsOf(keyed, codex, off)[0]?.instanceId).toBe("codex");
+    expect(onDefaultAccount(last, keyed, off).instanceId).toBe("codex-2");
+    // A paid account the person made the default is used.
+    const work = host.fake.entries.map((e) => (e.instanceId === "codex-2" ? { ...e, probe: { ...e.probe, auth: { ...e.probe.auth, type: "apiKey" } } } : e));
+    expect(onDefaultAccount({ ...last, instanceId: "codex" }, work, at({ defaults: { codex: "codex-2" } })).instanceId).toBe("codex-2");
   });
 });

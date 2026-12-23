@@ -22,11 +22,13 @@ const SENTENCE = {
 /** Limits of one model family, by the bucket the host names. */
 const MODEL_FAMILY: Readonly<Record<string, string>> = { seven_day_opus: "Opus", seven_day_sonnet: "Sonnet", gemini: "Gemini" };
 
-/** The account's dot, and a word where something keeps it from normal work; null while its room says enough. */
-export function accountStatus(t: Translate, e: ServerProviderEntry, view: AccountView, now: number): { readonly dot: Dot; readonly word: string | null } {
+/** What keeps an account that is on from normal work besides its provider's own state (view.ts providerState); null when
+ * that state says it all. */
+export function heldStatus(t: Translate, e: ServerProviderEntry, view: AccountView, now: number): { readonly dot: Dot; readonly word: string } | null {
+  if (!e.enabled) return null;
   if (isPaused(e, view)) return { dot: "grey", word: t("providers.account.paused") };
   const state = providerState(e);
-  if (state.need !== "none" || state.busy !== null) return { dot: state.dot, word: state.word };
+  if (state.need !== "none" || state.busy !== null) return null;
   const health = e.accountHealth;
   if (health && heldBack(e, now)) {
     if (LIMITS.has(health.closedReason ?? "")) return { dot: "amber", word: t("providers.health.atLimit") };
@@ -35,7 +37,16 @@ export function accountStatus(t: Translate, e: ServerProviderEntry, view: Accoun
     if (health.closedReason !== "paused") return { dot: "red", word: t("providers.state.unavailable") };
   }
   if (health?.status === "credits_active") return { dot: "amber", word: t("providers.health.onCredits") };
-  return { dot: state.dot, word: null };
+  return null;
+}
+
+/** An account's dot, and a word where something keeps it from normal work; null while its room says enough. */
+export function accountStatus(t: Translate, e: ServerProviderEntry, view: AccountView, now: number): { readonly dot: Dot; readonly word: string | null } {
+  if (!e.enabled) return { dot: "grey", word: t("providers.account.paused") };
+  const held = heldStatus(t, e, view, now);
+  if (held) return held;
+  const state = providerState(e);
+  return { dot: state.dot, word: state.need !== "none" || state.busy !== null ? state.word : null };
 }
 
 /** Why, until when, and where to appeal. Nothing for an account that works, is paused or is signed out: the card says so. */

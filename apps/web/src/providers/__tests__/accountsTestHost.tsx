@@ -106,7 +106,7 @@ export function accountsTestHost(initial: ServerProviderEntry[] = demoProviderEn
     </HostProvider>
   );
   return {
-    fake, calls, refuse, patches, patchRefusal, gate: (method: string, until: Promise<void>) => { gates.set(method, until); }, reset: (method: string) => { gates.delete(method); lost.delete(method); refuse.delete(method); dropped.delete(method); },
+    fake, calls, refuse, command, patches, patchRefusal, gate: (method: string, until: Promise<void>) => { gates.set(method, until); }, reset: (method: string) => { gates.delete(method); lost.delete(method); refuse.delete(method); dropped.delete(method); },
     loseRequest: (method: string, until: Promise<void>) => { dropped.set(method, until); }, loseAnswer: (method: string) => { lost.add(method); }, updateSettings, container,
     sent: (method: string) => calls.filter((c) => c.method === method).map((c) => c.payload),
     render: (node: ReactNode) => { root ??= createRoot(container); const r = root; act(() => r.render(wrap(node))); },
