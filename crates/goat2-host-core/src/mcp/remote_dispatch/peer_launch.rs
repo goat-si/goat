@@ -530,7 +530,7 @@ pub(super) async fn execute_remote_launch(
                 selector: account_selector,
             };
             accounts_ready(host, &start).await;
-            match resolve_start(host, start) {
+            match resolve_start(&host.inner.providers, start) {
                 Ok(selection) => selection,
                 Err(refused) => return refused,
             }

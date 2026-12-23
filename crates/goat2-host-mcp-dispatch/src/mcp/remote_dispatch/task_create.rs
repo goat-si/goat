@@ -175,7 +175,7 @@ pub async fn task_create(
         }
         let asked_driver = args.target.as_ref().and_then(|t| t.driver.clone());
         let start = asked_start(
-            host,
+            host.provider_registry(),
             &caller_card.engine.model_selection.without_persistence(),
             Some(crate::api::LaunchModelSelection {
                 instance_id: requested_instance

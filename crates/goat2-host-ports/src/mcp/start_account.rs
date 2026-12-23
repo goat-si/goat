@@ -1,10 +1,11 @@
 //! Which account a thread or task starts on. The machine that runs it decides: a named account is only checked, and
 //! an omitted one is chosen among the provider's accounts that can take work.
 
-use goat2_contracts::AccountSelector;
+use goat2_contracts::{AccountSelector, ModelSelection, ProviderInstanceId};
+use serde_json::json;
 
-use super::*;
-use crate::api::LaunchModelSelection;
+use crate::api::{ErrorCode, LaunchModelSelection, SurfaceResult};
+use crate::providers::Providers;
 use crate::providers::account_start::AccountRefusal;
 
 /// What a start asks for, before the machine that runs it has decided.
@@ -22,12 +23,11 @@ const ANY_MODEL: &str = "default";
 
 /// asked over base, the selection the start would inherit.
 pub fn asked_start(
-    host: &Host,
+    providers: &Providers,
     base: &ModelSelection,
     asked: Option<LaunchModelSelection>,
 ) -> StartAccount {
     let asked = asked.unwrap_or_default();
-    let providers = &host.inner.providers;
     if let Some(instance_id) = asked.instance_id {
         let selection = ModelSelection {
             instance_id,
@@ -46,7 +46,7 @@ pub fn asked_start(
     {
         return StartAccount {
             selection: ModelSelection {
-                instance_id: goat2_contracts::ProviderInstanceId::new(driver.clone()),
+                instance_id: ProviderInstanceId::new(driver.clone()),
                 model: asked.model.unwrap_or_else(|| ANY_MODEL.to_owned()),
                 options: asked.options,
             },
@@ -68,12 +68,7 @@ pub fn asked_start(
 }
 
 pub fn account_refused(refusal: AccountRefusal) -> SurfaceResult {
-    let paused = refusal.reason == "account_paused";
-    let code = if paused {
-        ErrorCode::FailedPrecondition
-    } else {
-        ErrorCode::Unavailable
-    };
+    let code = ErrorCode::FailedPrecondition;
     let retryable = refusal.retry_at.is_some();
     let answer = SurfaceResult::err(code, refusal.reason, refusal.message, retryable);
     match (answer, refusal.retry_at) {
@@ -84,30 +79,28 @@ pub fn account_refused(refusal: AccountRefusal) -> SurfaceResult {
     }
 }
 
-/// Waits for the first check of the accounts when there is a choice to make and nothing is known yet. Called before
-/// any fence is taken.
-pub async fn accounts_ready(host: &Host, start: &StartAccount) {
-    let Some(selector) = &start.selector else {
-        return;
-    };
-    let providers = &host.inner.providers;
-    let choices = providers
-        .instance_ids()
-        .into_iter()
-        .filter_map(|id| providers.instance(&id))
-        .filter(|i| i.enabled && i.driver == selector.driver)
-        .count();
-    if choices > 1 && providers.current().is_none() {
-        let _ = host
-            .providers_ready(crate::providers::FIRST_LIST_WAIT)
-            .await;
+impl StartAccount {
+    /// Whether the start waits for the first check of the accounts: there is a choice to make and nothing is known yet.
+    pub fn needs_first_check(&self, providers: &Providers) -> bool {
+        let Some(selector) = &self.selector else {
+            return false;
+        };
+        let choices = providers
+            .instance_ids()
+            .into_iter()
+            .filter_map(|id| providers.instance(&id))
+            .filter(|i| i.enabled && i.driver == selector.driver)
+            .count();
+        choices > 1 && providers.current().is_none()
     }
 }
 
 /// The selection the start runs with on this machine. Writes no setting.
 #[allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP handlers' answer type
-pub fn resolve_start(host: &Host, start: StartAccount) -> Result<ModelSelection, SurfaceResult> {
-    let providers = &host.inner.providers;
+pub fn resolve_start(
+    providers: &Providers,
+    start: StartAccount,
+) -> Result<ModelSelection, SurfaceResult> {
     let mut selection = start.selection;
     if start.named {
         providers
@@ -118,7 +111,7 @@ pub fn resolve_start(host: &Host, start: StartAccount) -> Result<ModelSelection,
         let chosen = providers
             .select_omitted_account(selector, Some(&selection.model))
             .map_err(account_refused)?;
-        selection.instance_id = goat2_contracts::ProviderInstanceId::new(chosen);
+        selection.instance_id = ProviderInstanceId::new(chosen);
         if selection.model == ANY_MODEL
             && let Some(model) = providers.default_model(selection.instance_id.as_str())
         {

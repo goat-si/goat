@@ -120,7 +120,7 @@ impl PeerDialer for Fleet {
             Some(Link::Dead) => {
                 let now = self.dialing.fetch_add(1, Ordering::SeqCst) + 1;
                 self.most_dialing.fetch_max(now, Ordering::SeqCst);
-                tokio::time::sleep(Duration::from_millis(100)).await;
+                tokio::time::sleep(Duration::from_millis(100)).await; // discipline-allow: test-fixed-sleep the time a dead link takes to fail, so dials overlap
                 self.dialing.fetch_sub(1, Ordering::SeqCst);
                 return Err(RemoteDialError::Unreachable("no route".into()));
             }
@@ -331,7 +331,7 @@ impl World {
                 break token;
             }
             assert!(started.elapsed() < Duration::from_secs(15), "no MCP token");
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            tokio::time::sleep(Duration::from_millis(10)).await; // discipline-allow: test-fixed-sleep polling step of a bounded wait
         };
         Agent {
             url: self.url.clone(),

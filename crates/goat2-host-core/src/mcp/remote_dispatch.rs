@@ -381,10 +381,18 @@ mod peer_handshake;
 mod peer_rpc;
 pub use peer_rpc::*;
 
-mod start_account;
-pub use start_account::{
-    StartAccount, account_refused, accounts_ready, asked_start, resolve_start,
+pub use goat2_host_ports::mcp::start_account::{
+    StartAccount, account_refused, asked_start, resolve_start,
 };
+
+/// Waits for the first check of the accounts when the start needs it. Called before any fence is taken.
+pub async fn accounts_ready(host: &Host, start: &StartAccount) {
+    if start.needs_first_check(&host.inner.providers) {
+        let _ = host
+            .providers_ready(crate::providers::FIRST_LIST_WAIT)
+            .await;
+    }
+}
 mod ui_start;
 pub(crate) use ui_start::*;
 

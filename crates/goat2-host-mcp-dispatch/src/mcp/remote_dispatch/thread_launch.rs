@@ -112,7 +112,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
         .map(|card| card.engine.model_selection.without_persistence())
         .or_else(|| resolve_outside_client_model_selection(host, args.project_id.as_ref()));
     let start = match (inherited, asked.clone()) {
-        (Some(base), asked) => Some(asked_start(host, &base, asked)),
+        (Some(base), asked) => Some(asked_start(host.provider_registry(), &base, asked)),
         // Without a default a client still can name an account or a provider.
         (None, Some(asked)) if asked.instance_id.is_some() || asked.driver.is_some() => {
             let nothing = ModelSelection {
@@ -120,7 +120,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
                 model: "default".to_owned(),
                 options: None,
             };
-            Some(asked_start(host, &nothing, Some(asked)))
+            Some(asked_start(host.provider_registry(), &nothing, Some(asked)))
         }
         (None, _) => None,
     };
@@ -303,7 +303,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
     let mut prewarmed = None;
     if let Some(start) = &start {
         accounts_ready(host, start).await;
-        if let Ok(selection) = resolve_start(host, start.clone()) {
+        if let Ok(selection) = resolve_start(host.provider_registry(), start.clone()) {
             let _ =
                 crate::core::check_child_plan_support(host, &selection, &child_interaction_mode)
                     .await;
@@ -492,7 +492,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
         .map(|card| card.engine.model_selection);
     let selection = match (started, start) {
         (Some(selection), _) => selection,
-        (None, Some(start)) => match resolve_start(host, start) {
+        (None, Some(start)) => match resolve_start(host.provider_registry(), start) {
             Ok(selection) => selection,
             Err(refused) => return refused,
         },
