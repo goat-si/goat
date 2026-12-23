@@ -6,7 +6,7 @@
 # It builds target/debug/goat2-host, boots the shared "GOAT Dev iPhone" (AGENTS.md section 8: reuse it, never create
 # one per task; GOAT2_DEVICE_SIM_NAME overrides the name), runs the Playwright spec against exactly that simulator
 # (GOAT2_DEVICE_SIM_UDID) with GOAT2_DEVICE_E2E_REQUIRE=1 so a missing simulator fails instead of skipping, and at the
-# end runs "xcrun simctl shutdown all" (section 8: leave nothing running). Extra arguments go to "playwright test".
+# end shuts down that simulator only, and only when this run booted it (section 8). Extra arguments go to "playwright test".
 set -euo pipefail
 
 [[ "$(uname -s)" == Darwin ]] || { echo "device-real-e2e: macOS only (needs Xcode's iOS Simulator)" >&2; exit 2; }
@@ -39,7 +39,10 @@ if [[ -z "$UDID" ]]; then
   echo "Create the shared one once: xcrun simctl create '$SIM_NAME' <device type> <iOS runtime>" >&2
   exit 1
 fi
-trap 'xcrun simctl shutdown all || true' EXIT
+# A simulator that is already booted belongs to someone else: leave it running.
+if ! xcrun simctl list devices booted | grep -F "$UDID" >/dev/null; then
+  trap 'xcrun simctl shutdown "$UDID" || true' EXIT
+fi
 echo "device-real-e2e: using '$SIM_NAME'"
 xcrun simctl bootstatus "$UDID" -b
 

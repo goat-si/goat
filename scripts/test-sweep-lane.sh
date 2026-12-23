@@ -29,7 +29,7 @@ MANAGED="$H/.goat2/worktrees/goat2"
 mkdir -p "$MANAGED"
 lane() {  # lane <path> <branch>: a pushed worktree of the main checkout on <branch>
   git -C "$MAIN" worktree add -q -b "$2" "$1" goat2
-  (cd "$1" && echo "$2" > "$2.txt" && git add "$2.txt" && git commit -q -m "$2" && git push -q -u origin "$2" 2>/dev/null)
+  (cd "$1" && f="${2//\//_}.txt" && echo "$2" > "$f" && git add "$f" && git commit -q -m "$2" && git push -q -u origin "$2" 2>/dev/null)
 }
 lane "$MANAGED/goat2_alpha-0123456789abcdef" goat2_alpha
 lane "$MANAGED/goat2_dirty-89abcdef01234567" goat2_dirty
@@ -193,6 +193,143 @@ outside "$H/other-goat-copy" "$MANAGED/goat2_other-eeeeeeeeeeeeeeee" goat2_other
 run "$MANAGED/goat2_other-eeeeeeeeeeeeeeee" --yes
 expect "repository whose origin is another repository (other.git): refused" 1 "REFUSED .*origin is not the goat repository"
 [ -d "$MANAGED/goat2_other-eeeeeeeeeeeeeeee" ] && ok "other repository's worktree is kept" || fail "other repository's worktree removed"
+
+# Mobile build output and loop state (owner 2026-12-23): SwiftPM and Gradle folders piled up in every worktree, and
+# .codexclaw/ or devlog/ left by a finished loop kept merged worktrees "dirty" forever.
+IOS=apps/mobile-ios/.build; APK=apps/mobile-android/app/build; GRADLE=apps/mobile-android/.gradle
+git -C "$MAIN" checkout -q goat2
+printf '%s\n' "/$IOS/" "/$APK/" "/$GRADLE/" >"$MAIN/.gitignore"
+mkdir -p "$MAIN/apps/mobile-ios" "$MAIN/apps/mobile-android/app"
+echo src >"$MAIN/apps/mobile-ios/App.swift"; echo src >"$MAIN/apps/mobile-android/app/App.kt"
+git -C "$MAIN" add .gitignore apps; git -C "$MAIN" commit -q -m apps; git -C "$MAIN" push -q origin goat2 2>/dev/null
+age() { find "$1" -exec touch -h -t 202001010000 {} +; touch -t 202001010000 "$(git -C "$1" rev-parse --absolute-git-dir)/logs/HEAD"; }
+built() {  # built <path> <branch>: a pushed lane with all three build folders, untouched for years
+  lane "$1" "$2"
+  mkdir -p "$1/$IOS/debug" "$1/$APK/outputs" "$1/$GRADLE/8.0"
+  echo o >"$1/$IOS/debug/a.o"; echo a >"$1/$APK/outputs/a.apk"; echo g >"$1/$GRADLE/8.0/g.bin"
+  age "$1"
+}
+kept() { [ -f "$1/$IOS/debug/a.o" ] && [ -f "$1/$APK/outputs/a.apk" ] && [ -f "$1/$GRADLE/8.0/g.bin" ]; }
+
+B="$MANAGED/goat2_built-a000000000000001"; built "$B" goat2_built
+dd if=/dev/zero of="$B/$IOS/big.o" bs=1048576 count=200 2>/dev/null; echo wip >"$B/apps/mobile-ios/App.swift"; echo new >"$B/New.swift"; age "$B"
+run --list
+expect "--list has a mobile build output column" 0 "^WORKTREE +TARGET_GB +MOBILE_GB "
+expect "--list reports the mobile build output size" 0 "goat2_built-a000000000000001 +[0-9.]+ +0\.2 "
+run "$B" --build-output
+expect "--build-output: dry run reports the size of apps/mobile-ios/.build" 0 "apps/mobile-ios/\.build +\(0\.2 GB\)"
+expect "--build-output: dry run reports apps/mobile-android/app/build" 0 "apps/mobile-android/app/build +\([0-9.]+ GB\)"
+expect "--build-output: dry run reports apps/mobile-android/.gradle" 0 "apps/mobile-android/\.gradle +\([0-9.]+ GB\)"
+kept "$B" && ok "--build-output: dry run removes nothing" || fail "--build-output: dry run removed build output"
+run "$B" --build-output --yes
+expect "--build-output --yes: reclaims in an idle worktree" 0 "removed build output"
+[ ! -e "$B/$IOS" ] && [ ! -e "$B/$APK" ] && [ ! -e "$B/$GRADLE" ] && ok "the three build folders are gone" || fail "a build folder is left"
+[ "$(cat "$B/apps/mobile-ios/App.swift")" = wip ] && [ -f "$B/New.swift" ] && [ -f "$B/apps/mobile-android/app/App.kt" ] &&
+  ok "the worktree, uncommitted edits and untracked source are kept" || fail "source was lost"
+
+C="$MANAGED/goat2_full-a000000000000002"; built "$C" goat2_full
+run "$C"
+expect "whole-worktree dry run reports mobile build output too" 0 "mobile build output [0-9.]+ GB"
+
+# refused <name> <pattern> <worktree>: --build-output --yes is refused and all three folders stay.
+refused() { run "$3" --build-output --yes; expect "$1: refused" 1 "REFUSED .*$2"; kept "$3" && ok "$1: build output kept" || fail "$1: build output removed"; }
+
+# In use: a process with its cwd inside, one that only holds a build file open, a recent edit, a git worktree lock.
+U="$MANAGED/goat2_used-a000000000000003"; built "$U" goat2_used
+holding() { local i=0; until lsof -p "$1" -Fn 2>/dev/null | grep -F "goat2_used" >/dev/null; do i=$((i + 1)); [ "$i" -lt 100 ] || return 1; sleep 0.1; done; }
+(cd "$U" && exec sleep 300) & HOLDER=$!
+trap 'kill "$HOLDER" 2>/dev/null || true; rm -rf "$WORK"' EXIT
+holding "$HOLDER" || fail "the cwd holder did not start"
+refused "a process with its cwd inside" "in use" "$U"
+kill "$HOLDER"; wait "$HOLDER" 2>/dev/null || true
+(exec 3<"$U/$IOS/debug/a.o"; exec sleep 300) & HOLDER=$!
+holding "$HOLDER" || fail "the open-file holder did not start"
+refused "a process elsewhere with a build file open" "in use" "$U"
+kill "$HOLDER"; wait "$HOLDER" 2>/dev/null || true
+mkdir -p "$WORK/nolsof"; printf '#!/bin/sh\nexit 1\n' >"$WORK/nolsof/lsof"; chmod +x "$WORK/nolsof/lsof"
+PATH_SAFE="$WORK/nolsof:$PATH_SAFE" refused "open files cannot be listed" "cannot tell" "$U"
+touch "$U/apps/mobile-ios/App.swift"
+refused "a file changed in the last two hours" "active" "$U"
+age "$U"; touch "$(git -C "$U" rev-parse --absolute-git-dir)/logs/HEAD"
+refused "a commit or checkout in the last two hours" "active" "$U"
+age "$U"; git -C "$MAIN" worktree lock "$U"
+refused "a locked worktree" "locked" "$U"
+git -C "$MAIN" worktree unlock "$U"
+
+# Symlinks: the build folder itself, or a folder above it, points out of the worktree.
+S="$MANAGED/goat2_link-a000000000000004"; built "$S" goat2_link
+mkdir -p "$WORK/outside/app/build"; echo precious >"$WORK/outside/app/build/keep"; echo precious >"$WORK/outside/keep"
+rm -rf "${S:?}/$IOS"; ln -s "$WORK/outside" "$S/$IOS"; age "$S"
+run "$S" --build-output --yes
+expect "a build folder that is a symlink: refused" 1 "REFUSED .*symlink"
+[ -f "$S/$APK/outputs/a.apk" ] && ok "a symlink refuses before anything is removed" || fail "removed a folder before refusing"
+rm "$S/$IOS"; rm -rf "$S/apps/mobile-android"; ln -s "$WORK/outside" "$S/apps/mobile-android"; age "$S"
+run "$S" --build-output --yes
+expect "a symlinked folder above a build folder: refused" 1 "REFUSED .*symlink"
+[ -f "$WORK/outside/keep" ] && [ -f "$WORK/outside/app/build/keep" ] && ok "nothing outside the worktree is removed" || fail "followed a symlink out of the worktree"
+# A symlink inside a build folder is removed as a link; what it points at stays.
+L="$MANAGED/goat2_inner-a000000000000005"; built "$L" goat2_inner; ln -s "$WORK/outside" "$L/$IOS/out"; age "$L"
+run "$L" --build-output --yes
+expect "a symlink inside a build folder: reclaimed" 0 "removed build output"
+[ ! -e "$L/$IOS" ] && [ -f "$WORK/outside/keep" ] && ok "the target of an inner symlink is kept" || fail "an inner symlink was followed or left"
+
+# Tracked files, and files git does not ignore, are never build output.
+T="$MANAGED/goat2_tracked-a000000000000006"; built "$T" goat2_tracked; git -C "$T" add -f "$APK/outputs/a.apk"; age "$T"
+refused "a tracked file in a build folder" "tracked or not ignored" "$T"
+N="$MANAGED/goat2_noignore-a000000000000007"; built "$N" goat2_noignore; : >"$N/.gitignore"; age "$N"
+refused "files git does not ignore in a build folder" "tracked or not ignored" "$N"
+
+# Never the main checkout, a protected worktree or another repository.
+mkdir -p "$MAIN/$IOS/debug" "$MAIN/$APK/outputs" "$MAIN/$GRADLE/8.0"
+echo o >"$MAIN/$IOS/debug/a.o"; echo a >"$MAIN/$APK/outputs/a.apk"; echo g >"$MAIN/$GRADLE/8.0/g.bin"; age "$MAIN"
+refused "the main checkout" "" "$MAIN"
+P="$H/Developer/goat2_review"; built "$P" goat2_review_built
+refused "a protected worktree" "protected" "$P"
+F="$MANAGED/goat2_foreign-2222222222222222"
+mkdir -p "$F/$IOS/debug" "$F/$APK/outputs" "$F/$GRADLE/8.0"
+echo o >"$F/$IOS/debug/a.o"; echo a >"$F/$APK/outputs/a.apk"; echo g >"$F/$GRADLE/8.0/g.bin"; age "$F"
+refused "a worktree of another repository" "not the goat repository" "$F"
+run "$B" --build-outptu --yes
+expect "an unknown option: refused" 2 "usage"
+
+# Without a worktree: every idle one, GOAT-managed thread worktrees (goat-<id>) and those of a bare repository included.
+D="$MANAGED/goat-1a2b3c4d-a000000000000008"; built "$D" goat/1a2b3c4d
+mkdir -p "$H/.goat2/repos" "$H/.goat2/worktrees/goat--1"
+git clone -q --bare "$WORK/remotes/goat.git" "$H/.goat2/repos/goat--1.git"
+E="$H/.goat2/worktrees/goat--1/feat_x-a000000000000009"; git -C "$H/.goat2/repos/goat--1.git" worktree add -q -b feat/x "$E" goat2
+printf '%s\n' "/$IOS/" >"$E/.gitignore"; mkdir -p "$E/$IOS"; echo o >"$E/$IOS/a.o"; age "$E"
+built "$MANAGED/goat2_busy-a00000000000000a" goat2_busy; touch "$MANAGED/goat2_busy-a00000000000000a/goat2_busy.txt"
+run --build-output
+expect "--build-output alone: dry run lists idle worktrees" 0 "goat-1a2b3c4d-a000000000000008"
+kept "$D" && ok "--build-output alone: dry run removes nothing" || fail "--build-output alone: dry run removed build output"
+run --build-output --yes
+expect "--build-output --yes alone: says how many it left alone" 0 "left alone"
+[ -d "$D" ] && [ ! -e "$D/$IOS" ] && [ ! -e "$D/$APK" ] && [ -d "$E" ] && [ ! -e "$E/$IOS" ] &&
+  ok "idle managed worktrees are reclaimed and kept" || fail "an idle managed worktree was not reclaimed"
+kept "$MANAGED/goat2_busy-a00000000000000a" && kept "$MAIN" && kept "$P" && kept "$F" && kept "$T" &&
+  ok "active, main, protected, foreign and tracked ones are left alone" || fail "--build-output --yes removed too much"
+
+# Loop state at the root (.codexclaw/, devlog/) is not work: this branch's .gitignore does not know it, like older lanes.
+state() { mkdir -p "$1/.codexclaw/run" "$1/devlog"; echo s >"$1/.codexclaw/run/state.json"; echo d >"$1/devlog/plan.md"; }
+Z="$MANAGED/goat2_state-b000000000000001"; lane "$Z" goat2_state; state "$Z"
+run "$Z"
+expect "only .codexclaw/ and devlog/ left: clean" 0 "is clean and pushed"
+expect "only .codexclaw/ and devlog/ left: the dry run names them" 0 "loop state"
+[ -f "$Z/devlog/plan.md" ] && [ -f "$Z/.codexclaw/run/state.json" ] && ok "loop state: dry run removes nothing" || fail "loop state: dry run removed it"
+run "$Z" --yes
+expect "only .codexclaw/ and devlog/ left: removed" 0 "removed goat2_state"
+[ ! -e "$Z" ] && ok "loop state: the worktree is gone" || fail "loop state: the worktree is still there"
+dirty() { run "$1" --yes; expect "$2: refused" 1 "REFUSED"; [ -f "$1/$3" ] && ok "$2: kept" || fail "$2: lost"; }
+Z="$MANAGED/goat2_state2-b000000000000002"; lane "$Z" goat2_state2; state "$Z"; echo w >"$Z/work.txt"
+dirty "$Z" "loop state plus an untracked source file" work.txt
+[ -f "$Z/devlog/plan.md" ] && ok "a refused worktree keeps its loop state" || fail "refused, but loop state was removed"
+Z="$MANAGED/goat2_state3-b000000000000003"; lane "$Z" goat2_state3; mkdir -p "$Z/docs/design/devlog"; echo d >"$Z/docs/design/devlog/new.md"
+dirty "$Z" "an untracked docs/design/devlog entry" docs/design/devlog/new.md
+Z="$MANAGED/goat2_state4-b000000000000004"; lane "$Z" goat2_state4; state "$Z"; git -C "$Z" add devlog
+dirty "$Z" "a staged file in devlog/" devlog/plan.md
+Z="$MANAGED/goat2_state5-b000000000000005"; lane "$Z" goat2_state5; state "$Z"
+git -C "$MAIN" worktree add -q -b goat2_nested "$Z/.codexclaw/nested" goat2; echo w >"$Z/.codexclaw/nested/work.txt"
+dirty "$Z" "a git worktree nested in .codexclaw/" .codexclaw/nested/work.txt
 
 # Many origin branches (coordinator 2026-12-04: a dry run over 549 origin branches did not finish in 20 minutes on a
 # loaded lane VM, as the check ran git twice per branch). The check reads origin once and walks history once,

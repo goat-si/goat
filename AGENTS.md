@@ -87,6 +87,9 @@ Each machine has a small, fixed set of build folders. Nothing else may hold a `t
   into `/tmp/goat2-review-*` or set a fresh `CARGO_TARGET_DIR`. If two reviews must run at once on
   one machine, the second waits (`mkdir /tmp/goat2-review.lock`, same owner-file rule as the merge
   lock) or runs on another machine.
+- **Read-only review and audit subagents never run their own `swift build` or `swift test`** (owner 2026-12-23): each run
+  leaves a 3-5 GiB `.build` in its nested worktree. They read the diff and the lane's own test output, and ask the lane for
+  a missing run. No shared SwiftPM `--scratch-path` either: lanes would queue on one `.build/.lock` and mix branches.
 - **Scratch is overwritten, not accumulated**: an e2e run or probe deletes its own scratch folder
   at the start of the next run (`rm -rf ~/.cache/goat2/scratch/<lane>/<name>` then recreate it), and
   `trap` removes a temp dir it made with `mktemp`. Logs may still go to `/tmp/*.log`.
@@ -124,9 +127,13 @@ Each machine has a small, fixed set of build folders. Nothing else may hold a `t
   would refuse), then the same with `--yes`. It refuses unless the worktree is clean, has no unpushed
   commits and is not `~/Developer/goat2`, `goat2_owner`, `goat2_review`, `goat2_shard` or `goat2_devbuild`. It removes the
   worktree with `git worktree remove` through its own repository (that takes the `target/` and `node_modules/` inside it along),
-  deletes the lane's scratch folder, and tells kache the target is gone.
+  deletes the lane's scratch folder, and tells kache the target is gone. Untracked root `.codexclaw/` and `devlog/` are loop
+  state: they do not make a worktree dirty and go with it.
+- `scripts/sweep-lane.sh [<worktree>] --build-output` (dry run, then `--yes`) keeps the worktree and removes only
+  `apps/mobile-ios/.build`, `apps/mobile-android/app/build` and `apps/mobile-android/.gradle`, from idle worktrees only
+  (unlocked, no process inside, nothing changed for two hours).
 - The owner runs `scripts/sweep-lane.sh --list` once a day on each machine: it lists every
-  `goat2_*` lane worktree (both places) with its target size, last commit age and whether its branch is merged.
+  `goat2_*` lane worktree (both places) with its target and mobile build size, last commit age and whether its branch is merged.
 
 ### 6. Budget per machine
 
@@ -187,12 +194,19 @@ quick-boot snapshots, 9.4 GB Gradle caches and 5.4 GB DerivedData. Rules:
   `adb reverse`, `logcat` and boot/erase/shutdown, or a fallback after `screen.phone()` refused or failed: report that
   fallback with the refusal code and file or fix the Phone Use bug instead of silently working around it.
 - **Reuse, never clone per task.** iOS: use `GOAT Dev iPhone` / `GOAT Dev iPad` (create once if missing with
-  `xcrun simctl create`); to get a clean device run `xcrun simctl erase <id>`, never create a new named one. Android: use
+  `xcrun simctl create`); to get a clean device run `xcrun simctl erase <UDID>`, never create a new named one. Android: use
   the one AVD `goat-dev`; never create an AVD per task.
-- **Leave nothing running.** At the end of a task: `xcrun simctl shutdown all`, quit the Android emulator, stop Gradle
-  daemons you started (`./gradlew --stop`). Start emulators with `-no-snapshot-save` (no quick-boot snapshots).
+- **Leave nothing running.** At the end of a task shut down the simulator you booted, by UDID (`xcrun simctl shutdown <UDID>`,
+  never `shutdown all`: another lane or the owner may be using one), quit the Android emulator you started, stop Gradle daemons
+  you started (`./gradlew --stop`). Start emulators with `-no-snapshot-save` (no quick-boot snapshots).
+- **Shrink the shared simulators (owner 2026-12-23).** `GOAT Dev iPhone` and `GOAT Dev iPad` grow by tens of GB
+  (`PRBPosterExtensionDataStore`). When one is large and `Shutdown`, periodically run `xcrun simctl erase <UDID>` on that
+  named UDID only, through `apps/mobile-ios/scripts/with-sim-lock.sh`. **Permanently excluded from automatic erase and
+  shutdown:** the owner's live QA pairing simulator, `iPhone 17e` on mbp-hub (`7F48C86F-2ED9-4006-9172-0D77F2046F44`).
 - **Build output in the fixed scratch folder.** `xcodebuild -derivedDataPath ~/.cache/goat2/derived/<lane>`;
   Gradle builds inside the worktree. Both are removed with the lane (`scripts/sweep-lane.sh`).
+- **Completion gate for iOS/Android wave lanes (owner 2026-12-23).** Right after final verification and `git push`, run
+  `rm -rf apps/mobile-ios/.build ~/.cache/goat2/derived/<lane>` from the worktree root. The lane is not done before that.
 - **Anything you created, you delete.** A simulator/AVD a task had to create (a specific OS/device not covered by the two
   shared ones) is deleted by that task when it ends (`xcrun simctl delete <id>`, `avdmanager delete avd -n <name>`).
 - **Mobile and native app PRs show the app from their head (owner 2026-12-08, native apps 2026-12-19).** #4433 changed only
@@ -227,7 +241,8 @@ quick-boot snapshots, 9.4 GB Gradle caches and 5.4 GB DerivedData. Rules:
 - **Weekly sweep (owner routine, every machine):** `xcrun simctl delete unavailable`; delete non-shared named
   simulators unused for 7 days; erase stock devices with > 200 MB of data unused for 7 days; clear DerivedData older
   than 7 days, the CocoaPods cache, `~/.gradle/caches` when no Gradle is running, and AVD `snapshots/` when no emulator
-  is running. Never deletes the shared devices themselves or a booted/running one.
+  is running. Never deletes the shared devices themselves or a booted/running one, and never touches the excluded live QA
+  simulator above.
 
 #### Fast mobile UI iteration loop (owner 2026-12-19)
 
