@@ -226,6 +226,7 @@ impl World {
                     needs_you: needs_you.then(|| NeedsYou {
                         kind: RequestKind::Question,
                         summary: format!("Machine {:02} asks a question", m + 1),
+                        request_id: None,
                     }),
                     latest_answer_excerpt: String::new(),
                     children: ChildCounts::default(),

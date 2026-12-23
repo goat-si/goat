@@ -37,6 +37,8 @@ type UiSocket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 
 #[path = "remote_thread_view/branching.rs"]
 mod branching;
+#[path = "remote_thread_view/phone_answers.rs"]
+mod phone_answers;
 #[path = "remote_thread_view/sealed_answers.rs"]
 mod sealed_answers;
 
@@ -132,6 +134,21 @@ impl WsHost for BoundHost {
     }
     async fn command(&self, command: Command) -> CommandReply {
         self.host.command(command).await
+    }
+    async fn command_from_phone_connection(
+        &self,
+        conn_id: u64,
+        conn_alive: Arc<std::sync::atomic::AtomicBool>,
+        command: Command,
+    ) -> CommandReply {
+        self.host
+            .command_from_phone_connection(conn_id, conn_alive, command)
+            .await
+    }
+    fn watch_inbox(
+        &self,
+    ) -> Option<tokio::sync::watch::Receiver<goat2_host_ports::core::inbox_feed::InboxState>> {
+        WsHost::watch_inbox(&self.host)
     }
     fn this_machine(&self) -> Option<MachineRef> {
         self.host.this_machine()

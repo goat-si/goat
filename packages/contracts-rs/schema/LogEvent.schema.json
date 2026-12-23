@@ -3390,6 +3390,17 @@
         "kind": {
           "$ref": "#/$defs/RequestKind"
         },
+        "requestId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RequestId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The open request's id, so another machine's Inbox answers exactly this request. Absent on a\ncard from an older host and for a full-access escalation ([NeedsYou::shared_request_id])."
+        },
         "summary": {
           "description": "At most [NEEDS_YOU_SUMMARY_MAX_CHARS] characters.",
           "type": "string"

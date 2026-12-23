@@ -41,6 +41,7 @@ fn fleet_card(m: usize, t: usize, seq: u64, needs_you: bool) -> ThreadCard {
         c.needs_you = Some(goat2_contracts::NeedsYou {
             kind: goat2_contracts::RequestKind::Approval,
             summary: format!("Approve task on node-{m:03}"),
+            request_id: None,
         });
         c.needs_you_at = Some(ts);
         c.open_asks = 1;
