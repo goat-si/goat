@@ -1,8 +1,8 @@
-//! Which Pen 2 implementation this host process drives: Go `goat2-pen` (the default) or the opt-in Rust
-//! `goat2-pen-rust` (Phase 0 blueprint `docs/design/devlog/2026-12-18-pen-host-rust-migration-phase0.md`, "Host opt-in
+//! Which Pen 2 implementation this host process drives: Rust `goat2-pen-rust` (a host's default since Phase 4b,
+//! docs/design/devlog/2026-12-23-rust-pen-default-go-fallback.md) or Go `goat2-pen` (Phase 0 blueprint `docs/design/devlog/2026-12-18-pen-host-rust-migration-phase0.md`, "Host opt-in
 //! switch contract", D1 and D5).
 //!
-//! `GOAT_PEN_IMPL` is read once per process. Unset, empty and `go` keep today's executables and today's control
+//! `GOAT_PEN_IMPL` is read once per process. `go` keeps Go's executables and control
 //! traffic byte for byte; `rust` (exact, lowercase) selects `goat2-pen-rust` / `goat2-dev-pen-rust` and makes every
 //! control connection prove, on that same connection, that a Rust daemon accepted it ([super::connect]); any other
 //! value is Go plus one warning that names it.
@@ -10,8 +10,14 @@
 //! Phase 4a-1 (docs/design/devlog/2026-12-19-pen-host-rust-phase4a-1-service-and-labs.md) adds the host's Labs
 //! setting (`HostSettings.penImpl`) below the variable: a host passes it once at start ([init_impl_selection]),
 //! before anything reads the selection. A set, non-empty `GOAT_PEN_IMPL` always wins (an unknown value too: Go with
-//! its warning); unset or empty, the setting decides; without either, Go. Processes that never pass a setting (the
-//! host CLI, tools) keep the variable-only rule.
+//! its warning); unset or empty, the setting decides: Go when it opts out, else Rust, the default. Processes that never
+//! pass a setting (the host CLI, tools) do not know what the host chose: they keep the variable-only rule (Go unless it
+//! says rust) and send their request alone, which a daemon of either implementation serves since Phase 4b.
+//!
+//! Phase 4b: a host whose Rust was selected by default falls back to Go, once and for the life of the process, when
+//! Rust cannot run here ([fall_back_to_go]). Every reader of [impl_selection] (supervisor, service transport, Raft
+//! dialer, child links, control requests) then sees Go together, and [impl_status] says why. `GOAT_PEN_IMPL=rust` never
+//! falls back: it fails closed, so CI and debugging still catch a broken Rust Pen.
 
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
@@ -19,7 +25,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use goat2_contracts::{PenImplBlocked, PenImplChoice, PenImplSource, PenImplStatus};
+use goat2_contracts::{
+    PenImplBlocked, PenImplChoice, PenImplFallbackReason, PenImplSource, PenImplStatus,
+};
 
 use super::home::PenChannel;
 
@@ -64,19 +72,19 @@ pub struct ImplSelection {
 }
 
 impl ImplSelection {
-    /// The default: Go, nothing ignored.
+    /// Go, nothing ignored: the opt-out, and what a fallback runs.
     pub const GO: ImplSelection = ImplSelection {
         requested: PenImpl::Go,
         ignored: None,
     };
 
-    /// The opt-in: Rust.
+    /// Rust: a host's default.
     pub const RUST: ImplSelection = ImplSelection {
         requested: PenImpl::Rust,
         ignored: None,
     };
 
-    /// Reads one `GOAT_PEN_IMPL` value (None: unset).
+    /// Reads one `GOAT_PEN_IMPL` value (None: unset, Go: the variable-only rule of a process that is no host).
     pub fn from_value(value: Option<&OsStr>) -> Self {
         let Some(value) = value else {
             return Self::GO;
@@ -115,7 +123,8 @@ impl ImplSelection {
     }
 }
 
-/// The diagnostic when `rust` is selected and its executable is not on this machine: Pen stays off (D5).
+/// The diagnostic when `rust` is selected and its executable is not on this machine: Pen stays off when
+/// `GOAT_PEN_IMPL` forced it (D5), else the host falls back to Go.
 pub fn rust_binary_missing(channel: PenChannel) -> String {
     let name = ImplSelection::RUST.binary_name(channel);
     format!("pen impl rust requested, {name} not found")
@@ -124,9 +133,15 @@ pub fn rust_binary_missing(channel: PenChannel) -> String {
 /// The diagnostic when `rust` is selected and the daemon that answers is Go.
 pub const IMPL_MISMATCH_GO: &str = "pen impl mismatch: rust requested, running daemon is go";
 
-/// This process's selection, read from `GOAT_PEN_IMPL` the first time it is asked for.
+/// The implementation this process drives now: its selection ([impl_resolution]), or Go once it fell back
+/// ([fall_back_to_go]). Read it again for each start and request instead of keeping it.
 pub fn impl_selection() -> &'static ImplSelection {
-    &impl_resolution().selection
+    static GO: ImplSelection = ImplSelection::GO;
+    if impl_fallback().is_some() {
+        &GO
+    } else {
+        &impl_resolution().selection
+    }
 }
 
 /// A selection with what decided it.
@@ -137,7 +152,8 @@ pub struct ResolvedImpl {
 }
 
 impl ResolvedImpl {
-    /// The precedence: a set, non-empty `GOAT_PEN_IMPL` (`env`), then the Labs `setting`, then Go.
+    /// A host's precedence: a set, non-empty `GOAT_PEN_IMPL` (`env`), then a Labs `setting` that opts out to Go, then
+    /// Rust. The settings file does not write Rust, so an explicit "rust" from the opt-in time is the default too.
     pub fn resolve(env: Option<&OsStr>, setting: Option<PenImplChoice>) -> ResolvedImpl {
         if let Some(value) = env.filter(|v| !v.is_empty()) {
             return ResolvedImpl {
@@ -146,15 +162,32 @@ impl ResolvedImpl {
             };
         }
         match setting {
-            Some(PenImplChoice::Rust) => ResolvedImpl {
-                selection: ImplSelection::RUST,
+            Some(PenImplChoice::Go) => ResolvedImpl {
+                selection: ImplSelection::GO,
                 source: PenImplSource::Setting,
             },
-            Some(PenImplChoice::Go) | None => ResolvedImpl {
-                selection: ImplSelection::GO,
+            Some(PenImplChoice::Rust) | None => ResolvedImpl {
+                selection: ImplSelection::RUST,
                 source: PenImplSource::Default,
             },
         }
+    }
+
+    /// The variable-only rule of a process that is no host: Go unless `GOAT_PEN_IMPL` says rust.
+    fn variable_only(env: Option<&OsStr>) -> ResolvedImpl {
+        ResolvedImpl {
+            selection: ImplSelection::from_value(env),
+            source: if env.is_some_and(|v| !v.is_empty()) {
+                PenImplSource::Env
+            } else {
+                PenImplSource::Default
+            },
+        }
+    }
+
+    /// Whether a Rust that cannot run gives way to Go: only when it was the default. `GOAT_PEN_IMPL=rust` fails closed.
+    pub fn may_fall_back(&self) -> bool {
+        self.selection.is_rust() && self.source != PenImplSource::Env
     }
 
     /// What `host_status.penImpl` reports, without the run state (`blocked` is None; see [impl_status]).
@@ -166,6 +199,19 @@ impl ResolvedImpl {
             },
             source: self.source,
             blocked: None,
+            fallback_reason: None,
+            fallback_detail: None,
+        }
+    }
+
+    /// The status once this selection fell back to Go.
+    pub fn status_fallen_back(&self, fallback: &ImplFallback) -> PenImplStatus {
+        PenImplStatus {
+            active: PenImplChoice::Go,
+            source: self.source,
+            blocked: None,
+            fallback_reason: Some(fallback.reason),
+            fallback_detail: Some(fallback.detail.clone()),
         }
     }
 
@@ -195,7 +241,52 @@ fn resolution_cell() -> &'static OnceLock<ResolvedImpl> {
 /// time it is asked for in a process that passes no setting.
 pub fn impl_resolution() -> &'static ResolvedImpl {
     resolution_cell()
-        .get_or_init(|| ResolvedImpl::resolve(std::env::var_os(PEN_IMPL_ENV).as_deref(), None))
+        .get_or_init(|| ResolvedImpl::variable_only(std::env::var_os(PEN_IMPL_ENV).as_deref()))
+}
+
+/// Why this host runs Go although Rust was its default: the reason the UI shows and the full text for diagnostics.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImplFallback {
+    pub reason: PenImplFallbackReason,
+    pub detail: String,
+}
+
+impl ImplFallback {
+    pub fn new(reason: PenImplFallbackReason, detail: impl Into<String>) -> Self {
+        Self {
+            reason,
+            detail: detail.into(),
+        }
+    }
+
+    /// The problem line the host's diagnostics and log keep while Go runs in Rust's place.
+    pub fn problem(&self) -> String {
+        format!(
+            "goat2-pen-rust could not run here, so this host fell back to Go goat2-pen until its next start: {}",
+            self.detail
+        )
+    }
+}
+
+fn fallback_cell() -> &'static OnceLock<ImplFallback> {
+    static FALLBACK: OnceLock<ImplFallback> = OnceLock::new();
+    &FALLBACK
+}
+
+/// The fallback in force in this process, if any.
+pub fn impl_fallback() -> Option<&'static ImplFallback> {
+    fallback_cell().get()
+}
+
+/// Moves this host process from its default Rust to Go, for the rest of its life (one way, so Rust and Go never take
+/// turns). False, and nothing changes, when it already fell back or its selection may not
+/// ([ResolvedImpl::may_fall_back]).
+pub fn fall_back_to_go(fallback: ImplFallback) -> bool {
+    let moved = impl_resolution().may_fall_back() && fallback_cell().set(fallback).is_ok();
+    if moved {
+        impl_changes().send_modify(|n| *n = n.wrapping_add(1));
+    }
+    moved
 }
 
 static RUST_BINARY_MISSING: AtomicBool = AtomicBool::new(false);
@@ -231,9 +322,12 @@ pub fn report_pen_running(running: bool) {
     record(&PEN_RUNNING, running);
 }
 
-/// `host_status.penImpl`: this process's selection, its source and, for Rust, why it is not running
-/// ([ResolvedImpl::status_with] over what [report_rust_binary_missing] and [report_pen_running] recorded).
+/// `host_status.penImpl`: this process's selection, its source and, for Rust, why it is not running or why Go runs
+/// instead ([ResolvedImpl::status_with] over what [report_rust_binary_missing] and [report_pen_running] recorded).
 pub fn impl_status() -> PenImplStatus {
+    if let Some(fallback) = impl_fallback() {
+        return impl_resolution().status_fallen_back(fallback);
+    }
     impl_resolution().status_with(
         RUST_BINARY_MISSING.load(Ordering::Relaxed),
         PEN_RUNNING.load(Ordering::Relaxed),

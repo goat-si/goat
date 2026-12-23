@@ -42,6 +42,8 @@
   "settings.developer.notReported": "보고되지 않음",
   "settings.developer.offForNewThreads": "새 스레드에서 꺼짐",
   "settings.developer.outboxQueue": "전송 대기열",
+  "settings.developer.penRuns": "이 컴퓨터의 연결은 {program}(으)로 실행돼요.",
+  "settings.developer.penTitle": "Pen",
   "settings.developer.projects": "프로젝트",
   "settings.developer.providerTotals": "사용 {enabled}개 / 전체 {total}개",
   "settings.developer.providersEmpty": "아직 보고된 프로바이더 인스턴스가 없어요.",

@@ -30,7 +30,7 @@ export const HOST_SETTINGS_ABSENT_BY_DEFAULT = [
   "hubStandbyMachines",
   // Left out of the settings feed while empty (#6330; a host that keeps stars says so in phone_hello).
   "modelFavorites",
-  // Labs (Pen Rust Phase 4a-1): left out while go, the host's default; absent reads as go.
+  // Labs: left out while rust, the host's default since Pen Rust Phase 4b; absent reads as rust.
   "penImpl",
 ] as const;
 
