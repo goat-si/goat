@@ -247,7 +247,10 @@ final class Build26ArtifactHtmlTests: XCTestCase {
             let web = WKWebView(frame: .zero)
             coordinator.sync(webView: web, fragment: "<!doctype html><p>x</p>", sourceURL: nil, palette: .light, colorScheme: .light,
                              mode: .liveHtml, isFinal: true, fullscreen: true, reloadGeneration: 0, isDocument: true)
-            return (refusal, web.isLoading)
+            let loaded = web.isLoading
+            // The refusal comes a turn later, never while SwiftUI updates the view.
+            for _ in 0..<5 { await Task.yield() }
+            return (refusal, loaded)
         }
         let refused = await load(#"{"schemaVersion":1,"ok":false,"error":{"code":"too_large","message":"m","actualBytes":1300000,"maxBytes":1048576}}"#)
         XCTAssertEqual(refused.refusal, RichRustSizeRefusal(actualBytes: 1_300_000, maxBytes: 1_048_576))
@@ -357,14 +360,20 @@ final class Build26ArtifactHtmlTests: XCTestCase {
         }
         let html = "<!doctype html><body class=\"night\">x</body>"
         let policy = "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'\">"
-        let page = "<!doctype html><html><head>" + policy + "<script>lock()</script></head><body class=\"night\">x</body></html>"
+        let viewport = "<meta name=\"viewport\" content=\"width=device-width\">", lock = "<script>__goatSandboxEgressLocked</script>"
+        func core(_ head: String) -> String { "<!doctype html><html><head>" + head + "</head><body class=\"night\">x</body></html>" }
+        let page = core(viewport + policy + lock)
         XCTAssertEqual(LiveHtmlDocumentBuilder.corePage(try answer(page), for: html), page)
         // A core without the surface puts a themed shell around a cut text.
-        let old = "<html><head>" + policy + "<style id=\"goat-theme\"></style><script>lock()</script></head><body><div id=\"goat-viz-root\">x</div></body></html>"
-        XCTAssertNil(LiveHtmlDocumentBuilder.corePage(try answer(old), for: html))
-        XCTAssertNil(LiveHtmlDocumentBuilder.corePage(try answer("<script>early()</script>" + policy), for: html))
-        XCTAssertNil(LiveHtmlDocumentBuilder.corePage(try answer("<p>x</p>"), for: html))
-        for needsApp in ["<body><script>new Chart(c,{})</script>", "<body><script>window.goat.openLink('https://a.b')</script>"] {
+        let old = viewport + policy + "<style id=\"goat-theme\"></style>" + lock
+        let weak = policy.replacingOccurrences(of: "default-src 'none'", with: "default-src *")
+        for head in [old, viewport + "<script>early()</script>" + policy + lock, viewport + policy + "<script>early()</script>" + lock,
+                     viewport + weak + lock, viewport + policy, viewport + lock, policy + lock, ""] {
+            XCTAssertNil(LiveHtmlDocumentBuilder.corePage(try answer(core(head)), for: html), head)
+        }
+        XCTAssertNotNil(LiveHtmlDocumentBuilder.corePage(try answer(page), for: "<body>trygoat.ai</body>"))
+        for needsApp in ["<body><script>new Chart(c,{})</script>", "<body><script>window.goat.openLink('https://a.b')</script>",
+                         "<body><button onclick=\"goat.openLink('https://a.b')\">x</button>"] {
             XCTAssertNil(LiveHtmlDocumentBuilder.corePage(try answer(page), for: needsApp))
         }
         XCTAssertNil(LiveHtmlDocumentBuilder.corePage(#"{"schemaVersion":1,"ok":false,"error":{"code":"too_large"}}"#, for: html))

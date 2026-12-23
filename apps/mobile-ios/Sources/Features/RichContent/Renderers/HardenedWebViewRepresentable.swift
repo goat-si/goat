@@ -178,7 +178,8 @@ final class LiveHtmlWebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDele
                     let corePage = answer.flatMap { LiveHtmlDocumentBuilder.corePage($0, for: capturedFragment) }
                     // Refused is refused: building the page here anyway would go around the limit.
                     if corePage == nil, let refusal = answer.flatMap(RustRichContentBridge.decodeSizeRefusal) {
-                        self.onSizeRefused?(refusal)
+                        // A later load runs while SwiftUI updates the view, where its state must not change.
+                        Task { @MainActor [weak self] in self?.onSizeRefused?(refusal) }
                         return
                     }
                     let page = corePage ?? LiveHtmlDocumentBuilder.buildArtifactDocument(html: capturedFragment, colorScheme: capturedScheme)

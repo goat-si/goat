@@ -12,13 +12,19 @@ extension LiveHtmlDocumentBuilder {
 
     /// The shared core's page for `html`, which every GOAT app loads as it is. Nil, and the page is built below, when
     /// - the core is older than the artifact surface: it answers with a themed shell around a text cut at 256 KiB,
-    /// - its policy does not come before every script, or
-    /// - the text needs what only this app adds: GOAT's chart runtime, or `window.goat`.
+    /// - its policy and then its lockdown do not come before every other script,
+    /// - it has no viewport, which an iPhone would lay out as wide as a desktop, or
+    /// - the text needs what only this app adds: GOAT's chart runtime, or the `goat` bridge.
     static func corePage(_ answer: String, for html: String) -> String? {
-        guard !needsChartRuntime(html), !html.contains("window.goat"),
+        guard !needsChartRuntime(html), html.range(of: #"\bgoat\s*\."#, options: .regularExpression) == nil,
               let page = RustRichContentBridge.decodeLiveHtmlDocumentEnvelope(answer)?.html, !page.contains("id=\"goat-theme\""),
+              page.range(of: #"<meta\b[^>]*\bname\s*=\s*["']?viewport\b"#, options: [.regularExpression, .caseInsensitive]) != nil,
               let policy = page.range(of: "http-equiv=\"Content-Security-Policy\""),
-              let script = page.range(of: "<script", options: .caseInsensitive), policy.lowerBound < script.lowerBound else { return nil }
+              let policyEnd = page[policy.upperBound...].firstIndex(of: ">"),
+              page[policy.upperBound..<policyEnd].contains("default-src 'none'"),
+              let script = page.range(of: "<script", options: .caseInsensitive), policyEnd < script.lowerBound,
+              let scriptEnd = page.range(of: "</script", options: .caseInsensitive, range: script.upperBound..<page.endIndex),
+              page[script.upperBound..<scriptEnd.lowerBound].contains("__goatSandboxEgressLocked") else { return nil }
         return page
     }
 
