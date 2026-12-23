@@ -486,6 +486,7 @@ pub(super) fn retire_driver_reads(bound: &mut BoundWindow) {
     bound.elements_by_token = None;
     bound.screenshots.clear();
     bound.latest_screenshot = None;
+    bound.forget_last_screenshot();
     bound.points_stale = Some(crate::cua::desktop::target_points::PointsStale::Restart);
 }
 

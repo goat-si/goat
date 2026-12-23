@@ -79,10 +79,10 @@ type RefusedResult = { ok: false; verdict: "refused"; recoverable: true; effectS
 type ReadTime = { ms?: number; phases?: { driverMs: number; parseMs: number; renderMs: number; bridgeMs: number } };
 // Observation targetRef, targetGeneration, surfaceGeneration and phases are readable but non-enumerable (lost in spread, JSON and screen.values copies); screen.debug = true makes them enumerable and adds phases.hops to app reads when proxy timing is available.
 // ReadTime (observe, screenshot): host time of the read (driver call or a tab's browser snapshot; tree parsing; rendering; the rest); absent if it would not fit the reply.
-type Shot = { imageRef: string; pixelWidth: number; pixelHeight: number; sourceWidth?: number; sourceHeight?: number; scale?: number; crop?: Rect; hash?: string; unchanged?: string; omitted?: boolean; [k: string]: unknown };
-type Rect = { x: number; y: number; width: number; height: number }; type ShotOptions = { scale?: number; crop?: Rect; detail?: "auto" | "high"; format?: "png" | "jpeg"; quality?: number; dedupe?: boolean };
+type Shot = { imageRef: string; pixelWidth: number; pixelHeight: number; sourceWidth?: number; sourceHeight?: number; scale?: number; crop?: Rect; hash?: string; unchanged?: string | true; unchangedFromImageRef?: string; omitted?: boolean; [k: string]: unknown };
+type Rect = { x: number; y: number; width: number; height: number }; type ShotOptions = { scale?: number; crop?: Rect; detail?: "auto" | "high"; format?: "png" | "jpeg"; quality?: number; dedupe?: boolean; skipUnchanged?: boolean };
 // The picture returns as an image beside the cell's JSON under its imageRef; [x, y] count its pixels from the top-left. omitted: over the cell's image limit.
-// ShotOptions: scale 0.1-2 (delivered pixels per CSS pixel or window point); crop in CSS viewport pixels or window points; long edge 1280, or 2048 with detail "high"; dedupe: a picture you already have comes back as unchanged, without bytes.
+// ShotOptions: scale 0.1-2 (delivered pixels per CSS pixel or window point); crop in CSS viewport pixels or window points; long edge 1280, or 2048 with detail "high"; dedupe: a picture you already have comes back as unchanged, without bytes; skipUnchanged (apps only): a window that still looks like its last picture you have answers { unchanged: true, unchangedFromImageRef } without a new picture.
 // [x, y] is a pixel of the latest picture as delivered, scaled or cropped too: never convert it. sourceWidth/sourceHeight: the captured pixels it shows.
 // A key (option, query or tab condition) a method below does not take is refused unsent (invalid_argument), naming those it takes.
 // Diagnostic value: observed evidence and window reports when available.
@@ -204,7 +204,7 @@ declare const screen: {
 type PhoneTarget = ElementHandle | string | { ref: string; snapshotId?: string }; // @eN string, { ref, snapshotId? }, or obs.ref(n) handle
 interface Phone { kind: "phone"; identity: string; deviceId?: string; environment: string; generation: number; controlEpoch?: number; capabilities: string[];
   describe(): Promise<object>; // geometry, orientation, lock and control state
-  observe(o?: { includeMedia?: boolean; screenshot?: boolean; maxElements?: number }): Promise<object & { snapshotId?: string; ref(idOrIndex: number | string): ElementHandle }>;
+  observe(o?: { includeMedia?: boolean; screenshot?: boolean; maxElements?: number; skipUnchanged?: boolean }): Promise<object & { unchanged?: true; unchangedFromImageRef?: string; snapshotId?: string; ref(idOrIndex: number | string): ElementHandle }>;
   tap(t: PhoneTarget | { x: number; y: number }, o?: { coordSpace?: "logical" | "screenshot"; holdMs?: number }): Promise<object>; // both options are for { x, y }; holdMs (1..10000, press and hold) is refused on a ref
   type(t: PhoneTarget, text: string): Promise<object>; // TARGET FIRST, TEXT SECOND (opposite of tab.type/app.type!)
   swipe(from: { x: number; y: number }, to: { x: number; y: number }, o?: { durationMs?: number; motion?: "flick" | "place"; edge?: "none" | "top" | "bottom" | "left" | "right"; coordSpace?: "logical" | "screenshot" }): Promise<object>; // durationMs is clamped to 60..5000
@@ -277,7 +277,7 @@ pub const SCREEN_TARGET_API_APP: &str = r#"// screen.run topic=app (contract scr
 // A closed app is launched in the background and its first window bound in the same call; a running one is never relaunched (no window throws; windowless macOS apps: app.menu(["File", "New"])).
 // Several installed copies: a running one wins, else /Applications; path (launch_path from discover) picks a copy on macOS. bundleId and windowId are preferred camelCase keys (bundle_id / window_id aliases accepted).
 // { window: [x, y] }: macOS app window points from window top-left (usable until window moves/resizes); Linux/Windows apps take points only in click as [x, y] screenshot pixels.
-// App.screenshot({ scale?, crop?: { x, y, width, height } (window points), detail?: "high", format?, quality?, dedupe? }): long edge 1280. [x, y]: pixels of the latest picture, never converted.
+// App.screenshot({ scale?, crop?: { x, y, width, height } (window points), detail?: "high", format?, quality?, dedupe?, skipUnchanged? }): long edge 1280. skipUnchanged: { unchanged: true, unchangedFromImageRef } and no picture while the window looks the same. [x, y]: pixels of the latest picture, never converted.
 // App Condition: { role?, name?, value?, enabled?, selected? } | { window: "exists" | "gone" | "hidden" }. "gone" is met only when the driver proves the window closed.
 // indexedText marks: a switch, checkbox or toggle ends its line with [on] or [off], a selected row, tab or radio button with [selected]; no mark on a toggle = mixed or not reported.
 // waitFor({ gone: true, role?, name? }) requires a complete check; else { met: false, reason: "still_present" | "incomplete_read" }. Narrow with { role: "AXStaticText", value } or { name, value }.
@@ -300,7 +300,7 @@ pub const SCREEN_TARGET_API_PHONE: &str = r#"// screen.run topic=phone (contract
 // ARG-ORDER TRAP: phone.type(target, text) is TARGET FIRST, TEXT SECOND (opposite of tab.type/app.type). target = "@eN" | { ref, snapshotId? } | obs.ref(n) (never { x, y }).
 // Methods:
 // - phone.describe(): geometry, orientation, lock/control state.
-// - phone.observe({ includeMedia?, screenshot?, maxElements? }): maxElements 1..512; returns { snapshotId, elements, ..., ref(idOrIndex) }. A cell keeps only its latest screenshot unless you return each or call screen.emitImage(obs).
+// - phone.observe({ includeMedia?, screenshot?, maxElements?, skipUnchanged? }): maxElements 1..512; returns { snapshotId, elements, ..., ref(idOrIndex) }. With screenshot: true, skipUnchanged: true a screen that looks the same answers unchanged: true, unchangedFromImageRef and no picture. A cell keeps only its latest screenshot unless you return each or call screen.emitImage(obs).
 // - phone.tap(target, { coordSpace?, holdMs? }): a target or { x, y }. For { x, y }: coordSpace "logical" | "screenshot"; holdMs 1..10000 presses and holds (refused on a ref).
 // - phone.type(target, text): read back with phone.observe({ screenshot: true }) before submit.
 // - phone.swipe({ x, y }, { x, y }, { durationMs?, motion?: "flick" | "place", edge?: "none" | "top" | "bottom" | "left" | "right", coordSpace? }): lasts 60..5000 ms (clamped).

@@ -78,8 +78,10 @@ async fn config_defaults_on_lazily_and_persists_atomically() {
 
 #[tokio::test]
 async fn erase_and_shutdown_reject_bulk_simctl_selectors_and_undiscovered_uuids() {
+    // A fake host that lists nothing: on the real one, a simulator with this id would be erased.
+    let fake = super::test_support::FakeDeviceHost::new(Vec::new());
     let tmp = tempfile::tempdir().unwrap();
-    let svc = DeviceService::new(tmp.path().to_path_buf(), "tok".to_owned());
+    let svc = DeviceService::with_host(tmp.path().to_path_buf(), "tok".to_owned(), fake);
     for bad in ["all", "booted", "unavailable", "not-a-uuid", "-f"] {
         let err = svc.erase_device(None, bad).await.unwrap_err();
         assert_eq!(err.code, "invalid_input", "erase must reject {bad}");

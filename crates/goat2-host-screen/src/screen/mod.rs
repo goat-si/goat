@@ -27,6 +27,7 @@ pub mod site_notes;
 pub mod supervisor;
 mod tabs;
 pub(crate) use self::tabs::{is_blocked_cookie_evaluate_expression, route_host_blocked};
+pub(crate) use tabs::jpeg_dimensions;
 #[doc(hidden)]
 pub mod test_support;
 pub mod upload_guard;

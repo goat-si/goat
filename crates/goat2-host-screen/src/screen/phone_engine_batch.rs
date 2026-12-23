@@ -12,7 +12,9 @@
 //! - Immediate abort without swallowing refusals or continuing after `taint_abort`, returning
 //!   structured per-step receipts.
 
-use goat2_contracts::remote_phone::{REMOTE_PHONE_BATCH_MAX_STEPS, RemotePhoneMethod};
+use goat2_contracts::remote_phone::{
+    REMOTE_PHONE_BATCH_MAX_STEPS, RemotePhoneMethod, SKIP_UNCHANGED_KEYS,
+};
 use serde_json::{Map, Value, json};
 
 use super::*;
@@ -156,7 +158,7 @@ fn parse_batch_steps(args: &Value) -> Result<(Vec<PhoneBatchStep>, Option<String
                 "phone.batch step method is not allowed (secrets, auth, control, and nested batches are forbidden).",
             ));
         };
-        let step_args_map: Map<String, Value> = match step_obj.get("args") {
+        let mut step_args_map: Map<String, Value> = match step_obj.get("args") {
             None | Some(Value::Null) => Map::new(),
             Some(Value::Object(map)) => map.clone(),
             Some(_) => {
@@ -171,6 +173,10 @@ fn parse_batch_steps(args: &Value) -> Result<(Vec<PhoneBatchStep>, Option<String
             return Err(invalid_arg(
                 "phone.batch step contains an unrecognized or forbidden argument key.",
             ));
+        }
+        // A batch hands back one picture, its last: always send that one.
+        for key in SKIP_UNCHANGED_KEYS {
+            step_args_map.remove(key);
         }
         let step_args = Value::Object(step_args_map);
         let parsed = match remote_method {
