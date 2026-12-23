@@ -82,7 +82,7 @@ class InboxContactSheetTest {
             fleet.select(null)
             val ui = ComposeWindowDriver()
             ui.settle()
-            ui.click("Inbox")
+            ui.click("Inbox, 5 waiting")
             fun shot(name: String) {
                 ui.settle()
                 val metrics = Resources.getSystem().displayMetrics
