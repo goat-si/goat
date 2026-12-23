@@ -346,7 +346,6 @@
     <string name="b23_mach_secondary">Дополнительный компьютер</string>
     <string name="b23_mach_always_on">Постоянно включённый основной компьютер, который координирует ваш парк, мобильную синхронизацию и ботов.</string>
     <string name="b23_mach_update_goat_machine">Обновите GOAT на этом компьютере.</string>
-    <string name="b23_mach_connect_soon">GOAT Connect · Скоро. Пока подключайтесь через Tailscale.</string>
     <string name="b23_mach_connect_to_manage">Подключите это окружение, чтобы управлять им.</string>
     <string name="b23_mach_no_manage_permission">У этого подключения нет прав на управление окружением.</string>
     <string name="b23_mach_keep_recent">Сохранять последние рабочие деревья</string>

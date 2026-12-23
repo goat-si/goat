@@ -35,7 +35,6 @@
     <string name="settings_cua_status_unavailable">利用不可</string>
     <string name="settings_cua_status_unknown">未確認</string>
     <!-- About -->
-    <string name="settings_about_beta_builds">ベータ版を確認</string>
     <!-- Project overview > details -->
     <string name="settings_project_loading">プロジェクトの詳細を読み込み中…</string>
     <string name="settings_project_unavailable">%1$s からプロジェクトの詳細を読み込めませんでした。</string>

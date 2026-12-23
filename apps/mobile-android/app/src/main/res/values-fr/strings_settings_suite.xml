@@ -59,7 +59,7 @@
     <string name="settings_suite_route_source_control">Gestion de versions</string>
     <string name="settings_suite_route_agent_behavior">Comportement de l’agent</string>
     <string name="settings_suite_route_maintenance">Maintenance</string>
-    <string name="settings_suite_route_about">À propos de GOAT 2</string>
+    <string name="settings_suite_route_about">À propos de GOAT2</string>
     <string name="settings_suite_route_client_storage">Stockage sur cet appareil</string>
     <string name="settings_suite_route_open_source_licenses">Licences open source</string>
     <string name="settings_suite_route_legal">Mentions légales</string>

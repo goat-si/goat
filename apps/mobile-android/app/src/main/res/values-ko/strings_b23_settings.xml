@@ -346,7 +346,6 @@
     <string name="b23_mach_secondary">보조 기기</string>
     <string name="b23_mach_always_on">기기 플릿, 모바일 동기화, 봇을 관리하는 상시 가동 기본 기기입니다.</string>
     <string name="b23_mach_update_goat_machine">이 기기의 GOAT를 업데이트하세요.</string>
-    <string name="b23_mach_connect_soon">GOAT Connect · 출시 예정입니다. 지금은 Tailscale로 연결하세요.</string>
     <string name="b23_mach_connect_to_manage">관리하려면 이 환경을 연결하세요.</string>
     <string name="b23_mach_no_manage_permission">이 연결에는 환경을 관리할 권한이 없습니다.</string>
     <string name="b23_mach_keep_recent">최근 워크트리 유지</string>

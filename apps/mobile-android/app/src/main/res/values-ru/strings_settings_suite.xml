@@ -59,7 +59,7 @@
     <string name="settings_suite_route_source_control">Контроль версий</string>
     <string name="settings_suite_route_agent_behavior">Поведение агента</string>
     <string name="settings_suite_route_maintenance">Обслуживание</string>
-    <string name="settings_suite_route_about">О GOAT 2</string>
+    <string name="settings_suite_route_about">О GOAT2</string>
     <string name="settings_suite_route_client_storage">Хранилище на этом устройстве</string>
     <string name="settings_suite_route_open_source_licenses">Лицензии открытого ПО</string>
     <string name="settings_suite_route_legal">Правовая информация</string>

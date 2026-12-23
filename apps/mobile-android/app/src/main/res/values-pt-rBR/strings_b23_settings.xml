@@ -346,7 +346,6 @@
     <string name="b23_mach_secondary">Máquina secundária</string>
     <string name="b23_mach_always_on">Máquina principal sempre ligada que coordena sua frota, a sincronização móvel e os bots.</string>
     <string name="b23_mach_update_goat_machine">Atualize o GOAT nesta máquina.</string>
-    <string name="b23_mach_connect_soon">GOAT Connect · Em breve. Por enquanto, conecte-se com o Tailscale.</string>
     <string name="b23_mach_connect_to_manage">Conecte este ambiente para gerenciá-lo.</string>
     <string name="b23_mach_no_manage_permission">Esta conexão não tem permissão para gerenciar o ambiente.</string>
     <string name="b23_mach_keep_recent">Manter as worktrees mais recentes</string>

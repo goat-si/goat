@@ -346,7 +346,6 @@
     <string name="b23_mach_secondary">セカンダリマシン</string>
     <string name="b23_mach_always_on">フリート、モバイル同期、ボットを調整する常時稼働のプライマリマシンです。</string>
     <string name="b23_mach_update_goat_machine">このマシンの GOAT をアップデートしてください。</string>
-    <string name="b23_mach_connect_soon">GOAT Connect · 近日公開。当面は Tailscale で接続してください。</string>
     <string name="b23_mach_connect_to_manage">管理するには、この環境を接続してください。</string>
     <string name="b23_mach_no_manage_permission">この接続には環境を管理する権限がありません。</string>
     <string name="b23_mach_keep_recent">最新のワークツリーを保持</string>
