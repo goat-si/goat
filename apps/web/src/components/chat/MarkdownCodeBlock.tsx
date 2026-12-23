@@ -11,6 +11,7 @@ import {
   highlightCodeToHast,
 } from "../../lib/incrementalHighlighting";
 import { LRUCache } from "~/lib/highlightLruCache.ts";
+import { registerIdleReclaimer } from "../../lib/idleMemoryReclaim";
 import { getSyntaxHighlighterPromise, useSyntaxHighlighterLease } from "../../lib/syntaxHighlighting";
 import { cn } from "../../lib/utils";
 import {
@@ -36,6 +37,12 @@ const highlightedCodeCache = new LRUCache<string>(
   MAX_HIGHLIGHT_CACHE_ENTRIES,
   MAX_HIGHLIGHT_CACHE_MEMORY_BYTES,
 );
+
+// A block on screen keeps the HTML it shows (SuspenseShikiCodeBlock); the next mount highlights again.
+registerIdleReclaimer(({ reason }) => {
+  if (reason !== "memory-watchdog" && reason !== "window-hidden" && globalThis.document?.visibilityState !== "hidden") return;
+  highlightedCodeCache.clear();
+});
 
 const THREAD_FIND_IGNORE_PROPS = {
   "data-thread-find-ignore": "",
@@ -303,8 +310,15 @@ export function SuspenseShikiCodeBlock({
   const cacheKey = createHighlightCacheKey(code, language, themeName);
   // Once lines are mounted individually, keep that renderer when streaming
   // finishes so switching to cached HTML cannot clear an existing selection.
+  // The HTML it shows is its own: with the cache cleared under it, a render would fall back to plain text while the
+  // highlighter loads, and drop a selection.
+  const [shown, setShown] = useState<{ readonly key: string; readonly html: string } | null>(null);
+  const ownHtml = shown?.key === cacheKey ? shown.html : null;
   const cachedHighlightedHtml =
-    !isStreaming && !hasStreamed ? highlightedCodeCache.get(cacheKey) : null;
+    !isStreaming && !hasStreamed ? (ownHtml ?? highlightedCodeCache.get(cacheKey)) : null;
+  if (cachedHighlightedHtml != null && ownHtml === null) {
+    setShown({ key: cacheKey, html: cachedHighlightedHtml });
+  }
 
   if (cachedHighlightedHtml != null) {
     return (

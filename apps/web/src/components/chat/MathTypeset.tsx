@@ -2,12 +2,18 @@ import katex from "katex";
 import "katex/dist/katex.min.css";
 import type { ReactNode } from "react";
 
+import { registerIdleReclaimer } from "../../lib/idleMemoryReclaim";
 import { LRUCache } from "../../lib/lruCache";
 import { escapeLiteralPercents } from "./MathTypeset.logic";
 
 // Virtualized threads remount messages while scrolling; cached markup keeps
 // that from typesetting the same formulas again. "" records a parse error.
 const typesetCache = new LRUCache<string>(1000, 4 * 1024 * 1024);
+
+registerIdleReclaimer(({ reason }) => {
+  if (reason !== "memory-watchdog" && reason !== "window-hidden" && globalThis.document?.visibilityState !== "hidden") return;
+  typesetCache.clear();
+});
 
 function typeset(tex: string, display: boolean): string {
   const key = `${display ? "display" : "inline"}:${tex}`;
