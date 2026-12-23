@@ -30,6 +30,8 @@ Fix the release blockers P0-1, P0-2 and P0-3 of the Build 28 audit, and its poin
   whose AI needs an answer. No computer sends the purge flag today, so all six apps show "Not available yet". Sign-in, setup,
   adding, allowing tools, turning on, approving an install and pasted addresses are refused too. Signing out and turning off
   still work. The coordinator approved the two edits under `Features/Bots` that read the flag.
+  Added at integration (`b4d8251892`): the app must also be able to ask before a sign-out deletes data. It cannot yet, so
+  `ConnectAppsGoogle.googleDisconnectPurgeConfirmationUIImplemented` is false and no computer opens these apps in Build 28.
 
 ## Changed expectations in existing tests
 
@@ -60,7 +62,9 @@ Google apps, CI, TestFlight.
 
 ## Remaining Work
 
-- Hosts: send `googleDisconnectPurgeSupported: true` in `/api/connectors/snapshot` once signing out deletes the Google data.
+- Hosts: send `googleDisconnectPurgeSupported: true` in `/api/connectors/snapshot` once signing out deletes the Google data. Delete only
+  when the request carries an explicit confirmation: Build 28 can sign out without warning about a deletion.
+- App: add the question before that deletion, and set the constant above to true in the same change.
 - A computer that had removed this phone and is paired again during a failover: the Rust supervisor still counts it as revoked and
   refuses the promotion, so its socket can close. This needs a way to clear that state in the core.
 - A connector with a name of its own and a Google address can be turned on, because the phone is not told the address. Its Google
