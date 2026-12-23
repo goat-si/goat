@@ -5,7 +5,7 @@ import { useStableCallback } from "../lib/useLatest.ts";
 import { useWelcomeBotModel } from "../bot-home/useWelcomeBotModel.ts";
 import { Button as ProviderButton } from "../providers/ui.tsx";
 import { effectiveThreadCwd } from "../host/threadCwd.ts";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 import type { RuntimeModeKnown } from "@goat2/contracts-rs";
 import { useV1ProviderCommands } from "../surfaces.ts";
@@ -22,8 +22,7 @@ import { commandKeepingUncertainKey } from "../host/uncertainWrites.ts";
 import { useDesktopAgentCursor } from "../host/useDesktopAgentCursor.ts";
 import { useComposerDock } from "../requests/useDock.tsx";
 import { type BotRowData } from "../host/store.ts";
-import { buildPendingTimelineMessages, hasActiveOutboxEntries } from "../host/pendingTimeline.ts";
-import { NO_QUEUED, NO_STEERING, useSteerHandoff } from "../host/steerHandoff.ts";
+import { useBotPendingTimeline } from "./useBotPendingTimeline.ts";
 import { remoteThreadContextUnsupportedError, useRemoteThreadContextSupported } from "../host/remoteThreadContextCapability.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import type { TurnItem } from "../host/wire.ts";
@@ -32,7 +31,7 @@ import { clock } from "../lib/format.ts";
 import { botChatRows, isBotChatDraft } from "../bot-home/botChatRows.ts";
 import { BotChatTranscriptLayer, BotReplyChip, useBotChatPolish } from "../bot-home/BotChatPolish.tsx";
 import { BotEmptyState, isBotChatEmpty, seedEmptyDraft } from "../bot-home/BotEmptyState.tsx";
-import { BotLiveStatusFooter, botDeliveredResultAt, hasActiveBotTool, hasStreamedBotAssistantText } from "../bot-home/BotLiveStatusFooter.tsx";
+import { BotLiveStatusFooter, hasActiveBotTool, hasStreamedBotAssistantText } from "../bot-home/BotLiveStatusFooter.tsx";
 import { useBotActiveWork } from "../bot-home/botActiveWork.ts";
 import { useLocalNodeId } from "../fleet/fleetSnapshot.ts";
 import { hasVisibleBotChatActivity } from "../bot-home/botChatText.ts";
@@ -243,11 +242,6 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
   });
   const draft = composer.draft;
   const setDraft = composer.setDraft;
-  // Kept by hand: outbox reaches function calls past later hooks, so React Compiler cannot cache it (nor pending below).
-  const outbox = useMemo(
-    () => botOutbox.filter((e) => !thread.acceptedClientRequestIds.has(e.clientRequestId)),
-    [botOutbox, thread.acceptedClientRequestIds],
-  );
   const draftSignature = () => JSON.stringify([inputRef.current?.getValue() ?? draft, uploads.attachments.map((a) => a.id), composer.contextRecords, composer.largePastes]);
   const latestDraftSignature = useStableCallback(draftSignature);
   // Needs-you dock (docs/structure/70): the bot's asks are answered in the composer's top drawer, not in the transcript.
@@ -392,15 +386,6 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
       }
     })().finally(() => setGoalControlPending(false));
   };
-  // A steer on its way into the running turn shows in the timeline with its Steer marker, not in the queue banner
-  // (host/steerHandoff.ts).
-  const handoff = useSteerHandoff({
-    threadKey: chatKey,
-    queued: bot.threadId && !fenced ? thread.queued : NO_QUEUED,
-    steering: bot.threadId && !fenced ? thread.steering : NO_STEERING,
-    caughtUp: view?.caughtUp === true,
-  });
-  const queued = handoff.queued.filter(isBotChatDraft);
   const copyOutboxToComposer = useStableCallback((rawText: string) => {
     const collapsed = collapseV1CapabilityContextForDraft(rawText);
     if (editing !== null) {
@@ -412,27 +397,19 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
       inputRef.current?.focusAtEnd();
     });
   });
-  const pending = useMemo(
-    () =>
-      buildPendingTimelineMessages({
-        starting: thread.starting.filter(isBotChatDraft),
-        steering: handoff.steering.filter(isBotChatDraft),
-        running,
-        outbox,
-        fenced,
-        connection: snap.connection,
-        onRetry: (id) => { if (welcome.isBlocked() || modelChangePending(bot.threadId ?? `bot:${bot.botId}`)) { if (welcome.kind === "preference") setConfirmModel({ draftSignature: latestDraftSignature(), sendAfter: false }); else setModelPickerNonce((n) => n + 1); return; } if (botCanSend(client, bot)) client.resend(id); },
-        onCopyToComposer: (o) => copyOutboxToComposer(o.text),
-        onDiscard: (id) => client.discard(id),
-      }),
-    [outbox, thread.starting, handoff.steering, running, fenced, snap.connection, client, welcome, latestDraftSignature, copyOutboxToComposer, bot],
-  );
-  const hasActiveOutbox = hasActiveOutboxEntries(snap.connection, outbox);
-  // The live run already sent its result: the footer stops saying Thinking under the answer (botDeliveredResultAt).
-  const viewLines = view?.lines;
-  const viewResultSeed = view?.botResultSeed;
-  // Kept by hand: a scan of every line that returns a string, and React Compiler does not cache primitive results.
-  const deliveredResultAt = useMemo(() => botDeliveredResultAt(viewLines, viewResultSeed), [viewLines, viewResultSeed]);
+  const { queued, outbox, hasActiveOutbox, pending, deliveredResultAt } = useBotPendingTimeline({
+    chatKey,
+    hasThread: Boolean(bot.threadId),
+    thread,
+    view,
+    botOutbox,
+    running,
+    fenced,
+    connection: snap.connection,
+    client,
+    onRetry: (id) => { if (welcome.isBlocked() || modelChangePending(bot.threadId ?? `bot:${bot.botId}`)) { if (welcome.kind === "preference") setConfirmModel({ draftSignature: latestDraftSignature(), sendAfter: false }); else setModelPickerNonce((n) => n + 1); return; } if (botCanSend(client, bot)) client.resend(id); },
+    copyOutboxToComposer,
+  });
   const providerUsage = useProviderUsage(explicitModelSelection, bot.card?.machine ?? null);
   const contextUsage = view?.usage?.usage ?? bot.card?.contextUsage ?? null;
   const usageLimit = usageLimitRecovery(thread.openRequests, view?.lines ?? []);

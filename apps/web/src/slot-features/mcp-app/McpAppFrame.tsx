@@ -3,7 +3,7 @@ import { useLatestRef } from "../../lib/useLatest";
 // Renders an interactive sandboxed MCP App iframe with strict URL sanitization, loading skeleton,
 // unavailable/error fallback with retry, and fullscreen toggle with Escape key exit.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { AssetResource, EnvironmentId, ThreadId, TurnItemId } from "@goat2/contracts";
 import { isKnownTurnItem, type JsonValue, type McpAppRequestBody } from "@goat2/contracts-rs";
 import {
@@ -103,6 +103,7 @@ export function sanitizeMcpAppUrl(raw: string | null | undefined): string | null
 
 const SANDBOX_ATTR = "allow-scripts allow-forms";
 const NO_UNSUBSCRIBE = () => {};
+const SUBSCRIBE_NOTHING = () => NO_UNSUBSCRIBE;
 const EMPTY_LINES: ReadonlyArray<LogLine> = [];
 const GET_EMPTY_LINES = () => EMPTY_LINES;
 
@@ -271,19 +272,15 @@ export function McpAppFrame(props: McpAppFrameProps) {
     }
   }
 
-  const subscribeThreadLines = useCallback(
-    (listener: () => void) =>
-      hostClient && typeof hostClient.subscribe === "function"
-        ? hostClient.subscribe(listener)
-        : NO_UNSUBSCRIBE,
-    [hostClient],
-  );
-  const getThreadLinesSnapshot = useCallback(() => {
+  // The client's own subscribe (one identity per client), so the store keeps its subscription across renders.
+  const subscribeThreadLines =
+    hostClient && typeof hostClient.subscribe === "function" ? hostClient.subscribe : SUBSCRIBE_NOTHING;
+  const getThreadLinesSnapshot = () => {
     if (!hostClient || !props.threadId || typeof hostClient.getSnapshot !== "function") {
       return EMPTY_LINES;
     }
     return hostClient.getSnapshot().state.threads[props.threadId]?.lines ?? EMPTY_LINES;
-  }, [hostClient, props.threadId]);
+  };
   const threadLines = useSyncExternalStore(
     subscribeThreadLines,
     getThreadLinesSnapshot,

@@ -1,7 +1,7 @@
 // GOAT 2 seam for v1 apps/web/src/components/ProviderUpdatesAction.tsx:
 // Triggers the GOAT 1 parity Fleet Update modal (`UpdateEverythingDialog`).
 // Fail-closed hidden across all entry points until the connected host confirms `fleet_update_check` support.
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { useDesktopUpdates } from "../desktop/desktopUpdates.ts";
 import { createNewerHostUpdateCheck } from "../desktop/newerHostUpdateCheck.ts";
 import { fleetUpdateProbe, type FleetProbeSnapshot } from "../host/fleetUpdateProbe.ts";
@@ -86,7 +86,8 @@ function ProviderUpdatesTrigger({
   const snapshot = shared.latest ?? shared.settled;
   const appVersion = desktop.state?.currentVersion;
   const checkForAppUpdate = desktop.checkForUpdate;
-  const checkNewer = useMemo(() => createNewerHostUpdateCheck(appVersion ?? "", () => { void checkForAppUpdate(); }), [appVersion, checkForAppUpdate]);
+  // React Compiler caches the checker (and the versions it has checked) on appVersion and checkForAppUpdate.
+  const checkNewer = createNewerHostUpdateCheck(appVersion ?? "", () => { void checkForAppUpdate(); });
   useEffect(() => {
     if (variant !== "sidebar" || !bridge) return;
     for (const row of snapshot?.appAndServers ?? []) {

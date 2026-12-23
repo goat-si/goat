@@ -1,6 +1,6 @@
 // "Add a provider" (board 1QAN-2): one catalog in the main pane. Built-in kinds, v1's local presets, the ACP registry
 // and cloud platforms, ordered On this Mac -> More, with outcome badges and the All / Ready on this Mac / Cloud filters.
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import type { ServerProviderEntry } from "./wire.ts";
 import { useProviderCall } from "./context.tsx";
 import { catalog, type CatalogFilter, type CatalogItem } from "./view.ts";
@@ -26,7 +26,8 @@ export function Catalog({
   initialCustomName?: string | undefined;
 }) {
   const tr = useWebT();
-  // catalog() translates badges and blurbs, so a language switch (or a catalog that finished loading) rebuilds it.
+  // catalog() words badges and blurbs in locale, so React Compiler caches the rows on it too: a language switch (or a
+  // catalog that finished loading) rebuilds them.
   const locale = useWebLocale();
   const call = useProviderCall();
   const { running: busy, error } = useCatalogAction();
@@ -38,11 +39,12 @@ export function Catalog({
   const [customName, setCustomName] = useState(initialCustomName ?? "");
   const [customCommand, setCustomCommand] = useState("");
   const [customArgs, setCustomArgs] = useState("");
-  const items = useMemo(() => catalog(entries, keptOff, registry, filter, query, hidden), [entries, keptOff, registry, filter, query, hidden, locale]);
   // Whether any built-in CLI is missing here, whatever the search and filter show: a CLI installed in a terminal
   // meanwhile is picked up when the catalog opens or the window comes back.
   const missing = catalog(entries, keptOff, [], "all", "", hidden).some((i) => i.recheck);
   const recheck = useCatalogRecheck(missing);
+  // After the last hook, so React Compiler caches the rows.
+  const items = catalog(entries, keptOff, registry, filter, query, hidden, locale);
   const mac = items.filter((i) => i.section === "mac");
   const more = items.filter((i) => i.section === "more");
   const firstAction = items.find(isAddableCatalogItem)?.key;

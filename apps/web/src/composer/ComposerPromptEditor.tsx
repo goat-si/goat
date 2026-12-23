@@ -10,7 +10,7 @@ import {
 // TipTap rich composer editor for GOAT 2 threads (W5-S1).
 // Adapted from GOAT v1 apps/web/src/components/ComposerPromptEditorTiptap.tsx (@916b5ccc1b2, MIT; docs/PROVENANCE.md).
 // Replaces the plain <textarea> in ThreadMode while staying cleanly extensible for W5-S2 inline mention/skill/slash chips.
-import { forwardRef, useEffect, useId, useImperativeHandle, useMemo, useRef } from "react";
+import { forwardRef, useEffect, useId, useImperativeHandle, useRef } from "react";
 import { useRenderPhase } from "../lib/renderPhase.ts";
 import { useLatestRef } from "../lib/useLatest.ts";
 import type { AnyExtension } from "@tiptap/core";
@@ -244,10 +244,8 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
     const deferredImeUpdateRef = useRef(false);
     const lastMenuEnterPickAtRef = useRef(0);
 
-    const extensions = useMemo(
-      () => buildExtensions(richText, enableInlineChips, extraExtensions),
-      [richText, enableInlineChips, extraExtensions],
-    );
+    // useEditor below recreates the editor when these inputs change (its deps), never on the array's identity.
+    const extensions = buildExtensions(richText, enableInlineChips, extraExtensions);
 
     const hasChipExtensions = extensions.some((ext) => ext.name === "composer-mention");
     const lastSyncedConfigRef = useRef<{
@@ -538,7 +536,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
           });
         },
       },
-      [extensions],
+      [richText, enableInlineChips, extraExtensions],
     );
 
     // Keep editable & accessibility attributes synchronized when props change without recreating the editor.

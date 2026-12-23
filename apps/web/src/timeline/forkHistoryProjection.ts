@@ -12,7 +12,7 @@ import { cachedToolRowDecorations } from "./toolRowDecorations.ts";
 
 // One cache per mounted timeline. Each stage keeps its own inputs so streamed child text
 // never reprojects the unchanged inherited logs.
-function cacheLast<Args extends unknown[], Result>(compute: (...args: Args) => Result): (...args: Args) => Result {
+export function cacheLast<Args extends unknown[], Result>(compute: (...args: Args) => Result): (...args: Args) => Result {
   let previous: Args | undefined;
   let result: Result;
   return (...args) => {
