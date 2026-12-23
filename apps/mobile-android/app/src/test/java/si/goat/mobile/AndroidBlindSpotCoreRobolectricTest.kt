@@ -26,7 +26,6 @@ import androidx.compose.ui.unit.dp
 import java.time.Duration
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -166,8 +165,9 @@ class AndroidBlindSpotCoreRobolectricTest {
             repeat(10) { screen.settle() }
             assertTrue("Expected Invite code label inside Pair GoatDetentSheet", screen.has("Invite code"))
             assertTrue("Expected primary CTA inside Pair GoatDetentSheet", screen.has("Continue pairing"))
-            val bottom = screen.boundsOf("Continue pairing").bottom
-            assertTrue("Primary CTA bottom $bottom must stay within window ${screen.windowHeight}", bottom <= screen.windowHeight + 2f)
+            val button = screen.boundsOf("Continue pairing")
+            assertTrue("Primary CTA bottom ${button.bottom} must stay within window ${screen.windowHeight}", button.bottom <= screen.windowHeight + 2f)
+            assertTrue("Primary CTA height must be non-zero (was ${button.height})", button.height > 0f)
         } finally {
             screen.close()
         }
