@@ -17,7 +17,22 @@ final class Build26McpAppFullscreenTests: XCTestCase {
         }
     }
 
-    private func runtime(_ screen: Screen, mode: ThreadMcpAppDisplayMode = .inline) async throws -> ThreadMcpAppRuntime {
+    /// Refuses a cancelled request, as the live client does.
+    private struct CancellableClient: GoatCoreMcpAppClient {
+        let base = PreviewGoatCoreClient()
+        func mcpAppRequest(_ target: GoatMcpAppTarget, _ request: GoatMcpAppRequest) async throws -> Data {
+            try await base.mcpAppRequest(target, request)
+        }
+        func mcpAppAssetURL(threadID: String, environmentID: String?, attachmentID: String) async throws -> GoatMcpAppAssetURL {
+            try Task.checkCancellation()
+            return GoatMcpAppAssetURL(url: URL(string: "https://127.0.0.1:9/app.html")!, expiresAt: Date().addingTimeInterval(600))
+        }
+        func mcpAppToolCall(threadID: String, environmentID: String?, itemID: String, runID: String?) async throws -> GoatMcpAppToolCall {
+            try await base.mcpAppToolCall(threadID: threadID, environmentID: environmentID, itemID: itemID, runID: runID)
+        }
+    }
+
+    private func runtime(_ screen: Screen, mode: ThreadMcpAppDisplayMode = .inline, live: Bool = false) async throws -> ThreadMcpAppRuntime {
         let client = PreviewGoatCoreClient()
         let model = ThreadDetailViewModel(threadID: "thr-ios-scaffold", client: client)
         await model.load()
@@ -26,7 +41,7 @@ final class Build26McpAppFullscreenTests: XCTestCase {
             guard case .item(let item) = entry, case .mcpApp(_, _, let reference) = item.content else { return nil }
             return reference
         }.first)
-        let runtime = ThreadMcpAppRuntime(client: client, viewModel: model, environmentID: nil, reference: reference,
+        let runtime = ThreadMcpAppRuntime(client: live ? CancellableClient() : client, viewModel: model, environmentID: nil, reference: reference,
                                           slotID: "b26-\(UUID().uuidString)", openURL: { _ in false })
         runtime.displayMode = mode
         runtime.screen = screen.value
@@ -70,6 +85,19 @@ final class Build26McpAppFullscreenTests: XCTestCase {
         XCTAssertNotNil(runtime.coordinator)
     }
 
+    /// The close button and an approval only take the route away, so the feed lets that copy finish before it loads its own.
+    func testTheFeedWaitsForTheFullScreenCopyToEnd() async throws {
+        let screen = Screen()
+        let feed = try await runtime(screen)
+        let opened = await feed.openFullscreen()
+        XCTAssertTrue(opened)
+        let full = try await runtime(screen, mode: .fullscreen)
+        XCTAssertNotNil(full.coordinator)
+        await feed.returnFromFullscreen(isActive: true)
+        XCTAssertNil(full.coordinator)
+        XCTAssertNotNil(feed.coordinator)
+    }
+
     func testAnAppCannotTakeTheScreenByItself() async throws {
         let screen = Screen()
         let runtime = try await runtime(screen)
@@ -93,6 +121,25 @@ final class Build26McpAppFullscreenTests: XCTestCase {
         XCTAssertFalse(failed)
         XCTAssertFalse(runtime.isShownFullscreen)
         XCTAssertNotNil(runtime.coordinator, "its document ended, so it loads again")
+    }
+
+    /// The app's own request ends with its document, so the reload may not run inside it.
+    func testARequestThatFailsLateStillLoadsTheAppAgain() async throws {
+        let screen = Screen()
+        screen.opens = false
+        let runtime = try await runtime(screen, live: true)
+        let first = try XCTUnwrap(runtime.coordinator)
+        try requestMode(runtime, "fullscreen", tapped: true)
+        await waitUntilPolled("the refused request") { screen.opened == 1 }
+        await waitUntilPolled("a new document") { runtime.coordinator != nil && runtime.coordinator !== first }
+    }
+
+    func testALinkToTheRouteAlsoLeavesOneDocument() async throws {
+        let runtime = try await runtime(Screen())
+        runtime.routeOpened()
+        XCTAssertNil(runtime.coordinator)
+        await runtime.returnFromFullscreen(isActive: true)
+        XCTAssertNotNil(runtime.coordinator)
     }
 
     func testTheFullScreenAppCanGoBack() async throws {

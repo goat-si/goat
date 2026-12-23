@@ -45,6 +45,29 @@ final class Build26TerminalLiveViewArtifactsTests: XCTestCase {
         XCTAssertFalse(model.showsFitButton)
     }
 
+    /// Clearing the scrollback or switching between Light and Dark makes the surface report the size it already had.
+    func testTheSameSizeMeasuredAgainNeverTakesTheTerminalBack() async throws {
+        let (model, client) = try await Self.terminal()
+        let id = try XCTUnwrap(model.activeSession?.sessionID)
+        let phone = TerminalDimensions(cols: 48, rows: 22)
+        model.measuredGrid(phone, forSessionID: id)
+        await model.fitTask?.value
+        model.applyLiveLifecycleEvent(.resized(cols: 200, rows: 50, leads: nil), forSessionID: id)
+        model.measuredGrid(phone, forSessionID: id)
+        await model.fitTask?.value
+        XCTAssertEqual(client.resizes, [phone])
+        XCTAssertTrue(model.showsFitButton)
+        model.measuredGrid(TerminalDimensions(cols: 90, rows: 18), forSessionID: id)
+        await model.fitTask?.value
+        XCTAssertEqual(client.resizes.count, 2, "a rotation is a new size")
+        await model.openSession("term-9")
+        let other = try XCTUnwrap(model.activeSession?.sessionID)
+        XCTAssertNotEqual(other, id)
+        model.measuredGrid(TerminalDimensions(cols: 90, rows: 18), forSessionID: other)
+        await model.fitTask?.value
+        XCTAssertEqual(client.resizes.count, 3, "another terminal has not been sized yet")
+    }
+
     func testAGridMeasuredWhileReconnectingIsSentAfterwards() async throws {
         let (model, client) = try await Self.terminal()
         let id = try XCTUnwrap(model.activeSession?.sessionID)
@@ -265,6 +288,40 @@ final class Build26TerminalLiveViewArtifactsTests: XCTestCase {
         let named = listed + [RemoteBrowserTab(id: "tab-new", owner: .person)]
         XCTAssertEqual(model.includingOpenedTab(named), named)
         XCTAssertEqual(model.includingOpenedTab(listed), listed, "once the list has named it, the list decides")
+        model.teardown()
+    }
+
+    /// A reconnect loads the screen again while the host opens the page. Only a person's own choice of a tab keeps the new one away.
+    func testANewTabIsShownAfterAReconnectButNotOverAnotherChoice() async throws {
+        for chooses in [false, true] {
+            let (model, service) = try await Self.browser()
+            await service.setPausesNavigation(true, openInNewTab: false)
+            model.requestNewTab()
+            model.addressDraft = "example.com"
+            let opening = Task { await model.submitAddress() }
+            await waitUntilPolled("the host opens the page") { await service.pausedNavigationCount() == 1 }
+            let choice = try XCTUnwrap(model.tabs.first { $0.id != model.activeTabId }?.id)
+            if chooses {
+                model.selectTab(choice)
+            } else {
+                await service.pushSessionState(.connected(generation: 9))
+                await waitUntilPolled("the reload") { model.lastSessionGeneration == 9 && model.loadState == .live }
+            }
+            await service.resumeNavigations()
+            await opening.value
+            let opened = await service.lastOpenedTabId()
+            XCTAssertEqual(model.activeTabId, chooses ? choice : opened)
+            XCTAssertFalse(model.newTabRequested)
+            model.teardown()
+        }
+    }
+
+    func testANewTabThatClosedUnseenIsNotKept() async throws {
+        let (model, _) = try await Self.browser()
+        let listed = model.tabs
+        model.follow(openedTab: "tab-new")
+        model.selectTab(try XCTUnwrap(listed.first?.id))
+        XCTAssertEqual(model.includingOpenedTab(listed), listed)
         model.teardown()
     }
 
@@ -573,6 +630,16 @@ final class Build26TerminalLiveViewArtifactsTests: XCTestCase {
         let again = await service.navigations().count
         XCTAssertEqual(again, 1, "a reload does not open it twice")
         model.teardown()
+
+        // The live host says it is connected as soon as the screen listens, which starts the load over.
+        let connected = PreviewRemoteBrowserService()
+        await connected.pushSessionState(.connected(generation: 4))
+        let joining = RemoteBrowserViewModel(service: connected, threadId: "thread", initialPage: "http://localhost:3000/")
+        await joining.load()
+        await waitUntilPolled("the page on a connected host") { joining.activeTabId?.isEmpty == false && !joining.newTabRequested && joining.initialPage == nil }
+        let joined = await connected.navigations().map(\.url)
+        XCTAssertEqual(joined, ["http://localhost:3000/"])
+        joining.teardown()
 
         let watcher = RemoteBrowserViewModel(
             service: PreviewRemoteBrowserService(liveAccess: .viewOnly), threadId: "thread", initialPage: "http://localhost:3000/")

@@ -50,6 +50,8 @@ public final class TerminalViewModel {
     public private(set) var threadWorktreePath: String?
     /// The cells that fit on this phone, as the surface last measured them (TerminalViewModel+AutoFit.swift).
     var localGrid: TerminalDimensions?
+    /// The terminal `localGrid` was measured for.
+    @ObservationIgnored var measuredSessionID: String?
     var pendingFit: TerminalPendingFit?
     @ObservationIgnored var fitTask: Task<Void, Never>?
     public func showOutputError(_ message: String) { bannerMessage = message }

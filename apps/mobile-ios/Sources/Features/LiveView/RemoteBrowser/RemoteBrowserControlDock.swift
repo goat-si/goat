@@ -315,7 +315,9 @@ struct RemoteBrowserControlDock: View {
                         truncation: .tail
                     ) {
                         isEditingText = true
+                        #if !os(iOS)
                         textFocused = true
+                        #endif
                     }
                 }
             }

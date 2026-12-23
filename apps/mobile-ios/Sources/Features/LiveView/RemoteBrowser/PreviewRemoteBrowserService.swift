@@ -18,19 +18,24 @@ public struct RemoteBrowserRecordedNavigation: Equatable, Sendable {
 private final class PreviewSessionEvents: @unchecked Sendable {
     private let lock = NSLock()
     private var subscribers: [UUID: AsyncStream<RemoteBrowserSessionState>.Continuation] = [:]
+    private var latest: RemoteBrowserSessionState?
 
+    /// A new subscriber hears the current state at once, as from the live broker (LivePreviewRelayBroker.subscribeSessionStates).
     func stream() -> AsyncStream<RemoteBrowserSessionState> {
         AsyncStream { continuation in
             let id = UUID()
             lock.lock()
             subscribers[id] = continuation
+            let latest = latest
             lock.unlock()
+            if let latest { continuation.yield(latest) }
             continuation.onTermination = { [weak self] _ in self?.remove(id) }
         }
     }
 
     func send(_ state: RemoteBrowserSessionState) {
         lock.lock()
+        latest = state
         let current = Array(subscribers.values)
         lock.unlock()
         current.forEach { $0.yield(state) }

@@ -30,7 +30,7 @@ final class ThreadMcpAppRuntime: ObservableObject {
     private let viewModel: ThreadDetailViewModel
     private let environmentID: String?
     private let slotID: String
-    private var reference: GoatMcpAppReference
+    private(set) var reference: GoatMcpAppReference
     private let openURL: @MainActor (URL) async -> Bool
     private let share: @MainActor (Data, String, String?) async throws -> Bool
     private let loadTimeout: Duration
@@ -42,6 +42,8 @@ final class ThreadMcpAppRuntime: ObservableObject {
     /// The app is on the full-screen route, so the copy in the feed holds no document.
     @Published var isShownFullscreen = false
     private(set) var isUserActive = false
+    /// The copy on the full-screen route, which the feed lets finish before it loads its own.
+    static weak var fullscreenCopy: ThreadMcpAppRuntime?
 
     init(client: any GoatCoreMcpAppClient, viewModel: ThreadDetailViewModel, environmentID: String?,
          reference: GoatMcpAppReference, slotID: String, openURL: @escaping @MainActor (URL) async -> Bool,
@@ -60,6 +62,7 @@ final class ThreadMcpAppRuntime: ObservableObject {
 
     func start() async {
         guard !isShownFullscreen else { return }
+        if displayMode == .fullscreen { Self.fullscreenCopy = self }
         generation += 1
         let current = generation
         host?.dispose(); host = nil; coordinator = nil; status = .loading; loaded = false; receivedResult = false

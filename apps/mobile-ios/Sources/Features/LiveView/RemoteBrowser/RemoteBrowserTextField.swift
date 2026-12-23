@@ -36,8 +36,9 @@ struct RemoteBrowserTextField: UIViewRepresentable {
             .foregroundColor: UIColor(context.environment.goatPalette.foregroundMuted.color),
         ])
         field.textColor = UIColor(context.environment.goatPalette.foreground.color)
-        // Never rewrite the text under a Korean, Japanese or Chinese composition that is still open.
-        if field.text != text, field.markedTextRange == nil { field.text = text }
+        // Never rewrite the text under a Korean, Japanese or Chinese composition that is still open. Send and the key row empty
+        // the text, and that ends a composition too, or the next key would bring back what was already sent.
+        if field.text != text, field.markedTextRange == nil || text.isEmpty { field.text = text }
         if isEditing, !field.isFirstResponder {
             Task { @MainActor in if field.window != nil { field.becomeFirstResponder() } }
         } else if !isEditing, field.isFirstResponder {

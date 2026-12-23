@@ -20,9 +20,12 @@ extension TerminalViewModel {
         return session.dimensions != localGrid
     }
 
-    /// The surface of a terminal measured how many cells fit on this phone.
+    /// The surface of a terminal measured how many cells fit on this phone. A surface that is only drawn again (a cleared
+    /// scrollback, Light and Dark) reports the size it had, and that sends nothing (RN reportGridSize, terminal.ts).
     func measuredGrid(_ grid: TerminalDimensions, forSessionID id: String) {
-        guard activeSession?.sessionID == id, grid.cols > 0, grid.rows > 0 else { return }
+        guard activeSession?.sessionID == id, grid.cols > 0, grid.rows > 0,
+              measuredSessionID != id || localGrid != grid else { return }
+        measuredSessionID = id
         localGrid = grid
         pendingFit = TerminalPendingFit(sessionID: id, grid: grid)
         scheduleFit()

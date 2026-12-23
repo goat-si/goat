@@ -68,7 +68,8 @@ extension ThreadMcpAppRuntime {
         }
         // An approval or another screen can arrive while the app wraps up. Its document has ended, so it loads again here.
         guard screen.isAvailable(), screen.open() else {
-            if hadDocument { await start() }
+            // The app's own request runs in a task that ends with its document, so the load needs one of its own.
+            if hadDocument { await Task { await start() }.value }
             return false
         }
         stop(sendTeardown: false)
@@ -76,11 +77,23 @@ extension ThreadMcpAppRuntime {
         return true
     }
 
-    /// The route closed, so the feed shows the app again.
-    func returnFromFullscreen(isActive: Bool) async {
+    /// The route opened without the button or the app asking, by a link. The feed lets its document go as well.
+    func routeOpened() {
+        guard displayMode == .inline, !isShownFullscreen else { return }
+        stop()
+        isShownFullscreen = true
+    }
+
+    /// The route closed, so the feed shows the app again, once the copy that was there has saved its work.
+    func returnFromFullscreen(isActive: @autoclosure () -> Bool) async {
         guard isShownFullscreen else { return }
+        if let copy = Self.fullscreenCopy, copy.reference == reference { await copy.leave() }
         isShownFullscreen = false
-        if isActive { await start() }
+        if isActive() { await start() }
+    }
+
+    private func leave() async {
+        if await wrapUp(generation: generation) { stop(sendTeardown: false) }
     }
 }
 #endif

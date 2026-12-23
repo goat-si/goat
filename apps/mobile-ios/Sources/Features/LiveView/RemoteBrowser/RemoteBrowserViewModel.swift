@@ -66,7 +66,7 @@ public final class RemoteBrowserViewModel {
 
     var tabsLoaded = false
     var newTabRequested = false
-    /// The address this screen was opened for. It is opened once, after the first load.
+    /// The address this screen was opened for. It is opened once, by the first load that finishes.
     @ObservationIgnored var initialPage: String?
     /// A tab this phone opened that the host's tab list does not name yet (RemoteBrowserViewModel+Tabs.swift).
     @ObservationIgnored var openedTabId: String?
@@ -279,7 +279,7 @@ public final class RemoteBrowserViewModel {
             guard epoch == sessionEpoch, !Task.isCancelled else { return }
             capabilities = nextCapabilities
             liveAccess = nextLiveAccess
-            tabs = RemoteBrowserTabs.sorted(initial)
+            tabs = RemoteBrowserTabs.sorted(includingOpenedTab(initial))
             tabsLoaded = true
             activeTabId = RemoteBrowserTabs.resolveActive(tabs, selected: activeTabId)
             loadState = .live
@@ -307,7 +307,11 @@ public final class RemoteBrowserViewModel {
             let epoch = sessionEpoch
             sessionLoadTask?.cancel()
             if !pendingReleases.isEmpty { scheduleReconcile() }
-            sessionLoadTask = Task { [weak self] in await self?.loadForSession(epoch: epoch) }
+            sessionLoadTask = Task { [weak self] in
+                await self?.loadForSession(epoch: epoch)
+                guard !Task.isCancelled else { return }
+                await self?.openInitialPage()
+            }
         }
     }
 

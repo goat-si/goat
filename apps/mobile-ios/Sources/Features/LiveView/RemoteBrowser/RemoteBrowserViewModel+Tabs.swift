@@ -52,23 +52,24 @@ extension RemoteBrowserViewModel {
         errorMessage = nil
         navigationGeneration += 1
         let generation = navigationGeneration
-        let session = sessionEpoch
-        let target = targetEpoch
+        let shown = activeTabId
+        let requested = newTabRequested
         isNavigating = true
         log("open tab \(RemoteBrowserRedactor.redactURL(url))")
         do {
             let state = try await service.openTab(threadId: threadId, url: url)
             guard generation == navigationGeneration else { return }
             isNavigating = false
-            // A person who moved to another tab in the meantime stays there. The new tab is in the list.
-            guard session == sessionEpoch, target == targetEpoch else { return }
+            // A person who moved to another tab in the meantime stays there. The new tab is in the list. A reconnect or a trip to
+            // the background is not a choice.
+            guard loadState != .idle, newTabRequested == requested, shown == nil || activeTabId == shown else { return }
             newTabRequested = false
             addressDraft = ""
             if let opened = state?.tabId { follow(openedTab: opened) }
         } catch {
             guard generation == navigationGeneration else { return }
             isNavigating = false
-            guard session == sessionEpoch else { return }
+            guard loadState != .idle else { return }
             errorMessage = Self.message(for: error, fallback: RemoteBrowserL10n.string(.openFailed))
             log("open tab failed: \(Self.message(for: error, fallback: "unknown"))")
         }
@@ -97,10 +98,10 @@ extension RemoteBrowserViewModel {
         selectTab(id)
     }
 
-    /// The host's tab list, with the tab this phone just opened while the list does not have it yet.
+    /// The host's tab list, with the tab this phone just opened and still shows while the list does not have it yet.
     func includingOpenedTab(_ next: [RemoteBrowserTab]) -> [RemoteBrowserTab] {
         guard let openedTabId else { return next }
-        if next.contains(where: { $0.id == openedTabId }) {
+        if openedTabId != activeTabId || next.contains(where: { $0.id == openedTabId }) {
             self.openedTabId = nil
             return next
         }

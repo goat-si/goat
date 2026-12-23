@@ -62,7 +62,11 @@ struct ThreadMcpAppView: View {
                 app.frame(height: runtime.height)
             }
             .onChange(of: isRoutePresented) { _, presented in
-                if !presented { Task { await runtime.returnFromFullscreen(isActive: pool.isActive(slotID: slotID)) } }
+                if presented {
+                    runtime.routeOpened()
+                } else {
+                    Task { await runtime.returnFromFullscreen(isActive: pool.isActive(slotID: slotID)) }
+                }
             }
         }
     }
@@ -86,7 +90,7 @@ struct ThreadMcpAppView: View {
                     .overlay(Circle().strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth))
             }
             .buttonStyle(.plain)
-            .disabled(runtime.isShownFullscreen)
+            .disabled(runtime.isShownFullscreen || ThreadMcpAppScreen.needsPerson(viewModel))
             .accessibilityLabel(GoatL10n.string(forKey: "mcp_app_open_fullscreen", defaultValue: "Open full screen", locale: language))
             .accessibilityIdentifier("mcp-app-open-fullscreen")
         }
