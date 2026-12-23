@@ -900,7 +900,12 @@ replace?: true, } | { "type": "page",
 /**
  * Forwarded origin; absent for this host.
  */
-machine?: MachineRef, reqId: string, threadId: ThreadId, lines: Array<LogLine>, hasMore: boolean, inheritedHistory?: InheritedHistory, } | { "type": "thread_find_matches",
+machine?: MachineRef, reqId: string, threadId: ThreadId, lines: Array<LogLine>, hasMore: boolean, inheritedHistory?: InheritedHistory,
+/**
+ * The log epoch these lines were read from, so a client can tell a saved page of a rewritten
+ * thread from this one. Absent from older hosts, and when the thread was rewritten during the read.
+ */
+epoch?: Epoch, } | { "type": "thread_find_matches",
 /**
  * Forwarded origin; absent for this host.
  */
@@ -929,7 +934,12 @@ machine?: MachineRef, reqId: string, threadId: ThreadId, lines: Array<LogLine>, 
  * Next exclusive upper sequence bound (`beforeSeq`) to continue filling the gap,
  * absent when the requested `[fromSeq, beforeSeq)` range is exhausted.
  */
-nextBeforeSeq?: number, } | { "type": "vcs_commits", machine?: MachineRef, reqId: string, threadId: ThreadId, list: LocalGitCommitList, } | { "type": "vcs_diff",
+nextBeforeSeq?: number,
+/**
+ * The log epoch these lines were read from, as on [HostFrame::Page]. Absent from older hosts, and when
+ * the thread was rewritten during the read.
+ */
+epoch?: Epoch, } | { "type": "vcs_commits", machine?: MachineRef, reqId: string, threadId: ThreadId, list: LocalGitCommitList, } | { "type": "vcs_diff",
 /**
  * Forwarded origin; absent for this host.
  */

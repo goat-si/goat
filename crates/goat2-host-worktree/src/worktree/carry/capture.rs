@@ -246,6 +246,20 @@ pub async fn capture_snapshot(git: &Git, source: &Path) -> Result<Snapshot, GitC
     let _hold = crate::worktree::lease::try_share(source).map_err(|reason| {
         GitCommandError::new(OP, source, GitFailureReason::WorkspaceBusy, reason)
     })?;
+    capture_held(git, source).await
+}
+
+/// [capture_snapshot] for a caller that already has the source to itself: its lease keeps every other
+/// user out, so no shared hold is taken (the lease would refuse it).
+pub async fn capture_snapshot_leased(
+    git: &Git,
+    source: &Path,
+    _lease: &crate::worktree::lease::WorkspaceLease,
+) -> Result<Snapshot, GitCommandError> {
+    capture_held(git, source).await
+}
+
+async fn capture_held(git: &Git, source: &Path) -> Result<Snapshot, GitCommandError> {
     let root = line(
         source,
         &run(

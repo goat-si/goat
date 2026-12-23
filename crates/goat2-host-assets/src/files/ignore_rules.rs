@@ -73,6 +73,42 @@ pub(super) const GIT_OUTPUT_MAX: usize = 16 * 1024 * 1024;
 /// How long a git child may run (v1 `timeoutMs: 10_000`).
 const GIT_TIMEOUT: Duration = Duration::from_secs(10);
 
+thread_local! {
+    /// When all git reads of the work on this thread must be over ([with_git_deadline]).
+    static GIT_DEADLINE: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// Runs `work` (blocking, on this thread) with one limit over all its git reads: each still has
+/// its own, and none runs past `limit` from now.
+pub(super) fn with_git_deadline<T>(limit: Duration, work: impl FnOnce() -> T) -> T {
+    struct Restore(Option<Instant>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            GIT_DEADLINE.set(self.0);
+        }
+    }
+    let _restore = Restore(GIT_DEADLINE.replace(Some(Instant::now() + limit)));
+    work()
+}
+
+/// One git read's limit under `workdir`: longer when every file is read across the WSL bridge.
+fn git_timeout(workdir: Option<&Path>) -> Duration {
+    if workdir.is_some_and(goat2_host_kit::wsl::slow_git_path) {
+        goat2_host_kit::wsl::CROSS_MOUNT_GIT_TIMEOUT
+    } else {
+        GIT_TIMEOUT
+    }
+}
+
+/// Why a git read gave no answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ReadFailure {
+    /// It ran past its limit and was stopped.
+    TimedOut,
+    /// It could not run, printed too much or was ended by a signal.
+    Failed,
+}
+
 /// Shared by metadata queries, check-ignore and the isolated status read. Never inherit
 /// another repository, injected command-line config or an external diff from the host.
 pub(super) fn read_command(workdir: &Path) -> std::process::Command {
@@ -123,11 +159,28 @@ pub(super) fn run_git(
     run_read(read_command(workdir).args(args), stdin)
 }
 
-/// Bound all reads to 10 s and 16 MiB. No retry with a less restrictive command.
+/// Bound all reads to [git_timeout] and 16 MiB. No retry with a less restrictive command.
 pub(super) fn run_read(
     command: &mut std::process::Command,
     stdin: Option<Vec<u8>>,
 ) -> Option<(i32, Vec<u8>)> {
+    let limit = git_timeout(command.get_current_dir());
+    run_read_within(command, stdin, limit).ok()
+}
+
+/// [run_read] with its own limit, telling a read that ran out of time from one that failed.
+pub(super) fn run_read_within(
+    command: &mut std::process::Command,
+    stdin: Option<Vec<u8>>,
+    limit: Duration,
+) -> Result<(i32, Vec<u8>), ReadFailure> {
+    let limit = GIT_DEADLINE.get().map_or(limit, |end| {
+        limit.min(end.saturating_duration_since(Instant::now()))
+    });
+    if limit.is_zero() {
+        return Err(ReadFailure::TimedOut);
+    }
+    let failed = || ReadFailure::Failed;
     use std::io::{Read, Write};
     use std::process::Stdio;
     command
@@ -142,14 +195,15 @@ pub(super) fn run_read(
     super::git_probe::starting(command);
     // Only the spawn runs under the host's spawn lock (goat2_engine_api::spawn_guard); the stdin
     // writer and the reads run outside it.
-    let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn()).ok()?;
+    let mut child =
+        goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn()).map_err(|_| failed())?;
     let writer = match (stdin, child.stdin.take()) {
         (Some(input), Some(mut pipe)) => Some(std::thread::spawn(move || {
             let _ = pipe.write_all(&input);
         })),
         _ => None,
     };
-    let mut stdout = child.stdout.take()?;
+    let mut stdout = child.stdout.take().ok_or_else(failed)?;
     let reader = std::thread::spawn(move || {
         let mut out = Vec::new();
         let mut buf = [0u8; 64 * 1024];
@@ -162,21 +216,24 @@ pub(super) fn run_read(
         }
     });
     let started = Instant::now();
+    let mut timed_out = false;
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Some(status),
-            Ok(None) if started.elapsed() < GIT_TIMEOUT && !reader.is_finished() => {
+            Ok(None) if started.elapsed() < limit && !reader.is_finished() => {
                 std::thread::sleep(Duration::from_millis(2))
             }
             Ok(None) if reader.is_finished() => {
                 // Output closed (or over the cap): give the process a moment to exit, then stop it.
                 std::thread::sleep(Duration::from_millis(2));
-                if started.elapsed() >= GIT_TIMEOUT {
+                if started.elapsed() >= limit {
+                    timed_out = true;
                     let _ = child.kill();
                     break None;
                 }
             }
-            _ => {
+            other => {
+                timed_out = other.is_ok();
                 let _ = child.kill();
                 let _ = child.wait();
                 break None;
@@ -187,8 +244,11 @@ pub(super) fn run_read(
         let _ = writer.join();
     }
     let out = reader.join().ok().flatten();
-    let status = status?;
-    Some((status.code()?, out?))
+    if timed_out {
+        return Err(ReadFailure::TimedOut);
+    }
+    let code = status.and_then(|status| status.code());
+    code.zip(out).ok_or_else(failed)
 }
 
 /// The repository settings this module needs, asked of git itself so includes, `GIT_CONFIG_GLOBAL`,

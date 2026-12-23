@@ -15095,53 +15095,6 @@
       "type": "object"
     },
     {
-      "description": "Older lines for scroll-back: up to `limit` lines with `seq < before`.\nA page also stops before [crate::limits::REPLAY_MAX_BYTES] of encoded lines (v1\nthreadHistoryPaging.ts:16-21 @ 916b5ccc1b2), except that its first line always goes, so a\npage is at most that budget plus one line. Item text above the blob threshold is kept in a\nblob, so a line near [crate::limits::HOST_FRAME_MAX_BYTES] is not expected. If a page's first\nline would still put the page over the cap, the request gets an `error` frame with its\n`reqId` and code `payload_too_large` (C5-28 rule 3). Known limit: scroll-back cannot pass that\nline; nothing is cut or skipped silently.",
-      "properties": {
-        "before": {
-          "format": "uint64",
-          "maximum": 9007199254740991,
-          "minimum": 0,
-          "type": "integer"
-        },
-        "includeInherited": {
-          "type": "boolean"
-        },
-        "inheritedCursor": {
-          "$ref": "#/$defs/InheritedHistoryCursor"
-        },
-        "limit": {
-          "format": "uint32",
-          "maximum": 4294967295,
-          "minimum": 0,
-          "type": "integer"
-        },
-        "machine": {
-          "$ref": "#/$defs/ClosedMachineRef",
-          "description": "Destination machine; omitted for this host."
-        },
-        "reqId": {
-          "maxLength": 256,
-          "minLength": 1,
-          "type": "string"
-        },
-        "threadId": {
-          "$ref": "#/$defs/ThreadId"
-        },
-        "type": {
-          "const": "read_page",
-          "type": "string"
-        }
-      },
-      "required": [
-        "type",
-        "reqId",
-        "threadId",
-        "before",
-        "limit"
-      ],
-      "type": "object"
-    },
-    {
       "description": "Host-side single-thread find (`Cmd+F`): scans the thread's persisted log (and\noptionally inherited fork ancestry) on the owning machine and returns compact\nmatch coordinates without streaming older JSONL pages over WebSocket.",
       "properties": {
         "includeInherited": {
@@ -16302,6 +16255,60 @@
         "clientRequestId",
         "cwd",
         "branch"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Older lines for scroll-back: up to `limit` lines with `seq < before`.\nA page also stops before [crate::limits::REPLAY_MAX_BYTES] of encoded lines (v1\nthreadHistoryPaging.ts:16-21 @ 916b5ccc1b2), except that its first line always goes, so a\npage is at most that budget plus one line. Item text above the blob threshold is kept in a\nblob, so a line near [crate::limits::HOST_FRAME_MAX_BYTES] is not expected. If a page's first\nline would still put the page over the cap, the request gets an `error` frame with its\n`reqId` and code `payload_too_large` (C5-28 rule 3). Known limit: scroll-back cannot pass that\nline; nothing is cut or skipped silently.",
+      "properties": {
+        "before": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "includeInherited": {
+          "type": "boolean"
+        },
+        "inheritedCursor": {
+          "$ref": "#/$defs/InheritedHistoryCursor"
+        },
+        "limit": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Destination machine; omitted for this host."
+        },
+        "maxBytes": {
+          "description": "Optional cap on the page's encoded bytes, for a slow link (the host clamps it to\n4096..=REPLAY_MAX_BYTES). The page keeps the newest lines that fit, always at least one,\nand `hasMore` says whether older ones remain: ask again with `before` set to the first\nline's `seq`. A host older than this ignores it, so keep `limit` small as well. Absent:\nup to REPLAY_MAX_BYTES, as before. Absent-only (null is invalid).",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "read_page",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "threadId",
+        "before",
+        "limit"
       ],
       "type": "object"
     },
@@ -19985,6 +19992,55 @@
         "clientRequestId",
         "threadId",
         "workspaceStrategy"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Continue a thread on a healthier machine; result is threadOffload. The thread's machine plans\nagain before it changes anything. Sending it again reads how far the move is.",
+      "properties": {
+        "abandon": {
+          "description": "Give up an unfinished move. The target may already run the continuation.",
+          "type": "boolean"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "The thread's machine when it runs on another one."
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "sourceNodeId": {
+          "description": "The machine the person saw the thread on; another one refuses the frame.",
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "targetNodeId": {
+          "description": "The machine the person was offered; refused when it no longer qualifies.",
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "offload_thread",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "sourceNodeId"
       ],
       "type": "object"
     },

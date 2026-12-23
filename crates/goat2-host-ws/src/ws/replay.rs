@@ -28,6 +28,7 @@ pub(super) fn local_page(
     id: &ThreadId,
     before: u64,
     limit: u32,
+    max_bytes: Option<u32>,
     include_inherited: Option<bool>,
     inherited_cursor: Option<goat2_contracts::InheritedHistoryCursor>,
 ) -> Result<
@@ -38,17 +39,23 @@ pub(super) fn local_page(
     ),
     String,
 > {
-    let (mut lines, mut more) = if inherited_cursor.is_some() {
+    let page_bytes = max_bytes.map(page_budget::page_bytes);
+    let (lines, mut more) = if inherited_cursor.is_some() {
         (vec![], false)
+    } else if let Some(page_bytes) = page_bytes {
+        page_budget::own_lines(store, id, before, limit, page_bytes)?
     } else {
-        store
+        let (mut lines, more) = store
             .read_page(id, before, limit as usize)
-            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+        goat2_host_kit::genui_sanitize::sanitize_log_lines(&mut lines);
+        (lines, more)
     };
-    goat2_host_kit::genui_sanitize::sanitize_log_lines(&mut lines);
     let mut inherited = if include_inherited == Some(true) {
         let used = serde_json::to_vec(&lines).map_err(|e| e.to_string())?.len();
-        let budget = limits::REPLAY_MAX_BYTES.saturating_sub(used + 2048);
+        let budget = page_bytes
+            .unwrap_or(limits::REPLAY_MAX_BYTES)
+            .saturating_sub(used + 2048);
         let fork = store.card(id).is_some_and(|c| c.forked_from.is_some());
         if fork && (more || (!lines.is_empty() && budget < 4096)) {
             more = true;
@@ -56,6 +63,17 @@ pub(super) fn local_page(
         } else {
             let single_line_budget = if lines.is_empty() {
                 limits::HOST_FRAME_MAX_BYTES.saturating_sub(used + 2048)
+            } else {
+                budget
+            };
+            let budget = if page_bytes.is_some() && lines.is_empty() {
+                page_budget::inherited_budget(
+                    store,
+                    id,
+                    inherited_cursor.as_ref(),
+                    budget,
+                    single_line_budget,
+                )
             } else {
                 budget
             };
@@ -73,11 +91,8 @@ pub(super) fn local_page(
                 }
                 Ok(Some(history))
                     if !lines.is_empty()
-                        && budget < 256 * 1024
-                        && matches!(
-                            history.status,
-                            goat2_contracts::InheritedHistoryStatus::Incomplete
-                        ) =>
+                        && (page_bytes.is_some() || budget < 256 * 1024)
+                        && page_budget::is_incomplete(&history) =>
                 {
                     more = true;
                     Some(crate::core::fork::history::pending_history())
@@ -868,39 +883,12 @@ pub(super) async fn do_replay(
     }
     let mut last = replay.last;
     if accept_batches {
-        let mut chunk: Vec<LogLine> = Vec::new();
-        let mut chunk_bytes = 0usize;
-        for (line, line_bytes) in replay.lines {
-            last = last.max(line.seq);
-            if !chunk.is_empty()
-                && (chunk.len() >= limits::REPLAY_BATCH_MAX_EVENTS
-                    || chunk_bytes + line_bytes > limits::REPLAY_BATCH_MAX_BYTES)
-            {
-                send(
-                    tx,
-                    HostFrame::ThreadEventBatch {
-                        machine: None,
-                        sub_id: sub.into(),
-                        thread_id: id.clone(),
-                        lines: std::mem::take(&mut chunk),
-                    },
-                );
-                chunk_bytes = 0;
-            }
-            chunk_bytes += line_bytes;
-            chunk.push(line);
-        }
-        if !chunk.is_empty() {
-            send(
-                tx,
-                HostFrame::ThreadEventBatch {
-                    machine: None,
-                    sub_id: sub.into(),
-                    thread_id: id.clone(),
-                    lines: chunk,
-                },
-            );
-        }
+        last = replay
+            .lines
+            .iter()
+            .map(|(line, _)| line.seq)
+            .fold(last, u64::max);
+        replay_batch::send_batches(tx, sub, id, replay.lines);
     } else {
         for (line, _) in replay.lines {
             last = last.max(line.seq);

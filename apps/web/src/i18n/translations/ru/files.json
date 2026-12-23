@@ -16,6 +16,7 @@
   "files.archive.tooManyEntries": "Этот архив содержит более 2 048 элементов.",
   "files.audioUnavailable": "Аудио недоступно",
   "files.countOne": "{count} файл",
+  "files.gitStatusPartial": "Git работал здесь медленно, поэтому новые файлы не отмечены.",
   "files.hideTree": "Скрыть дерево файлов",
   "files.keyboardHelp": "↑↓ Навигация · ↵ Открыть · Esc Закрыть",
   "files.listFolderFailed": "Не удалось получить список папки.",

@@ -55,7 +55,10 @@ impl TabRelay {
 
     /// The agent browser policy requests carry now (Track 6A-2).
     pub fn browser_policy(&self) -> goat2_contracts::screen_relay::ScreenBrowserPolicy {
-        self.browser_policy.lock().unwrap().clone()
+        self.browser_policy
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// Installs a new agent browser policy (Track 6A-2) and pushes it to the attachment if it listed
@@ -65,8 +68,11 @@ impl TabRelay {
         &self,
         policy: goat2_contracts::screen_relay::ScreenBrowserPolicy,
     ) -> bool {
-        *self.browser_policy.lock().unwrap() = policy.clone();
-        let mut state = self.state.lock().unwrap();
+        *self
+            .browser_policy
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = policy.clone();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let Some(current) = state.current.as_ref() else {
             return true;
         };
@@ -84,7 +90,7 @@ impl TabRelay {
 
     /// Tabs the attached desktop has shown open (newest generation not closed), for a policy teardown.
     pub fn open_tabs(&self) -> Vec<ScreenTabRef> {
-        let state = self.state.lock().unwrap();
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state
             .tabs
             .iter()
@@ -108,7 +114,7 @@ impl TabRelay {
     /// agent tabs must be closed. No attachment, a capable one or a permissive policy is true.
     pub fn enforces_policy(&self) -> bool {
         let restrictive = self.browser_policy().is_restrictive();
-        let state = self.state.lock().unwrap();
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         !restrictive || state.current.as_ref().is_none_or(|a| a.blocked_hosts)
     }
 
@@ -268,7 +274,7 @@ impl TabRelay {
         blocked_hosts: bool,
         tabs_available: bool,
     ) -> u64 {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.current.is_some() {
             self.unknown_owners(&mut state);
         }
@@ -313,7 +319,7 @@ impl TabRelay {
         blocked_hosts: bool,
         tabs_available: bool,
     ) -> bool {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let Some(current) = state
             .current
             .as_mut()
@@ -347,7 +353,7 @@ impl TabRelay {
 
     /// The connection with this attachment closed.
     pub fn detach(&self, seq: u64) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.current.as_ref().is_some_and(|a| a.seq == seq) {
             // Settled under the lock, like a replacement.
             drop(state.current.take());
@@ -358,14 +364,18 @@ impl TabRelay {
     }
 
     pub fn is_attached(&self) -> bool {
-        self.state.lock().unwrap().current.is_some()
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .current
+            .is_some()
     }
 
     /// True while a desktop is attached AND has not advertised [TABS_UNAVAILABLE_CAPABILITY] (#7090).
     pub fn tabs_available(&self) -> bool {
         self.state
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .current
             .as_ref()
             .is_some_and(|a| a.tabs_available)
@@ -482,7 +492,7 @@ impl TabRelay {
         &self,
         thread: &ThreadId,
     ) -> (Vec<TabOwner>, tokio::sync::broadcast::Receiver<TabOwner>) {
-        let state = self.state.lock().unwrap();
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let rx = self.owners_tx.subscribe();
         let key = self.thread_key(thread);
         let owners = state
@@ -503,7 +513,7 @@ impl TabRelay {
     /// an id never written or already settled, or after the request's deadline is dropped.
     /// Returns whether it was taken.
     pub fn reply(&self, seq: u64, id: &ScreenRelayRequestId, outcome: ScreenTabOutcome) -> bool {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let Some(current) = state.current.as_mut().filter(|a| a.seq == seq) else {
             return false;
         };
@@ -542,7 +552,7 @@ impl TabRelay {
         id: &ScreenRelayRequestId,
         outcome: PermissionGuideOutcome,
     ) -> bool {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let Some(current) = state.current.as_mut().filter(|a| a.seq == seq) else {
             return false;
         };
@@ -607,7 +617,7 @@ impl TabRelay {
             }
         };
         if let (Some(id), Some(seq)) = (sent.open_id(), seq) {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let mut failed = false;
             if let Some(current) = state.current.as_mut().filter(|a| a.seq == seq) {
                 current.open_guides.push_back(id.to_owned());
@@ -635,7 +645,7 @@ impl TabRelay {
     /// answer). Sent only to the attachment that showed it and only once; a guide whose
     /// attachment is gone, or an id it never showed, sends nothing.
     pub fn close_permission_guide(&self, id: &str) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let Some(current) = state.current.as_mut() else {
             return;
         };
@@ -679,7 +689,7 @@ impl TabRelay {
         make: impl FnOnce(ScreenRelayRequestId, u64) -> HostFrame,
     ) -> Result<Queued, E> {
         let (mut answer, guard) = {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(refused) = refuse(&state, state.current.as_ref()) {
                 return Err(refused);
             }
@@ -794,7 +804,7 @@ impl TabRelay {
         controller: Option<&ScreenTabController>,
         metadata: Option<(&str, &str)>,
     ) -> bool {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.current.as_ref().is_none_or(|a| a.seq != seq)
             || tab_ref.thread_id.as_str() != thread_key.as_str()
         {

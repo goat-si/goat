@@ -59,6 +59,8 @@ fn machine(
             },
             folders_not_responding: vec![],
             availability: None,
+            top_agents: Vec::new(),
+            offload_plan: None,
         }),
         work: None,
         live_heads: None,

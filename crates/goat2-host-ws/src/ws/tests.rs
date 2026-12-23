@@ -8586,6 +8586,8 @@ fn test_fleet_machine(
             },
             folders_not_responding: Vec::new(),
             availability: None,
+            top_agents: Vec::new(),
+            offload_plan: None,
         }),
         cached: None,
         work: Some(goat2_contracts::FleetMachineWork {
@@ -9922,6 +9924,8 @@ async fn notification_dismissed_reaches_only_presence_registered_connections() {
 mod fold_settled;
 mod live_view_close_tab;
 mod live_view_remote;
+mod page_budget;
+mod replay_batch;
 mod replay_gap;
 
 /// query_usage with machine or fleet (host status remoteUsageLedger): the answer carries the report naming the
