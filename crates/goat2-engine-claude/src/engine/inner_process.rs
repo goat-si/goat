@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// The session's own start failed only because this Claude does not know a setting GOAT added.
+const PRE_COMPACTION_REJECTED_ONCE: &str = "This Claude version does not accept GOAT's background compaction setting. GOAT has turned it off. Send the message again.";
+
 impl Inner {
     /// An environment variable as the CLI sees it: the instance env over the inherited one.
     pub(super) fn launch_env(&self, name: &str) -> Option<String> {
@@ -319,6 +322,11 @@ impl Inner {
                     );
                     self.kill_process().await;
                     self.bump_generation();
+                    // A start with a fence request never starts a second agent process. The next one leaves
+                    // the setting out.
+                    if self.vault_fence.is_some() {
+                        return Err(PRE_COMPACTION_REJECTED_ONCE.into());
+                    }
                 }
                 Err(err) => return Err(err.into_message()),
             }
@@ -392,24 +400,12 @@ impl Inner {
         launch.registry = self.launch.processes.clone();
         // PERF-P1-07: the session's CLI gets its own memory-limited scope.
         launch.memory_limit = goat2_engine_api::agent_memory_limit::MemoryLimit::Own;
+        launch.fence = self.vault_fence.clone();
         // P0-01.8: the session's instructions go out in `initialize` below, under the session's
         // gate; argv carries none of them. This check right before the spawn means a start or
         // reopen refused here starts no CLI at all. The permit is held across the spawn only and
         // dropped before anything awaits (a second permit is never asked for while one is held).
-        let permit = match &self.session_gate {
-            Some(gate) => Some(gate.acquire().await.map_err(|SendRefused| {
-                SpawnAttemptError::Fatal(SEND_REFUSED_MEMORY_WITHDRAWN.to_string())
-            })?),
-            None => None,
-        };
-        let spawned = ChildProcess::spawn(&launch);
-        drop(permit);
-        let mut child = spawned.map_err(|error| {
-            SpawnAttemptError::Fatal(format!(
-                "could not start {}: {error}",
-                self.launch.binary.display()
-            ))
-        })?;
+        let mut child = self.start_child(&launch).await?;
         // From here the child's own sweeps remove the record.
         if let Some(record) = record {
             record.keep();

@@ -364,6 +364,7 @@ struct Inner {
     /// `SessionSpec.native_subagent_limit` (the thread's goatclaw limit; 0 for a bot).
     subagent_limit: Option<u32>,
     external_mcp_servers: Vec<ResolvedExternalMcpServer>,
+    vault_fence: Option<goat2_engine_api::vault_fence::FenceRequest>,
     extra_secret_needles: Vec<String>,
     tool_redaction: ToolRedaction,
     append_system_prompt: Option<String>,
@@ -875,6 +876,7 @@ async fn start_session_parts_with_mode(
         } else {
             spec.external_mcp_servers.clone()
         },
+        vault_fence: spec.vault_fence.clone(),
         extra_secret_needles,
         tool_redaction,
         home_from_instance,
@@ -967,6 +969,7 @@ async fn start_session_parts_with_mode(
 mod inner_control;
 mod inner_messages;
 mod inner_process;
+mod inner_start;
 mod inner_system;
 mod inner_turns;
 mod prompt_suggestion;

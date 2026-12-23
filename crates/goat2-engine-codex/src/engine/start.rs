@@ -1,6 +1,7 @@
 //! Session start: launch, initialize, external MCP and skill roots, and thread start or resume.
 
 use super::*;
+use goat2_engine_api::vault_fence::FenceStartError;
 
 /// GOAT's instructions go into Codex's developer instructions (its system slot) on thread/start
 /// and thread/resume. Codex has a system slot, so a first-message preamble goes there too.
@@ -143,6 +144,7 @@ pub(super) async fn start_launched_codex(
     let (strict_mcp_only_tools, bot_api_confined) = mode.parts();
     // PERF-P1-07: the session's app-server gets its own memory-limited scope.
     launch.memory_limit = goat2_engine_api::agent_memory_limit::MemoryLimit::Own;
+    launch.fence = spec.vault_fence.clone();
     // The zone this Codex process prints its reset times in: from the launch it really gets
     // (instance environment included), not the factory's options.
     let codex_zone = crate::reset_text::codex_time_zone(&launch.env_set);
@@ -163,9 +165,12 @@ pub(super) async fn start_launched_codex(
         {
             child
         } else {
-            match ChildProcess::spawn(&candidate) {
+            match ChildProcess::start(&candidate).await {
                 Ok(child) => child,
                 Err(error) => {
+                    if let Some(fence) = FenceStartError::of(&error) {
+                        return Err(EngineError::StartFailed(fence.to_string()));
+                    }
                     attempts.failed("could not start");
                     if attempts.has_more() {
                         continue;
@@ -226,7 +231,11 @@ pub(super) async fn start_launched_codex(
                 let brief = crate::state_volume::brief_stderr_cause(&redact, &stderr);
                 if closed {
                     attempts.closed(brief.as_ref().map(|(cause, _)| cause.as_str()));
-                    if !matches!(brief, Some((_, Some(_)))) && attempts.has_more() {
+                    // A start with a fence request never starts a second agent process.
+                    if launch.fence.is_none()
+                        && !matches!(brief, Some((_, Some(_))))
+                        && attempts.has_more()
+                    {
                         continue;
                     }
                 }

@@ -38,6 +38,7 @@ pub mod lightweight_model;
 pub mod live_access;
 pub mod low_memory_watchdog;
 pub mod media_turn;
+pub mod memory_privacy;
 pub mod net;
 pub mod owner_log;
 pub mod remote_audit;

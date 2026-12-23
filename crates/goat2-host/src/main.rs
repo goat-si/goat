@@ -220,6 +220,12 @@ fn main() {
         libc::setpgid(0, 0);
     }
     user_initiated_qos();
+    // A debug build stays open to a debugger.
+    let memory_private = if cfg!(debug_assertions) {
+        Ok(())
+    } else {
+        goat2_host_kit::memory_privacy::keep_memory_private()
+    };
     // Tracing is off by default (warnings and errors only); GOAT2_LOG turns more on, except the
     // WebSocket transport's payload lines (goat2_host::logging). Host tracing events also stream
     // into the rotated `<data_dir>/logs/host.jsonl` writer shared with `HostDiagnostics`.
@@ -247,6 +253,9 @@ fn main() {
             host_log,
         )
         .init();
+    }
+    if let Err(err) = memory_private {
+        tracing::warn!(%err, "a crash dump could show this host's memory");
     }
     let exit_on_stdin_close = cfg.exit_on_stdin_close;
     // Memory runs Bekko embeddings in `goat2-host --memory-embed-worker`, started on demand and

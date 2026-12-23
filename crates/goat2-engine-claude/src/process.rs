@@ -19,9 +19,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use goat2_engine_api::spawn_guard::ProcessTree;
+use goat2_engine_api::vault_fence::FenceRequest;
 use tokio::io::AsyncReadExt;
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
+mod fence;
+pub(crate) use fence::Confirmed;
 pub mod orphans;
 mod resolve;
 #[cfg(unix)]
@@ -64,6 +67,8 @@ pub struct Launch {
     /// Memory limit placement (PERF-P1-07): agent sessions ask for their own scope, processes of
     /// a session for its scope; everything else stays where the host is (the default).
     pub memory_limit: goat2_engine_api::agent_memory_limit::MemoryLimit,
+    /// Start behind the Vault fence ([ChildProcess::start]). Only for agent sessions.
+    pub fence: Option<FenceRequest>,
 }
 
 impl Launch {
@@ -78,6 +83,7 @@ impl Launch {
             nice: 10,
             kill_grace: Duration::from_secs(2),
             memory_limit: Default::default(),
+            fence: None,
             detached_marker: None,
             registry: None,
         }
@@ -93,6 +99,27 @@ impl Launch {
         let value = marker.into();
         self.detached_marker = (!value.is_empty()).then_some(value);
         self
+    }
+
+    /// The resolved program and the arguments that go before the launch's own.
+    fn command_parts(&self) -> io::Result<(PathBuf, Vec<OsString>)> {
+        command_parts(
+            &self.program,
+            self.child_env("PATH").as_deref(),
+            self.child_env("PATHEXT").as_deref(),
+            self.cwd.as_deref(),
+        )
+    }
+
+    /// The errors a direct spawn reports for a missing folder or program, without starting anything.
+    #[cfg(unix)]
+    fn check_startable(&self) -> io::Result<()> {
+        goat2_engine_api::process::check_working_folder(self.cwd.as_deref())?;
+        match executable(&self.command_parts()?.0) {
+            Candidate::Runs => Ok(()),
+            Candidate::Denied => Err(io::Error::from_raw_os_error(spawn_errno(true))),
+            Candidate::Missing => Err(io::Error::from_raw_os_error(spawn_errno(false))),
+        }
     }
 
     /// Effective PATH or PATHEXT, respecting removals and Windows key casing.
@@ -193,14 +220,21 @@ pub struct ChildProcess {
 
 impl ChildProcess {
     /// Start the child with piped stdio in a new process group, `nice` lower than the host.
+    /// A launch with a fence request needs [Self::start], and is refused here.
     pub fn spawn(launch: &Launch) -> io::Result<Self> {
+        if launch.fence.is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a launch behind the Vault fence must be confirmed",
+            ));
+        }
+        Self::spawn_program(launch, None)
+    }
+
+    /// Spawn the program itself, or `launcher` with the program and its arguments.
+    fn spawn_program(launch: &Launch, launcher: Option<&Path>) -> io::Result<Self> {
         goat2_engine_api::process::check_working_folder(launch.cwd.as_deref())?;
-        let (program, prefix) = command_parts(
-            &launch.program,
-            launch.child_env("PATH").as_deref(),
-            launch.child_env("PATHEXT").as_deref(),
-            launch.cwd.as_deref(),
-        )?;
+        let (program, prefix) = launch.command_parts()?;
         // No Node inspector in a child (goat2_engine_api::node_inspector).
         let (args, _) = goat2_engine_api::node_inspector::strip_inspector_args(
             launch.program.as_os_str(),
@@ -209,7 +243,10 @@ impl ChildProcess {
             true,
             launch.cwd.as_deref(),
         );
-        let mut command = Command::new(&program);
+        let mut command = Command::new(launcher.unwrap_or(&program));
+        if launcher.is_some() {
+            command.args(FenceRequest::launcher_args()).arg(&program);
+        }
         goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window(&mut command);
         command
             .args(prefix)
@@ -282,9 +319,12 @@ impl ChildProcess {
         }
         // PERF-P1-07: an agent session moves into its own memory-limited scope (Linux; nothing
         // happens elsewhere or for a child that does not opt in). Placing runs in the background
-        // and never delays or fails the start.
-        let memory_placement =
-            goat2_engine_api::agent_memory_limit::place(pid, &launch.memory_limit);
+        // and never delays or fails the start. A launcher is placed once it is the agent.
+        let memory_placement = if launcher.is_some() {
+            goat2_engine_api::agent_memory_limit::Placement::none()
+        } else {
+            goat2_engine_api::agent_memory_limit::place(pid, &launch.memory_limit)
+        };
         let stdin = child.stdin.take();
         let stdout = child.stdout.take();
         let stderr_tail = Arc::new(Mutex::new(StderrTail::default()));

@@ -254,6 +254,9 @@ pub struct SessionSpec {
     /// runtime env flags (`GOAT_SCREEN_CODE_SKILL`, `GOAT_BROWSER_TOOLS`, `GOAT_CUA_*`,
     /// `GOAT_CODE_MODE_*`).
     pub skills: SessionSkills,
+    /// Start the agent behind the Vault fence. None = start it directly. The engine records in the request
+    /// what became of the fence ([crate::vault_fence::FenceRequest::outcome]).
+    pub vault_fence: Option<crate::vault_fence::FenceRequest>,
 }
 
 /// Allowlisted non-secret environment variable keys that [SessionSkills::runtime_env] may
@@ -506,6 +509,7 @@ impl SessionSpec {
             native_subagent_limit: None,
             prompt_suggestions: false,
             skills: SessionSkills::default(),
+            vault_fence: None,
         }
     }
 
@@ -555,6 +559,12 @@ impl SessionSpec {
     /// Set the session's skill directories and runtime flags.
     pub fn with_skills(mut self, skills: SessionSkills) -> Self {
         self.skills = skills;
+        self
+    }
+
+    /// Start the agent behind the Vault fence.
+    pub fn with_vault_fence(mut self, request: Option<crate::vault_fence::FenceRequest>) -> Self {
+        self.vault_fence = request;
         self
     }
 

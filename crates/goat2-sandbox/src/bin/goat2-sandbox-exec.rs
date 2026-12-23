@@ -5,6 +5,7 @@
 //!   `goat2-sandbox-exec --policy-fd <N> --check-only`
 //!   `goat2-sandbox-exec --vault-fence --policy-fd <N> -- <program> [args...]`
 //!   `goat2-sandbox-exec --vault-fence --policy-fd <N> --check-only`
+//!   `goat2-sandbox-exec --vault-fence --agent-stdio -- <program> [args...]`
 //!   `--status-fd <M>` (optional, before `--`): the launcher writes `exec\n` there just before it
 //!   execs the program and its error text if it fails first; the descriptor is close-on-exec, so a
 //!   reader that gets exactly `exec\n` and then EOF knows the program started.
@@ -13,6 +14,12 @@
 //! program keeps the environment, process group and working folder. When the fence cannot be put up the
 //! launcher writes `fence:<reason>\n` to the status descriptor and exits, and the program is never started.
 //! With `--check-only` it puts up the whole fence around itself and exits with 0, or refuses in the same way.
+//!
+//! `--agent-stdio` replaces both descriptors where the program's own standard input and output are the only
+//! pipes. Standard input starts with the policy as a decimal length, a newline and exactly that many bytes, and
+//! everything after it is left unread for the program. Standard output starts with `exec\n` just before the
+//! program replaces the launcher, or holds only `fence:<reason>\n`. If starting the program fails after `exec`,
+//! only standard error says so.
 //!
 //! Security invariants:
 //! - Never reads policy paths, flags, or bypass switches from any environment variable.
@@ -32,6 +39,9 @@ struct CliArgs {
     check_only: bool,
     use_bwrap: bool,
     vault_fence: bool,
+    /// The policy comes from standard input and the status goes to standard output. `policy_fd` and
+    /// `status_fd` are then unused.
+    agent_stdio: bool,
     program: Option<OsString>,
     program_args: Vec<OsString>,
 }
@@ -60,6 +70,7 @@ where
     let mut check_only = false;
     let mut use_bwrap = false;
     let mut vault_fence = false;
+    let mut agent_stdio = false;
     let mut program: Option<OsString> = None;
     let mut program_args: Vec<OsString> = Vec::new();
     let mut saw_separator = false;
@@ -119,11 +130,30 @@ where
                 return Err("duplicate --vault-fence flag".to_string());
             }
             vault_fence = true;
+        } else if text == "--agent-stdio" {
+            if agent_stdio {
+                return Err("duplicate --agent-stdio flag".to_string());
+            }
+            agent_stdio = true;
         } else {
             return Err(format!("unrecognized argument before `--`: {text:?}"));
         }
     }
 
+    if agent_stdio {
+        if !vault_fence {
+            return Err("--agent-stdio requires --vault-fence".to_string());
+        }
+        if policy_fd.is_some() || status_fd.is_some() {
+            return Err(
+                "--agent-stdio cannot be combined with --policy-fd or --status-fd".to_string(),
+            );
+        }
+        if check_only {
+            return Err("--agent-stdio cannot be combined with --check-only".to_string());
+        }
+        policy_fd = Some(0);
+    }
     let policy_fd = policy_fd.ok_or_else(|| "missing required --policy-fd <N> flag".to_string())?;
 
     if vault_fence && use_bwrap {
@@ -157,6 +187,7 @@ where
         check_only,
         use_bwrap,
         vault_fence,
+        agent_stdio,
         program,
         program_args,
     })
@@ -168,6 +199,9 @@ fn run_vault_fence(args: CliArgs) -> Result<(), String> {
     use std::os::unix::process::CommandExt;
 
     if let Err(refusal) = enter_vault_fence(&args) {
+        if args.agent_stdio {
+            let _ = write_all_to_stdout(&refusal.reason.status_line());
+        }
         if let Some(fd) = args.status_fd {
             write_status(fd, &refusal.reason.status_line());
         }
@@ -178,6 +212,10 @@ fn run_vault_fence(args: CliArgs) -> Result<(), String> {
     };
     if let Some(fd) = args.status_fd {
         write_status(fd, "exec\n");
+    }
+    if args.agent_stdio {
+        // Without this line the host treats the start as failed, so nothing may run.
+        write_all_to_stdout("exec\n").map_err(|err| format!("status: {err}"))?;
     }
     let _ = goat2_sandbox::restore_default_sigpipe();
     let mut command = std::process::Command::new(&program);
@@ -206,8 +244,12 @@ fn enter_vault_fence(args: &CliArgs) -> Result<(), goat2_sandbox::FenceRefusal> 
     if let Some(fd) = args.status_fd {
         close_on_exec(fd).map_err(|err| failed("status fd", &err))?;
     }
-    let policy = goat2_sandbox::read_policy_bytes_from_fd(args.policy_fd)
-        .map_err(|err| failed("policy", &err))?;
+    let policy = if args.agent_stdio {
+        read_policy_from_stdin().map_err(|err| failed("policy", &err))?
+    } else {
+        goat2_sandbox::read_policy_bytes_from_fd(args.policy_fd)
+            .map_err(|err| failed("policy", &err))?
+    };
     let policy = VaultFencePolicy::from_json_slice(&policy)?;
     // An inherited descriptor could lead to a folder that is about to be hidden.
     goat2_sandbox::close_extra_fds(args.status_fd).map_err(|err| failed("descriptors", &err))?;
@@ -238,6 +280,50 @@ fn close_on_exec(fd: i32) -> std::io::Result<()> {
         return Err(std::io::Error::last_os_error());
     }
     Ok(())
+}
+
+/// Standard input or output without std's buffer, left open for the program.
+#[cfg(unix)]
+fn unbuffered(fd: i32) -> std::mem::ManuallyDrop<std::fs::File> {
+    use std::os::fd::FromRawFd;
+    // SAFETY: only called for descriptors 0 and 1, which stay open, and never closed through this handle.
+    std::mem::ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(fd) })
+}
+
+#[cfg(unix)]
+fn write_all_to_stdout(text: &str) -> std::io::Result<()> {
+    std::io::Write::write_all(&mut *unbuffered(1), text.as_bytes())
+}
+
+#[cfg(unix)]
+fn read_policy_from_stdin() -> std::io::Result<Vec<u8>> {
+    read_framed_policy(&mut *unbuffered(0))
+}
+
+/// A decimal length, a newline and that many bytes. Reads nothing beyond them.
+#[cfg(unix)]
+fn read_framed_policy(input: &mut impl std::io::Read) -> std::io::Result<Vec<u8>> {
+    let invalid = |what: &str| std::io::Error::new(std::io::ErrorKind::InvalidData, what);
+    let mut length: Option<usize> = None;
+    loop {
+        let mut byte = [0u8; 1];
+        input.read_exact(&mut byte)?;
+        length = match (byte[0], length) {
+            (b'\n', Some(_)) => break,
+            (digit @ b'0'..=b'9', None) => Some(usize::from(digit - b'0')),
+            // No leading zeros, so a length has a bounded number of digits.
+            (digit @ b'0'..=b'9', Some(high)) if high > 0 => {
+                Some(high * 10 + usize::from(digit - b'0'))
+            }
+            _ => return Err(invalid("the policy length is not a number")),
+        };
+        if length.is_some_and(|length| length > goat2_sandbox::MAX_POLICY_BYTES) {
+            return Err(invalid("the policy is too large"));
+        }
+    }
+    let mut policy = vec![0u8; length.unwrap_or(0)];
+    input.read_exact(&mut policy)?;
+    Ok(policy)
 }
 
 #[cfg(unix)]
@@ -476,6 +562,47 @@ mod tests {
 
         let fence = parse_args(["--vault-fence", "--policy-fd", "3", "--", "claude"]).unwrap();
         assert!(fence.vault_fence);
+        assert!(!fence.agent_stdio);
+
+        let stdio = parse_args(["--vault-fence", "--agent-stdio", "--", "claude", "-p"]).unwrap();
+        assert!(stdio.vault_fence && stdio.agent_stdio);
+        assert_eq!(stdio.status_fd, None);
+        assert_eq!(stdio.program, Some(OsString::from("claude")));
+        assert_eq!(stdio.program_args, vec![OsString::from("-p")]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_framed_policy_ends_where_its_length_says() {
+        let read = |mut bytes: &[u8]| {
+            let policy = read_framed_policy(&mut bytes);
+            (policy.ok(), bytes.to_vec())
+        };
+        assert_eq!(
+            read(b"5\n{\"a\"}for the agent"),
+            (Some(b"{\"a\"}".to_vec()), b"for the agent".to_vec())
+        );
+        let limit = goat2_sandbox::MAX_POLICY_BYTES;
+        let mut largest = format!("{limit}\n").into_bytes();
+        largest.resize(largest.len() + limit, b' ');
+        assert_eq!(read(&largest).0.unwrap().len(), limit);
+        let over = format!("{}\n", limit + 1);
+        for bad in [
+            "",
+            "\n",
+            "5",
+            "5\n{}",
+            "-1\n",
+            "+2\n{}",
+            " 2\n{}",
+            "02\n{}",
+            "2 \n{}",
+            "0x2\n{}",
+            "99999999999999999999999\n",
+            &over,
+        ] {
+            assert_eq!(read(bad.as_bytes()).0, None, "{bad:?}");
+        }
     }
 
     #[test]
@@ -496,6 +623,13 @@ mod tests {
             &["--policy-fd", "3", "--check-only", "--", "/bin/echo"],
             &["--vault-fence", "--policy-fd", "3"],
             &["--vault-fence", "--", "/bin/echo"],
+            &["--agent-stdio", "--", "/bin/echo"],
+            &["--agent-stdio", "--policy-fd", "3", "--", "/bin/echo"],
+            &["--vault-fence", "--agent-stdio"],
+            &["--vault-fence", "--agent-stdio", "--check-only"],
+            &["--vault-fence", "--agent-stdio", "--agent-stdio", "--", "/bin/echo"],
+            &["--vault-fence", "--agent-stdio", "--policy-fd", "3", "--", "/bin/echo"],
+            &["--vault-fence", "--agent-stdio", "--status-fd", "4", "--", "/bin/echo"],
             &[
                 "--vault-fence",
                 "--vault-fence",

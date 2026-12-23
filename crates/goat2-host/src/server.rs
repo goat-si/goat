@@ -150,6 +150,7 @@ pub struct Running {
     keep_awake_stop: tokio::sync::watch::Sender<bool>,
     keep_awake: tokio::task::JoinHandle<()>,
     port_guard: PortGuard,
+    agent_listener: agent_listener::AgentListener,
     snapshots: Arc<HostJsonSnapshots>,
     /// Keeps owned helper groups (phone daemon, speech worker) flowing into host.json (group_feed.rs).
     _owned_groups: goat2_engine_api::owned_groups::Subscription,
@@ -188,6 +189,7 @@ impl Running {
         // when shutdown returns.
         let _ = self.server.await;
         drop(self.port_guard);
+        self.agent_listener.stop().await;
         // Still holding the store lock (self.host lives until the end of this function).
         self.snapshots.close();
     }
@@ -691,6 +693,13 @@ async fn start_inner(
     // code cell scripts, mesh debug. Writes, non-200 and `no-store` bodies (frames, scripts) pass
     // untouched; never on ws tickets, speech, device proxy, uploads, MCP or OAuth routes.
     let wire = || axum::middleware::from_fn(goat2_host_ws::http_wire::snapshot);
+    // One router with one state, on both listeners.
+    let for_agents = crate::mcp::router_with_challenge_store(
+        Arc::new(goat2_host_mcp_dispatch::McpSurface(host.clone())),
+        http_guard.challenges(),
+        http_guard.config().require_mcp_runtime_challenge,
+    )
+    .merge(host.mcp_oauth_gateway_router());
     let app = Router::new()
         .merge(gateway_router)
         .merge(goat2_host_ws::bot_api_http::router(&host))
@@ -759,11 +768,7 @@ async fn start_inner(
             host.devices().clone(),
             http_guard.clone(),
         ))
-        .merge(crate::mcp::router_with_challenge_store(
-            Arc::new(goat2_host_mcp_dispatch::McpSurface(host.clone())),
-            http_guard.challenges(),
-            http_guard.config().require_mcp_runtime_challenge,
-        ))
+        .merge(for_agents.clone())
         .merge(crate::lifecycle::router(host.clone(), lifecycle.clone()))
         .merge(
             fleet_control_router(host.clone(), ui_token.clone(), http_guard.clone()).layer(wire()),
@@ -779,8 +784,7 @@ async fn start_inner(
         .merge(crate::control::repl::router(
             host.clone(),
             http_guard.clone(),
-        ))
-        .merge(host.mcp_oauth_gateway_router());
+        ));
     let app = match (host.remote_links(), overflow) {
         (Some(links), Some(overflow)) => app.merge(
             crate::remote_links::debug_router(
@@ -806,6 +810,8 @@ async fn start_inner(
             tracing::error!(%err, "server stopped");
         }
     });
+    let agent_listener = agent_listener::AgentListener::start(for_agents)?;
+    host.set_agent_mcp_url(agent_listener.mcp_url.clone());
     // OperationalReady: recovery opens the startup barrier (or keeps it closed when it fails).
     let recovering = host.clone();
     let recovery = tokio::spawn(async move {
@@ -845,6 +851,7 @@ async fn start_inner(
         keep_awake_stop,
         keep_awake,
         port_guard,
+        agent_listener,
         snapshots,
         _owned_groups: owned_groups,
         _drain_listener: drain_listener,
@@ -869,6 +876,7 @@ pub fn with_tcp_nodelay(
     listener.tap_io(enable_tcp_nodelay as fn(&mut tokio::net::TcpStream))
 }
 
+mod agent_listener;
 mod open_files;
 mod start_support;
 pub use open_files::*;

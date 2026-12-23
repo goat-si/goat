@@ -379,3 +379,59 @@ fn fake_host(data_dir: &std::path::Path) -> HostConfig {
         owner_id: None,
     }
 }
+
+/// Agents reach their tools on their own port and nothing else there, so the main port can be closed to them.
+#[tokio::test]
+async fn the_agent_listener_serves_the_mcp_endpoint_and_nothing_else() {
+    let dir = super::test_support::private_tempdir();
+    let running = start(fake_host(dir.path())).await.unwrap();
+    let main = format!("http://127.0.0.1:{}", running.ready.port);
+    let agents = running.agent_listener.mcp_url.clone();
+    let agents = agents.strip_suffix("/mcp").unwrap();
+    assert_ne!(agents, main);
+    let client = reqwest::Client::new();
+    let status = async |base: &str, path: &str| {
+        let sent = client.get(format!("{base}{path}")).bearer_auth("t").send();
+        sent.await.unwrap().status().as_u16()
+    };
+    let on_main = status(&main, "/mcp").await;
+    assert_ne!(on_main, 404);
+    assert_eq!(status(agents, "/mcp").await, on_main);
+    for path in [
+        "/ws",
+        "/health",
+        "/diagnostics",
+        "/help/docs",
+        "/api/account/status",
+        "/api/connectors/snapshot",
+        "/api/fleet/drain-state",
+        "/v1/bots/b/messages",
+    ] {
+        assert_ne!(
+            status(&main, path).await,
+            404,
+            "{path} exists on the main port"
+        );
+        assert_eq!(status(agents, path).await, 404, "{path}");
+    }
+    let foreign = client
+        .get(format!("{agents}/mcp"))
+        .header("host", "evil.example")
+        .send();
+    assert_eq!(
+        foreign.await.unwrap().status(),
+        status_of_a_foreign_host(&client, &main).await
+    );
+    running.shutdown().await;
+    assert!(client.get(format!("{agents}/mcp")).send().await.is_err());
+}
+
+async fn status_of_a_foreign_host(client: &reqwest::Client, base: &str) -> reqwest::StatusCode {
+    let sent = client
+        .get(format!("{base}/mcp"))
+        .header("host", "evil.example")
+        .send();
+    let status = sent.await.unwrap().status();
+    assert!(status.is_client_error());
+    status
+}

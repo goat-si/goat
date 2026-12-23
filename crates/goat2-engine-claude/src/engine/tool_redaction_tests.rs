@@ -40,6 +40,7 @@ pub(super) fn test_inner_with_events(
         mcp_token: mcp_token.to_owned(),
         subagent_limit: None,
         external_mcp_servers: Vec::new(),
+        vault_fence: None,
         extra_secret_needles,
         tool_redaction,
         append_system_prompt: None,

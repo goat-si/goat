@@ -135,6 +135,11 @@ impl Host {
         let _ = self.inner.mcp.mcp_url().set(url);
     }
 
+    /// Set once, before any session starts.
+    pub fn set_agent_mcp_url(&self, url: String) {
+        self.inner.mcp.set_agent_mcp_url(url);
+    }
+
     pub fn forge(&self) -> Arc<crate::forge::host::ForgeHost> {
         self.inner.forge.host().clone()
     }

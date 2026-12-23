@@ -1,6 +1,9 @@
 //! A reservation belongs to one admitted user start. A warm app-server has received
 //! no initialize, instructions, MCP registrations or thread request. No idle refill.
+//! A fenced one records its outcome in a slot of its own, which moves to the session that takes it.
 use super::*;
+use crate::process::{Confirmed, Starting};
+use goat2_engine_api::vault_fence::FenceRequest;
 use goat2_engine_api::version_cache::Executable;
 use std::sync::Mutex;
 use tokio::sync::{Semaphore, SemaphorePermit};
@@ -58,10 +61,11 @@ impl Reservation {
         let (mut launch, _) = launch_for(&factory.options, spec).ok()?;
         launch.memory_limit = goat2_engine_api::agent_memory_limit::MemoryLimit::Own;
         launch.program = launch.resolved_program().ok()?;
+        launch.fence = (spec.vault_fence.as_ref()).map(FenceRequest::with_own_slot);
         let key = Key::new(spec, &launch, hooks)?;
-        let child = ChildProcess::spawn(&launch).ok()?;
+        let starting = ChildProcess::begin(&launch).ok()?;
         let (request, rx) = oneshot::channel();
-        tokio::spawn(park(child, rx, Instant::now() + TTL, permit));
+        tokio::spawn(confirm_and_park(starting, rx, Instant::now() + TTL, permit));
         Some(Arc::new(Self {
             key,
             request: Mutex::new(Some(request)),
@@ -80,8 +84,54 @@ impl Reservation {
         }
         let (tx, rx) = oneshot::channel();
         request.send(tx).ok()?;
-        rx.await.ok()
+        let child = rx.await.ok()?;
+        // The requests are equal, but the outcome is still in the slot of the kept process.
+        if let (Some(session), Some(kept)) = (&launch.fence, &self.key.launch.fence)
+            && !kept.outcome().is_some_and(|got| session.record(got.clone()))
+        {
+            return None;
+        }
+        Some(child)
     }
+}
+
+/// Wait for the fence before [park]. A claim that arrives meanwhile waits too, within the same deadline.
+async fn confirm_and_park(
+    starting: Starting,
+    mut request: oneshot::Receiver<Claim>,
+    deadline: Instant,
+    permit: SemaphorePermit<'_>,
+) {
+    let confirm = async {
+        match starting.confirm().await? {
+            Confirmed::Running(child) => Ok(child),
+            Confirmed::Plain(plain) => plain.spawn(),
+        }
+    };
+    let mut claim = None;
+    let child: std::io::Result<ChildProcess> = {
+        tokio::pin!(confirm);
+        loop {
+            // Returning drops the start, which kills what it started.
+            tokio::select! {
+                biased;
+                child = &mut confirm => break child,
+                _ = tokio::time::sleep_until(deadline) => return,
+                claimed = &mut request, if claim.is_none() => match claimed {
+                    Ok(claimed) => claim = Some(claimed),
+                    Err(_) => return,
+                },
+            }
+        }
+    };
+    // The session's own start reports what is wrong.
+    let Ok(child) = child else { return };
+    if let Some(claimed) = claim {
+        let (tx, rx) = oneshot::channel();
+        let _ = tx.send(claimed);
+        request = rx;
+    }
+    park(child, request, deadline, permit).await;
 }
 
 /// The owner dropping the request cancels immediately. Expiry is one absolute deadline,
