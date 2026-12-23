@@ -200,6 +200,7 @@ struct ConnectAppsSheetFrame<Content: View, Footer: View>: View {
     let onClose: () -> Void
     @ViewBuilder let content: Content
     @ViewBuilder let footer: Footer
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         ScrollView {
@@ -220,6 +221,8 @@ struct ConnectAppsSheetFrame<Content: View, Footer: View>: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.isHeader)
                 content
+                // Very large buttons would leave no room to read, so they follow the text.
+                if typeSize.isAccessibilitySize { VStack(spacing: 4) { footer }.frame(maxWidth: .infinity) }
             }
             .padding(20)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -227,11 +230,13 @@ struct ConnectAppsSheetFrame<Content: View, Footer: View>: View {
         .scrollDismissesKeyboard(.interactively)
         .background(palette.sheet.color.ignoresSafeArea())
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            VStack(spacing: 4) { footer }
-                .frame(maxWidth: .infinity)
-                .padding(.horizontal, 20)
-                .padding(.vertical, 12)
-                .background(palette.sheet.color.ignoresSafeArea())
+            if !typeSize.isAccessibilitySize {
+                VStack(spacing: 4) { footer }
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 12)
+                    .background(palette.sheet.color.ignoresSafeArea())
+            }
         }
         .presentationDragIndicator(.visible)
     }

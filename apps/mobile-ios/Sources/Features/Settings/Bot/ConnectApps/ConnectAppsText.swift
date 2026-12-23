@@ -210,7 +210,7 @@ enum ConnectAppsText: String, CaseIterable, Sendable {
         case .aboutSlack: "Talk with your bot in Slack"
         case .aboutDiscord: "Talk with your bot in Discord"
         case .aboutTelegram: "Talk with your bot in Telegram"
-        case .aboutApple: "Uses Notes, Reminders and Calendar on your Mac"
+        case .aboutApple: "Uses Notes, Reminders and Calendar"
         case .aboutCustom: "Added on your computer"
         case .aboutOther: "An app your bots can use"
         case .computerRow: "Apps on %@"
