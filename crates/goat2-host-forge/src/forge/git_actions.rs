@@ -698,13 +698,10 @@ pub async fn read_pr_template_choices_with_remote(
         }
         None => resolve_primary_remote(git, &root).await?,
     };
-    let base = match requested_base {
-        Some(base) => base.to_owned(),
-        None if selected_remote.is_some() => {
-            let remote = remote.as_deref().expect("selected remote exists");
-            resolve_remote_default_branch(git, &root, remote).await?
-        }
-        None => resolve_default_branch(git, &root)
+    let base = match (requested_base, selected_remote) {
+        (Some(base), _) => base.to_owned(),
+        (None, Some(remote)) => resolve_remote_default_branch(git, &root, remote).await?,
+        (None, None) => resolve_default_branch(git, &root)
             .await
             .unwrap_or_else(|| "main".to_owned()),
     };

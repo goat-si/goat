@@ -1,7 +1,7 @@
 //! Registry managing multiple named pluggable external bot sidecar slots.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, PoisonError, RwLock};
 
 use futures_util::future::join_all;
 use goat2_contracts::sidecar::{SidecarEventEnvelope, SidecarSlotSummary};
@@ -80,7 +80,7 @@ impl SidecarRegistry {
         let validated = config.validate()?;
         let slot_id = validated.slot_id.clone();
 
-        let mut guard = self.inner.write().expect("sidecar registry lock poisoned");
+        let mut guard = self.inner.write().unwrap_or_else(PoisonError::into_inner);
         if guard.closed {
             return Err(SidecarError::SlotStopped);
         }
@@ -100,13 +100,13 @@ impl SidecarRegistry {
 
     /// Looks up a registered slot by identifier.
     pub fn get(&self, slot_id: &str) -> Option<Arc<SidecarSlot>> {
-        let guard = self.inner.read().expect("sidecar registry lock poisoned");
+        let guard = self.inner.read().unwrap_or_else(PoisonError::into_inner);
         guard.slots.get(slot_id).cloned()
     }
 
     /// Returns deterministic, sorted summaries for all currently registered slots.
     pub fn list_summaries(&self) -> Vec<SidecarSlotSummary> {
-        let guard = self.inner.read().expect("sidecar registry lock poisoned");
+        let guard = self.inner.read().unwrap_or_else(PoisonError::into_inner);
         guard.slots.values().map(|slot| slot.summary()).collect()
     }
 
@@ -114,7 +114,7 @@ impl SidecarRegistry {
     pub fn len(&self) -> usize {
         self.inner
             .read()
-            .expect("sidecar registry lock poisoned")
+            .unwrap_or_else(PoisonError::into_inner)
             .slots
             .len()
     }
@@ -129,7 +129,7 @@ impl SidecarRegistry {
     /// Returns `Ok(true)` if the slot existed and was stopped, or `Ok(false)` if not found.
     pub async fn unregister_and_stop(&self, slot_id: &str) -> Result<bool, SidecarError> {
         let removed = {
-            let mut guard = self.inner.write().expect("sidecar registry lock poisoned");
+            let mut guard = self.inner.write().unwrap_or_else(PoisonError::into_inner);
             guard.slots.remove(slot_id)
         };
         match removed {
@@ -172,7 +172,7 @@ impl SidecarRegistry {
     /// against further registrations.
     pub async fn shutdown_all(&self) -> Result<(), SidecarError> {
         let drained: Vec<Arc<SidecarSlot>> = {
-            let mut guard = self.inner.write().expect("sidecar registry lock poisoned");
+            let mut guard = self.inner.write().unwrap_or_else(PoisonError::into_inner);
             guard.closed = true;
             std::mem::take(&mut guard.slots).into_values().collect()
         };

@@ -16,7 +16,7 @@
 //! open), and Windows shell source is refused (v1 ran it in Git Bash).
 
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -270,6 +270,12 @@ impl Inner {
     }
 }
 
+/// Locks the session's terminals. Each change leaves every terminal usable at each step, so a panic
+/// while they were locked does not strand the other commands or the agents waiting for them.
+fn locked(inner: &Mutex<Inner>) -> MutexGuard<'_, Inner> {
+    inner.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 fn text<'a>(request: &'a Value, field: &str) -> Option<&'a str> {
     request.get(field).and_then(Value::as_str)
 }
@@ -331,7 +337,7 @@ async fn pump(inner: Weak<Mutex<Inner>>, number: u64, mut pipe: impl AsyncRead +
             Ok(read) => (decoder.push(&chunk[..read]), false),
         };
         if let Some(inner) = inner.upgrade() {
-            inner.lock().expect("terminals").append(number, decoded);
+            locked(&inner).append(number, decoded);
         }
         if ended {
             return;
@@ -368,13 +374,13 @@ async fn supervise(
             pump.abort();
         }
         if let Some(inner) = inner.upgrade()
-            && let Some(terminal) = inner.lock().expect("terminals").terminals.get_mut(&number)
+            && let Some(terminal) = locked(&inner).terminals.get_mut(&number)
         {
             terminal.buffer.truncated = true;
         }
     }
     if let Some(inner) = inner.upgrade()
-        && let Some(terminal) = inner.lock().expect("terminals").terminals.get_mut(&number)
+        && let Some(terminal) = locked(&inner).terminals.get_mut(&number)
     {
         terminal.exit_status = Some(status.clone());
     }
@@ -503,7 +509,7 @@ impl ClientTerminals {
             })
             .min(MAX_OUTPUT_BYTE_LIMIT);
 
-        let mut inner = self.inner.lock().expect("terminals");
+        let mut inner = locked(&self.inner);
         let unreleased = inner.terminals.values().filter(|t| !t.released).count();
         let live = inner
             .terminals
@@ -585,7 +591,7 @@ impl ClientTerminals {
     /// `terminal/output` (v1 :399-406).
     pub fn output(&self, request: &Value) -> Result<Value, TerminalError> {
         let (session, id) = Self::ids(request)?;
-        let mut inner = self.inner.lock().expect("terminals");
+        let mut inner = locked(&self.inner);
         let terminal = inner.require(session, id, "terminal/output")?;
         let mut out = json!({
             "output": terminal.buffer.read(),
@@ -600,10 +606,7 @@ impl ClientTerminals {
     /// `terminal/wait_for_exit` (v1 :408-411).
     pub async fn wait_for_exit(&self, request: &Value) -> Result<Value, TerminalError> {
         let (session, id) = Self::ids(request)?;
-        let mut exit = self
-            .inner
-            .lock()
-            .expect("terminals")
+        let mut exit = locked(&self.inner)
             .require(session, id, "terminal/wait_for_exit")?
             .exit
             .clone();
@@ -618,7 +621,7 @@ impl ClientTerminals {
     /// `terminal/kill` (v1 :413-417): TERM, then KILL after 5 s; the terminal stays.
     pub fn kill(&self, request: &Value) -> Result<Value, TerminalError> {
         let (session, id) = Self::ids(request)?;
-        let mut inner = self.inner.lock().expect("terminals");
+        let mut inner = locked(&self.inner);
         let terminal = inner.require(session, id, "terminal/kill")?;
         let _ = terminal.control.send(Control::Kill);
         Ok(json!({}))
@@ -629,20 +632,20 @@ impl ClientTerminals {
     pub async fn release(&self, request: &Value) -> Result<Value, TerminalError> {
         let (session, id) = Self::ids(request)?;
         let mut exit = {
-            let mut inner = self.inner.lock().expect("terminals");
+            let mut inner = locked(&self.inner);
             let terminal = inner.require(session, id, "terminal/release")?;
             terminal.released = true;
             let _ = terminal.control.send(Control::Dispose);
             terminal.exit.clone()
         };
         let _ = exit.wait_for(Option::is_some).await;
-        self.inner.lock().expect("terminals").prune_released();
+        locked(&self.inner).prune_released();
         Ok(json!({}))
     }
 
     /// v1 `readOutputSnapshot` (:435-443): a terminal's output, released ones included.
     pub fn snapshot(&self, session: &str, id: &str) -> Option<String> {
-        let inner = self.inner.lock().expect("terminals");
+        let inner = locked(&self.inner);
         inner
             .terminals
             .values()
@@ -652,7 +655,7 @@ impl ClientTerminals {
 
     /// v1 `readCommandLine` (:445-446).
     pub fn command_line(&self, id: &str) -> Option<String> {
-        let inner = self.inner.lock().expect("terminals");
+        let inner = locked(&self.inner);
         inner
             .terminals
             .values()
@@ -663,7 +666,7 @@ impl ClientTerminals {
     /// True while an unreleased terminal's command has not exited (Part 4 P4-D: stopping the
     /// session would end it).
     pub fn has_running(&self) -> bool {
-        let inner = self.inner.lock().expect("terminals");
+        let inner = locked(&self.inner);
         inner
             .terminals
             .values()
@@ -673,7 +676,7 @@ impl ClientTerminals {
     /// v1 `disposeAll` (:448-459): the session ends, so every command does.
     pub async fn dispose_all(&self) {
         let exits: Vec<watch::Receiver<Option<Value>>> = {
-            let mut inner = self.inner.lock().expect("terminals");
+            let mut inner = locked(&self.inner);
             inner
                 .terminals
                 .values_mut()
@@ -687,7 +690,7 @@ impl ClientTerminals {
         for mut exit in exits {
             let _ = exit.wait_for(Option::is_some).await;
         }
-        self.inner.lock().expect("terminals").prune_released();
+        locked(&self.inner).prune_released();
     }
 }
 
@@ -764,6 +767,35 @@ mod tests {
             "a released command is not running"
         );
         terminals.dispose_all().await;
+    }
+
+    /// A panic while the terminals were locked: a running command still ends and reports its exit.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_panic_under_the_lock_does_not_strand_a_running_command() {
+        let terminals = ClientTerminals::new(
+            ClientTerminalOptions::default(),
+            std::env::temp_dir().to_string_lossy().into_owned(),
+            TerminalEnvironment::default(),
+        );
+        let command = terminals
+            .create(
+                &json!({"sessionId": "s", "command": "/bin/sh", "args": ["-c", "exec sleep 30"]}),
+            )
+            .expect("terminal");
+        let command = json!({"sessionId": "s", "terminalId": command["terminalId"]});
+        let inner = Arc::clone(&terminals.inner);
+        std::thread::spawn(move || {
+            let _inner = inner.lock().unwrap();
+            panic!("terminal request failed");
+        })
+        .join()
+        .unwrap_err();
+        terminals.kill(&command).expect("kill");
+        let status = terminals.wait_for_exit(&command).await.expect("exit");
+        assert_eq!(status["signal"], "SIGTERM");
+        terminals.release(&command).await.expect("release");
+        assert!(!terminals.has_running());
     }
 
     /// PERF-P1-07: once the session agent has a memory-limited scope, each terminal command gets its

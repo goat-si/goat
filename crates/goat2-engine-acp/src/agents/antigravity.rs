@@ -15,7 +15,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{LazyLock, Mutex};
+use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use goat2_contracts::{
@@ -320,8 +320,17 @@ impl Antigravity {
             .and_then(|l| l.installation.version.as_deref())
     }
 
+    /// The open sessions' repairs. They only correct how reads and plans are shown, so a panic
+    /// while they were locked does not stop the next update.
+    fn locked_sessions(&self) -> MutexGuard<'_, HashMap<String, SessionRepairs>> {
+        self.sessions
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn with_session<T>(&self, session_id: &str, f: impl FnOnce(&mut SessionRepairs) -> T) -> T {
-        let mut sessions = self.sessions.0.lock().expect("antigravity sessions");
+        let mut sessions = self.locked_sessions();
         // Bounded: session ids come from the agent. Past the bound a new session's repairs last
         // only for this call (round 7 part 5a.2).
         if !sessions.contains_key(session_id) && sessions.len() >= MAX_TRACKED_SESSIONS {

@@ -228,7 +228,9 @@ impl ControlPlaneHandle {
         hash.update((machine.len() as u64).to_be_bytes());
         hash.update(machine.as_bytes());
         let bytes = hash.finalize();
-        u64::from_be_bytes(bytes[..8].try_into().expect("SHA-256 prefix")).max(1)
+        let mut prefix = [0u8; 8];
+        prefix.copy_from_slice(&bytes[..8]);
+        u64::from_be_bytes(prefix).max(1)
     }
 
     pub fn is_auto(&self) -> bool {

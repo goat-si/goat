@@ -123,7 +123,9 @@ pub fn bind_exclusive(port: u16) -> Result<(tokio::net::TcpListener, PortGuard),
             Err(err) => last = Some(err),
         }
     }
-    let err = last.expect("at least one attempt");
+    let Some(err) = last else {
+        return Err("exclusive bind made no attempts".into());
+    };
     Err(if err.kind() == std::io::ErrorKind::AddrInUse {
         format!("port {port} is already used by another server on this machine ({err})")
     } else {

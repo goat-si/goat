@@ -90,27 +90,23 @@ pub fn goat1_homes(user_home: &Path, goat_home: Option<&str>) -> Vec<PathBuf> {
 
 /// The folders from a GOAT 1 home down to its profile's `antigravity-acp` for the instance `key`
 /// ([super::antigravity_auth::instance_key]); the last one holds the sign-in files.
-fn profile_chain(goat1_home: &Path, key: &str) -> Vec<PathBuf> {
-    let mut chain = Vec::new();
-    let mut path = goat1_home.to_path_buf();
-    for part in [
-        "userdata",
-        "providers",
-        "antigravity",
-        key,
-        "antigravity-acp",
-    ] {
-        path.push(part);
-        chain.push(path.clone());
-    }
-    chain
+fn profile_chain(goat1_home: &Path, key: &str) -> [PathBuf; 5] {
+    let userdata = goat1_home.join("userdata");
+    let providers = userdata.join("providers");
+    let antigravity = providers.join("antigravity");
+    let profile = antigravity.join(key);
+    let acp = profile.join("antigravity-acp");
+    [userdata, providers, antigravity, profile, acp]
 }
 
 /// The `antigravity-acp` folders of the GOAT 1 profiles for `key`, in [goat1_homes] order.
 pub fn goat1_acp_directories(goat1_homes: &[PathBuf], key: &str) -> Vec<PathBuf> {
     goat1_homes
         .iter()
-        .filter_map(|home| profile_chain(home, key).pop())
+        .map(|home| {
+            let [.., acp] = profile_chain(home, key);
+            acp
+        })
         .collect()
 }
 
@@ -197,7 +193,7 @@ fn newest_goat1_sign_in(
                 Err(error) => return Err(error),
             }
         }
-        let acp = chain.last().expect("a profile chain has five folders");
+        let [.., acp] = &chain;
         for name in SIGN_IN_FILES {
             let path = acp.join(name);
             let meta = match std::fs::symlink_metadata(&path) {

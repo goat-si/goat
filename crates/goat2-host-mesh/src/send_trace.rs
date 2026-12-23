@@ -1,5 +1,5 @@
 //! Payload-free timing for one decoded WebSocket send_input. Times share one monotonic clock.
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use crate::diagnostics::{HostDiagnostics, HostLogLevel};
@@ -40,7 +40,7 @@ impl SendTrace {
         self.0
             .stages
             .lock()
-            .expect("send trace")
+            .unwrap_or_else(PoisonError::into_inner)
             .push((stage, elapsed));
     }
 
@@ -63,15 +63,15 @@ impl SendTrace {
             let mut fields = serde_json::json!({
                 "requestDigest": &self.0.request_digest,
                 "elapsedUs": elapsed.as_micros().min(u64::MAX as u128) as u64,
-                "stages": *self.0.stages.lock().expect("send trace"),
-                "commandLockHolderAtWait": *self.0.lock_holder.lock().expect("send trace holder"),
-                "commandLockHolderAt500ms": *self.0.slow_lock_holder.lock().expect("send trace slow holder"),
+                "stages": *self.0.stages.lock().unwrap_or_else(PoisonError::into_inner),
+                "commandLockHolderAtWait": *self.0.lock_holder.lock().unwrap_or_else(PoisonError::into_inner),
+                "commandLockHolderAt500ms": *self.0.slow_lock_holder.lock().unwrap_or_else(PoisonError::into_inner),
             });
             if let Some(reason) = *self
                 .0
                 .queued_reason
                 .lock()
-                .unwrap_or_else(|_| panic!("send trace queued reason"))
+                .unwrap_or_else(PoisonError::into_inner)
             {
                 fields["queuedReason"] = reason.into();
             }
@@ -120,7 +120,11 @@ pub fn finish_command(diagnostics: Option<&HostDiagnostics>, reply: &goat2_host_
 
 pub fn lock_holder_at_wait(holder: Option<&'static str>) {
     if let Some(trace) = current() {
-        *trace.0.lock_holder.lock().expect("send trace holder") = holder;
+        *trace
+            .0
+            .lock_holder
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = holder;
     }
 }
 
@@ -130,7 +134,7 @@ pub fn slow_lock_holder(holder: Option<(&'static str, u64)>) {
             .0
             .slow_lock_holder
             .lock()
-            .expect("send trace slow holder") = holder;
+            .unwrap_or_else(PoisonError::into_inner) = holder;
     }
 }
 

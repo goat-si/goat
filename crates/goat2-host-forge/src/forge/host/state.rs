@@ -135,7 +135,10 @@ impl ForgeHost {
     }
 
     pub(super) fn repo_lock(&self, common_dir: PathBuf) -> Arc<tokio::sync::Mutex<()>> {
-        let mut locks = self.repo_locks.lock().expect("forge repo locks");
+        let mut locks = self
+            .repo_locks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         locks
             .entry(common_dir)
             .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))

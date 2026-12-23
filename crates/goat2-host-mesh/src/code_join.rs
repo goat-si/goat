@@ -379,7 +379,9 @@ impl CodeJoins {
         if let Some(label) = rendezvous {
             request["rendezvous"] = json!(label);
         }
-        let mut line = serde_json::to_vec(&request).expect("json");
+        let mut line = serde_json::to_vec(&request).map_err(|_| {
+            CodeJoinError::Unavailable("This machine's Pen request could not be encoded.".into())
+        })?;
         line.push(b'\n');
         writer.write_all(&line).await.map_err(|_| {
             CodeJoinError::Unavailable("This machine's Pen closed the connection.".into())

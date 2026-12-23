@@ -11,7 +11,10 @@ impl ForgeService {
         fresh: bool,
     ) -> ReadResult {
         let (request, scope, mut closed) = {
-            let state = self.state.lock().expect("forge state poisoned");
+            let state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let surface = state.surfaces.get(&id).ok_or(ForgeError::SurfaceClosed)?;
             (
                 surface.request.clone(),
@@ -127,7 +130,10 @@ impl ForgeService {
         snapshot: Option<&CredentialSnapshot>,
         fresh: bool,
     ) -> Result<Admission, ForgeError> {
-        let mut state = self.state.lock().expect("forge state poisoned");
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if !state.surfaces.contains_key(&id) {
             return Err(ForgeError::SurfaceClosed);
         }
@@ -355,7 +361,9 @@ impl ForgeService {
                     // Synchronous dispatch under the same store -> service lock order used by rotation.
                     let dispatch = snapshot
                         .if_current(&state, || {
-                            let _state = state.lock().expect("forge state poisoned");
+                            let _state = state
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
                             if generation.load(Ordering::SeqCst) {
                                 return Err(ForgeError::Invalidated);
                             }
@@ -494,7 +502,10 @@ impl ForgeService {
         guard: &ReadGuard,
         result: ReadResult,
     ) -> ReadResult {
-        let mut state = self.state.lock().expect("forge state poisoned");
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if generation.load(Ordering::SeqCst) {
             return Err(ForgeError::Invalidated);
         }
@@ -589,12 +600,13 @@ struct ReadGuard {
 impl Drop for ReadGuard {
     fn drop(&mut self) {
         let cancelled = {
-            let mut state = self.state.lock().expect("forge state poisoned");
-            if let Some(identity) = &self.admitted_identity {
-                let admitted = state
-                    .admitted_values
-                    .get_mut(identity)
-                    .expect("admitted credential");
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(identity) = &self.admitted_identity
+                && let Some(admitted) = state.admitted_values.get_mut(identity)
+            {
                 admitted.waiters -= 1;
                 if admitted.waiters == 0 {
                     state.admitted_values.remove(identity);

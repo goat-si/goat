@@ -184,8 +184,14 @@ fn wait_child_in_group(
     operation: &'static str,
 ) -> Result<GitOutput, ListRefsError> {
     let mut guard = goat2_engine_api::GroupGuard::new(Some(child.id()));
-    let stdout = read_capped(child.stdout.take().expect("piped stdout"));
-    let stderr = read_capped(child.stderr.take().expect("piped stderr"));
+    let stdout =
+        read_capped(child.stdout.take().ok_or_else(|| {
+            ListRefsError::Spawn(std::io::Error::other("git stdout was not piped"))
+        })?);
+    let stderr =
+        read_capped(child.stderr.take().ok_or_else(|| {
+            ListRefsError::Spawn(std::io::Error::other("git stderr was not piped"))
+        })?);
     let deadline = Instant::now() + timeout;
     let status = loop {
         match child.try_wait().map_err(ListRefsError::Spawn)? {

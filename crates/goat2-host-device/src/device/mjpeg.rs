@@ -109,7 +109,10 @@ impl MjpegPartTracker {
                 }
             }
 
-            let part_end = self.part_end.expect("part_end set");
+            let Some(part_end) = self.part_end else {
+                self.tracking = false;
+                break;
+            };
             let needed = part_end.saturating_sub(self.size);
             let take = rest.len().min(needed);
             self.pieces.push(rest.slice(..take));

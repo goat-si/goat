@@ -87,14 +87,20 @@ impl ForgeHost {
                 .into_iter()
                 .enumerate()
                 .map(|(index, entry)| {
-                    let result = if Some(index) == primary {
-                        primary_read.take().expect("primary read")
+                    let read = if Some(index) == primary {
+                        primary_read.take()
                     } else {
-                        match others.next().expect("linked refresh per entry") {
+                        others.next().map(|refresh| match refresh {
                             LinkedRefresh::Kept(summary) => Ok((summary, None)),
                             LinkedRefresh::Read(result) => result.map(|summary| (summary, None)),
-                        }
+                        })
                     };
+                    // The loop below logs a failed read and keeps the cached summary.
+                    let result = read.unwrap_or_else(|| {
+                        Err(ForgeHostError::Failed(
+                            "the linked pull request refresh returned no result".into(),
+                        ))
+                    });
                     (entry, result)
                 })
                 .collect();
@@ -196,17 +202,13 @@ impl ForgeHost {
             return Ok(self.with_watching(thread_id, status));
         }
         let linked = self.linked_thread_prs(thread_id);
-        if linked.is_empty() {
+        let Some(primary) = primary_linked_pr(&linked).map(|link| link.summary.clone()) else {
             return Ok(ThreadPullRequestStatus {
                 pull_request: None,
                 detail: None,
                 pull_requests: None,
             });
-        }
-        let primary = primary_linked_pr(&linked)
-            .expect("linked is non-empty")
-            .summary
-            .clone();
+        };
         let pull_requests: Vec<PullRequestSummary> =
             linked.into_iter().rev().map(|l| l.summary).collect();
         let status = ThreadPullRequestStatus {

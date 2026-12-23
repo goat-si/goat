@@ -18,6 +18,16 @@ pub(super) fn is_resource_or_exec_function(lower_name: &str) -> bool {
     )
 }
 
+fn next_char_or_reject(input: &str, index: usize) -> Result<char, CssSanitizerRejection> {
+    input[index..].chars().next().ok_or_else(|| {
+        CssSanitizerRejection::new(
+            CssSanitizerErrorCode::CssParseError,
+            "Unexpected end of CSS input.",
+            None,
+        )
+    })
+}
+
 pub(super) fn strip_comments_and_validate_lexical(
     input: &str,
 ) -> Result<String, CssSanitizerRejection> {
@@ -49,10 +59,10 @@ pub(super) fn strip_comments_impl(
                         None,
                     ));
                 }
-                let ch = input[i..].chars().next().unwrap();
+                let ch = next_char_or_reject(input, i)?;
                 out.push(ch);
                 i += ch.len_utf8();
-                let next_ch = input[i..].chars().next().unwrap();
+                let next_ch = next_char_or_reject(input, i)?;
                 out.push(next_ch);
                 i += next_ch.len_utf8();
                 continue;
@@ -64,7 +74,7 @@ pub(super) fn strip_comments_impl(
                     None,
                 ));
             }
-            let ch = input[i..].chars().next().unwrap();
+            let ch = next_char_or_reject(input, i)?;
             out.push(ch);
             i += ch.len_utf8();
             if b == q {
@@ -98,11 +108,11 @@ pub(super) fn strip_comments_impl(
         }
 
         if b == b'\\' {
-            let ch = input[i..].chars().next().unwrap();
+            let ch = next_char_or_reject(input, i)?;
             out.push(ch);
             i += ch.len_utf8();
             if i < bytes.len() {
-                let next_ch = input[i..].chars().next().unwrap();
+                let next_ch = next_char_or_reject(input, i)?;
                 out.push(next_ch);
                 i += next_ch.len_utf8();
             }
@@ -142,7 +152,7 @@ pub(super) fn strip_comments_impl(
             _ => {}
         }
 
-        let ch = input[i..].chars().next().unwrap();
+        let ch = next_char_or_reject(input, i)?;
         out.push(ch);
         i += ch.len_utf8();
     }
@@ -263,7 +273,9 @@ pub(super) fn consume_css_ident_raw(s: &str, start: usize) -> usize {
                     }
                 }
             } else {
-                let ch = s[i..].chars().next().unwrap();
+                let Some(ch) = s[i..].chars().next() else {
+                    break;
+                };
                 i += ch.len_utf8();
             }
         } else if b.is_ascii_alphanumeric() || b == b'-' || b == b'_' {
@@ -350,7 +362,7 @@ pub(super) fn check_disallowed_primitives_and_urls(css: &str) -> Result<(), CssS
             }
             i = end.max(start + 1);
         } else {
-            let ch = css[i..].chars().next().unwrap();
+            let ch = next_char_or_reject(css, i)?;
             i += ch.len_utf8();
         }
     }
@@ -602,7 +614,7 @@ pub(super) fn scan_value_functions(
                 i += 1;
             }
             _ => {
-                let ch = raw_val[i..].chars().next().unwrap();
+                let ch = next_char_or_reject(raw_val, i)?;
                 i += ch.len_utf8();
             }
         }

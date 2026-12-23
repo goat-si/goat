@@ -182,7 +182,10 @@ impl StorageCleanup {
         when_active: WhenActive,
         first: impl FnOnce(&str, u64) -> StorageCleanupRun,
     ) -> Begin {
-        let mut slot = self.flight.lock().expect("cleanup flight");
+        let mut slot = self
+            .flight
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(flight) = slot.as_mut() {
             return match when_active {
                 WhenActive::Skip => Begin::Skipped,
@@ -227,7 +230,10 @@ impl StorageCleanup {
         pass_generation: u64,
         finish: impl FnOnce(&Self),
     ) -> Option<FollowUp> {
-        let mut slot = self.flight.lock().expect("cleanup flight");
+        let mut slot = self
+            .flight
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let flight = slot.as_mut().filter(|f| f.id == id)?;
         if let Some(f) = flight.follow_up.take()
             && (f.force || f.generation > pass_generation)
@@ -241,7 +247,10 @@ impl StorageCleanup {
 
     /// Clears run `id`'s slot if it still holds it (a run that stopped without finishing).
     pub fn abandon(&self, id: &str, finish: impl FnOnce(&Self)) {
-        let mut slot = self.flight.lock().expect("cleanup flight");
+        let mut slot = self
+            .flight
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if slot.as_ref().is_some_and(|f| f.id == id) {
             finish(self);
             *slot = None;
@@ -252,7 +261,7 @@ impl StorageCleanup {
     pub fn active_run(&self) -> Option<String> {
         self.flight
             .lock()
-            .expect("cleanup flight")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .as_ref()
             .map(|f| f.id.clone())
     }
@@ -266,7 +275,7 @@ impl StorageCleanup {
     pub fn follow_up_pending(&self) -> bool {
         self.flight
             .lock()
-            .expect("cleanup flight")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .as_ref()
             .is_some_and(|f| f.follow_up.is_some())
     }

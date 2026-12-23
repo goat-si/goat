@@ -547,15 +547,16 @@ impl TurnProjector {
                 self.close_assistant(out);
             }
         }
-        let opens = if reasoning {
-            self.reasoning.is_none()
+        // Taken out while the text is added; it goes back at the end.
+        let open = if reasoning {
+            self.reasoning.take()
         } else {
-            self.assistant.is_none()
+            self.assistant.take()
         };
-        if opens {
-            let item_id = self.new_item_id(if reasoning { "reasoning" } else { "assistant" });
-            let segment = Some(Segment {
-                item_id,
+        let mut segment = match open {
+            Some(segment) => segment,
+            None => Segment {
+                item_id: self.new_item_id(if reasoning { "reasoning" } else { "assistant" }),
                 text: String::new(),
                 started_ms: now_ms(),
                 message_id: None,
@@ -564,15 +565,10 @@ impl TurnProjector {
                 held: None,
                 work_intervened: false,
                 echo: Default::default(),
-            });
-            if reasoning {
-                self.reasoning = segment;
-            } else {
-                self.assistant = segment;
-            }
-        }
+            },
+        };
+        // Only assistant segments coalesce.
         let effective_text = if coalesce_switch
-            && let Some(segment) = self.assistant.as_ref()
             && segment.text.ends_with("\n\n")
             && let Some(trimmed) = text.strip_prefix("\n\n")
         {
@@ -583,48 +579,23 @@ impl TurnProjector {
         self.step_ended = false;
         // An echoed prompt-template turn never becomes reply text (echo_guard.rs).
         let unechoed;
-        let effective_text = match self.assistant.as_mut() {
-            Some(segment) if !reasoning => {
-                unechoed = segment.echo.push(&segment.text, effective_text);
-                self.text_withheld = !unechoed.ends_with(|c| effective_text.ends_with(c));
-                unechoed.as_str()
-            }
-            _ => effective_text,
-        };
-        let had_visible = {
-            let segment = if reasoning {
-                &self.reasoning
-            } else {
-                &self.assistant
-            };
-            !segment.as_ref().expect("segment").text.trim().is_empty()
-        };
-        let needs_ordinal = {
-            let segment = if reasoning {
-                &self.reasoning
-            } else {
-                &self.assistant
-            };
-            let segment = segment.as_ref().expect("segment");
-            segment.ordinal.is_none()
-                && !(segment.text.trim().is_empty() && effective_text.trim().is_empty())
-        };
-        let ordinal = needs_ordinal.then(|| self.take_ordinal());
-        let segment = if reasoning {
-            self.reasoning.as_mut()
+        let effective_text = if reasoning {
+            effective_text
         } else {
-            self.assistant.as_mut()
+            unechoed = segment.echo.push(&segment.text, effective_text);
+            self.text_withheld = !unechoed.ends_with(|c| effective_text.ends_with(c));
+            unechoed.as_str()
+        };
+        let had_visible = !segment.text.trim().is_empty();
+        if segment.ordinal.is_none() && (had_visible || !effective_text.trim().is_empty()) {
+            segment.ordinal = Some(self.take_ordinal());
         }
-        .expect("segment");
         if coalesce_switch || segment.message_id.is_none() {
             segment.message_id = message_id;
         }
         if segment.message_id.is_some() {
             // A named segment continues across tools as in v1; it is no longer held.
             segment.held = None;
-        }
-        if ordinal.is_some() {
-            segment.ordinal = ordinal;
         }
         segment.text.push_str(effective_text);
         segment.scan.feed(effective_text);
@@ -643,9 +614,14 @@ impl TurnProjector {
             *held >= HOLD_MAX_BYTES || (!segment.scan.unfinished() && segment.scan.at_boundary())
         });
         let item_id = segment.item_id.clone();
-        if !reasoning && !effective_text.trim().is_empty() {
-            self.assistant_text_seq += 1;
-            self.reply_ends_in_text = true;
+        if reasoning {
+            self.reasoning = Some(segment);
+        } else {
+            self.assistant = Some(segment);
+            if !effective_text.trim().is_empty() {
+                self.assistant_text_seq += 1;
+                self.reply_ends_in_text = true;
+            }
         }
         (item_id, delta, release)
     }

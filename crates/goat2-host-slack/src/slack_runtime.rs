@@ -141,14 +141,17 @@ impl SlackRuntime {
     pub(crate) fn running_lease(&self, connection_id: &str) -> Option<u64> {
         self.bridges
             .lock()
-            .expect("slack bridges")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(connection_id)
             .map(|b| b.lease_seq)
     }
 
     /// The `slack.*` agent tools on this host's running connections ([tools]).
     pub fn tools(&self) -> tools::SlackToolRuntime<'_> {
-        let bridges = self.bridges.lock().expect("slack bridges");
+        let bridges = self
+            .bridges
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let running = bridges.iter().map(|(id, b)| (id.clone(), b.lease_seq));
         tools::SlackToolRuntime::new(&self.manager, &*self.slot, &self.agent, running)
     }
@@ -176,7 +179,10 @@ impl SlackRuntime {
     /// Aborts `tasks` and keeps them for shutdown to join. Called in the same step that takes
     /// them out of the runtime (no await in between), so an abort of the caller can never lose them.
     pub(super) fn retire(&self, tasks: impl IntoIterator<Item = JoinHandle<()>>) {
-        let mut retired = self.retired.lock().expect("slack retired tasks");
+        let mut retired = self
+            .retired
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         retired.retain(|task| !task.is_finished());
         for task in tasks {
             task.abort();
@@ -197,7 +203,10 @@ impl SlackRuntime {
         &self,
         work: impl std::future::Future<Output = ()> + Send + 'static,
     ) -> bool {
-        let mut tasks = self.tasks.lock().expect("slack tasks");
+        let mut tasks = self
+            .tasks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if self.closing() {
             return false;
         }
@@ -209,7 +218,7 @@ impl SlackRuntime {
     fn running(&self) -> Vec<String> {
         self.bridges
             .lock()
-            .expect("slack bridges")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .keys()
             .cloned()
             .collect()
@@ -267,7 +276,7 @@ pub fn runtime(host: &Host) -> Option<Arc<SlackRuntime>> {
     let handle = host
         .bot_state()
         .lock_slack()
-        .expect("slack runtime")
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone()?;
     downcast_handle(handle)
 }
@@ -300,7 +309,7 @@ fn install_with_factory(
     let old = host
         .bot_state()
         .lock_slack()
-        .expect("slack runtime")
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .replace(
             rt.clone() as Arc<dyn goat2_host_core::channels::slack_runtime::SlackRuntimeHandle>
         );
@@ -352,7 +361,7 @@ pub(crate) async fn shutdown(host: &Host) {
     let taken = host
         .bot_state()
         .lock_slack()
-        .expect("slack runtime")
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .take()
         .and_then(downcast_handle);
     let Some(rt) = taken else {
@@ -363,7 +372,10 @@ pub(crate) async fn shutdown(host: &Host) {
     // Under the tasks lock, so no task is added after this point; then the owned tasks
     // (restarts, handoffs, event loops) end before the bridges are stopped.
     {
-        let mut tasks = rt.tasks.lock().expect("slack tasks");
+        let mut tasks = rt
+            .tasks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         rt.closing.store(true, std::sync::atomic::Ordering::SeqCst);
         rt.retire(tasks.drain(..));
     }
@@ -392,7 +404,7 @@ pub(crate) async fn shutdown(host: &Host) {
         let batch: Vec<JoinHandle<()>> = rt
             .retired
             .lock()
-            .expect("slack retired tasks")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .drain(..)
             .collect();
         if batch.is_empty() {
@@ -424,12 +436,17 @@ pub(crate) async fn shutdown(host: &Host) {
 /// Aborts (retires) every task of the runtime.
 fn abort_all(rt: &SlackRuntime) {
     rt.live.cancel();
-    let owned: Vec<JoinHandle<()>> = rt.tasks.lock().expect("slack tasks").drain(..).collect();
+    let owned: Vec<JoinHandle<()>> = rt
+        .tasks
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .drain(..)
+        .collect();
     rt.retire(owned);
     let bridges: Vec<Bridge> = rt
         .bridges
         .lock()
-        .expect("slack bridges")
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .drain()
         .map(|(_, bridge)| bridge)
         .collect();
@@ -480,7 +497,7 @@ fn open(
     let outbound = tokio::spawn(outbound_loop(host.clone(), rt.clone()));
     rt.tasks
         .lock()
-        .expect("slack tasks")
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .extend([events, outbound]);
     Ok(rt)
 }

@@ -459,8 +459,12 @@ async fn run_with_power<F>(
                     sleep_until(deadline).await;
                 }
             }, if power_check_at.is_some() => {},
-            result = async { exited(held.as_mut().unwrap()).await }, if held.is_some() => {
-                let hold = held.take().expect("observed inhibitor");
+            result = async {
+                let hold = held.as_mut()?;
+                Some(exited(hold).await)
+            }, if held.is_some() => {
+                let Some(result) = result else { continue };
+                let Some(hold) = held.take() else { continue };
                 degraded = match result {
                     Ok(status) => rejected(status),
                     Err(_) => {
@@ -469,7 +473,11 @@ async fn run_with_power<F>(
                     }
                 };
                 if let Some(reason) = degraded {
-                    report_degraded(reason, level.expect("active hold"));
+                    if let Some(level) = level {
+                        report_degraded(reason, level);
+                    } else {
+                        tracing::warn!("keep-awake inhibitor ended without an active level");
+                    }
                 } else {
                     tracing::warn!("keep-awake inhibitor stopped");
                     retry_at = Some(Instant::now() + backoff);

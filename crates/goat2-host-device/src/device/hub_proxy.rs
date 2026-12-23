@@ -804,7 +804,11 @@ async fn proxy_websocket(
                     let close = matches!(msg, AxumWsMsg::Close(_));
                     let converted = match msg {
                         AxumWsMsg::Text(t) => {
-                            TungMsg::Text(Bytes::from(t).try_into().expect("valid UTF-8"))
+                            let Ok(text) = Bytes::from(t).try_into() else {
+                                tracing::warn!("device-hub client sent invalid UTF-8 text");
+                                return;
+                            };
+                            TungMsg::Text(text)
                         }
                         AxumWsMsg::Binary(b) => TungMsg::Binary(b),
                         AxumWsMsg::Ping(b) => TungMsg::Ping(b),
@@ -887,7 +891,11 @@ async fn proxy_websocket(
                     let close = matches!(msg, TungMsg::Close(_));
                     let converted = match msg {
                         TungMsg::Text(t) => {
-                            AxumWsMsg::Text(Bytes::from(t).try_into().expect("valid UTF-8"))
+                            let Ok(text) = Bytes::from(t).try_into() else {
+                                tracing::warn!("device-hub sent invalid UTF-8 text");
+                                return;
+                            };
+                            AxumWsMsg::Text(text)
                         }
                         TungMsg::Binary(b) => AxumWsMsg::Binary(b),
                         TungMsg::Ping(b) => AxumWsMsg::Ping(b),

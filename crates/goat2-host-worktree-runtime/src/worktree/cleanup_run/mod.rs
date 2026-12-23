@@ -94,7 +94,10 @@ impl Progress {
     }
 
     fn update(&self, change: impl FnOnce(&mut StorageCleanupRun)) {
-        let mut s = self.state.lock().expect("cleanup progress");
+        let mut s = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         change(&mut s.run);
         s.dirty = true;
         self.publish(&mut s, false);
@@ -102,7 +105,10 @@ impl Progress {
 
     /// Publishes a pending change (the ticker), or now whatever the interval (`force`).
     fn flush(&self, force: bool) {
-        let mut s = self.state.lock().expect("cleanup progress");
+        let mut s = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.publish(&mut s, force);
     }
 
@@ -134,7 +140,10 @@ impl Progress {
         report: Option<&StorageCleanupReport>,
         error: Option<&str>,
     ) -> StorageCleanupRun {
-        let mut s = self.state.lock().expect("cleanup progress");
+        let mut s = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         s.ended = true;
         s.run.state = StorageCleanupRunState::Finished;
         s.run.finished_at = Some(iso(now_ms()));

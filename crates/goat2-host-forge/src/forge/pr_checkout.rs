@@ -151,7 +151,9 @@ impl ForgeHost {
                 .map(|(b, p, on)| (b, Some(p.to_string_lossy().into_owned()), on)),
             };
             let canonical = std::fs::canonicalize(&work_cwd).unwrap_or(work_cwd);
-            let mut cache = cache.lock().expect("forge discovery cache");
+            let mut cache = cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let epoch = cache
                 .epochs
                 .get(&canonical)

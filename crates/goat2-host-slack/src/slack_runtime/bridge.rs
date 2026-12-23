@@ -133,13 +133,16 @@ pub(super) async fn start_bridge_locked(
         let _ = blocking(move || manager.stop_connection(&id, &holder, now_ms())).await;
         return Err("Slack is shutting down on this host".into());
     }
-    rt.bridges.lock().expect("slack bridges").insert(
-        connection_id.to_owned(),
-        Bridge {
-            lease_seq: lease.lease_seq,
-            tasks: vec![renew, flush],
-        },
-    );
+    rt.bridges
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(
+            connection_id.to_owned(),
+            Bridge {
+                lease_seq: lease.lease_seq,
+                tasks: vec![renew, flush],
+            },
+        );
     live(host, rt).connected(connection_id).await;
     // Replies the bot wrote while the bridge was down go out now.
     scan_all(host, rt).await;
@@ -166,7 +169,7 @@ pub(crate) async fn stop_bridge(rt: &SlackRuntime, connection_id: &str, reason: 
     let removed = rt
         .bridges
         .lock()
-        .expect("slack bridges")
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .remove(connection_id);
     let Some(bridge) = removed else {
         return;
@@ -263,7 +266,7 @@ pub(crate) fn schedule_restart(host: &Host, rt: &Arc<SlackRuntime>, connection_i
     if !rt
         .restarting
         .lock()
-        .expect("slack restarts")
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .insert(connection_id.to_owned())
     {
         return;
@@ -281,7 +284,11 @@ pub(crate) fn schedule_restart(host: &Host, rt: &Arc<SlackRuntime>, connection_i
             // Left pending: shutdown takes the runtime, and no later schedule may start one.
             return;
         }
-        owner.restarting.lock().expect("slack restarts").remove(&id);
+        owner
+            .restarting
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&id);
         if let Err(err) = Box::pin(start_bridge_if_idle(&host, &owner, &id, true)).await {
             tracing::warn!(connection = %id, %err, "Slack bridge did not restart");
         }
@@ -289,7 +296,7 @@ pub(crate) fn schedule_restart(host: &Host, rt: &Arc<SlackRuntime>, connection_i
     if !scheduled {
         rt.restarting
             .lock()
-            .expect("slack restarts")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(connection_id);
     }
 }

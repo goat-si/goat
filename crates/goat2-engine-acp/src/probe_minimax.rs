@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -452,6 +452,11 @@ fn quota_windows(payload: Option<&Json>) -> Vec<UsageWindow> {
     windows
 }
 
+/// Locks an account key, which is only ever replaced as a whole.
+fn locked(account: &Mutex<Option<String>>) -> MutexGuard<'_, Option<String>> {
+    account.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// v1 `makeMiniMaxCodeQuotaReader` (minimaxCodeAccountQuota.ts:231-306). It remembers the account
 /// of its last reading so a failed read for that account keeps it.
 pub struct MiniMaxCodeQuotaReader {
@@ -475,8 +480,8 @@ impl MiniMaxCodeQuotaReader {
     }
 
     fn unread(&self, account: &Mutex<Option<String>>) -> QuotaReading {
-        let account = account.lock().expect("account").clone();
-        let mut last = self.last_account.lock().expect("last account");
+        let account = locked(account).clone();
+        let mut last = locked(&self.last_account);
         if account.is_some() && account == *last {
             return QuotaReading::KeepLast;
         }
@@ -500,7 +505,7 @@ impl MiniMaxCodeQuotaReader {
             }
             let selected = choose_region(&root, uid, configured.as_deref())?;
             let login = read_login(&root, uid, selected, now)?;
-            *account.lock().expect("account") = Some(format!(
+            *locked(&account) = Some(format!(
                 "{}\0{selected}\0{}",
                 root.display(),
                 login.generation
@@ -554,8 +559,7 @@ impl MiniMaxCodeQuotaReader {
         };
         match tokio::time::timeout(READ_TIMEOUT, work).await {
             Ok(Some(windows)) => {
-                *self.last_account.lock().expect("last account") =
-                    account.lock().expect("account").clone();
+                *locked(&self.last_account) = locked(&account).clone();
                 QuotaReading::Reading(UsageLimits {
                     checked_at: crate::items::rfc3339_ms(now),
                     windows,

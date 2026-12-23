@@ -74,7 +74,10 @@ impl ForgeHost {
     /// Clear the discovery cache without notifying the reactor already doing the read.
     pub fn invalidate_discovery_cache_silent(&self, cwd: &Path, branch: Option<&str>) {
         let canonical = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
-        let mut cache = self.discovery_cache.lock().expect("forge discovery cache");
+        let mut cache = self
+            .discovery_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let next_epoch = cache
             .epochs
             .get(&canonical)
@@ -197,7 +200,10 @@ impl ForgeHost {
         let key = Self::discovery_cache_key(cwd, branch);
         loop {
             let step = {
-                let mut cache = self.discovery_cache.lock().expect("forge discovery cache");
+                let mut cache = self
+                    .discovery_cache
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if let Some(entry) = cache.entries.get(&key)
                     && entry.fetched_at.elapsed() < DISCOVERY_CACHE_TTL
                 {
@@ -252,7 +258,10 @@ impl ForgeHost {
                 None => self.pr_driver.find_open_prs(cwd, branch).await,
             };
             {
-                let mut cache = self.discovery_cache.lock().expect("forge discovery cache");
+                let mut cache = self
+                    .discovery_cache
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if cache
                     .inflight
                     .get(&key)

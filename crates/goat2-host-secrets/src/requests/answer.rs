@@ -167,7 +167,7 @@ impl SecretRequests {
                 SecretRequestAnswer::SaveLogin {
                     username, password, ..
                 } => serde_json::to_string(&LoginItem { username, password })
-                    .expect("a login item serializes"),
+                    .map_err(|_| Reason::StoreFailed)?,
                 SecretRequestAnswer::SaveCard { .. } => {
                     let card = card.ok_or(Reason::InvalidCard)?;
                     serde_json::to_string(&CardItem {
@@ -177,7 +177,7 @@ impl SecretRequests {
                         cvc: card.cvc,
                         name: card.name,
                     })
-                    .expect("a card item serializes")
+                    .map_err(|_| Reason::StoreFailed)?
                 }
                 SecretRequestAnswer::Decline => unreachable!("declined above"),
             };
@@ -204,7 +204,7 @@ impl SecretRequests {
                 code_expires_at: None,
                 unconfirmed: Some(true),
             };
-            let encoded = serde_json::to_vec(&stored).expect("a stored secret serializes");
+            let encoded = serde_json::to_vec(&stored).map_err(|_| Reason::StoreFailed)?;
             unconfirmed.armed = true;
             encoded_written.clone_from(&encoded);
             let stored = match self.store.create(&name, &encoded) {
@@ -270,7 +270,7 @@ impl SecretRequests {
         match self.store.get(&name) {
             Ok(Some(bytes)) if bytes == encoded_written => {
                 let mut confirmed: StoredSecret =
-                    serde_json::from_slice(&bytes).expect("this answer's envelope decodes");
+                    serde_json::from_slice(&bytes).map_err(|_| Reason::StoreFailed)?;
                 confirmed.unconfirmed = None;
                 self.write_ref(&name, &confirmed)?;
             }

@@ -8,7 +8,7 @@
 //! session, so it is kept per session id and released when the process ends.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 
 use goat2_contracts::TurnItemStatus;
 use serde_json::{Map, Value, json};
@@ -387,7 +387,8 @@ impl CopilotRouting {
     /// identity. A flavor serves one agent process (catalog launch), so releasing its session
     /// releases them all (round 7 part 7.2).
     pub fn release(&self, _session_id: &str) {
-        let mut routing = self.routing.lock().expect("copilot routing");
+        // Everything is dropped, so what a panic left half recorded is never read again.
+        let mut routing = self.routing.lock().unwrap_or_else(PoisonError::into_inner);
         routing.sessions.clear();
         routing.pending.clear();
     }
@@ -448,6 +449,32 @@ mod tests {
 
     fn chunk(kind: &str, text: &str) -> Value {
         json!({"sessionId": "s", "update": {"sessionUpdate": kind, "content": {"type": "text", "text": text}}})
+    }
+
+    /// The process end drops the routing even after a panic while it was being recorded.
+    #[test]
+    fn release_clears_the_routing_after_a_panic_under_its_lock() {
+        let routing = CopilotRouting::default();
+        routing.on_session_event(&event(
+            "tool.execution_start",
+            None,
+            json!({"toolCallId": "c1", "toolName": "grep"}),
+        ));
+        std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    let _routing = routing.routing.lock().unwrap();
+                    panic!("recording failed");
+                })
+                .join()
+                .unwrap_err();
+        });
+        routing.release("s");
+        let left = routing
+            .routing
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        assert!(left.sessions.is_empty() && left.pending.is_empty());
     }
 
     #[test]

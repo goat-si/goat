@@ -262,7 +262,10 @@ impl ForgeHost {
         {
             // One read per pull request and credential.
             let mut unique: HashMap<ScopedPr, usize> = HashMap::new();
-            let seen = self.linked_seen.lock().expect("linked seen");
+            let seen = self
+                .linked_seen
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             for (slot, (r, e)) in slots.iter().enumerate() {
                 let explicit = requests[*r].explicit;
                 let (cwd, cached) = &requests[*r].entries[*e];
@@ -365,7 +368,10 @@ impl ForgeHost {
             }
         }
         {
-            let mut seen = self.linked_seen.lock().expect("linked seen");
+            let mut seen = self
+                .linked_seen
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             for (read, outcome) in reads.iter().zip(&outcomes) {
                 if let (Some(summary), Some((key, fingerprint))) = (&outcome.summary, &read.found) {
                     if seen.len() >= LINKED_SEEN_MAX {

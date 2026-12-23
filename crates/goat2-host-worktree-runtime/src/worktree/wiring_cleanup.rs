@@ -23,7 +23,7 @@ impl Drop for CleanupClaim {
         self.host
             .fork_cleanup_claims()
             .lock()
-            .expect("fork cleanup claims")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&self.key);
         let _ = self.done.send(true);
     }
@@ -119,7 +119,7 @@ pub async fn cleanup_orphan_forks(host: &crate::core::Host) {
             let mut claims = host
                 .fork_cleanup_claims()
                 .lock()
-                .expect("fork cleanup claims");
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if claims.contains_key(key) {
                 continue;
             }

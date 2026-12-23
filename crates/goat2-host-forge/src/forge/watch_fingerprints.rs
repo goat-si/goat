@@ -280,7 +280,10 @@ impl ForgeHost {
         // The other path's recent answers under the credential just resolved.
         if let Some(asker) = asker {
             let now = Instant::now();
-            let cache = self.watch_fingerprints.lock().expect("watch fingerprints");
+            let cache = self
+                .watch_fingerprints
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             prepared.retain(|entry| match cache.reusable(&entry.key, asker, now) {
                 Some(fingerprint) => {
                     for index in &entry.targets {
@@ -418,7 +421,7 @@ impl ForgeHost {
                 if let Some(asker) = asker {
                     self.watch_fingerprints
                         .lock()
-                        .expect("watch fingerprints")
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .insert(entry.key.clone(), asker, fingerprint.clone());
                 }
                 for index in &entry.targets {
