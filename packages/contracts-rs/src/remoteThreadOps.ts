@@ -134,6 +134,7 @@ export const REMOTE_THREAD_OPS = {
   restore_thread_workspace: { remote: "owner", since: "remoteThreadWorkspace", what: "Restoring the workspace of" },
   change_thread_workspace: { remote: "owner", since: "remoteThreadWorkspace", what: "Changing the workspace of" },
   handoff_worktree: { remote: "owner", since: "remoteThreadWorkspace", what: "Handing off the worktree of" },
+  offload_thread: OWNER,
   remove_worktree: { remote: "owner", since: "remoteRemoveWorktree", what: "Removing the worktree of" }, handoff_take_over: cmd("Taking over"),
   // thread organization
   // Created on the thread's machine (goat2-host-peer thread_commands.rs SideChatFork, ui_thread_control.side_chat_fork/1);

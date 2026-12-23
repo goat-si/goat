@@ -418,6 +418,9 @@
       "client:memory_sync_now": {
         "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): memory maintenance and review (sync, compact, reindex, dream runs, pending approvals) stay with the desktop's Settings > Memory"
       },
+      "client:offload_thread": {
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone_policy.rs): a move stops and archives the thread and starts one on another machine under this machine's trust, so it stays on the desktop"
+      },
       "client:orchestration_change": {
         "mobile": "tracked:https://github.com/goat-si/goat/issues/5498"
       },

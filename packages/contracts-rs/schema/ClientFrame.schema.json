@@ -19997,6 +19997,55 @@
     },
     {
       "additionalProperties": false,
+      "description": "Continue a thread on a healthier machine; result is threadOffload. The thread's machine plans\nagain before it changes anything. Sending it again reads how far the move is.",
+      "properties": {
+        "abandon": {
+          "description": "Give up an unfinished move. The target may already run the continuation.",
+          "type": "boolean"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "The thread's machine when it runs on another one."
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "sourceNodeId": {
+          "description": "The machine the person saw the thread on; another one refuses the frame.",
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "targetNodeId": {
+          "description": "The machine the person was offered; refused when it no longer qualifies.",
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "offload_thread",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "sourceNodeId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
       "description": "Move a thread into a worktree; result is worktreeHandoff.",
       "properties": {
         "baseRef": {

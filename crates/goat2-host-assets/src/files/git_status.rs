@@ -8,14 +8,43 @@
 
 use std::path::PathBuf;
 use std::sync::LazyLock;
+use std::time::Duration;
 
 use goat2_contracts::{
     WorkspaceGitStatus, WorkspaceGitStatusEntry, WorkspaceGitStatusList, limits,
 };
 use goat2_host_kit::coalesce::BlockingCoalescer;
 
-use super::ignore_rules::{GIT_OUTPUT_MAX, Repo, read_command, run_git, run_read};
+use super::ignore_rules::{
+    GIT_OUTPUT_MAX, ReadFailure, Repo, read_command, run_git, run_read, run_read_within,
+    with_git_deadline,
+};
 use super::paths::{FilesError, normalize_root};
+
+/// [WorkspaceGitStatusList::degraded_reason] when new files were not looked for across the WSL bridge.
+const CROSS_MOUNT_SLOW: &str = "wsl_cross_mount_slow";
+/// The second try across the bridge, without the walk for new files.
+const CROSS_MOUNT_RETRY: Duration = Duration::from_secs(15);
+/// All git reads of one answer across the bridge. The client waits a little longer
+/// (packages/goat2-client `workspaceGitStatusTimeoutMs`).
+const CROSS_MOUNT_TOTAL: Duration = Duration::from_secs(50);
+
+/// `git status` across the bridge: once in full, and only when that ran out of time once more
+/// without the walk for new files. Any other failure is final. The flag says the second one answered.
+fn slow_status(
+    mut run: impl FnMut(&str, Duration) -> Result<(i32, Vec<u8>), ReadFailure>,
+) -> Option<(i32, Vec<u8>, bool)> {
+    match run(
+        "--untracked-files=normal",
+        goat2_host_kit::wsl::CROSS_MOUNT_GIT_TIMEOUT,
+    ) {
+        Ok((code, out)) => Some((code, out, false)),
+        Err(ReadFailure::Failed) => None,
+        Err(ReadFailure::TimedOut) => run("--untracked-files=no", CROSS_MOUNT_RETRY)
+            .ok()
+            .map(|(code, out)| (code, out, true)),
+    }
+}
 
 /// Several viewers of a folder ask at the same moment (a folder change, a reconnect): they share one
 /// read. Keyed by the normalized folder, because paths are relative to it; `None` is a failed read.
@@ -26,7 +55,7 @@ pub(super) static READS: LazyLock<BlockingCoalescer<PathBuf, Option<WorkspaceGit
 /// arbitrary, so enumerating config and overriding individual names is racy. Give
 /// status a private git dir containing only data, never the repository's config.
 /// Keep the checkout's own index and shared object store for linked worktrees.
-fn read_status(root: &std::path::Path) -> Option<(i32, Vec<u8>)> {
+fn read_status(root: &std::path::Path, slow: bool) -> Option<(i32, Vec<u8>, bool)> {
     use std::fs;
     let repo = Repo::discover(root)?;
     let mut builder = tempfile::Builder::new();
@@ -62,35 +91,46 @@ fn read_status(root: &std::path::Path) -> Option<(i32, Vec<u8>)> {
         .ok()?;
     }
     copy_exclude(&repo, dir)?;
-    let mut command = read_command(root);
-    command
-        .env("GIT_CONFIG_GLOBAL", dir.join("empty-global"))
-        .env("GIT_DIR", dir)
-        .env("GIT_WORK_TREE", &repo.workdir)
-        .env("GIT_INDEX_FILE", repo.git_dir.join("index"))
-        .env("GIT_OBJECT_DIRECTORY", repo.common_dir.join("objects"))
-        .args([
-            "-c",
-            if repo.ignore_case {
-                "core.ignoreCase=true"
-            } else {
-                "core.ignoreCase=false"
-            },
-        ]);
     let mut excludes = std::ffi::OsString::from("core.excludesFile=");
-    if let Some(path) = repo.excludes_file {
+    if let Some(path) = &repo.excludes_file {
         excludes.push(path);
     }
-    command.arg("-c").arg(excludes).args([
-        "status",
-        "--porcelain=v2",
-        "-z",
-        "--untracked-files=normal",
-        "--ignore-submodules=all",
-        "--",
-        ".",
-    ]);
-    run_read(&mut command, None)
+    let status = |untracked: &str| {
+        let mut command = read_command(root);
+        command
+            .env("GIT_CONFIG_GLOBAL", dir.join("empty-global"))
+            .env("GIT_DIR", dir)
+            .env("GIT_WORK_TREE", &repo.workdir)
+            .env("GIT_INDEX_FILE", repo.git_dir.join("index"))
+            .env("GIT_OBJECT_DIRECTORY", repo.common_dir.join("objects"))
+            .args([
+                "-c",
+                if repo.ignore_case {
+                    "core.ignoreCase=true"
+                } else {
+                    "core.ignoreCase=false"
+                },
+            ]);
+        if slow {
+            command.args(["-c", "core.preloadIndex=true"]);
+        }
+        command.arg("-c").arg(&excludes).args([
+            "status",
+            "--porcelain=v2",
+            "-z",
+            untracked,
+            "--ignore-submodules=all",
+            "--",
+            ".",
+        ]);
+        command
+    };
+    if slow {
+        slow_status(|untracked, limit| run_read_within(&mut status(untracked), None, limit))
+    } else {
+        run_read(&mut status("--untracked-files=normal"), None)
+            .map(|(code, out)| (code, out, false))
+    }
 }
 
 fn copy_exclude(repo: &Repo, dir: &std::path::Path) -> Option<()> {
@@ -126,19 +166,27 @@ fn copy_exclude(repo: &Repo, dir: &std::path::Path) -> Option<()> {
 
 /// The changed paths under `cwd`, relative to it. No entries when `cwd` is not in a git work tree.
 /// Blocking: run on a blocking thread. Calls for one folder at the same time share a read that begins
-/// after them.
+/// after them. Across the WSL bridge a caller that first waited for such a read can get its answer
+/// after its client stopped waiting; the client then keeps the colours it has.
 pub fn git_status(cwd: &str) -> Result<WorkspaceGitStatusList, FilesError> {
     let root = normalize_root(cwd)?;
     READS
-        .run_blocking(root.clone(), || read_list(&root))
+        .run_blocking(root.clone(), || {
+            if goat2_host_kit::wsl::slow_git_path(&root) {
+                with_git_deadline(CROSS_MOUNT_TOTAL, || read_list(&root, true))
+            } else {
+                read_list(&root, false)
+            }
+        })
         .ok_or(FilesError::GitStatus)
 }
 
 /// `None` when git could not start, failed or ran past its bounds.
-fn read_list(root: &std::path::Path) -> Option<WorkspaceGitStatusList> {
+fn read_list(root: &std::path::Path, slow: bool) -> Option<WorkspaceGitStatusList> {
     let empty = WorkspaceGitStatusList {
         entries: Vec::new(),
         truncated: false,
+        degraded_reason: None,
     };
     // Whether `cwd` is in a work tree, and where in it: porcelain paths are relative to the
     // repository root. Inside `.git` or a bare repository git answers "false" (and `status` would
@@ -158,8 +206,11 @@ fn read_list(root: &std::path::Path) -> Option<WorkspaceGitStatusList> {
         return Some(empty);
     };
     let prefix = rest.trim_end_matches(['\n', '\r']).to_owned();
-    let (code, out) = read_status(root)?;
-    (code == 0).then(|| parse(&out, &prefix))
+    let (code, out, degraded) = read_status(root, slow)?;
+    (code == 0).then(|| WorkspaceGitStatusList {
+        degraded_reason: degraded.then(|| CROSS_MOUNT_SLOW.to_owned()),
+        ..parse(&out, &prefix)
+    })
 }
 
 /// Porcelain v2 records (git-status(1) "Porcelain Format Version 2"), NUL-separated; a rename or copy
@@ -216,7 +267,11 @@ pub(crate) fn parse(out: &[u8], prefix: &str) -> WorkspaceGitStatusList {
             status,
         });
     }
-    WorkspaceGitStatusList { entries, truncated }
+    WorkspaceGitStatusList {
+        entries,
+        truncated,
+        degraded_reason: None,
+    }
 }
 
 /// An ordinary change's `XY` (index, work tree): added in the index unless since deleted, deleted
@@ -316,6 +371,82 @@ mod tests {
                 .unwrap();
             assert!(status.success());
         }
+    }
+
+    #[test]
+    fn a_slow_status_is_tried_again_once_without_new_files() {
+        let mut calls = Vec::new();
+        let answer = slow_status(|untracked, limit| {
+            calls.push((untracked.to_owned(), limit.as_secs()));
+            if calls.len() == 1 {
+                Err(ReadFailure::TimedOut)
+            } else {
+                Ok((0, b"tracked".to_vec()))
+            }
+        });
+        assert_eq!(answer, Some((0, b"tracked".to_vec(), true)));
+        assert_eq!(
+            calls,
+            [
+                ("--untracked-files=normal".to_owned(), 25),
+                ("--untracked-files=no".to_owned(), 15),
+            ]
+        );
+    }
+
+    #[test]
+    fn only_a_timeout_is_tried_again() {
+        for first in [Err(ReadFailure::Failed), Ok((128, Vec::new()))] {
+            let mut calls = 0;
+            let answer = slow_status(|_, _| {
+                calls += 1;
+                first.clone()
+            });
+            assert_eq!(calls, 1);
+            assert_eq!(answer, first.ok().map(|(code, out)| (code, out, false)));
+        }
+        let mut calls = 0;
+        let answer = slow_status(|_, _| {
+            calls += 1;
+            Err(ReadFailure::TimedOut)
+        });
+        assert_eq!((answer, calls), (None, 2));
+    }
+
+    #[test]
+    fn a_slow_status_reads_a_real_repository_with_and_without_new_files() {
+        let repo = tempfile::tempdir().unwrap();
+        let root = repo.path();
+        git(root, &["init", "-q"]);
+        std::fs::write(root.join("tracked"), "a").unwrap();
+        git(root, &["add", "-A"]);
+        git(root, &["commit", "-qm", "init"]);
+        std::fs::write(root.join("tracked"), "changed").unwrap();
+        std::fs::write(root.join("new"), "n").unwrap();
+        let list = read_list(root, true).unwrap();
+        assert_eq!(list.entries.len(), 2);
+        assert_eq!(list.degraded_reason, None);
+        // No time left at all: an error, never an empty list that looks clean.
+        assert_eq!(
+            with_git_deadline(Duration::ZERO, || read_list(root, true)),
+            None
+        );
+        assert_eq!(read_list(root, false).unwrap().entries, list.entries);
+    }
+
+    #[test]
+    fn a_git_read_past_its_limit_is_a_timeout_and_other_failures_are_not() {
+        let mut sleep = std::process::Command::new("git");
+        sleep.args(["-c", "alias.wait=!sleep 5", "wait"]);
+        assert_eq!(
+            run_read_within(&mut sleep, None, Duration::from_millis(200)),
+            Err(ReadFailure::TimedOut)
+        );
+        let mut missing = std::process::Command::new("goat2-no-such-program");
+        assert_eq!(
+            run_read_within(&mut missing, None, Duration::from_secs(5)),
+            Err(ReadFailure::Failed)
+        );
     }
 
     #[test]

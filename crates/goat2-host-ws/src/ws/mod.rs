@@ -573,6 +573,7 @@ async fn get_diagnostics(
         log_category: query.log_category,
         rescan_strays: query.rescan_strays.unwrap_or(false),
         rescan_storage: query.rescan_storage.unwrap_or(false),
+        probe_wsl: query.rescan_strays.unwrap_or(false),
     };
     match app.host.diagnostics_snapshot(opts).await {
         Some(snapshot) => axum::Json(snapshot).into_response(),

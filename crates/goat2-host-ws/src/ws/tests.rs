@@ -8586,6 +8586,8 @@ fn test_fleet_machine(
             },
             folders_not_responding: Vec::new(),
             availability: None,
+            top_agents: Vec::new(),
+            offload_plan: None,
         }),
         cached: None,
         work: Some(goat2_contracts::FleetMachineWork {

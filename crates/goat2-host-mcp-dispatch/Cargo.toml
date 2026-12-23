@@ -30,6 +30,8 @@ goat2-host-channels.workspace = true
 goat2-host-peer.workspace = true
 goat2-host-store.workspace = true
 goat2-host-secrets.workspace = true
+# offload_thread: the planner and what makes a thread movable.
+goat2-host-service.workspace = true
 goat2-host-terminal.workspace = true
 goat2-host-worktree.workspace = true
 goat2-host-mcp-catalog.workspace = true

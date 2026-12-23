@@ -1459,7 +1459,23 @@ machine?: MachineRef, title: string, } | { "type": "change_thread", reqId: strin
  * The thread's machine when it runs on another one: this host forwards the command there
  * (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
  */
-machine?: MachineRef, modelSelection?: ModelSelection, runtimeMode?: RuntimeModeKnown, interactionMode?: ProviderInteractionModeKnown, followUpMode?: FollowUpModeKnown, } | { "type": "change_thread_workspace", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, workspaceStrategy: WorkspaceStrategy, expectedWorktreePath?: AbsoluteWorktreePath | null, expectedBranch?: GitRefName | null, } | { "type": "handoff_worktree", reqId: string, clientRequestId: string, threadId: ThreadId,
+machine?: MachineRef, modelSelection?: ModelSelection, runtimeMode?: RuntimeModeKnown, interactionMode?: ProviderInteractionModeKnown, followUpMode?: FollowUpModeKnown, } | { "type": "change_thread_workspace", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, workspaceStrategy: WorkspaceStrategy, expectedWorktreePath?: AbsoluteWorktreePath | null, expectedBranch?: GitRefName | null, } | { "type": "offload_thread", reqId: string, clientRequestId: string, threadId: ThreadId,
+/**
+ * The thread's machine when it runs on another one.
+ */
+machine?: MachineRef,
+/**
+ * The machine the person saw the thread on; another one refuses the frame.
+ */
+sourceNodeId: string,
+/**
+ * The machine the person was offered; refused when it no longer qualifies.
+ */
+targetNodeId?: string,
+/**
+ * Give up an unfinished move. The target may already run the continuation.
+ */
+abandon?: boolean, } | { "type": "handoff_worktree", reqId: string, clientRequestId: string, threadId: ThreadId,
 /**
  * The thread's machine when it runs on another one (host status `remoteThreadWorkspace`).
  */

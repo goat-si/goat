@@ -433,16 +433,23 @@ async fn porcelain(
     copy: Option<&Path>,
     permit: &Arc<ReadPermit>,
 ) -> Result<crate::worktree::git::GitOutput, GitActionError> {
+    // Across the WSL bridge every stat is a round trip: read the index in parallel, and start no
+    // monitor there. The full status is never cut short here: commits are admitted by it.
+    let mut args = Vec::with_capacity(9);
+    if goat2_host_kit::wsl::slow_git_path(cwd) {
+        args.extend(["-c", "core.fsmonitor=false", "-c", "core.preloadIndex=true"]);
+    }
+    args.extend([
+        "status",
+        "--porcelain=2",
+        "--branch",
+        "-z",
+        "--untracked-files=normal",
+    ]);
     git.run(
         "git_actions.status.porcelain",
         cwd,
-        &[
-            "status",
-            "--porcelain=2",
-            "--branch",
-            "-z",
-            "--untracked-files=normal",
-        ],
+        &args,
         GitOptions {
             hold_until_exit: Some(Arc::clone(permit) as Arc<dyn std::any::Any + Send + Sync>),
             allow_non_zero_exit: true,

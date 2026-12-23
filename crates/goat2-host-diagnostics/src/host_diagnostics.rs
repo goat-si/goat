@@ -120,6 +120,10 @@ pub struct HostDiagnosticsOptions {
     pub log_category: Option<String>,
     pub rescan_strays: bool,
     pub rescan_storage: bool,
+    /// The person asked for a rescan: `wsl.exe` may be started to read the distributions' state.
+    /// Never set for an agent's request.
+    #[serde(default)]
+    pub probe_wsl: bool,
 }
 
 impl Default for HostDiagnosticsOptions {
@@ -131,6 +135,7 @@ impl Default for HostDiagnosticsOptions {
             log_category: None,
             rescan_strays: false,
             rescan_storage: false,
+            probe_wsl: false,
         }
     }
 }
@@ -196,6 +201,10 @@ pub struct HostDiagnosticsSnapshot {
     /// Report-only 30-day hygiene summary (scratch caches, stale worktrees, devices). Set on storage rescan.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub storage_hygiene: Option<crate::storage_hygiene::StorageHygieneReport>,
+    /// Windows: this account's WSL distributions. Read from the registry, which starts nothing, so
+    /// their state is unknown; a rescan the person asks for reads it from `wsl.exe`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wsl_distros: Vec<goat2_host_kit::wsl::WslDistro>,
 }
 
 /// One forge credential's quota and pauses (no secret, no token fingerprint).
@@ -373,6 +382,7 @@ struct Inner {
     data_dir_volume: OnceLock<DataDirVolumeProblem>,
     pen_node: Mutex<Option<PenNodeProblem>>,
     pen_impl: Mutex<Option<PenImplReport>>,
+    agent_loads: crate::agent_load::AgentLoads,
 }
 
 /// Unified host diagnostics service bundling structured logs, stray monitoring, and storage guard.
@@ -409,6 +419,7 @@ impl HostDiagnostics {
                 data_dir_volume: OnceLock::new(),
                 pen_node: Mutex::new(None),
                 pen_impl: Mutex::new(None),
+                agent_loads: Default::default(),
             }),
         }
     }
@@ -548,6 +559,11 @@ impl HostDiagnostics {
             .clone()
     }
 
+    /// What the live agents' processes use ([crate::agent_load]).
+    pub fn agent_loads(&self) -> &crate::agent_load::AgentLoads {
+        &self.inner.agent_loads
+    }
+
     pub fn strays(&self) -> &StrayProcessMonitor {
         &self.inner.strays
     }
@@ -631,8 +647,12 @@ impl HostDiagnostics {
                 .map(AgentMemoryLimitReport::from)
         };
 
-        let (strays, (storage, device_storage, storage_hygiene), agent_memory_limit) =
-            tokio::join!(strays_fut, storage_fut, memory_limit_fut);
+        let (strays, (storage, device_storage, storage_hygiene), agent_memory_limit, wsl_distros) = tokio::join!(
+            strays_fut,
+            storage_fut,
+            memory_limit_fut,
+            wsl_distros(opts.probe_wsl)
+        );
 
         let stall_summary = stalls.map(|recorder| {
             let since = Instant::now()
@@ -686,8 +706,19 @@ impl HostDiagnostics {
             crashes,
             device_storage,
             storage_hygiene,
+            wsl_distros,
         }
     }
+}
+
+/// The WSL distributions: from the registry, or with their state when the person asked for a rescan
+/// (the registry's list again when `wsl.exe` does not answer).
+async fn wsl_distros(probe: bool) -> Vec<goat2_host_kit::wsl::WslDistro> {
+    use goat2_host_kit::wsl;
+    if probe && let Ok(distros) = wsl::refresh_wsl_distros(wsl::MAX_WSL_PROBE_TIMEOUT).await {
+        return distros;
+    }
+    wsl::discover_wsl_distros_passive()
 }
 
 fn device_storage_audit() -> Option<crate::device_audit::DeviceStorageAudit> {

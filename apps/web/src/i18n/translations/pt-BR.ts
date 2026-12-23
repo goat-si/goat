@@ -78,6 +78,7 @@ import ns_pullRequest from "./pt-BR/pullRequest.json";
 import ns_pullRequestPanel from "./pt-BR/pullRequestPanel.json";
 import ns_pulls from "./pt-BR/pulls.json";
 import ns_rail from "./pt-BR/rail.json";
+import ns_rail_hostPressureAgents from "./pt-BR/rail.hostPressureAgents.json";
 import ns_relay from "./pt-BR/relay.json";
 import ns_remote from "./pt-BR/remote.json";
 import ns_residency from "./pt-BR/residency.json";
@@ -227,6 +228,7 @@ const catalog = {
   ...ns_pullRequestPanel,
   ...ns_pulls,
   ...ns_rail,
+  ...ns_rail_hostPressureAgents,
   ...ns_relay,
   ...ns_remote,
   ...ns_residency,
