@@ -8,7 +8,7 @@ where the browser knows the reason. A person's tabs behave as before.
 ## Baseline & Audit Evidence
 Baseline: `origin/goat2` at `041eafec55` (2026-12-22), which holds #7050 (`78084f57a0`).
 
-- Observed: 155 of the 211 refused expressions in `packages/secret-redaction/test/evaluateGuardSinks.json` passed the baseline guard,
+- Observed (case file at `d2d5faa457`): 155 of the 211 refused expressions in `packages/secret-redaction/test/evaluateGuardSinks.json` passed the baseline guard,
   and 7 of its allowed ones (methods named `eval`) were refused.
 - Observed: the guard exists twice, in `packages/secret-redaction/src` and in
   `crates/goat2-host-screen/src/screen/tabs/cookie_guard`. Both changed, and both now run that one case file.
@@ -36,6 +36,11 @@ Baseline: `origin/goat2` at `041eafec55` (2026-12-22), which holds #7050 (`78084
   can hide the other. So where a rule was used, the guard looks again: with only the `?.['name']` rule, if another one was
   used, and with none. It refuses an expression if any look does. The last two looks read aliases as the baseline's
   Rust and TypeScript guards do.
+- (lane) #7078 gave the Rust guard its own rules for network calls, objects that wrap a window or document, and script elements. Where both
+  changes cover a form, the stricter answer stands. The TypeScript guard now has the same rules (`evaluateGuardHostAccess.ts`), and
+  their expressions are in the shared case file. Six harmless expressions that this branch allowed are therefore refused, as #7078
+  refuses them: `new Proxy({}, ...)`, `typeof Proxy`, `Object.create({ a: 1 })`, `Object.create(document)` stored in a variable, and
+  `rows.map(Object.values)` or `rows.map(Object.entries)` beside a window or document.
 - (lane) A dynamic tag name in `createElement` is refused, as a dynamic key on `document` already is.
 - (lane) Electron checks a cross-origin subframe's permission without contents. The embedding origin decides whose tab it is, so
   copy buttons in a person's embedded frames keep working unless an agent's tab shows the same embedding site.
@@ -53,7 +58,26 @@ Baseline: `origin/goat2` at `041eafec55` (2026-12-22), which holds #7050 (`78084
 | `goat2_bu2_desktop_sec_eval_perms_stealth` | Browser hardening lane | All of the above | see the PR (2026-12-23) |
 
 ## Verification Proofs
-Linux x64, 2026-12-22, with `origin/goat2` at `a37029c2f6` (#7069, #7073, #7062, #7080) merged in:
+Linux x64, 2026-12-23, at merge commit `9c812c0e0a`, with `origin/goat2` at `2f3c2e15df` (#7078, #7081, #7083, #7084) merged in:
+- `pnpm -C packages/secret-redaction typecheck`: clean. `pnpm -C packages/secret-redaction test`: 602 passed, 0 failed, three runs in a row.
+  One earlier run beside other work failed five time limits. Timed alone, the slowest shape of the guard's own limit test took 574 ms
+  of its 3 s, about the same as on `goat2`.
+- `cargo clippy -p goat2-host-screen --all-targets -- -D warnings`: clean. `cargo test -p goat2-host-screen`: 952 passed, 0 failed,
+  1 ignored, and 1 passed in its second test binary. `cargo test -p goat2-secret-redaction`: 23 passed.
+- `pnpm -C apps/desktop typecheck`: clean. The desktop test command below: 973 passed, 0 failed, 1 skipped, the same 2 cancelled.
+  `ScreenTabEvaluate.test.ts` used `fetch()` as its example of a page side effect. That is refused now, so it clicks a button instead.
+- `pnpm check:ratchets`: passed. `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings.
+- Case file: 291 refused, 110 allowed, both guards agree on all. `goat2`'s Rust guard passes 73 of the refused ones, its TypeScript guard 235.
+- Scratch fuzz, 600,000 mutations: the two guards never differed. One valid expression that `goat2`'s Rust guard refuses is allowed
+  (a bare `typeof Function` on the line before `document.createElement('div')`, harmless), apart from those with `eval`. Of the allowed ones, 33
+  were flagged in the empty context with fake secrets, all allowed by `goat2`'s Rust guard too: `JSON.stringify` without a replacer, and
+  forms listed under Open Gaps.
+
+NOT RUN: an independent review of the TypeScript port of #7078's rules and of this merge. The reviews below ended at `d2d5faa457`
+with 0 P0 and 0 P1.
+NOT RUN: `scripts/disk-preflight.sh` refuses this machine (no kache, no OpenSSL development files), so the builds ran without its approval.
+
+Before that merge, on Linux x64, 2026-12-22, with `origin/goat2` at `a37029c2f6` (#7069, #7073, #7062, #7080) merged in:
 - `cd packages/secret-redaction && npx tsc -p tsconfig.json && npx vitest run`: 602 passed, 0 failed.
 - `cargo clippy -p goat2-host-screen --all-targets -- -D warnings`: clean. `cargo test -p goat2-host-screen --lib`: 918 passed,
   0 failed, 1 ignored. `cargo test -p goat2-secret-redaction`: 23 passed. Both guards run the same case file.
@@ -110,7 +134,8 @@ NOT RUN: macOS and Windows. NOT RUN: the packaged app with a live host. NOT RUN:
   `DOMParser` document, `Object` or `Function` stored from `x.constructor` under another name,
   an alias set through a condition, a parenthesised target or a function called where it is written
   (`const o = c ? document : 0; o[k]`, `const d = (() => document)(); d[k]`), `{ __proto__: window }` read directly, a frame's window taken by
-  `['contentWindow']` or destructured, or its `document` stored in a variable, a named frame read as a member (`window.frame1[s]`), and a
+  `['contentWindow']` or destructured, `Object(document)` stored in a variable,
+  `p = window = window.performance`, or its `document` stored in a variable, a named frame read as a member (`window.frame1[s]`), and a
   name that held a document before a window. The guard stops direct reads, not a determined script. Some harmless expressions
   stay refused: a computed tag name, and a constant `innerHTML` write beside a decoder such as `decodeURIComponent`. The refusal
   now names the rules, so the expression can be changed.
