@@ -88,6 +88,14 @@
       "types": "./src/shared/remoteReports.ts",
       "import": "./src/shared/remoteReports.ts"
     },
+    "./inbox-requests": {
+      "types": "./src/inboxRequests.ts",
+      "import": "./src/inboxRequests.ts"
+    },
+    "./inbox-fleet": {
+      "types": "./src/inboxFleet.ts",
+      "import": "./src/inboxFleet.ts"
+    },
     "./user-input-draft": {
       "types": "./src/shared/userInputDraft.ts",
       "import": "./src/shared/userInputDraft.ts"

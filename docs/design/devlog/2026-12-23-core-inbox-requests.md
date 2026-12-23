@@ -1,0 +1,57 @@
+# Shared Inbox requests: one list, one request state (Wave A3b)
+
+## Goal
+
+A phone paired with several computers lists every open request once, answers it on the computer that asks, and never
+answers another request than the one on screen. iOS, Android and Web take the rules from one place.
+
+This change is the shared half (PR A). The iOS and Android apps adopt it in PR B and are not touched here.
+
+## Baseline & Audit Evidence
+
+Baseline `ca14ee31d9258f6f96d235be2ecc35e719cbda02` (`origin/goat2`, 2026-12-23). Inferred from reading code there:
+
+| Finding | Evidence |
+|---|---|
+| iOS keeps one map by bare request id. A hub's summary replaces the owner's entry, and the hub's next list removes it | `apps/mobile-ios/Sources/Core/RPC/LiveGoatCoreClientFrames+Ingestion.swift:536` (P1-3) |
+| Android rebuilds one map by request id from all lists, so the last list wins | `apps/mobile-android/app/src/main/java/si/goat/mobile/core/rpc/LiveGoatCoreClientFrames.kt:721` (P2-1) |
+| A hub names the request of a question, an approval and a decision in `dock`, always shortened. Only a resend is whole. Other kinds have no request id | `crates/goat2-host-ports/src/bot/decisions.rs:252` |
+| The hub's item id is one per computer, thread and kind, so it stays the same for the thread's next request | `crates/goat2-host-ports/src/bot/decisions.rs:340` |
+| A list item has no field for what a secret request wants. iOS reads `secret.kind` and falls back to a plain value | `crates/goat2-contracts/src/decision.rs` (`DecisionItem`), `apps/mobile-ios/Sources/Features/Inbox/LiveGoatCoreClientInboxFrames.swift` (`parseInboxSecretRequest`) |
+| The host takes only accept and cancel for a handoff, and only resend and dropped for a resend | `crates/goat2-host-core/src/core/actor/resolve.rs:184` |
+| `LiveInboxThreadRequests.kt` is not on the baseline. It was read at `6b1304d6af` on `pr/android-native-beta26` | git history |
+
+## Decisions
+
+- Each computer's list stays its own. Rows, lookups and answer targets are computed from all lists, so arrival order and
+  removals cannot change them.
+- The best record of one request is a whole one, then the asking computer's own, then a fixed order by environment id.
+- A summary hides beside any item the asking computer itself lists for that thread. If that computer lists nothing for the
+  thread, the summary stays, because the hub may know of it first.
+- An answer needs the request id from the row, from the thread, or from an item id that belongs to that one request. The item id of
+  a summary is not enough.
+- One request id found on two computers is refused as ambiguous unless the computer or the thread is given.
+- A listed secret request is read from its thread first, also from the asking computer.
+- An approval that names no choices offers the standard ones, session included, as the contract says.
+- A closed request stays closed while a late list still shows it. Loading it again is possible.
+- Secret values never pass through the shared code. It names the kind of answer only.
+- Web takes the matching rule and the owner-only rule. It now also matches a summary that the host cut with "…". Web has one
+  host, so it does not use the joined list yet. `@goat2/client/inbox-fleet` exists for the shared vectors and later use.
+- The `cxc` command is not installed on this machine, so the phases ran by hand and this entry is their record.
+
+## Active Branches/SHAs
+
+| Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
+|---|---|---|---|
+| `feat/core-inbox-dedup-state-machine` | Shared-Core Wave A3b | this entry | see the PR (2026-12-23) |
+
+## Verification Proofs
+
+PROOFS
+
+## Open Gaps
+
+1. iOS and Android still use their own rules until PR B.
+2. The iOS secret card relied on the listed kind. With this module it has to load the thread first.
+3. After an answer goes to the asking computer, a hub's older summary can show for a moment once that computer has nothing else
+   listed for the thread. A row that names the answered request reads as resolved. One without a request id does not.
