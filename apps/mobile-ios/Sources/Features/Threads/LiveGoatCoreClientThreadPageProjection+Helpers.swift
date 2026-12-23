@@ -6,6 +6,8 @@ import GoatClientCore
 extension LiveGoatCoreClientProjections {
     struct InputAttribution: Sendable, Equatable {
         let isNonHuman: Bool; let attribution: ThreadInputAttribution?; let scheduledTaskId: String?
+        /// The thread the host logged as the sender (`senderThreadId`).
+        var senderThreadID: String?
     }
 
     static func formatResolvedQuestionSummary(entry: [String: Any], ask: ThreadAskRequestCard?, outcome: String) -> String {
@@ -163,11 +165,20 @@ extension LiveGoatCoreClientProjections {
         var map: [String: InputAttribution] = [:]
         for entry in rawEntries where ((entry["type"] as? String) ?? "").lowercased() == "input.accepted" {
             let res = resolveInputAttribution(entry: entry, inherited: nil)
-            let attr = InputAttribution(isNonHuman: res.role == .system, attribution: res.attribution, scheduledTaskId: res.scheduledTaskId)
+            let attr = InputAttribution(isNonHuman: res.role == .system, attribution: res.attribution, scheduledTaskId: res.scheduledTaskId,
+                                        senderThreadID: recordedSender(entry, attribution: res.attribution, inherited: nil))
             if let iid = (entry["inputId"] as? String)?.helperTrimmedNonEmpty { map[iid] = attr }
             if let id = (entry["id"] as? String)?.helperTrimmedNonEmpty { map[id] = attr }
         }
         return map
+    }
+
+    /// Who the host recorded as the sender of an agent's input. The accepted input wins over an engine's echo of it.
+    static func recordedSender(
+        _ entry: [String: Any], attribution: ThreadInputAttribution?, inherited: InputAttribution?
+    ) -> String? {
+        guard attribution == .agent else { return nil }
+        return inherited?.senderThreadID ?? (entry["senderThreadId"] as? String)?.helperTrimmedNonEmpty
     }
 
     static func collectInputAttachments(from rawEntries: [[String: Any]]) -> [String: [ThreadMessageAttachment]] {

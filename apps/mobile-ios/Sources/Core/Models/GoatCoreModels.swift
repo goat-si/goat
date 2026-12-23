@@ -331,6 +331,8 @@ public struct BotRosterItem: Identifiable, Sendable, Equatable, Hashable {
     public let face: BotFaceDescriptor?
     /// What the face says about the bot's conversation and workers. Nil when the computer did not send it.
     public internal(set) var faceFacts: BotFaceFacts?
+    /// Every chat of the bot by raw thread id, its session thread first.
+    public var chatThreadIDs: [String] = []
 
     public init(
         id: String,

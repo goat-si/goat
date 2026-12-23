@@ -129,7 +129,8 @@ extension LiveGoatCoreClient: SettingsConnectorDetailsServing {
         method: String,
         path: String,
         body: [String: Any]? = nil,
-        timeoutMs: UInt64 = 30_000
+        timeoutMs: UInt64 = 30_000,
+        toleratesMissingPath: Bool = false
     ) async throws -> [String: Any] {
         var headers = ["Accept": "application/json"]
         let bodyText: String?
@@ -150,6 +151,8 @@ extension LiveGoatCoreClient: SettingsConnectorDetailsServing {
         let response = try await bridge.penHttpRequest(request: request)
         let parsed = LiveGoatCoreClientProjections.parseJSONObject(response.body)
         guard (200..<300).contains(response.status) else {
+            // An older computer has no such path and answers without an error code of its own.
+            if toleratesMissingPath, [404, 405, 501].contains(Int(response.status)), parsed?["code"] == nil, parsed?["error"] == nil { return [:] }
             let nested = parsed?["error"] as? [String: Any]
             let msg = LiveGoatCoreClientBotSettingsStore.nonEmpty(nested?["message"])
                 ?? LiveGoatCoreClientBotSettingsStore.nonEmpty(parsed?["message"])
@@ -201,7 +204,8 @@ extension LiveGoatCoreClient: SettingsConnectorDetailsServing {
         )
         lock.withLock { lastConnectorsEnvironmentID = connectedEnv }
         let connectors = Self.parseConnectorSnapshot(snapshotObj)
-        let bots = Self.parseConnectorBots(botsObj?["bots"] as? [[String: Any]] ?? [])
+        let rawBots = botsObj?["bots"] as? [[String: Any]]
+        let bots = Self.parseConnectorBots(rawBots ?? [])
         let grants = Self.parseConnectorGrants(snapshotObj["standingGrants"] as? [[String: Any]] ?? [])
         let approvals = Self.parseConnectorApprovals(snapshotObj["pendingApprovals"] as? [[String: Any]] ?? [])
         let builtIns = Self.parseConnectorBuiltIns(snapshotObj["channels"] as? [[String: Any]] ?? [])
@@ -210,7 +214,8 @@ extension LiveGoatCoreClient: SettingsConnectorDetailsServing {
             bots: bots,
             grants: grants,
             approvals: approvals,
-            builtIns: builtIns
+            builtIns: builtIns,
+            catalog: Self.parseConnectorCatalog(snapshotObj, botsAreKnown: rawBots.map { $0.count == bots.count } ?? false)
         )
     }
 
@@ -295,6 +300,34 @@ extension LiveGoatCoreClient: SettingsConnectorDetailsServing {
                     "reconsent": true,
                     "expectedSurfaceHash": expectedSurfaceHash,
                 ]
+            )
+            return nil
+
+        case let .install(presetID):
+            _ = try await performPenHttpJSON(
+                environmentID: connectedEnv,
+                method: "POST",
+                path: "/api/connectors/install",
+                body: ["presetId": presetID]
+            )
+            return nil
+
+        case let .recordGoogleConsent(connectorID, fingerprint, consented):
+            _ = try await performPenHttpJSON(
+                environmentID: connectedEnv,
+                method: "POST",
+                path: "/api/connectors/google-ai-transfer/consent",
+                body: ["connectorId": connectorID, "fingerprint": fingerprint, "consented": consented],
+                toleratesMissingPath: true
+            )
+            return nil
+
+        case let .attestPaidGeminiKey(providerInstanceID, fingerprint):
+            _ = try await performPenHttpJSON(
+                environmentID: connectedEnv,
+                method: "POST",
+                path: "/api/connectors/google-ai-transfer/paid-gemini-key",
+                body: ["providerInstanceId": providerInstanceID, "fingerprint": fingerprint, "attested": true]
             )
             return nil
 
@@ -426,6 +459,56 @@ extension LiveGoatCoreClient: SettingsConnectorDetailsServing {
         return result
     }
 
+    /// The apps the computer can connect. Every field but `id` may be missing: older computers send no topic, no
+    /// recommendation and no install permission, and a missing permission means no.
+    static func parseConnectorCatalog(_ snapshot: [String: Any], botsAreKnown: Bool = true) -> SettingsConnectorCatalog {
+        typealias Store = LiveGoatCoreClientBotSettingsStore
+        let entries = (snapshot["catalog"] as? [Any] ?? []).compactMap { item -> SettingsConnectorCatalogEntry? in
+            guard let obj = item as? [String: Any], let id = Store.nonEmpty(obj["id"]) else { return nil }
+            return SettingsConnectorCatalogEntry(
+                id: id,
+                displayName: Store.nonEmpty(obj["displayName"]) ?? id,
+                summary: Store.nonEmpty(obj["description"]) ?? "",
+                authMode: Store.nonEmpty(obj["authMode"]) ?? "",
+                availability: Store.nonEmpty(obj["availability"]) ?? "ready",
+                macOSOnly: (obj["macosOnly"] as? Bool) ?? false,
+                oauthSupported: (obj["oauthSupported"] as? Bool) ?? false,
+                channelPlatform: Store.nonEmpty(obj["channelPlatform"]),
+                topic: Store.nonEmpty(obj["topic"]),
+                featured: (obj["featured"] as? Bool) ?? false,
+                unavailableReason: Store.nonEmpty(obj["unavailableReason"]),
+                managedOAuthClient: (obj["managedOauthClient"] as? Bool) ?? false
+            )
+        }
+        return SettingsConnectorCatalog(
+            entries: entries,
+            recommendedIDs: (snapshot["recommendedIds"] as? [Any] ?? []).compactMap { Store.nonEmpty($0) },
+            phoneCanInstall: (snapshot["phoneCanInstallCatalog"] as? Bool) ?? false,
+            reviewTools: (snapshot["reviewTools"] as? [String: Any] ?? [:]).compactMapValues { ($0 as? [Any])?.compactMap { Store.nonEmpty($0) } },
+            ownClientIDs: Set((snapshot["ownClientIds"] as? [Any] ?? []).compactMap { Store.nonEmpty($0) }),
+            aiTransfer: parseGoogleAITransfer(snapshot["googleAiTransfer"]),
+            aiTransferPerBot: (snapshot["googleAiTransferPerBot"] as? [String: Any] ?? [:]).compactMapValues(parseGoogleAITransfer),
+            aiTransferPerProvider: (snapshot["googleAiTransferPerProvider"] as? [String: Any] ?? [:]).compactMapValues(parseGoogleAITransfer),
+            botsAreKnown: botsAreKnown,
+            googleDisconnectPurgeSupported: (snapshot["googleDisconnectPurgeSupported"] as? Bool) ?? false
+        )
+    }
+
+    /// Nil only when the computer sends nothing. A policy this version does not know gets the careful question, or stays
+    /// blocked when its name says so.
+    static func parseGoogleAITransfer(_ value: Any?) -> SettingsGoogleAITransfer? {
+        typealias Store = LiveGoatCoreClientBotSettingsStore
+        guard let obj = value as? [String: Any] else { return nil }
+        let policy = Store.nonEmpty(obj["policy"]) ?? ""
+        return SettingsGoogleAITransfer(
+            policy: .init(rawValue: policy) ?? (policy.hasSuffix("_blocked") ? .blocked : .personalPlan), reason: Store.nonEmpty(obj["reason"]),
+            providerID: Store.nonEmpty(obj["providerId"]), providerInstanceID: Store.nonEmpty(obj["providerInstanceId"]), accountID: Store.nonEmpty(obj["accountId"]),
+            planTier: Store.nonEmpty(obj["planTier"]), fingerprint: Store.nonEmpty(obj["fingerprint"]),
+            canAttestPaidKey: (obj["canAttestPaidGeminiKey"] as? Bool) ?? false,
+            paidKeyAttested: (obj["paidGeminiKeyAttested"] as? Bool) ?? false
+        )
+    }
+
     static func parseConnectorSnapshot(_ snapshot: [String: Any]) -> [SettingsBotConnector] {
         let toolsByConnector = (snapshot["connectorTools"] as? [String: Any] ?? [:]).reduce(into: [String: [SettingsConnectorToolSummary]]()) { result, entry in
             result[entry.key] = parseConnectorTools(entry.value as? [[String: Any]] ?? [])
@@ -484,7 +567,8 @@ extension LiveGoatCoreClient: SettingsConnectorDetailsServing {
                 label: LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["label"]) ?? id,
                 authKind: LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["authKind"]) ?? "unknown",
                 isDefault: (obj["isDefault"] as? Bool) ?? false,
-                needsSignIn: (obj["needsSignIn"] as? Bool) ?? false
+                needsSignIn: (obj["needsSignIn"] as? Bool) ?? false,
+                email: LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["displayEmail"]) ?? LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["email"])
             )
         }
     }

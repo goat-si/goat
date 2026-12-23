@@ -557,7 +557,7 @@ final class LiveBlindSpot3MediaPreviewConnTests: XCTestCase {
         }
 
         let snap = try await client.loadBotSettingsConnectors()
-        guard case let .detailed(_, _, _, approvals, _) = snap else {
+        guard case let .detailed(_, _, _, approvals, _, _) = snap else {
             return XCTFail("Expected .detailed snapshot, got \(snap)")
         }
         XCTAssertEqual(approvals.count, 1, "external_action approval must not be dropped in default: return nil")

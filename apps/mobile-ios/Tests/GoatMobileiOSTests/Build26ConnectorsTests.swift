@@ -21,7 +21,7 @@ final class Build26ConnectorsTests: XCTestCase {
     }
 
     private func snapshot(_ connector: SettingsBotConnector) -> SettingsBotConnectorsSnapshot {
-        .detailed(connectors: [connector], bots: [], grants: [], approvals: [], builtIns: [])
+        .detailed(connectors: [connector], bots: [], grants: [], approvals: [], builtIns: [], catalog: .empty)
     }
 
     func testConnectorSnapshotParsesToolsTiersAccountsInstructionsAndReadOnlyAllows() throws {
@@ -98,7 +98,7 @@ final class Build26ConnectorsTests: XCTestCase {
         await model.refresh()
         let succeeded = await model.performDetail(.revokeBotReadOnlyAllow(allow))
         XCTAssertTrue(succeeded)
-        guard case let .detailed(connectors, _, _, _, _) = model.snapshot else {
+        guard case let .detailed(connectors, _, _, _, _, _) = model.snapshot else {
             return XCTFail("Expected connector details")
         }
         XCTAssertTrue(connectors.first?.botReadOnlyAllows.isEmpty == true)
@@ -117,7 +117,7 @@ final class Build26ConnectorsTests: XCTestCase {
         await model.refresh()
         let succeeded = await model.performDetail(.revokeBotReadOnlyAllow(allow))
         XCTAssertFalse(succeeded)
-        guard case let .detailed(connectors, _, _, _, _) = model.snapshot else {
+        guard case let .detailed(connectors, _, _, _, _, _) = model.snapshot else {
             return XCTFail("Expected connector details")
         }
         XCTAssertEqual(connectors.first?.botReadOnlyAllows, [allow])

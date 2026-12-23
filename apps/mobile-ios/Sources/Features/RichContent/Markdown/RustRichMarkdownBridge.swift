@@ -62,15 +62,19 @@ public enum RustRichMarkdownBridge {
         return parsed
     }
 
+    static func inlineCacheStats() -> (hits: Int, misses: Int, count: Int) { inlineCache.stats() }
+
+    /// A `transient` text belongs to a reply that is still being written, and does not push a settled one out of the cache.
     public static func parseInlineSpansCached(
         _ source: String,
-        preserveSoftBreaks: Bool = true
+        preserveSoftBreaks: Bool = true,
+        transient: Bool = false
     ) -> [MarkdownInlineSpan] {
         guard !source.isEmpty else { return [] }
         let key = InlineCacheKey(source: source, preserveSoftBreaks: preserveSoftBreaks)
         if let cached = inlineCache.get(key) { return cached }
         let spans = parseInlineSpansUncached(source, preserveSoftBreaks: preserveSoftBreaks)
-        inlineCache.set(key, value: spans)
+        if !transient { inlineCache.set(key, value: spans) }
         return spans
     }
 

@@ -173,10 +173,11 @@ extension LiveGoatCoreClientProjections {
 
             var role: ThreadMessageRole = roleStr == "human" ? .user : (roleStr == "assistant" ? .assistant : (roleStr == "tool" ? .tool : .system))
             var attr: ThreadInputAttribution? = role == .user ? .human : (roleStr == "agent" ? .agent : nil)
-            var taskID: String?
+            var taskID: String?, sender: String?
             if ["input_accepted", "item_completed:user_message", "legacy:user", "legacy:user_message", "legacy:human"].contains(kind), let src = itemSource {
                 let res = resolveInputAttribution(entry: src, inherited: inputAttributionByID[id])
                 role = res.role; attr = res.attribution; taskID = res.scheduledTaskId
+                sender = recordedSender(src, attribution: attr, inherited: inputAttributionByID[id])
             }
             let defaultAuthor: String = attr == .automation ? "Automation"
                 : (role == .user ? "You" : (role == .assistant ? "GOAT" : (role == .tool ? "Tool" : "System")))
@@ -194,7 +195,7 @@ extension LiveGoatCoreClientProjections {
                 isStreaming: (item["streaming"] as? Bool) ?? false, createdAt: tsDate, updatedAt: tsDate,
                 attachments: decodeMessageAttachments(item["attachments"]), inlineAttachmentIDs: inlineIDs,
                 inputAttribution: attr, scheduledTaskId: taskID
-            ))
+            ).sent(byThread: sender))
         }
 
         // Hydrate iOS-specific parity cards BEFORE appending `streaming-tail` so cards attach to real messages.
@@ -328,7 +329,7 @@ extension LiveGoatCoreClientProjections {
                 createdAt: cDate, updatedAt: uDate ?? cDate, inlineApproval: approval, askRequest: ask, attachments: atts,
                 inlineAttachmentIDs: inlineAttachmentIDs(text: text, context: entry["context"], contextRecords: entry["contextRecords"]),
                 inputAttribution: resInput?.attribution, scheduledTaskId: resInput?.scheduledTaskId
-            ))
+            ).sent(byThread: recordedSender(entry, attribution: resInput?.attribution, inherited: inherited)))
         }
 
         if let usageLimit = projectUsageLimitRecovery(from: ownSortedEntries) { attachUsageLimitRecovery(usageLimit, createdAt: nil, updatedAt: nil, into: &messages) }
@@ -370,7 +371,7 @@ extension LiveGoatCoreClientProjections {
                 body: text, timestampLabel: "", isStreaming: false, createdAt: createdAt, updatedAt: updatedAt ?? createdAt, attachments: atts,
                 inlineAttachmentIDs: inlineAttachmentIDs(text: text, context: item["context"], contextRecords: item["contextRecords"] ?? ctxByInputID[msgID] ?? ctxByInputID[id]),
                 inputAttribution: res.attribution, scheduledTaskId: res.scheduledTaskId
-            ))
+            ).sent(byThread: recordedSender(item, attribution: res.attribution, inherited: inputAttrByID[msgID] ?? inputAttrByID[id])))
         case "assistant_message":
             let text = (item["text"] as? String) ?? "", atts = decodeMessageAttachments(item["attachments"])
             guard !text.isEmpty || !atts.isEmpty else { return }

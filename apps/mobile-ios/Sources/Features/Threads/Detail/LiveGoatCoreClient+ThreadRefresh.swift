@@ -31,7 +31,8 @@ extension LiveGoatCoreClient {
         let deadline = ContinuousClock.now + dialTimeout
         while ContinuousClock.now < deadline, !Task.isCancelled {
             if liveSocketID(environmentID) != nil { return true }
-            guard isDialing(environmentID) else { return false }
+            // The dial can finish between the two questions, so an ended dial counts as failed only without a socket.
+            guard isDialing(environmentID) else { return liveSocketID(environmentID) != nil }
             try? await Task.sleep(for: .milliseconds(100))
         }
         return liveSocketID(environmentID) != nil
