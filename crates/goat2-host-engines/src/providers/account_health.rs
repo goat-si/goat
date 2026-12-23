@@ -749,15 +749,27 @@ pub struct AccountSelectionDecision {
     pub diagnostic: Option<String>,
 }
 
+/// Whether an account is closed because it was used up to a limit, and not because its sign-in or a person closed it.
+pub fn is_limit(reason: &AccountClosedReason) -> bool {
+    matches!(
+        reason,
+        AccountClosedReason::RateLimited
+            | AccountClosedReason::QuotaExhausted
+            | AccountClosedReason::CreditsProtected
+    )
+}
+
 /// Picks the default account when it takes work, else the first open one in order, then in saved order.
 /// The default may be an API key account, since a person chose it; the others may not while
 /// exclude_api_keys is on. An account that lacks the wanted model, or shares its sign-in with one already
-/// passed over, is passed over too.
+/// passed over, is passed over too. Unless leave_limited is on, the search ends at the first account that its
+/// limits close: work moves past used-up limits only when the person lets it.
 pub fn choose(
     default_id: &str,
     order: &[String],
     candidates: &[AccountCandidate],
     exclude_api_keys: bool,
+    leave_limited: bool,
     mut visit: impl FnMut(&str) -> bool,
 ) -> AccountSelectionDecision {
     let ids = std::iter::once(default_id)
@@ -785,10 +797,12 @@ pub fn choose(
         }
         if !takes_work(&candidate.health) {
             let reason = candidate.health.closed_reason.clone();
-            skipped.push((
-                id.to_owned(),
-                reason.unwrap_or(AccountClosedReason::RateLimited),
-            ));
+            let reason = reason.unwrap_or(AccountClosedReason::RateLimited);
+            let stays = !leave_limited && candidate.offers_model && is_limit(&reason);
+            skipped.push((id.to_owned(), reason));
+            if stays {
+                break;
+            }
             continue;
         }
         if !candidate.offers_model {

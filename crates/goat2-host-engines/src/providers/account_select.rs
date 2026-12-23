@@ -358,6 +358,7 @@ impl Providers {
             order,
             &candidates,
             settings.exclude_api_keys_from_auto_switch,
+            settings.automatic_account_switching,
             |id| cuts.visit(cut_id, id),
         )
     }
@@ -461,6 +462,7 @@ impl Providers {
             order,
             &candidates,
             settings.exclude_api_keys_from_auto_switch,
+            true,
             |_| true,
         )
         .chosen_instance_id;

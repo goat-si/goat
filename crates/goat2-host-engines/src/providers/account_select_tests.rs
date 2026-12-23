@@ -94,6 +94,7 @@ fn a_session_without_an_account_gets_the_default_then_the_next_open_one() {
     );
     f.settings
         .update(|s| {
+            s.automatic_account_switching = true;
             s.driver_default_accounts
                 .insert("codex".into(), "work".into());
             s.provider_account_order
@@ -124,6 +125,7 @@ fn work_moves_past_an_open_account_without_the_model() {
     let f = fixture();
     f.settings
         .update(|s| {
+            s.automatic_account_switching = true;
             s.driver_default_accounts
                 .insert("codex".into(), "work".into());
             s.provider_account_order
@@ -170,6 +172,9 @@ fn two_codex_workspaces_of_one_email_are_two_accounts() {
     assert_eq!(duplicate(), None, "account ids not known yet");
     f.reading("codex", "personal");
     f.reading("work", "team");
+    f.settings
+        .update(|s| s.automatic_account_switching = true)
+        .unwrap();
     assert_eq!(duplicate(), None);
     f.limit("codex", "usageLimitExceeded");
     assert_eq!(f.chosen().as_deref(), Some("work"));

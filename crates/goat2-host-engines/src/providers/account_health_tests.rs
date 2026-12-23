@@ -665,7 +665,7 @@ fn the_default_is_kept_while_open_and_closed_accounts_are_passed_over_in_order()
         candidate("b", None, false),
         candidate("c", None, false),
     ];
-    let got = choose("a", &order, &open, true, |_| true);
+    let got = choose("a", &order, &open, true, true, |_| true);
     assert_eq!(
         got.chosen_instance_id.as_deref(),
         Some("a"),
@@ -677,7 +677,7 @@ fn the_default_is_kept_while_open_and_closed_accounts_are_passed_over_in_order()
         candidate("b", None, false),
         candidate("c", Some(R::Paused), false),
     ];
-    let got = choose("a", &order, &mixed, true, |_| true);
+    let got = choose("a", &order, &mixed, true, true, |_| true);
     assert_eq!(got.chosen_instance_id.as_deref(), Some("b"));
     assert_eq!(
         got.skipped,
@@ -695,10 +695,10 @@ fn an_api_key_account_stands_in_only_when_allowed() {
         candidate("a", Some(R::RateLimited), false),
         candidate("b", None, true),
     ];
-    let got = choose("a", &[], &list, true, |_| true);
+    let got = choose("a", &[], &list, true, true, |_| true);
     assert_eq!(got.chosen_instance_id, None);
     assert!(got.diagnostic.unwrap().contains("API key"));
-    let got = choose("a", &[], &list, false, |_| true);
+    let got = choose("a", &[], &list, false, true, |_| true);
     assert_eq!(got.chosen_instance_id.as_deref(), Some("b"));
 }
 
@@ -707,7 +707,7 @@ fn a_second_entry_of_a_closed_account_is_no_way_around_it() {
     let mut twin = candidate("b", None, false);
     twin.health.duplicate_of_instance_id = Some("a".into());
     let list = [candidate("a", Some(R::QuotaExhausted), false), twin];
-    let got = choose("a", &[], &list, true, |_| true);
+    let got = choose("a", &[], &list, true, true, |_| true);
     assert_eq!(got.chosen_instance_id, None);
     assert_eq!(got.skipped[1], ("b".to_owned(), R::DuplicateLogin));
 }
@@ -716,7 +716,7 @@ fn a_second_entry_of_a_closed_account_is_no_way_around_it() {
 fn a_walk_offers_each_account_once_and_ends() {
     let mut cuts = WalkCuts::default();
     let list = [candidate("a", None, false), candidate("b", None, false)];
-    let mut next = |cut: &str| choose("a", &[], &list, true, |id| cuts.visit(cut, id));
+    let mut next = |cut: &str| choose("a", &[], &list, true, true, |id| cuts.visit(cut, id));
     assert_eq!(next("w1").chosen_instance_id.as_deref(), Some("a"));
     assert_eq!(next("w1").chosen_instance_id.as_deref(), Some("b"));
     let end = next("w1");

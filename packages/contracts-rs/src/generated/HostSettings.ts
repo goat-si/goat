@@ -373,7 +373,9 @@ providerAccountOrder?: { [key in string]: Array<string> },
  */
 pausedAccounts?: { [key in string]: Array<string> },
 /**
- * Let GOAT move work off an account that cannot take it. Default false.
+ * Let new work that names no account pass over accounts whose limits are used up. Off, it stays with the
+ * first of them and is refused until the limit ends; signed-out and paused accounts are passed over either
+ * way. Default false.
  */
 automaticAccountSwitching?: boolean,
 /**

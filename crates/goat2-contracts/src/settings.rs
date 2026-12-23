@@ -669,7 +669,9 @@ pub struct HostSettings {
     )]
     #[ts(as = "Option<BTreeMap<String, Vec<String>>>", optional)]
     pub paused_accounts: BTreeMap<String, Vec<String>>,
-    /// Let GOAT move work off an account that cannot take it. Default false.
+    /// Let new work that names no account pass over accounts whose limits are used up. Off, it stays with the
+    /// first of them and is refused until the limit ends; signed-out and paused accounts are passed over either
+    /// way. Default false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(as = "Option<bool>", optional)]
     pub automatic_account_switching: bool,

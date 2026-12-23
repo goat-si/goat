@@ -6,6 +6,7 @@ use goat2_engine_api::AccountSignal;
 
 #[cfg(test)]
 use super::account_health::classify;
+use super::account_health::is_limit;
 use super::*;
 
 /// Why new work cannot start on an account.
@@ -97,6 +98,12 @@ impl Providers {
         }
         if let Some(at) = &retry_at {
             message.push_str(&format!(" The first one opens again at {at}."));
+        }
+        let limited = decision.skipped.iter().any(|(_, reason)| is_limit(reason));
+        if limited && !self.listing_settings().automatic_account_switching {
+            message.push_str(
+                " GOAT moves work to another account only while automaticAccountSwitching is on.",
+            );
         }
         message.push_str(" Name an account with providerInstanceId, or see provider.list.");
         Err(AccountRefusal {

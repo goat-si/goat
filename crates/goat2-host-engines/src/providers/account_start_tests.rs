@@ -52,6 +52,13 @@ impl Fixture {
         let mut state = self.providers.state.lock().unwrap();
         state.probes.insert(id.to_owned(), probe);
     }
+    fn limit(&self, id: &str, text: &str) {
+        let now = goat2_engine_api::now_ms();
+        let signal = AccountSignal::from_error(Some(429), &[text], None, now).unwrap();
+        let verdict = classify("codex", None, &signal, now).unwrap();
+        let mut state = self.providers.state.lock().unwrap();
+        state.health.record("codex", id, verdict, now);
+    }
     fn pause(&self, ids: &[&str]) {
         let ids = ids.iter().map(|id| (*id).to_owned()).collect();
         self.settings
@@ -166,6 +173,49 @@ fn a_limit_names_when_the_first_account_opens_again() {
     let refused = f.start("gpt-6-luna").unwrap_err();
     assert_eq!(refused.reason, "no_open_account");
     assert!(refused.retry_at.is_some());
+}
+
+#[test]
+fn work_leaves_a_used_up_default_only_when_the_person_allows_switching() {
+    for (text, reason) in [
+        ("usageLimitExceeded", "quota_exhausted"),
+        ("retry after 90s", "rate_limited"),
+    ] {
+        let f = fixture();
+        f.settings
+            .update(|s| {
+                s.driver_default_accounts
+                    .insert("codex".into(), "work".into());
+                s.provider_account_order
+                    .insert("codex".into(), vec!["home".into()]);
+            })
+            .unwrap();
+        f.limit("work", text);
+        let refused = f.start("gpt-6-luna").unwrap_err();
+        assert_eq!(refused.reason, "no_open_account");
+        assert!(refused.message.contains(&format!("work: {reason}")));
+        assert!(refused.message.contains("automaticAccountSwitching"));
+        assert!(!refused.message.contains("home"), "{}", refused.message);
+        assert!(refused.retry_at.is_some());
+        f.settings
+            .update(|s| s.automatic_account_switching = true)
+            .unwrap();
+        assert_eq!(f.start("gpt-6-luna").as_deref(), Ok("home"));
+        // Pauses are still respected on the way.
+        f.pause(&["home"]);
+        assert_eq!(f.start("gpt-6-luna").as_deref(), Ok("codex"));
+    }
+}
+
+#[test]
+fn an_unusable_default_is_passed_over_without_switching_but_not_the_limit_behind_it() {
+    let f = fixture();
+    let mut out = probe("chatgpt", "gpt-6-luna");
+    out.auth.status = ServerProviderAuthStatus::Unauthenticated;
+    f.set_probe("codex", out);
+    assert_eq!(f.start("gpt-6-luna").as_deref(), Ok("work"));
+    f.limit("work", "usageLimitExceeded");
+    assert_eq!(f.start("gpt-6-luna").unwrap_err().reason, "no_open_account");
 }
 
 #[test]
