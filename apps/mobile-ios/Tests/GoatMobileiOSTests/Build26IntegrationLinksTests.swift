@@ -135,6 +135,25 @@ final class Build26IntegrationLinksTests: XCTestCase {
         XCTAssertEqual(external, [])
     }
 
+    func testALinkWithANameTwoComputersShareAsksInsteadOfGuessing() async throws {
+        func machine(_ id: String, _ name: String) -> MachineSummary {
+            MachineSummary(id: id, name: name, transportLabel: "", status: .online, activeThreadCount: 0, routeKind: .directLAN, hostAddress: "")
+        }
+        let machines = [machine("env-1", "Book"), machine("env-2", "Book"), machine("env-3", "Studio")]
+        let client = PreviewGoatCoreClient(snapshot: WorkspaceSnapshot(
+            accountInitials: "J", activeMachine: machines[0], machines: machines, bots: [], threads: [], inboxItems: [], librarySections: []
+        ), page2Threads: [], messagesByThreadID: [:])
+        let workspace = GoatAppRootView.makeWorkspaceViewModel(client: client, identity: .preview)
+        await workspace.refresh()
+        XCTAssertTrue(workspace.openLink(try url("goat2://threads/Book/thr-9"), context: nil) { _ in })
+        XCTAssertEqual(workspace.navigator.linkAlert, .ambiguousThread)
+        XCTAssertTrue(workspace.navigator.path.isEmpty)
+        workspace.navigator.linkAlert = nil
+        XCTAssertTrue(workspace.openLink(try url("goat2://threads/Studio/thr-9"), context: nil) { _ in })
+        XCTAssertNil(workspace.navigator.linkAlert)
+        XCTAssertEqual(workspace.navigator.path.last?.threadRef?.environmentId, "env-3")
+    }
+
     private struct LinkProbe: View {
         @Environment(\.openURL) private var openURL
         let capture: (OpenURLAction) -> Void

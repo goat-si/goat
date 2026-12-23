@@ -63,7 +63,15 @@ extension WorkspaceViewModel {
         switch link {
         // As a mention does: the thread's own id, no second page of the same thread, and Back returns to the page with the link.
         case .detail(.thread(.existing(let ref))):
-            guard machines.contains(where: { $0.id == ref.environmentId || $0.name == ref.environmentId }) else { return navigator.openLinkedThread(ref) }
+            let isID = machines.contains { $0.id == ref.environmentId }, named = isID ? 1 : machines.filter { $0.name == ref.environmentId }.count
+            guard named > 0 else { return navigator.openLinkedThread(ref) }
+            // Two computers can share a name, and then it says nothing about which one is meant.
+            guard named == 1 else {
+                return navigator.aboveLocalSheets { navigator in
+                    navigator.linkAlert = .ambiguousThread
+                    return true
+                }
+            }
             return openThreadReference(HostScopedThreadID.format(
                 environmentID: ref.environmentId, threadID: HostScopedThreadID.rawThreadID(from: ref.threadId)
             ))
