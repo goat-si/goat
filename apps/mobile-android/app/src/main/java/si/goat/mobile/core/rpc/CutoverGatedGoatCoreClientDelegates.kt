@@ -18,6 +18,7 @@ import org.json.JSONObject
 import si.goat.mobile.app.CutoverMigrationState
 import si.goat.mobile.features.artifacts.ArtifactParityHost
 import si.goat.mobile.features.artifacts.ArtifactSavedToWorkspace
+import si.goat.mobile.features.devtools.TerminalSnapshot
 import si.goat.mobile.features.library.projects.ApproveQrPayload
 import si.goat.mobile.features.library.projects.BindApprovalKeyRequest
 import si.goat.mobile.features.library.projects.CheckoutKey
@@ -721,6 +722,8 @@ internal class CutoverGatedGoatCoreClientDelegates(
     // ThreadsTerminalClient, ThreadsListClient, FleetHubClient, Library, RemoteMachines, Memory, BotLibrary
     override val threadsTerminals: StateFlow<List<ThreadsTerminalSummary>> = gatedFlow(emptyList()) { (it as? ThreadsTerminalClient)?.threadsTerminals }
     override suspend fun loadThreadsTerminals() = optValue<ThreadsTerminalClient, List<ThreadsTerminalSummary>>("Terminals unavailable.") { it.loadThreadsTerminals() }
+    override suspend fun closeTerminal(environmentId: String, threadId: String, terminalId: String) =
+        optValue<ThreadsTerminalClient, TerminalSnapshot>("Terminals unavailable.") { it.closeTerminal(environmentId, threadId, terminalId) }
     override val threadsListMetadata: StateFlow<Map<String, ThreadListItemMetadata>> = gatedPassthroughStateFlow(emptyMap()) { (it as? ThreadsListClient)?.threadsListMetadata }
     override val pendingThreadDrafts: StateFlow<List<PendingThreadDraft>> = gatedFlow(emptyList()) { (it as? ThreadsListClient)?.pendingThreadDrafts }
     override fun currentLaunchPageSources() = currentAs<ThreadsListClient>()?.currentLaunchPageSources().orEmpty()

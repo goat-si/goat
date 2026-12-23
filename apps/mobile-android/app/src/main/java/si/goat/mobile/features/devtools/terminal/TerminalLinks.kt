@@ -1,16 +1,26 @@
 package si.goat.mobile.features.devtools.terminal
 
+import android.content.Context
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.res.stringResource
 import si.goat.mobile.R
+import si.goat.mobile.core.media.GoatRichContentHost
+import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.NewTaskCatalog
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.issues.issueProjects
+import si.goat.mobile.features.richcontent.LoopbackTarget
+import si.goat.mobile.features.richcontent.RichContentScope
+import si.goat.mobile.features.richcontent.RichContentWebLinks
+import si.goat.mobile.navigation.GoatDeepLink
+import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
+import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.terminal.TerminalTap
 
 data class TerminalLink(val start: Int, val end: Int, val url: String)
@@ -63,6 +73,56 @@ internal fun terminalLinkRoute(url: String, catalog: NewTaskCatalog, environment
     } else {
         GoatRoute.PullRequest(project.environmentId, project.id, repository, number)
     }
+}
+
+/** Pages of this app that connect another computer or answer for the person. Any program can print a link to one. */
+private val NEVER_FROM_A_TERMINAL = setOf(
+    GoatRouteName.Pair, GoatRouteName.ConnectionsNew, GoatRouteName.SettingsEnvironmentNew, GoatRouteName.GitConfirm, GoatRouteName.Decisions,
+)
+
+/** Whether Android would hand [url] back to this app, and the app would open one of those pages for it. */
+internal fun isTerminalLinkRefused(url: String): Boolean {
+    // The site sends an http address on to https.
+    val https = url.trim().let { if (it.startsWith("http://", ignoreCase = true)) "https://" + it.substring("http://".length) else it }
+    val route = when (val link = GoatDeepLink.parseHttpsAppLink(https)) {
+        is GoatDeepLink.Route -> link.route
+        is GoatDeepLink.Detail -> link.route
+        is GoatDeepLink.SettingsPage -> link.page
+        is GoatDeepLink.Draft -> link.then
+        is GoatDeepLink.Tab, GoatDeepLink.SettingsTab, null -> null
+    }
+    return route?.name in NEVER_FROM_A_TERMINAL
+}
+
+private val LOOPBACK_LINK = Regex("""^https?://((?:localhost|(?:[^/?#@:]+\.)?localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[::1?])\.?(?::\d{1,5})?)(?=[/?#]|$)""", RegexOption.IGNORE_CASE)
+
+/**
+ * Opens a link of a terminal on the computer [environmentId]: in this app, or in the browser. `localhost` there is that
+ * computer and never this phone. Returns what to tell the person when it does not open.
+ */
+internal fun openTerminalLink(
+    url: String,
+    client: GoatCoreClient,
+    environmentId: String?,
+    navigator: GoatNavigator?,
+    context: Context,
+    browser: UriHandler,
+): String? {
+    if (isTerminalLinkRefused(url)) return context.getString(R.string.b26_terminal_link_refused)
+    val route = terminalLinkRoute(url, client.newTaskCatalog.value, environmentId)?.takeIf { navigator?.canDraw(it) == true }
+    if (route != null && navigator != null) return if (navigator.push(route)) null else context.getString(R.string.b25_a4_link_failed)
+    var address = url
+    LOOPBACK_LINK.find(url)?.groupValues?.get(1)?.let { there ->
+        val scope = (client as? GoatRichContentHost)?.let { RichContentScope(it, environmentId.orEmpty(), threadId = null, machineLabel = "") }
+        when (val target = scope?.let { RichContentWebLinks.loopback(it, url) }) {
+            is LoopbackTarget.Reachable -> address = target.url
+            is LoopbackTarget.OnlyThere, null -> {
+                val computer = client.workspace.value.hosts.firstOrNull { it.id == environmentId }?.name ?: context.getString(R.string.b26_that_computer)
+                return context.getString(R.string.b25_localhost_elsewhere, there, computer)
+            }
+        }
+    }
+    return if (runCatching { browser.openUri(address) }.isSuccess) null else context.getString(R.string.b25_a4_link_failed)
 }
 
 /** Shows the whole address before it opens, for a link whose text on screen says something else. */

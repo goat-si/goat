@@ -37,6 +37,9 @@ class DevicePreviewUiState(
     val errorIsActionNotice: Boolean = false,
     val loadError: String? = null,
     val shuttingDown: Boolean = false,
+    /** False once the computer said that a phone cannot take a device out of a thread. */
+    val canRemoveFromThread: Boolean = true,
+    val removing: Boolean = false,
     val controlsVisible: Boolean = true,
     val screenWidth: Int = 0,
     val screenHeight: Int = 0,
@@ -98,6 +101,8 @@ class DevicePreviewUiState(
         errorIsActionNotice: Boolean = this.errorIsActionNotice,
         loadError: String? = this.loadError,
         shuttingDown: Boolean = this.shuttingDown,
+        canRemoveFromThread: Boolean = this.canRemoveFromThread,
+        removing: Boolean = this.removing,
         controlsVisible: Boolean = this.controlsVisible,
         screenWidth: Int = this.screenWidth,
         screenHeight: Int = this.screenHeight,
@@ -121,6 +126,8 @@ class DevicePreviewUiState(
         errorIsActionNotice = errorIsActionNotice,
         loadError = loadError,
         shuttingDown = shuttingDown,
+        canRemoveFromThread = canRemoveFromThread,
+        removing = removing,
         controlsVisible = controlsVisible,
         screenWidth = screenWidth,
         screenHeight = screenHeight,
@@ -155,6 +162,8 @@ class DevicePreviewUiState(
             errorIsActionNotice == other.errorIsActionNotice &&
             loadError == other.loadError &&
             shuttingDown == other.shuttingDown &&
+            canRemoveFromThread == other.canRemoveFromThread &&
+            removing == other.removing &&
             controlsVisible == other.controlsVisible &&
             screenWidth == other.screenWidth &&
             screenHeight == other.screenHeight &&
@@ -180,6 +189,8 @@ class DevicePreviewUiState(
         result = 31 * result + errorIsActionNotice.hashCode()
         result = 31 * result + (loadError?.hashCode() ?: 0)
         result = 31 * result + shuttingDown.hashCode()
+        result = 31 * result + canRemoveFromThread.hashCode()
+        result = 31 * result + removing.hashCode()
         result = 31 * result + controlsVisible.hashCode()
         result = 31 * result + screenWidth
         result = 31 * result + screenHeight
@@ -324,14 +335,16 @@ class DevicePreviewViewModel(
 
     fun onStreamError(message: String) = onStreamError(_uiState.value.selectedKey, _uiState.value.streamGeneration, message)
 
-    fun onStreamError(key: DevicePreviewKey?, generation: Long, message: String) {
+    fun onStreamError(key: DevicePreviewKey?, generation: Long, message: String) = onStreamError(key, generation, Wave11FText.Raw(message))
+
+    fun onStreamError(key: DevicePreviewKey?, generation: Long, message: Wave11FText) {
         _uiState.update { state ->
             if (!state.isStreamMounted || key != state.selectedKey || generation != state.streamGeneration) return@update state
             state.copy(
                 inputConnected = false,
                 controlsVisible = true,
                 consecutiveErrors = state.consecutiveErrors + 1,
-                errorMessage = Wave11FText.Raw(message),
+                errorMessage = message,
                 errorIsActionNotice = false,
             )
         }
@@ -339,9 +352,10 @@ class DevicePreviewViewModel(
 
     fun onActionNotice(message: String) {
         val clean = message.trim()
-        if (clean.isEmpty()) return
-        _uiState.update { it.copy(errorMessage = Wave11FText.Raw(clean), errorIsActionNotice = true) }
+        if (clean.isNotEmpty()) onActionNotice(Wave11FText.Raw(clean))
     }
+
+    fun onActionNotice(message: Wave11FText) = _uiState.update { it.copy(errorMessage = message, errorIsActionNotice = true) }
 
     fun clearActionNotice() {
         _uiState.update { state ->
@@ -483,6 +497,29 @@ class DevicePreviewViewModel(
                 }
             } finally {
                 _uiState.update { it.copy(shuttingDown = false) }
+            }
+        }
+    }
+
+    /** Takes the device out of this thread. It keeps running, and other threads keep it. */
+    fun removeFromThread() {
+        val state = _uiState.value
+        val key = state.selected?.key ?: return
+        if (!state.canRemoveFromThread || state.isViewOnly || state.blockReason != null || state.removing) return
+        _uiState.update { it.copy(removing = true) }
+        viewModelScope.launch {
+            try {
+                if (!client.removeFromThread(key, threadId)) {
+                    val notice = Wave11FText.Res(R.string.b26_device_remove_unsupported)
+                    _uiState.update { it.copy(canRemoveFromThread = false, errorMessage = notice, errorIsActionNotice = true) }
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                val notice = Wave11FText.Res(R.string.b26_device_remove_failed)
+                _uiState.update { it.copy(errorMessage = notice, errorIsActionNotice = true) }
+            } finally {
+                _uiState.update { it.copy(removing = false) }
             }
         }
     }

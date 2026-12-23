@@ -29,6 +29,15 @@ interface DevicePreviewSource {
     val hostState: StateFlow<DevicePreviewHostState>
     val client: DevicePreviewClient
 
+    /** The same for the computer of [threadId] only. A source with a single computer has nothing to tell apart. */
+    fun devicesOf(threadId: String): StateFlow<List<DevicePreview>?> = devices
+    fun loadErrorOf(threadId: String): StateFlow<String?> = loadError
+    fun hostStateOf(threadId: String): StateFlow<DevicePreviewHostState> = hostState
+    fun clientOf(threadId: String): DevicePreviewClient = client
+
+    /** Keeps [devicesOf] current until the handle closes. */
+    fun watchDevices(threadId: String): AutoCloseable = AutoCloseable {}
+
     /** Retries loading the host's device list after a [loadError] (RN `state.refresh`). */
     fun retryLoad()
 
@@ -53,15 +62,15 @@ fun DevicePreviewDestination(
         key = "device-preview:$threadId:${normalizedInitialKey.orEmpty()}",
     ) {
         DevicePreviewViewModel(
-            client = source.client,
+            client = source.clientOf(threadId),
             threadId = threadId,
             initialDeviceKey = normalizedInitialKey,
         )
     }
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    val devices by source.devices.collectAsStateWithLifecycle()
-    val loadError by source.loadError.collectAsStateWithLifecycle()
-    val hostState by source.hostState.collectAsStateWithLifecycle()
+    val devices by remember(source, threadId) { source.devicesOf(threadId) }.collectAsStateWithLifecycle()
+    val loadError by remember(source, threadId) { source.loadErrorOf(threadId) }.collectAsStateWithLifecycle()
+    val hostState by remember(source, threadId) { source.hostStateOf(threadId) }.collectAsStateWithLifecycle()
 
     val lifecycleOwner = LocalLifecycleOwner.current
     var lifecycleFocused by remember(lifecycleOwner) {

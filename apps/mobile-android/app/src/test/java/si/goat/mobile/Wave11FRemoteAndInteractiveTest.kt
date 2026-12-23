@@ -498,6 +498,7 @@ class Wave11FRemoteAndInteractiveTest {
         parallelVm.setCapabilities(true, true, true)
         parallelVm.setRemoteMachineName("Mac mini")
         assertEquals("Mac mini", parallelVm.uiState.value.remoteMachineName)
+        parallelVm.setAgentStepRunning(true)
         assertTrue(parallelVm.uiState.value.showStop)
         parallelVm.emergencyStop()
         assertEquals(1, parallel.stops.size)

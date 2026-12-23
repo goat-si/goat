@@ -1,6 +1,8 @@
 package si.goat.mobile.features.settings.scheduledtasks
 
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import si.goat.mobile.R
 
 import androidx.compose.foundation.clickable
@@ -44,8 +46,8 @@ internal enum class TaskOperation { TOGGLE, RUN, DELETE }
 internal fun SettingsEnvironment.permits(task: ScheduledTaskRecord, operation: TaskOperation): Boolean =
     task.environmentId == id && connected && canOperateRoutines && when (operation) {
         TaskOperation.TOGGLE -> canToggleRoutines
-        TaskOperation.RUN -> canRunRoutines && task.schedule !is ScheduledTaskSchedule.Webhook
-        TaskOperation.DELETE -> canManageTasks
+        TaskOperation.RUN -> canRunRoutines && task.schedule !is ScheduledTaskSchedule.Webhook && task.readOnlyTrigger == null
+        TaskOperation.DELETE -> canManageTasks && task.readOnlyTrigger == null
     }
 
 internal data class ScheduledListState(
@@ -170,20 +172,25 @@ private fun TaskListRow(
     var menu by remember(task) { mutableStateOf(false) }
     var deleting by remember(task) { mutableStateOf(false) }
     val target = SettingsTarget.ScheduledTaskEdit(task.id, host.id)
-    val canEdit = !busy && host.canManageTasks && actions.canOpen(target)
-    val run = task.schedule !is ScheduledTaskSchedule.Webhook
+    val readOnly = task.readOnlyTrigger != null
+    val canEdit = !busy && !readOnly && host.canManageTasks && actions.canOpen(target)
+    val run = !readOnly && task.schedule !is ScheduledTaskSchedule.Webhook
     val toggleLabel = stringResource(if (task.enabled) R.string.settings_suite_pause else R.string.settings_suite_resume)
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f).heightIn(min = 48.dp).clickable(enabled = canEdit) { actions.open(target) }) {
                 Text(task.title, style = MaterialTheme.typography.titleMedium)
-                Text(localizedScheduleDescription(task.schedule) + if (task.enabled) "" else " · " + localizedSettingsText("Paused"),
+                Text((task.readOnlyTrigger?.localizedLabel() ?: localizedScheduleDescription(task.schedule)) + if (task.enabled) "" else " · " + localizedSettingsText("Paused"),
                     color = GoatTheme.colors.foregroundMuted)
                 ScheduledTaskRunFacts(task)
+                if (readOnly) Text(
+                    stringResource(R.string.b26_task_read_only), style = MaterialTheme.typography.bodySmall, color = GoatTheme.colors.foregroundMuted,
+                )
             }
-            if (operational) {
+            if (operational || readOnly) {
                 SettingsSwitch(checked = task.enabled, enabled = !busy && host.permits(task, TaskOperation.TOGGLE),
-                    onCheckedChange = { controller.perform(host, task, TaskOperation.TOGGLE) })
+                    onCheckedChange = { controller.perform(host, task, TaskOperation.TOGGLE) },
+                    modifier = Modifier.semantics { contentDescription = "$toggleLabel, ${task.title}" })
             } else Box {
                 IconButton(enabled = !busy, onClick = { menu = true }) {
                     Icon(Icons.Rounded.MoreVert, contentDescription = localizedSettingsText("Actions for ${task.title}"))

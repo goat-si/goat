@@ -225,10 +225,7 @@ fun GoatThreadListSkeleton(
     }
 }
 
-/**
- * Shared capsule filter chip with tabular count and optional attention dot matching RN
- * `ThreadsTerminalsView` (`ThreadsTerminalsView.tsx:220-268`) and iOS `ThreadsTerminalsView.filterChip`.
- */
+/** Filter chip with a count and an optional attention dot (RN `ThreadsTerminalsView.tsx:220-268`). */
 @Composable
 fun GoatCountFilterChip(
     label: String,
@@ -238,61 +235,17 @@ fun GoatCountFilterChip(
     modifier: Modifier = Modifier,
     showAttentionDot: Boolean = false,
 ) {
-    val colors = GoatTheme.colors
-    val container = if (selected) colors.primary else colors.card
-    val border = if (selected) colors.primary else colors.border
-    val labelColor = if (selected) colors.onPrimary else colors.foreground
-    val countColor = if (selected) colors.onPrimary else colors.foregroundMuted
-    val dotColor = if (selected) colors.onPrimary else colors.focus
-
-    Box(
-        modifier = modifier
-            .heightIn(min = GoatTokens.MinTouchTarget)
-            .semantics(mergeDescendants = true) {
-                contentDescription = "$label $count"
-                this.selected = selected
-            }
-            .clickable(role = Role.Button, onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Surface(
-            shape = CircleShape,
-            color = container,
-            border = BorderStroke(GoatTokens.BorderWidth, border),
-        ) {
-            Row(
+    GoatPillChip(selected, onClick, modifier, accessibilityLabel = "$label $count") { colors ->
+        if (showAttentionDot) {
+            Box(
                 modifier = Modifier
-                    .heightIn(min = 38.dp)
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                if (showAttentionDot) {
-                    Box(
-                        modifier = Modifier
-                            .size(6.dp)
-                            .clip(CircleShape)
-                            .background(dotColor),
-                    )
-                }
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelLarge.copy(
-                        fontSize = 13.sp,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                    ),
-                    color = labelColor,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = count.toString(),
-                    style = GoatTokens.TabularNumericStyle.copy(fontSize = 12.sp),
-                    color = countColor,
-                    maxLines = 1,
-                )
-            }
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(colors.attention),
+            )
         }
+        GoatPillLabel(label, colors.content)
+        GoatPillCount(count.toString(), colors.muted)
     }
 }
 

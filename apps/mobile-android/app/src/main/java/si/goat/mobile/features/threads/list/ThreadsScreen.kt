@@ -481,7 +481,9 @@ fun ThreadsScreen(
                     onRefresh = onPullRefresh,
                     scrollToTopNonce = scrollToTopNonce,
                     modifier = Modifier.weight(1f),
+                    close = rememberTerminalCloseActions(coreClient, activeViewModel.terminalCloser, state.terminalRoster),
                 )
+                TerminalCloseQuestions(activeViewModel.terminalCloser, state.connectedTerminalMachines)
             } else if (state.isProjectingInitial && state.listItems.isEmpty()) {
                 Box(
                     modifier = Modifier

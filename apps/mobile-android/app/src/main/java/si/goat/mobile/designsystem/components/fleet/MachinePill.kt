@@ -1,12 +1,9 @@
 package si.goat.mobile.designsystem.components.fleet
 
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.border
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Laptop
@@ -28,6 +25,10 @@ import androidx.compose.ui.unit.dp
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.R
+import si.goat.mobile.designsystem.components.GoatPillChip
+import si.goat.mobile.designsystem.components.GoatPillCount
+import si.goat.mobile.designsystem.components.GoatPillIcon
+import si.goat.mobile.designsystem.components.GoatPillLabel
 import si.goat.mobile.core.transport.FleetPillDot
 import si.goat.mobile.core.transport.fleetPillPresentation
 
@@ -40,11 +41,19 @@ fun MachinePill(machineName: String?, onlineCount: Int, totalCount: Int, needsYo
     val label = if (totalCount == 0) stringResource(R.string.fleet_pair) else machineName ?: stringResource(R.string.fleet_all_machines)
     val description = if (totalCount == 0) label else stringResource(R.string.fleet_pill_a11y, label, onlineCount, totalCount)
     val dot = when (presentation.dot) { FleetPillDot.MUTED -> colors.foregroundMuted; FleetPillDot.ATTENTION -> colors.attention; FleetPillDot.ONLINE -> colors.statusOnline }
-    val shape = if (compact) RoundedCornerShape(16.dp) else CircleShape
-    Row(Modifier.widthIn(max = if (compact) 240.dp else androidx.compose.ui.unit.Dp.Unspecified)
-        .heightIn(min = GoatTokens.MinTouchTarget).clip(shape)
-        .background(if (active) colors.primary else if (compact) colors.card else colors.groupedCard)
-        .then(if (compact && !active) Modifier.border(BorderStroke(GoatTokens.BorderWidth, colors.border), shape) else Modifier)
+    if (compact) {
+        // The chip of a filter strip is as tall as its neighbours. The Bots header keeps the taller pill below.
+        GoatPillChip(selected = active, onClick = onClick, modifier = Modifier.widthIn(max = 260.dp), accessibilityLabel = description) { parts ->
+            Box(Modifier.size(8.dp).clip(CircleShape).background(dot))
+            GoatPillIcon(if (presentation.serverIcon) Icons.Outlined.Storage else Icons.Outlined.Laptop, parts.muted)
+            GoatPillLabel(label, parts.content, Modifier.weight(1f, false))
+            if (totalCount > 0) GoatPillCount("· $onlineCount/$totalCount", parts.content)
+            if (onClick != null) GoatPillIcon(Icons.Outlined.ExpandMore, parts.muted)
+        }
+        return
+    }
+    Row(Modifier.heightIn(min = GoatTokens.MinTouchTarget).clip(CircleShape)
+        .background(if (active) colors.primary else colors.groupedCard)
         .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
         .semantics(mergeDescendants = true) { contentDescription = description; selected = active }
         .padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically,
