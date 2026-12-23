@@ -257,10 +257,11 @@ it("B021/B061: background_agent_tab_holds_rendering_active_and_main_window_throt
   bgThrottling.attachWindow(fakeMainWindow);
 
   const guest = makeListenedWebContents(888);
+  let guestThrottled = true;
   let debuggerAttached = false;
   Object.assign(guest.webContents, {
     hostWebContents: fakeMainWindow.webContents,
-    setBackgroundThrottling: () => {},
+    setBackgroundThrottling: (allowed: boolean) => { guestThrottled = allowed; },
     isCurrentlyAudible: () => false,
     isLoadingMainFrame: () => false,
     getURL: () => "https://example.com/",
@@ -325,6 +326,14 @@ it("B021/B061: background_agent_tab_holds_rendering_active_and_main_window_throt
   kit.clock.advance(2_100);
   await flush();
   assert.equal(observedAgentActive.at(-1), false, "agentActive drops to false after bounded post-step grace expires");
+
+  // The agent left the tab: its parked page may be throttled, whatever its thread does, until the next step.
+  assert.equal(guestThrottled, false);
+  kit.clock.advance(90_000);
+  assert.equal(guestThrottled, true, "a tab without a step for the idle time no longer draws off screen");
+  const next = await port.cdp(ref);
+  assert.equal(guestThrottled, false, "the next step finds the page at full speed");
+  if (!("kind" in next)) next.end();
 
   await manager.destroy();
 });
