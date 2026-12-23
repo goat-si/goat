@@ -55,6 +55,9 @@ import si.goat.mobile.core.transport.InMemoryFleetKeyValueStore
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
+import si.goat.mobile.features.bots.chat.GoatBotApprovalKind
+import si.goat.mobile.features.bots.chat.GoatBotApprovalOptions
+import si.goat.mobile.features.bots.chat.GoatBotApprovalRequest
 import si.goat.mobile.features.bots.chat.GoatBotChatScreen
 import si.goat.mobile.features.bots.chat.GoatBotFullService
 import si.goat.mobile.features.bots.chat.GoatBotFullSnapshot
@@ -62,11 +65,14 @@ import si.goat.mobile.features.bots.chat.GoatBotFullViewModel
 import si.goat.mobile.features.bots.chat.GoatBotUserText
 import si.goat.mobile.features.bots.chat.GoatBotWorkKind
 import si.goat.mobile.features.bots.chat.GoatBotWorkSection
-import si.goat.mobile.features.bots.forgeLinkRoute
 import si.goat.mobile.features.bots.chat.goatBotRichContentScope
+import si.goat.mobile.features.bots.forgeLinkRoute
 import si.goat.mobile.features.bots.proactive.BotBriefingHiddenItems
 import si.goat.mobile.features.bots.tab.BotsScreen
 import si.goat.mobile.features.bots.tab.BotsTabState
+import si.goat.mobile.features.inbox.InboxQueueItem
+import si.goat.mobile.features.inbox.InboxQueueKind
+import si.goat.mobile.features.inbox.inboxFocusApprovalOptions
 import si.goat.mobile.features.library.projects.ApprovalCodec
 import si.goat.mobile.features.settings.LiveSettingsSuiteRuntimeBindings
 import si.goat.mobile.features.settings.M4CResult
@@ -471,6 +477,102 @@ class Beta25BotsConnectorsInboxTest {
         assertEquals("Stalled", opened(live.chat()).workTasks.single().statusLabel)
     }
 
+    // ---- D2-NEW-19 and D2-NEW-20: requests the bot waits on are answered in its chat ----
+
+    @Test
+    fun d2new19_aSecretIsGivenInTheChat() = runTest {
+        val live = attachLive()
+        live.emitBot()
+        val ui = renderChat(live)
+        live.emitRequests(request("s1", "secret", "Stripe key") { put("secret", JSONObject().put("kind", "secret")) })
+        ui.await("the secret request") { ui.has("Stripe key") }
+        ui.type("Stripe key", "sk_test_1")
+        ui.click("Save securely")
+        val sent = live.sent("answer_secret_request").single()
+        assertEquals("thr-main" to "req-s1", sent.getString("threadId") to sent.getString("requestId"))
+        assertEquals("sk_test_1", sent.getJSONObject("answer").getString("secret"))
+    }
+
+    @Test
+    fun d2new19_aResendAsksBeforeItRunsAgain() = runTest {
+        val live = attachLive()
+        live.emitBot()
+        val ui = renderChat(live)
+        live.emitRequests(request("r1", "resend", "Send the message again?"))
+        ui.await("the resend request") { ui.has("Send the message again?") }
+        ui.click("Drop")
+        ui.click("Submit decision")
+        assertEquals("dropped", live.sent("resolve_request").single().getString("outcome"))
+    }
+
+    @Test
+    fun d2new19_aHandoffIsOpenedBeforeItCanBeFinished() = runTest {
+        val live = attachLive()
+        live.emitBot()
+        val ui = renderChat(live)
+        live.emitRequests(request("h1", "handoff", "Solve the captcha"))
+        ui.await("the handoff") { ui.has("Solve the captcha") }
+        assertFalse("Not finished before it was opened", ui.has("completed this step"))
+        assertTrue(live.sent("resolve_request").isEmpty())
+    }
+
+    @Test
+    fun d2new20_everyQuestionOfARequestIsAnsweredAtOnce() = runTest {
+        val live = attachLive()
+        live.emitBot()
+        val ui = renderChat(live)
+        live.emitRequests(questions())
+        ui.await("both questions") { ui.has("Which region?") && ui.has("Which days?") }
+        ui.click("Europe")
+        ui.click("Monday")
+        ui.click("Friday")
+        ui.click("Submit answers")
+        val answers = live.sent("resolve_request").single().getJSONObject("answers")
+        assertEquals("eu", answers.getString("region"))
+        assertEquals("[\"mon\",\"fri\"]", answers.getJSONArray("days").toString())
+    }
+
+    @Test
+    fun d2new20_aQuestionCanBeDismissedAndShowsOnlyOnce() = runTest {
+        val live = attachLive()
+        live.emitBot()
+        val ui = renderChat(live)
+        live.emitQuestionLine("thr-main", 9, "req-q1", "Which region?", "Europe")
+        live.emitRequests(questions())
+        ui.await("the questions") { ui.has("Which days?") }
+        assertEquals("One control for one answer", 1, ui.enabledCount("Europe"))
+        ui.click("Dismiss without answering")
+        assertEquals("cancel", live.sent("resolve_request").single().getString("outcome"))
+    }
+
+    @Test
+    fun d2new19_requestsOfOtherThreadsStayInTheInbox() = runTest {
+        val live = attachLive()
+        live.emitBot()
+        val ui = renderChat(live)
+        live.emitRequests(request("s1", "secret", "Somebody else's key", "thr-other"), request("r1", "resend", "Mine"))
+        ui.await("the bot's own request") { ui.has("Mine") }
+        assertFalse(ui.has("Somebody else's key"))
+    }
+
+    // ---- GP-11: a session grant for Computer Use ----
+
+    @Test
+    fun gp11_computerUseOffersTheSessionInTheBotChatAndInTheInbox() {
+        fun chat(id: String, detail: String) =
+            GoatBotApprovalOptions.fallback(GoatBotApprovalRequest(id, GoatBotApprovalKind.COMPUTER_USE, "Computer use: Safari", detail)).map { it.id to it.label }
+        fun inbox(id: String, detail: String) = inboxFocusApprovalOptions(
+            InboxQueueItem("i", InboxQueueKind.APPROVAL, ENV, "Mac", "T", "T", requestId = id, detail = detail, approvalAppName = "Computer use: Safari"),
+        ).map { it.decision to it.label }
+        val session = listOf("accept" to "Allow once", "acceptForSession" to "Always allow this session", "decline" to "Decline")
+        val once = listOf("accept" to "Allow once", "decline" to "Decline")
+        assertEquals(session, chat("cua_1", "Click the button"))
+        assertEquals(session, inbox("cua_1", "Click the button"))
+        assertEquals("A single call has no session", once, chat("cua_2", "This exact single call only"))
+        assertEquals(once, inbox("cua_2", "This exact single call only"))
+        assertEquals("Resume", chat("cua_3", "Paused, you used the screen").first().second)
+    }
+
     // ---- BO-14: bot search ----
 
     @Test
@@ -500,6 +602,19 @@ class Beta25BotsConnectorsInboxTest {
     }
 
     // ---- Harness ----
+
+    private fun request(id: String, kind: String, title: String, thread: String = "thr-main", change: JSONObject.() -> Unit = {}) = JSONObject().put("id", id)
+        .put("source", "pending_request").put("kind", kind).put("title", title).put("status", "open")
+        .put("createdAt", "2026-12-23T08:00:00Z").put("updatedAt", "2026-12-23T08:00:00Z")
+        .put("pending", JSONObject().put("threadId", thread).put("requestId", "req-$id")).apply(change)
+
+    private fun questions(): JSONObject {
+        fun option(value: String, label: String) = JSONObject().put("value", value).put("label", label)
+        val region = JSONObject().put("id", "region").put("question", "Which region?").put("options", JSONArray().put(option("eu", "Europe")).put(option("us", "America")))
+        val days = JSONObject().put("id", "days").put("question", "Which days?").put("multiSelect", true)
+            .put("options", JSONArray().put(option("mon", "Monday")).put(option("fri", "Friday")))
+        return request("q1", "question", "Two questions") { getJSONObject("pending").put("questions", JSONArray().put(region).put(days)) }
+    }
 
     private fun workRow(threadId: String, title: String, state: String) = JSONObject().put("workKey", title.lowercase()).put("threadId", threadId)
         .put("title", title).put("state", state).put("since", "2026-12-23T08:00:00Z")
@@ -644,6 +759,15 @@ class Beta25BotsConnectorsInboxTest {
 
         fun emitCards(vararg cards: JSONObject) =
             emit(JSONObject().put("type", "cards_changed").put("subId", "sub-cards").put("cards", JSONArray(cards.toList())).toString())
+
+        fun emitRequests(vararg items: JSONObject) =
+            emit(JSONObject().put("type", "inbox").put("subId", "sub-inbox").put("items", JSONArray(items.toList())).toString())
+
+        fun emitQuestionLine(threadId: String, seq: Long, requestId: String, text: String, option: String) {
+            val line = JSONObject().put("seq", seq).put("type", "request.opened").put("at", "2026-12-23T08:00:00Z").put("requestId", requestId)
+                .put("kind", "question").put("summary", text).put("options", JSONArray().put(JSONObject().put("id", "eu").put("label", option)))
+            emit(JSONObject().put("type", "thread_event_batch").put("threadId", threadId).put("lines", JSONArray().put(line)).toString())
+        }
 
         fun emitLines(threadId: String, vararg seqs: Long) {
             val lines = seqs.joinToString(",") { seq ->

@@ -3,6 +3,7 @@ package si.goat.mobile.features.bots.chat
 import androidx.compose.runtime.Composable
 import si.goat.mobile.features.threads.detail.ThreadFeedRow
 import si.goat.mobile.features.threads.detail.ThreadHtmlRenderRetainedCard
+import si.goat.mobile.features.bots.work.LocalBotChatRequests
 
 @Composable
 internal fun GoatBotEntryBody(
@@ -67,7 +68,9 @@ internal fun GoatBotEntryBody(
                     onActionError = onActionError,
                 )
             }
-            if (entry.options.isNotEmpty()) {
+            // An open request is answered in the dock, with all its questions. Its card stays once it is answered.
+            val docked = entry.isQuestionOpen && LocalBotChatRequests.current.any { it.requestId == entry.askId }
+            if (entry.options.isNotEmpty() && !docked) {
                 GoatBotQuestionCard(
                     entry = entry,
                     canAnswer = canAnswer && entry.id !in state.answeringMessageIds,

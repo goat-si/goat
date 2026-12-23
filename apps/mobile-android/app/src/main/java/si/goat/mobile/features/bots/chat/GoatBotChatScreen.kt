@@ -88,6 +88,8 @@ import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.bots.ProvideBotLinks
+import si.goat.mobile.features.bots.work.BotRequestDock
+import si.goat.mobile.features.bots.work.ProvideBotChatRequests
 
 /**
  * GOAT Bot chat screen (`apps/mobile/src/features/goat-bot/GoatBotScreen.tsx:949-1370`).
@@ -147,7 +149,7 @@ fun GoatBotChatScreen(
     }
     val wrappedBody: @Composable () -> Unit = {
         if (richContentScope != null) {
-            ProvideRichContent(richContentScope) { ProvideBotLinks(viewModel, body) }
+            ProvideRichContent(richContentScope) { ProvideBotLinks(viewModel) { ProvideBotChatRequests(viewModel, body) } }
         } else {
             ProvideBotLinks(viewModel, body)
         }
@@ -436,6 +438,7 @@ private fun GoatBotChatScreenContent(
             )
         }
         BotChildApprovalsDock(snapshot, approvalAuthorizer, canOpenThread, onOpenThread)
+        BotRequestDock()
         BotStallDockHost(
             botWork,
             onOpenTask = onOpenThread?.let { open ->

@@ -52,6 +52,7 @@ import si.goat.mobile.features.threads.ProviderRequestKind
 import si.goat.mobile.features.threads.SubagentRunStatus
 import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.features.threads.ToolCallStatus
+import si.goat.mobile.features.threads.resolveApprovalPresentation
 
 internal data class BotTargetRoute(
     val transportEnvId: String?,
@@ -149,7 +150,7 @@ internal object LiveGoatBotFullSupport {
             appName = payload.title,
             detail = payload.command.ifBlank { payload.riskLabel },
             reason = payload.reason.orEmpty(),
-            options = approvalChoices(payload.request?.options),
+            options = approvalChoices(payload.request?.let(::offeredOptions)),
             requiresBiometric = true,
         )
     }
@@ -170,6 +171,10 @@ internal object LiveGoatBotFullSupport {
         return mapPendingApproval(pending)
     }
 
+    /** The host's own answers, or for an app the bot wants to control those the thread's card offers (GP-11). */
+    private fun offeredOptions(pending: PendingApproval): List<ProviderApprovalOption>? =
+        pending.options ?: pending.takeIf { it.computerUseApp != null }?.let { resolveApprovalPresentation(it).options }
+
     private fun mapPendingApproval(pending: PendingApproval): GoatBotApprovalRequest {
         val mappedKind = when (pending.kind) {
             ProviderRequestKind.COMMAND -> GoatBotApprovalKind.COMMAND
@@ -188,7 +193,7 @@ internal object LiveGoatBotFullSupport {
             appName = pending.appName?.takeIf { it.isNotBlank() } ?: summary,
             detail = summary,
             reason = pending.reason.orEmpty(),
-            options = approvalChoices(pending.options),
+            options = approvalChoices(offeredOptions(pending)),
             requiresBiometric = true,
         )
     }

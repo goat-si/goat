@@ -247,7 +247,10 @@ class InboxQueueActionsTest {
         assertEquals("Sign-in required" to "Sign in", inboxFocusApprovalHeading(approval.copy(approvalAppName = "Sign in")))
         assertEquals(listOf("Resume", "Keep paused"), inboxFocusApprovalOptions(approval.copy(approvalAppName = "Computer use paused")).map { it.label })
         assertEquals(listOf("Check again", "Not now"), inboxFocusApprovalOptions(approval.copy(approvalAppName = "Computer use permission")).map { it.label })
-        assertEquals(listOf("Allow once", "Decline"), inboxFocusApprovalOptions(approval.copy(approvalAppName = "Computer use: Browser")).map { it.label })
+        assertEquals(listOf("Allow once", "Always allow this session", "Decline"),
+            inboxFocusApprovalOptions(approval.copy(approvalAppName = "Computer use: Browser")).map { it.label })
+        assertEquals(listOf("Allow once", "Decline"),
+            inboxFocusApprovalOptions(approval.copy(approvalAppName = "Computer use: Browser", detail = "This exact single call only")).map { it.label })
         assertEquals(listOf("Provider choice"), inboxFocusApprovalOptions(approval.copy(
             approvalOptions = listOf(InboxApprovalOption("accept", "Provider choice")))).map { it.label })
     }
