@@ -1,5 +1,5 @@
 import { EnvironmentId } from "@goat2/contracts";
-import { describe, expect, it } from "@effect/vitest";
+import { describe, expect, it } from "vitest";
 
 import { resolveEnvironmentLoopbackUrl } from "./environmentLoopbackUrl.ts";
 import {
