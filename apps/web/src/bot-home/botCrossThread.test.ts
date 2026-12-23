@@ -7,6 +7,7 @@ import { publishCardRevision } from "../host/cardRevisions.ts";
 import { item, line } from "../host/fakeHost.ts";
 import type { LogLine } from "../host/wire.ts";
 import { projectGoat2Thread } from "../timeline/projectThread.ts";
+import { computeStableMessagesTimelineRows } from "../timeline/messages-timeline/rowStability.ts";
 import { findableItems } from "../timeline/findableItems.ts";
 import { botChatRows } from "./botChatRows.ts";
 
@@ -149,3 +150,22 @@ describe("what find and late cards see", () => {
   });
 });
 
+
+it("shows the current group after each new message and each time find opens or closes", () => {
+  const isPeer = () => true;
+  const update = (id: string) => ({ kind: "message", id, message: { id, role: "user", text: id, createdBy: "agent", creationSource: "mcp", senderThreadId: "t-ops" } });
+  const [a, b, c] = [update("a"), update("b"), update("c")];
+  let state = { byId: new Map(), result: [] } as unknown as Parameters<typeof computeStableMessagesTimelineRows>[1];
+  const step = (rows: ReturnType<typeof update>[], group = true) => {
+    state = computeStableMessagesTimelineRows(botChatRows(rows, isPeer, group) as never, state);
+    return state.result.map((row) => [row.id, ...((row as { agentUpdates?: { id?: string }[] }).agentUpdates ?? []).map((message) => message.id)].join("+"));
+  };
+  expect(step([a])).toEqual(["a"]);
+  expect(step([a, b])).toEqual(["a+b"]);
+  const held = state.result[0];
+  expect(step([a, b])).toEqual(["a+b"]);
+  expect(state.result[0]).toBe(held);
+  expect(step([a, b, c])).toEqual(["a+b+c"]);
+  expect(step([a, b, c], false)).toEqual(["a", "b", "c"]);
+  expect(step([a, b, c])).toEqual(["a+b+c"]);
+});

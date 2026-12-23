@@ -67,7 +67,10 @@ async function open(options: { kind: "bot" | "user"; lines: LogLine[]; theme?: "
   const threadSub = threadSubId(transport);
   for (const entry of options.lines) transport.emit({ type: "thread_event", subId: threadSub, threadId: card.id, line: { ...entry, seq: entry.seq + 1 } });
   transport.emit({ type: "thread_caught_up", subId: threadSub, threadId: card.id, cursor: { epoch: "e1", seq: options.lines.length + 1 } });
-  return { transport, client, host: () => mounted.host, remount: () => { mounted.unmount(); mounted = mount(); } };
+  const later = (...lines: LogLine[]) => {
+    for (const entry of lines) transport.emit({ type: "thread_event", subId: threadSub, threadId: card.id, line: { ...entry, seq: entry.seq + 1 } });
+  };
+  return { transport, client, later, host: () => mounted.host, remount: () => { mounted.unmount(); mounted = mount(); } };
 }
 
 /** The app's own frame, once nothing on the page is still fading in. */
@@ -261,3 +264,16 @@ it("leaves this bot's open approval alone when the message goes to another bot",
   expect((transport.sent as Sent[]).filter((frame) => frame.type === "resolve_request")).toEqual([]);
 });
 
+
+it("adds an update that arrives after the first one is on screen", async () => {
+  const { later } = await open({ kind: "bot", lines: CHAT_LINES.slice(0, 7) });
+  await expect.poll(() => rows()[0]?.textContent).toContain("Staging deploy started");
+  expect(rows()[0]!.textContent).not.toContain("updates");
+  later(...CHAT_LINES.slice(7, 10));
+  await expect.poll(() => rows()[0]?.textContent).toContain("2 updates");
+  expect(rows()).toHaveLength(1);
+  expect(rows()[0]!.textContent).toContain("Staging is up");
+  later(agentSend(11, "i5", "t-ops", "Smoke tests pass"), started(12, "i5"), finished(13, "i5"));
+  await expect.poll(() => rows()[0]?.textContent).toContain("3 updates");
+  expect(rows()[0]!.textContent).toContain("Smoke tests pass");
+});
