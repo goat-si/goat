@@ -136,7 +136,7 @@ fun deriveRunFolds(
         fun isCoveredThreadCreatedOnly(entry: ThreadFeedGroupedEntry): Boolean {
             val acts = entry.group?.activities ?: return false
             return acts.isNotEmpty() && acts.all {
-                it.kind == ThreadFeedItemKind.THREAD_CREATED && it.threadCardTargets.isNotEmpty()
+                it.kind == ThreadFeedItemKind.THREAD_CREATED && it.crossThreadCall != null
             }
         }
         fun hidesWork(segment: List<ThreadFeedGroupedEntry>) =

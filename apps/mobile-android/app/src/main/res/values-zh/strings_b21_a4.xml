@@ -35,7 +35,6 @@
     <string name="settings_cua_status_unavailable">不可用</string>
     <string name="settings_cua_status_unknown">未检查</string>
     <!-- About -->
-    <string name="settings_about_beta_builds">查看测试版</string>
     <!-- Project overview > details -->
     <string name="settings_project_loading">正在加载项目详情…</string>
     <string name="settings_project_unavailable">无法从 %1$s 加载项目详情。</string>

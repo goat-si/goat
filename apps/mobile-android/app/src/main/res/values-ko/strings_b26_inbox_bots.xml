@@ -2,6 +2,7 @@
 <resources>
     <string name="b26_inbox_loading">%1$s에서 요청을 불러오는 중…</string>
     <string name="b26_inbox_failed">%1$s에서 요청을 불러오지 못했어요.</string>
+    <string name="b28_inbox_closed">이 요청은 이미 닫혔어요.</string>
     <string name="b26_inbox_owner_only">%1$s의 GOAT에서 답변해 주세요.</string>
     <string name="b26_inbox_open_thread">여기에서는 이 요청에 답변할 수 없어요. 스레드를 열어 계속하세요.</string>
     <string name="b26_work_count">작업 %1$d개</string>

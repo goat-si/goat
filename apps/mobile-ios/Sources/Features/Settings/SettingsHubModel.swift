@@ -138,7 +138,7 @@ public enum SettingsHubModel {
             SettingsHubSection(id: "interface", title: localized(.settingsInterface), rows: interface),
             SettingsHubSection(id: "automations", title: copy(en: "Automations", ko: "자동화"), rows: automations),
             SettingsHubSection(id: "projects", title: copy(en: "Projects & threads", ko: "프로젝트 및 스레드"), rows: projects),
-            SettingsHubSection(id: "app", title: copy(en: "App", ko: "앱"), rows: [page(.settingsAbout, "info.circle", copy(en: "About GOAT 2", ko: "GOAT 2 정보"))]),
+            SettingsHubSection(id: "app", title: copy(en: "App", ko: "앱"), rows: [page(.settingsAbout, "info.circle", copy(en: "About GOAT2", ko: "GOAT2 정보"))]),
         ]
     }
 

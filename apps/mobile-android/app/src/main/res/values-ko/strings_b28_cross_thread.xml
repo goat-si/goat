@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b28_bot_address_ambiguous">%1$s 이름의 봇이 여러 개예요. @를 입력하고 목록에서 골라 주세요</string>
+</resources>

@@ -289,9 +289,14 @@ final class LiveTF4iOSInboxDevApnsTests: XCTestCase {
         XCTAssertEqual(resolveMachine?["nodeId"] as? String, "node-peer-macmini")
         XCTAssertEqual(resolveMachine?["name"] as? String, "Mac Mini")
 
-        // 2. Remote answer_secret_request (save_login + decline)
+        // 2. Remote answer_secret_request (save_login + decline). A list never says what a secret asks for, so its thread is read first.
+        do {
+            try await client.answerSecretRequest(decisionID: "pending:thr-remote:req-secret-1", submission: InboxSecretSubmission(declined: true))
+            XCTFail("the request was not read from its thread")
+        } catch {}
+        client.frames.recordThreadRequestTarget(requestID: "req-secret-1", environmentID: "env-hub", threadID: "thr-remote")
         try await client.answerSecretRequest(
-            decisionID: "pending:thr-remote:req-secret-1",
+            decisionID: "req-secret-1",
             submission: InboxSecretSubmission(username: "alice", password: "s3cret-value", authenticatorKey: "JBSWY3DPEHPK3PXP")
         )
         let secretRPC = try XCTUnwrap(bridge.recordedRPCs.last(where: { $0.method == "answer_secret_request" }))
@@ -303,7 +308,7 @@ final class LiveTF4iOSInboxDevApnsTests: XCTestCase {
         XCTAssertEqual(answerObj["authenticatorSetupKey"] as? String, "JBSWY3DPEHPK3PXP")
 
         try await client.answerSecretRequest(
-            decisionID: "pending:thr-remote:req-secret-1",
+            decisionID: "req-secret-1",
             submission: InboxSecretSubmission(declined: true)
         )
         let declinedSecretRPC = try XCTUnwrap(bridge.recordedRPCs.last(where: { $0.method == "answer_secret_request" }))

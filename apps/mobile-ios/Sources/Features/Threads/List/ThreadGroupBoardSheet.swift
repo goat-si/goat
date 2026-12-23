@@ -14,7 +14,7 @@ struct ThreadGroupBoardSheet: View {
 
     private var store: ThreadGroupsStore { viewModel.threadGroups }
     private var language: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
-    private func text(_ english: String, _ korean: String) -> String { ThreadOrganizeCopy.text(english, korean, language) }
+    private func text(_ english: GoatL10nSourceText, _ korean: String) -> String { ThreadOrganizeCopy.text(english, korean, language) }
 
     var body: some View {
         let current = store.groupsByEnvironment[group.environmentID]?.first { $0.groupID == group.groupID }

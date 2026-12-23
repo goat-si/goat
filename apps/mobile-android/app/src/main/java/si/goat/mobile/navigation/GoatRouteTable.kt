@@ -109,7 +109,7 @@ val GoatRouteName.title: String?
         GoatRouteName.SettingsEnvironmentMaintenance -> "Maintenance"
         GoatRouteName.SettingsNotifications -> "Notifications"
         GoatRouteName.SettingsThreads -> "Thread behavior"
-        GoatRouteName.SettingsAbout -> "About GOAT 2"
+        GoatRouteName.SettingsAbout -> "About GOAT2"
         GoatRouteName.SettingsEnvironmentNew -> "Add Environment"
         GoatRouteName.SettingsArchive -> "Archived threads"
         GoatRouteName.SettingsNavigation -> "Navigation tabs"

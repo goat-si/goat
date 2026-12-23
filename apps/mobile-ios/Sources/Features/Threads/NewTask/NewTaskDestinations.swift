@@ -14,6 +14,15 @@ final class NewTaskDraftModelCache {
         self.flow = flow
     }
 
+    /// A started task opens as an existing thread, under the ID the thread list gives it. That ID names the computer: the
+    /// header, Board and history get nothing else, and would ask whichever computer is the active one.
+    func openThreads(on client: any GoatCoreClientProtocol, with open: @escaping @MainActor (GoatRoute) -> Void) {
+        onOpenThread = { ref in
+            let threadID = ThreadChromeDestinations.resolvedClientThreadID(ref: ref, client: client)
+            open(.thread(.existing(GoatThreadRef(environmentId: ref.environmentId, threadId: threadID))))
+        }
+    }
+
     /// Makes the route's draft the active one and returns its view model. A new draft opened without a machine
     /// and project takes the New thread destination (RN `use-initial-new-task-project.ts`), and a `prompt` param
     /// (Work on PR, links) becomes its text; a draft seen before keeps what the person typed.
@@ -173,7 +182,7 @@ public enum NewTaskDestinations {
             }
         }
         let goBack: @MainActor () -> Void = { [weak navigator] in navigator?.goBack() }
-        models.onOpenThread = { ref in open(.thread(.existing(ref))) }
+        models.openThreads(on: client, with: open)
         models.initialDestination = { [weak workspace, weak flow] in
             guard let workspace, let flow else { return .newTaskProject(defaultMachine: true) }
             return destination(workspace: workspace, flow: flow, preferences: preferences, listPreferences: listPreferences())

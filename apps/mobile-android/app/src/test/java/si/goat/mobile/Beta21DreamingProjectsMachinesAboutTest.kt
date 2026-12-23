@@ -67,7 +67,7 @@ import si.goat.mobile.preview.PreviewGoatCoreClient
 
 /**
  * Beta .21 lane A4: Dreaming provider access (P1-68), project actions, folder, icon and members (P1-72, P2-47),
- * computer use readiness on a machine (P2-80) and the beta builds row (P2-82).
+ * and computer use readiness on a machine (P2-80).
  */
 @OptIn(ExperimentalCoroutinesApi::class, ExperimentalComposeUiApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -727,25 +727,6 @@ class Beta21DreamingProjectsMachinesAboutTest {
         ui.await("the machine page") { ui.has("Host controls") }
         assertFalse(ui.has("Refresh computer use readiness"))
         assertTrue(rpc.calls.none { it.second == "computer_use_permissions" })
-    }
-
-    // ---- P2-82: beta builds ----
-
-    @Test
-    fun p282_onlyTheProductionAppOpensTheBetaPage() {
-        val snapshot = (runBlocking { PreviewGoatCoreClient().settingsSuite.loadSnapshot() } as M4CResult.Success).value
-        fun row(applicationId: String) = about(snapshot, applicationId).sections.flatMap { it.controls }
-            .filterIsInstance<SettingsControl.Action>().firstOrNull { it.label == "Check beta builds" }
-        listOf("si.goat.goat2.native", "si.goat.goat2.mobile.dev", "si.goat.mobile").forEach { assertNull(it, row(it)) }
-
-        val opened = mutableListOf<SettingsTarget>()
-        val beta = row("si.goat.goat2.mobile")!!
-        Locale.setDefault(Locale.KOREA)
-        RuntimeEnvironment.setQualifiers("+ko")
-        val viewModel = SettingsSuiteViewModel(PreviewGoatCoreClient().settingsSuite)
-        val ui = render { SettingsControlRowBridge(beta, "App", viewModel, SettingsActions({ true }, opened::add, {})) }
-        ui.click("베타 빌드 확인")
-        assertEquals(listOf<SettingsTarget>(SettingsTarget.Url("https://appdistribution.firebase.dev/i/b6f930a2e01c9f53")), opened)
     }
 
     private companion object {

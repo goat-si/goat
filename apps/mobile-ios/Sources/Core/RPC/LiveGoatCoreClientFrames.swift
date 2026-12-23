@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(GoatClientCore)
+import GoatClientCore
+#endif
 
 /// Host-authoritative metadata retained per `InboxDecisionItem.id` from `HostFrame::Inbox` so
 /// Path 5 (`resolveDecision` / `answerDecision`) dispatches exact `ClientFrame::ResolveRequest`
@@ -14,15 +17,6 @@ struct InboxResolutionMeta: Sendable {
         guard let nodeID = remoteMachineNodeID?.trimmingCharacters(in: .whitespacesAndNewlines), !nodeID.isEmpty else { return nil }
         let name = remoteMachineName?.trimmingCharacters(in: .whitespacesAndNewlines)
         return ["nodeId": nodeID, "name": (name?.isEmpty == false ? name! : nodeID)]
-    }
-
-    /// The same request with its answer sent through the computer of `other`.
-    func carried(by other: InboxResolutionMeta) -> InboxResolutionMeta {
-        InboxResolutionMeta(
-            itemID: other.itemID, environmentID: other.environmentID, threadID: threadID, requestID: requestID, source: source,
-            requestKind: requestKind, firstQuestionID: firstQuestionID, options: options, remoteMachineNodeID: other.remoteMachineNodeID,
-            remoteMachineName: other.remoteMachineName, secretRequestKind: secretRequestKind
-        )
     }
 }
 
@@ -90,11 +84,13 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
     )?
     var projectsByEnv: [String: [String: LiveProjectRecord]] = [:]
     var inboxByEnv: [String: [InboxDecisionItem]] = [:]
-    /// What an answer needs, by item id or request id and then by the computer that lists it. A hub and the computer that asks
-    /// can both list one request.
-    var inboxMetaByID: [String: [String: InboxResolutionMeta]] = [:]
-    /// The computers by their last `inbox` list, the newest last.
-    var inboxListOrder: [String] = []
+    /// By computer, then item id. A row of the fleet names both.
+    var inboxMetasByEnv: [String: [String: InboxResolutionMeta]] = [:]
+    /// The node ids that hubs list other computers by.
+    var inboxHubNodeIDs: Set<String> = []
+    let inboxFleet = InboxFleetHandle()
+    /// The paired computers, from the client.
+    var inboxComputers: (@Sendable () -> [InboxPairedComputer])?
     private var threadRequestTargetsByID: [String: (environmentID: String, threadID: String)] = [:]
     private var threadRequestTargetOrder: [String] = []
     private static let maxThreadRequestTargets = 512
@@ -601,24 +597,6 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
         }
     }
 
-    func liveInboxItems(environmentID: String? = nil) -> [InboxDecisionItem] {
-        lock.withLock {
-            if let environmentID { return inboxByEnv[environmentID] ?? [] }
-            var chosen: [String: (item: InboxDecisionItem, isDirect: Bool)] = [:], order: [String] = []
-            for transportEnv in inboxByEnv.keys.sorted() {
-                for item in inboxByEnv[transportEnv] ?? [] {
-                    let isDirect = (item.machineID == transportEnv)
-                    if let existing = chosen[item.id] {
-                        if isDirect && !existing.isDirect { chosen[item.id] = (item, isDirect) }
-                    } else {
-                        order.append(item.id); chosen[item.id] = (item, isDirect)
-                    }
-                }
-            }
-            return order.compactMap { chosen[$0]?.item }
-        }
-    }
-
     func clearEnvironment(_ environmentID: String) {
         let survivingLifecycles: [(scopedID: String, record: LiveThreadCardLifecycleRecord)] = lock.withLock {
             let removedKeys = Array((lifecyclesByTransportAndScoped.removeValue(forKey: environmentID) ?? [:]).keys)
@@ -637,7 +615,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
             parsedBotProfilesByEnv.removeValue(forKey: environmentID)
             parsedBotBundlesByKey.removeValue(forKey: "env:\(environmentID)")
             parsedBotBundlesByKey.removeValue(forKey: "hub:\(environmentID)")
-            replaceInboxMetasLocked([], environmentID: environmentID)
+            inboxMetasByEnv.removeValue(forKey: environmentID)
             threadRequestTargetsByID = threadRequestTargetsByID.filter { $0.value.environmentID != environmentID }
             threadRequestTargetOrder.removeAll { threadRequestTargetsByID[$0] == nil }
             threadUsageByEnvAndThread.removeValue(forKey: environmentID)
@@ -667,6 +645,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
             bufferedTemporaryWebSessionAlerts.removeAll { $0.environmentID == environmentID }
             return removedKeys.compactMap { scoped in winningLifecycleLocked(forScopedID: scoped).map { (scoped, $0.record) } }
         }
+        _ = inboxFleet.removeComputer(environmentId: environmentID)
         threadList.clearEnvironment(environmentID)
         for item in survivingLifecycles { threadList.recordLifecycle(item.record, forScopedID: item.scopedID) }
         rpcSession.clearEnvironment(environmentID)

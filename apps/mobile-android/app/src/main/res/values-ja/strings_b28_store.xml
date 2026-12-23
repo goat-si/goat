@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b28_report_action">AI の回答を報告</string>
+    <string name="b28_report_body">有害、不快、または誤った回答は、お問い合わせページに記載のメールアドレスまで、回答の本文を添えてお知らせください。このチャットの内容が自動的に送信されることはありません。</string>
+    <string name="b28_report_open">お問い合わせページを開く</string>
+</resources>

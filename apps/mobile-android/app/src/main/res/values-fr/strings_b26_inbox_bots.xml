@@ -2,6 +2,7 @@
 <resources>
     <string name="b26_inbox_loading">Chargement de la demande depuis %1$s…</string>
     <string name="b26_inbox_failed">Impossible de charger la demande depuis %1$s.</string>
+    <string name="b28_inbox_closed">Cette demande n\'est plus ouverte.</string>
     <string name="b26_inbox_owner_only">Répondez dans GOAT sur %1$s.</string>
     <string name="b26_inbox_open_thread">Impossible de répondre à cette demande ici. Ouvrez son fil pour continuer.</string>
     <string name="b26_work_count">%1$d tâches</string>
