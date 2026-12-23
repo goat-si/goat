@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b28_bot_address_ambiguous">Há vários bots chamados %1$s. Escolha um na lista</string>
+</resources>
