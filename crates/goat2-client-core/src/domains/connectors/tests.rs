@@ -1010,3 +1010,69 @@ fn a_signed_out_account_does_not_replace_another_state() {
         assert_eq!(projection.connected_count, 0, "{name}");
     }
 }
+
+#[test]
+fn an_app_with_every_account_signed_out_asks_for_a_sign_in_first() {
+    let accounts = json!([{ "id": "a", "needsSignIn": true }, { "id": "b", "needsSignIn": true }]);
+    for (onboarding, health, enabled, first) in [
+        ("connected", "healthy", false, Action::Enable),
+        ("connected", "degraded", true, Action::SignIn),
+        ("needs_reconsent", "needs_reconsent", true, Action::SignIn),
+    ] {
+        for (worked_before, state, reason) in [
+            (true, State::NeedsReauth, Reason::SignedOut),
+            (false, State::NotConnected, Reason::SignInRequired),
+        ] {
+            let mut record = with(
+                connector("a", onboarding, health),
+                "accounts",
+                accounts.clone(),
+            );
+            record["enabled"] = json!(enabled);
+            if worked_before {
+                record["consentedSurfaceHash"] = json!("hash");
+            }
+            let snapshot = host(vec![entry("a")], vec![record]);
+            let projection = project(snapshot.clone(), json!({}));
+            let item = only(&projection);
+            let name = format!("{onboarding} {health} {enabled} {worked_before}");
+            assert_eq!(
+                (item.state, item.state_reason),
+                (state, Some(reason)),
+                "{name}"
+            );
+            assert!(item.needs_reauth, "{name}");
+            assert_eq!(item.allowed_actions.first(), Some(&first), "{name}");
+
+            // The account stays signed out until the host says otherwise, so the dot stays on while a person signs in.
+            let signing_in = project(
+                snapshot,
+                json!({ "localStates": { "app:a": "connecting" } }),
+            );
+            assert_eq!(only(&signing_in).state, State::Connecting, "{name}");
+            assert!(only(&signing_in).needs_reauth, "{name}");
+        }
+    }
+}
+
+#[test]
+fn a_failed_app_nobody_can_sign_in_to_does_not_ask_for_a_sign_in() {
+    let accounts = json!([{ "id": "a", "needsSignIn": false }, { "id": "b", "needsSignIn": true }]);
+    for (health, enabled) in [("degraded", true), ("healthy", false)] {
+        let mut record = with(
+            connector("a", "connected", health),
+            "accounts",
+            accounts.clone(),
+        );
+        record["enabled"] = json!(enabled);
+        let closed = with(entry("a"), "unavailableReason", json!("not_released"));
+        let projection = project(host(vec![closed], vec![record.clone()]), json!({}));
+        assert!(!only(&projection).needs_reauth, "closed {health} {enabled}");
+        record["spec"]["oauth_supported"] = json!(false);
+        let projection = project(host(vec![entry("a")], vec![record]), json!({}));
+        assert!(
+            !only(&projection).needs_reauth,
+            "no sign-in {health} {enabled}"
+        );
+    }
+}

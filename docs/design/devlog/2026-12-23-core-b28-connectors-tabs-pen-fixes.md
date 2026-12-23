@@ -52,6 +52,10 @@ The same test file had a second flake (1 of 20 runs of the whole file). The fina
   afterwards: the rule text covered states it was wrong for, the provider rule for a bot outside the map was not mentioned, and
   the route test missed a second method. Two of its P3 findings were fixed too: a call could still store a stream or room
   just after the shutdown began, and a test comment was wrong.
+- Round 2 (same reviewer, at `259df3a18a`) returned PASS for the complete diff with no P0 or P1. Its P2 was that the rule text was
+  still wrong when every account is signed out, and while the client itself runs a sign-in. The text and its tests were corrected
+  afterwards, and so was a P3 in the route test. The reviewer has not read these last changes. They touch tests, the fixture and
+  this entry only.
 
 ## Active Branches/SHAs
 
@@ -67,13 +71,14 @@ Observed on 2026-12-23 on Linux, on the final code of this branch, rebased on `7
 | Command | Result |
 |---|---|
 | New tests on the code before the fixes | 8 failed: 6 in `goat2-client-core`, 2 in `goat2-client-ffi` |
-| `cargo test -j 1 -p goat2-client-core -p goat2-client-ffi --no-fail-fast` | exit 0, 1,468 passed, 0 failed, 0 ignored |
+| `cargo test -j 1 -p goat2-client-core -p goat2-client-ffi --no-fail-fast` | exit 0, 1,470 passed, 0 failed, 0 ignored |
 | `pen_pairing_ffi` whole file, no load | 10 of 10 runs passed |
 | `pen_pairing_ffi` whole file, `RUST_TEST_THREADS=4` and a busy loop on every core | 50 of 50 runs passed |
 | `shutdown_ends_a_held_call_and_refuses_every_later_one` under the same load | 0 of 1,517 runs failed, 9 of 1,140 before |
 | `room_events_carry_their_room_id_survive_a_failing_sink_and_end_at_stop` under the same load | 0 of 557 runs failed |
 | `cargo clippy -j 1 -p goat2-client-core -p goat2-client-ffi --all-targets -- -D warnings` | exit 0 |
-| `cargo fmt --check`, `pnpm check:parity`, `pnpm check:ratchets` | exit 0, 0 findings |
+| `cargo fmt --check`, `pnpm check:parity`, `node scripts/check-discipline.ts origin/goat2 HEAD` | exit 0, 0 findings |
+| `pnpm check:ratchets` | exit 0 on the first base `ca14ee31d9`. Exit 1 on `79d1410dee`: `host-core-src-lines` is 88,367 of 88,000. This branch changes no file in `crates/goat2-host-core` |
 
 - The signed-out account test passed before the change too. It records the rule the core already had.
 - `scripts/disk-preflight.sh` exits 1 on this machine because kache and the OpenSSL headers are missing. Free space was 211 GB.
@@ -87,4 +92,5 @@ Observed on 2026-12-23 on Linux, on the final code of this branch, rebased on `7
    provider, then the computer. iOS asks the bot, then the computer.
 3. An app that is switched off and has a signed-out account lights the sign-in dot, and offers `enable` first. This is older
    behavior.
-4. iOS and Android still use their own rules until they adopt this projection.
+4. The base is over the `host-core-src-lines` limit since `c3657a8df7` and `3972fc0cb3` landed. Owner: the lanes of those changes.
+5. iOS and Android still use their own rules until they adopt this projection.

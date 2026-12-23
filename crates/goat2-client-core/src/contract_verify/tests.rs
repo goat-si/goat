@@ -583,6 +583,7 @@ fn phone_device_routes_match_the_ones_the_host_mounts() {
         .split(".route(")
         .skip(1)
         .map(|route| {
+            assert_eq!(route.matches('"').count(), 2, "one path for each route");
             let path = route.split('"').nth(1).expect("a path");
             // Every call up to the next route: a second method, a merge or a nest is one call too many.
             let handler = route.rsplit_once('"').expect("a handler").1;
