@@ -209,7 +209,7 @@ describe("another machine's asks, answered from the Inbox", () => {
     const answer = (type: ClientFrame["type"], result: Record<string, unknown>) => act(async () => {
       const frame = sent(type).at(-1) as { readonly reqId?: string } | undefined;
       transport.emit({ type: "command_result", reqId: frame?.reqId, ...result } as unknown as HostFrame);
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      await Promise.resolve();
     });
     return { host, sent, list, emitLines, failThread, opened, answer, option: (value: string) => host.querySelector<HTMLButtonElement>("[data-inbox-option='" + value + "']")!,
       submit: () => host.querySelector<HTMLButtonElement>("[data-inbox-submit]")!,
