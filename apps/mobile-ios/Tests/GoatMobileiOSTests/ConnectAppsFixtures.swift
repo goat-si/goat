@@ -45,11 +45,11 @@ enum ConnectAppsFixtures {
     /// The AI a computer names once it can record and enforce the answer about Google data.
     static let ai = SettingsGoogleAITransfer(policy: .personalPlan, providerID: "codex", fingerprint: "fp-fixture")
 
-    /// A computer that may offer Google apps. ConnectAppsGoogleGateTests covers the others.
+    /// A computer that may offer Google apps to an app that can ask before a sign-out deletes. ConnectAppsGoogleGateTests covers the others.
     static func catalog(
         _ entries: [SettingsConnectorCatalogEntry] = entries, phoneCanInstall: Bool = false, ownClientIDs: Set<String> = []
     ) -> SettingsConnectorCatalog {
-        SettingsConnectorCatalog(entries: entries, phoneCanInstall: phoneCanInstall, ownClientIDs: ownClientIDs, aiTransfer: ai, googleDisconnectPurgeSupported: true)
+        SettingsConnectorCatalog(entries: entries, phoneCanInstall: phoneCanInstall, ownClientIDs: ownClientIDs, aiTransfer: ai, googleDisconnectPurgeSupported: true, googleDisconnectPurgeConfirmationUIImplemented: true)
     }
 
     static func builtIns(connected: Set<String> = []) -> [SettingsConnectorBuiltIn] {
@@ -71,7 +71,7 @@ enum ConnectAppsFixtures {
     ) -> SettingsBotConnectorsSnapshot {
         .detailed(
             connectors: connectors, bots: bots, grants: [], approvals: approvals, builtIns: builtIns(connected: channels),
-            catalog: SettingsConnectorCatalog(entries: entries, phoneCanInstall: phoneCanInstall, reviewTools: reviewTools, aiTransfer: transfer, aiTransferPerBot: perBot, botsAreKnown: botsAreKnown, googleDisconnectPurgeSupported: purges)
+            catalog: SettingsConnectorCatalog(entries: entries, phoneCanInstall: phoneCanInstall, reviewTools: reviewTools, aiTransfer: transfer, aiTransferPerBot: perBot, botsAreKnown: botsAreKnown, googleDisconnectPurgeSupported: purges, googleDisconnectPurgeConfirmationUIImplemented: true)
         )
     }
 }

@@ -2,7 +2,8 @@ import Foundation
 import XCTest
 @testable import GoatMobileiOSCore
 
-/// Google apps stay closed until the computer both names the AI (a fingerprint) and deletes Google data on sign-out.
+/// Google apps stay closed until the computer both names the AI (a fingerprint) and deletes Google data on sign-out, and this app can
+/// ask before that deletion.
 @MainActor
 final class ConnectAppsGoogleGateTests: XCTestCase {
     private typealias F = ConnectAppsFixtures
@@ -18,11 +19,12 @@ final class ConnectAppsGoogleGateTests: XCTestCase {
             ("no fingerprint", catalog(Transfer(policy: .personalPlan, providerID: "codex"), purges: true)),
             ("a blank fingerprint", catalog(Transfer(policy: .localOnly, fingerprint: "  "), purges: true)),
             ("a bot whose AI has none", catalog(named, perBot: ["b": Transfer(policy: .commercial)], purges: true)),
+            ("both, to this build", SettingsConnectorCatalog(entries: F.entries, phoneCanInstall: true, aiTransfer: named, googleDisconnectPurgeSupported: true)),
         ]
     }
 
-    private func catalog(_ transfer: Transfer?, perBot: [String: Transfer] = [:], purges: Bool, install: Bool = true) -> SettingsConnectorCatalog {
-        SettingsConnectorCatalog(entries: F.entries, phoneCanInstall: install, aiTransfer: transfer, aiTransferPerBot: perBot, googleDisconnectPurgeSupported: purges)
+    private func catalog(_ transfer: Transfer?, perBot: [String: Transfer] = [:], purges: Bool, install: Bool = true, asks: Bool = true) -> SettingsConnectorCatalog {
+        SettingsConnectorCatalog(entries: F.entries, phoneCanInstall: install, aiTransfer: transfer, aiTransferPerBot: perBot, googleDisconnectPurgeSupported: purges, googleDisconnectPurgeConfirmationUIImplemented: asks)
     }
 
     @MainActor private final class Computer {
@@ -231,7 +233,38 @@ final class ConnectAppsGoogleGateTests: XCTestCase {
             "googleDisconnectPurgeSupported": true, "googleAiTransfer": ["policy": "personal_plan_confirm", "providerId": "codex", "fingerprint": "fp"],
             "catalog": [["id": "gmail", "displayName": "Gmail", "authMode": "oauth_dcr", "oauthSupported": true]],
         ])
-        XCTAssertTrue(ready.googleDisconnectPurgeSupported)
-        XCTAssertEqual(ConnectAppsProjection.make(ConnectAppsInput(connectors: [fresh("gmail")], catalog: ready)).apps.first?.action, .connect)
+        XCTAssertTrue(ready.googleDisconnectPurgeSupported, "it is still read")
+        XCTAssertFalse(ready.offersGoogleApps)
+        let asks = SettingsConnectorCatalog(
+            entries: ready.entries, phoneCanInstall: ready.phoneCanInstall, aiTransfer: ready.aiTransfer,
+            googleDisconnectPurgeSupported: ready.googleDisconnectPurgeSupported, googleDisconnectPurgeConfirmationUIImplemented: true
+        )
+        XCTAssertEqual(ConnectAppsProjection.make(ConnectAppsInput(connectors: [fresh("gmail")], catalog: asks)).apps.first?.action, .connect)
+    }
+
+    /// Phones keep this build after computers learn to delete. It cannot ask before the deletion, so no computer opens Google apps on it.
+    func testAComputerThatSendsBothPartsOpensNoGoogleAppInThisBuild() async {
+        XCTAssertFalse(ConnectAppsGoogle.googleDisconnectPurgeConfirmationUIImplemented, "true only together with the question itself")
+        let catalog = LiveGoatCoreClient.parseConnectorCatalog([
+            "googleDisconnectPurgeSupported": true, "googleAiTransfer": ["policy": "personal_plan_confirm", "providerId": "codex", "fingerprint": "fp"],
+            "phoneCanInstallCatalog": true, "googleDisconnectPurgeConfirmationUIImplemented": true,
+            "catalog": googleIDs.map { ["id": $0, "displayName": $0, "authMode": "oauth_dcr", "oauthSupported": true] as [String: Any] },
+        ])
+        XCTAssertTrue(catalog.googleDisconnectPurgeSupported)
+        XCTAssertEqual(catalog.aiTransfer?.fingerprint, "fp")
+        XCTAssertFalse(catalog.offersGoogleApps)
+        for id in googleIDs {
+            for connectors in [[], [fresh(id)], [F.connector(id, accounts: [F.account(needsSignIn: true)])]] {
+                let app = ConnectAppsProjection.make(ConnectAppsInput(connectors: connectors, catalog: catalog)).apps.first { $0.brandID == id }
+                XCTAssertEqual(app?.isUnavailable, true, id)
+                XCTAssertEqual(app?.action, .details, id)
+            }
+            let computer = Computer([fresh(id)], catalog), model = await page(computer)
+            XCTAssertFalse(model.canSignIn(id), id)
+            let went = await model.signIn(to: id)
+            XCTAssertFalse(went, id)
+            XCTAssertTrue(computer.sent.isEmpty && computer.opened.isEmpty, id)
+            XCTAssertNil(model.signIn.sheet, id)
+        }
     }
 }

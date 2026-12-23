@@ -5,6 +5,11 @@ enum ConnectAppsGoogle {
     static let console = URL(string: "https://console.cloud.google.com/auth/clients")!
     static let clientIDSuffix = ".apps.googleusercontent.com"
 
+    /// Whether this app asks before signing out of Google deletes conversations and replies, and says that it cannot be undone.
+    /// It does not yet. Until that question exists no computer can open Google apps here, whatever it sends. The change that adds
+    /// the question sets this to true.
+    static let googleDisconnectPurgeConfirmationUIImplemented = false
+
     /// Gmail, Calendar, Drive, Docs, Sheets and Slides, and further copies of them such as "gmail-work".
     static func isWorkspaceApp(_ id: String) -> Bool {
         let id = id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -26,9 +31,10 @@ enum ConnectAppsGoogle {
 
 extension SettingsConnectorCatalog {
     /// Google apps open only on a computer that can hold the person to their answer: it names the AI with a fingerprint, so an
-    /// agreement is recorded and enforced there, and it deletes the Google data it read when the person signs out.
+    /// agreement is recorded and enforced there, and it deletes the Google data it read when the person signs out. This app must
+    /// also be able to ask before that deletion.
     var offersGoogleApps: Bool {
-        guard googleDisconnectPurgeSupported, let aiTransfer, aiTransfer.isNamed else { return false }
+        guard googleDisconnectPurgeConfirmationUIImplemented, googleDisconnectPurgeSupported, let aiTransfer, aiTransfer.isNamed else { return false }
         return aiTransferPerBot.values.allSatisfy { $0.isNamed || !$0.needsConsent }
     }
 
