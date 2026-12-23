@@ -2246,6 +2246,7 @@ dependencies = [
  "goat2-host-gateway",
  "goat2-host-kit",
  "goat2-host-memory",
+ "goat2-host-mesh",
  "goat2-host-peer",
  "goat2-host-ports",
  "goat2-host-projects",
