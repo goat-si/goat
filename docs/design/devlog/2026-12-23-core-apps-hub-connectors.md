@@ -146,12 +146,38 @@ at one of their hosts. `googleAiTransferPolicy` says which consent it is, and is
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat2_core_apps_hub_connectors` | Core-AppsHub-ConnectorsDomain | this entry | in progress |
+| `goat2_core_apps_hub_connectors` | Core-AppsHub-ConnectorsDomain | this entry | code `b45856159676cd14e3d858a8c926236ae8e7c5be` (2026-12-23), then this entry only |
 
 ## Verification Proofs
 
-In progress.
+Observed on 2026-12-23 at `b458561596`, on Linux:
+
+| Command | Result |
+|---|---|
+| `cargo fmt --check` | exit 0 |
+| `cargo clippy -j 1 -p goat2-client-core -p goat2-client-ffi --all-targets -- -D warnings` | exit 0 |
+| `cargo test -j 1 -p goat2-client-core -p goat2-client-ffi --no-fail-fast` | exit 0, 1,440 passed, 0 failed, 0 ignored |
+| `node scripts/check-discipline.ts` | 0 findings |
+
+- Observed earlier on this branch: `scripts/check-layers.py` and `scripts/check-client-parity-pairs.ts` had no findings, and the
+  built library exports `project_connect_apps_json`.
+- Tests came first. The golden test did not compile before the module existed. The consent cases, the review fixes and the
+  closed app rule each failed before their code was written.
+- Six deliberate faults were put in at `671bff8dc8`: install flag, connected count, plan proof, empty categories, sign-in dot
+  and an action for an app that is off. The tests failed with them in, and the faults were removed.
+- NOT RUN: `pnpm check:ratchets`, because Node packages are not installed in this worktree.
+- NOT RUN: Swift or Kotlin calling the new function, a live host, a device, and CI.
+- `scripts/disk-preflight.sh` exits 1 on this machine because kache and the OpenSSL headers are missing. Free space was 233 GB.
+  These two crates build without both, so the builds went ahead.
 
 ## Open Gaps
 
-In progress.
+1. The host keeps an expired session only in its token store (`crates/goat2-host-mcp/src/oauth/flow.rs:836`). Until it copies that
+   into the snapshot, such an app shows as connected, counts as connected and lights no dot. Owner: host lane (H3).
+2. The fields in "Fields added while the work ran" are not in `crates/goat2-contracts` at this base. The contract test ignores
+   unknown fields, so a different spelling on the host would not fail here. Compare the names when the host change lands.
+3. The changes after review round 2 have no second reader.
+4. An app that is off and waits for a sign-in keeps the dot on.
+5. An install preview for an app that already works is not returned. Clients read `pendingApprovals` for that.
+6. An app that registers itself offers no own client ID if the provider refuses the registration.
+7. Swift, Kotlin and Web still use their own state rules until their lanes adopt this function.
