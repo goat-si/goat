@@ -231,6 +231,9 @@ func (d *Daemon) redeemFleetReset(ctx context.Context, req FleetResetRequest, co
 		st.ExpiresIn = 600
 	}
 	deadline := time.Now().Add(time.Duration(st.ExpiresIn) * time.Second)
+	d.acctJoinMu.Lock()
+	gen := d.acctJoin.gen
+	d.acctJoinMu.Unlock()
 	_, err = d.completeDeviceOnce(ctx, deviceLoginKey(loginURL, prov, code), key, AccountLoginResult{}, deadline, func(fctx context.Context) (AccountLoginResult, bool, error) {
 		wctx, cancel := context.WithDeadline(fctx, deadline)
 		defer cancel()
@@ -243,6 +246,10 @@ func (d *Daemon) redeemFleetReset(ctx context.Context, req FleetResetRequest, co
 		defer d.acctSave.Unlock()
 		if err := d.checkNotDeletingOrForgotten(fctx); err != nil {
 			return AccountLoginResult{}, true, err
+		}
+		// The person went on with something newer while the poll ran, so confirming the old page now ends none of that.
+		if !d.acctJoinGenCurrent(gen) {
+			return AccountLoginResult{}, true, coded(codeFleetResetSignIn, "another sign-in or join on this machine came after this one; start the fleet reset again")
 		}
 		d.cancelAccountJoinNonBlocking(true)
 		d.acctJoinMu.Lock()

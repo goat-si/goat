@@ -414,3 +414,35 @@ func TestAResetWithoutAnAccountIDOrDuringALeaveIsNeverAskedFor(t *testing.T) {
 		t.Fatalf("%d resets, binding %+v", x.f.FleetResets(), x.n.d.view().Account)
 	}
 }
+
+// The person leaves the confirmation page open, signs in normally instead, and confirms the old page afterwards.
+func TestAnOldResetConfirmedLateDoesNotEndANewerSignIn(t *testing.T) {
+	x := newResetFixture(t, "reset-late")
+	x.n.d.opt.FleetResetConfirmWait = 100 * time.Millisecond
+	x.f.AutoApprove = nil
+	start, err := x.n.d.AccountLoginFor(x.ctx, login.ProviderGoogle, x.f.URL, login.IntentFleetReset)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := FleetResetRequest{Provider: login.ProviderGoogle, LoginURL: x.f.URL, ConfirmPhrase: login.FleetResetConfirmPhrase,
+		Start: login.Start{DeviceCode: start.DeviceCode, Interval: 1, ExpiresIn: 30}}
+	_, err = x.n.d.FleetResetComplete(x.ctx, req)
+	wantCode(t, err, codeFleetResetWaiting)
+	x.f.AutoApprove = &x.acct
+	res, err := x.n.d.AccountLoginComplete(x.ctx, login.ProviderGoogle, x.f.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForPendingApproval(t, x.n.d, res.MeshJoin, 10*time.Second, "the new machine")
+	if !x.f.Approve(start.UserCode, x.acct) {
+		t.Fatal("not approved")
+	}
+	waitUntil(t, 20*time.Second, "the late confirmation", func() bool {
+		_, err = x.n.d.FleetResetComplete(x.ctx, req)
+		return errorCode(err) != codeFleetResetWaiting
+	})
+	wantCode(t, err, codeFleetResetSignIn)
+	if st := x.n.d.AccountStatus().MeshJoin; st == nil || st.State != "pending_approval" || x.f.FleetResets() != 0 {
+		t.Fatalf("meshJoin %+v after %d resets", st, x.f.FleetResets())
+	}
+}

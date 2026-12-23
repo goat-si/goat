@@ -712,6 +712,49 @@ async fn a_reset_sign_in_nobody_confirms_holds_up_nothing() {
     assert_eq!(n.fake.fleet_resets.load(Ordering::SeqCst), 1);
 }
 
+/// The same person starts over while the first code's poll still runs: the second code finishes at once.
+#[tokio::test]
+async fn a_second_reset_start_does_not_wait_for_the_first() {
+    let n = bindable_node_with(Fake::gated(), |o| {
+        o.fleet_reset_confirm = Duration::from_millis(20)
+    });
+    *lock(&n.fake.gated_code) = Some("dev-code".into());
+    let first = begin_reset(&n).await;
+    let e = reset(&n, &first).await.unwrap_err();
+    assert_eq!(e.code(), super::fleet_reset::WAITING, "{e}");
+    *lock(&n.fake.start_code) = "second".into();
+    let second = begin_reset(&n).await;
+    let r = reset(&n, &second).await.unwrap();
+    assert_eq!(r.mesh_join.unwrap().state, "bound");
+    assert_eq!(n.fake.fleet_resets.load(Ordering::SeqCst), 1);
+}
+
+/// A page confirmed after the person went on with something newer (which moves the join generation) ends none of that.
+#[tokio::test]
+async fn an_old_reset_confirmed_late_does_not_end_a_newer_sign_in() {
+    let n = bindable_node_with(Fake::gated(), |o| {
+        o.fleet_reset_confirm = Duration::from_millis(20)
+    });
+    let st = begin_reset(&n).await;
+    let e = reset(&n, &st).await.unwrap_err();
+    assert_eq!(e.code(), super::fleet_reset::WAITING, "{e}");
+    let newer = n.acct.cancel_account_join_non_blocking(true);
+    n.fake.release_polls();
+    let e = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let e = reset(&n, &st).await.unwrap_err();
+            if e.code() != super::fleet_reset::WAITING {
+                return e;
+            }
+        }
+    })
+    .await
+    .expect("the old sign-in ended");
+    assert_eq!(e.code(), super::fleet_reset::SIGN_IN, "{e}");
+    assert_eq!(n.acct.join_ctl().join_gen, newer);
+    assert_eq!(n.fake.fleet_resets.load(Ordering::SeqCst), 0);
+}
+
 /// Nothing is asked of the service while this machine leaves its mesh, or for a sign-in that names no account.
 #[tokio::test]
 async fn a_reset_during_a_leave_or_without_an_account_is_never_asked_for() {

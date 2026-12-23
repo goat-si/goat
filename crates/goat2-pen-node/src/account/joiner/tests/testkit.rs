@@ -50,6 +50,8 @@ pub(crate) struct Fake {
     pub wait_results: Mutex<VecDeque<Result<Token, LoginErr>>>,
     /// The poll is answered only once released (`true`).
     pub release: Option<watch::Sender<bool>>,
+    /// Only this device code waits for the release (none: every code).
+    pub gated_code: Mutex<Option<String>>,
     /// The poll already left: its answer is read even after the deadline.
     pub poll_in_flight: AtomicBool,
     pub registers: AtomicUsize,
@@ -186,12 +188,15 @@ impl Seams for Fake {
         &'a self,
         _a: &'a Account,
         _u: &'a str,
-        _st: &'a Start,
+        st: &'a Start,
         deadline: Instant,
     ) -> BoxFuture<'a, Result<Token, LoginErr>> {
         Box::pin(async move {
             self.waits.fetch_add(1, Ordering::SeqCst);
-            if let Some(r) = &self.release {
+            let gated = lock(&self.gated_code)
+                .as_ref()
+                .is_none_or(|c| *c == *st.device_code);
+            if let Some(r) = self.release.as_ref().filter(|_| gated) {
                 let mut rx = r.subscribe();
                 let released = rx.wait_for(|v| *v);
                 if self.poll_in_flight.load(Ordering::SeqCst) {

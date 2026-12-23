@@ -448,6 +448,9 @@ func TestAnInviteToTheAccountsMeshFinishesTheWaitingSignIn(t *testing.T) {
 	rs := relaytest.New()
 	defer rs.Close()
 	_, a, b, _ := lockedPair(t, ctx, rs, "invite-same")
+	if err := b.st.WriteJSON(fleetResetPendingFile, fleetResetPending{AccountID: "acct_x", MeshID: b.ls(t).MeshID}, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	r := inviteJoin(t, b, a.invite(t, time.Minute))
 	if _, asked := r["requiresPostJoinSignIn"]; asked || r["meshId"] != a.ls(t).MeshID {
 		t.Fatalf("join answered %v", r)
@@ -458,6 +461,9 @@ func TestAnInviteToTheAccountsMeshFinishesTheWaitingSignIn(t *testing.T) {
 	}
 	if b.d.acctJoin.held != nil {
 		t.Fatal("the finished sign-in is still held")
+	}
+	if b.d.loadFleetResetPending() != nil {
+		t.Fatal("the record of a reset of the replaced mesh is still there")
 	}
 }
 

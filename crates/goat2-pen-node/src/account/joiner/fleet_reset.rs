@@ -411,6 +411,7 @@ impl Account {
             Instant::now() + std::time::Duration::from_secs(st.expires_in.unsigned_abs());
         let now = || self.now_ms();
         let fill = |_: &mut AccountLoginResult| Ok(());
+        let started = self.join_ctl().join_gen;
         let (_, err) = self
             .joiner
             .flights
@@ -425,7 +426,8 @@ impl Account {
                 |flight| {
                     let (st, prov, login_url) = (st.clone(), prov.clone(), login_url.clone());
                     async move {
-                        self.redeem_reset_code(&flight, &st, &prov, &login_url, deadline, key)
+                        let held = (key, started);
+                        self.redeem_reset_code(&flight, &st, &prov, &login_url, deadline, held)
                             .await
                     }
                 },
@@ -450,7 +452,7 @@ impl Account {
         prov: &str,
         login_url: &str,
         deadline: Instant,
-        key: [u8; 32],
+        (key, started): ([u8; 32], u64),
     ) -> Redeemed {
         let none = AccountLoginResult::default();
         let waited = under(ctx, self.joiner.seams.wait(self, login_url, st, deadline)).await;
@@ -461,6 +463,14 @@ impl Account {
         // Under acct_save a sign-out has either ended this flight or not begun: it does both steps in one hold.
         let _save = self.acct_save();
         if let Err(e) = self.check_not_deleting_or_forgotten(ctx) {
+            return (none, true, Some(e));
+        }
+        // The person went on with something newer while the poll ran, so confirming the old page now ends none of that.
+        if !self.acct_join_gen_current(started) {
+            let e = coded(
+                SIGN_IN,
+                "another sign-in or join on this machine came after this one; start the fleet reset again",
+            );
             return (none, true, Some(e));
         }
         let join_gen = self.cancel_account_join_non_blocking(true);
