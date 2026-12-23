@@ -69,9 +69,13 @@ internal class LiveVoiceByokChannel(
     private val send: (JSONObject) -> Unit,
     private val forward: (event: LiveV2ProviderEvent, onSettled: ((delivered: Boolean) -> Unit)?) -> Unit,
     private val listener: LiveVoiceByokListener,
+    private val onClose: () -> Unit,
 ) {
     private var currentReplyId: String? = null
     private val cancelledReplies = LinkedHashSet<String>()
+
+    /** What was already said still goes to the host. */
+    fun close() = onClose()
 
     fun onOpen() = send(
         JSONObject().put("type", "session.update").put(
@@ -237,7 +241,7 @@ internal fun openLiveVoiceByokChannel(
             if (current == null) break
         }
     }
-    return LiveVoiceByokChannel(targetRef, canPropose, { send(it.toString()) }, { event, onSettled -> events.trySend(event to onSettled) }, listener)
+    return LiveVoiceByokChannel(targetRef, canPropose, { send(it.toString()) }, { event, onSettled -> events.trySend(event to onSettled) }, listener) { events.close() }
 }
 
 private const val GOODBYE_TIMEOUT_MS = 10_000L

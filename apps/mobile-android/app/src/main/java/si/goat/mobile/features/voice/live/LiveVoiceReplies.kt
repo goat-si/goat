@@ -10,13 +10,15 @@ import java.util.UUID
 import kotlin.coroutines.resume
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.flow.transformWhile
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.models.GoatCoreClient
@@ -64,7 +66,8 @@ internal data class LiveVoiceAnswer(val isReceived: Boolean, val text: String?, 
 /** Reads the answer to [said] from a thread. [known] are the messages that were there before it was sent. */
 internal fun readLiveVoiceAnswer(snapshot: ThreadDetailSnapshot, known: Set<String>, said: String): LiveVoiceAnswer {
     // The feed lists the newest item first.
-    val askedAt = snapshot.items.indexOfLast { it.kind == ThreadMessageKind.USER && it.id !in known && !it.isInternalDelivery && it.body.isSameSpeech(said) }
+    // Older messages with the same words can load while the call runs, so the newest one counts.
+    val askedAt = snapshot.items.indexOfFirst { it.kind == ThreadMessageKind.USER && it.id !in known && !it.isInternalDelivery && it.body.isSameSpeech(said) }
     if (askedAt < 0) return LiveVoiceAnswer(isReceived = snapshot.outbox.any { it.text.isSameSpeech(said) }, text = null, isDone = false)
     val runId = snapshot.items[askedAt].runId
     val since = snapshot.items.subList(0, askedAt)
@@ -98,6 +101,7 @@ internal class ThreadLiveVoiceConversation(
         thread.launchIn(scope)
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class) // transformLatest
     override suspend fun ask(text: String, onProgress: (String) -> Unit): String? {
         val known = thread.value?.items.orEmpty().mapTo(HashSet()) { it.id }
         // A turn that already runs is not disturbed. What was said waits for it, as in React Native.
@@ -105,30 +109,37 @@ internal class ThreadLiveVoiceConversation(
             coreClient.sendMessageWithOptions(key, text, ComposerSelection(), emptyList())
         }
         when (sent) {
-            CoreActionResult.Accepted -> Unit
-            is CoreActionResult.QueuedOffline, is CoreActionResult.Unavailable -> throw LiveVoiceV2Error(LiveV2ErrorCode.HOST_OFFLINE, false)
+            // A saved message goes out by itself as soon as the line allows. Saying it again would send it twice.
+            CoreActionResult.Accepted, is CoreActionResult.QueuedOffline -> Unit
+            is CoreActionResult.Unavailable -> throw LiveVoiceV2Error(LiveV2ErrorCode.HOST_OFFLINE, false)
             is CoreActionResult.Rejected -> throw LiveVoiceV2Error(LiveV2ErrorCode.NOT_ALLOWED, false, detail = sent.message)
         }
-        try {
-            withTimeout(RECEIPT_TIMEOUT_MS) { thread.first { it != null && readLiveVoiceAnswer(it, known, text).isReceived } }
-        } catch (_: TimeoutCancellationException) {
-            throw LiveVoiceV2Error(LiveV2ErrorCode.DISCONNECTED, false)
-        }
-        // The turn itself may take as long as it needs.
+        // The turn itself may take as long as it needs, also when it waits behind another one. Only a message that is nowhere to be
+        // found, because it was lost or the person took it back, ends the wait (RN liveReply.ts).
+        var wasReceived = false
         var answer: String? = null
-        thread.transformWhile { snapshot ->
-            val read = snapshot?.let { readLiveVoiceAnswer(it, known, text) }
-            if (read != null) emit(read)
-            read?.isDone != true
-        }.collect { read ->
-            if (read.text != null && read.text != answer) onProgress(read.text)
-            answer = read.text
-        }
+        thread.map { it to it?.let { snapshot -> readLiveVoiceAnswer(snapshot, known, text) } }
+            .map { (snapshot, read) -> read?.takeIf { it.isReceived || snapshot?.isStreaming == true } }
+            .distinctUntilChanged()
+            .transformLatest { read ->
+                if (read == null) delay(MISSING_TIMEOUT_MS)
+                emit(read)
+            }
+            .transformWhile { read ->
+                if (read != null) emit(read)
+                read != null && !read.isDone
+            }
+            .collect { read ->
+                wasReceived = wasReceived || read.isReceived
+                if (read.text != null && read.text != answer) onProgress(read.text)
+                answer = read.text
+            }
+        if (!wasReceived) throw LiveVoiceV2Error(LiveV2ErrorCode.DISCONNECTED, false)
         return answer
     }
 
     private companion object {
-        const val RECEIPT_TIMEOUT_MS = 180_000L
+        const val MISSING_TIMEOUT_MS = 180_000L
     }
 }
 
@@ -152,6 +163,10 @@ private const val ENGINE_START_TIMEOUT_MS = 5_000L
 /** The phone's own speech engine. It starts with the first reply and plays where the call plays. */
 internal class AndroidLiveVoiceSpeaker(private val context: Context) : LiveVoiceSpeaker {
     private var engine: TextToSpeech? = null
+
+    /** Counts the stops, so one that comes while the engine still starts is not lost. */
+    @Volatile
+    private var stops = 0
     private var isReady = CompletableDeferred<Boolean>()
 
     private suspend fun ready(): TextToSpeech? {
@@ -169,7 +184,9 @@ internal class AndroidLiveVoiceSpeaker(private val context: Context) : LiveVoice
     override suspend fun speak(text: String) {
         val words = spokenLiveVoiceText(text)
         if (words.isEmpty()) return
+        val stopsBefore = stops
         val speech = ready() ?: return
+        if (stops != stopsBefore) return
         speech.language = Locale.getDefault()
         suspendCancellableCoroutine { done ->
             val finish = { if (done.isActive) done.resume(Unit) }
@@ -188,6 +205,7 @@ internal class AndroidLiveVoiceSpeaker(private val context: Context) : LiveVoice
     }
 
     override fun stop() {
+        stops++
         engine?.stop()
     }
 

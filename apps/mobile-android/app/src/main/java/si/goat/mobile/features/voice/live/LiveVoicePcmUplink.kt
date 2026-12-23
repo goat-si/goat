@@ -1,10 +1,17 @@
 package si.goat.mobile.features.voice.live
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 
 /** The microphone of a call whose sound travels over its own socket. */
@@ -28,6 +35,27 @@ internal class LiveVoicePcmUplink(
     fun close() {
         chunks.close()
         sender.cancel()
+    }
+}
+
+private const val SOCKET_TEARDOWN_TIMEOUT_MS = 2_000L
+
+/** Says [farewell] and closes the socket, even when the call's own [scope] is over. Null always takes a scope of its own. */
+internal fun LiveVoiceV2WireClient.leaveSession(
+    socket: LiveVoiceWebSocketConnection,
+    binding: LiveV2Binding?,
+    farewell: List<LiveV2ClientControl>,
+    scope: CoroutineScope?,
+) {
+    val closing = scope?.takeIf { it.isActive } ?: CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    closing.launch {
+        withContext(NonCancellable) {
+            withTimeoutOrNull(SOCKET_TEARDOWN_TIMEOUT_MS) {
+                if (binding != null) farewell.forEach { sendControl(socket, binding, it) }
+                socket.close(1000, "client_stop")
+            }
+        }
+        if (closing !== scope) closing.cancel()
     }
 }
 

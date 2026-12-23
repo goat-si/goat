@@ -4,20 +4,17 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 
 private data class StartParams(
     val targetRef: String,
@@ -148,10 +145,11 @@ class LiveVoiceV2StateHolder internal constructor(
         }
     }
 
-    fun retry() {
+    fun retry(preferred: LiveV2Transport? = lastStartParams?.preferred) {
         synchronized(stateLock) {
             if (_state.value.sessionState != LiveVoiceV2SessionState.ERROR) return
-            val params = lastStartParams ?: return
+            val params = lastStartParams?.copy(preferred = preferred) ?: return
+            lastStartParams = params
             sessionJob?.cancel()
             sessionJob = null
             record.reset()
@@ -427,6 +425,7 @@ class LiveVoiceV2StateHolder internal constructor(
             return
         }
 
+        currentCoroutineContext().ensureActive()
         val answer = started.media.answerTo(transport)
         if ((call == null) != (answer == null)) {
             failSession(LiveVoiceV2Error(LiveV2ErrorCode.START_FAILED, recoverable = false))
@@ -442,7 +441,10 @@ class LiveVoiceV2StateHolder internal constructor(
         var uplink: LiveVoicePcmUplink? = null
         try {
             val binding = started.toBinding()
+            val session = currentCoroutineContext()
             synchronized(stateLock) {
+                // A call that ended meanwhile must not get a session.
+                session.ensureActive()
                 activeSocket = socket
                 activeBinding = binding
                 record.startSession(started.sessionId)
@@ -600,6 +602,8 @@ class LiveVoiceV2StateHolder internal constructor(
 
             override fun isSilenced(): Boolean = _state.value.isSpeakerMuted
 
+            override fun isDeaf(): Boolean = _state.value.isMuted || isInBackground
+
             override fun onRefused(error: LiveVoiceV2Error) = failSession(error)
         })
     }
@@ -654,11 +658,13 @@ class LiveVoiceV2StateHolder internal constructor(
         return false
     }
 
-    private fun handleConnectionFailure(
+    /** A call that ended while it was starting fails its requests too. That is no reason to start it again. */
+    private suspend fun handleConnectionFailure(
         params: StartParams,
         reconnectAttempt: Int,
         error: LiveVoiceV2Error,
     ) {
+        currentCoroutineContext().ensureActive()
         if (error.recoverable && (isInBackground || reconnectAttempt < attemptLimit)) {
             handleTransientDrop(params, reconnectAttempt, error)
         } else {
@@ -708,6 +714,7 @@ class LiveVoiceV2StateHolder internal constructor(
     private fun closeRtcLocked() {
         rtc?.close()
         rtc = null
+        provider?.close()
         provider = null
         replies = null
     }
@@ -767,16 +774,7 @@ class LiveVoiceV2StateHolder internal constructor(
             // A request the person never answered is declined before the session stops.
             unanswered.map { LiveV2ClientControl.Decide(it, approve = false) } + LiveV2ClientControl.Stop
         }
-        val closing = if (useDetachedTeardownScope || !scope.isActive) CoroutineScope(SupervisorJob() + Dispatchers.IO) else scope
-        closing.launch {
-            withContext(NonCancellable) {
-                withTimeoutOrNull(SOCKET_TEARDOWN_TIMEOUT_MS) {
-                    if (binding != null) farewell.forEach { wireClient.sendControl(socket, binding, it) }
-                    socket.close(1000, "client_stop")
-                }
-            }
-            if (closing !== scope) closing.cancel()
-        }
+        wireClient.leaveSession(socket, binding, farewell, scope.takeUnless { useDetachedTeardownScope })
     }
 
     private fun toVoiceError(err: Throwable): LiveVoiceV2Error =
@@ -788,6 +786,5 @@ class LiveVoiceV2StateHolder internal constructor(
 
         /** The page measures plain RMS. The level strip expects the scale of [computePcm16RmsLevel]. */
         private const val RMS_GAIN = 4f
-        private const val SOCKET_TEARDOWN_TIMEOUT_MS = 2_000L
     }
 }

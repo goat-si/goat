@@ -166,7 +166,8 @@ internal class HostBackedLiveVoiceSessionController(
 
     override fun bargeIn() = stateHolder.bargeIn()
 
-    override fun retry() = stateHolder.retry()
+    /** The person may have picked another voice service on the error card. */
+    override fun retry() = stateHolder.retry(chosenLiveVoiceTransport(byokStore.state.value))
 
     override fun selectByokProvider(provider: LiveVoiceByokProvider) = byokStore.selectProvider(provider)
 

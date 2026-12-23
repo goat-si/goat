@@ -440,9 +440,11 @@ class AndroidLiveVoiceAudioEngine(
             startRouteLocked()
             if (!focusHeld) {
                 focusHeld = requestAudioFocusLocked()
-                if (focusHeld) focusSuppressed.set(false)
+                focusSuppressed.set(!focusHeld)
+                if (!focusHeld) reportAudioTaken()
             }
         }
+        reportAudioPause()
     }
 
     private fun startRouteLocked() {
@@ -630,13 +632,21 @@ class AndroidLiveVoiceAudioEngine(
     /** Without the audio nothing the microphone hears is sent, so the call must show it muted. */
     private fun reportAudioTaken() {
         muted.set(true)
-        routeListener?.onAudioTaken()
+        controlScope.launch { routeListener?.onAudioTaken() }
+    }
+
+    /**
+     * The WebView goes quiet and comes back with the audio focus. Like every report to the call this runs on its own, never
+     * under [lock], because the call answers with its own lock held. It reads the state when it runs, so the last one wins.
+     */
+    private fun reportAudioPause() {
+        controlScope.launch { if (hasOutsideMedia.get()) routeListener?.onAudioPaused(focusSuppressed.get()) }
     }
 
     private fun requestAudioFocusLocked(): Boolean = audioFocus.requestFocus(
         onFocusLost = { permanent ->
             focusSuppressed.set(true)
-            if (hasOutsideMedia.get()) routeListener?.onAudioPaused(true)
+            reportAudioPause()
             if (permanent) {
                 synchronized(lock) { focusHeld = false }
                 reportAudioTaken()
@@ -648,7 +658,7 @@ class AndroidLiveVoiceAudioEngine(
 
     private fun onFocusBack() {
         focusSuppressed.set(false)
-        if (hasOutsideMedia.get()) routeListener?.onAudioPaused(false)
+        reportAudioPause()
     }
 
     private fun ensurePlaybackWorkerLocked(): Channel<QueuedPcmChunk>? {

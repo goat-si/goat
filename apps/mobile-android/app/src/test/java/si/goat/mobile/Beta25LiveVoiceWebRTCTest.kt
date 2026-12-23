@@ -541,6 +541,7 @@ class Beta25LiveVoiceWebRTCTest {
     private class Tone : ShadowAudioRecord.AudioRecordSource {
         private var sample = 0
         override fun readInByteArray(audioData: ByteArray, offsetInBytes: Int, sizeInBytes: Int, isBlocking: Boolean): Int {
+            // discipline-allow: test-fixed-sleep a real recorder blocks until its buffer is full, nothing is asserted after it
             Thread.sleep(5)
             for (i in 0 until sizeInBytes / 2) {
                 val value = (12_000 * sin(2 * PI * 440 * sample++ / 16_000.0)).toInt()
@@ -594,7 +595,7 @@ class Beta25LiveVoiceWebRTCTest {
         val deadline = System.nanoTime() + 10_000_000_000L
         while (!done() && System.nanoTime() < deadline) {
             idle(16)
-            Thread.sleep(2)
+            Thread.yield()
         }
         assertTrue("Never happened: $what", done())
     }

@@ -6,9 +6,14 @@ import android.webkit.WebView
 import java.io.File
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.test.TestScope
@@ -28,7 +33,13 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.storage.SecureSecretStore
+import si.goat.mobile.features.threads.ComposerAttachment
+import si.goat.mobile.features.threads.ComposerSelection
+import si.goat.mobile.features.threads.OutboxMessageItem
+import si.goat.mobile.features.threads.OutboxStatus
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
 import si.goat.mobile.features.threads.ThreadFeedAnswerPhase
 import si.goat.mobile.features.threads.ThreadFeedItem
@@ -38,6 +49,7 @@ import si.goat.mobile.features.voice.live.AndroidLiveVoiceAudioEngine
 import si.goat.mobile.features.voice.live.LIVE_MEDIA_BRIDGE
 import si.goat.mobile.features.voice.live.LIVE_V2_MAX_SDP
 import si.goat.mobile.features.voice.live.LIVE_V2_MAX_TEXT
+import si.goat.mobile.features.voice.live.HostBackedLiveVoiceSessionController
 import si.goat.mobile.features.voice.live.LiveMediaCommand
 import si.goat.mobile.features.voice.live.LiveMediaEvent
 import si.goat.mobile.features.voice.live.LiveV2ErrorCode
@@ -56,10 +68,12 @@ import si.goat.mobile.features.voice.live.LiveVoiceHttpTransport
 import si.goat.mobile.features.voice.live.LiveVoicePermissionChecker
 import si.goat.mobile.features.voice.live.LiveVoiceSpeaker
 import si.goat.mobile.features.voice.live.LiveVoiceV2ByokStore
+import si.goat.mobile.features.voice.live.LiveVoiceV2Error
 import si.goat.mobile.features.voice.live.LiveVoiceV2SessionState
 import si.goat.mobile.features.voice.live.LiveVoiceV2StateHolder
 import si.goat.mobile.features.voice.live.LiveVoiceV2WireClient
 import si.goat.mobile.features.voice.live.LiveVoiceWebRtcPeer
+import si.goat.mobile.features.voice.live.ThreadLiveVoiceConversation
 import si.goat.mobile.features.voice.live.LiveVoiceWebSocketConnection
 import si.goat.mobile.features.voice.live.LiveVoiceWebSocketTransport
 import si.goat.mobile.features.voice.live.LiveVoiceWsFrame
@@ -76,6 +90,7 @@ import si.goat.mobile.features.voice.live.readLiveVoiceAnswer
 import si.goat.mobile.features.voice.live.spokenLiveVoiceText
 import si.goat.mobile.features.voice.live.webRtcOffer
 import si.goat.mobile.features.voice.pcm16LevelDb
+import si.goat.mobile.preview.PreviewGoatCoreClient
 
 /** Beta .25 lane X1: the rules behind [Beta25LiveVoiceWebRTCTest] that a whole call shows badly, timeouts and refusals above all. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -201,14 +216,38 @@ class Beta25LiveVoicePartsTest {
     // ---- a call over WebRTC ----
 
     @Test
-    fun theStartMayTakeLongerThanTheHostsOwnLimit() = call("codex_webrtc") {
+    fun aComputerThatNeedsItsWholeLimitStillGetsTheCall() = call("codex_webrtc") {
+        answersStart = { delay(35_000) }
         peers.single().emit(LiveMediaEvent.Offer("v=0"))
+        test.advanceTimeBy(35_500)
+        peers.single().emit(LiveMediaEvent.Connected)
         test.runCurrent()
-        test.advanceTimeBy(36_000)
-        assertEquals("The host itself allows 35 seconds", LiveVoiceV2SessionState.CONNECTING, state)
-        test.advanceTimeBy(5_000)
+        assertEquals(LiveVoiceV2SessionState.LISTENING, state)
+        test.advanceTimeBy(10_000)
+        assertEquals("The limit is for the start only", LiveVoiceV2SessionState.LISTENING, state)
+    }
+
+    @Test
+    fun aStartThatRanOutOfTimeStaysOver() = call("codex_webrtc") {
+        answersStart = { delay(100_000) }
+        peers.single().emit(LiveMediaEvent.Offer("v=0"))
+        test.advanceTimeBy(39_000)
+        assertEquals(LiveVoiceV2SessionState.CONNECTING, state)
+        test.advanceTimeBy(120_000)
         assertEquals(LiveVoiceV2SessionState.ERROR, state)
         assertTrue(peers.single().isClosed)
+        assertEquals("The microphone does not open again by itself", 1, peers.size)
+    }
+
+    @Test
+    fun tryingAgainUsesTheServicePickedOnTheErrorCard() = call("codex_webrtc", "gemini_pcm", "xai_pcm") {
+        peers.single().emit(LiveMediaEvent.Failed(LiveV2ErrorCode.MIC_BUSY))
+        test.runCurrent()
+        val controller = HostBackedLiveVoiceSessionController(TARGET, wire, byok, test.backgroundScope, holder)
+        controller.selectByokProvider(LiveVoiceByokProvider.GROK)
+        controller.retry()
+        test.runCurrent()
+        assertEquals(listOf("xai_pcm"), kinds)
     }
 
     @Test
@@ -366,6 +405,70 @@ class Beta25LiveVoicePartsTest {
     }
 
     @Test
+    fun wordsThatArriveAfterMuteOrLeavingAreNotSent() = call("local_stt") {
+        holder.setMuted(true)
+        caption(1, "t1", "Muted")
+        holder.setMuted(false)
+        holder.onBackgrounded()
+        caption(2, "t2", "Locked")
+        holder.onForegrounded()
+        caption(3, "t3", "Hello")
+        assertEquals(listOf("Hello"), talk.asked)
+    }
+
+    /** One spoken message, and what the thread shows of it. */
+    private fun asks(sent: CoreActionResult, body: suspend TestScope.(MutableStateFlow<ThreadDetailSnapshot?>, Deferred<Result<String?>>) -> Unit) = runTest {
+        val thread = MutableStateFlow<ThreadDetailSnapshot?>(ThreadDetailSnapshot("t", "T", "Mac", "m", false, emptyList()))
+        val client = object : GoatCoreClient by PreviewGoatCoreClient() {
+            override fun observeThread(threadId: String): StateFlow<ThreadDetailSnapshot?> = thread
+            override suspend fun sendMessageWithOptions(
+                threadId: String, text: String, selection: ComposerSelection, attachments: List<ComposerAttachment>,
+            ) = sent
+        }
+        val answer = backgroundScope.async { runCatching { ThreadLiveVoiceConversation(client, "env", "t").ask("Ship it") {} } }
+        runCurrent()
+        body(thread, answer)
+    }
+
+    private fun ThreadDetailSnapshot.answered() = copy(
+        items = listOf(
+            ThreadFeedItem("a", ThreadMessageKind.ASSISTANT, "", "Shipped", "now", runId = "r1"),
+            ThreadFeedItem("u", ThreadMessageKind.USER, "", "Ship it", "now", runId = "r1"),
+        ),
+        outbox = emptyList(), runBoundaries = listOf(ThreadRunBoundary("r1", 1L, 2L)),
+    )
+
+    private val waiting = listOf(OutboxMessageItem(id = "o", threadId = "t", text = "Ship it", status = OutboxStatus.QUEUED))
+
+    @Test
+    fun aMessageSavedOnASlowLineIsNotLost() = asks(CoreActionResult.QueuedOffline("o", "Saved")) { thread, answer ->
+        thread.value = thread.value!!.copy(outbox = waiting)
+        advanceTimeBy(600_000)
+        assertFalse("It may wait as long as it needs", answer.isCompleted)
+        thread.value = thread.value!!.answered()
+        runCurrent()
+        assertEquals("Shipped", answer.await().getOrThrow())
+    }
+
+    @Test
+    fun aMessageThePersonTookBackLetsTheCallListenAgain() = asks(CoreActionResult.Accepted) { thread, answer ->
+        thread.value = thread.value!!.copy(outbox = waiting)
+        advanceTimeBy(10_000)
+        thread.value = thread.value!!.copy(outbox = emptyList())
+        advanceTimeBy(181_000)
+        assertTrue(answer.isCompleted)
+        assertNull(answer.await().getOrThrow())
+    }
+
+    @Test
+    fun aMessageThatNeverShowsUpEndsTheCall() = asks(CoreActionResult.Accepted) { _, answer ->
+        advanceTimeBy(179_000)
+        assertFalse(answer.isCompleted)
+        advanceTimeBy(2_000)
+        assertEquals(LiveV2ErrorCode.DISCONNECTED, (answer.await().exceptionOrNull() as LiveVoiceV2Error).code)
+    }
+
+    @Test
     fun aSilencedReplyIsWrittenOnly() = call("local_stt") {
         holder.toggleSpeaker()
         caption(1, "t1", "First")
@@ -399,6 +502,9 @@ class Beta25LiveVoicePartsTest {
         )
         assertEquals("Shipped", done.text)
         assertTrue(done.isDone)
+        val paged = item("older", ThreadMessageKind.USER, "Ship it", run = "r-1")
+        val afterPaging = thread(item("a", ThreadMessageKind.ASSISTANT, "Shipped"), asked, old, item("oa", ThreadMessageKind.ASSISTANT, "Old answer", run = "r-1"), paged)
+        assertEquals("Older messages loaded meanwhile do not count", "Shipped", readLiveVoiceAnswer(afterPaging, known, "Ship it").text)
     }
 
     @Test
@@ -422,40 +528,113 @@ class Beta25LiveVoicePartsTest {
         assertEquals("Only what was read counts", -160.0, pcm16LevelDb(pcm(0, 32767), length = 2), 0.0)
     }
 
-    @Test
-    fun theAudioEngineLeavesTheMicrophoneToTheWebView() = runTest {
+    private class Engine(test: TestScope, private val onReport: (AndroidLiveVoiceAudioEngine) -> Unit = {}) {
         var recorders = 0
-        var lost: ((Boolean) -> Unit)? = null
-        var gained: (() -> Unit)? = null
+        var grants = true
+        lateinit var lose: (Boolean) -> Unit
+        lateinit var regain: () -> Unit
         val pauses = mutableListOf<Boolean>()
-        val engine = AndroidLiveVoiceAudioEngine(
+        var taken = 0
+        val engine: AndroidLiveVoiceAudioEngine = AndroidLiveVoiceAudioEngine(
             permissionChecker = object : LiveVoicePermissionChecker {
                 override suspend fun requestRecordAudioPermission() = true
             },
-            ioDispatcher = StandardTestDispatcher(testScheduler),
+            ioDispatcher = StandardTestDispatcher(test.testScheduler),
             captureFactory = { recorders++; null },
             audioFocus = object : LiveVoiceAudioFocusController {
                 override fun requestFocus(onFocusLost: (Boolean) -> Unit, onFocusGained: () -> Unit): Boolean {
-                    lost = onFocusLost
-                    gained = onFocusGained
-                    return true
+                    lose = onFocusLost
+                    regain = onFocusGained
+                    return grants
                 }
                 override fun abandonFocus() = Unit
             },
         )
-        engine.setRouteListener(object : LiveVoiceAudioRouteListener {
-            override fun onRouteChanged(route: LiveVoiceAudioRoute) = Unit
-            override fun onHeadsetLost(playsAloud: Boolean) = Unit
-            override fun onAudioPaused(paused: Boolean) {
-                pauses += paused
-            }
-        })
-        engine.startCallAudio()
-        assertEquals(0, recorders)
-        lost!!(false)
-        gained!!()
-        assertEquals(listOf(true, false), pauses)
-        engine.releaseAll()
+
+        init {
+            engine.setRouteListener(object : LiveVoiceAudioRouteListener {
+                override fun onRouteChanged(route: LiveVoiceAudioRoute) = Unit
+                override fun onHeadsetLost(playsAloud: Boolean) = Unit
+                override fun onAudioTaken() {
+                    taken++
+                    onReport(engine)
+                }
+                override fun onAudioPaused(paused: Boolean) {
+                    pauses += paused
+                    onReport(engine)
+                }
+            })
+        }
+    }
+
+    @Test
+    fun theAudioEngineLeavesTheMicrophoneToTheWebView() = runTest {
+        val phone = Engine(this)
+        phone.engine.startCallAudio()
+        runCurrent()
+        assertEquals(0, phone.recorders)
+        phone.lose(false)
+        runCurrent()
+        assertEquals(true, phone.pauses.last())
+        phone.regain()
+        runCurrent()
+        assertEquals(false, phone.pauses.last())
+        phone.engine.releaseAll()
+        runCurrent()
+    }
+
+    @Test
+    fun aCallThatReconnectsAfterAnotherAppTookTheAudioIsHeardAgain() = runTest {
+        val phone = Engine(this)
+        phone.engine.startCallAudio()
+        phone.lose(true)
+        runCurrent()
+        assertEquals(1, phone.taken)
+        assertEquals(true, phone.pauses.last())
+        phone.engine.startCallAudio()
+        runCurrent()
+        assertEquals("The WebView has the audio again", false, phone.pauses.last())
+        phone.engine.releaseAll()
+        runCurrent()
+    }
+
+    @Test
+    fun aCallThatGetsNoAudioShowsItselfMutedUntilThePersonAsksAgain() = runTest {
+        val phone = Engine(this).apply { grants = false }
+        phone.engine.startCallAudio()
+        runCurrent()
+        assertEquals(1, phone.taken)
+        assertEquals(true, phone.pauses.last())
+        phone.grants = true
+        phone.engine.setCaptureMuted(false)
+        runCurrent()
+        assertEquals(false, phone.pauses.last())
+        phone.engine.releaseAll()
+        runCurrent()
+    }
+
+    /** The call answers a report with its own lock held, and another thread can hold that lock and want the engine's. */
+    @Test
+    fun theAudioEngineReportsWithoutItsLock() = runTest {
+        var isBlocked = false
+        val phone = Engine(this) { engine ->
+            val other = Thread { engine.flushPlaybackHardware() }.apply { start() }
+            other.join(2_000)
+            isBlocked = isBlocked || other.isAlive
+        }
+        phone.engine.startCallAudio()
+        phone.lose(true)
+        runCurrent()
+        phone.engine.setCaptureMuted(false)
+        runCurrent()
+        phone.lose(true)
+        phone.grants = false
+        phone.engine.setCaptureMuted(false)
+        runCurrent()
+        assertTrue(phone.taken >= 2)
+        assertFalse(isBlocked)
+        phone.engine.releaseAll()
+        runCurrent()
     }
 
     @Test
@@ -495,6 +674,9 @@ class Beta25LiveVoicePartsTest {
         private var frames = Channel<LiveVoiceWsFrame>(Channel.UNLIMITED)
         private var sessions = 0
         private var seq = 0
+
+        /** Holds the computer's answer to a start. */
+        var answersStart: suspend () -> Unit = {}
         val state get() = holder.state.value.sessionState
         private val features = JSONObject().put("canType", true).put("canSaveSummary", false).put("workScopes", JSONArray().put("thread"))
             .put("playbackFeedback", true).put("observations", JSONArray())
@@ -507,6 +689,12 @@ class Beta25LiveVoicePartsTest {
                 val kind = JSONObject(body!!.toString(Charsets.UTF_8)).getJSONObject("media").getString("kind").also { kinds += it }
                 val media = JSONObject().put("kind", kind)
                 if (kind.endsWith("webrtc")) media.put("answer", "v=0 computer") else media.put("format", "pcm16").put("sampleRateHz", 24_000)
+                // As in the shipped client, a request that is cancelled fails like one the line lost.
+                try {
+                    answersStart()
+                } catch (_: Throwable) {
+                    return LiveVoiceHttpResponse(503, "{}".toByteArray())
+                }
                 sessions++
                 return ok(
                     JSONObject().put("sessionId", "sess_$sessions").put("epoch", "ep_$sessions").put("scopeRevision", 1)
@@ -528,8 +716,10 @@ class Beta25LiveVoicePartsTest {
                 }
             }
         }
+        val byok = LiveVoiceV2ByokStore(Secrets())
+        val wire = LiveVoiceV2WireClient(http, socket)
         val holder = LiveVoiceV2StateHolder(
-            wireClient = LiveVoiceV2WireClient(http, socket), byokStore = LiveVoiceV2ByokStore(Secrets()), audioBridge = audio,
+            wireClient = wire, byokStore = byok, audioBridge = audio,
             scope = test.backgroundScope, clockMs = { test.testScheduler.currentTime }, webRtc = { Peer().also { peers += it } },
             conversation = talk, speaker = { voice },
         )

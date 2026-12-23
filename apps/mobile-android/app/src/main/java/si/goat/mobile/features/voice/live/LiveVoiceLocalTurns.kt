@@ -24,6 +24,9 @@ internal class LiveVoiceLocalTurns(
         fun onTurn(state: LiveVoiceV2SessionState?)
         fun onReply(sessionId: String, said: LiveVoiceV2CaptionItem, text: String, isFinal: Boolean)
         fun isSilenced(): Boolean
+
+        /** The person muted the call or left the app. What arrives now was cut off by that and is not sent. */
+        fun isDeaf(): Boolean
         fun onRefused(error: LiveVoiceV2Error)
     }
 
@@ -50,7 +53,7 @@ internal class LiveVoiceLocalTurns(
     fun onCaptions(sessionId: String, captions: List<LiveVoiceV2CaptionItem>) {
         for (caption in captions) {
             if (caption.role != LiveV2Role.USER || !caption.isFinal || caption.text.isBlank()) continue
-            if (taken.add(Triple(sessionId, caption.turnId, caption.segmentId))) {
+            if (taken.add(Triple(sessionId, caption.turnId, caption.segmentId)) && !listener.isDeaf()) {
                 // At once, so nothing more is heard while the message is on its way.
                 listener.onTurn(LiveVoiceV2SessionState.THINKING)
                 waiting.trySend(Said(sessionId, caption))
