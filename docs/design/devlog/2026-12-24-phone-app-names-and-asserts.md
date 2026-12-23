@@ -49,6 +49,7 @@ Fresh runs on the branch:
 - Clippy for the six crates with warnings denied and `cargo fmt --check` -> exit 0.
 - Both taint tests failed before their fix with the reported symptom, and so did the tests for the four behaviour findings of the final review.
 - `pnpm check:ratchets` -> one regression, `host-core-src-lines` 88367 of 88000. This branch does not change that crate.
+- After merging `goat2` at `bf9b249018`: the same six crates -> 2718 passed, 0 failed, 1 ignored. The other checks above -> exit 0, and `pnpm check:ratchets` has no regression.
 
 NOT RUN: any check of the new code on a live phone, simulator or emulator. The shared simulator booted without a working display.
 NOT RUN: a real unmounted developer image, and a sidecar that sends `annotate` marks, `unchanged`, `dhash64` or `screenHealth`. Fake sidecars cover these.
