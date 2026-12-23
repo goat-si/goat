@@ -226,6 +226,9 @@ describe("DockQueueChrome pager expand-all, deferral, and remote machine routing
 
     const input = host.querySelector<HTMLInputElement>("input[type='password'], input");
     expect(input).not.toBeNull();
+    // This host cannot seal a value for another machine, so the person first accepts that it can read the value.
+    expect(input!.disabled).toBe(true);
+    act(() => host.querySelector<HTMLButtonElement>("[data-secret-trust-hub]")!.click());
     act(() => setNativeInputValue(input!, "sk-test-remote"));
     const submitBtn = [...host.querySelectorAll<HTMLButtonElement>("button")].find(
       (b) => b.type === "submit",

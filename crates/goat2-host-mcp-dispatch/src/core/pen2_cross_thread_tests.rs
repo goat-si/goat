@@ -585,6 +585,10 @@ async fn pen2_full_access_person_turn_allows_local_and_remote_read_send_wait_dif
     for (path, args) in [
         ("skill.list", json!({ "scope": "global" })),
         ("secret.list", json!({})),
+        (
+            "secret.fetch",
+            json!({"secret":"K", "url":"https://api.example.com/", "headers":{"Authorization":"Bearer {{secret}}"}}),
+        ),
     ] {
         let res = crate::mcp::control_extended::handle_host(&win, &caller, path, args)
             .await

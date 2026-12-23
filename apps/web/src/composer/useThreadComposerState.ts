@@ -47,7 +47,8 @@ import {
   usePromptStashStore,
   type PromptStashEntry,
 } from "./promptStashStore.ts";
-import { clearIsolatedSecretsForDraft } from "./composerSecretStore.ts";
+import { dropVaultedSecretsForDraft } from "./composerSecretStore.ts";
+import { noteSentSecrets } from "./composerSecretUi.ts";
 import type { ComposerEditorHandle } from "./ComposerPromptEditor.tsx";
 
 export interface ThreadComposerState {
@@ -84,7 +85,7 @@ export interface ThreadComposerState {
     readonly contextRecords?: ReadonlyArray<ComposerContextRecord>;
   }) => void;
   readonly clearAfterSend: (sentText: string, sentPastes?: ReadonlyArray<LargePasteChip>) => void;
-  readonly recordSent: (prompt: string) => void;
+  readonly recordSent: (prompt: string, createdThreadKey?: string) => void;
   readonly navigateHistory: (direction: "backward" | "forward") => boolean;
   readonly stashEntries: ReadonlyArray<PromptStashEntry>;
   readonly stashMenuOpen: boolean;
@@ -413,12 +414,15 @@ export function useThreadComposerState(input: {
     contextRecordsRef.current = nextContextRecords;
     if (nextText === "") {
       clearLiveEditorIfMatching();
-      clearIsolatedSecretsForDraft(historyScopeKey);
+      // Undecided keys stay in memory: the message carried only their names, and the agent may now ask for one.
+      dropVaultedSecretsForDraft(historyScopeKey);
     }
   };
 
-  const recordSent = (prompt: string) => {
+  const recordSent = (prompt: string, createdThreadKey?: string) => {
     recordSentPrompt(historyScopeKey, collapseCapabilityContextForDraft(prompt), owner);
+    // Only the warning is lost when its code cannot load. The message itself was already sent.
+    void noteSentSecrets(createdThreadKey ?? historyScopeKey, prompt).catch(() => undefined);
   };
 
   const navigateHistory = (direction: "backward" | "forward"): boolean => {
@@ -436,7 +440,6 @@ export function useThreadComposerState(input: {
       currentLargePastes: pastesRef.current,
     });
     if (!step) return false;
-    clearIsolatedSecretsForDraft(historyScopeKey);
     setHistoryCursor(step.cursor === null ? null : { scopeKey: historyScopeKey, cursor: step.cursor });
     setDraftWithPastes(step.text, step.largePastes);
     requestAnimationFrame(() => {
@@ -477,7 +480,6 @@ export function useThreadComposerState(input: {
     for (const paste of pastes) {
       releasePasteUpload(paste.id);
     }
-    clearIsolatedSecretsForDraft(historyScopeKey);
     setHistoryCursor(null);
     setDraftWithPastes("", [], null);
     return true;
@@ -496,7 +498,6 @@ export function useThreadComposerState(input: {
     for (const paste of currentPastes) {
       releasePasteUpload(paste.id);
     }
-    clearIsolatedSecretsForDraft(historyScopeKey);
     setHistoryCursor(null);
     setDraftWithPastes(result.entry.prompt, result.entry.largePastes, botTargets ? result.entry.botTarget ?? null : null);
     for (const restoredPaste of result.entry.largePastes) {

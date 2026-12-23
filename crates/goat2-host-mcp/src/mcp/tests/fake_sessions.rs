@@ -872,6 +872,7 @@ impl_fake_host! {
             "skill.list" => "skill.list",
             "skill.set_enabled" => "skill.set_enabled",
             "secret.list" => "secret.list",
+            "secret.fetch" => "secret.fetch",
             "channel.list" => "channel.list",
             "channel.status" => "channel.status",
             "device.list" => "device.list",
@@ -908,6 +909,11 @@ impl_fake_host! {
             _ => return None,
         };
         self.routes.lock().unwrap().push(leaked);
+        if path == "secret.fetch"
+            && let Some(result) = self.create_result.lock().unwrap().take()
+        {
+            return Some(result);
+        }
         Some(SurfaceResult::ok(json!({})))
     }
     async fn dispatch_part5(&self, _: &api::Caller, path: &str, _: Value) -> Option<SurfaceResult> {

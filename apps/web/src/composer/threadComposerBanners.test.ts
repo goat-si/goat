@@ -138,6 +138,25 @@ describe("threadComposerBanners pure derivations", () => {
     ]);
   });
 
+  it("marks a child that waits for a secret, under the child's own title", () => {
+    const cards = {
+      child: makeCard("child", {
+        title: "Publish build",
+        parent: { threadId: "parent", byItemId: "i1" },
+        status: "needs_you",
+        needsYou: { kind: "secret", summary: "Deploy key" },
+      }),
+    };
+    const shells = deriveChildInputShells({ parentThreadId: "parent", cards });
+    expect(shells).toMatchObject([{ title: "Publish build", needsSecret: true }]);
+    const fromAgent = deriveChildInputShells({
+      parentThreadId: "parent",
+      cards: { child: { ...cards.child, parent: null } },
+      agents: [{ childThreadId: "child", title: "Publish build", needsYou: true }],
+    });
+    expect(fromAgent).toMatchObject([{ title: "Publish build", needsSecret: true }]);
+  });
+
   it("derives child input shells for approval vs question and handles remote cards", () => {
     const cards: Record<string, ThreadCard> = {
       parent: makeCard("parent"),
