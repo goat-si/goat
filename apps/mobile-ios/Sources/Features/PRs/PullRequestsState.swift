@@ -261,7 +261,7 @@ extension PrState {
     /// The status word a row speaks.
     var localizedWord: String {
         switch self {
-        case .open: GoatL10n.string(.prStatusOpen)
+        case .open: ForgeText.statusOpen.string(GoatL10n.activeLocale)
         case .draft: GoatL10n.string(.prStatusDraft)
         case .merged: GoatL10n.string(.prStatusMerged)
         case .closed: GoatL10n.string(.prStatusClosed)
