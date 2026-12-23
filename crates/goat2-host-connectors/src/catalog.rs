@@ -755,7 +755,7 @@ mod tests {
             .install_from_catalog_human("linear", ConnectorPlacement::RemoteUrl)
             .unwrap();
         assert_ne!(linear.onboarding_state, ConnectorOnboardingState::Connected);
-        let ids = recommended_ids(&[linear.clone()], &channels);
+        let ids = recommended_ids(std::slice::from_ref(&linear), &channels);
         assert!(!ids.iter().any(|id| id == "linear"));
         assert!(recommended_ids(&[linear], &[]).is_empty());
     }
