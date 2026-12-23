@@ -1,4 +1,4 @@
-# Web effect and helper dedupe (foundation lane, react-effect-hooks 139 -> 125)
+# Web effect and helper dedupe (foundation lane, react-effect-hooks 139 -> 126)
 
 ## Goal
 Cut duplicated helper logic and unjustified `useEffect` hooks in `apps/web/src` with no visual or behavioral change,
@@ -27,14 +27,17 @@ and lower the `react-effect-hooks` ratchet to the count actually reached.
 - Files #7075 owns are not edited. `apps/web/v1-lift-manifest.json` must keep naming real files
   (`apps/web/scripts/check-web-flat.mjs`), so `forge/pullRequestAnchor.ts` and
   `components/device/useDocumentVisible.ts` stay as one-line re-exports instead of being deleted.
+- `host/steerHandoff.ts` keeps its timer effect. Moving it to `useDeadlinePassed` (`9aac5d38ef`) broke
+  `src/threads/steerFlash.test.tsx` (7/7 runs, reported by the verification task on the Mac mini): when the grace ends,
+  the forced re-render reads the next deadline's store, whose snapshot is `false` like the last one, so React bails out
+  and drops the render that moves the steer to the queue banner. Reverted in `4f57487a1a`.
 - `@goat2/client` exports `findPane` only internally, so the two `containsPane` copies stay (the package is not edited).
 
-## What changed (14 effects removed)
+## What changed (13 effects removed)
 | Change | Effects |
 |---|---|
 | Window/document listeners onto `useWindowListener` / `useDocumentListener` (V1ThreadTerminal, PersistentThreadTerminals, RightPanelEmptyState, projectScripts, ThreadMode x2, SettingsNav, ComposerTriggerMenu outside click, useSidebarListProps visibility), one effect kept in the hook | -9 +1 |
 | Keep-awake capability through `useHostCapability` (GeneralSettingsScreen) | -1 |
-| Steer handoff timer through `useDeadlinePassed` (host/steerHandoff.ts) | -1 |
 | Latest-props layout effect replaced by `useLatestRef` (sidebar/useSidebarListProps.ts) | -1 |
 | Same-dependency effects merged (sideChat/sideChatPort.ts `[client]`, app/Workspace.tsx `[setUi]` navigators) | -2 |
 | Two identical `registry.keep` layout effects into one local hook (components/PersistentThreadTerminals.tsx) | -1 |
@@ -49,10 +52,10 @@ take `react-effect-hooks-justified` from 395 to 393 (ceiling left as is).
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `refactor/foundation-web-dedup-effects-1` | foundation web lane | apps/web/src, scripts/ratchets.json | `9aac5d38ef` (2026-12-23) |
+| `refactor/foundation-web-dedup-effects-1` | foundation web lane | apps/web/src, scripts/ratchets.json | `4f57487a1a` (2026-12-23) |
 
 ## Verification Proofs
-- `pnpm check:ratchets` on `9aac5d38ef` -> exit 0; `react-effect-hooks 125 / 125`, `manual-memo-hooks 25 / 25`,
+- `pnpm check:ratchets` on `4f57487a1a` -> exit 0; `react-effect-hooks 126 / 126`, `manual-memo-hooks 25 / 25`,
   `deep-relative-package 13 / 13`, `unwired-stub-placeholders 12 / 16` (sibling ratchets unchanged).
 - `pnpm check:frontend` -> `check-frontend-layers: ok ... 0 new`.
 - `node scripts/check-discipline.ts 612f3c7dc0 HEAD` -> `discipline: 0 finding(s)`.
