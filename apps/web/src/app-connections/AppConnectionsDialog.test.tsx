@@ -67,7 +67,8 @@ beforeEach(() => {
 afterEach(() => { close(); close = () => {}; vi.useRealTimers(); vi.restoreAllMocks(); });
 
 const q = (selector: string) => document.body.querySelector<HTMLElement>(selector);
-async function settle() { for (let i = 0; i < 6; i += 1) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); }); }
+/** Lets the answers already on their way arrive: a few turns of the event loop, no waiting. */
+async function settle() { for (let i = 0; i < 6; i += 1) await act(async () => { await new Promise((resolve) => setImmediate(resolve)); }); }
 /** The first read of a cold module graph can take longer than a few turns. */
 async function until(probe: () => boolean, what: string) {
   for (const end = Date.now() + 10_000; !probe(); await settle()) if (Date.now() > end) throw new Error("timed out waiting for " + what);
