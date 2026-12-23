@@ -199,21 +199,23 @@ class Beta25FilesGitPrsMediaTest {
         }
     }
 
-    /** The computer tells the open page about a push. */
-    private fun pushLive() = PullRequestLiveSubscriptionStore.acceptFrame(
-        ENV,
-        JSONObject(
+    /** The computer tells the open page about a push, and answers with the new commit from then on. */
+    private fun pushLive() {
+        val before = requireNotNull(answers["pull_request_get"])
+        answers["pull_request_get"] = { params -> before(params).replace(HEAD, "ffff99") }
+        val change = JSONObject(
             """{"type":"pull_request_changed","subId":"live","detail":{"summary":{"host":"github.com","repository":"goat-si/goat","number":700,"title":"배선",
                 "state":"open","baseBranch":"goat2","headBranch":"feat"},"headSha":"ffff99"}}""",
-        ),
-    )
+        )
+        assertTrue(PullRequestLiveSubscriptionStore.acceptFrame(ENV, change))
+    }
 
     @Test
     fun p3i2_aPushWhileTheQuestionIsOpenIsNotMerged() {
         try {
             answerPullRequest(headMethods = listOf("squash"))
             onPullRequest {
-                confirmMerge("Squash and merge") { pushCommit(); assertTrue(pushLive()); settle() }
+                confirmMerge("Squash and merge") { pushLive(); settle() }
                 assertEquals("The commit the person saw, which the computer refuses now", HEAD, merges().single().getString("headSha"))
             }
         } finally {
@@ -226,7 +228,7 @@ class Beta25FilesGitPrsMediaTest {
         try {
             answerPullRequest(headMethods = listOf("rebase"))
             onPullRequest {
-                confirmMerge("Squash and merge") { pushCommit(); assertTrue(pushLive()); settle() }
+                confirmMerge("Squash and merge") { pushLive(); settle() }
                 assertEquals(emptyList<JSONObject>(), merges())
                 assertNotNull("${texts()}", find("New commits arrived"))
             }
