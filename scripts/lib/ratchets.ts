@@ -727,7 +727,7 @@ export const ENGINE_CWD_ALLOWLIST: Readonly<
   },
   "crates/goat2-host-mcp-dispatch/src/mcp/part5_ops.rs": {
     maxMatches: 1,
-    reason: "the approved worktree handoff resolves the repository root (w.root fallback engine.cwd)",
+    reason: "worktree.handoff authorization resolves the repository root (w.root fallback engine.cwd)",
   },
   "crates/goat2-host-mcp-dispatch/src/mcp/part5_ops/worktree.rs": {
     maxMatches: 1,
