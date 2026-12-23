@@ -1048,6 +1048,8 @@ export type * from "./ProviderAccount.ts";
 export type * from "./ProviderAccountHealth.ts";
 export type * from "./ProviderAuth.ts";
 export type * from "./ProviderAuthBrowserAction.ts";
+export type * from "./ProviderAuthFailure.ts";
+export type * from "./ProviderAuthFailureReason.ts";
 export type * from "./ProviderAuthInteraction.ts";
 export type * from "./ProviderAuthMethod.ts";
 export type * from "./ProviderAuthMethodType.ts";

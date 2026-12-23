@@ -68,7 +68,7 @@ pub(super) fn note_sign_in(
 }
 
 /// Whether two instances run the same provider: registry agents share a driver but each is its own.
-fn same_provider(a: &ProviderInstance, b: &ProviderInstance) -> bool {
+pub(super) fn same_provider(a: &ProviderInstance, b: &ProviderInstance) -> bool {
     a.driver == b.driver
         && (a.driver != ACP_REGISTRY
             || (a.acp_agent_id.is_some() && a.acp_agent_id == b.acp_agent_id))

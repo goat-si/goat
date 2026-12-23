@@ -630,6 +630,43 @@
       ],
       "type": "object"
     },
+    "ProviderAuthFailure": {
+      "description": "A refused sign-in and the entry it conflicts with. Names no email or token.",
+      "properties": {
+        "alias": {
+          "description": "The name a person gave that entry.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "instanceId": {
+          "$ref": "#/$defs/ProviderInstanceId",
+          "description": "The entry that already uses the account."
+        },
+        "reason": {
+          "$ref": "#/$defs/ProviderAuthFailureReason"
+        }
+      },
+      "required": [
+        "reason",
+        "instanceId"
+      ],
+      "type": "object"
+    },
+    "ProviderAuthFailureReason": {
+      "anyOf": [
+        {
+          "enum": [
+            "duplicate_account"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "ProviderAuthInteraction": {
       "description": "v1 `ProviderAuthInteraction`: what the person must do next in a sign-in flow.",
       "oneOf": [
@@ -857,6 +894,17 @@
             "string",
             "null"
           ]
+        },
+        "failure": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProviderAuthFailure"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why a finished sign-in was refused, for a reason a client can act on. Absent for every other state;\nmessage says the same in words."
         },
         "flowId": {
           "type": [

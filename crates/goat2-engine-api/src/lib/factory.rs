@@ -363,7 +363,8 @@ pub trait EngineFactory: Send + Sync + 'static {
     // on the provider entry and re-probes after a success. Stream rule for every flow: the
     // returned value is the state at start; every later phase change goes on `updates`; the
     // driver drops the sender after a terminal phase (succeeded, failed, cancelled). The host
-    // never invents phases and drops a flow on restart (v1 marks it failed). An
+    // never invents phases, except that a success it still checks for a second entry of one account
+    // shows as verifying, and drops a flow on restart (v1 marks it failed). An
     // `authorizationUrl` stays in host memory and on the providers frame, never in a log.
 
     /// v1 provider setup flags: whether GOAT can sign in to or install this provider.
@@ -436,6 +437,14 @@ pub trait EngineFactory: Send + Sync + 'static {
     async fn auth_logout(&self, target: &ProviderTarget) -> Result<ProviderAuthState, EngineError> {
         let _ = target;
         Err(EngineError::Unsupported("auth_logout".into()))
+    }
+    /// The folder that alone decides which sign-in `target` uses, so that signing out there cannot
+    /// sign out an instance whose folder is another one. None when the sign-in may be shared or its
+    /// place is not known (a system credential store, a launch environment that names another home
+    /// or a token): the host then never signs the instance out by itself.
+    fn credential_home(&self, target: &ProviderTarget) -> Option<std::path::PathBuf> {
+        let _ = target;
+        None
     }
     /// Install or update the provider. Each start returns a new `operation_id`, which the host
     /// uses to tell operations apart (per driver: `ProviderInstallState.driver` is this

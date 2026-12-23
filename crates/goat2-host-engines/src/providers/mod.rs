@@ -168,6 +168,7 @@ mod refresh;
 pub mod routes;
 mod secrets_wal;
 pub mod settings;
+mod sign_in_check;
 use secrets_wal::{SECRETS_WAL_FILE, SecretsWal, recover_secrets_wal, sha256_hex};
 mod usage;
 mod usage_account;
@@ -479,6 +480,7 @@ pub struct State {
     /// Sign-in flows `(instance_id, flow_id)` currently executing `auth_complete` (enforces
     /// single-completion admission across manual paste and automatic loopback relay).
     auth_completing: std::collections::HashSet<(String, String)>,
+    sign_in_checks: sign_in_check::SignInChecks,
     /// Instances whose external account switch/sign-out still has sessions that failed to stop
     /// before deadline: keeps admission blocked and retries session recycling on subsequent probes.
     pending_session_recycle: std::collections::HashSet<String>,
@@ -691,6 +693,7 @@ impl Providers {
                 auth_barriers: HashMap::new(),
                 auth_flow_barriers: std::collections::HashSet::new(),
                 auth_completing: std::collections::HashSet::new(),
+                sign_in_checks: sign_in_check::SignInChecks::default(),
                 pending_session_recycle: std::collections::HashSet::new(),
                 secrets_recovery_blocked,
                 catalog_cache: catalog_cache::ProviderCatalogCache::open(data_dir),
