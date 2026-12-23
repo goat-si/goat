@@ -2213,7 +2213,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
-      contents: read
+      contents: write
       issues: read
     concurrency:
       group: goat2-release-publish
@@ -2377,11 +2377,39 @@ jobs:
           fi
           node "${publish_args[@]}"
 
+      - name: Mirror clean release to goat-si/goat
+        id: mirror_public
+        continue-on-error: true
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mirror_args=(
+            trusted-policy/scripts/release/mirror-public-release.ts
+            --source-repo goat-si/goat2-releases
+            --target-repo goat-si/goat
+            --tag "$TAG"
+            --version "$VERSION"
+            --channel "$CHANNEL"
+            --sha "$SHA"
+          )
+          if [ "$CHANNEL" = "stable" ] && [ "${STAGE:-stable}" = "rc" ]; then
+            mirror_args+=(--stage rc)
+          fi
+          if ! node "${mirror_args[@]}"; then
+            echo "::warning::Public release mirror to goat-si/goat failed for ${TAG}; canonical goat-si/goat2-releases publish succeeded."
+            exit 1
+          fi
+
       - name: Write release summary
         shell: bash
         env:
           OUTCOME: ${{ steps.publish.outputs.outcome }}
           RELEASE_URL: ${{ steps.publish.outputs.release_url }}
+          MIRROR_OUTCOME: ${{ steps.mirror_public.outputs.mirror_outcome }}
+          MIRROR_URL: ${{ steps.mirror_public.outputs.mirror_release_url }}
+          MIRROR_STEP_OUTCOME: ${{ steps.mirror_public.outcome }}
           PROMOTED_NIGHTLY_TAG: ${{ needs.prepare.outputs.promoted_nightly_tag }}
         run: |
           set -euo pipefail
@@ -2397,4 +2425,9 @@ jobs:
             fi
             echo "- **Outcome**: \`${OUTCOME}\`"
             echo "- **URL**: ${RELEASE_URL}"
+            if [ "${MIRROR_STEP_OUTCOME:-}" = "success" ] && [ -n "${MIRROR_URL:-}" ]; then
+              echo "- **Public Mirror**: ${MIRROR_URL} (\`${MIRROR_OUTCOME}\`)"
+            else
+              echo "- **Public Mirror**: failed (non-fatal; see \`Mirror clean release to goat-si/goat\` step logs)"
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
