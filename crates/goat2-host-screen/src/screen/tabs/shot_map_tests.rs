@@ -136,10 +136,11 @@ fn every_argument_shape_that_can_hold_a_point_is_converted_once() {
     let ids = json!({"observationId": "o", "regionId": "reg-1"});
     let from = json!({"x": 100, "y": 50, "coordinateSpace": "screenshot", "observationId": "o", "regionId": "reg-1"});
     let to = json!({"x": 400.0, "y": 200.0, "coordinateSpace": "screenshot"});
-    // By ids alone, by space alone, and by both.
+    // By ids alone, by the region alone, by space alone, and by all of them.
     let by_ids = json!({"x": 100, "y": 50, "observationId": ids["observationId"], "regionId": ids["regionId"]});
+    let by_region = json!({"x": 100, "y": 50, "regionId": "reg-1"});
     let by_space = json!({"x": 100, "y": 50, "coordinateSpace": "screenshot"});
-    for shape in [from.clone(), by_ids.clone(), by_space.clone()] {
+    for shape in [from.clone(), by_ids.clone(), by_region, by_space.clone()] {
         for args in [
             shape.clone(),
             json!({"point": shape}),

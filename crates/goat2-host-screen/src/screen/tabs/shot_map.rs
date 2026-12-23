@@ -202,7 +202,7 @@ fn is_shot_point(value: &Value) -> bool {
     match value.get("coordinateSpace") {
         Some(Value::String(space)) => space == "screenshot",
         Some(_) => false,
-        None => names(value, "observationId").is_some() && names(value, "regionId").is_some(),
+        None => names(value, "regionId").is_some(),
     }
 }
 

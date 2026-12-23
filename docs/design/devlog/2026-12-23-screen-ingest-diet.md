@@ -165,12 +165,22 @@ The others refused or dropped more than needed: an ephemeral capture that is not
 capture that was never sent keeps the known scale, a result that fits once it is redacted is returned whole, and
 network emulation no longer retires the picture.
 
+A fresh review of the result found 0 P0, 1 P1 and 1 P2, both fixed. The P1 is older than this change: the host clears an
+emulated viewport when the cell ends, but a picture of that layout could still be clicked in the next cell, and landed
+elsewhere on the page. Emulating or clearing a layout now forgets the pictures of that tab in every binding, so the
+pixel is refused as stale_reference. The P2: a batch step or condition whose point names only a region id was read as
+CSS pixels. Every call shape now reads it as a pixel of that picture.
+
 ## Open Gaps
 
 - NOT RUN: app windows against a real desktop driver (macOS, Linux or Windows). A scripted driver stands in.
 - NOT RUN: the packaged desktop app's own browser. Its crop and point code is covered by tests with a fake page.
 - NOT RUN: the opt-in Rust, web and full CI lanes. The pull request carries only the fast checks.
 - tab.read() keeps both ends of a long page inline, without a saved file. scope and maxChars narrow it.
+- tab.read() text is cut to the cell's budget before the host's own redaction of the result. The start was cut that way
+  before, the end is new. A secret that only the host knows and that lies across a cut would leave a part of itself.
+- A contact sheet cannot be clicked, but a pixel read off one is not recognised as such: [x, y] still means the newest
+  screenshot. The guides say so.
 - A diff the host computes needs the earlier tree in the result of a finished cell, so two reads inside one cell return
   the whole tree twice when the driver has no diff of its own.
 - A pixel of a picture taken with dedupe counts in the picture the agent already has.

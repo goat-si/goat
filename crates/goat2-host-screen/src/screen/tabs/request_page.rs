@@ -342,7 +342,10 @@ pub(super) fn page_request(
                     ScreenTabRequest::Emulate { emulation, .. } if emulation.is_reset() => {
                         note_reset(tabs, tab_ref)
                     }
-                    _ => note_emulated(tabs, tab_ref),
+                    ScreenTabRequest::Emulate { emulation, .. } => {
+                        note_emulated(tabs, tab_ref, emulation)
+                    }
+                    _ => {}
                 }
                 request
             }

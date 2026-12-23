@@ -102,6 +102,7 @@ Runtime patterns for driving web pages and web apps through GOAT's browser in `g
   emulates a device, theme (`light`, `dark`, `no-preference`), `reducedMotion` (`reduce`, `no-preference`), `offline`
   or `latencyMs`. Options left out keep their current value; `{ reset: true }` clears everything. Emulation lasts
   until the cell ends (GOAT clears it then) or until a person takes the tab, so emulate, act and screenshot in one cell.
+  Pixels of a picture taken under an emulated viewport, theme or motion setting are refused in the next cell.
   `await tab.setViewport(390, 844, { isMobile: true, hasTouch: true })` is the viewport-only shorthand. The headless
   browser emulates the same way and returns to its 1440x900 viewport and default media on reset.
 - `await tab.clearStorage()` clears cookies, localStorage, sessionStorage, IndexedDB, Cache Storage and service

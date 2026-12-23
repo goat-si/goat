@@ -6494,6 +6494,48 @@ async fn tab_emulate_sends_checked_options_and_the_cell_end_resets_the_tab() {
     assert_eq!(seen[2]["tab"], seen[0]["tab"]);
 }
 
+/// The agent sees a picture only after its cell, when the emulated layout is gone.
+#[tokio::test]
+async fn a_picture_of_an_emulated_layout_is_not_clickable_in_the_next_cell() {
+    let relay = relay();
+    let clicks = Arc::new(std::sync::Mutex::new(0usize));
+    let clicks_c = clicks.clone();
+    let _desktop = FakeDesktop::attach(&relay, move |req| match req {
+        ScreenTabRequest::Emulate { .. } => Some(ok(Some(json!({})))),
+        ScreenTabRequest::Click { .. } => {
+            *clicks_c.lock().unwrap() += 1;
+            desktop(req)
+        }
+        other => desktop(other),
+    });
+    let s = supervisor(&relay, None);
+    let click = "try { await t.click([1, 1]); return 'sent'; } catch (e) { return [e.code, e.nothingSent]; }";
+    let stale = json!(["stale_reference", true]);
+    for (n, (look, then, wanted)) in [
+        ("await t.setViewport(390, 844); await t.screenshot();", click, stale.clone()),
+        // Network options leave the page, and a picture of it, where it is.
+        ("await t.emulate({ latencyMs: 5 }); await t.screenshot();", click, json!("sent")),
+        ("await t.emulate({ colorScheme: 'dark' }); await t.emulate({ offline: true }); await t.screenshot();", click, stale.clone()),
+        // Another binding of the same tab is laid out again too.
+        ("globalThis.t = await screen.tab({ tabId: 'tab-2' }); globalThis.u = await screen.tab({ tabId: 'tab-2' }); await t.screenshot(); await u.setViewport(390, 844);", click, stale),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let before = *clicks.lock().unwrap();
+        let turn = format!("turn-layout-{n}");
+        let first = format!(
+            "globalThis.t = await screen.openTab({{url: 'http://localhost:3000'}}); {look} return 1"
+        );
+        let res = cell(&s, &turn, &format!("look-{n}"), &first).await;
+        assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+        let res = cell(&s, &turn, &format!("act-{n}"), then).await;
+        assert_eq!(res.frame["value"], wanted, "{look}: {}", res.frame);
+        let sent = usize::from(wanted == "sent");
+        assert_eq!(*clicks.lock().unwrap() - before, sent, "{look}");
+    }
+}
+
 #[tokio::test]
 async fn tab_emulate_reset_inside_the_cell_needs_no_second_reset_and_reads_send_none() {
     let relay = relay();
