@@ -28,7 +28,8 @@ provider, Gemini included, keep working. The host decides; clients only show the
 | Field | Meaning |
 |---|---|
 | `policy` | `personal_plan_confirm`, `free_gemini_blocked`, `commercial_or_api_confirm`, `local_only` |
-| `providerId?` | provider instance id, or a reserved id for voice and media keys |
+| `providerId?` | provider type, for example `antigravity` or `codex` |
+| `providerInstanceId?` | exact provider instance id, or a reserved id for voice and media keys. Clients send it back unchanged to the paid-key command |
 | `accountId?` | opaque digest of the account, never an email or a key |
 | `planTier?` | normalised plan or sign-in kind |
 | `fingerprint?` | keyed digest of provider instance, account, plan and credential |
@@ -128,7 +129,7 @@ No raw key, email or token is stored, logged or returned.
 | Voice and media | check the stored key before session context, added context, speech or media requests |
 | Scheduled routines | every firing starts a normal turn, so the turn and tool checks above apply, team routines included |
 | MCP event triggers | an event from a Workspace connector puts its payload in the prompt, so it taints the run before the input is queued |
-| Proactive checks | they read threads, GitHub, Slack and Discord and call no MCP connector; a test keeps it so. Items from tainted threads carry taint into the message writer |
+| Proactive checks | they read threads, GitHub, Slack and Discord and call no MCP connector; a test keeps it so. `harvest_threads` skips tainted and unscanned threads before reading their title or question, so they give no item, no `project_memory_updates` entry and no text to the message writer. The read position still moves past them |
 
 ## Known limits
 
@@ -175,6 +176,8 @@ The PR is not ready until all seven are in, because a partial set would look enf
 
 ## Evidence
 
+- Rule 3, the last three table rows and `providerInstanceId` were added after audit round 2 started at
+  `a3c3587a11`. They need their own check before the build.
 - NOT RUN: every build, test, lint and ratchet check on changed code. No code has changed yet.
 - A baseline test run of the unchanged crates was still building when this revision was written.
 - `kache` and the OpenSSL development package are missing on this machine. `goat2-mobile-transport`
