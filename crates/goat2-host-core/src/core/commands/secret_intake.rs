@@ -227,6 +227,8 @@ async fn answer(
     })?;
     let now_ms = host.secret_now_ms();
     let from_peer = matches!(sender, Sender::Peer { .. });
+    // From before the request is used up until its answer is stored, a revoke must not take the answer for gone.
+    let in_progress = host.begin_secret_answer(&thread_id, &request_id);
     let (thread, request) = (thread_id.clone(), request_id.clone());
     let received = tokio::task::spawn_blocking(move || {
         intake.receive(
@@ -254,6 +256,7 @@ async fn answer(
             }
         },
     };
+    drop(in_progress);
     match stored {
         Ok(_) => Ok(receipt_reply(request_id)),
         Err(error) => {

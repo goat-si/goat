@@ -341,12 +341,36 @@ impl Host {
         self.inner.secrets.secret_intake().get()
     }
 
-    /// Installs the intake once. False: it was already installed.
+    /// Installs the intake once, and the deletion of what a removed device sent. False: it was already installed.
     pub fn set_secret_intake(
         &self,
         intake: Arc<goat2_host_mesh::secret_intake::SecretIntake>,
     ) -> bool {
+        let host = self.downgrade();
+        intake.set_remove_answer(Box::new(move |answer| {
+            host.upgrade().is_some_and(|host| {
+                host.discard_secret_answer(
+                    &answer.thread_id.as_str().into(),
+                    &answer.request_id.as_str().into(),
+                )
+            })
+        }));
+        self.track(&tokio::spawn(
+            goat2_host_mesh::secret_intake::retry_removals(
+                Arc::downgrade(&intake),
+                goat2_host_ports::thread_rules::now_ms,
+            ),
+        ));
         self.inner.secrets.secret_intake().set(intake).is_ok()
+    }
+
+    /// True when no copy of the answer is left. An answer that is still being taken in may be stored after this, so it
+    /// is not gone yet.
+    fn discard_secret_answer(&self, thread_id: &ThreadId, request_id: &RequestId) -> bool {
+        !self.has_in_flight_secret_answer(thread_id, request_id)
+            && self
+                .secret_requests()
+                .is_some_and(|secrets| secrets.discard_answer(thread_id, request_id).is_ok())
     }
 
     /// Password-manager reference reader wired into this host.

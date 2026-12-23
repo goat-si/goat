@@ -443,3 +443,51 @@ fn a_ledger_that_is_lost_while_the_host_runs_blocks_everything() {
     #[cfg(unix)]
     assert!(blocked(&host));
 }
+
+/// No phone list and no snapshot arrives after the failed attempt. Only time passes.
+#[tokio::test(start_paused = true)]
+async fn a_failed_removal_is_tried_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let intake = Arc::new(host(dir.path()));
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let calls = attempts.clone();
+    intake.set_remove_answer(Box::new(move |_| calls.fetch_add(1, Ordering::SeqCst) >= 3));
+    let worker = tokio::spawn(retry_removals(Arc::downgrade(&intake), || NOW));
+    burn(&intake, "req_1", "phone", None);
+    intake.compare_nodes(&listed(&[]), NOW);
+    let started = tokio::time::Instant::now();
+    intake.compare_phones(Some(&listed(&[])), NOW);
+    assert_eq!(
+        attempts.load(Ordering::SeqCst),
+        1,
+        "the first try is at once"
+    );
+    assert!(blocked(&intake));
+    while blocked(&intake) {
+        assert!(started.elapsed().as_secs() < 600, "it was not tried again");
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+    assert_eq!(attempts.load(Ordering::SeqCst), 4);
+    assert!(
+        started.elapsed().as_secs() >= 36,
+        "after 1, 5 and 30 seconds"
+    );
+    tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+    assert_eq!(attempts.load(Ordering::SeqCst), 4, "nothing is left to try");
+    drop(intake);
+    worker.await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_retry_ends_with_the_intake_also_while_something_is_left() {
+    let dir = tempfile::tempdir().unwrap();
+    let intake = Arc::new(host(dir.path()));
+    intake.set_remove_answer(Box::new(|_| false));
+    let worker = tokio::spawn(retry_removals(Arc::downgrade(&intake), || NOW));
+    burn(&intake, "req_1", "phone", None);
+    intake.compare_phones(Some(&listed(&[])), NOW);
+    tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+    assert!(blocked(&intake));
+    drop(intake);
+    worker.await.unwrap();
+}

@@ -8,11 +8,12 @@ mod burn;
 pub mod command;
 mod gate;
 mod keys;
+mod retry;
 mod wire;
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use goat2_contracts::{
@@ -26,6 +27,7 @@ use zeroize::Zeroizing;
 pub use burn::{BurnId, BurnLedger, BurnSource, BurnedRequest, RevokedSource};
 pub use gate::RemoveAnswer;
 pub use keys::{HostKeys, IntakeKeys};
+pub use retry::retry_removals;
 
 /// Devices that may hold an open offer for one request at the same time.
 const MAX_OFFERS_PER_REQUEST: usize = 16;
@@ -136,6 +138,8 @@ pub struct SecretIntake {
     unopened_since: Option<i64>,
     compared: gate::Compared,
     remove_answer: OnceLock<RemoveAnswer>,
+    /// Wakes [retry_removals]: something is left to remove, or this intake is gone.
+    removals: Arc<tokio::sync::Notify>,
     /// Held through a whole open, receive or revoke, so that a revoke never falls between a check and its use.
     offers: Mutex<OpenOffers>,
 }
@@ -151,6 +155,7 @@ impl SecretIntake {
             unopened_since,
             compared: gate::Compared::default(),
             remove_answer: OnceLock::new(),
+            removals: Arc::default(),
             offers: Mutex::default(),
         }
     }

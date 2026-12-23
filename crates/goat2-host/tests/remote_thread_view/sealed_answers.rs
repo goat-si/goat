@@ -28,14 +28,20 @@ fn bytes<const N: usize>(text: &str) -> [u8; N] {
     URL_SAFE_NO_PAD.decode(text).unwrap().try_into().unwrap()
 }
 
+/// Runs whenever B looks up the key of its own phone, which the intake does before it uses a request up.
+type KeyAsked = Arc<std::sync::Mutex<Option<Box<dyn Fn() + Send>>>>;
+
 /// B's keys: its Pen identity, and its one own phone.
-struct Keys;
+struct Keys(KeyAsked);
 
 impl IntakeKeys for Keys {
     fn host_identity(&self) -> Option<PenIdentity> {
         Some(identity(1))
     }
     fn device_sign_pub(&self, id: &str, noise_pub: &str) -> Option<String> {
+        if let Some(seen) = self.0.lock().unwrap().as_ref() {
+            seen();
+        }
         (id == OWN_PHONE && noise_pub == text(identity(3).noise_pub()))
             .then(|| text(identity(3).sign_pub()))
     }
@@ -44,6 +50,7 @@ impl IntakeKeys for Keys {
 struct Asked {
     mesh: Mesh,
     intake: Arc<SecretIntake>,
+    key_asked: KeyAsked,
     /// B's own phones.
     own_phones: Arc<Phones>,
     thread: ThreadId,
@@ -70,7 +77,11 @@ async fn asked() -> Asked {
     pair(&mesh.a, HUB_PHONE, 2);
     let own_phones = pair(&mesh.b, OWN_PHONE, 3);
 
-    let intake = Arc::new(SecretIntake::open_in(mesh.b._dir.path(), Box::new(Keys)));
+    let key_asked = KeyAsked::default();
+    let intake = Arc::new(SecretIntake::open_in(
+        mesh.b._dir.path(),
+        Box::new(Keys(key_asked.clone())),
+    ));
     let now = mesh.b.host.secret_now_ms();
     intake.watch_phones(&own_phones);
     intake.compare_nodes(&["node-a".to_owned()].into(), now);
@@ -101,6 +112,7 @@ async fn asked() -> Asked {
     Asked {
         mesh,
         intake,
+        key_asked,
         own_phones,
         thread,
         caller,
@@ -513,5 +525,65 @@ async fn an_agent_run_can_use_no_command_about_secrets() {
         .map(|(kind, _)| (*kind).into())
         .collect();
     assert_eq!(in_contracts, listed);
+    asked.mesh.close().await;
+}
+
+/// A phone is removed after it answered and before the run used the value. The value goes at once, not after its 24 hours.
+#[tokio::test]
+async fn a_revoked_unused_answer_is_deleted_at_once() {
+    let asked = asked().await;
+    let offer = asked.offer(asked.direct()).await;
+    let envelope = seal(&asked, &offer, OWN_PHONE, 3, &save());
+    asked
+        .send(asked.direct(), "answer_secret_envelope", Some(&envelope))
+        .await
+        .unwrap();
+    let secrets = asked.mesh.b._dir.path().join("secrets");
+    assert_eq!(files_containing(&secrets, SECRET_CANARY).len(), 1);
+
+    let _ = asked.own_phones.remove(&[OWN_PHONE.to_owned()]).await;
+
+    assert!(
+        files_containing(&secrets, SECRET_CANARY).is_empty(),
+        "the value of a removed phone is still on disk"
+    );
+    let card = asked.mesh.b.host.store().card(&asked.thread).unwrap();
+    let scope = card.project_id.map_or_else(
+        || format!("thread:{}", asked.thread),
+        |id| format!("project:{id}"),
+    );
+    let now = asked.mesh.b.host.secret_now_ms();
+    assert_eq!(asked.intake.check_scope(&scope, now), Ok(()));
+    asked.close_and_search(None).await;
+}
+
+/// The answer counts as in progress before its request is used up. Otherwise a phone that is removed in between has
+/// nothing stored yet, its answer counts as gone, and is stored after that.
+#[tokio::test]
+async fn an_answer_is_in_progress_before_its_request_is_used_up() {
+    let asked = asked().await;
+    let offer = asked.offer(asked.direct()).await;
+    let envelope = seal(&asked, &offer, OWN_PHONE, 3, &save());
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (host, thread, request, log) = (
+        asked.mesh.b.host.clone(),
+        asked.thread.clone(),
+        asked.request.clone(),
+        seen.clone(),
+    );
+    *asked.key_asked.lock().unwrap() = Some(Box::new(move || {
+        let busy = host.has_in_flight_secret_answer(&thread, &request);
+        log.lock().unwrap().push(busy);
+    }));
+    let reply = asked
+        .send(asked.direct(), "answer_secret_envelope", Some(&envelope))
+        .await;
+    *asked.key_asked.lock().unwrap() = None;
+    reply.unwrap();
+    let seen = seen.lock().unwrap().clone();
+    assert!(
+        !seen.is_empty() && seen.iter().all(|busy| *busy),
+        "{seen:?}"
+    );
     asked.mesh.close().await;
 }

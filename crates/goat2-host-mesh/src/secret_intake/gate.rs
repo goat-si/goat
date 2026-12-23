@@ -67,7 +67,7 @@ impl SecretIntake {
                 .try_for_each(|id| self.revoke(RevokedSource::Device(id), now_ms).map(|_| ()))
         });
         self.compared.phones.store(done.is_ok(), Ordering::SeqCst);
-        self.remove_revoked(now_ms);
+        self.remove_revoked_now(now_ms);
     }
 
     /// Compares with the machines of this mesh, from a fresh Pen snapshot. One that was revoked or belongs to another
@@ -84,7 +84,7 @@ impl SecretIntake {
                 .try_for_each(|id| self.revoke(RevokedSource::Node(id), now_ms).map(|_| ()))
         });
         self.compared.nodes.store(done.is_ok(), Ordering::SeqCst);
-        self.remove_revoked(now_ms);
+        self.remove_revoked_now(now_ms);
     }
 
     /// The Pen session ended, so nobody would hear of a revoke any more.
@@ -107,19 +107,33 @@ impl SecretIntake {
         self.remove_answer.set(remove).is_ok()
     }
 
-    /// Tries again to remove every revoked value that may still be stored.
-    fn remove_revoked(&self, now_ms: i64) {
+    /// Removes what a comparison found, and leaves the rest to [super::retry_removals].
+    fn remove_revoked_now(&self, now_ms: i64) {
+        if self.remove_revoked(now_ms) > 0 {
+            self.removals.notify_one();
+        }
+    }
+
+    /// Tries to remove every revoked value that may still be stored. Returns how many are left, at least 1 when the
+    /// ledger could not be read. Without an installed removal there is nothing to try.
+    pub(super) fn remove_revoked(&self, now_ms: i64) -> usize {
         let (Some(burn), Some(remove)) = (&self.burn, self.remove_answer.get()) else {
-            return;
+            return 0;
         };
-        for answer in burn.awaiting_removal().unwrap_or_default() {
+        let Ok(answers) = burn.awaiting_removal() else {
+            return 1;
+        };
+        let mut left = 0;
+        for answer in answers {
             let gone = remove(&answer)
                 && burn
                     .mark_discarded(&answer.request_id, &answer.thread_id, now_ms)
                     .is_ok();
             if !gone {
+                left += 1;
                 tracing::warn!(request_id = %answer.request_id, "a secret from a revoked device was not removed yet; its scope stays blocked");
             }
         }
+        left
     }
 }
