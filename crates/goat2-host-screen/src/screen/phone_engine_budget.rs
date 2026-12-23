@@ -132,8 +132,14 @@ impl PhoneEngine for Goat2PhoneEngine {
         args: Value,
     ) -> Result<PhoneReply, PhoneError> {
         let device_id_hint = ctx.binding.as_ref().map(|b| b.device_id.clone());
+        // A session tainted beforehand may have been refused by the host itself.
+        let clean_before = match device_id_hint.as_deref() {
+            Some(dev_id) => !self.adapter.is_tainted(dev_id).await.unwrap_or(true),
+            None => false,
+        };
         let res = self.call_inner(ctx, method, args).await;
         if let Some(dev_id) = device_id_hint.as_deref()
+            && clean_before
             && refused_as_tainted(&res)
         {
             self.adapter.note_tainted_refusal(dev_id).await;

@@ -32,6 +32,36 @@ pub(super) fn is_cache_evicting_refusal(code: Option<&str>) -> bool {
     )
 }
 
+/// How a swipe moves: duration, motion and edge. A batch reads it before its first step.
+pub(super) fn swipe_style(args: &Value) -> Result<(u64, SwipeMotion, DigitizerEdge), PhoneError> {
+    let given = |key: &str| args.get(key).filter(|v| !v.is_null());
+    let duration_ms = match given("durationMs") {
+        None => 250,
+        Some(ms) => ms
+            .as_u64()
+            .filter(|ms| *ms > 0)
+            .ok_or_else(|| invalid_arg("swipe durationMs must be a positive whole number."))?,
+    };
+    let motion = match given("motion").map(Value::as_str) {
+        None | Some(Some("flick")) => SwipeMotion::Flick,
+        Some(Some("place")) => SwipeMotion::Place,
+        Some(_) => return Err(invalid_arg("swipe motion must be 'flick' or 'place'.")),
+    };
+    let edge = match given("edge").map(Value::as_str) {
+        None | Some(Some("none")) => DigitizerEdge::None,
+        Some(Some("top")) => DigitizerEdge::Top,
+        Some(Some("bottom")) => DigitizerEdge::Bottom,
+        Some(Some("left")) => DigitizerEdge::Left,
+        Some(Some("right")) => DigitizerEdge::Right,
+        Some(_) => {
+            return Err(invalid_arg(
+                "swipe edge must be none, top, bottom, left, or right.",
+            ));
+        }
+    };
+    Ok((duration_ms, motion, edge))
+}
+
 impl Goat2PhoneEngine {
     /// Propagates a host-side device pause by revoking control and pausing `device_id`.
     ///
@@ -265,27 +295,7 @@ impl Goat2PhoneEngine {
         let (end_x, end_y) =
             self.diagnostics
                 .resolve_point(&binding.device_id, args, raw_end_x, raw_end_y)?;
-        let duration_ms = args
-            .get("durationMs")
-            .and_then(Value::as_u64)
-            .unwrap_or(250);
-        let motion = match args.get("motion").and_then(Value::as_str) {
-            None | Some("flick") => SwipeMotion::Flick,
-            Some("place") => SwipeMotion::Place,
-            Some(_) => return Err(invalid_arg("swipe motion must be 'flick' or 'place'.")),
-        };
-        let edge = match args.get("edge").and_then(Value::as_str) {
-            None | Some("none") => DigitizerEdge::None,
-            Some("top") => DigitizerEdge::Top,
-            Some("bottom") => DigitizerEdge::Bottom,
-            Some("left") => DigitizerEdge::Left,
-            Some("right") => DigitizerEdge::Right,
-            Some(_) => {
-                return Err(invalid_arg(
-                    "swipe edge must be none, top, bottom, left, or right.",
-                ));
-            }
-        };
+        let (duration_ms, motion, edge) = swipe_style(args)?;
         let receipt = self
             .adapter
             .swipe_with_options(

@@ -110,3 +110,39 @@ fn rows_are_cleaned_and_unreadable_ones_leave_the_list_incomplete() {
     assert_eq!(list.apps[1].kind, Some(AppKind::User));
     assert_eq!(parse_app_list(&json!({ "apps": "none" })), None);
 }
+
+#[test]
+fn a_name_that_differs_in_punctuation_never_beats_the_exact_name_or_an_alias() {
+    let list = |rows: &[(&str, &str)]| AppCatalog {
+        apps: rows
+            .iter()
+            .filter_map(|(id, name)| parse_app(&json!({ "bundleId": id, "name": name })))
+            .collect(),
+        complete: true,
+    };
+    let picked = |catalog: &AppCatalog, query: &str| match catalog.lookup(query) {
+        AppLookup::Match { app, matched_by } => Some((app.bundle_id, matched_by)),
+        _ => None,
+    };
+    let plus = ("com.example.plus", "Calculator+");
+    let korean = list(&[("com.apple.calculator", "계산기"), plus]);
+    for query in ["Calculator", "calculator", "계산기"] {
+        let (id, _) = picked(&korean, query).expect(query);
+        assert_eq!(id, "com.apple.calculator", "{query}");
+    }
+    for query in ["Calculator+", "calculator +"] {
+        let found = picked(&korean, query);
+        assert_eq!(found, Some((plus.0.to_owned(), "name")), "{query}");
+    }
+    let both = list(&[("com.apple.calculator", "Calculator"), plus]);
+    let found = picked(&both, "Calculator");
+    assert_eq!(found, Some(("com.apple.calculator".to_owned(), "name")));
+
+    // Without a better match punctuation does not matter, but only a whole list proves that.
+    let mut dash = list(&[("com.example.todo", "To-Do")]);
+    assert!(picked(&dash, "todo").is_some());
+    dash.complete = false;
+    assert_eq!(picked(&dash, "todo"), None);
+    assert!(!same_app_name("Calculator+", "Calculator"));
+    assert!(same_app_name("Voice Memos", "voicememos"));
+}

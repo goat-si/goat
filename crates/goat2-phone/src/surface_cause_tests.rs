@@ -241,3 +241,26 @@ async fn a_denied_app_on_a_locked_unattested_read_is_remembered() {
     refused_with(&fake.press("home").await, "device_locked", "locked");
     refused_with(&fake.press("home").await, "hard_denied_app", "hung");
 }
+
+/// The same for a denied app that a probe names beside a missing developer image.
+#[tokio::test]
+async fn a_denied_app_on_a_probe_without_developer_image_is_remembered() {
+    let probes = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&probes);
+    let hung = json!({ "ok": false, "error": { "code": "ax_timeout", "message": "hung" } });
+    let fake = Fake::new(move |method, _| match method {
+        "status" => status(true),
+        "probe_foreground" if seen.fetch_add(1, Ordering::SeqCst) == 0 => {
+            json!({ "ok": true, "result": frame(json!({
+                "surfaceAttested": false, "privacyCurtainActive": true,
+                "curtainTrigger": "ax_tree_timeout", "ddiNotMounted": true,
+                "foregroundBundle": null, "allBundles": ["com.1password.android"]
+            })) })
+        }
+        "observe" | "probe_foreground" => hung.clone(),
+        _ => json!({ "ok": false, "error": { "code": "method_not_found", "message": "no" } }),
+    });
+    refused_with(&fake.press("home").await, "ddi_not_mounted", "image");
+    refused_with(&fake.press("home").await, "hard_denied_app", "hung");
+    assert_eq!(fake.count("act"), 0);
+}

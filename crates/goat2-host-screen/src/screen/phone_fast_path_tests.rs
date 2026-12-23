@@ -368,6 +368,10 @@ async fn names_are_not_looked_up_while_input_is_refused() {
         let open = phone.call(PhoneMethod::PhoneOpenApp, json!({ "bundleId": "Settings" }));
         assert_eq!(open.await.unwrap_err().effect(), Effect::NotSent, "{state}");
         assert!(phone.batch(one()).await.is_err(), "{state}");
+        if matches!(state, "stopped" | "curtained") {
+            let list = phone.call(PhoneMethod::PhoneListApps, json!({}));
+            assert_eq!(list.await.unwrap_err().effect(), Effect::NotSent, "{state}");
+        }
         assert_eq!(phone.sent("list_apps").len(), 0, "{state}");
         drop(hold);
     }
@@ -835,6 +839,7 @@ async fn a_fresh_observation_ends_the_taint_of_a_lost_launch() {
         json!({ "secureScreenDetected": true }),
         json!({ "privacyCurtainActive": true }),
         json!({ "surfaceAttested": null }),
+        json!({ "secureOverlayDetected": true }),
     ] {
         let phone = lost_launch(unclear.clone(), false);
         phone.observe(json!({})).await;
@@ -898,4 +903,78 @@ async fn a_password_field_does_not_keep_the_session_tainted() {
     let _ = press_home(&phone).await;
     let seen = phone.observe(json!({})).await;
     assert_eq!(seen["taintReason"], "password_field_visible", "{seen}");
+}
+
+/// Only the sidecar's verdict on the observation is overruled, no other failure to clear.
+#[tokio::test]
+async fn another_failure_to_clear_keeps_the_taint() {
+    let phone = Phone::new(|method, params| match method {
+        "observe" => {
+            let mut reply = screen(params, &json!({}));
+            let snapshot = format!("snap-{:?}", std::time::Instant::now());
+            reply["result"]["snapshotId"] = json!(snapshot);
+            reply["result"]["detail"]["snapshotId"] = json!(snapshot);
+            reply
+        }
+        "act" => json!({ "ok": false, "error": { "code": "io", "message": "dropped" } }),
+        "clear_taint" => json!({ "ok": false, "error": { "code": "internal", "message": "no" } }),
+        _ => usual(method, params),
+    });
+    phone.observe(json!({})).await;
+    assert_eq!(
+        press_home(&phone).await.unwrap_err().effect(),
+        Effect::Unknown
+    );
+    let seen = phone.observe(json!({})).await;
+    assert_eq!(seen["taintReason"], "taint_clear_failed", "{seen}");
+}
+
+#[tokio::test]
+async fn a_bad_swipe_stops_the_batch_before_its_first_step() {
+    let swipe = |extra: Value| {
+        let mut args = json!({ "startX": 10, "startY": 10, "endX": 10, "endY": 90 });
+        merge(&mut args, &extra);
+        step("swipe", args)
+    };
+    let press = || step("press", json!({ "button": "volume_up" }));
+    let phone = Phone::new(usual);
+    for bad in [
+        json!({ "motion": "zig" }),
+        json!({ "motion": 1 }),
+        json!({ "edge": "corner" }),
+        json!({ "durationMs": "fast" }),
+        json!({ "durationMs": 0 }),
+    ] {
+        let run = phone
+            .batch(json!({ "steps": [press(), swipe(bad.clone())] }))
+            .await;
+        assert_eq!(run.unwrap_err().code(), "invalid_argument", "{bad}");
+    }
+    assert!(phone.sent("act").is_empty(), "nothing may be sent");
+}
+
+/// A closing read that outlasts the cell is given up in time to report the steps that ran.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_slow_closing_observation_is_given_up_before_the_cell_ends() {
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let held = Mutex::new(held);
+    let phone = Phone::new(move |method, params| {
+        if method == "observe" {
+            let wait = || held.lock().unwrap().recv_timeout(Duration::from_secs(20));
+            let _ = tokio::task::block_in_place(wait);
+        }
+        usual(method, params)
+    });
+    let nap = json!({ "steps": [step("sleep", json!({ "ms": 1 }))], "finalObserve": true });
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    let run = phone
+        .call_with(PhoneMethod::PhoneBatch, nap, |ctx| ctx.deadline = deadline)
+        .await
+        .unwrap();
+    assert!(tokio::time::Instant::now() < deadline, "too late to report");
+    drop(release);
+    assert_eq!(run.value["halted"], json!(false));
+    assert_eq!(run.value["completedSteps"], json!(1));
+    assert_eq!(run.value["finalObserve"]["code"], "deadline_exceeded");
+    assert!(run.value.get("finalObservation").is_none());
 }

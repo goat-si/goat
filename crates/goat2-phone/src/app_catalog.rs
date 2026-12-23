@@ -1,8 +1,9 @@
 //! Installed-app rows of a phone and the lookup behind `phone.listApps` and display-name
 //! `phone.openApp`.
 //!
-//! Only an exact ID, an exact name, a known alias or a unique name prefix selects an app. Partial and
-//! misspelled names come back as suggestions, so a guess never launches anything.
+//! Only an exact ID, an exact name, a known alias, or the one name that starts with the query or
+//! differs from it in punctuation selects an app. Partial and misspelled names come back as
+//! suggestions, so a guess never launches anything.
 
 use serde_json::Value;
 use unicode_normalization::UnicodeNormalization;
@@ -138,7 +139,16 @@ const ALIASES: &[AliasGroup] = &[
     },
 ];
 
-/// Compares names without case, spacing, punctuation or composed/decomposed Hangul differences.
+/// Compares names without case, spacing or composed/decomposed Hangul differences.
+fn exact(raw: &str) -> String {
+    raw.nfkc()
+        .flat_map(char::to_lowercase)
+        .filter(|c| !c.is_whitespace())
+        .collect()
+}
+
+/// [exact], without punctuation too: good for finding close names, not for telling "Calculator"
+/// from "Calculator+". Compares without case, spacing, punctuation or composed/decomposed Hangul differences.
 fn fold(raw: &str) -> String {
     let folded: String = raw
         .nfkc()
@@ -152,9 +162,9 @@ fn fold(raw: &str) -> String {
     }
 }
 
-/// Whether two display names are the same after folding.
+/// Whether two display names are the same but for case and spacing.
 pub fn same_app_name(a: &str, b: &str) -> bool {
-    fold(a) == fold(b)
+    exact(a) == exact(b)
 }
 
 fn valid_bundle_id(id: &str) -> bool {
@@ -231,10 +241,20 @@ pub fn parse_app_list(answer: &Value) -> Option<AppCatalog> {
     Some(AppCatalog { apps, complete })
 }
 
-fn alias_group(folded: &str) -> Option<&'static AliasGroup> {
-    ALIASES
-        .iter()
-        .find(|group| group.names.iter().any(|name| fold(name) == folded))
+impl AliasGroup {
+    /// The group `query` names, read as its exact name.
+    fn named(query: &str) -> Option<&'static AliasGroup> {
+        ALIASES
+            .iter()
+            .find(|group| group.names.iter().any(|name| same_app_name(name, query)))
+    }
+
+    fn covers(&self, app: &InstalledApp) -> bool {
+        self.ids
+            .iter()
+            .any(|id| app.bundle_id.eq_ignore_ascii_case(id))
+            || (!app.hidden && self.names.iter().any(|name| same_app_name(name, &app.name)))
+    }
 }
 
 fn within_edits(a: &str, b: &str, max: usize) -> bool {
@@ -286,19 +306,17 @@ impl AppCatalog {
                 matched_by: "bundle_id",
             };
         }
-        let group = alias_group(&folded);
-        let named =
-            |hidden: bool| self.select(|app| app.hidden == hidden && fold(&app.name) == folded);
-        let aliased = self.select(|app| {
-            group.is_some_and(|group| {
-                group
-                    .ids
-                    .iter()
-                    .any(|id| app.bundle_id.eq_ignore_ascii_case(id))
-                    || (!app.hidden && group.names.iter().any(|name| fold(name) == fold(&app.name)))
-            })
-        });
-        // A prefix is unique only when the whole list was seen.
+        let group = AliasGroup::named(query);
+        let named = |hidden: bool| {
+            self.select(|app| app.hidden == hidden && same_app_name(&app.name, query))
+        };
+        let aliased = self.select(|app| group.is_some_and(|group| group.covers(app)));
+        // A looser match is the only one just when the whole list was seen.
+        let loose = if self.complete {
+            self.select(|app| !app.hidden && fold(&app.name) == folded)
+        } else {
+            Vec::new()
+        };
         let prefixed = if self.complete && folded.chars().count() >= 2 {
             self.select(|app| !app.hidden && fold(&app.name).starts_with(&folded))
         } else {
@@ -308,6 +326,7 @@ impl AppCatalog {
             ("name", named(false)),
             ("alias", aliased),
             ("name", named(true)),
+            ("name", loose),
             ("prefix", prefixed),
         ] {
             match hits.len() {
@@ -335,17 +354,11 @@ impl AppCatalog {
         if folded.is_empty() {
             return Vec::new();
         }
-        let group = alias_group(&folded);
+        let group = AliasGroup::named(query);
         let id_part = query.trim().to_ascii_lowercase();
         let rank = |app: &InstalledApp| {
             let name = fold(&app.name);
-            let aliased = group.is_some_and(|group| {
-                group
-                    .ids
-                    .iter()
-                    .any(|id| app.bundle_id.eq_ignore_ascii_case(id))
-                    || group.names.iter().any(|alias| fold(alias) == name)
-            });
+            let aliased = group.is_some_and(|group| group.covers(app));
             if name == folded || aliased {
                 Some(0)
             } else if name.starts_with(&folded) {

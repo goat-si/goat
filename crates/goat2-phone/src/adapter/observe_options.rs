@@ -195,3 +195,21 @@ fn unchanged_receipt(mut receipt: CommandReceipt, base: &str) -> CommandReceipt 
     }
     receipt
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_driver_taint_belongs_to_the_daemon_that_named_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let adapter = Goat2PhoneAdapter::with_sidecar_socket(dir.path().join("s.sock"));
+        adapter.note_tainted_refusal("dev-1").await;
+        assert!(adapter.driver_holds_taint("dev-1"));
+        assert!(adapter.is_adapter_tainted("dev-1"));
+        for held_by in adapter.driver_tainted.lock().unwrap().values_mut() {
+            *held_by = held_by.wrapping_sub(1);
+        }
+        assert!(!adapter.driver_holds_taint("dev-1"));
+    }
+}

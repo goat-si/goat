@@ -330,6 +330,10 @@ impl Goat2PhoneAdapter {
                         return Err(refused(leak.code, leak.reason));
                     }
                     if crate::ios_diagnostics::reports_ddi_not_mounted(&probe_raw) {
+                        // A denied app may be named only among all apps: remember it for a later
+                        // read that hangs.
+                        let named = LiveEvidence::from_payload(&probe_raw).bundles;
+                        self.remember_denied_bundle(device_id, method, &named).await;
                         return Err(refused(
                             crate::ios_diagnostics::DDI_NOT_MOUNTED_CODE,
                             crate::ios_diagnostics::DDI_NOT_MOUNTED_REASON,

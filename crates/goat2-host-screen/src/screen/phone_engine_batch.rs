@@ -302,6 +302,7 @@ fn parse_batch_steps(args: &Value) -> Result<ParsedBatch, PhoneError> {
                         ));
                     }
                 }
+                super::surface::swipe_style(&step_args)?;
                 PhoneBatchStep::Swipe { args: step_args }
             }
             RemotePhoneMethod::Press => {
@@ -387,6 +388,18 @@ fn refusal_receipt(step_index: usize, method: &'static str, err: &PhoneError) ->
         obj.insert("detail".into(), json!(detail.as_str()));
     }
     Value::Object(obj)
+}
+
+/// How long before the cell's deadline a closing observation is given up.
+const CLOSING_READ_MARGIN: std::time::Duration = std::time::Duration::from_millis(300);
+
+fn closing_read_too_slow() -> PhoneError {
+    PhoneError::new(
+        "deadline_exceeded",
+        "The closing observation did not finish before the cell's time ran out; every step ran.",
+        Effect::NotSent,
+    )
+    .with_next_step("Call phone.observe() in a new cell.")
 }
 
 /// A batch refused before its first step because step `idx` may never run.
@@ -829,7 +842,16 @@ impl Goat2PhoneEngine {
             let (key, value) = if left < MIN_OBSERVE_BYTES {
                 ("finalObserve", json!({ "skipped": "return_budget" }))
             } else {
-                match self.observe_in_batch(ctx, binding, &options, left).await {
+                // Given up in time for the cell to still hear about the steps that ran.
+                let last_moment = ctx
+                    .deadline
+                    .checked_sub(CLOSING_READ_MARGIN)
+                    .unwrap_or(ctx.deadline);
+                let read = self.observe_in_batch(ctx, binding, &options, left);
+                let closing = tokio::time::timeout_at(last_moment, read)
+                    .await
+                    .unwrap_or_else(|_| Err(closing_read_too_slow()));
+                match closing {
                     Ok(mut reply) => {
                         if let Some(image) = reply.image.take() {
                             last_image = Some(image);
