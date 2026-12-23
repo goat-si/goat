@@ -816,6 +816,8 @@ class Beta25BotsConnectorsInboxTest {
         ui.clickEnabled("Block", index = 1)
         val blocked = live.posts("/api/connectors/tool-tiers").single()
         assertEquals(listOf("linear", "create_issue", "blocked"), listOf("connectorId", "toolName", "tier").map(blocked::getString))
+        // The page takes the next change once the connectors are read again, and that measures files on a real thread.
+        ui.await("the first change") { ui.isEnabled("Use current rules") }
         ui.click("Use current rules")
         assertTrue("The saved choice of the other tool is removed", live.posts("/api/connectors/tool-tiers").last().isNull("tier"))
     }
@@ -829,12 +831,14 @@ class Beta25BotsConnectorsInboxTest {
         ui.click("Ask every time")
         assertEquals("needs_approval", live.posts("/api/connectors/default-write-tier").single().getString("tier"))
         ui.click("Accounts")
+        ui.await("the first change") { ui.isEnabled("Set default") }
         ui.click("Set default")
         val action = live.posts("/api/connectors/update").last().getJSONObject("accountAction")
         assertEquals("set_default" to "home", action.getString("action") to action.getString("accountId"))
         ui.click("Custom instructions")
         assertFalse("Nothing to save yet", ui.isEnabled("Save instructions"))
         ui.type("Custom instructions", "Use the OPS team")
+        ui.await("the second change") { ui.isEnabled("Save instructions") }
         ui.click("Save instructions")
         assertEquals("Use the OPS team", live.posts("/api/connectors/update").last().getString("customInstructions"))
     }
