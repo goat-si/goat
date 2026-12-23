@@ -95,6 +95,7 @@ export function ProjectDetails({
   const [folderSuggestions, setFolderSuggestions] = useState<ReadonlyArray<DirectoryBrowseEntry>>([]);
   const [folderError, setFolderError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [mainMissing, setMainMissing] = useState(false);
   const nameEdited = useRef(false);
   const folderBrowseSeq = useRef(0);
   const lastPickedFolder = useRef<string | null>(null);
@@ -348,6 +349,27 @@ export function ProjectDetails({
             {!canReveal && !canOpenEditor && <span style={text(12, FAINT)}>{webT("settings.projects.folderActionsDesktop")}</span>}
           </SettingRow>
 
+          {mainMissing && (
+            <div
+              role="status"
+              data-project-folder-missing=""
+              style={{ ...SUBTLE_BOX_STYLE, flexDirection: "row", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap" }}
+            >
+              <p style={{ ...text(12, INK), flex: "1 1 260px", margin: 0, minWidth: 0 }}>{webT("settings.projects.folderMissing")}</p>
+              <div style={{ display: "flex", gap: 8, flexShrink: 0 }}>
+                {/* Hidden while the editor is open: opening it again would drop the typed path. */}
+                {!editingFolder && (
+                  <button type="button" disabled={busy} onClick={openFolderEdit} style={{ ...SECONDARY_BUTTON, ...disabledStyle(busy) }}>
+                    {webT("settings.projects.changeFolder")}
+                  </button>
+                )}
+                <button type="button" disabled={busy} onClick={() => void handleRemove()} style={{ ...SECONDARY_BUTTON, ...disabledStyle(busy) }}>
+                  {webT("settings.projects.removeAction")}
+                </button>
+              </div>
+            </div>
+          )}
+
           {editingFolder && (
             <div data-workspace-root-editor="" style={SUBTLE_BOX_STYLE}>
               <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
@@ -552,7 +574,7 @@ export function ProjectDetails({
       />
 
       {/* Live Checkouts & Worktrees */}
-      <ProjectCheckoutsCard project={project} />
+      <ProjectCheckoutsCard project={project} onMainMissingChange={setMainMissing} />
 
       {/* Organization */}
       <div data-project-organization-card="" style={CARD_STYLE}>
