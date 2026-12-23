@@ -648,6 +648,19 @@ pub struct ConnectorsSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub default_write_tier: Option<ToolApprovalTier>,
+    /// Google Workspace AI-transfer policy of the default provider sign-in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub google_ai_transfer: Option<crate::GoogleAiTransferPolicyState>,
+    /// The same per bot, keyed by bot id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub google_ai_transfer_per_bot: Option<BTreeMap<String, crate::GoogleAiTransferPolicyState>>,
+    /// The same per receiver, keyed by provider instance id or reserved voice and media id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub google_ai_transfer_per_provider:
+        Option<BTreeMap<String, crate::GoogleAiTransferPolicyState>>,
 }
 
 /// Request body for `POST /api/connectors/approvals/approve`.

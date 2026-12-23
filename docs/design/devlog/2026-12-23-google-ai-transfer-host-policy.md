@@ -170,7 +170,7 @@ only on a confirmed credential or account change. An unknown identity refuses Wo
   tool item. Later turns and switches are then checked.
 - Data already sent cannot be recalled.
 - An older thread that used a removed server with a custom name and unfamiliar tool names is not found.
-  The owner has to accept this limit.
+  Accepted: confirmed by the coordinator thread on 2026-12-23. The PR body must state it.
 - OpenCode 2 stays blocked until its real provider response is captured.
 
 ## Small additions
@@ -216,8 +216,14 @@ The PR is not ready until all eight are in, because a partial set would look enf
 
 - Rule 3, the last three table rows and `providerInstanceId` were added after audit round 2 started at
   `a3c3587a11`. They need their own check before the build.
-- NOT RUN: every build, test, lint and ratchet check on changed code. No code has changed yet.
-- A baseline test run of the unchanged crates was still building when this revision was written.
+- Slice 1, first part (contracts, classifier, server matching, stores), run on 2026-12-23:
+  `cargo test -p goat2-host-connectors` 52 passed, 16 of them new. `cargo test -p goat2-contracts` with
+  `--test generated --test roundtrip --test golden_fixtures --test frozen_v1` 62 passed.
+  `cargo clippy --all-targets -- -D warnings` and `cargo fmt --check` clean for both crates.
+- Nothing enforces the policy yet: no host code calls the classifier or the store.
+- There is no baseline run. It was stopped because editing started before it had finished building.
+- NOT RUN: the other `goat2-contracts` tests, `pnpm check:ratchets`, `pnpm check:parity`,
+  `scripts/check-discipline.ts`, TypeScript type checks.
 - `kache` and the OpenSSL development package are missing on this machine. `goat2-mobile-transport`
   reaches `openssl-sys` on some targets.
 - The `goat-discipline` skill is not installed here. The repository rules and the lane brief apply.

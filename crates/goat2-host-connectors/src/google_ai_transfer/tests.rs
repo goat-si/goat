@@ -1,0 +1,408 @@
+use std::collections::BTreeSet;
+
+use goat2_contracts::google_ai_transfer_reason as reason;
+use goat2_contracts::{GoogleAiTransferPolicy as Policy, GoogleAiTransferPolicyState};
+
+use super::*;
+
+fn subject<'a>(
+    driver: &'a str,
+    kind: Option<&'a str>,
+    plan: Option<&'a str>,
+) -> TransferSubject<'a> {
+    TransferSubject {
+        driver,
+        vendor: None,
+        auth_kind: kind,
+        plan,
+        custom_endpoint: false,
+        key_override: false,
+        model: None,
+        gemini_key: GeminiKeyUse::None,
+        verified_local_runtime: false,
+    }
+}
+
+fn policy(s: &TransferSubject<'_>) -> (Policy, Option<&'static str>) {
+    let c = classify(s);
+    (c.policy, c.reason)
+}
+
+#[test]
+fn a_gemini_key_is_blocked_on_every_driver_until_attested() {
+    for driver in [
+        "antigravity",
+        "pi",
+        "opencode",
+        "live-voice",
+        "media-gen",
+        "codex",
+    ] {
+        let mut s = subject(driver, None, None);
+        s.gemini_key = GeminiKeyUse::Present {
+            readable: true,
+            attested: false,
+        };
+        let c = classify(&s);
+        assert_eq!(c.policy, Policy::FreeGeminiBlocked, "{driver}");
+        assert_eq!(c.reason, Some(reason::GEMINI_API_KEY_UNVERIFIED_BILLING));
+        assert!(c.can_attest_paid_gemini_key && !c.paid_gemini_key_attested);
+
+        s.gemini_key = GeminiKeyUse::Present {
+            readable: true,
+            attested: true,
+        };
+        let c = classify(&s);
+        assert_eq!(c.policy, Policy::CommercialOrApiConfirm, "{driver}");
+        assert!(c.paid_gemini_key_attested);
+    }
+}
+
+#[test]
+fn a_key_the_host_cannot_read_is_never_attestable() {
+    let mut s = subject("pi", None, None);
+    s.gemini_key = GeminiKeyUse::Present {
+        readable: false,
+        attested: true,
+    };
+    let c = classify(&s);
+    assert_eq!(c.policy, Policy::FreeGeminiBlocked);
+    assert!(!c.can_attest_paid_gemini_key && !c.paid_gemini_key_attested);
+
+    let c = classify(&subject("antigravity", Some("gemini-api-key"), None));
+    assert_eq!(c.reason, Some(reason::GEMINI_API_KEY_UNVERIFIED_BILLING));
+    assert!(!c.can_attest_paid_gemini_key);
+}
+
+#[test]
+fn an_unlisted_credential_store_is_blocked() {
+    for driver in ["opencode", "pi"] {
+        let mut s = subject(driver, None, None);
+        s.gemini_key = GeminiKeyUse::NotRuledOut;
+        assert_eq!(
+            policy(&s),
+            (
+                Policy::FreeGeminiBlocked,
+                Some(reason::GEMINI_KEY_NOT_RULED_OUT)
+            )
+        );
+    }
+}
+
+#[test]
+fn antigravity_personal_and_missing_kinds_stay_blocked_with_their_own_reason() {
+    for kind in [
+        Some("oauth-personal"),
+        None,
+        Some(""),
+        Some("something-new"),
+    ] {
+        assert_eq!(
+            policy(&subject("antigravity", kind, None)),
+            (
+                Policy::FreeGeminiBlocked,
+                Some(reason::ANTIGRAVITY_PERSONAL_TELEMETRY_UNVERIFIED)
+            ),
+            "{kind:?}"
+        );
+    }
+    for kind in ["oauth-business", "agent-platform"] {
+        assert_eq!(
+            policy(&subject("antigravity", Some(kind), None)),
+            (Policy::CommercialOrApiConfirm, None)
+        );
+    }
+    let mut keyed = subject("antigravity", Some("agent-platform"), None);
+    keyed.gemini_key = GeminiKeyUse::Present {
+        readable: true,
+        attested: false,
+    };
+    assert_eq!(classify(&keyed).policy, Policy::FreeGeminiBlocked);
+}
+
+#[test]
+fn cursor_and_grok_accounts_are_blocked_and_an_xai_key_is_not() {
+    let blocked = (
+        Policy::FreeGeminiBlocked,
+        Some(reason::UNVERIFIED_PROVIDER_TRAINING_POLICY),
+    );
+    for kind in [Some("browser"), Some("api-key"), None] {
+        assert_eq!(policy(&subject("cursor", kind, None)), blocked);
+    }
+    for kind in [Some("cached_token"), None, Some("other")] {
+        assert_eq!(policy(&subject("grok", kind, None)), blocked);
+    }
+    assert_eq!(
+        policy(&subject("grok", Some("api_key"), None)),
+        (Policy::CommercialOrApiConfirm, None)
+    );
+}
+
+#[test]
+fn only_named_plans_are_commercial() {
+    for (driver, kind, plan) in [
+        ("codex", "apiKey", None),
+        ("codex", "chatgpt", Some("business")),
+        ("codex", "chatgpt", Some("enterprise")),
+        ("claudeAgent", "api_key", None),
+        ("claudeAgent", "claude.ai", Some("team")),
+        ("claudeAgent", "claude.ai", Some("Enterprise")),
+    ] {
+        assert_eq!(
+            policy(&subject(driver, Some(kind), plan)),
+            (Policy::CommercialOrApiConfirm, None),
+            "{driver} {kind} {plan:?}"
+        );
+    }
+    for (driver, kind, plan) in [
+        ("codex", "chatgpt", "free"),
+        ("codex", "chatgpt", "pro"),
+        ("codex", "chatgpt", "edu"),
+        ("claudeAgent", "claude.ai", "max"),
+        ("claudeAgent", "claude.ai", "pro"),
+    ] {
+        assert_eq!(
+            policy(&subject(driver, Some(kind), Some(plan))),
+            (Policy::PersonalPlanConfirm, None),
+            "{driver} {plan}"
+        );
+    }
+}
+
+#[test]
+fn unknown_sign_ins_and_custom_endpoints_need_confirmation() {
+    let unknown = (
+        Policy::PersonalPlanConfirm,
+        Some(reason::UNKNOWN_PROVIDER_OR_PLAN),
+    );
+    assert_eq!(policy(&subject("brand-new", None, None)), unknown);
+    assert_eq!(policy(&subject("codex", Some("chatgpt"), None)), unknown);
+    assert_eq!(policy(&subject("codex", Some("gcp"), None)), unknown);
+    assert_eq!(
+        policy(&subject("claudeAgent", Some("apiKeyHelper"), None)),
+        unknown
+    );
+
+    let mut routed = subject("codex", Some("apiKey"), None);
+    routed.custom_endpoint = true;
+    assert_eq!(
+        policy(&routed),
+        unknown,
+        "a loopback proxy is not local or commercial"
+    );
+    routed.model = Some("google/gemini-4-pro");
+    assert_eq!(
+        policy(&routed),
+        (
+            Policy::FreeGeminiBlocked,
+            Some(reason::GEMINI_KEY_NOT_RULED_OUT)
+        )
+    );
+
+    let mut overridden = subject("claudeAgent", Some("claude.ai"), Some("enterprise"));
+    overridden.key_override = true;
+    assert_eq!(policy(&overridden), unknown);
+}
+
+#[test]
+fn local_needs_the_hosts_own_proof_and_never_beats_a_gemini_key() {
+    let mut s = subject("ollama", None, None);
+    s.custom_endpoint = true;
+    assert_eq!(classify(&s).policy, Policy::PersonalPlanConfirm);
+    s.verified_local_runtime = true;
+    assert_eq!(policy(&s), (Policy::LocalOnly, None));
+    s.gemini_key = GeminiKeyUse::Present {
+        readable: true,
+        attested: false,
+    };
+    assert_eq!(classify(&s).policy, Policy::FreeGeminiBlocked);
+}
+
+#[test]
+fn voice_keys_are_classified_by_vendor() {
+    let mut s = subject("live-voice", None, None);
+    for vendor in ["openai", "xai"] {
+        s.vendor = Some(vendor);
+        assert_eq!(
+            classify(&s).policy,
+            Policy::CommercialOrApiConfirm,
+            "{vendor}"
+        );
+    }
+    s.vendor = Some("elevenlabs");
+    assert_eq!(classify(&s).policy, Policy::PersonalPlanConfirm);
+}
+
+#[test]
+fn workspace_servers_match_by_name_preset_and_url() {
+    let one = workspace_connectors_of;
+    for id in WORKSPACE_CONNECTORS {
+        assert_eq!(one(id, None, None), BTreeSet::from([id]), "{id}");
+        assert_eq!(one("work", Some(id), None), BTreeSet::from([id]), "{id}");
+        let url = crate::catalog::find_catalog_entry(id).unwrap().default_url;
+        assert_eq!(
+            one("work", None, url.as_deref()),
+            BTreeSet::from([id]),
+            "{id}"
+        );
+    }
+    assert_eq!(
+        one("My_Google_Drive", None, None),
+        BTreeSet::from(["google-drive"])
+    );
+    assert_eq!(one("google_workspace_mcp", None, None).len(), 6);
+    for (name, url) in [
+        ("notion", Some("https://mcp.notion.com/mcp")),
+        ("maps", Some("https://maps.googleapis.com/mcp")),
+        (
+            "fake",
+            Some("https://gmailmcp.googleapis.com.evil.example/mcp"),
+        ),
+        ("calendar", None),
+        ("docs", None),
+    ] {
+        assert!(one(name, None, url).is_empty(), "{name}");
+    }
+}
+
+fn state(policy: Policy, fingerprint: Option<&str>) -> GoogleAiTransferPolicyState {
+    GoogleAiTransferPolicyState {
+        policy,
+        provider_id: Some("codex".into()),
+        provider_instance_id: Some("codex".into()),
+        account_id: None,
+        plan_tier: None,
+        fingerprint: fingerprint.map(str::to_owned),
+        reason: None,
+        can_attest_paid_gemini_key: None,
+        paid_gemini_key_attested: None,
+    }
+}
+
+fn set(ids: &[&str]) -> BTreeSet<String> {
+    ids.iter().map(|s| (*s).to_owned()).collect()
+}
+
+#[test]
+fn ordinary_content_is_allowed_on_every_policy() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = TransferConsentStore::open(dir.path()).unwrap();
+    for p in [
+        Policy::FreeGeminiBlocked,
+        Policy::PersonalPlanConfirm,
+        Policy::CommercialOrApiConfirm,
+        Policy::LocalOnly,
+    ] {
+        assert_eq!(
+            decide(&state(p, None), &set(&[]), &store),
+            TransferDecision::Allowed
+        );
+    }
+}
+
+#[test]
+fn consent_is_per_connector_and_fingerprint_and_survives_a_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = TransferConsentStore::open(dir.path()).unwrap();
+    let both = set(&["gmail", "google-drive"]);
+    let now = state(Policy::CommercialOrApiConfirm, Some("fp-a"));
+    store
+        .set_consent("gmail", "codex", "fp-a", true, 1)
+        .unwrap();
+    assert_eq!(
+        decide(&now, &both, &store),
+        TransferDecision::ConsentRequired {
+            connectors: set(&["google-drive"])
+        }
+    );
+    store
+        .set_consent("google-drive", "codex", "fp-a", true, 2)
+        .unwrap();
+    let store = TransferConsentStore::open(dir.path()).unwrap();
+    assert_eq!(decide(&now, &both, &store), TransferDecision::Allowed);
+
+    // Another account, plan or instance has another fingerprint.
+    for other in [Some("fp-b"), None] {
+        assert_eq!(
+            decide(&state(Policy::PersonalPlanConfirm, other), &both, &store),
+            TransferDecision::ConsentRequired {
+                connectors: both.clone()
+            }
+        );
+    }
+    // Consent never opens a blocked sign-in.
+    assert_eq!(
+        decide(
+            &state(Policy::FreeGeminiBlocked, Some("fp-a")),
+            &both,
+            &store
+        ),
+        TransferDecision::Blocked { reason: None }
+    );
+    store
+        .set_consent("gmail", "codex", "fp-a", false, 3)
+        .unwrap();
+    assert!(!store.has_consent("gmail", "fp-a"));
+}
+
+#[test]
+fn consent_for_a_new_account_replaces_the_old_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = TransferConsentStore::open(dir.path()).unwrap();
+    store
+        .set_consent("gmail", "codex", "fp-a", true, 1)
+        .unwrap();
+    store
+        .set_consent("gmail", "claude", "fp-c", true, 1)
+        .unwrap();
+    store
+        .set_consent("gmail", "codex", "fp-b", true, 2)
+        .unwrap();
+    assert!(!store.has_consent("gmail", "fp-a"));
+    assert!(store.has_consent("gmail", "fp-b") && store.has_consent("gmail", "fp-c"));
+}
+
+#[test]
+fn a_changed_key_drops_the_paid_attestation() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = TransferConsentStore::open(dir.path()).unwrap();
+    assert!(!store.is_paid_key("pi", "key-1"));
+    store.set_paid_key("pi", "key-1", true, 1).unwrap();
+    let store = TransferConsentStore::open(dir.path()).unwrap();
+    assert!(store.is_paid_key("pi", "key-1"));
+    assert!(!store.is_paid_key("pi", "key-2"));
+    assert!(!store.is_paid_key("opencode", "key-1"));
+    store.set_paid_key("pi", "key-1", false, 2).unwrap();
+    assert!(!store.is_paid_key("pi", "key-1"));
+}
+
+#[test]
+fn bad_input_and_damaged_records_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = TransferConsentStore::open(dir.path()).unwrap();
+    assert_eq!(
+        store.set_consent("notion", "codex", "fp", true, 1),
+        Err(TransferStoreError::InvalidField("connectorId"))
+    );
+    assert_eq!(
+        store.set_consent("gmail", "codex", " ", true, 1),
+        Err(TransferStoreError::InvalidField("fingerprint"))
+    );
+    std::fs::write(dir.path().join("connector-google-ai-transfer.json"), "{").unwrap();
+    assert_eq!(
+        TransferConsentStore::open(dir.path()).err(),
+        Some(TransferStoreError::Unavailable)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn the_record_file_is_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let store = TransferConsentStore::open(dir.path()).unwrap();
+    store.set_consent("gmail", "codex", "fp", true, 1).unwrap();
+    let path = dir.path().join("connector-google-ai-transfer.json");
+    let mode = std::fs::metadata(path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+}

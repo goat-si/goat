@@ -4,6 +4,7 @@ import type { ConnectorApprovalPreview } from "./ConnectorApprovalPreview.ts";
 import type { ConnectorChannelSummary } from "./ConnectorChannelSummary.ts";
 import type { ConnectorManifestRecord } from "./ConnectorManifestRecord.ts";
 import type { ConnectorToolSummary } from "./ConnectorToolSummary.ts";
+import type { GoogleAiTransferPolicyState } from "./GoogleAiTransferPolicyState.ts";
 import type { StandingGrantRecord } from "./StandingGrantRecord.ts";
 import type { StarterCatalogEntry } from "./StarterCatalogEntry.ts";
 import type { ToolApprovalTier } from "./ToolApprovalTier.ts";
@@ -30,4 +31,16 @@ connectorTools: { [key in string]: Array<ConnectorToolSummary> },
  * The tier a write tool without its own tier gets. Absent keeps the D5 defaults (external
  * sends and high-risk actions ask, other writes run).
  */
-defaultWriteTier?: ToolApprovalTier, };
+defaultWriteTier?: ToolApprovalTier,
+/**
+ * Google Workspace AI-transfer policy of the default provider sign-in.
+ */
+googleAiTransfer?: GoogleAiTransferPolicyState,
+/**
+ * The same per bot, keyed by bot id.
+ */
+googleAiTransferPerBot?: { [key in string]: GoogleAiTransferPolicyState },
+/**
+ * The same per receiver, keyed by provider instance id or reserved voice and media id.
+ */
+googleAiTransferPerProvider?: { [key in string]: GoogleAiTransferPolicyState }, };

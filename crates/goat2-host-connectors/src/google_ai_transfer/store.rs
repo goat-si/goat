@@ -1,0 +1,157 @@
+//! Durable consent and paid-key records: connector-google-ai-transfer.json in the host data folder.
+//! Digests only, never a key, token or email.
+
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use serde::{Deserialize, Serialize};
+
+use super::WORKSPACE_CONNECTORS;
+use crate::tool_policy::{ToolPolicyError, atomic_write, read_json};
+
+const FILE: &str = "connector-google-ai-transfer.json";
+
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum TransferStoreError {
+    #[error("invalid field: {0}")]
+    InvalidField(&'static str),
+    #[error("the transfer records could not be read or saved")]
+    Unavailable,
+}
+
+impl From<ToolPolicyError> for TransferStoreError {
+    fn from(_: ToolPolicyError) -> Self {
+        Self::Unavailable
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ConsentRecord {
+    connector_id: String,
+    provider_instance_id: String,
+    fingerprint: String,
+    recorded_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PaidKeyRecord {
+    provider_instance_id: String,
+    /// Keyed digest over the exact key, the instance and the account.
+    key_digest: String,
+    recorded_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Records {
+    #[serde(default)]
+    consents: Vec<ConsentRecord>,
+    #[serde(default)]
+    paid_keys: Vec<PaidKeyRecord>,
+}
+
+pub struct TransferConsentStore {
+    path: PathBuf,
+    state: Mutex<Records>,
+}
+
+impl TransferConsentStore {
+    pub fn open(data_dir: &Path) -> Result<Self, TransferStoreError> {
+        let path = data_dir.join(FILE);
+        let state = Mutex::new(read_json(&path)?);
+        Ok(Self { path, state })
+    }
+
+    pub fn has_consent(&self, connector_id: &str, fingerprint: &str) -> bool {
+        !fingerprint.is_empty()
+            && self
+                .lock()
+                .consents
+                .iter()
+                .any(|c| c.connector_id == connector_id && c.fingerprint == fingerprint)
+    }
+
+    /// Records or withdraws consent. One record is kept per connector and provider instance, so
+    /// consent for another account or plan replaces the earlier one.
+    pub fn set_consent(
+        &self,
+        connector_id: &str,
+        provider_instance_id: &str,
+        fingerprint: &str,
+        consented: bool,
+        now_ms: i64,
+    ) -> Result<(), TransferStoreError> {
+        if !WORKSPACE_CONNECTORS.contains(&connector_id) {
+            return Err(TransferStoreError::InvalidField("connectorId"));
+        }
+        required(provider_instance_id, "providerInstanceId")?;
+        required(fingerprint, "fingerprint")?;
+        self.update(|records| {
+            records.consents.retain(|c| {
+                c.connector_id != connector_id || c.provider_instance_id != provider_instance_id
+            });
+            if consented {
+                records.consents.push(ConsentRecord {
+                    connector_id: connector_id.to_owned(),
+                    provider_instance_id: provider_instance_id.to_owned(),
+                    fingerprint: fingerprint.to_owned(),
+                    recorded_at_ms: now_ms,
+                });
+            }
+        })
+    }
+
+    pub fn is_paid_key(&self, provider_instance_id: &str, key_digest: &str) -> bool {
+        !key_digest.is_empty()
+            && self.lock().paid_keys.iter().any(|k| {
+                k.provider_instance_id == provider_instance_id && k.key_digest == key_digest
+            })
+    }
+
+    /// Records or clears the paid attestation of an instance's current key.
+    pub fn set_paid_key(
+        &self,
+        provider_instance_id: &str,
+        key_digest: &str,
+        attested: bool,
+        now_ms: i64,
+    ) -> Result<(), TransferStoreError> {
+        required(provider_instance_id, "providerInstanceId")?;
+        required(key_digest, "fingerprint")?;
+        self.update(|records| {
+            records
+                .paid_keys
+                .retain(|k| k.provider_instance_id != provider_instance_id);
+            if attested {
+                records.paid_keys.push(PaidKeyRecord {
+                    provider_instance_id: provider_instance_id.to_owned(),
+                    key_digest: key_digest.to_owned(),
+                    recorded_at_ms: now_ms,
+                });
+            }
+        })
+    }
+
+    /// Saves first; memory changes only when the file did.
+    fn update(&self, change: impl FnOnce(&mut Records)) -> Result<(), TransferStoreError> {
+        let mut state = self.lock();
+        let mut next = state.clone();
+        change(&mut next);
+        atomic_write(&self.path, &next)?;
+        *state = next;
+        Ok(())
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Records> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+fn required(value: &str, field: &'static str) -> Result<(), TransferStoreError> {
+    if value.trim().is_empty() {
+        return Err(TransferStoreError::InvalidField(field));
+    }
+    Ok(())
+}

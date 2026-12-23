@@ -5,6 +5,7 @@
 
 pub mod auto_review;
 pub mod catalog;
+pub mod google_ai_transfer;
 pub mod health;
 pub mod peer_proxy;
 pub mod policy;
@@ -107,6 +108,8 @@ pub struct ConnectorService {
     pub tool_tiers: tool_policy::ToolTierStore,
     /// Per-bot read-only "always allow" records, kept apart from standing grants.
     pub bot_read_only_allows: tool_policy::BotReadOnlyAllowStore,
+    /// Consent and paid-key records of the Google Workspace AI-transfer policy.
+    pub transfer_consents: google_ai_transfer::TransferConsentStore,
     /// The host's tool-less auto-review classifier; unset means every auto review escalates.
     auto_review_classifier: std::sync::OnceLock<Arc<dyn auto_review::AutoReviewClassifier>>,
 }
@@ -119,6 +122,8 @@ impl ConnectorService {
         let tool_tiers = tool_policy::ToolTierStore::open(data_dir).map_err(|e| e.to_string())?;
         let bot_read_only_allows =
             tool_policy::BotReadOnlyAllowStore::open(data_dir).map_err(|e| e.to_string())?;
+        let transfer_consents =
+            google_ai_transfer::TransferConsentStore::open(data_dir).map_err(|e| e.to_string())?;
         Ok(Arc::new(Self {
             data_dir: data_dir.to_path_buf(),
             registry,
@@ -133,6 +138,7 @@ impl ConnectorService {
             pending_draft_dispatches: std::sync::Mutex::new(BTreeMap::new()),
             tool_tiers,
             bot_read_only_allows,
+            transfer_consents,
             auto_review_classifier: std::sync::OnceLock::new(),
         }))
     }
@@ -172,6 +178,9 @@ impl ConnectorService {
             bot_read_only_allows: self.bot_read_only_allows.list(),
             connector_tools: self.connector_tools(),
             default_write_tier: self.tool_tiers.default_write_tier(),
+            google_ai_transfer: None,
+            google_ai_transfer_per_bot: None,
+            google_ai_transfer_per_provider: None,
         }
     }
 

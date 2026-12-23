@@ -553,6 +553,9 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<ConnectorApprovalDecisionRequest>(&cfg)?;
         export::<ConnectorToolTierUpdateRequest>(&cfg)?;
         export::<ConnectorDefaultWriteTierRequest>(&cfg)?;
+        export::<GoogleAiTransferPolicyState>(&cfg)?;
+        export::<GoogleAiTransferConsentRequest>(&cfg)?;
+        export::<GoogleAiTransferPaidKeyRequest>(&cfg)?;
         export::<BotReadOnlyAllowRecord>(&cfg)?;
         export::<ApprovalOrigin>(&cfg)?;
         export::<BoardEvent>(&cfg)?;
