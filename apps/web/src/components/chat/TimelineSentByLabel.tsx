@@ -43,6 +43,8 @@ export function AgentMessageRow(props: {
   readonly destination: { readonly threadId: ThreadId; readonly messageId: MessageId } | null;
   readonly preview: string;
   readonly updateCount: number;
+  /** Files that come with the message, so a closed row says they are there. */
+  readonly attachmentCount: number;
   readonly sentAt: string;
   readonly time: string;
   readonly expanded: boolean;
@@ -90,7 +92,7 @@ export function AgentMessageRow(props: {
         name={name}
         machine={props.machine}
         preview={props.preview}
-        status={props.updateCount > 1 ? t("chat.crossThread.updates", { count: props.updateCount }) : null}
+        status={props.updateCount > 1 ? t("chat.crossThread.updates", { count: props.updateCount }) : props.attachmentCount > 0 ? t("chat.crossThread.attachments", { count: props.attachmentCount }) : null}
         expanded={props.expanded}
         onToggle={props.onToggle}
         onOpen={onOpen}

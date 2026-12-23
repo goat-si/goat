@@ -4,6 +4,7 @@
 import { useContext, useRef, useSyncExternalStore } from "react";
 import type { BotFace, BotProfile, MachineRef, ThreadCard } from "@goat2/contracts-rs";
 import { TurnThreadContextNode } from "../state/turnThreadCardPlace.ts";
+import { cardRevision } from "./cardRevisions.ts";
 import { useOptionalHostClient } from "./HostProvider.tsx";
 import type { HostState } from "./store.ts";
 
@@ -22,8 +23,14 @@ type Cards = HostState["cards"];
 
 const localIdentities = new WeakMap<BotProfile, BotIdentity>();
 const profilesByThread = new WeakMap<Bots, ReadonlyMap<string, BotProfile>>();
-/** Relayed bot threads by "<node id> <thread id>" and by bare thread id (null when two machines hold that id). */
-const remoteBotCards = new WeakMap<Cards, ReadonlyMap<string, ThreadCard | null>>();
+interface RemoteBots {
+  /** Relayed bot threads by "<node id> <thread id>" and by bare thread id (null when two machines hold that id). */
+  readonly byThread: ReadonlyMap<string, ThreadCard | null>;
+  readonly keys: ReadonlySet<string>;
+  readonly signature: string;
+}
+const remoteBotCards = new WeakMap<Cards, RemoteBots>();
+const remoteBotsByRevision = new WeakMap<object, RemoteBots>();
 
 function localIdentity(profile: BotProfile): BotIdentity {
   let identity = localIdentities.get(profile);
@@ -50,21 +57,33 @@ function profileIndex(bots: Bots): ReadonlyMap<string, BotProfile> {
   return index;
 }
 
-function remoteBotIndex(cards: Cards): ReadonlyMap<string, ThreadCard | null> {
+function remoteBotIndex(cards: Cards): RemoteBots {
   let index = remoteBotCards.get(cards);
-  if (!index) {
-    const next = new Map<string, ThreadCard | null>();
+  if (index) return index;
+  // Most publications change cards that are no remote bot's (a running thread): they keep the previous index.
+  const revision = cardRevision(cards);
+  const previous = revision.previous && remoteBotsByRevision.get(revision.previous);
+  const isRemoteBot = (card: ThreadCard | undefined) => card?.machine != null && card.kind === "bot";
+  if (previous && revision.ids?.every((key) => !previous.keys.has(key) && !isRemoteBot(cards[key]))) index = previous;
+  else {
+    const byThread = new Map<string, ThreadCard | null>();
+    const keys = new Set<string>();
     for (const key in cards) {
       const card = cards[key];
-      if (!card?.machine || card.kind !== "bot") continue;
-      next.set(card.machine.nodeId + " " + card.id, card);
-      next.set(card.id, next.has(card.id) ? null : card);
+      if (!card?.machine || !isRemoteBot(card)) continue;
+      keys.add(key);
+      byThread.set(card.machine.nodeId + " " + card.id, card);
+      byThread.set(card.id, byThread.has(card.id) ? null : card);
     }
-    index = next;
-    remoteBotCards.set(cards, index);
+    index = { byThread, keys, signature: [...keys].sort().join("\n") };
   }
+  remoteBotCards.set(cards, index);
+  remoteBotsByRevision.set(revision.token, index);
   return index;
 }
+
+/** Which remote bot threads this app holds: equal while none arrives or leaves. */
+export const remoteBotSignature = (cards: Cards): string => remoteBotIndex(cards).signature;
 
 function remoteIdentity(card: ThreadCard | null | undefined): BotIdentity | null {
   if (!card?.machine) return null;
@@ -77,7 +96,7 @@ function remoteIdentity(card: ThreadCard | null | undefined): BotIdentity | null
  * `nodeId` names the machine the thread is on; null reads this machine first, then the one other machine holding it.
  */
 export function botIdentityOfThread(state: Pick<HostState, "bots" | "cards">, threadId: string, nodeId: string | null): BotIdentity | null {
-  if (nodeId !== null) return remoteIdentity(remoteBotIndex(state.cards).get(nodeId + " " + threadId));
+  if (nodeId !== null) return remoteIdentity(remoteBotIndex(state.cards).byThread.get(nodeId + " " + threadId));
   const profile = profileIndex(state.bots).get(threadId);
   if (profile) return localIdentity(profile);
   const card = state.cards[threadId];
@@ -85,7 +104,7 @@ export function botIdentityOfThread(state: Pick<HostState, "bots" | "cards">, th
     const owner = card.kind === "bot" && card.botId ? state.bots[card.botId] : undefined;
     return owner ? localIdentity(owner) : null;
   }
-  return remoteIdentity(remoteBotIndex(state.cards).get(threadId));
+  return remoteIdentity(remoteBotIndex(state.cards).byThread.get(threadId));
 }
 
 function sameIdentity(a: BotIdentity | null, b: BotIdentity | null): boolean {

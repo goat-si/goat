@@ -2,10 +2,12 @@
 import { describe, expect, it } from "vitest";
 import type { BotProfile, ThreadCard } from "@goat2/contracts-rs";
 import { goatThreadCallOfItem } from "../components/chat/goatThreadCalls.ts";
-import { botIdentityOfThread, reachableBots } from "../host/botIdentity.ts";
+import { botIdentityOfThread, reachableBots, remoteBotSignature } from "../host/botIdentity.ts";
+import { publishCardRevision } from "../host/cardRevisions.ts";
 import { item, line } from "../host/fakeHost.ts";
 import type { LogLine } from "../host/wire.ts";
 import { projectGoat2Thread } from "../timeline/projectThread.ts";
+import { findableItems } from "../timeline/findableItems.ts";
 import { botChatRows } from "./botChatRows.ts";
 
 const at = (seq: number) => new Date(Date.UTC(2026, 11, 23, 0, 0, seq)).toISOString();
@@ -105,3 +107,45 @@ describe("a thread.send call", () => {
     expect(call({ threads: [{ threadId: "t-ops", messageId: "m", botId: "ops", botName: "Ops", messagePreview: "Deploy [redacted]" }] })).toMatchObject(expected);
   });
 });
+
+describe("what find and late cards see", () => {
+  const isPeer = (threadId: string) => threadId === "t-ops";
+  const update = (id: string, status: string) => ({ kind: "message", id, projectedItem: { item: { status } }, message: { role: "user", text: id, createdBy: "agent", creationSource: "mcp", senderThreadId: "t-ops" } });
+  it("keeps a failed update on its own row, and gives find one row per message", () => {
+    const rows = [update("a", "completed"), update("b", "failed"), update("c", "completed"), update("d", "completed")];
+    expect(botChatRows(rows, isPeer).map((row) => row.id)).toEqual(["a", "b", "c"]);
+    expect(botChatRows(rows, isPeer, false).map((row) => row.id)).toEqual(["a", "b", "c", "d"]);
+  });
+  it("finds only the agent messages the surface shows", () => {
+    const projected = (id: string, fields: Record<string, unknown>) => ({ item: { id, type: "user_message", text: id, ...fields } }) as never;
+    const items = [projected("me", { createdBy: "user" }), projected("peer", { createdBy: "agent", senderThreadId: "t-ops" }), projected("worker", { createdBy: "agent", senderThreadId: "t-w" })];
+    const filter = ((rows: never[]) => botChatRows(rows, isPeer)) as never;
+    expect(findableItems(items, filter).map(({ item: found }) => found.id)).toEqual(["me", "peer"]);
+    expect(findableItems(items, filter)).toBe(findableItems(items, filter));
+    expect(findableItems(items, undefined)).toBe(items);
+  });
+  it("notices a remote bot's card arriving and nothing else", () => {
+    const thread = { id: "x", kind: "user" } as unknown as ThreadCard;
+    const first: Record<string, ThreadCard> = { x: thread };
+    const streamed = { x: { ...thread, title: "new" } as ThreadCard };
+    publishCardRevision(first, streamed, new Set(["x"]));
+    const ops = { id: "t-r", kind: "bot", botId: "ops", title: "Ops", machine: { nodeId: "pc", name: "PC" } } as unknown as ThreadCard;
+    const arrived = { ...streamed, "pc-key": ops };
+    publishCardRevision(streamed, arrived, new Set(["pc-key"]));
+    const gone = { x: streamed.x };
+    publishCardRevision(arrived, gone, new Set(["pc-key"]));
+    expect(remoteBotSignature(streamed)).toBe(remoteBotSignature(first));
+    expect(remoteBotSignature(arrived)).not.toBe(remoteBotSignature(streamed));
+    expect(botIdentityOfThread({ bots: {}, cards: arrived }, "t-r", "pc")?.name).toBe("Ops");
+    expect(botIdentityOfThread({ bots: {}, cards: gone }, "t-r", "pc")).toBeNull();
+  });
+  it("does not leave an engine echo with GOAT's sender note to the person when its input line is not loaded", () => {
+    const echo = (creationSource: string) => line(1, at(1), { type: "item.completed", runId: "r", engineLocator: null, item: item("t", "r", "u", at(1), {
+      type: "user_message", messageId: "gone", text: '[GOAT: the agent in GOAT thread "t-main" sent this message, not the user.]\n\nhi', createdBy: "user", creationSource, inputIntent: "turn_start", attachments: [] } as never) } as never);
+    const [message] = shown([echo("provider")]);
+    expect(message).toMatchObject({ createdBy: "agent" });
+    expect(message?.senderThreadId).toBeFalsy();
+    expect(shown([echo("web")])[0]).toMatchObject({ createdBy: "user" });
+  });
+});
+

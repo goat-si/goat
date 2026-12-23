@@ -32,6 +32,7 @@
   "chat.createdThread": "スレッドを作成しました",
   "chat.createdThreadNamed": "スレッドを作成しました · {title}",
   "chat.crossThread.another": "別のスレッド",
+  "chat.crossThread.attachments": "添付{count}件",
   "chat.crossThread.deleted": "このスレッドは削除されました",
   "chat.crossThread.fromBot": "{name}のチャットから",
   "chat.crossThread.fromThread": "{name}から",

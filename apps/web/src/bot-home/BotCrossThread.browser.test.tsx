@@ -222,3 +222,42 @@ it("puts a bot chip in a coding thread, where every pick is a reference", async 
   expect(sends(transport)[0]!.contextRecords?.map((record) => record.kind)).toEqual(["thread"]);
 });
 
+
+it("keeps the recipient while Backspace is held", async () => {
+  await open({ kind: "bot", lines: CHAT_LINES });
+  await pick("ops");
+  await expect.poll(bar).not.toBeNull();
+  editor().dispatchEvent(new KeyboardEvent("keydown", { key: "Backspace", repeat: true, bubbles: true, cancelable: true }));
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  expect(bar()).not.toBeNull();
+  await userEvent.keyboard("{Backspace}");
+  await expect.poll(bar).toBeNull();
+});
+
+it("gives a refused message back with its recipient", async () => {
+  const { transport } = await open({ kind: "bot", lines: CHAT_LINES });
+  await pick("ops");
+  await type("Roll back");
+  await userEvent.keyboard("{Enter}");
+  await expect.poll(() => sends(transport).length).toBe(1);
+  transport.emit({ type: "command_result", reqId: sends(transport)[0]!.reqId, ok: false, error: { code: "not_found", reason: "bot_target_unavailable", message: "Bot \"Ops\" is not available.", retryable: false } } as unknown as HostFrame);
+  const copy = () => [...document.querySelectorAll("button")].find((button) => button.textContent === "Copy to composer");
+  await expect.poll(copy).toBeDefined();
+  expect(bar()).toBeNull();
+  copy()!.click();
+  await expect.poll(() => bar()?.textContent).toContain("Sending to Ops");
+  expect(editor().textContent).toBe("Roll back");
+});
+
+it("leaves this bot's open approval alone when the message goes to another bot", async () => {
+  const approval = line(15, at(15), { type: "request.opened", requestId: "req-1", runId: "r-i4", itemId: null, kind: "approval", summary: "Run the release script", openedAt: at(15) } as never);
+  const { transport } = await open({ kind: "bot", lines: [...CHAT_LINES.slice(0, -1), approval] });
+  await expect.poll(() => document.body.textContent).toContain("Run the release script");
+  await pick("ops");
+  await type("Hold the rollout");
+  await userEvent.keyboard("{Enter}");
+  await expect.poll(() => sends(transport).length).toBe(1);
+  expect(sends(transport)[0]!.contextRecords?.[0]).toMatchObject({ kind: "bot", botId: "ops" });
+  expect((transport.sent as Sent[]).filter((frame) => frame.type === "resolve_request")).toEqual([]);
+});
+

@@ -32,6 +32,7 @@
   "chat.createdThread": "Тред создан",
   "chat.createdThreadNamed": "Тред создан · {title}",
   "chat.crossThread.another": "Другой тред",
+  "chat.crossThread.attachments": "Вложения: {count}",
   "chat.crossThread.deleted": "Этот тред удалён",
   "chat.crossThread.fromBot": "Из чата {name}",
   "chat.crossThread.fromThread": "От {name}",

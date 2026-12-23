@@ -639,6 +639,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
         destination={destinationThreadId === null ? null : { threadId: destinationThreadId, messageId: row.message.id }}
         preview={crossThreadPreview(latest ? latest.text : plainText)}
         updateCount={updates.length + 1}
+        attachmentCount={row.message.attachments?.length ?? 0}
         sentAt={formatChatTimestampTooltip((latest ?? row.message).createdAt, ctx.timestampFormat)}
         time={formatDayAwareTimestamp((latest ?? row.message).createdAt, ctx.timestampFormat)}
         expanded={expanded}

@@ -32,6 +32,7 @@
   "chat.createdThread": "Thread erstellt",
   "chat.createdThreadNamed": "Thread erstellt · {title}",
   "chat.crossThread.another": "Anderer Thread",
+  "chat.crossThread.attachments": "Anhänge: {count}",
   "chat.crossThread.deleted": "Dieser Thread wurde gelöscht",
   "chat.crossThread.fromBot": "Aus dem Chat von {name}",
   "chat.crossThread.fromThread": "Von {name}",

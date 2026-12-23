@@ -96,12 +96,13 @@ function personFacingEvent(row: { readonly kind: string }): boolean {
 }
 
 /** The rows the bot chat shows, in v1's order; the same array when nothing is left out. Without `isPeerBotThread` no
- * other thread's message is known to be a bot's, so none shows. */
-export function botChatRows<R extends { readonly kind: string; readonly id: string }>(rows: R[], isPeerBotThread?: IsPeerBotThread): R[] {
+ * other thread's message is known to be a bot's, so none shows.
+ * `group` false gives each message its own row: find steps from match to match by row. */
+export function botChatRows<R extends { readonly kind: string; readonly id: string }>(rows: R[], isPeerBotThread?: IsPeerBotThread, group = true): R[] {
   const kept = rows.filter((row) =>
     (BOT_CHAT_ROW_KINDS.has(row.kind) && !fromAnotherThread(row, isPeerBotThread)) ||
     (row.kind === "work" && personFacingWork(row)) || (row.kind === "event" && personFacingEvent(row)));
-  if (isPeerBotThread === undefined) return kept.length === rows.length ? rows : kept;
+  if (isPeerBotThread === undefined || !group) return kept.length === rows.length ? rows : kept;
   const grouped = groupPeerUpdates(kept);
   return grouped === kept && kept.length === rows.length ? rows : grouped;
 }
@@ -111,10 +112,12 @@ interface PeerMessage extends MessageFields {
 }
 const peerGroups = new WeakMap<object, { readonly updates: ReadonlyArray<PeerMessage>; readonly row: object }>();
 
-/** The peer message a row holds when it can join a run: attachments always keep a message on its own row. */
+/** The peer message a row holds when it can join a run. Attachments, or a status worth showing, keep it on its own row. */
 function peerMessageOf(row: { readonly kind: string }): PeerMessage | null {
   if (row.kind !== "message") return null;
-  const message = (row as { readonly message?: PeerMessage }).message;
+  const { message, projectedItem } = row as { readonly message?: PeerMessage; readonly projectedItem?: { readonly item?: { readonly status?: string } } };
+  const status = projectedItem?.item?.status;
+  if (status !== undefined && status !== "completed" && status !== "pending" && status !== "waiting") return null;
   // Only peer bots' agent messages are left after the filter above.
   return message?.role === "user" && message.createdBy === "agent" && !message.attachments?.length ? message : null;
 }

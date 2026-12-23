@@ -370,7 +370,8 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
               return true;
             }
 
-            if (event.key === "Backspace" && !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey && !cb.disabled &&
+            // A held key that just ate the text stops there: clearing the recipient takes its own press.
+            if (event.key === "Backspace" && !event.repeat && !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey && !cb.disabled &&
               view.state.selection.empty && view.state.selection.from <= 1 && cb.onBackspaceAtStart?.()) {
               event.preventDefault();
               return true;

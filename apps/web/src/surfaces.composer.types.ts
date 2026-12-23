@@ -572,7 +572,7 @@ export declare function useV1ThreadComposerState(input: {
     readonly contextRecords?: ReadonlyArray<import("@goat2/contracts-rs").ComposerContextRecord>;
   }) => void;
   readonly clearAfterSend: (sentText: string, sentPastes?: ReadonlyArray<V1LargePasteChip>) => void;
-  readonly recordSent: (prompt: string, createdThreadKey?: string) => void;
+  readonly recordSent: (prompt: string, createdThreadKey?: string, keepInHistory?: boolean) => void;
   readonly navigateHistory: (direction: "backward" | "forward") => boolean;
   readonly stashEntries: ReadonlyArray<V1PromptStashEntry>;
   readonly stashMenuOpen: boolean;

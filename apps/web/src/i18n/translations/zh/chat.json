@@ -32,6 +32,7 @@
   "chat.createdThread": "已创建线程",
   "chat.createdThreadNamed": "已创建线程 · {title}",
   "chat.crossThread.another": "其他会话",
+  "chat.crossThread.attachments": "附件：{count}",
   "chat.crossThread.deleted": "此会话已删除",
   "chat.crossThread.fromBot": "来自 {name} 的聊天",
   "chat.crossThread.fromThread": "来自 {name}",

@@ -32,6 +32,7 @@
   "chat.createdThread": "스레드를 만들었어요",
   "chat.createdThreadNamed": "스레드를 만들었어요 · {title}",
   "chat.crossThread.another": "다른 스레드",
+  "chat.crossThread.attachments": "첨부 {count}개",
   "chat.crossThread.deleted": "삭제된 스레드예요",
   "chat.crossThread.fromBot": "{name} 채팅에서 보냄",
   "chat.crossThread.fromThread": "{name}에서 보냄",

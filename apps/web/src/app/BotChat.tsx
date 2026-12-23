@@ -398,8 +398,9 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
     })().finally(() => setGoalControlPending(false));
   };
   const copyOutboxToComposer = useStableCallback((entry: OutboxEntry) => {
-    const collapsed = collapseV1CapabilityContextForDraft(entry.text);
-    composer.setBotTarget(outboxBotTarget(entry));
+    const collapsed = collapseV1CapabilityContextForDraft(entry.text), target = outboxBotTarget(entry);
+    if (target && !canAddressBots) return setError(webTForLocale("composer.botTarget.finishFirst", { name: target.name }, locale));
+    composer.setBotTarget(target);
     if (editing !== null) {
       setEditing(null);
       setEditingDraft("");
@@ -422,8 +423,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
     onRetry: (id) => { if (welcome.isBlocked() || modelChangePending(bot.threadId ?? `bot:${bot.botId}`)) { if (welcome.kind === "preference") setConfirmModel({ draftSignature: latestDraftSignature(), sendAfter: false }); else setModelPickerNonce((n) => n + 1); return; } if (botCanSend(client, bot)) client.resend(id); },
     copyOutboxToComposer,
   });
-  // This bot's own refused sends: a message to another bot is not this bot's model's to answer for.
-  const ownOutbox = outbox.filter((entry) => outboxBotTarget(entry) === null);
+  const ownOutbox = outbox.filter((entry) => outboxBotTarget(entry) === null); // another bot's refusal is not this one's model's
   const providerUsage = useProviderUsage(explicitModelSelection, bot.card?.machine ?? null);
   const contextUsage = view?.usage?.usage ?? bot.card?.contextUsage ?? null;
   const usageLimit = usageLimitRecovery(thread.openRequests, view?.lines ?? []);
@@ -533,7 +533,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
       );
       polish.afterSend(sendText !== outgoingText ? quotedReply : null);
       // Text typed while the approval was being declined stays.
-      if (expanded) composer.recordSent(expanded);
+      if (expanded) composer.recordSent(expanded, undefined, target === null);
       composer.clearAfterSend(snapshot.text, snapshot.largePastes);
       if (sentAttachments.length > 0 || snapshot.largePastes.length > 0) uploads.clearSent(sentAttachments.map((a) => a.id), snapshot.largePastes.map((p) => p.id));
     })().finally(() => endSend?.());

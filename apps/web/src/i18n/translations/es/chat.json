@@ -32,6 +32,7 @@
   "chat.createdThread": "Hilo creado",
   "chat.createdThreadNamed": "Hilo creado · {title}",
   "chat.crossThread.another": "Otro hilo",
+  "chat.crossThread.attachments": "Adjuntos: {count}",
   "chat.crossThread.deleted": "Este hilo se eliminó",
   "chat.crossThread.fromBot": "Del chat de {name}",
   "chat.crossThread.fromThread": "De {name}",

@@ -408,7 +408,7 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
       const kept = trustedCommitted(key);
       if (kept !== undefined && (kept.entry === entry || isBig(entry))) tries.push(new Map(refs).set(key, refWritten(kept.ref)));
       if (entry.largePastes.length > 0 && entry.text.length > 0) {
-        const stripped = JSON.stringify({ text: entry.text, largePastes: [], updatedAt: entry.updatedAt });
+        const stripped = JSON.stringify({ text: entry.text, largePastes: [], ...(entry.botTarget ? { botTarget: entry.botTarget } : {}), updatedAt: entry.updatedAt });
         tries.push(new Map(refs).set(key, { fragment: stripped, updatedAt: entry.updatedAt, ref: null }));
       }
     }
