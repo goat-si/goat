@@ -6,7 +6,7 @@ import type {
   MemoryHistoryRunKind,
   MemoryRevertResult,
 } from "../../host/memory.ts";
-import { useWebT, type WebTranslationKey } from "../../i18n/index.ts";
+import { useWebLocale, useWebT, type WebLocale, type WebTranslationKey } from "../../i18n/index.ts";
 import { FAINT, INK, LINE, MUTED, text } from "../../providers/ui.tsx";
 import {
   formatRunFactsSummary,
@@ -139,11 +139,11 @@ function runKindLabelKey(kind: MemoryHistoryRunKind): WebTranslationKey {
   }
 }
 
-function formatRunClockTime(iso: string): string {
+/** Local clock time, matching the local day the run is grouped under. */
+function formatRunClockTime(iso: string, locale: WebLocale): string {
   const ms = Date.parse(iso);
   if (!Number.isFinite(ms)) return iso;
-  const date = new Date(ms);
-  return `${String(date.getUTCHours()).padStart(2, "0")}:${String(date.getUTCMinutes()).padStart(2, "0")} UTC`;
+  return new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit" }).format(ms);
 }
 
 function diffRowStyle(kind: UnifiedDiffRow["kind"]): CSSProperties {
@@ -270,6 +270,7 @@ export function MemoryHistoryTab({
   onRetry,
 }: MemoryHistoryTabProps) {
   const webT = useWebT();
+  const locale = useWebLocale();
   const [expandedRunIds, setExpandedRunIds] = useState<ReadonlySet<string>>(() => new Set());
   const [confirmRevertRunId, setConfirmRevertRunId] = useState<string | null>(null);
   const [showMetaKeys, setShowMetaKeys] = useState<ReadonlySet<string>>(() => new Set());
@@ -448,7 +449,7 @@ export function MemoryHistoryTab({
                           <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", ...text(12, MUTED), fontVariantNumeric: "tabular-nums" }}>
                             <span style={text(12, INK, 500)}>{webT(runKindLabelKey(run.kind))}</span>
                             <span aria-hidden="true" style={text(12, FAINT)}>·</span>
-                            <span>{formatRunClockTime(run.at)}</span>
+                            <span data-memory-run-time="">{formatRunClockTime(run.at, locale)}</span>
                             <span aria-hidden="true" style={text(12, FAINT)}>·</span>
                             <span style={{ overflowWrap: "anywhere" }}>{actorDetail}</span>
                             {run.revertedBy ? (
