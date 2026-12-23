@@ -88,8 +88,8 @@ internal object ConnectAppsProjection : ConnectAppsProjector {
             unavailable = closed,
             sharesGoogleData = entry?.googleWorkspace == true || installed?.googleWorkspace == true,
             surfaceHash = installed?.surfaceHash.orEmpty(),
-            // The lone account of an older sign-in has no ID the computer would look for.
-            signedOutAccountId = installed?.accounts?.firstOrNull { it.needsSignIn }?.id?.takeIf { it != "default" },
+            // The account that is signed out, else the one the app uses. Without an ID the computer means the one named "default".
+            signedOutAccountId = installed?.accounts?.let { all -> all.firstOrNull { it.needsSignIn } ?: all.firstOrNull { it.isDefault } }?.id?.takeIf { it != "default" },
         )
     }
 

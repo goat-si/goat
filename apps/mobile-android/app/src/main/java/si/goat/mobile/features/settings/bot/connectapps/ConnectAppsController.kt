@@ -251,7 +251,7 @@ internal class ConnectAppsController(
         declineConsent()
         if (app.reconfirm) {
             run(app) { machine ->
-                recordAgreement(machine, app, app.connectorId.orEmpty())
+                recordAgreement(machine, app, app.connectorId.orEmpty(), asked.fingerprint)
             }
             return
         }
@@ -305,7 +305,7 @@ internal class ConnectAppsController(
     private fun addOrTurnOn(app: ConnectApp) = run(app, readsItself = true) { machine ->
         val connectorId = app.connectorId
         // An app that is still signed in works again the moment it is on, so the yes has to be there before.
-        if (connectorId != null) recordAgreement(machine, app, connectorId).let { if (it != ConnectAppsResult.Done || current.value.machineId != machine) return@run it }
+        if (connectorId != null) recordAgreement(machine, app, connectorId, agreed[app.id]).let { if (it != ConnectAppsResult.Done || current.value.machineId != machine) return@run it }
         local = local.copy(failed = local.failed - app.id, cancelled = local.cancelled - app.id)
         val result = if (connectorId == null) source.install(machine, app.id) else source.setEnabled(machine, connectorId, true)
         if (result == ConnectAppsResult.Done) {
@@ -340,9 +340,14 @@ internal class ConnectAppsController(
     }
 
     /** Keeps what the person agreed to, on the computer first. A model on the computer is remembered too: changing to another AI then asks. */
-    private suspend fun recordAgreement(machine: String, app: ConnectApp, connectorId: String): ConnectAppsResult {
+    private suspend fun recordAgreement(machine: String, app: ConnectApp, connectorId: String, agreedTo: String?): ConnectAppsResult {
         if (!app.sharesGoogleData) return ConnectAppsResult.Done
         val recipient = recipient()
+        // The AI can change between the press and this call. A yes is never passed on to one that was not on screen.
+        if (recipient.branch != AiTransferBranch.LOCAL_ONLY && recipient.fingerprint != agreedTo) {
+            ask(app)
+            return ConnectAppsResult.NeedsConsent
+        }
         val result = if (recipient.branch == AiTransferBranch.LOCAL_ONLY) ConnectAppsResult.Done else recordConsent(machine, app, connectorId, recipient)
         if (result == ConnectAppsResult.Done) source.rememberAgreed(machine, app.id, recipient.fingerprint.ifEmpty { recipient.branch.wire })
         return result
@@ -355,9 +360,10 @@ internal class ConnectAppsController(
             ask(app)
             return ConnectAppsResult.NeedsConsent
         }
-        if (!agreementRecorded) recordAgreement(machine, app, connectorId).let { if (it != ConnectAppsResult.Done || current.value.machineId != machine) return it }
+        if (!agreementRecorded) recordAgreement(machine, app, connectorId, agreed[app.id]).let { if (it != ConnectAppsResult.Done || current.value.machineId != machine) return it }
         wasConnected = if (app.state == ConnectAppState.CONNECTED) wasConnected + app.id else wasConnected - app.id
         // One browser, one sign-in: a new one takes the place of another that was left open.
+        agreed = agreed - (local.connecting - app.id)
         local = ConnectAppsLocal(connecting = setOf(app.id), failed = local.failed - app.id, cancelled = local.cancelled - app.id)
         show()
         val result = source.signIn(machine, connectorId, app.signedOutAccountId) { current.value.machineId == machine && app.id in local.connecting }
@@ -450,7 +456,8 @@ internal class ConnectAppsController(
             forgetAgreement(machine, app)
             // Taking back the yes is a courtesy to the computer: without the sign-in there is nothing left to send.
             if (app.sharesGoogleData && recipient.fromComputer) source.recordConsent(machine, id, recipient.fingerprint, consented = false)
-            source.setEnabled(machine, id, false)
+            // Signed out already, so the screen has to say so even when turning off did not work.
+            source.setEnabled(machine, id, false).also { if (it != ConnectAppsResult.Done) load(machine) }
         }
     }
 

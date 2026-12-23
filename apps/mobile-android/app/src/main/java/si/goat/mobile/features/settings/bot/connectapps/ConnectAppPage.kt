@@ -97,7 +97,7 @@ internal fun ConnectAppPage(
             Text(stringResource(R.string.connect_apps_disconnect_detail, computer), style = GoatType.Caption, color = colors.foregroundMuted)
         }
         val canChangeClient = app.signInMode == ConnectSignInMode.ONE_TAP || (app.signInMode == ConnectSignInMode.GUIDED_CLIENT && app.hasOwnClient)
-        if (app.installed && canChangeClient && !app.unavailable && app.state != ConnectAppState.CONNECTING && app.state != ConnectAppState.PENDING_APPROVAL) {
+        if (app.installed && canChangeClient && !app.unavailable && !app.turnedOff && app.state != ConnectAppState.CONNECTING && app.state != ConnectAppState.PENDING_APPROVAL) {
             // A saved Google client is used without asking, so a wrong one has to be replaceable from here.
             val label = if (app.signInMode == ConnectSignInMode.GUIDED_CLIENT) R.string.connect_apps_change_client else R.string.connect_apps_own_client
             GoatSecondaryButton(stringResource(label), enabled = !busy, onClick = { controller.openSetup(app) })

@@ -150,6 +150,8 @@ class ConnectAppsScreenTest {
         ui.click("취소")
         live.useAi("claudeAgent", plan = "max")
         ui.click("Google Calendar, 설정하기")
+        assertTrue("A personal Claude plan has the empty box and the dead button", ui.isChecked(AGREE_KO) == false && !ui.canClick("동의하고 연결"))
+        ui.capture("consent-personal-claude-ko")
         assertTrue("Korean ends the name right: ${ui.texts()}", ui.has("일정 내용이 Anthropic으로 전송됩니다."))
         ui.click("취소")
         live.useAi("codex", source = "byok_api_key")
@@ -158,6 +160,28 @@ class ConnectAppsScreenTest {
         assertTrue("An API key needs a yes but no box", ui.canClick("동의하고 연결") && ui.isChecked(AGREE_KO) == null)
         ui.capture("consent-api-ko")
         assertTrue(live.requests.none { it.first == "POST" })
+    }
+
+    @Test
+    fun aPersonalClaudePlanInTheDark() = runTest {
+        korean()
+        val live = computer(Wire.connector("google-calendar", "needs_auth", "needs_auth"))
+        val ui = show(live, dark = true)
+        live.useAi("claudeAgent", plan = "max")
+        ui.await("the apps") { ui.has("Google Calendar") }
+        ui.click("Google Calendar, 설정하기")
+        assertTrue("The question names Claude", ui.has("Google 데이터를 Claude에 보낼까요?") && ui.isChecked(AGREE_KO) == false && !ui.canClick("동의하고 연결"))
+        ui.capture("consent-personal-claude-ko-dark")
+    }
+
+    @Test
+    fun anAppThatIsOffOffersNoClient() = runTest {
+        val live = computer(Wire.connector("notion", "needs_auth") { put("enabled", false) })
+        val ui = show(live)
+        ui.await("the apps") { ui.has("Notion") }
+        controller.open("notion")
+        ui.settle()
+        assertTrue(ui.canClick("Connect") && !ui.canClick("Use my own sign-in client"))
     }
 
     @Test
