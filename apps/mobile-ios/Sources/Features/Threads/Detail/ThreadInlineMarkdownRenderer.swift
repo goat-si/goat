@@ -353,6 +353,15 @@ public enum ThreadInlineMarkdownRenderer {
         if scheme == "http" || scheme == "https" || scheme == "mailto" {
             return .fallbackToSystemURL(url)
         }
+        // The shared classifier decides about links into the app and sent mentions. It blocks pairing, sign-in and approvals.
+        if scheme == "thread" || GoatAppLink.isAppLink(url) {
+            switch RustRichMarkdownBridge.classifyMarkdownLink(url.absoluteString) {
+            case .thread(let threadID):
+                return URL(string: RustRichMarkdownBridge.threadReferenceURL(threadID)).map { resolveOpenURL($0, handler: handler) } ?? .discarded
+            case .context: return .fallbackToSystemURL(url)
+            default: return .discarded
+            }
+        }
         return .discarded
     }
 

@@ -134,6 +134,7 @@ public struct ArtifactViewerView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             ArtifactContentView(model: model, connected: connected, connecting: connecting)
+                .opensLinksInApp(from: InAppWebLinkContext(environmentID: model.route.machineID))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .accessibilityIdentifier("artifact-viewer-page")
@@ -259,6 +260,7 @@ public struct ArtifactViewerView: View {
         // A chart and a diagram bring a card of their own.
         let isBareChart = (model.mode == .chart || model.mode == .mermaid) && !model.showSource
         ArtifactContentView(model: model, connected: connected, connecting: connecting)
+            .opensLinksInApp(from: InAppWebLinkContext(environmentID: model.route.machineID))
             .padding(isBareChart ? EdgeInsets(top: 16, leading: 0, bottom: 16, trailing: 0) : EdgeInsets(top: 16, leading: 16, bottom: 16, trailing: 16))
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(isBareChart ? Color.clear : palette.card.color)

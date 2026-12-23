@@ -12,9 +12,11 @@ public struct ForgeIssueDetailView: View {
     @State private var linkedIssue: ForgeIssueLink?
     private let onMutated: (() -> Void)?
     private let onOpenPullRequest: ((GoatRoute) -> Void)?
+    private let onOpenIssue: ((_ issue: ForgeIssueRef, _ cwd: String) -> Bool)?
+    private let webURL: URL?
 
-    /// onOpenPullRequest closes the sheet the issue is in and then opens the pull request. Without it, pull request links
-    /// open in the browser.
+    /// onOpenPullRequest closes the sheet the issue is in and then opens the pull request. onOpenIssue shows a linked issue as a
+    /// page. Without it the issue opens inside the sheet. webURL is the way to the browser while the issue has not loaded.
     public init(
         environmentID: String,
         cwd: String,
@@ -22,9 +24,13 @@ public struct ForgeIssueDetailView: View {
         threadID: String? = nil,
         client: any ForgeIssuesClientProtocol,
         onMutated: (() -> Void)? = nil,
-        onOpenPullRequest: ((GoatRoute) -> Void)? = nil
+        onOpenPullRequest: ((GoatRoute) -> Void)? = nil,
+        onOpenIssue: ((_ issue: ForgeIssueRef, _ cwd: String) -> Bool)? = nil,
+        webURL: URL? = nil
     ) {
         self.onOpenPullRequest = onOpenPullRequest
+        self.onOpenIssue = onOpenIssue
+        self.webURL = webURL
         self._viewModel = State(initialValue: ForgeIssueDetailViewModel(
             environmentID: environmentID,
             cwd: cwd,
@@ -97,7 +103,7 @@ public struct ForgeIssueDetailView: View {
                             Label(GoatL10n.string(.actionEdit, locale: effectiveLocale), systemImage: "pencil")
                         }
                     }
-                    if let url = viewModel.detail?.safeHttpsURL {
+                    if let url = viewModel.detail?.safeHttpsURL ?? webURL {
                         Button { openURL(url) } label: {
                             Label(ForgeIssuesL10n.openExternal(locale: effectiveLocale), systemImage: "arrow.up.right")
                         }
@@ -140,13 +146,18 @@ public struct ForgeIssueDetailView: View {
         }
     }
 
+    private var webLinkContext: InAppWebLinkContext {
+        InAppWebLinkContext(environmentID: viewModel.environmentID, projectID: viewModel.linkContext.projectID, threadID: viewModel.threadID)
+    }
+
     private func openLink(_ url: URL) -> Bool {
+        guard SettingsPreferences.app.document.resolvedPullRequestLinksOpenInApp else { return false }
         switch viewModel.linkContext.destination(for: url) {
         case .pullRequest(let route):
             guard let onOpenPullRequest else { return false }
             onOpenPullRequest(route)
         case .issue(let link):
-            linkedIssue = link
+            if onOpenIssue?(link.ref, link.cwd) != true { linkedIssue = link }
         case nil:
             return false
         }
@@ -217,7 +228,7 @@ public struct ForgeIssueDetailView: View {
                     isMutedProse: false,
                     insideBorderedSurface: true
                 )
-                .interceptsLinks(openLink)
+                .interceptsLinks(from: webLinkContext, openLink)
             }
 
             if detail.bodyTruncated {
@@ -279,7 +290,7 @@ public struct ForgeIssueDetailView: View {
                                 isMutedProse: false,
                                 insideBorderedSurface: true
                             )
-                            .interceptsLinks(openLink)
+                            .interceptsLinks(from: webLinkContext, openLink)
                             if comment.truncated {
                                 HStack(spacing: 8) {
                                     Text(ForgeIssuesL10n.truncatedBodyNotice(locale: effectiveLocale))

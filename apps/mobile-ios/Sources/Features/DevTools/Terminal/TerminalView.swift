@@ -207,6 +207,11 @@ public struct TerminalView: View {
             case .issue(let issue, let cwd):
                 TerminalLinkAction(title: TerminalL10n.format(.openIssue, locale: language, Int64(issue.number)), symbol: "exclamationmark.circle") {
                     guard let issues, let environmentID = context.thread?.environmentId else { return }
+                    let opened = navigator?.openIssue(
+                        issue, environmentID: environmentID, projectID: context.projectID, workspaceRoot: cwd,
+                        threadID: context.thread?.threadId, url: url, projects: issues.availableIssueProjects()
+                    )
+                    if opened == true { return }
                     openedIssue = TerminalOpenedIssue(ref: issue, environmentID: environmentID, cwd: cwd, client: issues)
                 }
             case .computerPage(let page):

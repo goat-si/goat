@@ -101,7 +101,8 @@ public enum InAppWebLinkOpener {
         case .issue:
             .issueDetail(
                 environmentID: context.environmentID, projectID: project, host: link.host, repository: link.repository,
-                number: link.number, navigationURL: rawURL
+                number: link.number, navigationURL: rawURL,
+                threadID: context.threadID.flatMap { LiveSurfaceThreadIds.isRemoteMachineThread($0) ? $0 : nil }
             )
         }
         return canDraw(route) ? .inApp(route) : .external(url)
@@ -277,7 +278,9 @@ extension GoatRoute {
         switch self {
         case .pullRequest(let environment, let project, _, _, _, let thread, _):
             return InAppWebLinkContext(environmentID: environment, projectID: project, threadID: thread)
-        case .issueDetail(let environment, let project, _, _, _, _), .projectFiles(let environment, let project, _, _):
+        case .issueDetail(let environment, let project, _, _, _, _, let thread):
+            return InAppWebLinkContext(environmentID: environment, projectID: project, threadID: thread)
+        case .projectFiles(let environment, let project, _, _):
             return InAppWebLinkContext(environmentID: environment, projectID: project)
         case .pullRequestGuideStop(let params): return target(params.target)
         case .pullRequestFile(let params): return target(params.target)
@@ -323,7 +326,11 @@ struct GoatInAppLinks: ViewModifier {
                 Task { @MainActor in _ = workspace?.openThreadReference(reference) }
             })
             .environment(\.goatOpenWebLink, { @MainActor @Sendable [weak workspace] url, context in
-                workspace?.openWebLink(url, context: context, openExternal: { openURL($0) }) ?? false
+                workspace?.openLink(url, context: context, openExternal: { openURL($0) }) ?? false
+            })
+            .environment(\.openURL, OpenURLAction { [weak workspace] url in
+                guard GoatAppLink.isAppLink(url) else { return .systemAction }
+                return MainActor.assumeIsolated { workspace?.openAppLink(url) == true } ? .handled : .discarded
             })
             .modifier(GoatLinkAlertModifier(navigator: workspace.navigator, level: 0))
             #if canImport(UIKit) && os(iOS)

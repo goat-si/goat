@@ -9,7 +9,7 @@ struct TerminalOpenedIssue: Identifiable {
     let client: any ForgeIssuesClientProtocol
 }
 
-/// The app's own issue screen over the terminal. Issues have no route of their own, so it is a sheet.
+/// The app's own issue screen over the terminal, for an issue whose project the phone does not list and so has no page.
 struct TerminalIssueSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.locale) private var locale

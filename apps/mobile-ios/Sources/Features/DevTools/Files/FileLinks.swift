@@ -90,6 +90,12 @@ extension FileScreenViewModel {
         )
     }
 
+    /// Which computer and project the file's links belong to.
+    var webLinkContext: InAppWebLinkContext? {
+        guard !scope.environmentId.isEmpty else { return nil }
+        return InAppWebLinkContext(environmentID: scope.environmentId, projectID: linkProjectID, threadID: scope.threadId)
+    }
+
     var markdownFolder: String? { FileLinkPath.folder(ofFile: path, workspaceRoot: workspaceRoot) }
 
     /// Loads an image or video the file shows. Nil while no computer can serve one, and then its description is shown.
@@ -104,10 +110,11 @@ extension FileScreenViewModel {
     }
 }
 
-/// Links in a file's preview: other files and pull requests open in the app, everything else where the screen around it
-/// opens links.
+/// Links in a file's preview: other files, pull requests, issues and links into the app open in the app, everything else where
+/// the screen around it opens links.
 struct FilePreviewLinks: ViewModifier {
     @Environment(\.openURL) private var openURL
+    @Environment(\.goatOpenWebLink) private var openWebLink
     @Environment(GoatNavigator.self) private var navigator: GoatNavigator?
     let viewModel: FileScreenViewModel
 
@@ -117,9 +124,11 @@ struct FilePreviewLinks: ViewModifier {
             .environment(\.threadWorkspaceMediaLoader, viewModel.linkedMediaLoader)
             .environment(\.threadWorkspaceRoot, viewModel.markdownFolder)
             .environment(\.openURL, OpenURLAction { url in
-                if let navigator, let route = viewModel.appRoute(web: url), navigator.canOpen(.pullRequest), navigator.navigate(route) {
+                if SettingsPreferences.app.document.resolvedPullRequestLinksOpenInApp, let navigator,
+                   let route = viewModel.appRoute(web: url), navigator.canOpen(.pullRequest), navigator.navigate(route) {
                     return .handled
                 }
+                if openWebLink?(url, viewModel.webLinkContext) == true { return .handled }
                 openURL(url)
                 return .handled
             })

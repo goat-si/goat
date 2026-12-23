@@ -124,7 +124,9 @@ struct ThreadForgeLinksModifier: ViewModifier {
     let destinations: ThreadChromeDestinations
     let projectID: String?
     @Environment(\.openURL) private var openURL
+    @Environment(\.goatOpenWebLink) private var openWebLink
     @Environment(\.goatPalette) private var palette
+    @Environment(GoatNavigator.self) private var navigator: GoatNavigator?
     @State private var issue: ThreadForgeIssueTarget?
 
     func body(content: Content) -> some View {
@@ -132,18 +134,35 @@ struct ThreadForgeLinksModifier: ViewModifier {
             if ThreadLoopbackLink.isLoopback(url) { return openLoopback(url) }
             return Self.open(
                 url, viewModel: viewModel, destinations: destinations, projectID: projectID,
-                openExternal: { openURL($0) }, showIssue: { issue = $0 }
+                openExternal: { openURL($0) }, showIssue: { if !openIssuePage($0) { issue = $0 } }
             )
         }
         content
             .environment(\.threadMachineName, viewModel.openMachineName)
-            .environment(\.openURL, OpenURLAction { url in open(url) ? .handled : .systemAction })
+            .environment(\.openURL, OpenURLAction { url in
+                // What the thread has no answer for goes to the shared opener: links into the app, other forges, localhost.
+                if open(url) || openWebLink?(url, webLinkContext) == true { return .handled }
+                return .systemAction
+            })
             // Outside the handler above: "Open in browser" on the issue leaves the app.
             .sheet(item: $issue) { target in
                 if let client = viewModel.client as? any ForgeIssuesClientProtocol {
                     ThreadForgeIssueSheet(target: target, client: client).environment(\.goatPalette, palette)
                 }
             }
+    }
+
+    private var webLinkContext: InAppWebLinkContext {
+        InAppWebLinkContext(environmentID: viewModel.resolvedComposerEnvironmentID, projectID: projectID, threadID: viewModel.threadID)
+    }
+
+    /// The issue as its own page. A computer behind another one has no project here, and its issue opens in the sheet.
+    private func openIssuePage(_ target: ThreadForgeIssueTarget) -> Bool {
+        let projects = (viewModel.client as? any ForgeIssuesClientProtocol)?.availableIssueProjects() ?? []
+        return navigator?.openIssue(
+            target.issue, environmentID: target.environmentID, workspaceRoot: target.workspaceRoot, threadID: target.threadID, url: target.url,
+            projects: projects
+        ) ?? false
     }
 
     /// A server on the thread's computer. Without a direct address the page can open in the computer's own browser.

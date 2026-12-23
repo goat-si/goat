@@ -309,18 +309,34 @@ public struct GoatBotRouteScreen: View {
             pairMachineAvailable: { [weak workspace] in workspace?.navigator.canOpen(.settingsEnvironmentNew) ?? false }
         )
         navigation.openForgeLink = { [weak workspace, weak state] url in
-            guard let workspace, let state, let issues = workspace.client as? any ForgeIssuesClientProtocol,
-                  let destination = GoatBotForgeDestination.resolve(
-                      url, projects: issues.availableIssueProjects(), preferring: botMachineID?()
-                  ) else { return false }
-            switch destination {
-            case .issue(let issue):
-                dismissKeyboard()
-                state.open(issue)
-            case .route(let route):
-                guard ThreadGitPullRequestRouting.canOpen(route: route, navigator: workspace.navigator) else { return false }
+            guard let workspace, let state else { return false }
+            let machine = botMachineID?().flatMap { $0.isEmpty ? nil : $0 }
+            @MainActor func openShared() -> Bool {
+                workspace.openLink(url, context: machine.map { InAppWebLinkContext(environmentID: $0) }, openExternal: openURL)
+            }
+            @MainActor func show(_ route: GoatRoute) {
                 dismissKeyboard()
                 if state.isHomePresented { state.openSettingsOverChat(route) } else { workspace.navigator.navigate(route) }
+            }
+            guard SettingsPreferences.app.document.resolvedPullRequestLinksOpenInApp,
+                  let issues = workspace.client as? any ForgeIssuesClientProtocol,
+                  let destination = GoatBotForgeDestination.resolve(url, projects: issues.availableIssueProjects(), preferring: machine)
+            else { return openShared() }
+            switch destination {
+            case .issue(let issue):
+                let project = issue.project
+                if let route = workspace.navigator.issueRoute(
+                    issue.issue, environmentID: project.environmentId, projectID: project.projectId, workspaceRoot: project.workspaceRoot,
+                    url: url, projects: [project]
+                ) {
+                    show(route)
+                } else {
+                    dismissKeyboard()
+                    state.open(issue)
+                }
+            case .route(let route):
+                guard ThreadGitPullRequestRouting.canOpen(route: route, navigator: workspace.navigator) else { return openShared() }
+                show(route)
             }
             return true
         }

@@ -170,7 +170,10 @@ public enum GoatRoute: Sendable, Hashable {
     case pullRequestReview(GoatPullRequestReviewParams)
     case pullRequestEdit(GoatPullRequestEditParams)
     /// One issue on a forge, read through a project on that machine. `navigationURL` is the web page the link named.
-    case issueDetail(environmentID: String, projectID: String, host: String, repository: String, number: Int, navigationURL: String? = nil)
+    case issueDetail(
+        environmentID: String, projectID: String, host: String, repository: String, number: Int, navigationURL: String? = nil,
+        threadID: String? = nil
+    )
     /// RN `GoatBot` params: a member bot's `botId` and the roster's environment (`BotsTabScreen.tsx:500-509`);
     /// both empty for GOAT itself.
     case goatBot(botId: String? = nil, rosterEnvironmentId: String? = nil)

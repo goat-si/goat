@@ -167,11 +167,9 @@ struct ForgeIssueLink: Identifiable, Equatable, Hashable {
 }
 
 extension View {
-    /// Offers every tapped link to open first. It returns false for links that belong in the browser.
-    func interceptsLinks(_ open: @escaping @MainActor (URL) -> Bool) -> some View {
-        environment(\.openURL, OpenURLAction { url in
-            MainActor.assumeIsolated { open(url) } ? .handled : .systemAction
-        })
+    /// Offers every tapped link to open first. The links it returns false for go to the app's shared opener.
+    func interceptsLinks(from context: InAppWebLinkContext? = nil, _ open: @escaping @MainActor (URL) -> Bool) -> some View {
+        modifier(GoatLinkInterceptor(context: context, open: open))
     }
 
     func opensForgeLinks(from target: GoatPullRequestTarget, coordinator: PullRequestCoordinatorStore) -> some View {
@@ -179,7 +177,7 @@ extension View {
     }
 }
 
-/// Opens links in pull request text. Pull requests go to their screen and issues open in a sheet.
+/// Opens links in pull request text. Pull requests and issues go to their screens. An issue without one opens in a sheet.
 private struct PullRequestForgeLinks: ViewModifier {
     @Environment(\.goatPalette) private var palette
     @Environment(GoatNavigator.self) private var navigator: GoatNavigator?
@@ -189,7 +187,9 @@ private struct PullRequestForgeLinks: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .interceptsLinks(open)
+            .interceptsLinks(
+                from: InAppWebLinkContext(environmentID: target.environmentId, projectID: target.projectId, threadID: target.threadId), open
+            )
             .sheet(item: $issue) { link in
                 if let client {
                     ForgeIssueLinkSheet(link: link, client: client) { route in
@@ -202,6 +202,7 @@ private struct PullRequestForgeLinks: ViewModifier {
     }
 
     private func open(_ url: URL) -> Bool {
+        guard SettingsPreferences.app.document.resolvedPullRequestLinksOpenInApp else { return false }
         let context = ForgeLinkContext(
             environmentID: target.environmentId, projectID: target.projectId, host: target.host, threadID: target.threadId,
             projects: client?.availableIssueProjects() ?? []
@@ -213,7 +214,10 @@ private struct PullRequestForgeLinks: ViewModifier {
             return true
         case .issue(let link):
             guard client != nil else { return false }
-            issue = link
+            let opened = navigator?.openIssue(
+                link.ref, environmentID: link.environmentID, workspaceRoot: link.cwd, threadID: target.threadId, url: url, projects: context.projects
+            )
+            if opened != true { issue = link }
             return true
         case nil:
             return false
