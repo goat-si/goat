@@ -26,6 +26,12 @@ final class Build26NewTaskListInboxTests: XCTestCase {
         private let lock = NSLock()
         private var answers: [(ok: Bool, result: String?, error: String?)] = [(true, #"{"threadId":"thr-new"}"#, nil)]
         func answer(_ next: [(ok: Bool, result: String?, error: String?)]) { lock.withLock { answers = next } }
+        private var uploads = 0
+        /// The host gives every upload an ID of its own.
+        func nextUpload() -> String {
+            let number = lock.withLock { uploads += 1; return uploads }
+            return #"{"attachmentUpload":{"attachmentId":"att-\#(number)","relativeUrl":"/api/attachments/upload/tok_\#(number)","expiresAt":9999999999999}}"#
+        }
         func next() -> (ok: Bool, resultJSON: String?, error: String?) {
             lock.withLock {
                 let first = answers[0]
@@ -61,7 +67,7 @@ final class Build26NewTaskListInboxTests: XCTestCase {
             case "list_refs": (true, #"{"refs":[{"name":"main","current":true,"isDefault":true}],"nextCursor":null}"#, nil)
             case "start_thread": starts.next()
             case "create_attachment_upload_url":
-                (true, #"{"attachmentUpload":{"attachmentId":"att-1","relativeUrl":"/api/attachments/upload/tok_1","expiresAt":9999999999999}}"#, nil)
+                (true, starts.nextUpload(), nil)
             default: (true, "{}", nil)
             }
         }
@@ -357,6 +363,24 @@ final class Build26NewTaskListInboxTests: XCTestCase {
         let sent = try XCTUnwrap(starts(bridge).first?.params["attachments"] as? [[String: Any]])
         XCTAssertEqual(sent.count, 1)
         XCTAssertNil(sent.first?["localURI"], "the host gets the uploaded file")
+    }
+
+    func testAQueuedPhotoKeepsItsUploadWhenTheAnswerIsLost() async throws {
+        let (client, bridge, answers) = makeClient(online: false)
+        deliverProject(to: client)
+        let model = await openDraft(client)
+        model.text = "Look at this"
+        model.configuration = ComposerConfiguration(modelID: "default")
+        model.addAttachment(try photo())
+        _ = await model.send()
+        answers.answer([(false, nil, "RPC 'start_thread' timed out after 15000ms."), (true, #"{"threadId":"thr-new"}"#, nil)])
+        setOnline(true, client)
+        await client.drainPendingOutbox(environmentID: Self.env)
+        await client.drainPendingOutbox(environmentID: Self.env)
+        let calls = starts(bridge)
+        guard calls.count == 2 else { return XCTFail("The start and its repetition: \(calls.map(\.id))") }
+        XCTAssertEqual(calls[0].id, calls[1].id)
+        XCTAssertEqual(calls[0].params as NSDictionary, calls[1].params as NSDictionary, "the host refuses a request ID with other arguments")
     }
 
     // MARK: - D3-NEW-03: Date comparisons on the iOS 27.2 betas
