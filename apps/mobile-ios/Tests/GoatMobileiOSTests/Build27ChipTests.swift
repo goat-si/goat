@@ -38,11 +38,17 @@ final class Build27ChipTests: XCTestCase {
         }
     }
 
-    /// Glass on the label of a Menu, or a glass group around menus, brings the tall chip back.
+    /// Glass inside a Menu (its label or its button style), or a glass group around menus, brings the tall chip back.
     func testMenusGetTheirPillFromBehind() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Sources")
         func source(_ path: String) throws -> String { try String(contentsOf: root.appendingPathComponent(path), encoding: .utf8) }
+        let chips = try source("Navigation/WorkspaceCardPrimitives.swift")
+        let style = try XCTUnwrap(chips.components(separatedBy: "struct WorkspaceChipMenuStyle").last?.components(separatedBy: "\n}\n").first)
+        XCTAssertFalse(style.contains("WorkspaceChipSurface"), "the style of the Menu draws no pill")
+        let menu = try XCTUnwrap(chips.components(separatedBy: "struct WorkspaceChipMenuModifier").last?.components(separatedBy: "\n}\n").first)
+        let behind = try XCTUnwrap(menu.components(separatedBy: ".background {").last)
+        XCTAssertTrue(menu.contains(".background {") && behind.contains("WorkspaceChipSurface("), "the pill is behind the Menu")
         let requests = try source("Features/PRs/PullRequestsListFiltersView.swift")
         XCTAssertEqual(requests.components(separatedBy: ".workspaceChipMenu(").count - 1, 7)
         XCTAssertFalse(requests.contains("glassEffect"))
