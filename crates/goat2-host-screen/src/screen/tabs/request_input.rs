@@ -34,6 +34,7 @@ pub(super) fn input_request(
         },
         TabMethod::Close => ScreenTabRequest::Close {
             tab_ref: tab_ref.clone(),
+            by_person: None,
         },
         TabMethod::Observe => {
             let Ok(limits) = parse_observe_limits(args, ctx.return_bytes) else {

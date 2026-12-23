@@ -11,6 +11,8 @@ export interface AgentTab extends AgentScopeFields {
   readonly tabId: string;
   /** Who opened the tab: a person's tab is only borrowed, and goes back to them open (AutomationPersonTabs.ts). */
   readonly origin: "agent" | "person";
+  /** A tab borrowed from the person: the latest request that claimed it, and the popups that were already open. */
+  claim?: { readonly client: string; readonly seq: number; readonly privatePopups: Set<string>; readonly privateContents: Set<number> };
   /** Whether the page's network is idle, while its collector runs. */
   networkIdle?: NetworkIdleTracker | undefined;
   logs?: LogCollector | undefined;

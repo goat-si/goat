@@ -497,6 +497,7 @@ async fn chrome_engine_open_list_claim_turn_ended_and_disconnect_pinning() {
                 profile: None,
                 expected_origin: Some(ScreenRelayUrl::new("https://wrong.test").expect("url")),
                 expected_url: None,
+                mention_id: None,
             },
             deadline,
         )
@@ -519,6 +520,7 @@ async fn chrome_engine_open_list_claim_turn_ended_and_disconnect_pinning() {
                 profile: None,
                 expected_origin: Some(ScreenRelayUrl::new("https://portal.test").expect("url")),
                 expected_url: None,
+                mention_id: None,
             },
             deadline,
         )
@@ -534,6 +536,7 @@ async fn chrome_engine_open_list_claim_turn_ended_and_disconnect_pinning() {
             &thread,
             ScreenTabRequest::Close {
                 tab_ref: claimed_ref,
+                by_person: None,
             },
             deadline,
         )
@@ -749,6 +752,7 @@ async fn review_r1_p1_1_policy_syncs_blocks_claim_without_url_and_detaches_user_
                 profile: None,
                 expected_origin: None,
                 expected_url: None,
+                mention_id: None,
             },
             deadline,
         )
@@ -794,6 +798,7 @@ async fn review_r1_p1_1_policy_syncs_blocks_claim_without_url_and_detaches_user_
                 profile: None,
                 expected_origin: None,
                 expected_url: None,
+                mention_id: None,
             },
             deadline,
         )

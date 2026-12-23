@@ -483,21 +483,6 @@ async fn call_single_step(
             }
         }
         TabMethod::ClaimExternalTab => {
-            let engine = match args.get("engine") {
-                None => goat2_contracts::BrowserEngine::Chrome,
-                Some(v) => match parse_browser_engine_arg(v) {
-                    Some(engine) => engine,
-                    None => {
-                        return (
-                            invalid_arg(
-                                "claimTab engine must be \"chrome\" (or omitted to default to \"chrome\"); nothing was sent.",
-                                "Pass screen.claimTab({ engine: \"chrome\", tabId }) with a tabId from screen.listTabs({ engine: \"chrome\" }).",
-                            ),
-                            false,
-                        );
-                    }
-                },
-            };
             let raw_tab_id = args.get("tabId").and_then(|v| {
                 v.as_str()
                     .map(str::to_owned)
@@ -507,11 +492,36 @@ async fn call_single_step(
                 return (
                     invalid_arg(
                         "claimTab requires a valid tabId (string or positive integer); nothing was sent.",
-                        "Pass a tabId from screen.listTabs({ engine: \"chrome\" }).",
+                        "Pass a tabId from screen.listTabs(), or from screen.listTabs({ engine: \"chrome\" }) for Chrome.",
                     ),
                     false,
                 );
             };
+            // Without an engine the id says where the tab is: only Chrome's ids are "chrome:..." or a number.
+            let engine = match args.get("engine") {
+                None if super::engines::chrome::parse_external_tab_id(tab_id.as_str())
+                    .is_some() =>
+                {
+                    goat2_contracts::BrowserEngine::Chrome
+                }
+                None => goat2_contracts::BrowserEngine::Builtin,
+                Some(v) => match parse_browser_engine_arg(v) {
+                    Some(engine) => engine,
+                    None => {
+                        return (
+                            invalid_arg(
+                                "claimTab engine must be \"builtin\" or \"chrome\"; nothing was sent.",
+                                "Pass the engine and tabId of an entry from screen.listTabs() or screen.listTabs({ engine: \"chrome\" }).",
+                            ),
+                            false,
+                        );
+                    }
+                },
+            };
+            let mention_id = (engine == goat2_contracts::BrowserEngine::Builtin)
+                .then(|| ctx.binding_hints.consented_tab(tab_id.as_str()))
+                .flatten()
+                .and_then(|hint| ScreenRelayTabId::new(&hint.mention_id));
             let profile = match args.get("profile") {
                 None => None,
                 Some(v) => match v.as_str().and_then(ScreenRelayShortText::new) {
@@ -548,6 +558,7 @@ async fn call_single_step(
                     profile,
                     expected_origin,
                     expected_url,
+                    mention_id,
                 },
                 None,
             )
@@ -575,7 +586,7 @@ async fn call_single_step(
                     None => return (bad_url(), false),
                 },
             };
-            let mention_id = match args.get("mentionId") {
+            let mut mention_id = match args.get("mentionId") {
                 None => None,
                 Some(v) => match v.as_str().and_then(ScreenRelayTabId::new) {
                     Some(id) => Some(id),
@@ -606,6 +617,16 @@ async fn call_single_step(
                 },
             };
             if let Some(ref mention) = mention_id {
+                if ctx.binding_hints.is_clashing(mention.as_str()) {
+                    return (
+                        refused(
+                            "unsupported",
+                            "Two messages of this turn use this mentionId for different targets; nothing was sent.",
+                            "Pass the mentioned tab's tabId instead of the mentionId.",
+                        ),
+                        false,
+                    );
+                }
                 let Some(hint) = ctx.binding_hints.tab_by_mention_id(mention.as_str()) else {
                     return (
                         refused(
@@ -649,6 +670,12 @@ async fn call_single_step(
                     tab_id = Some(stored.tab.tab_id.clone());
                 }
             }
+            // The host alone says whether this answers the person's own mention, which lets the browser bind a tab
+            // they opened. It holds however the agent named the tab, and never for a mention an agent wrote.
+            mention_id = tab_id
+                .as_ref()
+                .and_then(|id| ctx.binding_hints.consented_tab(id.as_str()))
+                .and_then(|hint| ScreenRelayTabId::new(&hint.mention_id));
             (
                 ScreenTabRequest::SelectTab {
                     tab_id,

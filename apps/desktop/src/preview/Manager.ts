@@ -248,6 +248,7 @@ export const createPreviewManager = (
       onUnregister: (popupTabId) => oopifRouter.clearTab(popupTabId),
     }),
     isAgentTab: (tabId) => automation.isAgentTab(tabId),
+    isClaimedPersonTab: (tabId) => automation.isClaimedPersonTab(tabId), isPrivatePopup: (popupTabId) => automation.isPrivatePopup(popupTabId),
     isAgentActive: (tabId) => agentRenderingActiveTabs.has(tabId),
     mustStayAwake,
     // An agent tab the agent has left may hibernate like any idle tab; its next step wakes it (AutomationAgentTabSleep.ts).
@@ -371,11 +372,14 @@ export const createPreviewManager = (
     const found = await sessionFor(tabId);
     if (found === null || typeof found === "string") return found;
     const flattened = found.session.debugger as unknown as FlattenedDebugger;
+    // A person's tab outlives the agent's hold on it: a helper still running then sends nothing more.
+    const held = automation.holder(tabId);
+    const whileHeld = <T>(send: () => Promise<T>): Promise<T> => (held() ? send() : Promise.reject(new Error("The agent no longer holds this tab.")));
     return {
       isDestroyed: () => found.wc.isDestroyed(),
       isDevToolsOpened: () => found.wc.isDevToolsOpened(),
-      send: (method, params) => oopifRouter.sendForFrame(tabId, flattened, method, params, frameId),
-      sendMain: (method, params) => found.session.debugger.sendCommand(method, params),
+      send: (method, params) => whileHeld(() => oopifRouter.sendForFrame(tabId, flattened, method, params, frameId)),
+      sendMain: (method, params) => whileHeld(() => found.session.debugger.sendCommand(method, params)),
       onMessage: (listener) => flattened.on("message", listener),
       offMessage: (listener) => flattened.off("message", listener),
       runAsAgentInput: (opts, fn) => input.withAgentInputInjection(tabId, fn, opts),
@@ -396,6 +400,13 @@ export const createPreviewManager = (
         return popup ? syntheticPopupTabState(popup, input.isHumanControlling(tabId) ? "human" : "agent") : null;
       },
       listPopups: tabs.listPopups,
+      listLiveTabs: () => [...store.get().keys()],
+      wakeGuest: async (tabId) => {
+        const wc = tabs.requireWebContents(tabId);
+        wc.setBackgroundThrottling?.(false);
+        await control.wake(wc);
+      },
+      giveDialogsBack: tabs.giveDialogsBack, restoreForPerson: tabs.restoreForPerson,
       ...(options?.browserPartitions ? {
         guestPartition: (tabId: string) => {
           const webContentsId = store.get().get(tabId)?.webContentsId;
@@ -523,10 +534,7 @@ export const createPreviewManager = (
           return found.wc.isDestroyed() ? null : "unavailable";
         }
       },
-      navigate: (tabId, url, deadlineAt) => tabs.navigate(tabId, url, deadlineAt),
-      goBack: async (tabId, deadlineAt) => void (await tabs.goBack(tabId, deadlineAt)),
-      reload: async (tabId, ignoreCache, deadlineAt) => void (await tabs.reloadAndWait(tabId, ignoreCache, deadlineAt)),
-      goForward: async (tabId, deadlineAt) => void (await tabs.goForward(tabId, deadlineAt)),
+      navigate: tabs.navigate, goBack: tabs.goBack, goForward: tabs.goForward, reload: tabs.reloadAndWait,
       captureRedactedPng: async (tabId, options) => {
         const found = await sessionFor(tabId);
         if (found === null || typeof found === "string") return found;
@@ -807,6 +815,7 @@ export const createPreviewManager = (
   const isAgentControlledWebContents = (webContentsId: number): boolean => {
     const tabId = store.tabIdForWebContents(webContentsId);
     const popup = tabId === null ? tabs.listPopups().find((entry) => entry.webContents.id === webContentsId) : undefined;
+    if (popup && automation.isPrivatePopup(popup.tabId)) return false;
     const owners = tabId !== null ? [tabId] : popup ? [popup.tabId, popup.openerTabId] : null;
     if (owners === null) return true;
     const controllerOf = (id: string) => store.get().get(id)?.controller;
@@ -923,6 +932,7 @@ export const createPreviewManager = (
       }
       const popup = tabs.listPopups().find((entry) => entry.webContents.id === webContentsId);
       if (popup) {
+        if (automation.isPrivatePopup(popup.tabId)) return false;
         if (popup.hidden) return true;
         const opener = popup.openerTabId;
         if (input.isHumanControlling(popup.tabId) || input.isExplicitHumanTakeover(opener) || store.get().get(opener)?.controller === "human") return false;
@@ -939,7 +949,7 @@ export const createPreviewManager = (
         return key !== null ? (parseThreadKey(key)?.threadId ?? null) : null;
       }
       const popup = tabs.listPopups().find((entry) => entry.webContents.id === webContentsId);
-      if (popup) {
+      if (popup && !automation.isPrivatePopup(popup.tabId)) {
         const key = automation.agentThreadKey(popup.tabId) ?? automation.agentThreadKey(popup.openerTabId);
         return key !== null ? (parseThreadKey(key)?.threadId ?? null) : null;
       }

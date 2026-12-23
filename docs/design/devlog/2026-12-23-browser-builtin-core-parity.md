@@ -43,7 +43,7 @@ listed as `unclaimed` with its site and title only, until the agent calls `claim
 | 1 list | none | `list_tabs` passes through | `AutomationTabSource.listLiveTabs` in `Manager.ts`, new `AutomationPersonTabs.ts` | `owner: "unclaimed"` |
 | 1 mention | `claim_external_tab` with engine `builtin` and the new optional `mentionId` | hint check, also when the agent passes the mentioned `tabId`; `FallbackTabPort` turns the select into a claim | claims, wakes a hibernated tab first | `screen.tab({ mentionId })` |
 | 1 claim | `claim_external_tab` with engine `builtin` | router to `FallbackTabPort` | desktop claims, headless selects | `screen.claimTab({ engine: "builtin", tabId })` |
-| 1 release | new op `release_claimed_tabs { throughSeq }` | marked at the moment the run finishes, only for threads that sent a claim | ends claims up to that request, clears agent state, drops the record | none |
+| 1 release | new op `release_claimed_tabs { through }`, a full request id, so it names its attachment | `claim_run.rs` carries the run to the relay, which refuses a finished run and takes the finish mark under one lock | `AutomationPersonTabs.ts` takes the record out of the registry, then clears the page | none |
 | 2 waits | `ScreenTabLoadState` values unchanged | any letter case accepted, errors list the values | shared page script, `value`, text, `networkIdle` | `waitFor`, `verify` |
 | 3 links | none | none | `events.rs`, `browser.rs` | tab appears in `listTabs` |
 | 4 backend | `EngineChoice.backend` (optional) | `FallbackTabPort` reports it, router merges lists | none | `engine` and `backend` on each entry |
@@ -60,10 +60,12 @@ listed as `unclaimed` with its site and title only, until the agent calls `claim
 | S6 | `claimTab` is refused while the person is using the tab. A mention binds, and every action still waits for the person | controller check, existing live gate |
 | S7 | A page the agent browser policy forbids is neither listed nor claimed | `checkAgentUrlSync` |
 | S8 | Conditions are checked again after every wait, in the same step that writes the record | claim path |
-| S9 | A person tab is never closed by an agent close, run end, policy change, sleep or lost connection | release in place of close |
-| S10 | Release ends leases, held input, emulation and routes, then drops the record. Old references stay stale after a new claim | release path, generation floor |
+| S9 | A person tab is never closed by an agent close, run end, policy change, sleep or lost connection | an agent close answers `user_owned_tab`, everything else releases. The person's own close from a live view is marked `byPerson` by the host |
+| S10 | Release takes the record out of the registry first, so network, dialog, permission and download rules are the person's at once. Leases and held input end with it. Emulation and routes are cleared after that, and a new claim waits for it. Old references stay stale | release path, generation floor |
 | S11 | The fence after a secret fill survives a release | fence state kept |
 | S12 | Popups the person opened before the claim stay private | popup ids recorded at claim |
+| S14 | Only the person's own message counts as consent. A mention an agent wrote still names an agent tab and never claims one | `turn_prep.rs` `hints_of`, `tabs.rs` |
+| S15 | A page call that waited checks that the agent still holds the tab right before it acts | `held` on navigation, `holder` on the page helpers, lease end |
 | S13 | A sensitive field never answers a `value` condition | page script and masking checks |
 
 Consent covers the tab, so the person may have moved to another page since the mention. `claimTab` accepts
@@ -124,6 +126,22 @@ Known difference: an older host with a newer desktop also shows `unclaimed` entr
   `listTabs({ engine: "chrome" })`.
 - An older desktop answers `unsupported_op` to the claim and release ops, and nothing changes there.
 
+- `claimTab` without an engine follows the tab id. Only Chrome's ids are `chrome:...` or a number.
+- A cell outside a run (the direct command line) cannot claim a person tab, because no run end would give it back.
+- One listing names at most 50 unclaimed tabs.
+
+## Threat model
+
+| Threat | Answer |
+|---|---|
+| The agent claims a tab by inventing a mention | The host fills `mentionId` from the turn's own hints and drops one the agent passes to `claimTab` |
+| Another agent or an MCP client writes a mention into a message | Its hint carries no consent |
+| The agent learns about the person's tabs by probing | Unclaimed tabs answer only to their id. The person's hold is checked before the address, and an address never selects one |
+| A page title carries the address and its tokens | Titles that repeat the address are dropped, and the rest pass the thread's masking |
+| A claim outlives its run | Run and claim are ordered under the relay lock, releases name the attachment, and a lost connection ends every claim made over it |
+| The agent acts after the tab went back | The record is gone before anything else happens, and waiting calls check it again |
+| A popup the person had open leaks | Recorded at the claim, along with whatever that popup opens later |
+
 ## Active Branches/SHAs
 
 | Branch | Scope | Tip |
@@ -140,4 +158,7 @@ Baseline `3a9bd6149d`, before any change:
 
 ## Open Gaps
 
-- A hibernated person tab is not in the unclaimed list. A mention still reaches it.
+- A hibernated person tab is not in the unclaimed list. A mention or its tab id still reaches it.
+- Service workers of a claimed page keep the agent's network rules for their existing linger period after a release.
+- The generation floor uses the wall clock. A clock set back between two desktop starts can make a new claim look stale to
+  a host that kept running.

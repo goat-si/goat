@@ -23,7 +23,7 @@
 // Adapted from GOAT v1 @ 916b5ccc1b2: the cell-budget rule of apps/server/src/screenCode/PreviewTargetHost.ts:763-773
 // (input operations carry the cell's remaining budget to the browser broker). No Electron imports: runs under
 // node --test.
-import { cancelRelayRequest, deadlineClock, settleRelayRequest, type AgentTabRef, type AutomationEvent, type AutomationPort, type AutomationReceipt, type AutomationRefusal } from "../preview/automation/AutomationPort.ts";
+import { cancelRelayRequest, deadlineClock, relayRequestSeq, settleRelayRequest, type AgentTabRef, type AutomationEvent, type AutomationPort, type AutomationReceipt, type AutomationRefusal } from "../preview/automation/AutomationPort.ts";
 import { diffObservations, scopeObservation, type Observation } from "../preview/automation/Observation.ts";
 import type { ScreenTabOutcome } from "./ScreenTabOps.ts";
 import { installAgentBrowserPolicy, parseAgentBrowserPolicy, resetAgentBrowserPolicyFloor } from "../preview/automation/browserPolicy.ts";
@@ -273,8 +273,10 @@ export async function serveRequest(
         return receiptOutcome(port.receipt(requestId));
       }
       case "list_tabs":
-      case "select_tab": {
-        const tabless = await serveTablessOp(port, op, request, SCREEN_RELAY_VALUE_MAX_BYTES);
+      case "select_tab":
+      case "claim_external_tab":
+      case "release_claimed_tabs": {
+        const tabless = await serveTablessOp(port, op, request, SCREEN_RELAY_VALUE_MAX_BYTES, { id, deadline });
         return tabless ?? refused("unsupported_op");
       }
     }
@@ -286,7 +288,7 @@ export async function serveRequest(
     }
     switch (op) {
       case "close": {
-        const outcome = receiptOutcome(await port.closeAgentTab(id, tabRef, { deadlineAt: deadline }));
+        const outcome = receiptOutcome(await port.closeAgentTab(id, tabRef, { deadlineAt: deadline, ...(request["byPerson"] === true ? { byPerson: true } : {}) }));
         if (outcome.kind !== "ok") return outcome;
         clearLastObserved(port, tabRef);
         return attachVerification(outcome, { verdict: "confirmed", evidence: ["observed:tab_closed"] });
@@ -471,11 +473,7 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
   let activeGuideId: string | null = null;
   const pendingGuides = new Set<string>();
   let guideGeneration = 0;
-  const idParts = (id: string): { client: string; seq: number } | null => {
-    const match = /^[0-9a-f]{32}\.([^:\s]{1,95}):(\d{1,15})$/.exec(id);
-    const [, client, seq] = match ?? [];
-    return client !== undefined && seq !== undefined ? { client, seq: Number(seq) } : null;
-  };
+  const idParts = relayRequestSeq;
   const rememberExpired = (id: string) => {
     expiredIds.add(id);
     if (expiredIds.size <= EXPIRED_IDS_KEPT) return;

@@ -654,6 +654,7 @@ async fn foreign_and_closed_tabs_are_refused_before_sending() {
     // counts as closed when the desktop's closed event says so, not before.
     let close = ScreenTabRequest::Close {
         tab_ref: tab("env:t", "b", 1),
+        by_person: None,
     };
     assert!(relay.send(&thread, close, soon()).await.is_answered_ok());
     assert!(
@@ -808,6 +809,7 @@ async fn a_restrictive_policy_never_reaches_a_desktop_that_cannot_enforce_it() {
     assert!(held.lock().unwrap().is_empty(), "nothing was written");
     let close = ScreenTabRequest::Close {
         tab_ref: tab("env:t", "tab", 1),
+        by_person: None,
     };
     let relay2 = relay.clone();
     let pending = tokio::spawn(async move {
@@ -1615,4 +1617,82 @@ impl TabSend {
     fn is_answered_ok(&self) -> bool {
         matches!(self, TabSend::Answered(ScreenTabOutcome::Ok { .. }))
     }
+}
+
+fn claim_request(tab_id: &str) -> ScreenTabRequest {
+    serde_json::from_value(
+        json!({"op": "claim_external_tab", "engine": "builtin", "tabId": tab_id}),
+    )
+    .unwrap()
+}
+
+fn answers_ok(_: &ScreenTabRequest) -> Option<ScreenTabOutcome> {
+    Some(ScreenTabOutcome::Ok {
+        tab_ref: None,
+        value: None,
+        truncated: false,
+        receipt: None,
+    })
+}
+
+/// A claim borrows a person's tab until its run ends, so one that belongs to no live run would never be given back.
+#[tokio::test]
+async fn a_claim_reaches_the_desktop_only_for_a_run_that_has_not_finished() {
+    let relay = relay();
+    let desktop = FakeDesktop::attach(&relay, answers_ok);
+    let thread = ThreadId::new("t");
+    let expired = |sent: &TabSend| {
+        matches!(
+            sent,
+            TabSend::Answered(ScreenTabOutcome::Refused {
+                reason: ScreenTabRefusalReason::Expired,
+                ..
+            })
+        )
+    };
+    // Outside a run (a direct cell) nothing would ever end the claim.
+    let sent = relay.send(&thread, claim_request("a"), soon()).await;
+    assert!(expired(&sent), "{sent:?}");
+    // A run that claimed nothing has nothing to give back.
+    assert!(relay.finish_run(&thread, "run-0").is_none());
+
+    let claim = || relay.send(&thread, claim_request("a"), soon());
+    let sent = super::super::claim_run::scope("run-1", claim()).await;
+    assert!(
+        matches!(sent, TabSend::Answered(ScreenTabOutcome::Ok { .. })),
+        "{sent:?}"
+    );
+    let through = relay
+        .finish_run(&thread, "run-1")
+        .expect("the thread may hold a claimed tab");
+    assert_eq!(through.as_str(), desktop.requests()[0].0);
+
+    // The cell was still on its way when its run finished.
+    let sent = super::super::claim_run::scope("run-1", claim()).await;
+    assert!(expired(&sent), "{sent:?}");
+    assert_eq!(desktop.requests().len(), 1);
+
+    relay.release_claims(&thread, through.clone()).await;
+    let (_, _, release) = desktop.requests().pop().unwrap();
+    assert_eq!(release, ScreenTabRequest::ReleaseClaimedTabs { through });
+    // Other threads and later runs are not affected.
+    let sent = super::super::claim_run::scope("run-2", claim()).await;
+    assert!(
+        matches!(sent, TabSend::Answered(ScreenTabOutcome::Ok { .. })),
+        "{sent:?}"
+    );
+    assert!(relay.finish_run(&ThreadId::new("other"), "run-3").is_none());
+    assert!(relay.finish_run(&thread, "run-2").is_some());
+}
+
+/// A desktop ends the claims of a connection with it, so a run that finishes while detached has nothing to send.
+#[tokio::test]
+async fn a_run_that_finishes_without_a_desktop_releases_nothing() {
+    let relay = relay();
+    let desktop = FakeDesktop::attach(&relay, answers_ok);
+    let thread = ThreadId::new("t");
+    let claim = relay.send(&thread, claim_request("a"), soon());
+    super::super::claim_run::scope("run-1", claim).await;
+    relay.detach(desktop.seq);
+    assert!(relay.finish_run(&thread, "run-1").is_none());
 }

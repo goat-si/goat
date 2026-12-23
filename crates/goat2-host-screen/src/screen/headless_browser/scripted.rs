@@ -67,6 +67,24 @@ impl Scripted {
             ),
             ScreenTabRequest::Click { .. } => ok(None, Some(json!({"clicked": true}))),
             ScreenTabRequest::Close { .. } => ok(None, None),
+            ScreenTabRequest::ListTabs {} => {
+                let open = self.next_tab.load(Ordering::SeqCst);
+                let tabs: Vec<_> = (1..=open)
+                    .map(|n| json!({"tabId": format!("tab-{n}")}))
+                    .collect();
+                ok(None, Some(json!({ "tabs": tabs })))
+            }
+            ScreenTabRequest::SelectTab {
+                tab_id: Some(tab_id),
+                ..
+            } => ok(
+                Some(ScreenTabRef {
+                    thread_id: ThreadId::new(thread_key.as_str()),
+                    tab_id,
+                    generation: 1,
+                }),
+                None,
+            ),
             _ => TabSend::Answered(ScreenTabOutcome::Refused {
                 reason: ScreenTabRefusalReason::UnsupportedOp,
                 receipt: None,

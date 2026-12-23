@@ -100,6 +100,8 @@ export type AutomationRefusalReason =
   | "capture_timeout" | "capture_surface_unavailable" | "transient_frame_navigation"
   | "image_too_large"
   | "unavailable"
+  /** The person opened the tab: the agent has not claimed it, may not close it, may never use it, or expected another page. */
+  | "unclaimed_tab" | "user_owned_tab" | "restricted_url" | "stale_tab_mention"
   | "occluded" | "scrolled_occluded" | "scrolled_not_in_viewport"
   /** Compare-and-write: a person changed the target field since the agent last knew its value. */
   | "user_edited_field"
@@ -234,6 +236,17 @@ export interface AgentTabSummary {
   readonly openerTabId?: string;
   readonly adopted?: boolean;
   readonly hidden?: boolean;
+  /** The person opened this tab and the agent claimed it. */
+  readonly openedBy?: "person";
+}
+
+/** A tab the person opened in this thread that its agent has not claimed: what the agent may know of it, and no more. */
+export interface UnclaimedTabSummary {
+  readonly tabId: string;
+  readonly owner: "unclaimed";
+  /** The page's site. */
+  readonly origin: string;
+  readonly title: string;
 }
 
 export interface AutomationPort extends AutomationInspectPort, AutomationWitnessPort {
@@ -257,7 +270,14 @@ export interface AutomationPort extends AutomationInspectPort, AutomationWitness
     /** On deadlineClock (P3-S): past it nothing is opened (refused expired); carried to the renderer. */
     readonly deadlineAt?: number;
   }): Promise<AgentTabRef | AutomationRefusal | Extract<AutomationReceipt, { kind: "unknown" }>>;
-  closeAgentTab(requestId: string, ref: AgentTabRef, options?: { readonly deadlineAt?: number }): Promise<AutomationReceipt>;
+  /** A tab the person opened closes only for the person (byPerson): the agent's close is refused user_owned_tab. */
+  closeAgentTab(requestId: string, ref: AgentTabRef, options?: { readonly deadlineAt?: number; readonly byPerson?: boolean }): Promise<AutomationReceipt>;
+  /** Claims a tab the person opened in this thread (AutomationPersonTabs.ts); an agent tab answers its own reference. */
+  claimPersonTab?(requestId: string, claim: import("./AutomationPersonTabs.ts").PersonTabClaim): ReturnType<AutomationPort["selectTab"]>;
+  /** A run ended: gives back every tab claimed by a request up to and including through. False for an unreadable id. */
+  releaseClaimedTabs?(through: string): boolean;
+  /** Gives one claimed tab back to the person now; it stays open. */
+  releasePersonTab?(ref: AgentTabRef): void;
   /** Wakes the tab when it hibernated for idleness and waits (bounded by deadlineAt) for its page; a no-op otherwise. */
   wakeAgentTab?(ref: AgentTabRef, deadlineAt?: number): Promise<void>;
   /**
@@ -330,8 +350,8 @@ export interface AutomationPort extends AutomationInspectPort, AutomationWitness
     url: string,
     options?: { readonly deadlineAt?: number },
   ): Promise<{ readonly viewportWidth?: number; readonly viewportHeight?: number } | AutomationRefusal>;
-  /** Lists this thread's open agent tabs with masked URLs and titles. */
-  listTabs(): Promise<{ readonly tabs: ReadonlyArray<AgentTabSummary> } | AutomationRefusal>;
+  /** Lists this thread's open agent tabs with masked URLs and titles, and the person's tabs nobody claimed by site and title. */
+  listTabs(): Promise<{ readonly tabs: ReadonlyArray<AgentTabSummary>; readonly unclaimed?: ReadonlyArray<UnclaimedTabSummary> } | AutomationRefusal>;
   /** Finds an open agent tab for this thread by tabId, url, mentionId, or identity (masked URL/title). */
   selectTab(query: { readonly tabId?: string; readonly url?: string; readonly mentionId?: string; readonly identity?: string }): Promise<{ readonly tabRef: AgentTabRef; readonly owner: string; readonly url: string; readonly title: string } | AutomationRefusal>;
   /** Claims agent control of a tab (refuses user_in_control while human holds control). */
@@ -981,5 +1001,6 @@ export {
   deadlineClock,
   onRelayRequestCancelled,
   relayDeadlinePassed,
+  relayRequestSeq,
   settleRelayRequest,
 } from "./relayDeadline.ts";

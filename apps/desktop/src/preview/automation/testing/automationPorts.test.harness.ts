@@ -1,6 +1,7 @@
 // Shared fake tab source, renderer and fixtures for the automation port tests (AutomationPorts.test.ts,
 // AutomationPortsObserve.test.ts).
 import type { DesktopPreviewTabState } from "../../previewContracts.ts";
+import type { ManagedPopupTabRecord } from "../../PopupLifecycle.ts";
 import { DispatchExpiredError, type AgentTabRef } from "../AutomationPort.ts";
 import { createAutomationPorts, runtimeTabIdFor } from "../AutomationPorts.ts";
 
@@ -41,7 +42,10 @@ export function harness(
   openCommitWaitMs = 5_000,
   opts: {
     readonly now?: () => number;
-    readonly partition?: string | null | (() => string | null);
+    readonly partition?: string | null | ((id: string) => string | null);
+    /** Managed popups of any tab, read on every call. */
+    readonly popups?: () => ReadonlyArray<ManagedPopupTabRecord>;
+    readonly egress?: Parameters<typeof createAutomationPorts>[0]["egress"];
     /** Answers fillSecret; without it the build has none. */
     readonly fillSecretField?: Parameters<typeof createAutomationPorts>[0]["tabs"]["fillSecretField"];
     readonly onOpen?: (request: { threadKey: string; tabId: string; url: string }) => void;
@@ -76,6 +80,7 @@ export function harness(
     openWaitMs,
     openCommitWaitMs,
     ...(opts.now ? { now: opts.now } : {}),
+    ...(opts.egress ? { egress: opts.egress } : {}),
     renderer: {
       open: (request) => {
         if (rendererLate) return false;
@@ -125,8 +130,13 @@ export function harness(
       },
       goBack: async (id) => void calls.push(`back ${id}`),
       goForward: async (id) => void calls.push(`forward ${id}`),
+      listLiveTabs: () => [...tabs.keys()],
+      wakeGuest: async (id) => void calls.push(`wakeGuest ${id}`),
+      giveDialogsBack: (id) => void calls.push(`dialogs ${id}`),
+      restoreForPerson: (id) => void calls.push(`restore ${id}`),
+      ...(opts.popups ? { listPopups: (opener) => (opts.popups?.() ?? []).filter((popup) => opener === undefined || popup.openerTabId === opener), getPopup: (id) => opts.popups?.().find((popup) => popup.tabId === id) } : {}),
       ...(opts.fillSecretField ? { fillSecretField: opts.fillSecretField } : {}),
-      ...("partition" in opts ? { guestPartition: () => (typeof opts.partition === "function" ? opts.partition() : opts.partition ?? null) } : {}),
+      ...("partition" in opts ? { guestPartition: (id) => (typeof opts.partition === "function" ? opts.partition(id) : opts.partition ?? null) } : {}),
     },
   });
   const set = (id: string, s: DesktopPreviewTabState) => {

@@ -15,8 +15,20 @@ use super::*;
 pub enum ScreenTabRequest {
     /// Open an agent tab for the thread (port openAgentTab).
     Open { url: ScreenRelayUrl },
-    /// Close an agent tab (closeAgentTab).
-    Close { tab_ref: ScreenTabRef },
+    /// Close an agent tab (closeAgentTab). The desktop refuses an agent's close of a tab the person opened
+    /// (`user_owned_tab`).
+    Close {
+        tab_ref: ScreenTabRef,
+        /// The person closes the tab from a live view. Set by the host only, never from an agent's call.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        by_person: Option<bool>,
+    },
     /// Navigate a tab (navigate).
     Navigate {
         tab_ref: ScreenTabRef,
@@ -768,8 +780,8 @@ pub enum ScreenTabRequest {
         #[schemars(with = "ScreenRelayShortText")]
         profile: Option<ScreenRelayShortText>,
     },
-    /// Claim an existing user tab in-place in an external browser engine (e.g. `chrome`) with
-    /// optional origin/URL staleness guards (`stale_tab_mention`).
+    /// Claim an existing user tab in-place, in an external browser engine (e.g. `chrome`) or in the
+    /// Desktop browser (`builtin`), with optional origin/URL staleness guards (`stale_tab_mention`).
     ClaimExternalTab {
         engine: crate::BrowserEngine,
         tab_id: ScreenRelayTabId,
@@ -797,7 +809,21 @@ pub enum ScreenTabRequest {
         #[ts(optional)]
         #[schemars(with = "ScreenRelayUrl")]
         expected_url: Option<ScreenRelayUrl>,
+        /// The person's @tab mention this claim answers. The host sets it only after it matched the mention
+        /// to one of the turn's own binding hints; an agent cannot.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ScreenRelayTabId")]
+        mention_id: Option<ScreenRelayTabId>,
     },
+    /// Host-only: a run finished. The desktop gives back every tab of the thread it claimed for a request up
+    /// to and including `through` (the last one numbered when the run finished), and closes none of them.
+    /// Ignored when `through` belongs to another attachment.
+    ReleaseClaimedTabs { through: ScreenRelayRequestId },
     /// An op from a newer host, preserved unchanged. The desktop answers refused
     /// unsupported_op without doing anything.
     #[serde(untagged)]

@@ -180,7 +180,10 @@ pub(super) fn refusal_step(reason: &str) -> &'static str {
             "This tab was claimed from the person's browser and is user-owned; agents may not close it without explicit authorization."
         }
         "stale_tab_mention" => {
-            "The Chrome tab navigated to a different origin or URL since it was listed; re-run `screen.listTabs({ engine: \"chrome\" })` and confirm before claiming."
+            "The tab moved to a different origin or URL since it was listed; run `screen.listTabs()` again (with `{ engine: \"chrome\" }` for Chrome) and confirm before claiming."
+        }
+        "unclaimed_tab" => {
+            "The person opened this tab. Claim it with `screen.claimTab({ engine: \"builtin\", tabId })` when the task needs it, then use the returned tab."
         }
         "file_access_not_enabled" => {
             "Open chrome://extensions -> GOAT Browser Bridge -> Details and enable 'Allow access to file URLs', then retry the upload."

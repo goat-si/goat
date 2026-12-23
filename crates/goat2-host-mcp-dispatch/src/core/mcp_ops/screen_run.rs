@@ -192,10 +192,10 @@ impl McpSurface {
             data_dir,
         );
         let engine_mark = self.screen_state().engine_router().choice_mark();
-        let outcome = self
-            .screen_state()
-            .supervisor()
-            .run(
+        let supervisor = self.screen_state().supervisor();
+        let outcome = crate::screen::claim_run::scope(
+            caller.run_id.as_str(),
+            supervisor.run(
                 ticket,
                 crate::screen::child::CellRequest {
                     run_id: caller.run_id.as_str(),
@@ -211,8 +211,9 @@ impl McpSurface {
                     upload_roots: &upload_roots,
                     brain_deadline,
                 },
-            )
-            .await;
+            ),
+        )
+        .await;
         // The engine behind the cell's last tab call, named after this machine.
         let engine_choice = self
             .screen_state()

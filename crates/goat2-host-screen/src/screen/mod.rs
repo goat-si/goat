@@ -6,6 +6,7 @@ pub mod binding_hints;
 pub mod browser_policy;
 pub mod cell_images;
 pub mod child;
+pub mod claim_run;
 pub mod collab;
 pub mod control_media;
 pub mod engines;

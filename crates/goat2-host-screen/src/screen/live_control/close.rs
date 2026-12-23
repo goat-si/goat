@@ -154,6 +154,7 @@ impl LiveControlTable {
                     thread_id,
                     ScreenTabRequest::Close {
                         tab_ref: tab_ref.clone(),
+                        by_person: Some(true),
                     },
                     Instant::now() + CLOSE_OP_DEADLINE,
                 ))

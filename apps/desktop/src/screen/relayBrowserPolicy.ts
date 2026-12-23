@@ -19,6 +19,11 @@ export async function closeDisallowedAgentTabs(
         if (agentPolicyRefusal(tab.url, policy) === null) continue;
         const selected = await port.selectTab({ tabId: tab.tabId });
         if (!("tabRef" in selected)) continue;
+        // The person opened this one: the agent loses it and the page stays.
+        if (tab.openedBy === "person" && port.releasePersonTab) {
+          port.releasePersonTab(selected.tabRef);
+          continue;
+        }
         const receipt = await port.closeAgentTab(`browser-policy-${policy.generation}-${tab.tabId}`, selected.tabRef);
         if (receipt.kind === "dispatched") closed += 1;
       }

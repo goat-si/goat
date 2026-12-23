@@ -4,7 +4,7 @@ use super::*;
 
 pub(crate) fn request_tab(request: &ScreenTabRequest) -> Option<&ScreenTabRef> {
     match request {
-        ScreenTabRequest::Close { tab_ref }
+        ScreenTabRequest::Close { tab_ref, .. }
         | ScreenTabRequest::Navigate { tab_ref, .. }
         | ScreenTabRequest::History { tab_ref, .. }
         | ScreenTabRequest::Observe { tab_ref, .. }
@@ -55,6 +55,7 @@ pub(crate) fn request_tab(request: &ScreenTabRequest) -> Option<&ScreenTabRef> {
         | ScreenTabRequest::ListTabs {}
         | ScreenTabRequest::ListEngineTabs { .. }
         | ScreenTabRequest::ClaimExternalTab { .. }
+        | ScreenTabRequest::ReleaseClaimedTabs { .. }
         | ScreenTabRequest::SelectTab { .. }
         | ScreenTabRequest::Receipt { .. }
         | ScreenTabRequest::Unknown(_) => None,
@@ -81,7 +82,32 @@ pub(super) struct TabOwners {
     pub(super) next_seq: u64,
 }
 
+impl TabBackend {
+    fn contract(self) -> EngineBackend {
+        match self {
+            Self::Desktop => EngineBackend::Desktop,
+            Self::Headless => EngineBackend::Headless,
+        }
+    }
+}
+
 impl TabOwners {
+    /// The backend that serves a tab the agent names by its recorded or its bare id.
+    fn named(&self, thread_key: &str, tab_id: &str) -> Option<TabBackend> {
+        self.by_tab
+            .iter()
+            .find(|((thread, id), _)| {
+                thread == thread_key && (id == tab_id || bare_tab_id(id).as_deref() == Some(tab_id))
+            })
+            .map(|(_, record)| record.backend)
+    }
+
+    fn holds(&self, thread_key: &str, backend: TabBackend) -> bool {
+        self.by_tab
+            .iter()
+            .any(|((thread, _), record)| thread == thread_key && record.backend == backend)
+    }
+
     pub(super) fn get(&self, key: &(String, String)) -> Option<TabBackend> {
         self.by_tab.get(key).map(|record| record.backend)
     }
@@ -275,7 +301,14 @@ impl FallbackTabPort {
             if let Some(thread) = self.desktop.thread_of(tab_ref.thread_id.as_str()) {
                 let _ = self
                     .desktop
-                    .send(&thread, ScreenTabRequest::Close { tab_ref }, deadline)
+                    .send(
+                        &thread,
+                        ScreenTabRequest::Close {
+                            tab_ref,
+                            by_person: None,
+                        },
+                        deadline,
+                    )
                     .await;
             }
         }
@@ -433,12 +466,161 @@ impl FallbackTabPort {
     }
 }
 
+/// Sends to the headless browser. Every tab there is the thread's own, so claiming one only selects it, after
+/// the same address checks.
+async fn send_headless(
+    headless: &HeadlessBrowser,
+    thread_key: &ScreenRelayThreadKey,
+    request: ScreenTabRequest,
+    deadline: Instant,
+    upload_roots: &[PathBuf],
+) -> TabSend {
+    let ScreenTabRequest::ClaimExternalTab {
+        tab_id,
+        expected_origin,
+        expected_url,
+        ..
+    } = request
+    else {
+        return headless
+            .send_with_upload_roots(thread_key, request, deadline, upload_roots)
+            .await;
+    };
+    let select = ScreenTabRequest::SelectTab {
+        tab_id: Some(tab_id),
+        url: None,
+        mention_id: None,
+        identity: None,
+    };
+    let sent = headless
+        .send_with_upload_roots(thread_key, select, deadline, upload_roots)
+        .await;
+    let TabSend::Answered(ScreenTabOutcome::Ok { value, .. }) = &sent else {
+        return sent;
+    };
+    let shown = value
+        .as_ref()
+        .and_then(|v| v.as_value()["url"].as_str())
+        .unwrap_or_default();
+    let origin = |raw: &str| url::Url::parse(raw).ok().map(|u| u.origin());
+    let moved = expected_url.is_some_and(|url| url.as_str() != shown)
+        || expected_origin.is_some_and(|url| origin(url.as_str()) != origin(shown));
+    if moved {
+        return TabSend::Answered(ScreenTabOutcome::Refused {
+            reason: ScreenTabRefusalReason::StaleTabMention,
+            receipt: None,
+        });
+    }
+    sent
+}
+
+/// The entries of a listing's answer.
+pub(crate) fn listed_tabs(sent: &TabSend) -> Vec<Value> {
+    match sent {
+        TabSend::Answered(ScreenTabOutcome::Ok {
+            value: Some(value), ..
+        }) => value.as_value()["tabs"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    }
+}
+
+/// Writes `key: tag` on every entry of a listing that has none.
+pub(crate) fn tag_tabs(sent: &mut TabSend, key: &str, tag: &str) {
+    let TabSend::Answered(ScreenTabOutcome::Ok {
+        value: Some(value), ..
+    }) = sent
+    else {
+        return;
+    };
+    let mut tagged = value.as_value().clone();
+    let Some(tabs) = tagged.get_mut("tabs").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for tab in tabs.iter_mut().filter_map(Value::as_object_mut) {
+        tab.entry(key).or_insert_with(|| json!(tag));
+    }
+    if let Some(tagged) = ScreenRelayValue::new(tagged) {
+        *value = tagged;
+    }
+}
+
+/// The listing with more entries. A listing that failed stays the answer when there are none to add; one past the
+/// answer's size limit is refused, never cut without saying so.
+pub(crate) fn append_tabs(sent: TabSend, more: Vec<Value>) -> TabSend {
+    if more.is_empty() {
+        return sent;
+    }
+    let mut listed = match &sent {
+        TabSend::Answered(ScreenTabOutcome::Ok {
+            value: Some(value), ..
+        }) => value.as_value().clone(),
+        _ => json!({}),
+    };
+    if !listed.is_object() {
+        listed = json!({});
+    }
+    let mut tabs = listed["tabs"].as_array().cloned().unwrap_or_default();
+    tabs.extend(more);
+    listed["tabs"] = Value::Array(tabs);
+    TabSend::Answered(match ScreenRelayValue::new(listed) {
+        Some(value) => ScreenTabOutcome::Ok {
+            tab_ref: None,
+            value: Some(value),
+            truncated: false,
+            receipt: None,
+        },
+        None => ScreenTabOutcome::Refused {
+            reason: ScreenTabRefusalReason::Unavailable,
+            receipt: None,
+        },
+    })
+}
+
 /// A desktop tab's bare id inside its relay runtime id (the agent's cells and the panel use it).
 fn bare_tab_id(recorded: &str) -> Option<String> {
     crate::screen::supervisor::clean_tab_id(Some(recorded))
 }
 
 impl FallbackTabPort {
+    /// Sends to the desktop. A select that answers an @tab mention becomes a claim: the mention is the person's
+    /// consent, and only a claim may borrow a tab they opened. A desktop too old to claim gets the select.
+    async fn send_desktop(
+        &self,
+        thread: &ThreadId,
+        request: ScreenTabRequest,
+        deadline: Instant,
+    ) -> TabSend {
+        if let ScreenTabRequest::SelectTab {
+            tab_id: Some(tab_id),
+            mention_id: Some(mention_id),
+            ..
+        } = &request
+        {
+            let claim = ScreenTabRequest::ClaimExternalTab {
+                engine: goat2_contracts::BrowserEngine::Builtin,
+                tab_id: tab_id.clone(),
+                profile: None,
+                expected_origin: None,
+                expected_url: None,
+                mention_id: Some(mention_id.clone()),
+            };
+            let sent = self.desktop.send(thread, claim, deadline).await;
+            if !matches!(
+                sent,
+                TabSend::Answered(ScreenTabOutcome::Refused {
+                    reason: ScreenTabRefusalReason::UnsupportedOp,
+                    ..
+                })
+            ) {
+                return sent;
+            }
+        }
+        self.desktop.send(thread, request, deadline).await
+    }
+
     /// Subscribes to desktop tab owner/close events for immediate live-view gate fencing.
     pub fn subscribe_desktop_owners(
         &self,
@@ -489,6 +671,29 @@ impl TabPort for FallbackTabPort {
         self.desktop.thread_key(thread)
     }
 
+    fn backend_of(&self, thread: &ThreadId, tab_id: Option<&str>) -> Option<EngineBackend> {
+        let thread_key = self.desktop.thread_key(thread)?;
+        let recorded = tab_id.and_then(|id| {
+            self.tab_owners
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .named(thread_key.as_str(), id)
+        });
+        match recorded {
+            Some(backend) => Some(backend.contract()),
+            None if self.desktop_ready() => Some(EngineBackend::Desktop),
+            None => self.headless.is_some().then_some(EngineBackend::Headless),
+        }
+    }
+
+    fn finish_run(&self, thread: &ThreadId, run_id: &str) -> Option<ScreenRelayRequestId> {
+        self.desktop.finish_run(thread, run_id)
+    }
+
+    async fn release_claims(&self, thread: &ThreadId, through: ScreenRelayRequestId) {
+        self.desktop.release_claims(thread, through).await;
+    }
+
     fn favicon_hash_for_tab(&self, thread: &ThreadId, tab_id: &str, url: &str) -> Option<String> {
         // Only desktop tabs report favicons; the headless browser sends none.
         self.desktop.favicon_hash_for_tab(thread, tab_id, url)
@@ -535,7 +740,20 @@ impl TabPort for FallbackTabPort {
             ScreenTabRequest::Open { .. }
                 | ScreenTabRequest::OpenWithProfile { .. }
                 | ScreenTabRequest::SelectTab { .. }
+                | ScreenTabRequest::ClaimExternalTab { .. }
         );
+        // A tab the headless browser opened stays reachable there after a desktop attached.
+        let named = match &request {
+            ScreenTabRequest::SelectTab {
+                tab_id: Some(id), ..
+            }
+            | ScreenTabRequest::ClaimExternalTab { tab_id: id, .. } => self
+                .tab_owners
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .named(thread_key.as_str(), id.as_str()),
+            _ => None,
+        };
 
         let backend = if let Some(ref key) = target_tab {
             let owner = self
@@ -574,6 +792,10 @@ impl TabPort for FallbackTabPort {
                     }
                 }
             }
+        } else if named == Some(TabBackend::Headless)
+            && self.headless.as_ref().is_some_and(|h| !h.is_closed())
+        {
+            TabBackend::Headless
         } else if self.desktop_ready() {
             TabBackend::Desktop
         } else if self.headless.is_some() {
@@ -602,17 +824,37 @@ impl TabPort for FallbackTabPort {
         // policy step is this host's own work (it may close an older desktop's agent tabs), never
         // held to the grant of the caller whose request ran it.
         crate::screen::admission::host_owned(self.apply_browser_policy()).await;
-        let sent = match backend {
-            TabBackend::Desktop => self.desktop.send(thread, request, deadline).await,
-            TabBackend::Headless => match &self.headless {
-                Some(headless) => {
-                    headless
-                        .send_with_upload_roots(&thread_key, request, deadline, upload_roots)
-                        .await
-                }
-                None => return TabSend::Unavailable,
-            },
+        let lists = matches!(request, ScreenTabRequest::ListTabs {});
+        let mut sent = match (backend, &self.headless) {
+            (TabBackend::Desktop, _) => self.send_desktop(thread, request, deadline).await,
+            (TabBackend::Headless, Some(headless)) => {
+                send_headless(headless, &thread_key, request, deadline, upload_roots).await
+            }
+            (TabBackend::Headless, None) => return TabSend::Unavailable,
         };
+        if lists {
+            tag_tabs(&mut sent, "backend", backend.contract().as_str());
+            // Tabs opened headless before the desktop attached are still open.
+            if backend == TabBackend::Desktop
+                && let Some(headless) = self.headless.as_ref().filter(|h| !h.is_closed())
+                && self
+                    .tab_owners
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .holds(thread_key.as_str(), TabBackend::Headless)
+            {
+                let mut more = headless
+                    .send_with_upload_roots(
+                        &thread_key,
+                        ScreenTabRequest::ListTabs {},
+                        deadline,
+                        &[],
+                    )
+                    .await;
+                tag_tabs(&mut more, "backend", EngineBackend::Headless.as_str());
+                sent = append_tabs(sent, listed_tabs(&more));
+            }
+        }
 
         if let TabSend::Answered(ScreenTabOutcome::Ok { ref tab_ref, .. }) = sent {
             if tracks_tab && let Some(r) = tab_ref {

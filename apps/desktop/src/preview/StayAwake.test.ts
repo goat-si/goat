@@ -51,6 +51,24 @@ it("does not throttle or freeze a hidden tab that must stay awake, and freezes i
   dispose();
 });
 
+it("throttles and freezes a tab the agent gave back when it is still hidden, and leaves a visible one alone", async () => {
+  const awake = { value: true };
+  const { wc, control } = controlSetup(awake);
+  const throttle = mock.fn();
+  Object.assign(wc, { setBackgroundThrottling: throttle });
+  await control.restoreControlSession("tab", wc as never);
+  await control.setTabHidden("tab", wc as never, true);
+  control.settleHidden("tab", wc as never); await flush();
+  assert.deepEqual(lifecycleStates(wc), [], "the agent still holds it");
+  awake.value = false;
+  control.settleHidden("tab", wc as never); await flush();
+  assert.deepEqual(lifecycleStates(wc), ["frozen"]);
+  assert.deepEqual(throttle.mock.calls.map(({ arguments: args }) => args[0]), [true]);
+  await control.setTabHidden("tab", wc as never, false);
+  control.settleHidden("tab", wc as never); await flush();
+  assert.deepEqual(lifecycleStates(wc), ["frozen", "active"]);
+});
+
 it("brings a dropped debugger back at once for a hidden tab that must stay awake", async () => {
   const awake = { value: true };
   const { wc, control, drop } = controlSetup(awake);

@@ -41,7 +41,7 @@ impl ClosingPort {
             .unwrap()
             .iter()
             .filter_map(|r| match r {
-                ScreenTabRequest::Close { tab_ref } => Some(tab_ref.clone()),
+                ScreenTabRequest::Close { tab_ref, .. } => Some(tab_ref.clone()),
                 _ => None,
             })
             .collect()
@@ -131,7 +131,7 @@ impl BrowserLiveFramePort for ClosingPort {
                     .unwrap()
                     .retain(|t| t != tab_ref.tab_id.as_str());
             }
-            ScreenTabRequest::Close { tab_ref } => {
+            ScreenTabRequest::Close { tab_ref, .. } => {
                 if self
                     .held
                     .lock()
@@ -453,7 +453,7 @@ async fn a_close_the_desktop_admitted_finishes_even_if_the_grant_ends() {
     let HostFrame::ScreenTabRequest { id, request, .. } = frame else {
         unreachable!()
     };
-    let ScreenTabRequest::Close { tab_ref } = request else {
+    let ScreenTabRequest::Close { tab_ref, .. } = request else {
         unreachable!()
     };
     assert!(desktop.relay.event_with_controller(
@@ -574,7 +574,7 @@ async fn the_hosts_own_policy_closes_are_never_held_to_a_viewers_grant() {
                 let HostFrame::ScreenTabRequest {
                     id,
                     thread_key,
-                    request: ScreenTabRequest::Close { tab_ref },
+                    request: ScreenTabRequest::Close { tab_ref, .. },
                     ..
                 } = frame
                 else {
