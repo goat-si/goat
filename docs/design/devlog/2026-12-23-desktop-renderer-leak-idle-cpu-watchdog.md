@@ -156,3 +156,35 @@ A page that draws on every frame, in the repository's Electron on macOS:
 | On screen | 60 frames/s | 60 frames/s |
 | Parked off screen, as the app does | 0 frames/s | 60 frames/s |
 | Parked with opacity 0 | 0 frames/s | not measured |
+
+## Before and after
+Real Chrome, the production bundle of b1ce71ef16 against the one of 0aaa478e14, 3,347 cards on 16 machines. CPU rows are medians of
+three alternating runs, the memory rows one 5-minute run each. The Mac was shared with other work (load average 7 to 18).
+
+| Scenario | Measure | Before | After |
+|---|---|---|---|
+| 20 background threads streaming, a remote thread open | renderer CPU | 16.5% | 7.0% |
+| | main thread in script | 11.2% | 4.1% |
+| | full transcript replays, bytes | 22, 9.7 MB | 3, 1.3 MB |
+| 12 running rows on screen, focused, streaming | renderer CPU, draws/s | 8.7%, 25-59 | 8.1%, 25-28 |
+| The same, another window focused for 22 s | renderer CPU | 10.6% | 3.8% |
+| | GPU process CPU, draws/s | 2.0%, 25 | 0.4%, 0 |
+| The same, streams stopped | renderer CPU | 3.1% | 0.15% |
+| | GPU process CPU, draws/s | 2.0%, 25 | 0.03%, 0 |
+| Focused again, streams stopped | renderer CPU, draws/s | 3.0%, 25 | 3.1%, 25 |
+
+| 5 minutes, 20 threads streaming, a run turning over and a thread switch every 5 s | Before | After |
+|---|---|---|
+| Renderer RSS, peak of the minute samples | 740 MB | 565 MB |
+| Renderer RSS after full GC and 2 s | 488 MB | 455 MB |
+| V8 heap after full GC | 83 MB | 85 MB |
+| Thread subscriptions, of them full replays | 767, 447 | 62, 62 |
+| Transcript bytes received | 208 MB | 26 MB |
+
+What this does and does not show:
+- The heap after a full GC did not shrink, and did not grow with the run either. The gain is garbage that is no longer made.
+- A focused window with running rows keeps drawing its spinners 12.5 times a second, as docs/MOTION.md asks.
+- The bot face is covered by its browser test only; this fixture shows none on the rail.
+- NOT RUN: the packaged app on the machine of the report. The reproduction reached 17-20% renderer CPU before the change, not
+  48-57%, and 740 MB, not 2,047 MB, so how much of the production load these causes explain is open until a build with
+  them runs there for some hours.
