@@ -16,6 +16,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FilterNone
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.PowerSettingsNew
@@ -164,8 +165,18 @@ internal fun DeviceOptions(state: DevicePreviewUiState, viewModel: DevicePreview
                     viewModel.pressButton(DeviceHardwareButton.ROTATE)
                 }
             }
-            if (capabilities?.canShutdown == true) {
+            if (state.selected != null && state.canRemoveFromThread) {
                 HorizontalDivider(color = colors.divider)
+                DeviceMenuItem(
+                    label = stringResource(R.string.b26_device_remove_from_thread),
+                    icon = Icons.Rounded.Close,
+                    enabled = !state.removing && !state.isViewOnly && state.blockReason == null,
+                ) {
+                    expanded = false
+                    viewModel.removeFromThread()
+                }
+            }
+            if (capabilities?.canShutdown == true) {
                 DeviceMenuItem(
                     label = stringResource(
                         if (state.shuttingDown) R.string.w11f_device_shutting_down else R.string.w11f_device_shut_down,

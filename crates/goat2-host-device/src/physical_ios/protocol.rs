@@ -101,9 +101,19 @@ impl PhysicalDeviceInfo {
         }
     }
 }
-pub const MIN_LIVE_VIDEO_IOS_MAJOR: u32 = 27;
+/// The major version in an iOS or iPadOS version string, with or without the OS name discovery
+/// may put in front ("18.6.2", "iOS 18.6.2", "iPadOS 18.6.2"). For diagnostics only: whether live
+/// video works is the daemon's per-device capability, never the version.
 pub fn parse_ios_major_version(version: &str) -> Option<u32> {
-    let mut parts = version.split('.');
+    let version = version.trim();
+    let number = match version.split_once(char::is_whitespace) {
+        Some((os, rest)) if os.eq_ignore_ascii_case("ios") || os.eq_ignore_ascii_case("ipados") => {
+            rest.trim_start()
+        }
+        Some(_) => return None,
+        None => version,
+    };
+    let mut parts = number.split('.');
     let major = parts.next()?;
     if major.is_empty()
         || !major.bytes().all(|b| b.is_ascii_digit())
@@ -112,13 +122,6 @@ pub fn parse_ios_major_version(version: &str) -> Option<u32> {
         return None;
     }
     major.parse().ok()
-}
-pub fn ensure_live_video_ios_version(version: &str) -> Result<(), PhysicalIosError> {
-    match parse_ios_major_version(version) {
-        Some(major) if major >= MIN_LIVE_VIDEO_IOS_MAJOR => Ok(()),
-        Some(_) => Err(PhysicalIosError::UnsupportedIosVersion),
-        None => Err(PhysicalIosError::InvalidInput("invalid iOS version".into())),
-    }
 }
 
 /// Prefer Pasteboard + Cmd+V by default even for ASCII so Korean 2-beolsik and other

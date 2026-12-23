@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.core.rpc.ComposerPromptSuggestion
 import si.goat.mobile.features.richcontent.markdown.RichBlock
 import si.goat.mobile.features.richcontent.markdown.parseRichBlocks
@@ -23,6 +24,7 @@ import si.goat.mobile.features.threads.OutboxMessageItem
 import si.goat.mobile.features.threads.SuggestionTrigger
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
 import si.goat.mobile.features.threads.ThreadFeedItem
+import si.goat.mobile.features.threads.ThreadListStatus
 import si.goat.mobile.features.threads.ThreadRunBoundary
 import si.goat.mobile.features.threads.agents.ComposerTriggerDetector
 import si.goat.mobile.features.threads.agents.ComposerTriggerKind
@@ -671,6 +673,8 @@ data class ThreadUiState(
     val isForceStopping: Boolean = false,
     val feedbackMessage: String? = null,
     val hasSnapshot: Boolean = false,
+    /** Nothing of the thread is here yet, and its card shows no open request: see [allowsColdSend]. */
+    val canSendCold: Boolean = false,
     val hasPendingApproval: Boolean = false,
     val localWorkspaceAvailable: Boolean = false,
     val projectName: String = "",
@@ -687,12 +691,23 @@ data class ThreadUiState(
         if (hasSnapshot) ThreadFeedLoadState.Ready else ThreadFeedLoadState.Loading,
     val hasSecrets: Boolean = false,
 ) {
+    val isComposerReady: Boolean get() = hasSnapshot || canSendCold
+
     val canSend: Boolean
-        get() = hasSnapshot && !isSending && (draftText.isNotBlank() || attachments.isNotEmpty() || hasSecrets)
+        get() = isComposerReady && !isSending && (draftText.isNotBlank() || attachments.isNotEmpty() || hasSecrets)
 
     val canForceStop: Boolean
         get() = isStreaming && runStopPhase == ThreadRunStopPhase.UNRESPONSIVE && !isOffline && !isForceStopping
 }
+
+/**
+ * Whether a message may leave before the thread's first page is here (iOS `ThreadDetailViewModel+ColdSend.swift`). Only the card is
+ * known then. While it asks for something, what is typed could be meant as the answer.
+ */
+internal fun allowsColdSend(card: ThreadSummary?): Boolean =
+    card != null && !card.isArchived && !card.needsAttention && card.threadStatus !in COLD_SEND_WAITS
+
+private val COLD_SEND_WAITS = setOf(ThreadListStatus.INPUT, ThreadListStatus.APPROVAL, ThreadListStatus.REQUEST, ThreadListStatus.LIMITED)
 
 /** User bubbles keep their compact typography. Use the shared fence grammar for every message (N19-408). */
 internal fun parseMarkdownBlocks(raw: String): List<MarkdownBlock> {

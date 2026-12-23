@@ -8,6 +8,7 @@
 pub mod artifacts;
 mod bot_roster;
 pub mod bot_session;
+mod connectors;
 mod conversation_find;
 mod git_write;
 mod live_view;
@@ -40,6 +41,7 @@ pub use artifacts::{
     artifact_resolve_export_spec, artifact_validate_wire_frame,
 };
 pub use bot_session::{BotSessionStoreHandle, FfiBotSessionEnvelope, FfiBotSessionError};
+pub use connectors::project_connect_apps_json;
 pub use conversation_find::{ConversationFindHandle, FfiConversationFindError};
 pub use git_write::{
     FfiGitCommitDraft, FfiGitConfirmationChallenge, FfiGitFileStatus, FfiGitRepoSnapshot,

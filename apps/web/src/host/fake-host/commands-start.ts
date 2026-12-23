@@ -20,8 +20,9 @@ export type StartCommandType =
   | "update_provider" | "provider_install_remove" | "provider_auth_complete" | "uninstall_acp_registry_managed_binary"
   | "provider_auth_start" | "provider_auth_cancel" | "provider_auth_logout" | "accept_acp_registry_url_auth"
   | "search_acp_registry" | "prepare_acp_registry_agent" | "list_acp_registry_sessions" | "set_provider_instance" | "delete_provider_instance"
+  | "patch_provider_accounts"
   | "update_settings" | "upsert_mcp_server" | "remove_mcp_server" | "patch_mcp_server" | "rescan_global_skills"
-  | "remove_global_skill" | "answer_secret_request" | "get_machine_new_thread_options" | "retry_thread"
+  | "remove_global_skill" | "answer_secret_request" | "answer_secret_envelope" | "open_secret_intake" | "get_machine_new_thread_options" | "retry_thread"
   | "approve_worktree_script" | "change_thread_workspace" | "handoff_worktree" | "create_asset_url"
   | "native_app_icon_url" | "surface_icon_url" | "mcp_app_request" | "handoff_take_over" | "mark_read" | "list_bot_notes"
   | "write_bot_notes" | "work_stall_wait" | "work_stall_stop" | "list_bot_work" | "stop_computer_use"
@@ -289,6 +290,9 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
         if (!outcome) return this.unavailable("fake_host_unsupported", "unavailable", `The demo host does not serve ${frame.type}.`);
         return outcome.ok ? this.ok(outcome.value) : { type: "command_result", ok: false, error: outcome.error };
       }
+      // The demo host_status leaves multiAccountSettings out, so a client does not send this here.
+      case "patch_provider_accounts":
+        return this.unavailable("fake_host_unsupported", "unavailable", `The demo host does not serve ${frame.type}.`);
       case "delete_provider_instance": {
         if (!this.world.providers) return this.unavailable("fake_host_unsupported", "unavailable", `The demo host does not serve ${frame.type}.`);
         if (!/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(frame.instanceId)) {
@@ -587,8 +591,11 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
         return this.ok({ globalSkills: { globalSkillsDir: this.globalSkillsDir, skills } });
       }
       case "answer_secret_request":
+      case "answer_secret_envelope":
         // Refused in command() before the dedupe cache; never reached.
-        return this.unavailable("not_available", "unavailable", "answer_secret_request is not available in the demo host.");
+        return this.unavailable("not_available", "unavailable", `${frame.type} is not available in the demo host.`);
+      case "open_secret_intake":
+        return this.unavailable("not_available", "unavailable", `${frame.type} is not available in the demo host.`);
       case "get_machine_new_thread_options": {
         const options = this.world.machineOptions?.[frame.machine.nodeId];
         if (options) return this.ok({ machineNewThreadOptions: options });

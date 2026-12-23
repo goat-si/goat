@@ -623,6 +623,7 @@ fn peer_launch(
             scratch: None,
             model_selection: Some(selection()),
             fallback_model_selection: None,
+            account_selector: None,
             runtime_mode: Some(RuntimeMode::FullAccess),
             workspace_strategy: None,
             message: None,

@@ -3,7 +3,6 @@ package si.goat.mobile.features.threads.detail
 import si.goat.mobile.features.richcontent.rememberMessageLinkHandler
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -88,6 +87,8 @@ internal fun ThreadFeedList(
     olderHistory: ThreadOlderHistory = ThreadOlderHistory.IDLE,
     refresh: ThreadFeedRefresh? = null,
     extras: ThreadFeedExtras = ThreadFeedExtras(),
+    /** The thread has messages, and the tool-call setting shows none of them. */
+    hidesRows: Boolean = false,
 ) {
     onThreadFeedListComposeForTests?.invoke(actions)
     val tapToDismiss = Modifier.dismissKeyboardOnTouch()
@@ -194,6 +195,7 @@ internal fun ThreadFeedList(
             onRefresh = refresh?.onRefresh,
             modifier = Modifier.weight(1f).fillMaxWidth(),
         ) {
+            if (keyedReversed.isEmpty() && olderHistory == ThreadOlderHistory.IDLE) ThreadFeedEmptyState(hidesRows)
             LazyColumn(
                 state = listState,
                 reverseLayout = true,
@@ -203,9 +205,12 @@ internal fun ThreadFeedList(
                 verticalArrangement = Arrangement.spacedBy(2.dp),
                 modifier = Modifier.fillMaxSize(),
             ) {
-                items(items = keyedReversed, key = { it.first }, contentType = { stableFeedRowContentType(it.second) }) { (_, row) ->
+                items(items = keyedReversed, key = { it.first }, contentType = { stableFeedRowContentType(it.second) }) { (key, row) ->
                     val sourceThreadId = extras.sourceThreadOf(row)
-                    InSourceThread(sourceThreadId) { ThreadFeedRowView(
+                    val isNewest = key == keyedReversed.first().first
+                    val growth = remember(isNewest) { FeedRowGrowth() }
+                    val place = if (isNewest) Modifier.keepReadingPlace(listState, growth) else Modifier
+                    Column(place) { InSourceThread(sourceThreadId) { ThreadFeedRowView(
                         row = row,
                         extras = extras,
                         actionablePlan = actionablePlan,
@@ -228,7 +233,7 @@ internal fun ThreadFeedList(
                         onCopy = copy,
                         onRead = onReadCallback,
                         onOpenMessageActions = { activeActionTarget = it },
-                    ) }
+                    ) } }
                 }
                 if (extras.inherited?.isIncomplete == true) {
                     item(key = "inherited-incomplete", contentType = "inherited-incomplete") { ThreadInheritedIncompleteRow() }
@@ -362,6 +367,7 @@ private fun ThreadFeedRowView(
                     currentEnvironmentId = actions.currentEnvironmentId,
                     resolveSource = actions.resolveDeliverySource,
                     attachments = item.attachments,
+                    feedTitles = row.sourceTitles,
                 )
                 prWatch != null -> ThreadPrWatchEventRow(
                     id = item.id,
@@ -386,16 +392,13 @@ private fun ThreadFeedRowView(
                     boardFlow = actions.boardFlow,
                     attachments = item.attachments,
                 )
-                deliveryNotice != null -> ThreadInternalDeliveryCard(
-                    id = item.id,
-                    presentation = childResult?.let { childResultPresentation(it, deliveryNotice) } ?: deliveryNotice,
-                    timestampLabel = item.timestampLabel,
-                    attachments = item.attachments,
+                deliveryNotice != null -> ThreadDeliveryRow(
+                    item = item,
+                    notice = deliveryNotice,
+                    childResult = childResult,
+                    sourceTitles = row.sourceTitles,
+                    actions = actions,
                     onCopy = { onCopy(row.key, it) },
-                    onOpenThreadLink = actions.onOpenThread,
-                    workspaceFlow = actions.workspaceFlow,
-                    currentEnvironmentId = actions.currentEnvironmentId,
-                    resolveSource = actions.resolveDeliverySource,
                 )
                 item.kind == ThreadMessageKind.SYSTEM &&
                     (item.authorLabel == SECRET_REQUEST_AUTHOR_LABEL || item.authorLabel == HANDOFF_REQUEST_AUTHOR_LABEL) -> {
@@ -484,8 +487,9 @@ private fun ThreadFeedRowView(
                         row.message.checkpoint
                             ?: row.message.runId?.takeIf { it !in foldRunIds }?.let(TurnItemRichMetadataStore::checkpointForRun)
                     }
-                    val threadTargets = remember(row.message.runId, item.runId, storeRevision) {
-                        TurnItemRichMetadataStore.threadCreatedForRun(row.message.runId ?: item.runId)
+                    val threadTargets = remember(row.message.runId, item.runId, storeRevision, row.cardThreadIds) {
+                        // The cards after the reply already show these, with what was said and a title from the feed.
+                        TurnItemRichMetadataStore.threadCreatedForRun(row.message.runId ?: item.runId).filterNot { it.targetThreadId in row.cardThreadIds }
                     }
                     val sanitizedForActions = remember(row.responseText, item.body) {
                         ThreadRemoteReportsParser.visibleAssistantReply(row.responseText.ifBlank { item.body }, streaming = false)
@@ -725,7 +729,9 @@ private fun ThreadFeedRowView(
                 workspaceFlow = actions.workspaceFlow,
                 metadataFlow = actions.metadataFlow,
                 currentEnvironmentId = actions.currentEnvironmentId,
+                currentMachine = actions.currentMachine,
                 onOpenThread = actions.onOpenThread,
+                onOpenBot = actions.onOpenBot,
             )
         }
     }

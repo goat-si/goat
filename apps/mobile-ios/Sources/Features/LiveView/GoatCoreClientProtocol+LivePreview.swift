@@ -267,6 +267,22 @@ public final class LiveDevicePreviewClient: EnvironmentScopingDevicePreviewClien
         try await client.devicePreviewShutdown(environmentID: environmentID, deviceKey: deviceKey)
     }
 
+    public func canRemoveDevices() async -> Bool {
+        await live?.devicePreviewCanRemove(environmentID: environmentID) ?? false
+    }
+
+    public func removeFromThread(threadId: String, deviceKey: String) async throws {
+        guard let live = await live else { throw DevicePreviewError.unsupported }
+        try await live.devicePreviewRemove(environmentID: environmentID, threadID: threadId, deviceKey: deviceKey)
+    }
+
+    private var live: LiveGoatCoreClient? {
+        get async {
+            guard let core = client as? any GoatCoreClientProtocol else { return nil }
+            return await LiveGoatCoreClient.resolveLiveClient(from: core)
+        }
+    }
+
     public func retryHost(hostId: String) async throws {
         try await client.devicePreviewRetryHost(environmentID: environmentID, hostID: hostId)
     }

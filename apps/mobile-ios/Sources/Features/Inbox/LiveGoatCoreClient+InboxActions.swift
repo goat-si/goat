@@ -12,25 +12,26 @@ extension LiveGoatCoreClient {
     }
 
     func resolveInboxRPCTarget(decisionID: String) throws -> InboxRPCTarget {
-        let meta = frames.inboxResolutionMeta(for: decisionID)
-        let connectedEnvs = Set(connectedEnvironmentIDs())
-        let origin = InboxRelayOriginRegistry.preferredLiveOrigin(
-            for: decisionID,
-            on: frames,
-            connectedTransports: connectedEnvs.isEmpty ? nil : connectedEnvs
-        )
-        let liveItem = frames.liveInboxItems().first(where: { $0.id == decisionID })
+        let (itemID, boundRequestID) = InboxAnswerID.parse(decisionID)
+        let origin = preferredInboxOrigin(itemID: itemID)
+        let liveItem = frames.liveInboxItems().first(where: { $0.id == itemID })
+        // The request read from the thread answers for its item while the list still has it. An answer that names a request goes
+        // to that one or nowhere.
+        let loaded = liveItem == nil ? nil : InboxClientMemory.of(frames).request(itemID: itemID, requestID: boundRequestID)
+        let meta = loaded ?? frames.inboxResolutionMeta(for: itemID)
 
         let effectiveRequestID = (meta?.requestID.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
             ?? (origin?.requestID.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
 
         // P0-4 / RN `decisionMethod.ts:563-569`: refuse ALL non-operable items (synthesized `:remote-`,
-        // `truncated`, `clamped`, `codex-hooks`, or missing authoritative `requestId` on remote items).
+        // `truncated`, `clamped`, `codex-hooks`, or missing authoritative `requestId` on remote items)
+        // unless their request was read from the thread.
         let isNonOperable = (liveItem?.canOperate == false)
             || (origin?.canOperate == false)
             || (origin?.isSynthesizedRemote == true)
-            || (decisionID.contains(":remote-") && effectiveRequestID == nil)
-        if isNonOperable {
+            || (itemID.contains(":remote-") && effectiveRequestID == nil)
+        if effectiveRequestID.map(InboxRequestMatcher.isOwnerOnly) == true || origin?.isOwnerOnly == true
+            || (loaded == nil && (isNonOperable || boundRequestID != nil)) {
             throw GoatCoreError.rpcFailure(
                 message: "Open this thread on its host to respond to this request."
             )
@@ -39,12 +40,12 @@ extension LiveGoatCoreClient {
         // P0-4: If `inboxMetaByID` was wiped by a colliding hub refresh/disconnect, fall back cleanly
         // to the surviving live `origin` instead of failing unconditionally.
         let resolvedPair: (environmentID: String, threadID: String)
-        if let pair = try? resolveDecisionTarget(decisionID: decisionID) {
+        if let pair = try? resolveDecisionTarget(decisionID: itemID) {
             resolvedPair = pair
         } else if let origin, !origin.rawThreadID.isEmpty {
             resolvedPair = (origin.transportEnvironmentID, origin.rawThreadID)
         } else {
-            resolvedPair = try resolveDecisionTarget(decisionID: decisionID)
+            resolvedPair = try resolveDecisionTarget(decisionID: itemID)
         }
         var envID = resolvedPair.environmentID
         let rawThreadID: String = {
@@ -54,25 +55,11 @@ extension LiveGoatCoreClient {
             }
             return resolvedPair.threadID
         }()
-        let requestID = effectiveRequestID ?? decisionID
+        let requestID = effectiveRequestID ?? itemID
 
         // `#6417` owning-host routing: when the canonical owning host is directly connected,
         // dispatch directly to the owning host without a Hub relay `machine` wrapper.
-        let canonicalOwnerID: String? = {
-            if let owner = origin?.canonicalOwnerID.trimmingCharacters(in: .whitespacesAndNewlines), !owner.isEmpty {
-                if let mapped = lock.withLock({ pairedMachines.values.first(where: { $0.nodeID == owner })?.environmentID }) {
-                    return mapped
-                }
-                return owner
-            }
-            if let remoteNode = meta?.remoteMachineNodeID?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !remoteNode.isEmpty {
-                return frames.catalog.transportEnvironmentID(forLocalNodeID: remoteNode)
-                    ?? lock.withLock({ pairedMachines.values.first(where: { $0.nodeID == remoteNode })?.environmentID })
-            }
-            return nil
-        }()
-        if let ownerEnv = canonicalOwnerID,
+        if let ownerEnv = inboxOwnerEnvironment(origin: origin, meta: meta),
            lock.withLock({ socketIDByEnv[ownerEnv] != nil }) {
             return InboxRPCTarget(
                 environmentID: ownerEnv,
@@ -133,12 +120,7 @@ extension LiveGoatCoreClient {
         if let machine = target.remoteMachineWire {
             payload["machine"] = machine
         }
-        _ = try await performCanonicalRPC(
-            environmentID: target.environmentID,
-            method: "answer_secret_request",
-            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(payload),
-            clientRequestID: UUID().uuidString
-        )
+        try await sendInboxAnswer(environmentID: target.environmentID, method: "answer_secret_request", payload: payload)
     }
 
     public func openHandoff(decisionID: String) async throws -> InboxHandoffHuman {
@@ -150,15 +132,10 @@ extension LiveGoatCoreClient {
         if let machine = target.remoteMachineWire {
             payload["machine"] = machine
         }
-        let rawJSON = try await performCanonicalRPC(
-            environmentID: target.environmentID,
-            method: "handoff_take_over",
-            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(payload),
-            clientRequestID: UUID().uuidString
-        )
+        let rawJSON = try await sendInboxAnswer(environmentID: target.environmentID, method: "handoff_take_over", payload: payload)
         let fallbackLocation = frames
             .liveInboxItems(environmentID: target.environmentID)
-            .first(where: { $0.id == decisionID || $0.id == target.meta?.itemID })?
+            .first(where: { $0.id == target.meta?.itemID || $0.id == decisionID })?
             .handoff?.location
             ?? InboxHandoffHuman.defaultLocation
         return Self.parseHandoffHuman(rawJSON: rawJSON, fallbackLocation: fallbackLocation)
@@ -175,33 +152,18 @@ extension LiveGoatCoreClient {
         }
         switch response {
         case .review:
-            _ = try await performCanonicalRPC(
-                environmentID: target.environmentID,
-                method: "handoff_take_over",
-                paramsJSON: LiveGoatCoreClientProjections.encodeJSON(payload),
-                clientRequestID: UUID().uuidString
-            )
+            try await sendInboxAnswer(environmentID: target.environmentID, method: "handoff_take_over", payload: payload)
         case .complete:
             // Canonical host (`crates/goat2-host-core/src/core/actor/resolve.rs:227-229`) and RN
             // (`packages/client-runtime/src/goat2/handoffMethods.ts:255-261`): completing a handoff
             // resolves the open request with `outcome: "accept"`.
             payload["outcome"] = ThreadApprovalDecision.accept.rawValue
-            _ = try await performCanonicalRPC(
-                environmentID: target.environmentID,
-                method: "resolve_request",
-                paramsJSON: LiveGoatCoreClientProjections.encodeJSON(payload),
-                clientRequestID: UUID().uuidString
-            )
+            try await sendInboxAnswer(environmentID: target.environmentID, method: "resolve_request", payload: payload)
         case .decline, .cancel:
             // Canonical host (`crates/goat2-host-core/src/core/actor/resolve.rs:227-229`) accepts only
             // `accept` or `cancel` for `RequestKind::Handoff` (never `decline`).
             payload["outcome"] = ThreadApprovalDecision.cancel.rawValue
-            _ = try await performCanonicalRPC(
-                environmentID: target.environmentID,
-                method: "resolve_request",
-                paramsJSON: LiveGoatCoreClientProjections.encodeJSON(payload),
-                clientRequestID: UUID().uuidString
-            )
+            try await sendInboxAnswer(environmentID: target.environmentID, method: "resolve_request", payload: payload)
         }
     }
 

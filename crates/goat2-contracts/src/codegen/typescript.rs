@@ -226,6 +226,16 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<ScreenRunRequest>(&cfg)?;
         export::<ScreenRunResult>(&cfg)?;
         export::<SecretRequest>(&cfg)?;
+        export::<SecretEnvelopeMeta>(&cfg)?;
+        export::<SecretIntakeOffer>(&cfg)?;
+        export::<SealedSecretEnvelope>(&cfg)?;
+        export::<SecretReceiptOutcome>(&cfg)?;
+        export::<SecretReceipt>(&cfg)?;
+        export::<SecretRouteTrustKind>(&cfg)?;
+        export::<SecretRouteTrust>(&cfg)?;
+        export::<VaultSkipReason>(&cfg)?;
+        export::<VaultChoiceSummary>(&cfg)?;
+        export::<SecretIntakeReply>(&cfg)?;
         export::<SecretRequestAnswerInput>(&cfg)?;
         export::<SecretRequestFailureReason>(&cfg)?;
         export::<SecretScope>(&cfg)?;

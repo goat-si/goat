@@ -474,7 +474,7 @@ impl Goat2PhoneAdapter {
                             detail: json!({
                                 "method": method,
                                 "key": key,
-                                "reason": "modifier key chords are unsupported by this iOS Simulator sidecar; use phone.type(target, text) or phone.clipboard(...) instead",
+                                "reason": "modifier key chords are unsupported by this iOS Simulator sidecar; use phone.type(target, text) instead",
                             }),
                         };
                     }

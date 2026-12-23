@@ -402,6 +402,8 @@ fun deviceLiveAccessMessage(access: DeviceLiveAccess): Wave11FText? = when (acce
 interface DevicePreviewClient {
     suspend fun sendInput(key: DevicePreviewKey, input: DeviceInput)
     suspend fun shutdown(key: DevicePreviewKey)
+    /** Takes the device out of [threadId] and leaves it running. False when this computer has no way to do that. */
+    suspend fun removeFromThread(key: DevicePreviewKey, threadId: String): Boolean = false
     /** Retries a failed device host (RN `deviceEnvironment.list` with `{ retryHostId }`). */
     suspend fun retryHost(hostId: String)
     /** Inspects host device tool versions without installing/starting (RN `deviceEnvironment.list` with `{ inspectOnly: true }`). */

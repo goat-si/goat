@@ -360,7 +360,11 @@ internal fun ThreadAssistantMessageRow(
 /** Keep delta reads here. A10 spends one budget across the entire document, including nested details. */
 @Composable
 private fun ThreadReplyBody(item: ThreadFeedItem, delta: State<String>?) {
-    val raw = item.body + delta?.value.orEmpty()
+    val lastWords = remember(item.id) { arrayOf("") }
+    val words = delta?.value.orEmpty()
+    if (words.isNotEmpty()) lastWords[0] = words
+    // The finished text reaches the row a moment after the live words went. The row must not be empty in between.
+    val raw = item.body + words.ifEmpty { if (item.isStreaming && item.body.isEmpty()) lastWords[0] else "" }
     val suppressed = remember(raw, item.isStreaming) {
         if (item.isStreaming) {
             Beta18NoReplySuppression.isSuppressedStreamingAssistant(raw)
@@ -459,7 +463,7 @@ private fun Modifier.maxWidthFraction(fraction: Float): Modifier = layout { meas
 internal fun ThreadAttachmentStrip(attachments: List<si.goat.mobile.features.threads.ComposerAttachment>) {
     val refs = remember(attachments) {
         attachments.map {
-            MessageAttachmentRef(it.id, it.name, it.mimeType.orEmpty(), it.sizeBytes ?: 0L)
+            MessageAttachmentRef(it.id, it.name, it.mimeType.orEmpty(), it.sizeBytes ?: 0L, localUri = it.uriString?.takeIf(String::isNotBlank))
         }
     }
     MessageAttachmentList(refs)

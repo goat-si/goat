@@ -1,7 +1,8 @@
-// macOS signing with 4-plist minimal entitlements (Wave 7-2, zero disable-library-validation).
+// macOS signing with 5-plist minimal entitlements (Wave 7-2, zero disable-library-validation).
 // Lifted from GOAT v1 scripts/sign-macos-ad-hoc.ts (adapted): GOAT 2 has no electron-builder, so
 // it calls @electron/osx-sign directly on the assembled .app with per-helper minimal entitlements:
-//   - Main app + default Electron helper: entitlements.mac.plist (allow-jit + audio-input only)
+//   - Main app:                           entitlements.mac.plist (allow-jit + audio-input + camera only)
+//   - Default Electron helper:            entitlements.mac.helper.plist (allow-jit + audio-input only)
 //   - GPU Helper:                         entitlements.mac.gpu.plist (allow-jit only)
 //   - Renderer Helper:                    entitlements.mac.renderer.plist (allow-jit only)
 //   - Plugin Helper & leaf utilities:     entitlements.mac.plugin.plist (empty <dict/>)
@@ -10,7 +11,7 @@
 // between the executable and non-Apple frameworks (Electron Framework.framework). Ad-hoc
 // signatures ("-") carry no Team ID, so enabling hardenedRuntime on ad-hoc builds without
 // disable-library-validation causes dyld to abort at launch. Therefore:
-//   - Ad-hoc signing (identity === "-"): hardenedRuntime is false; all 4 plists remain free of
+//   - Ad-hoc signing (identity === "-"): hardenedRuntime is false; all 5 plists remain free of
 //     com.apple.security.cs.disable-library-validation.
 //   - Certificate signing (Developer ID Application for GOAT team U9ATA49N28 auto-detected from
 //     the keychain, or explicit GOAT2_MAC_SIGN_IDENTITY / --identity): hardenedRuntime is true;
@@ -30,6 +31,7 @@ export const GOAT_DEVELOPER_ID_TEAM = "U9ATA49N28";
 
 export const MAC_ENTITLEMENT_FILENAMES = {
   main: "entitlements.mac.plist",
+  helper: "entitlements.mac.helper.plist",
   gpu: "entitlements.mac.gpu.plist",
   renderer: "entitlements.mac.renderer.plist",
   plugin: "entitlements.mac.plugin.plist",
@@ -42,11 +44,11 @@ export const DEFAULT_RESOURCES_DIR = fileURLToPath(new URL("../resources", impor
 /**
  * Maps a bundle file path to its minimal macOS entitlement role.
  *
- * Only the main Electron app bundle/executable and default Electron `Helper.app` receive `"main"`
- * (`allow-jit` + `audio-input`); `(GPU).app` and `(Renderer).app` receive `allow-jit` only;
+ * Only the main Electron app bundle/executable receives `"main"` (`allow-jit` + `audio-input` + `camera`); the
+ * default Electron `Helper.app` receives `allow-jit` + `audio-input`; `(GPU).app` and `(Renderer).app` receive `allow-jit` only;
  * `(Plugin).app` and all leaf utility executables (`ShipIt`, `app_shim_loader`,
  * `chrome_crashpad_handler`, `sandbox_helper`, `rg`, frameworks, dylibs) receive `"plugin"`
- * (empty `<dict/>`) so utility binaries never inherit JIT or microphone entitlements.
+ * (empty `<dict/>`) so utility binaries never inherit JIT, microphone or camera entitlements.
  */
 export function classifyMacEntitlementRole(filePath: string): MacEntitlementRole {
   const normalized = filePath.replaceAll("\\", "/").replace(/\/+$/u, "");
@@ -64,7 +66,7 @@ export function classifyMacEntitlementRole(filePath: string): MacEntitlementRole
     return "renderer";
   }
   if (/\/Contents\/Frameworks\/[^/]+ Helper\.app(?:\/Contents\/MacOS\/[^/]+)?$/u.test(normalized)) {
-    return "main";
+    return "helper";
   }
   const insideNestedContainer =
     normalized.includes("/Contents/Frameworks/") ||
@@ -191,7 +193,7 @@ export function detectMacSignIdentity(
   return resolveMacSignIdentity({ explicit, findIdentityOutput, preferredTeam });
 }
 
-/** Builds per-file @electron/osx-sign options using the 4-plist minimal entitlements. */
+/** Builds per-file @electron/osx-sign options using the 5-plist minimal entitlements. */
 export function resolveMacSigningOptions(
   filePath: string,
   options: MacSigningOptions = {},

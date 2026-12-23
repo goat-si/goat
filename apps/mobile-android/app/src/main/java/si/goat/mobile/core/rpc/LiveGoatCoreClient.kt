@@ -345,7 +345,10 @@ class LiveGoatCoreClient private constructor(
             terminalsStore.onEnvironmentDisconnected(envId)
         }
         runtime.outboxSync.onEnsureRemoteProviders = ::ensureRemoteProvidersSubscribed
-        applicationContext?.applicationContext?.let { ctx -> runtime.outboxSync.appStorageDirsProvider = { listOfNotNull(ctx.filesDir, ctx.cacheDir) } }
+        applicationContext?.applicationContext?.let { ctx ->
+            runtime.outboxSync.appStorageDirsProvider = { listOfNotNull(ctx.filesDir, ctx.cacheDir) }
+            runtime.outboxSync.uploads.attach(ctx)
+        }
         runtime.frames.onArtifactFrame = { envId, frame -> richContent.handleArtifactUpdatedFrame(envId, frame) }
         runtime.frames.onRecordAttachmentThread = { envId, tid, attId ->
             optimisticAttachments.recordThread(envId, tid, attId)
@@ -500,6 +503,8 @@ class LiveGoatCoreClient private constructor(
     override suspend fun clearTerminalScrollback(sessionId: String) = devSurfaces.clearTerminalScrollback(sessionId)
     override suspend fun reconnectTerminalSession(sessionId: String) = devSurfaces.reconnectTerminalSession(sessionId)
     override suspend fun closeTerminalSession(sessionId: String) = devSurfaces.closeTerminalSession(sessionId)
+    override suspend fun closeTerminal(environmentId: String, threadId: String, terminalId: String) =
+        devSurfaces.closeTerminal(environmentId, threadId, terminalId)
     override fun observeTerminalSession(sessionId: String): StateFlow<TerminalSessionItem?> = runtime.frames.terminalState.observeSession(sessionId)
     override suspend fun resizeTerminalSession(sessionId: String, cols: Int, rows: Int, threadId: String?): CoreValueResult<TerminalDimensions> =
         devSurfaces.resizeTerminalSession(sessionId, cols, rows, threadId)

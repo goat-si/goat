@@ -15,6 +15,7 @@ import {
   GOAT2_APPLE_TEAM_ID,
   GOAT2_CLI_BINARIES,
   GOAT2_PEN_BINARIES,
+  GOAT2_SANDBOX_BINARY,
   findDsymEntries,
   serverHelpersForTarget,
   speechEngineEntries,
@@ -30,6 +31,7 @@ import {
   requireCommand,
   releaseServerArchiveEntries,
   serverPenRelPaths,
+  serverSandboxRelPaths,
   shortShaOf,
   validateAppleTeamId,
   validateFullSha,
@@ -323,6 +325,16 @@ export async function buildCliArchive(
       await chmod(penDest, 0o755);
       await verifyCodeSignature(penDest, teamId, { deep: false, requireRuntime: true }, runner);
     }
+    // The sandbox launcher, the signed copy from the app like the Pen 2 nodes.
+    const sandboxRels = serverSandboxRelPaths("darwin");
+    for (const rel of sandboxRels) {
+      const src = join(binDir, rel);
+      await assertRegularFile(src, `sandbox launcher ${rel}`);
+      const dest = join(stageDir, rel);
+      await copyFile(src, dest);
+      await chmod(dest, 0o755);
+      await verifyCodeSignature(dest, teamId, { deep: false, requireRuntime: true }, runner);
+    }
 
     const resourcesDir = join(appPath, "Contents", "Resources");
     for (const legalFile of ["LICENSE", "NOTICE"] as const) {
@@ -338,7 +350,7 @@ export async function buildCliArchive(
       commit: sha,
       platform: "darwin",
       arch: "arm64",
-      binaries: [...GOAT2_CLI_BINARIES, ...penRels],
+      binaries: [...GOAT2_CLI_BINARIES, ...penRels, ...sandboxRels],
     };
     await writeFile(
       join(stageDir, "runtime-manifest.json"),
@@ -492,11 +504,11 @@ export async function packageMacRelease(
   // The Pen 2 nodes (Go goat2-pen and Rust goat2-pen-rust) ship beside the goat2-host the app launches
   // (apps/desktop/src/main.ts: <Resources>/bin/goat2-host), where goat2-host looks for the selected one first.
   // scripts/build-dev-app.sh copies them there before the app is signed; an app without either, or with one not signed
-  // by the team with hardened runtime, is refused before any notarization.
-  for (const penName of GOAT2_PEN_BINARIES) {
-    const appPen = join(appPath, "Contents", "Resources", "bin", penName);
-    await assertRegularFile(appPen, `desktop app Contents/Resources/bin/${penName}`);
-    await verifyCodeSignature(appPen, teamId, { deep: false, requireRuntime: true }, runner);
+  // by the team with hardened runtime, is refused before any notarization. The same holds for the sandbox launcher.
+  for (const name of [...GOAT2_PEN_BINARIES, GOAT2_SANDBOX_BINARY]) {
+    const appBin = join(appPath, "Contents", "Resources", "bin", name);
+    await assertRegularFile(appBin, `desktop app Contents/Resources/bin/${name}`);
+    await verifyCodeSignature(appBin, teamId, { deep: false, requireRuntime: true }, runner);
   }
   // Fail closed before notarization on a broken/missing prepared compile cache, .dSYM, or AppleDouble ._ entry.
   const ccProblems: string[] = [];

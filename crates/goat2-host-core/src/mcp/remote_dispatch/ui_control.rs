@@ -9,6 +9,7 @@ pub(crate) async fn ui_thread_control(
     machine: &MachineRef,
     mut frame: goat2_contracts::ClientFrame,
     from_phone: bool,
+    device: Option<Box<goat2_host_peer::rpc::EnvelopeDevice>>,
 ) -> crate::api::CommandReply {
     let surface_error = |result: SurfaceResult| match result {
         SurfaceResult::Error { error } => goat2_contracts::CommandError {
@@ -157,6 +158,11 @@ pub(crate) async fn ui_thread_control(
         Some(ThreadCommandKind::SecretAnswer) if !client.supports_ui_secret_answers => {
             return Err(outdated(
                 "Update the remote machine to answer its secret requests from here",
+            ));
+        }
+        Some(ThreadCommandKind::SecretEnvelope) if !client.supports_ui_secret_envelopes => {
+            return Err(outdated(
+                "Update the remote machine to send it sealed answers from here",
             ));
         }
         Some(ThreadCommandKind::MoreCommand) if !client.supports_ui_more_thread_commands => {
@@ -371,12 +377,13 @@ pub(crate) async fn ui_thread_control(
     let retry_hint = if matches!(
         frame,
         goat2_contracts::ClientFrame::AnswerSecretRequest { .. }
+            | goat2_contracts::ClientFrame::AnswerSecretEnvelope { .. }
     ) {
         "The remote machine may have taken this answer; check the request before answering again"
     } else {
         "The remote machine may have applied this command; retry with the same request key"
     };
-    let (response, _, _) = send_peer_rpc(client, PeerRpcBody::UiThreadControl { frame, from_phone })
+    let (response, _, _) = send_peer_rpc(client, PeerRpcBody::UiThreadControl { frame, from_phone, device })
         .await
         .map_err(|result| {
             if matches!(&result, SurfaceResult::Error { error } if error.reason == "payload_too_large" || (error.code == ErrorCode::Internal && error.reason == "internal")) {

@@ -409,13 +409,17 @@ class CiSelectRustCratesTests(unittest.TestCase):
         )
         self.assertEqual(data["mode"], "scoped")
         self.assertEqual(data["touched"], ["goat2-pen-discovery", "goat2-pen-net", "goat2-pen-proto", "goat2-pen-store"])
-        # The check set adds reverse dependencies: since gate X-1 the phone transport depends on goat2-pen-proto, so
-        # it and everything above it are checked too.
+        # The check set adds reverse dependencies: since gate X-1 the phone transport depends on goat2-pen-proto, and
+        # goat2-host-mesh does for sealed secret answers (secret_seal), so both and everything above them are checked too.
         phone = json.loads(
             self.run_cached("--changed-stdin", stdin_text="crates/goat2-mobile-transport/src/lib.rs\n").stdout
         )
         self.assertIn("goat2-client-ffi", phone["crates"])
-        self.assertEqual(set(data["crates"]), self.PEN_RUST_CRATES | set(phone["crates"]))
+        mesh = json.loads(
+            self.run_cached("--changed-stdin", stdin_text="crates/goat2-host-mesh/src/lib.rs\n").stdout
+        )
+        self.assertIn("goat2-host", mesh["crates"])
+        self.assertEqual(set(data["crates"]), self.PEN_RUST_CRATES | set(phone["crates"]) | set(mesh["crates"]))
 
     def test_the_node_crate_selects_itself_and_the_cli_only(self) -> None:
         # goat2-pen-node (layer 3, P2-0) is used only by goat2-pen-cli; no host or phone crate depends on it (D10).

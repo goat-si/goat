@@ -229,15 +229,14 @@ internal object ThreadsBotVisibility {
     /**
      * Exact port of RN `runningBotCodingThreads` (`threadListBotsFoldRows.ts:11-24`):
      * non-archived bot coding threads (`botWorkKind == "coding"`) with an active run, scoped to
-     * the active machine/project filters and sorted newest run first.
+     * the active machine and sorted newest run first. The picked project does not narrow them, as on iOS: a bot is not
+     * tied to a project.
      */
     fun collectRunningBotCodingThreads(
         threads: List<ThreadSummary>,
         metaMap: Map<String, ThreadListItemMetadata>,
         selectedMachineId: String?,
-        selectedProjectKey: String?,
         hostLabelsById: Map<String, String>,
-        grouping: ThreadProjectGrouping = ThreadProjectGrouping.Default,
         heldThreadIds: Set<String> = emptySet(),
     ): List<ThreadSummary> {
         if (threads.isEmpty()) return emptyList()
@@ -247,8 +246,7 @@ internal object ThreadsBotVisibility {
             if (meta?.launchedByKind == "promotion") return@filter false
             isBotCoding(meta) &&
                 (isRunning(thread, meta) || thread.id in heldThreadIds) &&
-                threadMatchesMachine(thread, selectedMachineId, hostLabelsById) &&
-                threadMatchesProject(thread, selectedProjectKey, grouping, meta)
+                threadMatchesMachine(thread, selectedMachineId, hostLabelsById)
         }.sortedWith(
             compareByDescending<ThreadSummary> { isRunning(it, metaMap[it.id]) }
                 .thenByDescending { it.activeRunStartedAtMs ?: it.updatedEpochMs }

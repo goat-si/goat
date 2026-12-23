@@ -10,19 +10,19 @@ extension RemoteBrowserViewModel {
     @discardableResult
     public func takeControl() async -> Bool {
         guard loadState == .live, isForeground, !(surface == .desktop && browserStoppedNotice != nil) else {
-            errorMessage = "Live view is not active."
+            errorMessage = RemoteBrowserL10n.string(.notActive)
             return false
         }
         guard capabilities.canOperate else {
-            errorMessage = "This device does not have permission to take control."
+            errorMessage = RemoteBrowserL10n.string(.noPermission)
             return false
         }
         guard capabilities.liveControl else {
-            errorMessage = "This device cannot take control of live view."
+            errorMessage = RemoteBrowserL10n.string(.cannotControl)
             return false
         }
         guard !controlInFlight else {
-            errorMessage = "A control request is already in progress."
+            errorMessage = RemoteBrowserL10n.string(.controlInProgress)
             return false
         }
         let takeTargetEpoch = targetEpoch
@@ -39,7 +39,7 @@ extension RemoteBrowserViewModel {
                 if !reconciled {
                     scheduleReconcile()
                     if targetEpoch == takeTargetEpoch, controlEpoch == takeControlEpoch {
-                        errorMessage = pendingReleases.values.first ?? "Could not release control."
+                        errorMessage = pendingReleases.values.first ?? RemoteBrowserL10n.string(.releaseFailed)
                     }
                     return false
                 }
@@ -65,7 +65,7 @@ extension RemoteBrowserViewModel {
                 return isGrant && state?.canOperate == true
             } catch {
                 if targetEpoch == takeTargetEpoch, controlEpoch == takeControlEpoch {
-                    errorMessage = Self.message(for: error, fallback: "Could not take control.")
+                    errorMessage = Self.message(for: error, fallback: RemoteBrowserL10n.string(.takeFailed))
                 }
                 log("take control failed: \(Self.message(for: error, fallback: "unknown"))")
                 return false
@@ -96,13 +96,13 @@ extension RemoteBrowserViewModel {
                 let reconciled = pendingReleases.isEmpty ? true : await reconcilePendingReleases()
                 if fresh() {
                     control = state
-                    if !reconciled { errorMessage = pendingReleases.values.first ?? "Could not release control." }
+                    if !reconciled { errorMessage = pendingReleases.values.first ?? RemoteBrowserL10n.string(.releaseFailed) }
                 }
                 log("release control")
                 return reconciled
             } catch {
                 recordReleaseFailure(error, tabId: leaseTab)
-                if fresh() { errorMessage = Self.message(for: error, fallback: "Could not release control.") }
+                if fresh() { errorMessage = Self.message(for: error, fallback: RemoteBrowserL10n.string(.releaseFailed)) }
                 return false
             }
         }
@@ -138,7 +138,7 @@ extension RemoteBrowserViewModel {
             browserStoppedNotice = surface == .browser ? Self.browserStoppedMessage : "Computer use stopped"
             log("stop browser control")
             let released = await releaseTask.value
-            if !released { errorMessage = "Stopped, but control may still be held." }
+            if !released { errorMessage = RemoteBrowserL10n.string(.stoppedButHeld) }
         } catch {
             errorMessage = Self.message(for: error, fallback: surface.stopFailure)
             log("stop failed: \(Self.message(for: error, fallback: "unknown"))")
@@ -187,7 +187,9 @@ extension RemoteBrowserViewModel {
     @discardableResult
     public func closeActiveTab() async -> Bool {
         guard let tabId = activeTabId else { return false }
-        return await closeTab(tabId)
+        guard await closeTab(tabId) else { return false }
+        closedLastTab = tabs.isEmpty
+        return true
     }
 
     /// Closes one host-served browser tab via `live_view_close_tab` (`U-P0-4`).
@@ -207,6 +209,7 @@ extension RemoteBrowserViewModel {
                 activeLease = nil
             }
             pendingReleases[Self.releaseKey(trimmedTab)] = nil
+            if openedTabId == trimmedTab { openedTabId = nil }
             tabs.removeAll { $0.id == trimmedTab }
             let nextActive = RemoteBrowserTabs.resolveActive(tabs, selected: activeTabId == trimmedTab ? nil : activeTabId)
             if nextActive != activeTabId {
@@ -256,7 +259,7 @@ extension RemoteBrowserViewModel {
             pendingReleases.removeAll()
             return
         }
-        pendingReleases[Self.releaseKey(tabId)] = Self.message(for: error, fallback: "Could not release control.")
+        pendingReleases[Self.releaseKey(tabId)] = Self.message(for: error, fallback: RemoteBrowserL10n.string(.releaseFailed))
         log("release failed; will retry")
         scheduleReconcile()
     }
@@ -271,7 +274,7 @@ extension RemoteBrowserViewModel {
                     pendingReleases.removeAll()
                     return true
                 }
-                pendingReleases[key] = Self.message(for: error, fallback: "Could not release control.")
+                pendingReleases[key] = Self.message(for: error, fallback: RemoteBrowserL10n.string(.releaseFailed))
             }
         }
         return pendingReleases.isEmpty

@@ -35,6 +35,25 @@ crate::open_enum! {
     }
 }
 
+/// Which provider new work runs on when it names no account, so the machine that runs it can choose one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AccountSelector {
+    pub driver: String,
+    /// The registry agent. Registry agents share a driver, but each is a provider of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acp_agent_id: Option<String>,
+}
+
+impl AccountSelector {
+    pub fn driver(driver: &str) -> Self {
+        Self {
+            driver: driver.to_owned(),
+            acp_agent_id: None,
+        }
+    }
+}
+
 /// One account's health. Names no email, token or provider error text.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]

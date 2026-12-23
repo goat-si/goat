@@ -17,7 +17,7 @@ final class S13aLiveBrowserFloatFeederTests: XCTestCase {
         let high = await waitFor { feeder.model.cards.first(where: { $0.tabId == "a" })?.frame?.seq == 100 }
         XCTAssertTrue(high)
         await service.setOffline(true)
-        let disconnected = await waitFor { feeder.model.cards.first?.tabId == nil }
+        let disconnected = await waitFor { feeder.model.cards.isEmpty }
         XCTAssertTrue(disconnected)
         await service.setOffline(false)
         let reconnected = await waitFor { feeder.model.cards.count == 2 }
@@ -54,13 +54,13 @@ final class S13aLiveBrowserFloatFeederTests: XCTestCase {
 
     func testPermissionAndVisibility() async {
         let service = PreviewRemoteBrowserService(liveAccess: .off)
-        let feeder = LiveBrowserFloatFeeder(service: service, threadId: "thread", hasBrowserWork: true)
+        let feeder = LiveBrowserFloatFeeder(service: service, threadId: "thread")
         feeder.start()
         let loaded = await waitFor { await service.capabilityCallCount() > 0 }
         XCTAssertTrue(loaded)
         XCTAssertTrue(feeder.model.cards.isEmpty)
         feeder.stop()
-        let allowed = LiveBrowserFloatFeeder(service: PreviewRemoteBrowserService(), threadId: "thread", hasBrowserWork: true)
+        let allowed = LiveBrowserFloatFeeder(service: PreviewRemoteBrowserService(), threadId: "thread")
         allowed.start()
         let shown = await waitFor { !allowed.model.cards.isEmpty }
         XCTAssertTrue(shown)

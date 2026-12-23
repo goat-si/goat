@@ -21,6 +21,8 @@ pub struct SecretsState {
     /// Host-owned secure-input service (`<dataDir>/secrets`, Blocker S6 / docs/structure/71 I-3),
     /// initialized right after `Inner` is wrapped in `Arc` so its ledger holds only `Weak<Inner>`.
     secret_requests: OnceLock<Result<Arc<crate::secrets::SecretRequests>, String>>,
+    /// Intake of sealed answers, set at start when its record of used requests opens.
+    secret_intake: OnceLock<Arc<goat2_host_mesh::secret_intake::SecretIntake>>,
     /// Broadcast wakeup for waiting `handoff.create` callers (`Some(thread_id)` on resolution or
     /// run end; `None` on host shutdown).
     secret_events: broadcast::Sender<Option<ThreadId>>,
@@ -51,6 +53,7 @@ impl SecretsState {
             passkey_backend,
             secret_clock,
             secret_requests: OnceLock::new(),
+            secret_intake: OnceLock::new(),
             secret_events,
             secret_answers_in_flight: Mutex::new(HashMap::new()),
             memory,
@@ -94,6 +97,12 @@ impl SecretsState {
         &self,
     ) -> &OnceLock<Result<Arc<crate::secrets::SecretRequests>, String>> {
         &self.secret_requests
+    }
+
+    pub(super) fn secret_intake(
+        &self,
+    ) -> &OnceLock<Arc<goat2_host_mesh::secret_intake::SecretIntake>> {
+        &self.secret_intake
     }
 
     pub(super) fn secret_events(&self) -> &broadcast::Sender<Option<ThreadId>> {

@@ -924,8 +924,16 @@ pub(super) fn unknown_auth() -> ServerProviderAuth {
 /// After a settings write: the instance's row now stands for the new settings, so no probe
 /// started before it (from the old settings, also while the save ran) may replace the row, not
 /// even over a timed-out marker (item 3 review r5 P2; settings writer review P2).
+/// What is known about the account goes too: its limits were those of the old home, environment or sign-in.
 #[doc(hidden)]
 pub fn invalidate_probes(state: &mut State, instance_id: &str) {
+    invalidate_row(state, instance_id);
+    forget_usage(state, instance_id);
+}
+
+/// [invalidate_probes] after a write that cannot change who is signed in: the account keeps its limits.
+pub(super) fn invalidate_row(state: &mut State, instance_id: &str) {
+    account_select::keep_kind(state, instance_id);
     *state
         .workspace_epochs
         .entry(instance_id.to_owned())
@@ -954,8 +962,6 @@ pub fn invalidate_probes(state: &mut State, instance_id: &str) {
             status_only(ServerProviderState::Warning, CHECKING),
         );
     }
-    // The rate limits were the old settings' account (another home, environment or sign-in).
-    forget_usage(state, instance_id);
 }
 
 /// Drivers whose engine runs a `$name` from its own list natively (Claude, v1

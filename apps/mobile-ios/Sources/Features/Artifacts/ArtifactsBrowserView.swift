@@ -89,7 +89,8 @@ public struct ArtifactsBrowserView: View {
         let groups = model.groups(query: searchQuery)
         return VStack(alignment: .leading, spacing: 12) {
             ArtifactSourceBadge(source: source)
-            LibraryFlowLayout(spacing: 8) {
+            // The 44 pt touch areas already hold the rows of 34 pt chips apart.
+            LibraryFlowLayout(spacing: WorkspaceChipMetrics.spacing, lineSpacing: 0) {
                 ForEach(ArtifactsModel.kindFilters, id: \.value) { filter in
                     let isSelected = model.kind == filter.value
                     let filterTitle = filter.value == "all"
@@ -98,22 +99,9 @@ public struct ArtifactsBrowserView: View {
                     Button {
                         model.kind = filter.value
                     } label: {
-                        // RN `ArtifactsBrowser.tsx:890-896` (Screenshot 8): rounded-full capsule pills (px-3 py-2, 14pt).
-                        Text(filterTitle)
-                            .font(.system(size: 14, weight: .regular))
-                            .foregroundStyle(isSelected ? palette.primaryForeground.color : palette.foreground.color)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .background(isSelected ? palette.primary.color : palette.card.color, in: Capsule())
-                            .overlay(
-                                Capsule().strokeBorder(
-                                    isSelected ? Color.clear : palette.border.color,
-                                    lineWidth: GoatTokens.Layout.borderWidth
-                                )
-                            )
-                            .contentShape(Capsule())
+                        WorkspaceChipLabel(label: filterTitle, isSelected: isSelected)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(WorkspaceChipStyle(isSelected: isSelected, isGlass: true))
                     .accessibilityIdentifier("artifact-filter-\(filter.value)")
                     .accessibilityAddTraits(isSelected ? .isSelected : [])
                 }
@@ -258,10 +246,12 @@ struct ArtifactSourceBadge: View {
 /// Wrapping row for chips (RN `flex-row flex-wrap gap-2`).
 struct LibraryFlowLayout: Layout {
     var spacing: CGFloat = 8
+    /// Between rows. Nil uses the same as between items.
+    var lineSpacing: CGFloat?
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let rows = arrange(width: proposal.width ?? .infinity, subviews: subviews)
-        let height = rows.map(\.height).reduce(0, +) + spacing * CGFloat(max(rows.count - 1, 0))
+        let height = rows.map(\.height).reduce(0, +) + (lineSpacing ?? spacing) * CGFloat(max(rows.count - 1, 0))
         let width = rows.map(\.width).max() ?? 0
         return CGSize(width: proposal.width ?? width, height: height)
     }
@@ -276,7 +266,7 @@ struct LibraryFlowLayout: Layout {
                 subviews[index].place(at: CGPoint(x: x, y: yOffset), proposal: ProposedViewSize(size))
                 x += size.width + spacing
             }
-            y += row.height + spacing
+            y += row.height + (lineSpacing ?? spacing)
         }
     }
 

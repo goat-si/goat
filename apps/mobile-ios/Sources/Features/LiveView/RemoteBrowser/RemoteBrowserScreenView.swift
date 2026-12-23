@@ -9,6 +9,7 @@ public struct RemoteBrowserScreenView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.locale) private var locale
     private var language: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
+    private func t(_ key: RemoteBrowserL10n.Key) -> String { RemoteBrowserL10n.string(key, locale: language) }
     @Bindable private var viewModel: RemoteBrowserViewModel
     private let onClose: (() -> Void)?
     private let managesLifecycle: Bool
@@ -29,7 +30,7 @@ public struct RemoteBrowserScreenView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
-            RemoteBrowserControlDock(viewModel: viewModel)
+            if viewModel.showsDock { RemoteBrowserControlDock(viewModel: viewModel) }
         }
         .background(palette.sheet.color.ignoresSafeArea())
         .task {
@@ -37,6 +38,9 @@ public struct RemoteBrowserScreenView: View {
         }
         .onDisappear {
             if managesLifecycle { viewModel.teardown() }
+        }
+        .onChange(of: viewModel.closedLastTab) { _, closed in
+            if closed { onClose?() }
         }
         .onChange(of: scenePhase) { _, phase in
             // RN useAppForeground: only background ends the live view; inactive keeps it.
@@ -56,24 +60,13 @@ public struct RemoteBrowserScreenView: View {
             RemoteBrowserGlassGroup(spacing: 8) {
                 HStack {
                     if let onClose {
-                        RemoteBrowserIconButton(symbol: "xmark", label: "Close browser", floating: true, action: onClose)
+                        RemoteBrowserIconButton(symbol: "xmark", label: t(.closeView), floating: true, action: onClose)
                     }
                     Spacer(minLength: 8)
-                    if viewModel.showsCloseActiveTab, !viewModel.showsTabMenu {
-                        RemoteBrowserIconButton(
-                            symbol: "xmark.square",
-                            label: viewModel.isClosingTab ? RemoteBrowserL10n.closingTabTitle() : RemoteBrowserL10n.closeTabTitle(),
-                            floating: true
-                        ) {
-                            Task { _ = await viewModel.closeActiveTab() }
-                        }
-                        .disabled(viewModel.isClosingTab)
-                        .opacity(viewModel.isClosingTab ? 0.5 : 1)
-                    }
                     if viewModel.showsTabMenu {
                         tabsMenu
                     } else if viewModel.canOpenPage, !viewModel.showsOpenPage {
-                        RemoteBrowserIconButton(symbol: "plus", label: RemoteBrowserL10n.string(.newTab, locale: language), floating: true) {
+                        RemoteBrowserIconButton(symbol: "plus", label: t(.newTab), floating: true) {
                             viewModel.requestNewTab()
                         }
                     }
@@ -86,7 +79,7 @@ public struct RemoteBrowserScreenView: View {
 
     private var tabsMenu: some View {
         Menu {
-            Picker("Tabs", selection: Binding<String?>(
+            Picker(t(.tabs), selection: Binding<String?>(
                 get: { viewModel.activeTabId },
                 set: { next in if let next { viewModel.selectTab(next) } }
             )) {
@@ -97,7 +90,7 @@ public struct RemoteBrowserScreenView: View {
             .pickerStyle(.inline)
             if viewModel.canOpenPage {
                 Button { viewModel.requestNewTab() } label: {
-                    Label(RemoteBrowserL10n.string(.newTab, locale: language), systemImage: "plus")
+                    Label(t(.newTab), systemImage: "plus")
                 }
             }
             if viewModel.showsCloseActiveTab {
@@ -106,7 +99,7 @@ public struct RemoteBrowserScreenView: View {
                     Task { _ = await viewModel.closeActiveTab() }
                 } label: {
                     Label(
-                        viewModel.isClosingTab ? RemoteBrowserL10n.closingTabTitle() : RemoteBrowserL10n.closeTabTitle(),
+                        viewModel.isClosingTab ? t(.closingTab) : t(.closeTab),
                         systemImage: "xmark.square"
                     )
                 }
@@ -121,7 +114,7 @@ public struct RemoteBrowserScreenView: View {
         }
         .menuIndicator(.hidden)
         .buttonStyle(.plain)
-        .accessibilityLabel("Tabs")
+        .accessibilityLabel(t(.tabs))
     }
 
     private var controllingStrip: some View {
@@ -144,14 +137,14 @@ public struct RemoteBrowserScreenView: View {
     }
 
     private var controllingLabel: some View {
-        Label("You are controlling", systemImage: "cursorarrow")
+        Label(t(.controlling), systemImage: "cursorarrow")
             .font(.footnote.weight(.semibold))
             .foregroundStyle(palette.foreground.color)
             .lineLimit(1)
     }
 
     private var controllingHint: some View {
-        Text("Tap Release control when done.")
+        Text(t(.controllingHint))
             .font(.footnote)
             .foregroundStyle(palette.foregroundMuted.color)
             .lineLimit(1)
@@ -167,9 +160,8 @@ public struct RemoteBrowserScreenView: View {
         case let .failed(message):
             statusView(symbol: "exclamationmark.triangle", message: message)
         case .live:
-            if viewModel.showsOpenPage {
-                openPagePrompt
-            } else if let frame = viewModel.frame, viewModel.unavailableReason == nil {
+            // A picture always wins: the tab list leaves out the tabs of a headless or relayed browser.
+            if let frame = viewModel.frame, viewModel.unavailableReason == nil {
                 RemoteBrowserViewportView(
                     image: viewModel.frameImage,
                     frameWidth: frame.width,
@@ -177,33 +169,38 @@ public struct RemoteBrowserScreenView: View {
                     agentCursor: viewModel.agentCursor,
                     isInteractive: viewModel.hasControlLease,
                     interactionEpoch: viewModel.interactionEpoch,
+                    pageLabel: viewModel.surface.title,
                     onIntent: { intent, size in viewModel.handle(intent, containerSize: size) }
                 )
                 .aspectRatio(frame.height > 0 ? CGFloat(frame.width) / CGFloat(frame.height) : 16 / 10, contentMode: .fit)
                 .goatCardStyle(palette, radius: 12)
+            } else if viewModel.showsEmptyState {
+                emptyState
             } else if let reason = viewModel.unavailableReason {
-                statusView(symbol: reason.symbolName(for: viewModel.surface), message: reason.message(for: viewModel.surface))
+                statusView(symbol: reason.symbolName(for: viewModel.surface), message: reason.message(for: viewModel.surface, locale: language))
             } else {
                 loadingIndicator
             }
         }
     }
 
-    /// The first page of a thread. The address field below takes it.
-    private var openPagePrompt: some View {
+    /// Nothing is open. Where this phone may open pages, the address field below takes the first one.
+    private var emptyState: some View {
         VStack(spacing: 10) {
-            Image(systemName: "globe")
+            Image(systemName: viewModel.surface == .browser ? "globe" : "desktopcomputer")
                 .font(.system(size: 24, weight: .regular))
                 .foregroundStyle(palette.iconMuted.color)
                 .accessibilityHidden(true)
-            Text(RemoteBrowserL10n.string(.openPage, locale: language))
+            Text(t(viewModel.surface == .browser ? .noTabs : .noWindow))
                 .font(.headline)
                 .foregroundStyle(palette.foreground.color)
-            Text(RemoteBrowserL10n.string(.openPageHint, locale: language))
-                .font(.system(size: 15))
-                .foregroundStyle(palette.foregroundMuted.color)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 320)
+            if viewModel.showsOpenPage {
+                Text(t(.openPageHint))
+                    .font(.system(size: 15))
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 320)
+            }
         }
         .padding(.horizontal, 24)
         .accessibilityElement(children: .combine)
@@ -215,11 +212,10 @@ public struct RemoteBrowserScreenView: View {
     }
 
     private func statusView(symbol: String, message: String) -> some View {
-        let isGlobe = symbol == "globe"
-        return VStack(spacing: 10) {
+        VStack(spacing: 10) {
             Image(systemName: symbol)
                 .font(.system(size: 24, weight: .regular))
-                .foregroundStyle(isGlobe ? palette.focus.color : palette.iconMuted.color)
+                .foregroundStyle(palette.iconMuted.color)
                 .accessibilityHidden(true)
             Text(message)
                 .font(.system(size: 15))
@@ -227,7 +223,7 @@ public struct RemoteBrowserScreenView: View {
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 320)
             if viewModel.showsDesktopStatusResume {
-                Text(RemoteBrowserPhoneCopy.resumeOnComputer(surface: viewModel.surface))
+                Text(RemoteBrowserPhoneCopy.resumeOnComputer(surface: viewModel.surface, locale: language))
                     .font(.footnote)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .multilineTextAlignment(.center)

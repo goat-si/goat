@@ -12,6 +12,7 @@ import type { DevicePlatform, EnvironmentId } from "@goat2/contracts";
 import { Atom } from "effect/reactivity";
 
 import { createHevcStreamClient } from "~/device/hevcStreamClient";
+import { physicalStreamReaction, type DeviceCurtain } from "~/device/physicalStreamErrors";
 import {
   devicePhysicalAct,
   devicePhysicalInputTicket,
@@ -34,6 +35,8 @@ export interface DeviceStreamState {
   readonly streamError?: { readonly code: string; readonly message: string } | null;
   /** True when live HEVC streaming is unavailable and the panel fell back to bounded adaptive snapshots. */
   readonly snapshotFallback?: boolean;
+  /** Why the host holds the picture back. The preview returns by itself; this is never a stream failure. */
+  readonly curtain?: DeviceCurtain | null;
   /** Informational status from an input refusal, cleared on the next accepted input. */
   readonly secureScreen: boolean;
 }
@@ -49,6 +52,8 @@ export interface DeviceStreamSession {
   readonly setControlRejectedListener: (listener: (() => void) | null) => void;
   readonly markPhoneUnavailable: () => void;
   readonly reconnect: () => void;
+  /** Tries live video now while snapshots stay on screen. Only streams that fall back to snapshots have it. */
+  readonly retryLiveVideo?: () => void;
   readonly state: DeviceStreamState;
 }
 
@@ -72,6 +77,7 @@ const SNAPSHOT_FALLBACK_INTERACTION_DELAY_MS = 250;
 const SNAPSHOT_FALLBACK_IDLE_BACKOFF_MS = [1_500, 2_500, 4_000] as const;
 const SNAPSHOT_FALLBACK_ERROR_BACKOFF_MS = 3_000;
 const SNAPSHOT_FALLBACK_FETCH_TIMEOUT_MS = 10_000;
+const SNAPSHOT_FAILURES_BEFORE_ERROR = 5;
 export const TICKET_REFRESH_COOLDOWN_MS = 30_000;
 const physicalLastTicketRefreshAt = new Map<string, number>();
 
@@ -113,7 +119,8 @@ function physicalIosWsOrigin(wsBase: string): string {
 
 export function buildPhysicalIosHevcUrl(access: DeviceHubAccess, deviceId: string): string {
   const origin = physicalIosWsOrigin(access.wsBase);
-  const params = new URLSearchParams({ format: "annexb" });
+  // A browser cannot read the HTTP answer that refuses a WebSocket, so ask for the reason as a frame.
+  const params = new URLSearchParams({ format: "annexb", refusals: "frame" });
   const wsTicket = access.query.wsTicket;
   if (wsTicket) params.set("wsTicket", wsTicket);
   return `${origin}/api/device/physical-ios/${encodeURIComponent(deviceId)}/stream.hevc?${params.toString()}`;
@@ -182,6 +189,25 @@ function mapPhysicalIosKey(event: KeyboardEvent): PhysicalIosInputCommand | null
   return null;
 }
 
+const SNAPSHOT_UNAVAILABLE = {
+  code: "snapshot_unavailable",
+  message: "The device did not send a picture.",
+} as const;
+
+/** The code and message of a refused screenshot; the host words both for people. */
+async function readRefusal(response: Response): Promise<{ readonly code: string; readonly message: string }> {
+  try {
+    const body: unknown = await response.json();
+    if (typeof body === "object" && body !== null && "code" in body && typeof body.code === "string") {
+      const message = "message" in body && typeof body.message === "string" ? body.message : SNAPSHOT_UNAVAILABLE.message;
+      return { code: body.code, message };
+    }
+  } catch {
+    // Not JSON: the answer names no reason.
+  }
+  return SNAPSHOT_UNAVAILABLE;
+}
+
 function createPhysicalIosStreamClient(
   key: DeviceStreamKey,
   frameSink: DeviceFrameSink,
@@ -194,8 +220,10 @@ function createPhysicalIosStreamClient(
     readonly onInputAccepted: () => void;
     readonly onStreamError: (error: { code: string; message: string }) => void;
     readonly onSnapshotFallback: (active: boolean) => void;
+    readonly onCurtain: (curtain: DeviceCurtain | null) => void;
+    readonly onPictureCleared: () => void;
   },
-): DeviceStreamClient {
+): DeviceStreamClient & { readonly retryLiveVideo: () => void } {
   const deviceKey = deviceScreenKey(key.environmentId, key.hostId, key.deviceId);
   let stopped = true;
   let streaming = false;
@@ -226,6 +254,19 @@ function createPhysicalIosStreamClient(
   let snapshotTimer: ReturnType<typeof setTimeout> | null = null;
   let snapshotAbort: AbortController | null = null;
   let snapshotVisibilityHandler: (() => void) | null = null;
+  let snapshotFailures = 0;
+  let snapshotErrorShown = false;
+  let curtain: DeviceCurtain | null = null;
+  /** The picture on screen came from live video, so it says nothing about the screen once video is gone. */
+  let pictureIsLive = false;
+  let liveWanted = false;
+
+  const clearPicture = () => {
+    frameSink.reclaim?.();
+    streaming = false;
+    pictureIsLive = false;
+    callbacks.onPictureCleared();
+  };
 
   const isDocumentHidden = () =>
     typeof document !== "undefined" && document.visibilityState === "hidden";
@@ -261,7 +302,7 @@ function createPhysicalIosStreamClient(
       try {
         bitmap = await createImageBitmap(blob);
         if (stopped || !snapshotFallbackActive || gen !== snapshotGen || isDocumentHidden()) return false;
-        return trackedSink.present(bitmap, bitmap.width, bitmap.height);
+        return presentSnapshot(bitmap, bitmap.width, bitmap.height);
       } finally {
         bitmap?.close();
       }
@@ -276,7 +317,7 @@ function createPhysicalIosStreamClient(
           img.src = objectUrl;
         });
         if (!loaded || stopped || !snapshotFallbackActive || gen !== snapshotGen || isDocumentHidden()) return false;
-        return trackedSink.present(img, img.naturalWidth || img.width, img.naturalHeight || img.height);
+        return presentSnapshot(img, img.naturalWidth || img.width, img.naturalHeight || img.height);
       } finally {
         if (typeof URL.revokeObjectURL === "function") URL.revokeObjectURL(objectUrl);
       }
@@ -367,11 +408,15 @@ function createPhysicalIosStreamClient(
       }
       if (!response.ok) {
         nextDelay = SNAPSHOT_FALLBACK_ERROR_BACKOFF_MS;
+        const refusal = await readRefusal(response);
+        if (stopped || !snapshotFallbackActive || gen !== snapshotGen) return;
+        snapshotFailed(refusal.code, refusal.message);
         return;
       }
       const contentType = response.headers.get("content-type") ?? "";
       if (contentType && !contentType.toLowerCase().startsWith("image/")) {
         nextDelay = SNAPSHOT_FALLBACK_ERROR_BACKOFF_MS;
+        snapshotFailed(SNAPSHOT_UNAVAILABLE.code, SNAPSHOT_UNAVAILABLE.message);
         return;
       }
       const blob = await response.blob();
@@ -384,13 +429,15 @@ function createPhysicalIosStreamClient(
             SNAPSHOT_FALLBACK_IDLE_BACKOFF_MS[SNAPSHOT_FALLBACK_IDLE_BACKOFF_MS.length - 1] ??
             4_000;
           snapshotIdleStep = Math.min(snapshotIdleStep + 1, SNAPSHOT_FALLBACK_IDLE_BACKOFF_MS.length - 1);
-        } else {
+        } else if (!stopped && snapshotFallbackActive && gen === snapshotGen) {
           nextDelay = SNAPSHOT_FALLBACK_ERROR_BACKOFF_MS;
+          snapshotFailed(SNAPSHOT_UNAVAILABLE.code, SNAPSHOT_UNAVAILABLE.message);
         }
       }
     } catch {
       if (stopped || !snapshotFallbackActive || gen !== snapshotGen) return;
       nextDelay = SNAPSHOT_FALLBACK_ERROR_BACKOFF_MS;
+      snapshotFailed(SNAPSHOT_UNAVAILABLE.code, SNAPSHOT_UNAVAILABLE.message);
     } finally {
       if (timeoutHandle !== null) clearTimeout(timeoutHandle);
       if (snapshotAbort === controller) snapshotAbort = null;
@@ -402,6 +449,54 @@ function createPhysicalIosStreamClient(
           scheduleNextSnapshot(delay, gen);
         }
       }
+    }
+  };
+
+  /** Forgets a snapshot that was already asked for, and asks for a new one a little later. */
+  const dropPendingSnapshot = () => {
+    if (!snapshotFallbackActive) return;
+    const gen = ++snapshotGen;
+    snapshotInFlight = false;
+    snapshotPendingImmediate = false;
+    snapshotAbort?.abort();
+    snapshotAbort = null;
+    if (!isDocumentHidden()) scheduleNextSnapshot(SNAPSHOT_FALLBACK_ERROR_BACKOFF_MS, gen);
+  };
+
+  /** An error the person has to act on replaces a curtain, which would promise that the picture returns by itself. */
+  const showError = (error: { readonly code: string; readonly message: string }) => {
+    curtain = null;
+    callbacks.onStreamError(error);
+  };
+
+  /** Holds the picture back. Only a picture asked for after this moment may show again. */
+  const raiseCurtain = (reason: DeviceCurtain) => {
+    dropPendingSnapshot();
+    if (curtain === reason) return;
+    curtain = reason;
+    clearPicture();
+    callbacks.onCurtain(reason);
+  };
+
+  const snapshotFailed = (code: string, message: string) => {
+    const reaction = physicalStreamReaction(code);
+    if (reaction.kind === "curtain") {
+      snapshotFailures = 0;
+      const wasHeld = curtain !== null;
+      raiseCurtain(reaction.curtain);
+      // Frames of a socket opened before the curtain do not count.
+      if (!wasHeld && liveWanted) {
+        hevc.stop();
+        hevc.start();
+      }
+      return;
+    }
+    snapshotFailures++;
+    if (curtain !== null && reaction.kind !== "error") return;
+    if (pictureIsLive || (streaming && snapshotFailures >= 2)) clearPicture();
+    if (reaction.kind === "error" || snapshotFailures >= SNAPSHOT_FAILURES_BEFORE_ERROR) {
+      snapshotErrorShown = true;
+      showError({ code, message });
     }
   };
 
@@ -418,8 +513,10 @@ function createPhysicalIosStreamClient(
 
   const startSnapshotFallback = () => {
     if (stopped || snapshotFallbackActive) return;
-    hevc.stop();
+    if (pictureIsLive) clearPicture();
     snapshotFallbackActive = true;
+    snapshotFailures = 0;
+    snapshotErrorShown = false;
     const gen = ++snapshotGen;
     snapshotIdleStep = 0;
     snapshotPendingImmediate = false;
@@ -643,7 +740,11 @@ function createPhysicalIosStreamClient(
             orientation: currentOrientation,
           });
         }
-        if (!streaming) {
+        if (curtain !== null) {
+          curtain = null;
+          callbacks.onCurtain(null);
+        }
+        if (!streaming || snapshotErrorShown) {
           streaming = true;
           callbacks.onStatus("streaming");
         }
@@ -652,23 +753,68 @@ function createPhysicalIosStreamClient(
     },
   };
 
+  const presentSnapshot = (source: CanvasImageSource, width: number, height: number): boolean => {
+    if (!trackedSink.present(source, width, height)) return false;
+    pictureIsLive = false;
+    snapshotFailures = 0;
+    if (snapshotErrorShown) {
+      snapshotErrorShown = false;
+      callbacks.onSnapshotFallback(true);
+    }
+    return true;
+  };
+
+  /** The first live frame ends snapshot mode. */
+  const liveSink: DeviceFrameSink = {
+    present(source, width, height) {
+      if (!trackedSink.present(source, width, height)) return false;
+      pictureIsLive = true;
+      if (snapshotFallbackActive) {
+        stopSnapshotFallback();
+        snapshotErrorShown = false;
+        callbacks.onSnapshotFallback(false);
+      }
+      return true;
+    },
+  };
+
   const hevc = createHevcStreamClient({
     url: buildPhysicalIosHevcUrl(key.access, key.deviceId),
-    sink: trackedSink,
+    sink: liveSink,
     framing: "annexb",
     maxDecodeQueueSize: 8,
+    onDegraded: startSnapshotFallback,
     onStreamError(error) {
-      if (stopped) return;
-      if (error.code === "video_stream_unavailable") {
-        startSnapshotFallback();
-        return;
+      if (stopped) return "stop";
+      const reaction = physicalStreamReaction(error.code);
+      switch (reaction.kind) {
+        case "retry":
+          return "retry";
+        case "curtain":
+          raiseCurtain(reaction.curtain);
+          startSnapshotFallback();
+          return "slow";
+        case "snapshots":
+          if (!reaction.live) {
+            liveWanted = false;
+            hevc.stop();
+          }
+          startSnapshotFallback();
+          return reaction.live ? "slow" : "stop";
+        case "error":
+          liveWanted = false;
+          stopSnapshotFallback();
+          showError(error);
+          return "stop";
       }
-      callbacks.onStreamError(error);
     },
-    onReconnecting(_attempt, detail) {
-      if (stopped) return;
+    onReconnecting(_attempt, detail, opened) {
+      // Snapshots stay on screen while live video tries again; their own requests notice an expired ticket.
+      if (stopped || snapshotFallbackActive) return;
       streaming = false;
-      if (key.access.query.wsTicket && canRefreshPhysicalTicket(deviceKey)) {
+      // A socket that opened had a valid ticket. A refresh starts a new session with new retry budgets, so asking for
+      // one after every stop would retry forever.
+      if (opened !== true && key.access.query.wsTicket && canRefreshPhysicalTicket(deviceKey)) {
         markPhysicalTicketRefreshed(deviceKey);
         callbacks.onUnauthorized();
       }
@@ -678,20 +824,11 @@ function createPhysicalIosStreamClient(
           : "Reconnecting physical iOS video stream…";
       callbacks.onStatus("connecting", message);
     },
-    onFallback(reason, detail) {
+    // This browser cannot decode or draw the video: snapshots need neither.
+    onFallback() {
       if (stopped) return;
-      streaming = false;
-      if (reason === "decoder-error" && key.access.query.wsTicket && canRefreshPhysicalTicket(deviceKey)) {
-        markPhysicalTicketRefreshed(deviceKey);
-        callbacks.onUnauthorized();
-      }
-      const message =
-        reason === "unsupported"
-          ? "HEVC hardware video decoding is not supported in this browser."
-          : detail instanceof Error && detail.message
-            ? detail.message
-            : "Physical iOS video stream disconnected.";
-      callbacks.onStatus("error", message);
+      liveWanted = false;
+      startSnapshotFallback();
     },
   });
 
@@ -758,6 +895,10 @@ function createPhysicalIosStreamClient(
       clearInputReconnectTimer();
       clearPendingTouchMove();
       stopSnapshotFallback();
+      curtain = null;
+      pictureIsLive = false;
+      liveWanted = true;
+      callbacks.onCurtain(null);
       callbacks.onSnapshotFallback(false);
       callbacks.onStatus("connecting");
       callbacks.onInputConnected(true);
@@ -774,6 +915,12 @@ function createPhysicalIosStreamClient(
       stopSnapshotFallback();
       closeInputSocket();
       hevc.stop();
+    },
+    retryLiveVideo() {
+      if (stopped) return;
+      liveWanted = true;
+      hevc.stop();
+      hevc.start();
     },
     setMjpegImage() {},
     sendTouch(phase, x, y) {
@@ -939,6 +1086,7 @@ export const IDLE_DEVICE_STREAM_STATE: DeviceStreamState = {
   duoControl: { pending: false, requested: null, error: null },
   phoneUnavailable: false,
   snapshotFallback: false,
+  curtain: null,
   secureScreen: false,
 };
 
@@ -995,7 +1143,7 @@ export const deviceStreamSessionAtom = Atom.family((key: DeviceStreamKey) =>
     const acceptInput = () => {
       if (state.secureScreen) update({ secureScreen: false });
     };
-    const client =
+    const physicalClient =
       key.physical && key.platform === "ios"
         ? createPhysicalIosStreamClient(key, frameSink, {
             onStatus: (status, detail) =>
@@ -1005,12 +1153,19 @@ export const deviceStreamSessionAtom = Atom.family((key: DeviceStreamKey) =>
               update({ screen });
             },
             onUnauthorized: () => refreshDeviceHubAccess(key.environmentId),
-            onStreamError: (streamError) => update({ streamError, status: "error", snapshotFallback: false }),
+            onStreamError: (streamError) => update({ streamError, status: "error", snapshotFallback: false, curtain: null }),
             onSnapshotFallback: (snapshotFallback) => update({ snapshotFallback, ...(snapshotFallback ? { streamError: null } : {}) }),
+            onCurtain: (curtain) =>
+              update({ curtain, ...(curtain ? { streamError: null, status: "connecting", detail: undefined } : {}) }),
+            onPictureCleared: () =>
+              update({ hasFrame: false, ...(state.status === "streaming" ? { status: "connecting", detail: undefined } : {}) }),
             onInputConnected: applyInput,
             onInputAccepted: acceptInput,
           })
-        : createDeviceStreamClient(
+        : null;
+    const client =
+      physicalClient ??
+      createDeviceStreamClient(
             { platform: key.platform, deviceId: key.deviceId, access: key.access },
             frameSink,
             {
@@ -1030,6 +1185,9 @@ export const deviceStreamSessionAtom = Atom.family((key: DeviceStreamKey) =>
               onMjpegFallback: (mjpegUrl) =>
                 update({ mjpegUrl, mjpegGeneration: state.mjpegGeneration + 1 }),
               onCanvasVideo: () => update({ mjpegUrl: null }),
+              onSnapshotFallback: (snapshotFallback) => update({ snapshotFallback }),
+              onCurtain: (curtain) => update({ curtain, ...(curtain ? { hasFrame: false } : {}) }),
+              onPictureCleared: () => update({ hasFrame: false }),
               onInputConnected: applyInput,
             },
           );
@@ -1046,6 +1204,7 @@ export const deviceStreamSessionAtom = Atom.family((key: DeviceStreamKey) =>
         controlRejectedListener = listener;
       },
       markPhoneUnavailable: () => update({ phoneUnavailable: true }),
+      ...(physicalClient ? { retryLiveVideo: physicalClient.retryLiveVideo } : {}),
       reconnect: () => {
         if (disposed) return;
         client.stop();

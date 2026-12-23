@@ -79,6 +79,11 @@ pub(super) fn static_refusal_info(raw_code: &str) -> (&'static str, &'static str
             "Phone element or snapshot reference is stale.",
             "Call phone.observe() to refresh element references.",
         ),
+        "wait_auth_required" => (
+            "wait_auth_required",
+            "The phone's policy asks for a person before this action; nothing was sent.",
+            "Ask the person to do this step on the phone, then call phone.observe(). While the phone is locked, hand it over with phone.waitAuth(reason).",
+        ),
         "wait_auth_pending" => (
             "wait_auth_pending",
             "Human authentication handoff is pending on this phone.",
@@ -193,15 +198,13 @@ pub(super) fn static_refusal_info(raw_code: &str) -> (&'static str, &'static str
         ),
         "clipboard_scope_denied" => (
             "clipboard_scope_denied",
-            "Phone clipboard access is not granted for this action; nothing was sent.",
-            goat2_phone::recovery_next_step("clipboard_scope_denied")
-                .unwrap_or("Use phone.type() or request explicit clipboard capability scope."),
+            "This host keeps the phone's clipboard closed to agents (the default); nothing was sent.",
+            "Enter text with phone.type(target, text) and read text from phone.observe().",
         ),
         "clipboard_unsupported" => (
             "clipboard_unsupported",
             "This phone driver does not support clipboard operations; nothing was sent.",
-            goat2_phone::recovery_next_step("clipboard_unsupported")
-                .unwrap_or("Use phone.type() instead."),
+            "Enter text with phone.type(target, text) and read text from phone.observe().",
         ),
         "screen_context_mismatch" => (
             "screen_context_mismatch",
@@ -446,6 +449,16 @@ pub(super) fn static_refusal_info(raw_code: &str) -> (&'static str, &'static str
             goat2_phone::recovery_next_step("coord_space_uncalibrated").unwrap_or(
                 "Call phone.observe({ screenshot: true }) before using coordSpace='screenshot'.",
             ),
+        ),
+        "unsupported_key_chord" => (
+            "unsupported_key_chord",
+            "This iOS Simulator sidecar does not support modifier key chords in phone.pressKey(); refusing instead of typing the key name as literal text. Nothing was sent.",
+            "Use phone.type(target, text) to enter text into a field, or tap the app's own control for this action.",
+        ),
+        "scroll_ref_unsupported" => (
+            "scroll_ref_unsupported",
+            "This phone's driver cannot follow an @eN ref while scrolling, because every new screen renumbers the elements; nothing was sent.",
+            "Pass targetText (and targetRole when several elements share the text).",
         ),
         "scroll_not_found" => (
             "scroll_not_found",

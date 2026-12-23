@@ -19,6 +19,8 @@ internal class LiveTurnText(private val shownFlows: ConcurrentHashMap<String, Mu
     }
 
     private val turns = HashMap<String, Turn>()
+    /** Threads whose shown words wait for [show] to end, with the words that come then. */
+    private val waiting = HashMap<String, String?>()
     private val offsets = TextStreamOffsets()
 
     /** What a piece adds to the text held. An item without a live text starts at its beginning. */
@@ -30,6 +32,11 @@ internal class LiveTurnText(private val shownFlows: ConcurrentHashMap<String, Mu
 
     @Synchronized
     fun entry(scopedId: String, itemId: String): Entry? = turns[scopedId]?.live?.get(itemId)
+
+    /** Row id to words of every answer that is written now. */
+    @Synchronized
+    fun answersByRow(scopedId: String): Map<String, String> =
+        turns[scopedId]?.live?.values?.filter { it.isAnswer }?.associate { it.rowId to it.text }.orEmpty()
 
     /** The rows that show unfinished text. */
     @Synchronized
@@ -52,7 +59,7 @@ internal class LiveTurnText(private val shownFlows: ConcurrentHashMap<String, Mu
         turn.live[itemId] = entry
         if (isAnswer) {
             turn.shownItem = itemId
-            shownFlows.getOrPut(scopedId) { MutableStateFlow("") }.value = text
+            publish(scopedId, text)
         }
         return entry
     }
@@ -88,7 +95,7 @@ internal class LiveTurnText(private val shownFlows: ConcurrentHashMap<String, Mu
             it.shownItem = null
         }
         offsets.forget("$scopedId::")
-        shownFlows[scopedId]?.value = ""
+        publish(scopedId, "")
     }
 
     /** [end], and the items of earlier runs are forgotten. */
@@ -107,6 +114,28 @@ internal class LiveTurnText(private val shownFlows: ConcurrentHashMap<String, Mu
     private fun show(scopedId: String, turn: Turn) {
         val next = turn.live.entries.lastOrNull { it.value.isAnswer }
         turn.shownItem = next?.key
-        shownFlows[scopedId]?.value = next?.value?.text.orEmpty()
+        publish(scopedId, next?.value?.text.orEmpty())
+    }
+
+    /** Clears words that no item holds any more. */
+    @Synchronized
+    fun clearShown(scopedId: String) = publish(scopedId, "")
+
+    private fun publish(scopedId: String, words: String) {
+        if (scopedId in waiting) waiting[scopedId] = words
+        else if (words.isEmpty()) shownFlows[scopedId]?.value = "" else shownFlows.getOrPut(scopedId) { MutableStateFlow("") }.value = words
+    }
+
+    /**
+     * Leaves the words on screen as they are until [change] put the finished answer into its row. Without this the row would show
+     * nothing between the two.
+     */
+    fun <T> keepShownDuring(scopedId: String, change: () -> T): T {
+        val isOwner = synchronized(this) { if (scopedId in waiting) false else { waiting[scopedId] = null; true } }
+        try {
+            return change()
+        } finally {
+            if (isOwner) synchronized(this) { waiting.remove(scopedId)?.let { publish(scopedId, it) } }
+        }
     }
 }

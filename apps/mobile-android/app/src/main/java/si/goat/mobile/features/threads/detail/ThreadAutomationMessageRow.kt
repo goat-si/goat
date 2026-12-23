@@ -1,6 +1,5 @@
 package si.goat.mobile.features.threads.detail
 
-import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -94,8 +93,7 @@ fun ThreadAutomationMessageRow(
                 modifier = Modifier
                     .automationMaxWidthFraction(AutomationBubbleMaxWidthFraction)
                     .clip(RoundedCornerShape(AutomationBubbleRadius))
-                    .background(colors.groupedCard, RoundedCornerShape(AutomationBubbleRadius))
-                    .animateContentSize(),
+                    .background(colors.groupedCard, RoundedCornerShape(AutomationBubbleRadius)),
             ) {
                 Row(
                     modifier = Modifier

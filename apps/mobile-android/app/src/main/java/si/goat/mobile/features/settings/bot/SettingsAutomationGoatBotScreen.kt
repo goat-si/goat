@@ -518,6 +518,7 @@ internal fun SettingsGoatBotScreen(
             environmentId = homeId,
             roster = AttachedLiveSettings.roster,
             onDismiss = { editingProfile = false },
+            workMachines = if (live != null && homeId != null) live.mainBotWorkMachines(homeId) else null,
             onSave = { patch ->
                 if (live != null && homeId != null) {
                     live.saveMainBotImpl(homeId, patch).also {

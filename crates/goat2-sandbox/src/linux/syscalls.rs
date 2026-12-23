@@ -182,3 +182,67 @@ pub fn exec_syscalls(arch: SeccompArch) -> &'static [u32] {
         ],
     }
 }
+
+/// Calls the Vault fence denies: looking into other processes, kernel keyrings, everything that could undo
+/// its mounts, and io_uring, which would make denied calls without passing the filter.
+pub fn vault_fence_syscalls(arch: SeccompArch) -> &'static [u32] {
+    match arch {
+        SeccompArch::X86_64 => &[
+            101, // ptrace
+            310, // process_vm_readv
+            311, // process_vm_writev
+            250, // keyctl
+            248, // add_key
+            249, // request_key
+            304, // open_by_handle_at
+            308, // setns
+            165, // mount
+            166, // umount2
+            155, // pivot_root
+            425, // io_uring_setup
+            426, // io_uring_enter
+            427, // io_uring_register
+            428, // open_tree
+            429, // move_mount
+            430, // fsopen
+            431, // fsconfig
+            432, // fsmount
+            433, // fspick
+            442, // mount_setattr
+            467, // open_tree_attr
+        ],
+        SeccompArch::Aarch64 => &[
+            117, // ptrace
+            270, // process_vm_readv
+            271, // process_vm_writev
+            219, // keyctl
+            217, // add_key
+            218, // request_key
+            265, // open_by_handle_at
+            268, // setns
+            40,  // mount
+            39,  // umount2
+            41,  // pivot_root
+            425, // io_uring_setup
+            426, // io_uring_enter
+            427, // io_uring_register
+            428, // open_tree
+            429, // move_mount
+            430, // fsopen
+            431, // fsconfig
+            432, // fsmount
+            433, // fspick
+            442, // mount_setattr
+            467, // open_tree_attr
+        ],
+    }
+}
+
+/// Calls that can open a TCP connection with `MSG_FASTOPEN`, and which argument holds their flags.
+pub const fn fast_open_send_syscalls(arch: SeccompArch) -> [(u32, u32); 3] {
+    match arch {
+        // sendto, sendmsg, sendmmsg
+        SeccompArch::X86_64 => [(44, 3), (46, 2), (307, 3)],
+        SeccompArch::Aarch64 => [(206, 3), (211, 2), (269, 3)],
+    }
+}

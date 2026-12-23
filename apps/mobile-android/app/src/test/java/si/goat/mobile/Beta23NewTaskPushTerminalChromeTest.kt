@@ -636,8 +636,8 @@ class Beta23NewTaskPushTerminalChromeTest {
         }
         val normal = layout(16, 1f)
         val large = layout(22, 2f)
-        assertEquals(13f, normal.layoutInput.style.fontSize.value)
-        assertEquals("the reader's text size", 18f, large.layoutInput.style.fontSize.value)
+        assertEquals(14f, normal.layoutInput.style.fontSize.value)
+        assertEquals("the reader's text size", 19f, large.layoutInput.style.fontSize.value)
         assertTrue("cut off at the largest size: ${large.size}", large.size.width >= large.multiParagraph.maxIntrinsicWidth.toInt() && !large.isLineEllipsized(0))
     }
 

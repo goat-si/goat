@@ -49,6 +49,7 @@ import { preloadPhoneViewer } from "./DevicePhoneViewport";
 import { useDocumentVisible } from "./useDocumentVisible";
 import { useElementVisible } from "~/components/device/useElementVisible";
 import { useEscapeLayer } from "~/cua/useEscapeLayer";
+import { DeviceCurtainView } from "~/device/DeviceCurtainView";
 import { DeviceLoadingView } from "./DeviceLoadingView";
 import type { DeviceAxElement } from "./deviceHubApi";
 import { androidFoldViewAtom, deviceAxElementsAtom } from "./deviceHubAtoms";
@@ -174,6 +175,7 @@ export function DeviceStreamView(props: DeviceStreamViewProps) {
   const secureScreen = session?.state.secureScreen === true;
   const snapshotFallback = session?.state.snapshotFallback === true;
   const streamError = session?.state.streamError;
+  const curtain = session?.state.curtain ?? null;
   const phoneUnavailable = session?.state.phoneUnavailable ?? false;
   const foldAngle = useAtomValue(androidFoldViewAtom(deviceScreenKey(props.environmentId, props.hostId, props.deviceId))).angle;
   const attachMjpegImage = useCallback(
@@ -520,7 +522,7 @@ export function DeviceStreamView(props: DeviceStreamViewProps) {
         ) : null}
         {inputState.detail === "control_disabled" ? (
           <div className="pointer-events-none absolute inset-x-0 bottom-0 z-40 flex justify-center p-2">
-            <span className="rounded-md bg-background/85 px-2 py-1 text-xs text-muted-foreground [html:lang(ko)_&]:break-keep">{t("deviceUi.controlDisabled")}</span>
+            <span className="rounded-md bg-background/85 px-2 py-1 text-xs text-muted-foreground [&:lang(ko)]:break-keep">{t("deviceUi.controlDisabled")}</span>
           </div>
         ) : null}
         {snapshotFallback && status === "streaming" && !secureScreen ? (
@@ -531,6 +533,16 @@ export function DeviceStreamView(props: DeviceStreamViewProps) {
           >
             <span className="rounded-md bg-background/85 px-2 py-1 text-xs text-muted-foreground">
               {t("deviceUi.snapshotMode")}
+              {session?.retryLiveVideo ? (
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  className="pointer-events-auto ms-1 text-xs"
+                  onClick={session.retryLiveVideo}
+                >
+                  {t("deviceUi.tryLiveVideo")}
+                </Button>
+              ) : null}
             </span>
           </div>
         ) : null}
@@ -555,7 +567,7 @@ export function DeviceStreamView(props: DeviceStreamViewProps) {
         ) : null}
         {status !== "streaming" && !retainingCanvasFrame ? (
           <div className="absolute inset-0 z-40">
-            <DeviceLoadingView
+            {curtain ? <DeviceCurtainView curtain={curtain} /> : <DeviceLoadingView
               name={props.deviceName ?? "Device"}
               description={props.deviceDescription ?? ""}
               stage="stream"
@@ -593,8 +605,8 @@ export function DeviceStreamView(props: DeviceStreamViewProps) {
                   {streamError?.code === "sensor_conflict_9022" ? t("deviceUi.resetStream") : "Reconnect"}
                 </Button>
               ) : null}
-              {resetFailed ? <p role="alert" className="text-xs text-muted-foreground [html:lang(ko)_&]:break-keep">{t("deviceUi.resetStreamFailed")}</p> : null}
-            </DeviceLoadingView>
+              {resetFailed ? <p role="alert" className="text-xs text-muted-foreground [&:lang(ko)]:break-keep">{t("deviceUi.resetStreamFailed")}</p> : null}
+            </DeviceLoadingView>}
           </div>
         ) : null}
       </div>

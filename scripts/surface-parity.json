@@ -189,6 +189,11 @@
     ],
     "trackedBaselineMax": 6,
     "operations": {
+      "client:answer_secret_envelope": {
+        "desktop": "na: only a paired phone with a registered signing key can seal an answer (crates/goat2-pen-proto/src/secret_seal.rs); this surface has no such key and answers with answer_secret_request",
+        "web": "na: only a paired phone with a registered signing key can seal an answer (crates/goat2-pen-proto/src/secret_seal.rs); this surface has no such key and answers with answer_secret_request",
+        "hosted": "na: only a paired phone with a registered signing key can seal an answer (crates/goat2-pen-proto/src/secret_seal.rs); this surface has no such key and answers with answer_secret_request"
+      },
       "client:bot_channel": {
         "desktop": "na: gated behind HostStatus.botChannels (false in Cycle 2; unified UI lands in Cycle 5)",
         "web": "na: gated behind HostStatus.botChannels (false in Cycle 2; unified UI lands in Cycle 5)",

@@ -2,7 +2,7 @@
 //!
 //! Port of GOAT 1 `DeviceHubProxy.ts` (`916b5ccc1b2`).
 
-use std::sync::OnceLock;
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::{Body, Bytes};
@@ -12,19 +12,40 @@ use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, UPGRADE};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode};
 use axum::response::{IntoResponse, Response};
 use futures_util::{FutureExt, SinkExt, StreamExt, stream};
-use regex::Regex;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite::Message as TungMsg;
 
+use super::hub_routes::{
+    allowed_paths, allowed_ws_paths, has_unsafe_path_segment, hub_route_label, matches_any,
+    mutable_paths, webrtc_signal_re,
+};
 use super::mjpeg::{MjpegPartTracker, SIGNAL_MAX_BYTES, STILL_FRAME_DELAY, signal_session_id};
 use super::proxy::{
     ProxyState, TicketUse, VerifiedMediaAuth, attach_origin_cors, authenticate_media_or_bearer,
     device_error_response, preflight_response, text_response, unauthorized_response,
 };
-use super::{HubLeaseGuard, LOCAL_DEVICE_HOST_ID};
+use super::{DeviceService, HubLeaseGuard, LOCAL_DEVICE_HOST_ID};
 
 const WS_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const WS_KEEPALIVE_PAYLOAD: &[u8] = b"goat2-keepalive";
+
+// Hub failures the host log names, each at most once a minute per route ([super::warn_limit::WarnLimiter]).
+const HUB_GONE: &str = "device hub is not running";
+const HUB_REFUSED: &str = "device hub answered with an error";
+const HUB_STREAM_BROKE: &str = "device hub stream broke off";
+const HUB_SOCKET_FAILED: &str = "device hub WebSocket connection failed";
+
+/// Logs a hub failure by route label and status only: URLs, queries and error texts can carry tickets and device ids.
+fn warn_hub_failure(
+    service: &DeviceService,
+    failure: &'static str,
+    route: &'static str,
+    status: Option<StatusCode>,
+) {
+    if service.hub_warnings.admit(failure, route) {
+        tracing::warn!(route, status = status.map(|s| s.as_u16()), "{failure}");
+    }
+}
 
 const DROPPED_REQUEST_HEADERS: &[&str] = &[
     "host",
@@ -56,71 +77,6 @@ const DROPPED_RESPONSE_HEADERS: &[&str] = &[
     "proxy-connection",
 ];
 
-fn allowed_paths() -> &'static [Regex] {
-    static PATTERNS: OnceLock<Vec<Regex>> = OnceLock::new();
-    PATTERNS.get_or_init(|| {
-        [
-            r"^/api/devices$",
-            r"^/vendor/serve-emu/api$",
-            r"^/vendor/serve-emu/api/(devices|screenshot|stream-mode|stream-settings|accessibility|fold)$",
-            r"^/vendor/serve-emu/health$",
-            r"^/vendor/serve-sim/api$",
-            r"^/vendor/serve-sim/api/screenshot$",
-            r"^/vendor/serve-sim/api/event-log(/events)?$",
-            r"^/vendor/serve-sim/helper/[^/]+/(stream\.mjpeg|stream\.avcc|config|health|ax|foreground)$",
-            r"^/vendor/serve-sim/helper/[^/]+/panel/(1|3)/stream\.avcc$",
-            r"^/vendor/serve-sim/helper/[^/]+/webrtc/(offer|close)$",
-            r"^/vendor/serve-sim/appstate$",
-        ]
-        .into_iter()
-        .map(|p| Regex::new(p).expect("valid allowed path regex"))
-        .collect()
-    })
-}
-
-fn mutable_paths() -> &'static [Regex] {
-    static PATTERNS: OnceLock<Vec<Regex>> = OnceLock::new();
-    PATTERNS.get_or_init(|| {
-        [
-            r"^/vendor/serve-emu/webrtc/(offer|close)$",
-            r"^/vendor/serve-emu/api/(screenshot|stream-mode|stream-settings|fold)$",
-            r"^/vendor/serve-sim/api/screenshot$",
-            r"^/vendor/serve-sim/helper/[^/]+/webrtc/(offer|close)$",
-        ]
-        .into_iter()
-        .map(|p| Regex::new(p).expect("valid mutable path regex"))
-        .collect()
-    })
-}
-
-fn allowed_ws_paths() -> &'static [Regex] {
-    static PATTERNS: OnceLock<Vec<Regex>> = OnceLock::new();
-    PATTERNS.get_or_init(|| {
-        [
-            r"^/api/devices/ws$",
-            r"^/vendor/serve-sim/helper/ws$",
-            r"^/vendor/serve-emu/ws$",
-        ]
-        .into_iter()
-        .map(|p| Regex::new(p).expect("valid ws path regex"))
-        .collect()
-    })
-}
-
-fn webrtc_signal_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"/webrtc/(offer|close)$").expect("valid webrtc regex"))
-}
-
-fn has_unsafe_path_segment(path: &str) -> bool {
-    let lower = path.to_ascii_lowercase();
-    path.split('/').any(|seg| seg == "." || seg == "..")
-        || lower.contains("%2e")
-        || lower.contains("%2f")
-        || lower.contains("%5c")
-        || path.contains('\\')
-}
-
 fn is_ws_upgrade_headers(headers: &HeaderMap) -> bool {
     headers
         .get_all(UPGRADE)
@@ -130,10 +86,6 @@ fn is_ws_upgrade_headers(headers: &HeaderMap) -> bool {
             v.split(',')
                 .any(|t| t.trim().eq_ignore_ascii_case("websocket"))
         })
-}
-
-fn matches_any(patterns: &[Regex], path: &str) -> bool {
-    patterns.iter().any(|re| re.is_match(path))
 }
 
 pub(crate) async fn proxy_device_hub(
@@ -247,7 +199,14 @@ pub(crate) async fn proxy_device_hub(
     }
 
     let hub_lease = state.service.acquire_hub_lease().await;
-    let Some(hub_origin) = state.service.hub_origin().await else {
+    let route = hub_route_label(&hub_path);
+    let Some(hub_origin) = state.service.hub_origin_or_restart().await else {
+        warn_hub_failure(
+            &state.service,
+            HUB_GONE,
+            route,
+            Some(StatusCode::SERVICE_UNAVAILABLE),
+        );
         return text_response(
             &state.http_guard,
             &parts.headers,
@@ -320,9 +279,12 @@ pub(crate) async fn proxy_device_hub(
             &hub_path,
             screenshot_device.as_deref(),
         );
+        let service = state.service.clone();
         return ws_upgrade.on_upgrade(move |socket| {
             proxy_websocket(
                 socket,
+                service,
+                route,
                 ws_url,
                 stop_rx,
                 hub_lease,
@@ -370,6 +332,7 @@ pub(crate) async fn proxy_device_hub(
 
     proxy_http_request(
         &state,
+        route,
         &parts.method,
         &parts.headers,
         &hub_origin,
@@ -465,6 +428,7 @@ async fn handle_webrtc_signal(
     };
     let response = proxy_http_request(
         state,
+        hub_route_label(hub_path),
         method,
         headers,
         hub_origin,
@@ -522,6 +486,7 @@ async fn handle_webrtc_signal(
 #[allow(clippy::too_many_arguments)]
 async fn proxy_http_request(
     state: &ProxyState,
+    route: &'static str,
     method: &Method,
     req_headers: &HeaderMap,
     hub_origin: &str,
@@ -582,6 +547,9 @@ async fn proxy_http_request(
 
     let status =
         StatusCode::from_u16(upstream_resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+    if !status.is_success() {
+        warn_hub_failure(&state.service, HUB_REFUSED, route, Some(status));
+    }
     let mut resp_headers = HeaderMap::new();
     let mut is_mjpeg = false;
     for (name, value) in upstream_resp.headers() {
@@ -610,6 +578,7 @@ async fn proxy_http_request(
     );
 
     let (tx, rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(8);
+    let service = state.service.clone();
     tokio::spawn(async move {
         let mut response = upstream_resp;
         let mut stop = stop_rx;
@@ -644,6 +613,7 @@ async fn proxy_http_request(
                     }
                     Ok(None) => break,
                     Err(err) => {
+                        warn_hub_failure(&service, HUB_STREAM_BROKE, route, Some(status));
                         let _ = tx.send(Err(std::io::Error::other(err))).await;
                         break;
                     }
@@ -679,6 +649,8 @@ async fn proxy_http_request(
 #[allow(clippy::too_many_arguments)] // reason: the socket pump owns every guard that must live as long as it
 async fn proxy_websocket(
     mut client: WebSocket,
+    service: Arc<DeviceService>,
+    route: &'static str,
     upstream_url: String,
     mut stop_rx: watch::Receiver<bool>,
     _hub_lease: HubLeaseGuard,
@@ -691,15 +663,26 @@ async fn proxy_websocket(
         let _ = client.close().await;
         return;
     }
-    let Ok(Ok((upstream, _))) = tokio::time::timeout(
+    let connected = tokio::time::timeout(
         WS_CONNECT_TIMEOUT,
         tokio_tungstenite::connect_async_with_config(&upstream_url, None, true),
     )
-    .await
-    else {
-        let _ = client.close().await;
-        return;
+    .await;
+    let upstream = match connected {
+        Ok(Ok((upstream, _))) => upstream,
+        failed => {
+            let status = match failed {
+                Ok(Err(tokio_tungstenite::tungstenite::Error::Http(answer))) => {
+                    Some(answer.status())
+                }
+                _ => None,
+            };
+            warn_hub_failure(&service, HUB_SOCKET_FAILED, route, status);
+            let _ = client.close().await;
+            return;
+        }
     };
+    drop(service);
 
     let (mut client_tx, mut client_rx) = client.split();
     let (mut up_tx, mut up_rx) = upstream.split();
@@ -957,35 +940,4 @@ async fn proxy_websocket(
         futures_util::future::join(up_tx.close(), client_tx.close()),
     )
     .await;
-}
-
-#[cfg(test)]
-mod android_route_tests {
-    use super::*;
-
-    #[test]
-    fn android_routes_preserve_method_boundaries() {
-        assert!(matches_any(
-            allowed_paths(),
-            "/vendor/serve-emu/api/devices"
-        ));
-        assert!(matches_any(allowed_paths(), "/vendor/serve-emu/health"));
-        assert!(matches_any(
-            mutable_paths(),
-            "/vendor/serve-emu/api/stream-settings"
-        ));
-        assert!(matches_any(
-            mutable_paths(),
-            "/vendor/serve-emu/webrtc/offer"
-        ));
-        assert!(!matches_any(
-            allowed_paths(),
-            "/vendor/serve-emu/webrtc/offer"
-        ));
-        assert!(matches_any(allowed_ws_paths(), "/vendor/serve-emu/ws"));
-        assert!(!matches_any(
-            allowed_paths(),
-            "/vendor/serve-emu/api/unknown"
-        ));
-    }
 }

@@ -34,6 +34,8 @@ pub(super) enum Inbound {
     Close(CloseFrame),
 }
 
+const COMPRESSED_SECRET: &str = "frames with a secret must not be compressed";
+
 fn close(code: u16, reason: &'static str) -> Inbound {
     Inbound::Close(CloseFrame {
         code,
@@ -58,6 +60,13 @@ impl ConnTransport {
         }
     }
 
+    fn inbound_text(text: String, packed: bool) -> Inbound {
+        if packed && client_compression::refused_when_compressed(&text) {
+            return close(CLOSE_PROTOCOL_ERROR, COMPRESSED_SECRET);
+        }
+        Inbound::Text { text, ack: None }
+    }
+
     /// Takes one binary frame from the client, demultiplexing `Z1` (`client_ws.zstd/1`) and
     /// `GSB1` (SchemaBinary) by magic without collision.
     pub(super) fn inbound_binary(&mut self, bytes: &[u8]) -> Inbound {
@@ -75,12 +84,13 @@ impl ConnTransport {
             };
         }
         if bytes.starts_with(&client_compression::MAGIC) {
+            let packed = bytes.get(2) != Some(&client_compression::TAG_IDENTITY);
             return match client_compression::decode_binary_envelope(
                 bytes,
                 self.client_ws_zstd(),
                 limits::WS_MAX_CLIENT_MESSAGE_BYTES,
             ) {
-                Ok(text) => Inbound::Text { text, ack: None },
+                Ok(text) => Self::inbound_text(text, packed),
                 Err(err) => Self::map_client_zstd_error(err),
             };
         }
@@ -119,6 +129,12 @@ impl ConnTransport {
                 "acknowledgement on a stream without credit",
             ),
             FrameKind::Data(text) => {
+                let packed = bytes
+                    .get(5)
+                    .is_some_and(|flags| flags & frame::FLAG_ZSTD != 0);
+                if packed && client_compression::refused_when_compressed(&text) {
+                    return close(CLOSE_PROTOCOL_ERROR, COMPRESSED_SECRET);
+                }
                 let mut ack = None;
                 if frame.stream == StreamId::VtDelta {
                     match self.vt_in.on_frame(frame.seq, text.len()) {
@@ -144,6 +160,7 @@ impl ConnTransport {
     /// blocking pool after checking the 8-byte header synchronously.
     pub(super) async fn inbound_binary_off_runtime(&mut self, bytes: Vec<u8>) -> Inbound {
         if bytes.starts_with(&client_compression::MAGIC) {
+            let packed = bytes.get(2) != Some(&client_compression::TAG_IDENTITY);
             return match client_compression::decode_binary_envelope_off_runtime(
                 bytes,
                 self.client_ws_zstd(),
@@ -151,7 +168,7 @@ impl ConnTransport {
             )
             .await
             {
-                Ok(text) => Inbound::Text { text, ack: None },
+                Ok(text) => Self::inbound_text(text, packed),
                 Err(err) => Self::map_client_zstd_error(err),
             };
         }
@@ -313,6 +330,65 @@ mod tests {
         lying[16..20].copy_from_slice(&(bomb.len() as u32).to_be_bytes());
         lying.extend_from_slice(&bomb);
         assert_eq!(code(zstd.inbound_binary(&lying)), CLOSE_INVALID_PAYLOAD);
+    }
+
+    #[tokio::test]
+    async fn a_compressed_frame_with_a_secret_is_refused_and_a_plain_one_is_taken() {
+        use crate::ws::client_compression::{
+            MAGIC, SECRET_CLIENT_FRAME_TYPES, TAG_IDENTITY, TAG_ZSTD_RAW,
+        };
+        let z1 = |tag: u8, text: &str| {
+            let body = match tag {
+                TAG_IDENTITY => text.as_bytes().to_vec(),
+                _ => zstd::bulk::compress(text.as_bytes(), 3).unwrap(),
+            };
+            let mut bytes = MAGIC.to_vec();
+            bytes.extend([tag, 0]);
+            bytes.extend((text.len() as u32).to_be_bytes());
+            bytes.extend(body);
+            bytes
+        };
+        let mut z1_conn = ConnTransport::new(true);
+        z1_conn.negotiate(&json!({"type": "transport_negotiate", "offer": ["client_ws.zstd/1"]}));
+        assert!(z1_conn.client_ws_zstd().is_enabled());
+        let mut schema = granted(true);
+        let pad = "a".repeat(4096);
+        let compressed = |kind: &str| {
+            [
+                format!(r#"{{"type":"{kind}","pad":"{pad}"}}"#),
+                format!(r#"{{"pad":"{pad}","type":"{kind}"}}"#),
+            ]
+        };
+        for kind in SECRET_CLIENT_FRAME_TYPES {
+            for text in compressed(kind) {
+                let packed = z1(TAG_ZSTD_RAW, &text);
+                assert_eq!(code(z1_conn.inbound_binary(&packed)), CLOSE_PROTOCOL_ERROR);
+                let off_runtime = z1_conn.inbound_binary_off_runtime(packed).await;
+                assert_eq!(code(off_runtime), CLOSE_PROTOCOL_ERROR);
+                let frame = Frame::data(StreamId::Control, 0, text.as_str());
+                let packed = frame::encode(&frame, true).unwrap();
+                assert!(packed.len() < text.len(), "compressed");
+                assert_eq!(code(schema.inbound_binary(&packed)), CLOSE_PROTOCOL_ERROR);
+
+                let plain = z1(TAG_IDENTITY, &text);
+                assert!(matches!(
+                    z1_conn.inbound_binary(&plain),
+                    Inbound::Text { .. }
+                ));
+                let plain = frame::encode(&frame, false).unwrap();
+                assert!(matches!(
+                    schema.inbound_binary(&plain),
+                    Inbound::Text { .. }
+                ));
+            }
+        }
+        for text in compressed("list_threads") {
+            let packed = z1(TAG_ZSTD_RAW, &text);
+            assert!(matches!(
+                z1_conn.inbound_binary(&packed),
+                Inbound::Text { .. }
+            ));
+        }
     }
 
     #[test]

@@ -28,10 +28,16 @@ import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.devtools.LiveThreadsTerminalsStore
+import si.goat.mobile.features.devtools.TerminalMetadata
+import si.goat.mobile.features.devtools.TerminalSessionItem
+import si.goat.mobile.features.devtools.TerminalSnapshot
+import si.goat.mobile.features.devtools.TerminalStatus
 import si.goat.mobile.features.devtools.TerminalT1FfiHooks
 import si.goat.mobile.features.devtools.terminal.TerminalKey
 import si.goat.mobile.features.devtools.terminal.TerminalSubscriptionRoutes
 import si.goat.mobile.features.devtools.terminal.TerminalViewModel
+import si.goat.mobile.features.devtools.terminal.hasOpenTerminal
+import si.goat.mobile.features.devtools.terminal.remainingAfter
 import si.goat.mobile.features.devtools.terminal.terminalRawOutput
 
 /** Beta .25, lane A4: terminals of several computers, live view input, and artifacts. */
@@ -191,6 +197,124 @@ class Beta25TerminalLiveViewArtifactsTest {
         phone.output(STUDIO, STUDIO, "three\n")
         assertEquals(listOf("one", "two", "three"), studio.lines())
         assertEquals("one\ntwo\nthree\n", studio.emulatorText())
+    }
+
+    // ---- Beta .26, 2.3: closing exactly the terminal of the row ----
+
+    private fun Phone.closes() = bridge.sentRpcs.filter { it.method == "terminal_close" }
+    private fun Phone.rows() = checkNotNull(client.threadsTerminals).value.map { it.environmentId }.toSet()
+
+    @Test
+    fun aRelayedRowClosesOnItsOwnComputer() = phoneTest(STUDIO) { phone ->
+        phone.open(STUDIO)
+        phone.open(MINI)
+        assertEquals(setOf(STUDIO, MINI), phone.rows())
+        assertTrue(phone.client.closeTerminal(MINI, "thr-1", "t1") is CoreValueResult.Success)
+        val sent = phone.closes().single()
+        val params = JSONObject(sent.paramsJson)
+        assertEquals("it goes over the Studio", STUDIO, sent.environmentId)
+        assertEquals(MINI, params.getJSONObject("machine").getString("nodeId"))
+        assertEquals("thr-1" to "t1", params.getString("threadId") to params.getString("terminalId"))
+        assertEquals("the Studio's own t1 stays", setOf(STUDIO), phone.rows())
+    }
+
+    @Test
+    fun aDirectCloseSaysTheThreadToo() = phoneTest(STUDIO, LAPTOP) { phone ->
+        phone.open(LAPTOP)
+        assertTrue(phone.client.closeTerminal(LAPTOP, "$LAPTOP::thr-1", "t1") is CoreValueResult.Success)
+        val sent = phone.closes().single()
+        val params = JSONObject(sent.paramsJson)
+        assertEquals(LAPTOP, sent.environmentId)
+        assertEquals("thr-1", params.getString("threadId"))
+        assertFalse(params.has("machine"))
+    }
+
+    @Test
+    fun anUnresolvedCloseIsNeverSentToAnotherComputer() = phoneTest(STUDIO) { phone ->
+        phone.open(STUDIO)
+        for ((computer, thread) in listOf("ghost" to "thr-1", "" to "thr-1", STUDIO to "")) {
+            assertTrue("$computer/$thread", phone.client.closeTerminal(computer, thread, "t1") is CoreValueResult.Failure)
+        }
+        assertTrue(phone.client.closeTerminalSession("unknown") is CoreValueResult.Failure)
+        assertTrue(phone.closes().isEmpty())
+        assertEquals(setOf(STUDIO), phone.rows())
+    }
+
+    @Test
+    fun lateFramesDoNotBringAClosedTerminalBack() = phoneTest(STUDIO) { phone ->
+        phone.open(STUDIO)
+        val sub = phone.subscription(STUDIO, STUDIO)
+        assertNotNull(phone.client.runtime.frames.terminalState.getSession(TerminalKey(STUDIO, "t1").address))
+        phone.client.closeTerminal(STUDIO, "thr-1", "t1")
+        assertTrue(phone.rows().isEmpty())
+        fun late(type: String) = JSONObject().put("type", type).put("subId", sub).put("terminalId", "t1").put("threadId", "thr-1")
+        phone.frame(STUDIO, late("terminal_output").put("data", "late\n").put("cursor", cursor(9L)))
+        phone.frame(STUDIO, late("terminal_status").put("status", "running").put("live", true))
+        phone.frame(STUDIO, late("terminal_exited").put("exitCode", 0))
+        phone.frame(STUDIO, late("terminal_status").put("status", "exited").put("live", false))
+        assertTrue(phone.rows().isEmpty())
+        assertNull(phone.client.runtime.frames.terminalState.getSession(TerminalKey(STUDIO, "t1").address))
+    }
+
+    @Test
+    fun onlyAListAskedForAfterTheCloseCanShowTheNumberAgain() = phoneTest(STUDIO) { phone ->
+        phone.open(STUDIO)
+        val row = checkNotNull(phone.client.runtime.frames.terminalState.getSession(TerminalKey(STUDIO, "t1").address))
+        val store = LiveThreadsTerminalsStore(phone.client.runtime)
+        val closures = phone.client.runtime.frames.terminalState.closures
+        val before = closures.now()
+        phone.client.closeTerminal(STUDIO, "thr-1", "t1")
+        store.recordListedForThread(STUDIO, "thr-1", listOf(row), askedAt = before)
+        assertTrue(store.threadsTerminals.value.isEmpty())
+        // The host gives a free number away again.
+        store.recordListedForThread(STUDIO, "thr-1", listOf(row), askedAt = closures.now())
+        assertEquals(listOf("t1"), store.threadsTerminals.value.map { it.sessionId })
+    }
+
+    @Test
+    fun aListAskedForAfterACloseNeverSharesAnOlderAnswer() {
+        assertFalse(si.goat.mobile.core.rpc.LiveGoatCoreClientRpc.isSingleFlightReadMethod("terminal_list", "terminal_list"))
+    }
+
+    @Test
+    fun aRefusedCloseKeepsTheRowAndOneAlreadyGoneIsClosed() = phoneTest(STUDIO) { phone ->
+        phone.open(STUDIO)
+        val usual = checkNotNull(phone.bridge.rpcResponder)
+        var listed = true
+        phone.bridge.rpcResponder = { rpc ->
+            when (rpc.method) {
+                "terminal_close" -> false to "not_allowed"
+                "terminal_list" -> true to JSONObject().put("terminals", JSONArray().apply { if (listed) put(JSONObject().put("terminalId", "t1").put("threadId", "thr-1").put("status", "running")) }).toString()
+                else -> usual(rpc)
+            }
+        }
+        assertTrue(phone.client.closeTerminal(STUDIO, "thr-1", "t1") is CoreValueResult.Failure)
+        assertEquals("it still runs", setOf(STUDIO), phone.rows())
+        listed = false
+        assertTrue(phone.client.closeTerminal(STUDIO, "thr-1", "t1") is CoreValueResult.Success)
+        assertTrue(phone.rows().isEmpty())
+    }
+
+    @Test
+    fun afterACloseOnlyTerminalsOfThisScreenStay() {
+        fun item(id: String, computer: String) = TerminalSessionItem(id, computer, "thr", "/w", TerminalStatus.RUNNING, metadata = TerminalMetadata("Shell", 0, 10))
+        val answer = TerminalSnapshot(1L, "t9", sessions = listOf(item("t9", STUDIO), item("t2", LAPTOP), item("t2", STUDIO)))
+        val left = answer.remainingAfter("t1", shown = listOf(item("t1", STUDIO), item("t2", STUDIO)))
+        assertEquals("t9 belongs to another thread, and the laptop has its own t2", listOf(STUDIO to "t2"), left.sessions.map { it.environmentId to it.sessionId })
+        assertEquals("t2", left.activeSessionId)
+        assertFalse(answer.remainingAfter("t1", shown = listOf(item("t1", STUDIO))).hasOpenTerminal)
+    }
+
+    @Test
+    fun theScreenLeavesWithItsLastTerminal() = phoneTest(STUDIO) { phone ->
+        val screen = phone.open(STUDIO)
+        screen.requestKillActiveSession()
+        assertEquals("a running one asks first", "t1", screen.uiState.value.pendingKillSessionId)
+        assertTrue(phone.closes().isEmpty())
+        screen.confirmKillSession()
+        phone.settle()
+        assertEquals(1, phone.closes().size)
+        assertTrue(screen.uiState.value.exitNavigationPending)
     }
 
     // ---- A phone, its paired computers, and two behind the Studio ----

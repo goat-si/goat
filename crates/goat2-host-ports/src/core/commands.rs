@@ -257,6 +257,7 @@ pub fn execute_part(frame: &Command) -> u8 {
         Command::ClientSettingsUpdate { .. }
         | Command::RemoveMcpServer { .. }
         | Command::PatchMcpServer { .. }
+        | Command::PatchProviderAccounts { .. }
         | Command::RescanGlobalSkills { .. }
         | Command::UpdateSettings { .. }
         | Command::UpsertMcpServer { .. } => 9,
@@ -307,6 +308,8 @@ pub fn execute_part(frame: &Command) -> u8 {
         | Command::SubscribeHostStatus { .. }
         | Command::SubscribeMemory { .. }
         | Command::AnswerSecretRequest { .. }
+        | Command::OpenSecretIntake { .. }
+        | Command::AnswerSecretEnvelope { .. }
         | Command::ListSecrets { .. }
         | Command::CreateSecret { .. }
         | Command::RotateSecret { .. }

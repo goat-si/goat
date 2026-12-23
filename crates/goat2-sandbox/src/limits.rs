@@ -234,6 +234,13 @@ pub fn close_extra_fds(keep_fd: Option<i32>) -> Result<(), SandboxError> {
 /// file descriptor `fd >= 3`, closing `fd` unconditionally before returning.
 #[cfg(unix)]
 pub fn read_policy_from_fd(fd: i32) -> Result<SandboxPolicy, SandboxError> {
+    SandboxPolicy::from_json_slice(&read_policy_bytes_from_fd(fd)?)
+}
+
+/// Read at most one byte more than [`MAX_POLICY_BYTES`] from an inherited file descriptor `fd >= 3`,
+/// closing `fd` unconditionally before returning. The parser refuses the oversized result.
+#[cfg(unix)]
+pub fn read_policy_bytes_from_fd(fd: i32) -> Result<Vec<u8>, SandboxError> {
     if fd < 3 {
         return Err(SandboxError::InvalidPolicyFd(fd));
     }
@@ -293,7 +300,7 @@ pub fn read_policy_from_fd(fd: i32) -> Result<SandboxPolicy, SandboxError> {
     // Close the policy descriptor immediately before validation/further setup.
     drop(file);
 
-    SandboxPolicy::from_json_slice(&buf)
+    Ok(buf)
 }
 
 /// The policy in a descriptor that can only be mapped (a macOS POSIX shared-memory object): its

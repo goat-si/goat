@@ -1,8 +1,8 @@
 //! Account settings and account health (docs/design/devlog/2026-12-22-multi-account-detection-core.md): no
 //! bytes at their defaults, person-made values survive the settings file, and a newer build's values read.
 use goat2_contracts::{
-    AccountHealthStatus, ClientFrame, HostSettings, HostSettingsFile, ProviderAccountHealth,
-    RunningSessionSwitchPolicy,
+    AccountHealthStatus, ClientFrame, HostFrame, HostSettings, HostSettingsFile,
+    ProviderAccountHealth, RunningSessionSwitchPolicy,
 };
 use serde_json::{Value, json};
 
@@ -132,4 +132,51 @@ fn health_of_a_newer_build_still_reads() {
         serde_json::to_value(open).unwrap(),
         json!({"status": "open"})
     );
+}
+
+#[test]
+fn an_account_edit_is_a_closed_frame_that_names_one_change() {
+    let frame = |edit: Value| {
+        serde_json::from_value::<ClientFrame>(json!({
+            "type": "patch_provider_accounts", "reqId": "r", "clientRequestId": "c",
+            "driver": "codex", "edit": edit,
+        }))
+    };
+    for edit in [
+        json!({"kind": "set_default", "instanceId": "codex_work"}),
+        json!({"kind": "set_paused", "instanceId": "codex_work", "paused": false}),
+        json!({"kind": "set_order", "instanceIds": []}),
+        json!({"kind": "set_display_name", "instanceId": "codex_work", "displayName": ""}),
+    ] {
+        let read = frame(edit.clone()).unwrap();
+        assert_eq!(read.client_request_id(), Some("c"));
+        assert_eq!(serde_json::to_value(read).unwrap()["edit"], edit);
+    }
+    for edit in [
+        json!({"kind": "set_paused", "instanceId": "codex_work"}),
+        json!({"kind": "set_default", "instanceId": "codex_work", "paused": true}),
+        json!({"kind": "set_display_name", "instanceId": "codex_work", "displayName": null}),
+        json!({"kind": "sign_out", "instanceId": "codex_work"}),
+    ] {
+        assert!(frame(edit.clone()).is_err(), "{edit}");
+    }
+}
+
+#[test]
+fn host_status_leaves_the_account_settings_flag_out_when_it_is_false() {
+    let older = include_str!("fixtures/host_frame/host_status.json");
+    let mut frame: HostFrame = serde_json::from_str(older).unwrap();
+    let sent = serde_json::to_value(&frame).unwrap();
+    assert!(sent.get("multiAccountSettings").is_none());
+    let HostFrame::HostStatus {
+        multi_account_settings,
+        ..
+    } = &mut frame
+    else {
+        panic!("host_status");
+    };
+    assert!(!*multi_account_settings, "absent means an older host");
+    *multi_account_settings = true;
+    let sent = serde_json::to_value(&frame).unwrap();
+    assert_eq!(sent["multiAccountSettings"], true);
 }

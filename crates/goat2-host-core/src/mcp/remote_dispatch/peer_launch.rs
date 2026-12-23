@@ -18,6 +18,7 @@ pub(super) async fn handle_remote_launch(
     scratch: Option<bool>,
     model_selection: Option<ModelSelection>,
     fallback_model_selection: Option<ModelSelection>,
+    account_selector: Option<goat2_contracts::AccountSelector>,
     runtime_mode: Option<RuntimeMode>,
     interaction_mode: Option<goat2_contracts::ProviderInteractionMode>,
     workspace_strategy: Option<WorkspaceStrategy>,
@@ -128,6 +129,10 @@ pub(super) async fn handle_remote_launch(
     // launches without a kind (and of older origins) keep matching.
     let fingerprint = match incoming_bot_work_kind {
         Some(kind) => format!("{fingerprint}|botWorkKind={}", json!(kind)),
+        None => fingerprint,
+    };
+    let fingerprint = match &account_selector {
+        Some(selector) => format!("{fingerprint}|accountSelector={}", json!(selector)),
         None => fingerprint,
     };
     // Likewise a key reused with another launch provenance is a mismatch (added only when set).
@@ -273,6 +278,7 @@ pub(super) async fn handle_remote_launch(
                     scratch,
                     model_selection,
                     fallback_model_selection,
+                    account_selector,
                     runtime_mode,
                     interaction_mode,
                     workspace_strategy,
@@ -340,6 +346,7 @@ pub(super) async fn handle_remote_launch(
         scratch,
         model_selection,
         fallback_model_selection,
+        account_selector,
         runtime_mode,
         interaction_mode,
         workspace_strategy,
@@ -405,6 +412,7 @@ pub(super) async fn execute_remote_launch(
     scratch: Option<bool>,
     model_selection: Option<ModelSelection>,
     fallback_model_selection: Option<ModelSelection>,
+    account_selector: Option<goat2_contracts::AccountSelector>,
     runtime_mode: Option<RuntimeMode>,
     interaction_mode: Option<goat2_contracts::ProviderInteractionMode>,
     workspace_strategy: Option<WorkspaceStrategy>,
@@ -492,13 +500,44 @@ pub(super) async fn execute_remote_launch(
     }
     let defaulted_cwd = resolved_cwd.is_none();
     let resolved_cwd = resolved_cwd.unwrap_or_else(|| host.inner.opts.default_cwd.clone());
-    let selection = model_selection
-        .or_else(|| fallback_model_selection.map(|s| s.without_persistence()))
-        .unwrap_or_else(|| ModelSelection {
-            instance_id: goat2_contracts::ProviderInstanceId::new("codex"),
-            model: "default".to_owned(),
-            options: None,
-        });
+    // A keyed launch has a thread id of its key: a retry after a crash or a refused first input finds that thread
+    // and finishes it (PR 2 review), on the account the thread already has.
+    let launch_id = dedupe_key.map(|key| {
+        let digest: String = Sha256::digest(format!("remote-launch\n{key}").as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        ThreadId::new(format!("thr_{}", &digest[..32]))
+    });
+    let started = launch_id
+        .as_ref()
+        .and_then(|id| host.inner.store.card(id))
+        .map(|card| card.engine.model_selection);
+    let selection = match started {
+        Some(selection) => selection,
+        None => {
+            // Without a selector only a selection the sender names is a named account: an older sender's fallback is
+            // what its thread would have inherited.
+            let start = StartAccount {
+                named: account_selector.is_none() && model_selection.is_some(),
+                selection: model_selection
+                    .or_else(|| fallback_model_selection.map(|s| s.without_persistence()))
+                    .unwrap_or_else(|| ModelSelection {
+                        instance_id: goat2_contracts::ProviderInstanceId::new("codex"),
+                        model: "default".to_owned(),
+                        options: None,
+                    }),
+                selector: account_selector,
+            };
+            accounts_ready(host, &start).await;
+            let runs = message.as_deref().is_some_and(|m| !m.trim().is_empty())
+                || !files.attachments.is_empty();
+            match resolve_start(&host.inner.providers, start, runs) {
+                Ok(selection) => selection,
+                Err(refused) => return refused,
+            }
+        }
+    };
     if let Some(why) = unoffered_model(host.inner.providers.current().as_deref(), &selection) {
         return SurfaceResult::err(ErrorCode::Unavailable, "model_unavailable", why, false);
     }
@@ -586,15 +625,6 @@ pub(super) async fn execute_remote_launch(
     });
 
     let workspace_root = goat2_host_worktree::home_path::expand_home_path(&resolved_cwd);
-    // A keyed launch has a thread id of its key and a reservation on disk before anything is made:
-    // a retry after a crash or a refused first input finds that thread and finishes it (PR 2 review).
-    let launch_id = dedupe_key.map(|key| {
-        let digest: String = Sha256::digest(format!("remote-launch\n{key}").as_bytes())
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
-        ThreadId::new(format!("thr_{}", &digest[..32]))
-    });
     if wants_worktree
         && !has_managed_repo
         && launch_id

@@ -504,6 +504,11 @@ extension ThreadDetailViewModel {
     /// Deletes app-owned staged attachment copies (explicitly tracked in `ownedStagedFileURLsByID` OR
     /// verified as direct regular non-symlink files inside the exact canonical app staging root).
     func deleteOwnedStagedFiles(for attachments: [ComposerAttachmentItem]) {
+        enqueueBackgroundUnlink(takeOwnedStagedFiles(for: attachments))
+    }
+
+    /// Names the app-owned copies of these attachments and stops tracking them.
+    func takeOwnedStagedFiles(for attachments: [ComposerAttachmentItem]) -> [URL] {
         var urlsToDelete: [URL] = []
         var seenPaths: Set<String> = []
         for attachment in attachments {
@@ -521,7 +526,7 @@ extension ThreadDetailViewModel {
                 }
             }
         }
-        enqueueBackgroundUnlink(urlsToDelete)
+        return urlsToDelete
     }
 
     func enqueueBackgroundUnlink(_ urls: [URL]) {

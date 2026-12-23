@@ -6,6 +6,7 @@
 
 use async_trait::async_trait;
 
+use super::android_tools::{AndroidTools, SystemAndroidTools};
 use super::local_host::{LocalDeviceHost, LocalHostReady};
 use super::toolchain::{DeviceToolKind, ensure_device_hub, platform_availability};
 use super::{
@@ -31,6 +32,10 @@ pub trait DeviceHost: Send + Sync + 'static {
     async fn stop_hub(&self);
     async fn shutdown(&self);
     async fn install_tool(&self, tool: DeviceToolKind) -> Result<(), DeviceError>;
+    /// The Android tools GOAT reads next to the hub's own device list.
+    fn android_tools(&self) -> &dyn AndroidTools {
+        &SystemAndroidTools
+    }
     /// Boot `device` through the hub at `origin`; returns the running id (an emulator's serial). `listed` is the
     /// device list the boot was decided on (running emulators hold their console ports).
     async fn boot_device(

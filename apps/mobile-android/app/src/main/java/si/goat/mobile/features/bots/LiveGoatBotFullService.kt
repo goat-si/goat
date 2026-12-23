@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.withIndex
 import org.json.JSONObject
 import si.goat.mobile.features.bots.LiveGoatBotFullSupport.withRoute
+import si.goat.mobile.features.bots.chat.GoatBotSendContext
 import si.goat.mobile.features.bots.chat.BotRoutineContext
 import si.goat.mobile.features.bots.chat.GoatBotApprovalRequest
 import si.goat.mobile.features.bots.chat.GoatBotAvailability
@@ -412,6 +413,7 @@ internal class LiveGoatBotFullService(
             memoryNotes = cachedNotes,
             attachmentsSupported = rawTid != null && (hasDirectHub || (!route.isRemoteHub && transport != null && uploader != null)),
             canResetSession = rawTid != null && canRelay,
+            addressesBots = !route.isRemoteHub,
             canResetBotMemory = canRelay,
             activeRunId = activeRunId,
             availableModels = availableModels,
@@ -444,15 +446,22 @@ internal class LiveGoatBotFullService(
     override suspend fun sendMessage(text: String): M4CResult<GoatBotFullSnapshot> =
         sendMessageInternal(text = text, attachments = emptyList())
 
-    override suspend fun uploadAttachments(attachments: List<GoatBotDraftAttachment>): M4CResult<List<GoatBotDraftAttachment>> {
+    override suspend fun uploadAttachments(attachments: List<GoatBotDraftAttachment>) = uploadInternal(attachments, null)
+
+    override suspend fun uploadAttachments(attachments: List<GoatBotDraftAttachment>, context: GoatBotSendContext) = uploadInternal(attachments, context)
+
+    private suspend fun uploadInternal(attachments: List<GoatBotDraftAttachment>, context: GoatBotSendContext?): M4CResult<List<GoatBotDraftAttachment>> {
         val route = resolveRoute()
         val rawTid = activeRawThreadId(route, resolveProfile(route, refreshRemote = false))
-        return LiveGoatBotSendAndProactive.uploadAttachments(attachments, route, rawTid, runtime, uploader, uploadedAttachments)
+        return LiveGoatBotSendAndProactive.uploadAttachments(attachments, route, rawTid, runtime, uploader, uploadedAttachments, context)
     }
 
     override suspend fun sendMessageWithAttachments(text: String, attachments: List<GoatBotDraftAttachment>) = sendMessageInternal(text, attachments)
 
-    private suspend fun sendMessageInternal(text: String, attachments: List<GoatBotDraftAttachment>): M4CResult<GoatBotFullSnapshot> {
+    override suspend fun sendMessageWithContext(text: String, attachments: List<GoatBotDraftAttachment>, context: GoatBotSendContext) =
+        sendMessageInternal(text, attachments, context)
+
+    private suspend fun sendMessageInternal(text: String, attachments: List<GoatBotDraftAttachment>, context: GoatBotSendContext? = null): M4CResult<GoatBotFullSnapshot> {
         val route = resolveRoute()
         val profile = resolveProfile(route, refreshRemote = route.isRemoteHub && cachedRemoteProfile(route) == null)
         return LiveGoatBotSendAndProactive.sendMessage(
@@ -461,6 +470,7 @@ internal class LiveGoatBotFullService(
             runtime = runtime, uploadedAttachments = uploadedAttachments,
             optimisticMessages = optimisticMessages, freshCid = ::freshCid,
             buildResult = { buildSnapshot(route, profile) },
+            context = context,
         )
     }
 
