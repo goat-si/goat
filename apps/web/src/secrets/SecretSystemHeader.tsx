@@ -45,7 +45,8 @@ export function SecretSystemHeader({
       data-secret-system-header=""
       data-secret-route={badge.tier}
       aria-label={t("secret.header.aria")}
-      className="flex min-w-0 flex-col gap-1 border-b-[length:var(--hairline-width,1px)] border-(--border-subtle) pb-2.5 text-xs text-muted-foreground"
+      className="flex min-w-0 flex-col gap-1 border-b border-(--border-subtle) pb-2.5 text-xs text-muted-foreground"
+      style={{ borderBottomWidth: "var(--hairline-width, 1px)" }}
     >
       <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
         <span data-secret-machine="" className="min-w-0 truncate font-medium text-foreground">

@@ -49,6 +49,8 @@ import si.goat.mobile.features.bots.readableBotAccent
 import si.goat.mobile.features.bots.BotRosterEntry
 import si.goat.mobile.features.bots.BotCreationProfile
 import si.goat.mobile.features.bots.GoatBotRosterClient
+import si.goat.mobile.features.bots.face.BotFacePlace
+import si.goat.mobile.features.bots.face.BotFaceState
 
 /** RN features/goat-bot/MobileBotProfileSheet.tsx:210-292, 323-436, 576-607. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -104,7 +106,7 @@ internal fun BotsNewBotSheet(initialName: String, machineName: String, busy: Boo
             Text(stringResource(R.string.bot_roster_avatar), Modifier.padding(top = 12.dp))
             val colors = GoatTheme.colors
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                BotRosterAvatar(BotRosterEntry("preview", name, avatar = avatar, avatarColor = color, avatarImageUrl = imageUrl, avatarCrop = crop), 80.dp, false, false, service, environmentId)
+                BotRosterAvatar(BotRosterEntry("preview", name, avatar = avatar, avatarColor = color, avatarImageUrl = imageUrl, avatarCrop = crop), 80.dp, false, false, service, environmentId, BotFacePlace.PREVIEW)
             }
             if (service != null && environmentId != null) {
                 BotsAvatarTabs(service.botCreationCapabilities(environmentId), avatarTab, !effectiveBusy) { avatarTab = it }
@@ -118,7 +120,7 @@ internal fun BotsNewBotSheet(initialName: String, machineName: String, busy: Boo
                     shapes.forEach { shape ->
                         val label = stringResource(botShapeLabel(shape))
                         GoatFaceChoice(label, imageUrl == null && avatar == shape, !effectiveBusy, onClick = { avatar = shape; imageUrl = null }) {
-                            BotAvatar(botAvatarArt(shape, color?.let { readableBotAccent(Color(android.graphics.Color.parseColor(it)), colors) } ?: colors.foreground, colors.screen), 40.dp, false)
+                            BotDrawnFace(shape, color?.let { readableBotAccent(Color(android.graphics.Color.parseColor(it)), colors) }, 40.dp, shape, BotFaceState.IDLE, BotFacePlace.STILL)
                         }
                     }
                 }

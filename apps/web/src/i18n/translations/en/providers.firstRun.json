@@ -1,0 +1,8 @@
+{
+  "providers.firstRun.addAll": "Add all {count}",
+  "providers.firstRun.browse": "Browse all providers",
+  "providers.firstRun.introFound": "A provider is a coding agent GOAT runs for you, like Codex or Claude. We found these on this {machineNoun}.",
+  "providers.firstRun.introNone": "A provider is a coding agent GOAT runs for you, like Codex or Claude. We didn’t find one on this {machineNoun} yet.",
+  "providers.firstRun.introUnchecked": "A provider is a coding agent GOAT runs for you, like Codex or Claude. GOAT checks whether one is installed when you add it.",
+  "providers.firstRun.title": "No providers yet"
+}

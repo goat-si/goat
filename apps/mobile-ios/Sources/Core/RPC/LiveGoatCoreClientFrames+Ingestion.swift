@@ -412,7 +412,7 @@ extension LiveGoatCoreClientFrames {
                     projectID: entry.metadata.projectID, workspaceRoot: entry.metadata.workspaceRoot ?? joinedRoot,
                     currentBranch: entry.metadata.currentBranch, sideChatOfThreadID: entry.metadata.sideChatOfThreadID,
                     latestAnswerExcerpt: entry.metadata.latestAnswerExcerpt, activeRunStartedAt: entry.metadata.activeRunStartedAt,
-                    engine: entry.metadata.engine
+                    engine: entry.metadata.engine, face: entry.metadata.face, workerOf: entry.metadata.workerOf
                 )
                 envCards[key] = CardEntry(
                     summary: updated, updatedMs: entry.updatedMs, appliedSeq: entry.appliedSeq, activeRunID: entry.activeRunID,

@@ -1,0 +1,14 @@
+{
+  "providers.sidebar.addCustomProvider": "Добавить своего провайдера",
+  "providers.sidebar.addPill": "+ Добавить",
+  "providers.sidebar.addQuery": "Добавить «{query}»",
+  "providers.sidebar.availableToAdd": "Можно добавить",
+  "providers.sidebar.checkAll": "Проверить всех провайдеров ещё раз",
+  "providers.sidebar.checkFailed": "Проверка не удалась",
+  "providers.sidebar.checkedAgo": "Проверено {ago}",
+  "providers.sidebar.clearSearch": "Очистить поиск",
+  "providers.sidebar.customProvider": "Свой провайдер",
+  "providers.sidebar.noMatch": "Подходящих провайдеров нет.",
+  "providers.sidebar.search": "Поиск провайдеров",
+  "providers.sidebar.title": "Провайдеры"
+}

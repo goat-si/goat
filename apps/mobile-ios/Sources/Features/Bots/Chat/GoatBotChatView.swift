@@ -389,14 +389,7 @@ public struct GoatBotChatView: View {
                         olderHistoryHeader(proxy: proxy)
                     }
                     if viewModel.rows.isEmpty, viewModel.loadPhase == .loaded, let bot = viewModel.bot {
-                        GoatBotEmptyChatView(
-                            botName: bot.name,
-                            isConnected: bot.isConnected,
-                            isMember: !bot.isMain,
-                            canSend: viewModel.chatCanSend
-                        ) { draft in
-                            viewModel.applyStarterDraft(draft)
-                        }
+                        GoatBotEmptyChatView(viewModel: viewModel, bot: bot)
                     } else {
                         GoatBotChatFeedRows(
                             viewModel: viewModel,

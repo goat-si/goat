@@ -12,7 +12,7 @@ import { commandKeepingUncertainKey } from "../host/uncertainWrites.ts";
 import { resolveModelShortName } from "@goat2/client/model-short-name";
 import { modelSelectionsEqual } from "./modelTraits.ts";
 import { useProviderEntries, useProvidersMachine } from "./context.tsx";
-import { iconOf, title } from "./view.ts";
+import { iconOf, title, titleParts } from "./view.ts";
 import type { ServerProviderEntry, ServerProviderModel } from "./wire.ts";
 import type { MachineRef } from "@goat2/contracts-rs";
 import { findCatalogModel, type Selection } from "./defaultSelection.ts";
@@ -28,6 +28,8 @@ import { HintTooltip } from "../HintTooltip.tsx";
 import { cycleSpeed, persisted, resolveEffortTrack, resolveSpeed } from "./effortModel.ts";
 import { ComposerEffortPopover } from "./ComposerEffortPopover.tsx";
 import { ModelPicker } from "./deferredModelPicker.ts";
+import { accountIndexOf } from "./accounts.ts";
+import { useDefaultAccounts } from "./accountView.ts";
 import { StatusDot, needsYou } from "./modelPickerStatus.tsx";
 import { InfinityGlyph, SpeedGlyph } from "./composerGlyphs.tsx";
 
@@ -142,7 +144,12 @@ function effortLabel(selection: Selection, m: ServerProviderModel | undefined): 
 
 const EMPTY_SELECTION: Selection = { instanceId: "", model: "" };
 
-export function ModelChip({ selection: selected, onChange, onSwitchNow = null, label, disabled, error, applying, handoffReady = false, switchingStopsTurn = false, scopeKey = null, locked = null, variant = "composer", popupAlign, openRequestNonce, entriesOverride, machine, onOpenProviders, lockedReason = null, persistence }: {
+export function ModelChip({ selection: selected, onChange, onSwitchNow = null, label, disabled, error, applying, handoffReady = false, switchingStopsTurn = false, scopeKey = null, locked = null, variant = "composer", popupAlign, openRequestNonce, entriesOverride, machine, onOpenProviders, lockedReason = null, persistence, accountScope = "here", deferRequest = null }: {
+  /** A switch asked for outside the picker while a turn runs (the rate-limit bar): it waits here for the next turn, once per
+   * object. */
+  deferRequest?: Selection | null;
+  /** "thread": the picker says an account other than the default applies to this thread only. */
+  accountScope?: "thread" | "here";
   persistence?: PersistenceChoice | undefined;
   /** The machine `entriesOverride` came from: a provider that needs a step is set up there. Without it, the machine of the
    * page's provider context (RemoteProvidersScope, ScopedProviderEntries), which is none for this machine. */
@@ -212,6 +219,11 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
       onChange(next);
     }
   }, [scopeKey, switchingStopsTurn, deferredSelection, onChange, disabled]);
+  const [seenDefer, setSeenDefer] = useState(deferRequest);
+  if (deferRequest !== seenDefer) {
+    setSeenDefer(deferRequest);
+    if (deferRequest && !off) setDeferredSelection(deferRequest);
+  }
   // A deferred provider switch is dropped once the chip turns off or the selection already shows that provider.
   if (deferredSelection && (off || selection.instanceId === deferredSelection.instanceId)) setDeferredSelection(null);
   const handlePick = (next: Selection) => {
@@ -282,6 +294,9 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
   const deferredShort = deferredSelection
     ? (deferredModel ? resolveModelShortName(deferredModel, deferredEntry?.driver) ?? deferredModel.name : deferredSelection.model)
     : null;
+  // Another account of the same provider often runs the same model, so the waiting switch names the account too.
+  const deferredAccount = deferredEntry && entry && deferredEntry.driver === entry.driver && deferredEntry.driver !== "acpRegistry" ? titleParts(deferredEntry).account : null;
+  const deferredName = [deferredShort, deferredAccount].filter(Boolean).join(" \u00b7 ");
   const effort = effortLabel(selection, model);
   const speed = resolveSpeed(selection, model);
   const tierChoice = speed && speed.index > 0 ? speed.choices[speed.index] : undefined;
@@ -292,9 +307,14 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
     : "var(--goat2-surface, #FFFFFF)";
   const logoSize = composer ? 13 : 16;
   const chipNeed = needsYou(entry);
+  // The default account keeps the plain mark; another one carries its number, and its name joins the hint and the label.
+  const owner = machine === undefined ? contextMachine : machine;
+  const accountView = useDefaultAccounts({ elsewhere: entriesOverride !== undefined || owner !== null, machine: owner });
+  const accountIndex = accountIndexOf(entries, selection.instanceId, accountView);
+  const otherAccount = accountIndex !== undefined && accountIndex > 1 && entry ? titleParts(entry).account ?? t("providers.detail.accountN", { count: accountIndex }) : null;
   const logo = (
     <span data-model-chip-logo="" style={{ alignItems: "center", display: "flex", flexShrink: 0, height: logoSize, justifyContent: "center", position: "relative", width: logoSize }}>
-      <Logo icon={entry ? iconOf(entry) : { driver }} size={logoSize} />
+      <Logo icon={entry ? iconOf(entry) : { driver }} size={logoSize} accountIndex={accountIndex} />
       {chipNeed ? <StatusDot ring={bg} need={chipNeed} /> : null}
     </span>
   );
@@ -334,10 +354,10 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
         </HintTooltip>
       ) : null}
       <HintTooltip label={lockedReason ?? undefined} describe>
-        <button type="button" data-model-chip-trigger="" aria-label={t("providers.modelChip.triggerAria", { label, model: selected ? selection.model : shown })} aria-haspopup="dialog" aria-expanded={open} disabled={off}
+        <button type="button" data-model-chip-trigger="" aria-label={t("providers.modelChip.triggerAria", { label, model: selected ? [selection.model, otherAccount].filter(Boolean).join(" \u00b7 ") : shown })} aria-haspopup="dialog" aria-expanded={open} disabled={off}
           onClick={() => { setEffortOpen(false); setOpen((o) => !o); }} style={{ all: "unset", cursor: off ? "default" : "pointer", opacity: off ? 0.6 : 1, display: "flex", ...shrinkBox }}>
           <span data-model-chip-frame="" style={{ ...frame, ...shrinkBox }}>
-            {selected ? logo : null}<HintTooltip label={lockedReason ? undefined : shown}><span data-model-chip-label="" style={nameStyle}>{shown}</span></HintTooltip>
+            {selected ? logo : null}<HintTooltip label={lockedReason ? undefined : composer && otherAccount ? shown + " \u00b7 " + otherAccount : shown}><span data-model-chip-label="" style={nameStyle}>{shown}</span></HintTooltip>
             {!composer && tierChoice ? <HintTooltip label={lockedReason ? undefined : tierChoice.label}><span data-model-chip-speed={tierChoice.key} style={{ color: INK, display: "flex", flexShrink: 0 }}><SpeedGlyph level={tierChoice.level} size={12} /></span></HintTooltip> : null}
           </span>
         </button>
@@ -386,13 +406,13 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
             data-deferred-switch-notice=""
             style={{ ...text(12, MUTED), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
           >
-            {t("modelChip.deferred.notice", { model: deferredShort })}
+            {t("modelChip.deferred.notice", { model: deferredName })}
           </span>
           <span aria-hidden="true" style={text(12, FAINT)}>·</span>
           <button
             type="button"
             data-deferred-switch-now=""
-            aria-label={t("modelChip.deferred.switchNowAria", { model: deferredShort })}
+            aria-label={t("modelChip.deferred.switchNowAria", { model: deferredName })}
             onClick={handleSwitchNow}
             style={{
               all: "unset",
@@ -409,7 +429,7 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
           <button
             type="button"
             data-deferred-cancel=""
-            aria-label={t("modelChip.deferred.cancelAria", { model: deferredShort })}
+            aria-label={t("modelChip.deferred.cancelAria", { model: deferredName })}
             onClick={handleCancelDeferred}
             style={{
               all: "unset",
@@ -436,10 +456,11 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
         <AnchoredPopup anchor={ref} popupRef={popupRef} placement={placement} zIndex={30} data-model-chip-popup="">
           <ModelPicker
             persistence={deferredSelection ? undefined : persistenceChoice}
+            accountScope={accountScope}
             entries={entries}
             loaded={listed !== null}
             remote={entriesOverride !== undefined}
-            machine={machine === undefined ? contextMachine : machine}
+            machine={owner}
             onOpenProviders={onOpenProviders}
             selection={deferredSelection ?? selection}
             activeSelection={selection}

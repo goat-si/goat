@@ -74,8 +74,11 @@ keychain in a signed app, a real downgrade and upgrade with two released builds.
 1. The sandbox credential lists do not name `secret-files` yet, so a sandbox that may read the data or home folder can read
    delivered files for up to an hour. The change is on SV-2's branch, and SV-1 must not be released without it.
 2. A retired master key whose deletion failed stays in the keyring, with nothing naming it.
-3. A lost `managed-secrets.json` that is made again leaves older values unnamed, and a key rotation would delete them. Nothing
-   calls `rotate_master_key` yet. Fix this before something does.
+3. Values that `managed-secrets.json` does not list are never deleted by a key rotation (fixed in SV-8).
+   `rotate_master_key` refuses with `unlisted_values` before it changes a file or a key. If the list is lost while a rotation
+   is already pending, that rotation stays pending with both keys until the list is back, so every open needs the keyring.
+   A create cut off before its metadata was written leaves such a value too, and it looks the same on disk. Nothing calls
+   `rotate_master_key` yet. Whoever adds a caller also has to offer a way to resolve these values.
 4. A damaged sealed copy beside its journaled plaintext ends the migration with that secret refused. Nothing is deleted.
 5. A secret an older release writes after the migration stays in plaintext until the person sets or revokes it.
    `VaultStatus.plaintext_left` counts these files.
