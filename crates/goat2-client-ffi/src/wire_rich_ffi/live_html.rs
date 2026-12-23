@@ -39,7 +39,7 @@ struct LiveHtmlOptionsInput {
     schema_version: i32,
     #[serde(default = "default_live_html_mode")]
     mode: LiveHtmlRenderMode,
-    /// `"inline-fragment"` (default, 256 KiB) or `"artifact-document"` (1 MiB, full-bleed page).
+    /// `"inline-fragment"` (default, 256 KiB) or `"artifact-document"` (1 MiB, the page itself).
     #[serde(default)]
     surface: LiveHtmlSurface,
     #[serde(default)]

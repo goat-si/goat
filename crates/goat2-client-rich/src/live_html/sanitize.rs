@@ -10,6 +10,10 @@ const MAX_SANITIZE_PASSES: usize = 4;
 
 /// Strips dangerous tags, scripts (when static/streaming), inline event handler attributes,
 /// and dangerous SVG links from untrusted HTML/SVG fragments in strict linear time.
+///
+/// When scripts are stripped, every `<` followed by a letter in the output starts a tag written by
+/// [`write_reconstructed_tag`]: quoted values, stylesheets, and malformed markup cannot carry one through,
+/// whatever element the browser believes it is in.
 /// The caller checks the size first ([`super::LiveHtmlSurface::check_size`]); nothing is cut here.
 pub(super) fn sanitize_fragment(
     raw_fragment: &str,
@@ -62,7 +66,8 @@ fn is_forbidden_element(name: &str, strip_script_surface: bool, is_svg: bool) ->
 }
 
 fn is_forbidden_void_tag(name: &str) -> bool {
-    matches!(name, "base" | "embed" | "link")
+    // A frame, like an iframe, is a fresh window without the egress lockdown.
+    matches!(name, "base" | "embed" | "link" | "frame" | "frameset")
 }
 
 #[derive(Debug)]
@@ -98,14 +103,16 @@ fn sanitize_once(input: &str, strip_script_surface: bool, is_svg: bool) -> Strin
                         || chars[name_end].is_whitespace()
                         || matches!(chars[name_end], '>' | '/'))
                 {
-                    let close_pos = scan_to_tag_end(&chars, name_end);
-                    for &c in &chars[i..close_pos] {
-                        out.push(c);
-                    }
+                    i = write_end_tag(&mut out, &chars, name_start, name_end);
                     raw_text_until = None;
-                    i = close_pos;
                     continue;
                 }
+            }
+            if strip_script_surface && chars[i] == '<' && starts_markup(&chars, i) {
+                // Only a stylesheet reaches here. The CSS escape means the same in a string or URL.
+                out.push_str("\\3C ");
+                i += 1;
+                continue;
             }
             out.push(chars[i]);
             i += 1;
@@ -126,9 +133,8 @@ fn sanitize_once(input: &str, strip_script_surface: bool, is_svg: bool) -> Strin
                         || chars[name_end].is_whitespace()
                         || matches!(chars[name_end], '>' | '/'))
                 {
-                    let close_pos = scan_to_tag_end(&chars, name_end);
                     skip_until = None;
-                    i = close_pos;
+                    i = parse_tag_attributes(&chars, name_end).3;
                     continue;
                 }
             }
@@ -165,21 +171,28 @@ fn sanitize_once(input: &str, strip_script_surface: bool, is_svg: bool) -> Strin
                 if matches!(folded.as_str(), "svg" | "math") {
                     foreign_depth = foreign_depth.saturating_sub(1);
                 }
-                let after_close = scan_to_tag_end(&chars, name_end);
                 if is_forbidden_element(&folded, strip_script_surface, is_svg)
                     || is_forbidden_void_tag(&folded)
                 {
-                    i = after_close;
+                    i = parse_tag_attributes(&chars, name_end).3;
                     continue;
                 }
-                for &c in &chars[i..after_close] {
-                    out.push(c);
-                }
-                i = after_close;
+                i = write_end_tag(&mut out, &chars, name_start, name_end);
                 continue;
             }
-            out.push('<');
-            i += 1;
+        }
+
+        // `<!doctype>`, `<?xml?>` and `</3>`: a doctype or bogus comment, which ends at the first `>` even
+        // inside quotes. The host writes the doctype, so all of them are dropped.
+        if starts_markup(&chars, i) && matches!(chars[i + 1], '!' | '?' | '/') {
+            if foreign_depth > 0 && chars[i..].starts_with(CDATA_OPEN) {
+                i = write_cdata_as_text(&mut out, &chars, i + CDATA_OPEN.len());
+                continue;
+            }
+            match chars[i..].iter().position(|&c| c == '>') {
+                Some(end) => i += end + 1,
+                None => break,
+            }
             continue;
         }
 
@@ -322,24 +335,44 @@ fn find_comment_end(chars: &[char], from: usize) -> Option<usize> {
     None
 }
 
-/// Scans forward to the first unquoted `>` (returning the index after `>`, or `chars.len()` at EOF).
-fn scan_to_tag_end(chars: &[char], from: usize) -> usize {
+const CDATA_OPEN: &[char] = &['<', '!', '[', 'C', 'D', 'A', 'T', 'A', '['];
+
+/// Whether the `<` at `at` starts a tag, end tag, comment, or doctype for an HTML tokenizer.
+fn starts_markup(chars: &[char], at: usize) -> bool {
+    match chars.get(at + 1) {
+        Some('/') => at + 2 < chars.len(),
+        Some(&next) => is_tag_name_start(next) || matches!(next, '!' | '?'),
+        None => false,
+    }
+}
+
+/// Writes a plain `</name>` and returns the index after the source end tag. Its attributes mean nothing,
+/// and copying them would let a stray quote hide the markup behind it.
+fn write_end_tag(out: &mut String, chars: &[char], name_start: usize, name_end: usize) -> usize {
+    let (_, _, closed, next_idx, hit_nested_lt) = parse_tag_attributes(chars, name_end);
+    if closed || hit_nested_lt {
+        out.push_str("</");
+        out.extend(&chars[name_start..name_end]);
+        out.push('>');
+    }
+    next_idx
+}
+
+/// Writes an SVG/MathML CDATA section as escaped text and returns the index after its `]]>`.
+fn write_cdata_as_text(out: &mut String, chars: &[char], from: usize) -> usize {
     let mut pos = from;
-    let mut quote: Option<char> = None;
     while pos < chars.len() {
-        let ch = chars[pos];
-        if let Some(q) = quote {
-            if ch == q {
-                quote = None;
-            }
-        } else if ch == '"' || ch == '\'' {
-            quote = Some(ch);
-        } else if ch == '>' {
-            return pos + 1;
+        if chars[pos..].starts_with(&[']', ']', '>']) {
+            return pos + 3;
+        }
+        match chars[pos] {
+            '<' => out.push_str("&lt;"),
+            '&' => out.push_str("&amp;"),
+            c => out.push(c),
         }
         pos += 1;
     }
-    chars.len()
+    pos
 }
 
 /// Quote-aware HTML5 attribute parser handling whitespace, `/` separators, and adjacent quoted attrs.
@@ -461,14 +494,16 @@ fn write_reconstructed_tag(
         out.push(' ');
         out.push_str(&attr.raw_name);
         if let Some(val) = &attr.raw_value {
+            // The same value to a browser, but it can never be read as a tag.
+            let val = val.replace('<', "&lt;");
             out.push('=');
             match attr.quote {
                 Some(q) => {
                     out.push(q);
-                    out.push_str(val);
+                    out.push_str(&val);
                     out.push(q);
                 }
-                None => out.push_str(val),
+                None => out.push_str(&val),
             }
         }
     }

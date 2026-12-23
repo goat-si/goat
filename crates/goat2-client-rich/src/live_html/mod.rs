@@ -328,6 +328,9 @@ pub fn build_isolated_bridge_script(bridge_nonce: &str) -> String {
 /// and (when `bridge_nonce` is non-empty on non-SVG modes) a self-removing `window.goat` bootstrap
 /// script that aligns wire payloads to `secret` and removes its `<script>` element before author code runs.
 ///
+/// On [`LiveHtmlSurface::ArtifactDocument`] the source is the page itself and `theme`, `fullscreen` and
+/// `compact` do not apply. Load the result as a document. It has no `#goat-viz-root` (SVG excepted).
+///
 /// Returns [`LiveHtmlTooLarge`] when `fragment` is over the limit of `options.surface`; it is never truncated.
 pub fn build_live_html_document(
     fragment: &str,
@@ -339,16 +342,13 @@ pub fn build_live_html_document(
         LiveHtmlThemeMode::Dark => "dark",
     };
     let sanitized_body = sanitize_fragment(fragment, options.mode, !options.is_final);
-    let theme_css = build_root_theme_css(&options.theme);
     let is_document = options.surface == LiveHtmlSurface::ArtifactDocument;
-    // An artifact page's own CSS and `<html>`/`<body>` attributes win: the parser only adds attributes
-    // the host tags do not have, and host CSS in a layer loses to every author rule.
+    // On an artifact page the host tags carry no class or theme: the parser would then drop the
+    // author's own `<html>` and `<body>` attributes of the same name.
     let (html_attrs, host_css) = if is_document {
-        (
-            String::new(),
-            format!("@layer goat-host{{{theme_css}{ARTIFACT_DOCUMENT_CSS}}}"),
-        )
+        (String::new(), ARTIFACT_DOCUMENT_CSS.to_owned())
     } else {
+        let theme_css = build_root_theme_css(&options.theme);
         (
             format!(r#" class="{appearance}" data-theme="{appearance}""#),
             format!("{theme_css}{KIT_CSS}"),
@@ -366,12 +366,6 @@ pub fn build_live_html_document(
         ""
     };
 
-    let rendered_content = if options.mode == LiveHtmlRenderMode::Svg {
-        format!(r#"<div class="goat-svg-stage">{sanitized_body}</div>"#)
-    } else {
-        sanitized_body
-    };
-
     let head_script = if options.mode == LiveHtmlRenderMode::Svg {
         String::new()
     } else if options.bridge_nonce.is_empty() {
@@ -381,7 +375,7 @@ pub fn build_live_html_document(
         format!("<script>{PAGE_WORLD_EGRESS_LOCKDOWN_SCRIPT}{bridge}</script>")
     };
 
-    Ok(format!(
+    let head = format!(
         "<!doctype html>\n\
          <html{html_attrs} data-goat-live-visual=\"1\">\n\
          <head>\n\
@@ -391,7 +385,23 @@ pub fn build_live_html_document(
          <meta http-equiv=\"Content-Security-Policy\" content=\"{csp}\">\n\
          <style id=\"goat-theme\">{host_css}</style>\n\
          {head_script}\n\
-         </head>\n\
+         </head>\n"
+    );
+
+    if is_document && options.mode != LiveHtmlRenderMode::Svg {
+        // The author's page follows the host head directly, so the parser puts its head content in
+        // `<head>`, opens its own `<body>`, and `body` keeps the children the author gave it.
+        return Ok(format!("{head}{sanitized_body}"));
+    }
+
+    let rendered_content = if options.mode == LiveHtmlRenderMode::Svg {
+        format!(r#"<div class="goat-svg-stage">{sanitized_body}</div>"#)
+    } else {
+        sanitized_body
+    };
+
+    Ok(format!(
+        "{head}\
          <body{body_class}><div id=\"goat-viz-root\"{density_attr}>{rendered_content}</div></body>\n\
          </html>"
     ))

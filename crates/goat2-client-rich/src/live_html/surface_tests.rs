@@ -13,7 +13,7 @@ fn options(surface: LiveHtmlSurface) -> LiveHtmlDocumentOptions {
 }
 
 #[test]
-fn artifact_document_limit_is_the_artifact_store_limit() {
+fn surface_limits_are_256_kib_and_1_mib() {
     assert_eq!(MAX_ARTIFACT_DOCUMENT_BYTES, 1_048_576);
     assert_eq!(LiveHtmlSurface::default(), LiveHtmlSurface::InlineFragment);
     assert_eq!(LiveHtmlSurface::InlineFragment.max_bytes(), 256 * 1024);
@@ -61,32 +61,112 @@ fn artifact_document_keeps_late_scripts_and_still_strips_unsafe_tags_there() {
 }
 
 #[test]
-fn artifact_document_leaves_layout_and_page_attributes_to_the_author() {
+fn artifact_document_is_the_authors_own_page_behind_the_host_head() {
     let mut opts = options(LiveHtmlSurface::ArtifactDocument);
     opts.fullscreen = true;
-    let page = "<html class=\"story\" data-theme=\"light\"><body class=\"page\">x</body></html>";
-    let doc = build_live_html_document(page, &opts).unwrap();
-    let (head, _) = doc.split_once("</head>").unwrap();
-    for clipping in [
-        "overflow-y:hidden",
-        "overflow-x:hidden",
-        "padding:16px",
-        ".card",
-    ] {
-        assert!(!head.contains(clipping), "{clipping}");
+    opts.compact = true;
+    opts.theme
+        .tokens
+        .insert("--color-foreground".to_owned(), "#f5f5f5".to_owned());
+    let page = "<html class=\"story\" data-theme=\"light\"><head><title>t</title></head><body class=\"page\"><main>x</main></body></html>";
+    let doc = build_live_html_document(&format!("<!doctype html>{page}"), &opts).unwrap();
+    let (head, body) = doc.split_once("</head>\n").unwrap();
+    assert_eq!(body, page);
+    assert!(head.starts_with("<!doctype html>\n<html data-goat-live-visual=\"1\">"));
+    assert!(head.contains(STRICT_INTERACTIVE_CSP));
+    assert!(head.contains("__goatSandboxEgressLocked"));
+    let (_, css) = head.split_once("<style id=\"goat-theme\">").unwrap();
+    let (css, _) = css.split_once("</style>").unwrap();
+    assert!(css.starts_with("@layer goat-host{body{margin:0;padding:0}"));
+    for host_styling in ["hidden", "color", "font", "16px", ".card"] {
+        assert!(!css.contains(host_styling), "{host_styling}");
     }
-    assert!(head.contains("@layer goat-host{:root{color-scheme:dark;"));
-    assert!(head.contains("body{margin:0;padding:0}"));
-    // The parser drops an author attribute the host tag already has.
-    assert!(doc.contains("<html data-goat-live-visual=\"1\">"));
-    assert!(doc.contains("<body><div id=\"goat-viz-root\">"));
 
     opts.surface = LiveHtmlSurface::InlineFragment;
-    let inline = build_live_html_document(page, &opts).unwrap();
+    let inline = build_live_html_document("<p>x</p>", &opts).unwrap();
     assert!(
         inline.contains("<html class=\"dark\" data-theme=\"dark\" data-goat-live-visual=\"1\">")
     );
-    assert!(inline.contains("<body class=\"goat-fullscreen\"><div id=\"goat-viz-root\">"));
+    assert!(inline.contains(
+        "<body class=\"goat-fullscreen\"><div id=\"goat-viz-root\" data-density=\"compact\"><p>x</p></div></body>"
+    ));
+}
+
+#[test]
+fn svg_artifact_keeps_its_static_stage() {
+    let mut opts = options(LiveHtmlSurface::ArtifactDocument);
+    opts.mode = LiveHtmlRenderMode::Svg;
+    let doc = build_live_html_document("<svg><circle r=\"4\"/></svg>", &opts).unwrap();
+    assert!(doc.contains("<div class=\"goat-svg-stage\"><svg><circle r=\"4\"/></svg></div>"));
+    assert!(doc.contains(STRICT_STATIC_SVG_CSP));
+    assert!(!doc.contains("<script"));
+}
+
+#[test]
+fn frames_are_stripped_because_they_open_a_window_without_the_lockdown() {
+    let page = "<html><frameset cols=\"50%,50%\"><frame src=\"about:blank\"></frameset></html>";
+    let doc = build_live_html_document(page, &options(LiveHtmlSurface::ArtifactDocument)).unwrap();
+    assert!(!doc.contains("<frame"));
+}
+
+/// Each source hides live markup from the sanitizer in a place a browser reads differently.
+#[test]
+fn stripped_output_has_no_markup_hidden_in_quotes_styles_or_bogus_comments() {
+    let img = "<img src=x onerror=steal()>";
+    for source in [
+        format!("</p \"><script>steal()</script>{img}"),
+        format!("<!x \"><p title=\"><script>steal()</script>{img}\">"),
+        format!("<?x \"><p title=\">{img}\">"),
+        format!("</3 \"><p title=\">{img}\">"),
+        format!("<textarea><p title=\"</textarea><script>steal()</script>{img}\">"),
+        format!("<textarea><style></textarea>{img}</style>"),
+        format!("<svg><foreignObject><style><p title=\"</style>{img}\">"),
+        format!("<svg><foreignObject><div></svg></div></foreignObject><style>{img}</style>"),
+        format!("<style>a{{}}</style \"><p title=\">{img}\">"),
+    ] {
+        let out = sanitize_fragment(&source, LiveHtmlRenderMode::LiveHtml, true);
+        assert!(!out.contains("<script"), "{source} -> {out}");
+        assert!(!out.contains("<img src=x onerror"), "{source} -> {out}");
+    }
+}
+
+#[test]
+fn valid_markup_keeps_its_meaning() {
+    for (source, expected) in [
+        // A browser decodes the attribute back to the same value.
+        (
+            "<button onclick=\"if(a<b)go()\">x</button>",
+            "<button onclick=\"if(a&lt;b)go()\">x</button>",
+        ),
+        (
+            "<style>@media (width<600px){a::before{content:\"<b>\"}}</style>",
+            "<style>@media (width<600px){a::before{content:\"<b>\"}}</style>",
+        ),
+        (
+            "<svg><style><![CDATA[a>b{fill:red}]]></style></svg>",
+            "<svg><style>a>b{fill:red}</style></svg>",
+        ),
+        ("<p>1 < 2</p>", "<p>1 < 2</p>"),
+        // An unclosed tag is text up to the next visible tag.
+        (
+            "<p title=\"a <b>bold</b>\" <i>z</i>",
+            "&lt;p title=\"a &lt;b>bold&lt;/b>\" <i>z</i>",
+        ),
+    ] {
+        assert_eq!(
+            sanitize_fragment(source, LiveHtmlRenderMode::LiveHtml, false),
+            expected
+        );
+    }
+    // While scripts are stripped, markup in a stylesheet string is written as a CSS escape.
+    assert_eq!(
+        sanitize_fragment(
+            "<style>a::before{content:\"<b>\"}</style>",
+            LiveHtmlRenderMode::LiveHtml,
+            true
+        ),
+        "<style>a::before{content:\"\\3C b>\"}</style>"
+    );
 }
 
 /// Every tag here hides the next ones inside its attribute quotes and then meets a bare `<`, so a

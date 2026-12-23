@@ -16,7 +16,9 @@ pub enum LiveHtmlSurface {
     /// A visual inside a chat message or card, with GOAT's kit CSS.
     #[default]
     InlineFragment,
-    /// A stored HTML artifact shown as its own page: full bleed, scrolled by the page itself.
+    /// A stored HTML artifact shown as its own page: the source keeps its `<html>`, `<head>` and
+    /// `<body>`, behind the host's CSP and egress lockdown. The WebView must draw an opaque white
+    /// canvas, as a browser does.
     ArtifactDocument,
 }
 
@@ -51,16 +53,15 @@ pub struct LiveHtmlTooLarge {
     pub max_bytes: usize,
 }
 
-/// Host CSS of an artifact document. The web renders the same artifact without any host CSS, so this
-/// has no kit, no page padding, and no clipping: an `overflow` other than `visible` on the body or the
-/// root can make it a scroll container, which stops the page's own `position: sticky` scenes.
-/// `height:100%` lets `html,body{height:100%}` pages reach through the root element.
+/// Host CSS of an artifact document. The web renders the same artifact without host CSS, so there are no
+/// theme variables, kit styles, or colors here: a dark theme must not recolor a page written for a
+/// browser's white canvas. Nothing sets `overflow` on the page, which would stop its `position: sticky`.
+/// The layer lets every author rule win. The root and stage rules serve SVG artifacts only.
 pub(super) const ARTIFACT_DOCUMENT_CSS: &str = concat!(
-    ":root{--hairline-width:1px}",
-    "@media (resolution >= 1.5x){:root{--hairline-width:0.5px}}",
-    "html{background:transparent;color:var(--color-foreground);font-family:var(--font-sans);-webkit-text-size-adjust:100%}",
+    "@layer goat-host{",
     "body{margin:0;padding:0}",
-    "#goat-viz-root{width:100%;height:100%;min-width:0;overflow-y:visible}",
+    "#goat-viz-root{width:100%;min-width:0;overflow-y:visible}",
     ".goat-svg-stage{width:100%;display:flex;align-items:center;justify-content:center}",
-    ".goat-svg-stage svg{max-width:100%;height:auto;display:block}"
+    ".goat-svg-stage svg{max-width:100%;height:auto;display:block}",
+    "}"
 );

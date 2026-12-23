@@ -540,6 +540,8 @@ fn artifact_document_surface_keeps_a_320_kib_page_with_a_late_script_intact() {
 #[test]
 fn over_limit_html_returns_too_large_and_never_a_cut_document() {
     let mib = 1_048_576;
+    // Every HTML artifact the host stores can be previewed.
+    assert_eq!(mib as u64, goat2_contracts::ARTIFACT_MAX_TEXT_BYTES);
     for (len, options, max) in [
         (mib + 1, json!({"surface": "artifact-document"}), mib),
         (262_145, json!({"surface": "inline-fragment"}), 262_144),
