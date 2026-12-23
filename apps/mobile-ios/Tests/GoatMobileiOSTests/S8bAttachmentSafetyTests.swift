@@ -266,7 +266,7 @@ final class S8bAttachmentSafetyTests: XCTestCase {
         XCTAssertNil(store.draft(for: key))
         XCTAssertTrue(fileExists(durable), "the bubble still reads it")
         vm.settleEchoedMessages(in: vm.messages)
-        for _ in 0..<200 where fileExists(durable) { try await Task.sleep(for: .milliseconds(10)) }
+        await eventually("the copy is pruned") { !fileExists(durable) }
         XCTAssertFalse(fileExists(durable), "pruned with the host's copy, without another draft save")
     }
 

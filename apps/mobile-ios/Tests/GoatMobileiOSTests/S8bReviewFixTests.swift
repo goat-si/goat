@@ -95,7 +95,7 @@ final class S8bReviewFixTests: XCTestCase {
         _ = await send.value
         XCTAssertTrue(FileManager.default.fileExists(atPath: saved.path), "The bubble still reads it")
         vm.settleEchoedMessages(in: vm.messages)
-        for _ in 0..<200 where FileManager.default.fileExists(atPath: saved.path) { try await Task.sleep(for: .milliseconds(10)) }
+        await eventually("the copy is pruned") { !FileManager.default.fileExists(atPath: saved.path) }
         XCTAssertFalse(FileManager.default.fileExists(atPath: saved.path), "Pruned with the host's copy")
     }
 
