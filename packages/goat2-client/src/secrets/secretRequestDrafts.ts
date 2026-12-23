@@ -4,6 +4,10 @@
  * Memory only. The two minutes start when the card leaves the screen, and any answer clears the draft.
  */
 
+// This package has no DOM types. Every client that runs it has timers.
+declare const setTimeout: (run: () => void, delayMs: number) => unknown;
+declare const clearTimeout: (timer: unknown) => void;
+
 export const SECRET_REQUEST_DRAFT_TTL_MS = 2 * 60 * 1000;
 
 export interface SecretRequestDraft {
