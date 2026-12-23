@@ -22,6 +22,9 @@ struct LiveReasoningTable: Sendable {
     /// Items that ended. Text travels on another queue than log lines, so the last piece can arrive after the end.
     private var finished: Set<Key> = []
     private var finishedOrder: [Key] = []
+    /// Threads whose feed caught up. Before that the log is read from the past, and a run that ends there says nothing about
+    /// text whose run is not known yet.
+    private var caughtUp: Set<String> = []
 
     /// Returns the text so far when it changed, and whether this is a new item.
     mutating func apply(_ delta: LiveToolOutputDelta, key: Key, runID: String?, order: UInt64) -> (text: String, isNew: Bool)? {
@@ -29,7 +32,7 @@ struct LiveReasoningTable: Sendable {
         let isNew = entries[key] == nil
         if isNew {
             entries[key] = Entry(runID: runID, startedAt: Date(), order: order)
-        } else if entries[key]?.runID == nil {
+        } else if entries[key]?.runID == nil, caughtUp.contains(key.threadKey) {
             entries[key]?.runID = runID
         }
         // The text table drops its oldest buffers.
@@ -48,8 +51,28 @@ struct LiveReasoningTable: Sendable {
         return entry
     }
 
-    mutating func finish(where matches: (Key, Entry) -> Bool) {
-        for (key, entry) in entries where matches(key, entry) { _ = finish(key) }
+    mutating func finishRun(_ runID: String?, threadKey: String) {
+        for (key, entry) in entries where key.threadKey == threadKey {
+            guard let own = entry.runID else {
+                if caughtUp.contains(threadKey) { _ = finish(key) }
+                continue
+            }
+            if runID == nil || own == runID { _ = finish(key) }
+        }
+    }
+
+    /// The feed caught up. Items of other runs go. Their end was not seen, so text that still comes for them counts.
+    mutating func settle(openRunID: String?, isCertain: Bool, threadKey: String) {
+        caughtUp.insert(threadKey)
+        guard openRunID != nil || isCertain else { return }
+        for (key, entry) in entries where key.threadKey == threadKey {
+            if let openRunID, entry.runID == nil || entry.runID == openRunID {
+                entries[key]?.runID = openRunID
+            } else {
+                entries.removeValue(forKey: key)
+                texts.remove { $0 == key }
+            }
+        }
     }
 
     /// The thread is gone or starts over, and its items may be sent again from the beginning.
@@ -58,6 +81,7 @@ struct LiveReasoningTable: Sendable {
         texts.remove(where: matches)
         finishedOrder.removeAll(where: matches)
         finished = Set(finishedOrder)
+        caughtUp = caughtUp.filter { !matches(Key(threadKey: $0, itemID: "")) }
     }
 
     mutating func rename(_ transform: (String) -> String) {
@@ -66,6 +90,7 @@ struct LiveReasoningTable: Sendable {
         entries = Dictionary(entries.map { (renamed($0.key), $0.value) }) { kept, _ in kept }
         finishedOrder = finishedOrder.map(renamed)
         finished = Set(finishedOrder)
+        caughtUp = Set(caughtUp.map(transform))
     }
 }
 
@@ -87,7 +112,7 @@ extension LiveThreadRuntimeStore {
     /// that it stays on screen until a page holds its line.
     func endReasoningLocked(_ lineType: String, itemID: String?, type: String?, runID: String?, threadKey: String) -> LiveRunningToolItem? {
         if lineType == "run.finished" {
-            reasoning.finish { $0.threadKey == threadKey && ($1.runID == nil || runID == nil || $1.runID == runID) }
+            reasoning.finishRun(runID, threadKey: threadKey)
             return nil
         }
         guard lineType == "item.completed", type == Self.reasoningType, let itemID else { return nil }
@@ -97,8 +122,12 @@ extension LiveThreadRuntimeStore {
     }
 
     /// The feed caught up. The text of what still runs follows, or came first on its own queue, so only other runs' items go.
-    func settleReasoningLocked(activeRunID: String?, threadKey: String) {
-        reasoning.finish { $0.threadKey == threadKey && (activeRunID == nil || ($1.runID != nil && $1.runID != activeRunID)) }
+    /// Without a fold or a card the host does not say which run is open (`replay.rs` leaves both out when the window holds a base
+    /// line), and the run known from the lines counts.
+    func settleReasoningLocked(activeRunID: String?, namesRun: Bool, threadKey: String) {
+        reasoning.settle(
+            openRunID: activeRunID ?? (namesRun ? nil : activeRunIDByEnvThread[threadKey]), isCertain: namesRun, threadKey: threadKey
+        )
     }
 
     /// The thread's live reasoning as running items. Without an open run nothing thinks.

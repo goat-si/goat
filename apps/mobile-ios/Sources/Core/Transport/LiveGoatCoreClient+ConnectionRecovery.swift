@@ -208,7 +208,9 @@ extension LiveGoatCoreClient {
             guard let threadID = event.threadID,
                   LiveGoatCoreClientProjections.parseJSONObject(event.rawJSON)?["reason"] as? String == "thread_missing" else { return }
             let key = Self.threadKey(threadID: threadID, event: event)
-            reconnectQueue.async { [weak self] in self?.handleThreadMissing(environmentID: envID, socketID: event.socketID, key: key) }
+            reconnectQueue.async { [weak self] in
+                self?.handleThreadMissing(environmentID: envID, socketID: event.socketID, subID: event.subID, key: key)
+            }
         case .cardsReset:
             guard let nodeID = event.machineNodeID, nodeID != envID else { return }
             reconnectQueue.async { [weak self] in self?.handleRelayedMachineBack(nodeID: nodeID) }
@@ -236,6 +238,12 @@ extension LiveGoatCoreClient {
     /// The host ended a subscription. Its thread subscribes again after a backoff if it is still on screen and the reason can
     /// pass. Otherwise it waits for the person to open it again, for its machine to come back, or for a new connection.
     private func handleThreadFeedEnded(environmentID: String, socketID: String, subID: String, code: String, message: String) {
+        // Told after the lock is released: a screen may wait for it on the main thread.
+        var outdated: [String] = []
+        defer { outdated.forEach { notifyThreadOfKey($0, environmentID: environmentID) } }
+        // The thread must not be opened anew between finding it and forgetting its feed.
+        threadOpens.subscriptionOrder.lock()
+        defer { threadOpens.subscriptionOrder.unlock() }
         guard let subscribed: Set<String> = lock.withLock({
             socketIDByEnv[environmentID] == socketID ? subscribedThreadsByEnv[environmentID] ?? [] : nil
         }) else { return }
@@ -248,7 +256,7 @@ extension LiveGoatCoreClient {
             guard Self.passingFeedErrors.contains(code) else {
                 state.noteThreadRefused(environmentID: environmentID, key: key, nodeID: nodeID)
                 // The page read says what is wrong with the machine.
-                if code == Self.outdatedMachine { notifyThreadOfKey(key, environmentID: environmentID) }
+                if code == Self.outdatedMachine { outdated.append(key) }
                 continue
             }
             state.scheduleThreadRetry(environmentID: environmentID, key: key, nodeID: nodeID) { token, delay in
@@ -262,12 +270,19 @@ extension LiveGoatCoreClient {
         }
     }
 
-    /// The frame itself makes the screen read the thread again, and that read says that the thread is gone.
-    private func handleThreadMissing(environmentID: String, socketID: String, key: String) {
+    /// The frame itself makes the screen read the thread again, and that read says that the thread is gone. A bot chat subscribes
+    /// before it reads, which would bring the same frame again, so the thread waits until it is opened.
+    private func handleThreadMissing(environmentID: String, socketID: String, subID: String?, key: String) {
+        threadOpens.subscriptionOrder.lock()
+        defer { threadOpens.subscriptionOrder.unlock() }
         guard lock.withLock({ socketIDByEnv[environmentID] == socketID && subscribedThreadsByEnv[environmentID]?.contains(key) == true }) else { return }
-        if let subID = threadStreams.subID(environmentID: environmentID, key: key, socketID: socketID) { forgetRustSubscription(subID) }
+        if let current = threadStreams.subID(environmentID: environmentID, key: key, socketID: socketID) {
+            guard subID == nil || subID == current else { return }
+            forgetRustSubscription(current)
+        }
         connectionRecovery.forgetThread(environmentID: environmentID, key: key)
         forgetEndedThread(environmentID: environmentID, key: key)
+        connectionRecovery.noteThreadRefused(environmentID: environmentID, key: key, nodeID: Self.relayedThreadParts(key).nodeID)
     }
 
     private func forgetEndedThread(environmentID: String, key: String) {

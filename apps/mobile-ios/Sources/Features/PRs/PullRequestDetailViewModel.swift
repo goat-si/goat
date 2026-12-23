@@ -267,6 +267,7 @@ public final class PullRequestDetailViewModel {
         switch detailResult {
         case .success(let loaded):
             detail = loaded
+            detailLoadCount &+= 1
             coordinator.prStore.upsertDetail(loaded)
             loadErrorMessage = nil
         case .failure(let error):
@@ -696,8 +697,9 @@ public final class PullRequestDetailViewModel {
     // MARK: - PAR-11 Live PR Subscription & PAR-13 Diff File Contents
 
     public private(set) var liveUpdateCount: Int = 0
-    /// The last state the host sent, kept while the screen is covered.
+    /// The last state the host sent that is on screen, kept while the screen is covered.
     @ObservationIgnored private var lastLiveDetailJSON: String?
+    @ObservationIgnored private var detailLoadCount = 0
 
     /// Subscribes to `subscribe_pull_request` for this PR while the detail screen is mounted;
     /// cancels cleanly and emits `unsubscribe` on view disappear.
@@ -708,15 +710,20 @@ public final class PullRequestDetailViewModel {
         var isFirst = true
         for await event in liveSubs.subscribePullRequest(target: target) {
             if Task.isCancelled { break }
-            let previous = lastLiveDetailJSON
-            lastLiveDetailJSON = event.rawDetailJSON
-            guard event.rawDetailJSON != previous else { isFirst = false; continue }
+            guard event.rawDetailJSON != lastLiveDetailJSON else { isFirst = false; continue }
             // The first snapshot of a stay repeats what was just loaded, unless the pull request changed while another screen
             // covered this one and nobody listened.
-            if isFirst, let detail, !showsOlderState(than: event, detail) { isFirst = false; continue }
+            if isFirst, let detail, !showsOlderState(than: event, detail) {
+                isFirst = false
+                lastLiveDetailJSON = event.rawDetailJSON
+                continue
+            }
             isFirst = false
             liveUpdateCount &+= 1
+            let loads = detailLoadCount
             await loadAll()
+            // A read that failed leaves the change to the next snapshot or visit.
+            if detailLoadCount != loads { lastLiveDetailJSON = event.rawDetailJSON }
         }
     }
 

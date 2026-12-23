@@ -21,10 +21,11 @@ extension LiveGoatCoreClient {
         defer { opens.subscriptionOrder.unlock() }
         let cursor = opens.cursor(environmentID: environmentID, key: key)
         let isSubscribed = lock.withLock { subscribedThreadsByEnv[environmentID]?.contains(key) == true }
+        // The person opened the thread, so an earlier refusal is asked about once more, here or by the page read.
+        connectionRecovery.forgetThread(environmentID: environmentID, key: key)
         // A thread that was never followed is subscribed by its page read, so the replay does not share the socket with the page.
         guard isSubscribed || cursor != nil else { return }
         if isSubscribed { endThreadFeed(environmentID: environmentID, key: key, socketID: socketID) }
-        connectionRecovery.forgetThread(environmentID: environmentID, key: key)
         ensureThreadSubscribed(
             environmentID: environmentID, rawThreadID: target.wireThreadID, remoteMachineWire: target.remoteMachineWire,
             afterFirstPage: true, cursor: cursor

@@ -252,7 +252,7 @@ final class LiveThreadRuntimeStore: @unchecked Sendable {
                 let key = target.threadKey
                 // The host sends every item that is still running right after this frame (`thread_feed.rs` `send_running`).
                 runningToolsByEnvThread.removeValue(forKey: key)
-                settleReasoningLocked(activeRunID: projected.activeRunID, threadKey: key)
+                settleReasoningLocked(activeRunID: projected.activeRunID, namesRun: projected.hasFold || card != nil, threadKey: key)
                 if let card {
                     ingestCardLocked(card, environmentID: resolvedEnv, transportEnvironmentID: environmentID)
                 }

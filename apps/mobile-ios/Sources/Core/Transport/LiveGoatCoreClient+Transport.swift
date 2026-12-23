@@ -94,13 +94,24 @@ extension LiveGoatCoreClient {
         }
     }
 
-    private func dispatchSubscriptionBatch(
+    func dispatchSubscriptionBatch(
         _ entries: [(topic: String, paramsJSON: String?, cursor: String?)],
         environmentID: String,
         socketID: String
     ) -> [(topic: String, paramsJSON: String?, cursor: String?)] {
         var failed: [(topic: String, paramsJSON: String?, cursor: String?)] = []
         for entry in entries {
+            var threadKey: String?
+            if entry.topic == "subscribe_thread", let obj = entry.paramsJSON.flatMap(LiveGoatCoreClientProjections.parseJSONObject),
+               let rawThreadID = obj["threadId"] as? String {
+                threadKey = Self.threadSubscriptionKey(
+                    rawThreadID: rawThreadID, remoteNodeID: (obj["machine"] as? [String: Any])?["nodeId"] as? String
+                )
+            }
+            threadOpens.subscriptionOrder.lock()
+            defer { threadOpens.subscriptionOrder.unlock() }
+            // The person may have opened this thread on the new socket already.
+            if let threadKey, !lock.withLock({ subscribedThreadsByEnv[environmentID, default: []].insert(threadKey).inserted }) { continue }
             let effectiveParams = LiveHostRpcSessionCoordinator.offeringReplayGap(
                 topic: entry.topic,
                 paramsJSON: Self.sanitizedSubscriptionParamsJSON(topic: entry.topic, paramsJSON: entry.paramsJSON, cursor: entry.cursor),
@@ -108,16 +119,12 @@ extension LiveGoatCoreClient {
             )
             do {
                 try bridge.subscribeTopic(socketID: socketID, environmentID: environmentID, topic: entry.topic, paramsJSON: effectiveParams, cursor: entry.cursor)
-                if entry.topic == "subscribe_thread",
-                   let obj = entry.paramsJSON.flatMap(LiveGoatCoreClientProjections.parseJSONObject),
-                   let rawThreadID = obj["threadId"] as? String {
-                    let remoteNode = (obj["machine"] as? [String: Any])?["nodeId"] as? String
-                    let key = (remoteNode?.isEmpty == false) ? "\(remoteNode!)::\(rawThreadID)" : rawThreadID
-                    lock.withLock { _ = subscribedThreadsByEnv[environmentID, default: []].insert(key) }
-                    noteThreadFeed(environmentID: environmentID, key: key, socketID: socketID, sentParamsJSON: effectiveParams ?? "{}")
+                if let threadKey {
+                    noteThreadFeed(environmentID: environmentID, key: threadKey, socketID: socketID, sentParamsJSON: effectiveParams ?? "{}")
                 }
             } catch {
                 GoatCoreLog.warning("subscribeTopic failed env=\(environmentID) socketId=\(socketID) topic=\(entry.topic): \(error)")
+                if let threadKey { lock.withLock { _ = subscribedThreadsByEnv[environmentID]?.remove(threadKey) } }
                 failed.append(entry)
             }
         }

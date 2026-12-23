@@ -51,6 +51,37 @@ final class Build26ThreadRenderTests: XCTestCase {
         }
     }
 
+    /// What the agent thinks right now: the first sentence while folded, all of it once opened.
+    func testLiveReasoning() async throws {
+        let host = try await SlowNetHost()
+        let log = [Feed.item(1, ["id": "u1", "type": "user_message", "messageId": "u1", "text": "Fix the login"]), Feed.start]
+        host.bridge.setLog(log)
+        host.emit(["type": "thread_event", "subId": "s", "threadId": "thr-1", "line": log[1]])
+        LiveToolOutputRouter.shared.receive(LiveToolOutputDelta(
+            environmentID: "env-1", threadID: "thr-1", itemID: "rs1", offsetUTF16: 0,
+            text: "The token refresh fails after a restart. The **stored date** is read in local time, so it looks expired.", replace: false,
+            isReasoning: true
+        ))
+        let model = host.screen()
+        await model.load()
+        guard case .loaded(let detail) = model.loadState else { return XCTFail("not loaded") }
+        for (name, expands) in [("live-reasoning", false), ("live-reasoning-open", true)] {
+            var rows = model.feedState.rows(for: model.feedState.resolved(for: detail))
+            let toggle = try XCTUnwrap(rows.compactMap { if case .workToggle(let toggle) = $0 { toggle } else { nil } }.first)
+            if expands {
+                model.feedState.toggleWorkGroup(toggle.groupID)
+                rows = model.feedState.rows(for: model.feedState.resolved(for: detail))
+            } else {
+                XCTAssertEqual(toggle.liveThoughtItemID, "rs1")
+                XCTAssertEqual(toggle.thought, "The token refresh fails after a restart.")
+                XCTAssertEqual(toggle.summary, "Thinking")
+            }
+            try write(name) {
+                ForEach(rows) { ThreadFeedRowView(row: $0, viewModel: model, disclose: { $0() }, onOpenThread: { _ in }, onOpenTurnDiff: { _ in }) }
+            }
+        }
+    }
+
     func testAnApprovalInAScript() throws {
         var card = ThreadInlineApprovalCard(
             decisionID: "r", title: "Approval required", summary: "Delete a file?", requiresBiometricApproval: false, singleCallOnly: true

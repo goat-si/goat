@@ -357,11 +357,14 @@ final class Build26ThinkingHangTests: XCTestCase {
         let store = host.client.frames.botSettings.runtimeStore
         func shown() -> [String] { store.runningToolItems(environmentID: "env-1", rawThreadID: "thr-1").map(\.itemID) }
         host.emit(["type": "thread_event", "subId": "sub-1", "threadId": "thr-1", "line": Self.started(2)])
+        try stream("reasoning_text", "D", offset: 0)
         host.emit(["type": "thread_event", "subId": "sub-1", "threadId": "thr-1", "line": [
             "v": 1, "seq": 3, "type": "item.completed", "at": Self.at, "runId": "r1", "item": ["id": "rs1", "type": "reasoning", "text": "Done"],
         ]])
         try stream("reasoning_text", "Do", offset: 0)
-        XCTAssertEqual(shown(), [], "Text and lines travel on two queues")
+        let kept = store.runningToolItems(environmentID: "env-1", rawThreadID: "thr-1")
+        XCTAssertEqual(kept.map(\.completedSeq), [3], "The finished thought stays until a page holds its line")
+        XCTAssertEqual(kept.first?.item["text"] as? String, "Done", "Text and lines travel on two queues")
 
         try stream("reasoning_text", "Next", offset: 0, item: "rs2")
         caughtUp(host, sub: "sub-2", seq: 3, activeRun: "r1")
@@ -370,7 +373,84 @@ final class Build26ThinkingHangTests: XCTestCase {
         XCTAssertEqual(shown(), [], "It belonged to a run that is over")
     }
 
+    /// The usual window holds a base line, and then the host sends neither the fold nor the card with the caught-up frame.
+    func testAFeedThatCatchesUpWithoutAFoldKeepsTheThought() async throws {
+        let host = try await SlowNetHost()
+        let store = host.client.frames.botSettings.runtimeStore
+        func texts() -> [String?] { store.runningToolItems(environmentID: "env-1", rawThreadID: "thr-1").map { $0.item["text"] as? String } }
+        host.emit(["type": "thread_event", "subId": "sub-1", "threadId": "thr-1", "line": Self.started(2)])
+        try stream("reasoning_text", "Reading", offset: 0)
+        caughtUp(host, sub: "sub-2", seq: 2)
+        XCTAssertEqual(texts(), ["Reading"], "The run is still open")
+        try stream("reasoning_text", "Reading the test", offset: 0, replace: true)
+        XCTAssertEqual(texts(), ["Reading the test"], "A new feed sends the whole text again")
+        try stream("reasoning_text", " now", offset: 16)
+        XCTAssertEqual(texts(), ["Reading the test now"])
+        host.emit(["type": "thread_event", "subId": "sub-2", "threadId": "thr-1", "line": Self.finished(3)])
+        XCTAssertEqual(texts(), [])
+    }
+
+    func testAThoughtThatArrivesAheadOfTheLinesOfAFirstOpenStays() async throws {
+        let host = try await SlowNetHost()
+        let store = host.client.frames.botSettings.runtimeStore
+        func shown() -> [String] { store.runningToolItems(environmentID: "env-1", rawThreadID: "thr-1").map(\.itemID) }
+        try stream("reasoning_text", "Reading", offset: 0)
+        host.emit(["type": "thread_event_batch", "subId": "sub-1", "threadId": "thr-1", "lines": [
+            Self.started(1, run: "r0"), Self.finished(2, run: "r0"), Self.started(3),
+        ]])
+        try stream("reasoning_text", " on", offset: 7)
+        caughtUp(host, sub: "sub-1", seq: 3)
+        XCTAssertEqual(shown(), ["rs1"], "The end of an earlier run says nothing about it")
+        host.emit(["type": "thread_event", "subId": "sub-1", "threadId": "thr-1", "line": Self.finished(4)])
+        XCTAssertEqual(shown(), [])
+
+        // A caught-up thread: text ahead of the start of its run belongs to that run, and ends with it.
+        try stream("reasoning_text", "Next", offset: 0, item: "rs2")
+        host.emit(["type": "thread_event_batch", "subId": "sub-1", "threadId": "thr-1", "lines": [
+            Self.started(5, run: "r2"), Self.finished(6, run: "r2"), Self.started(7, run: "r3"),
+        ]])
+        XCTAssertEqual(shown(), [])
+    }
+
     // MARK: Fix 4 (R5): subscriptions the host ended
+
+    /// A bot chat reads its thread again on the frame that says the thread is gone, and subscribes before it reads.
+    func testAMissingThreadIsNotSubscribedAgainUntilItIsOpened() async throws {
+        let host = try await SlowNetHost()
+        let vm = await openThread(host), focus = newFocus()
+        focus.gain(viewModel: vm, isDraft: false, landAtLatest: {})
+        caughtUp(host, sub: "sub-2", seq: 2)
+        focus.lose()
+        let subscribed = host.bridge.subscribed.count
+        host.emit(["type": "thread_reset", "subId": "sub-2", "threadId": "thr-1", "reason": "thread_missing", "epoch": ""])
+        await eventually("The feed is forgotten") {
+            host.client.lock.withLock { host.client.subscribedThreadsByEnv["env-1"]?.contains("thr-1") } != true
+        }
+        await quiet(100)
+        host.client.ensureThreadSubscribed(environmentID: "env-1", rawThreadID: "thr-1")
+        XCTAssertEqual(host.bridge.subscribed.count, subscribed, "The host would say the same again")
+
+        focus.gain(viewModel: vm, isDraft: false, landAtLatest: {})
+        host.client.ensureThreadSubscribed(environmentID: "env-1", rawThreadID: "thr-1")
+        XCTAssertEqual(host.bridge.subscribed.count, subscribed + 1, "The person opened it again")
+        focus.lose()
+    }
+
+    /// A person can open a thread while the subscriptions of a new socket are on their way, or wait for another try.
+    func testTheSubscriptionsSentAgainLeaveOutAThreadThatHasOne() async throws {
+        let host = try await SlowNetHost()
+        let vm = await openThread(host), focus = newFocus()
+        focus.gain(viewModel: vm, isDraft: false, landAtLatest: {})
+        XCTAssertEqual(host.bridge.openThreadFeeds.count, 1)
+        let socketID = try XCTUnwrap(host.client.lock.withLock { host.client.socketIDByEnv["env-1"] })
+        let failed = host.client.dispatchSubscriptionBatch(
+            [("subscribe_thread", #"{"threadId":"thr-1","compactWindow":true,"acceptBatches":true}"#, nil)],
+            environmentID: "env-1", socketID: socketID
+        )
+        XCTAssertTrue(failed.isEmpty)
+        XCTAssertEqual(host.bridge.openThreadFeeds.count, 1, "One feed")
+        focus.lose()
+    }
 
     func testAStoreErrorSubscribesTheOpenThreadAgain() async throws {
         let host = try await SlowNetHost()
@@ -599,7 +679,8 @@ final class Build26ThinkingHangTests: XCTestCase {
         await host.client.waitForDrainIdle()
         let served = ServedPullRequest(Self.pullRequest(head: "aaaaaaa1"))
         host.bridge.inner.rpcResponder = { method, _ in
-            (true, method == "pull_request_get" ? served.answer : "{}", nil)
+            if served.fails { return (false, nil, "The connection was lost") }
+            return (true, method == "pull_request_get" ? served.answer : "{}", nil)
         }
         let target = GoatPullRequestTarget(environmentId: "env-1", projectId: "p1", repository: "goat-si/goat", number: 77, host: "github.com")
         let model = PullRequestDetailViewModel(target: target, coordinator: PullRequestCoordinatorStore(client: host.client))
@@ -635,6 +716,16 @@ final class Build26ThinkingHangTests: XCTestCase {
         served.set(commented)
         try await stay(commented)
         XCTAssertEqual(model.liveUpdateCount, 2, "Someone wrote a comment")
+
+        // A read that fails leaves the change to the next visit.
+        let merged = Self.pullRequest(head: "aaaaaaa2", check: "success")
+        served.set(merged)
+        served.setFails(true)
+        try await stay(merged)
+        XCTAssertEqual(model.detail?.entry.headSha, "aaaaaaa1")
+        served.setFails(false)
+        try await stay(merged)
+        XCTAssertEqual(model.detail?.entry.headSha, "aaaaaaa2")
     }
 }
 
@@ -643,6 +734,9 @@ private final class ServedPullRequest: @unchecked Sendable {
     private let lock = NSLock()
     private var detail: [String: Any]
     init(_ detail: [String: Any]) { self.detail = detail }
+    private var isFailing = false
     func set(_ next: [String: Any]) { lock.withLock { detail = next } }
+    func setFails(_ next: Bool) { lock.withLock { isFailing = next } }
+    var fails: Bool { lock.withLock { isFailing } }
     var answer: String { lock.withLock { LiveGoatCoreClientProjections.encodeJSON(["pullRequestDetail": detail]) } }
 }

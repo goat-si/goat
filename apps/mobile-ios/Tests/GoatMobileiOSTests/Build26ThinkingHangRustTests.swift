@@ -48,6 +48,17 @@ final class Build26ThinkingHangRustTests: XCTestCase {
         return Core(bridge: bridge, client: client, epoch: attached.attachmentEpoch)
     }
 
+    /// The Rust client keeps at most 512 subscriptions of a socket (rpc/subscriptions.rs).
+    func testAThreadOpenedManyTimesKeepsOneRecord() throws {
+        let session = LiveHostRpcSessionCoordinator()
+        for index in 1...600 {
+            XCTAssertNoThrow(try session.registerSubscription(
+                scopeID: "\(LiveHostRpcSessionCoordinator.threadScopePrefix)env-1::thr-1", environmentID: "env-1", socketID: "sock-1",
+                topic: "subscribe_thread", paramsJSON: "{\"threadId\":\"thr-1\"}"
+            ), "\(index)")
+        }
+    }
+
     /// The core gathers live text for 48 ms (`DEFAULT_STREAM_COALESCE_MS`), and the next piece releases it.
     private func pause() async { try? await Task.sleep(for: .milliseconds(80)) }  // discipline-allow: test-fixed-sleep the core's window
 

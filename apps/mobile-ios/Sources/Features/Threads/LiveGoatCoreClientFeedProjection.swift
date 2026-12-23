@@ -622,7 +622,7 @@ extension LiveThreadRuntimeStore {
                 runningToolsByEnvThread[threadKey]?.removeValue(forKey: itemID)
                 return
             }
-            runningToolsByEnvThread[threadKey]?[itemID] = LiveRunningToolItem(
+            runningToolsByEnvThread[threadKey, default: [:]][itemID] = LiveRunningToolItem(
                 itemID: itemID, runID: known.runID ?? runID, startedAt: known.startedAt, order: known.order,
                 completedSeq: seq, item: item
             )
