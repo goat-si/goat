@@ -4,7 +4,7 @@
 //! file path, the section title and the body. The same text under the same model gives the same vector,
 //! so only the vector and its scale are copied; every other field comes from the current chunk.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use super::*;
 
@@ -68,14 +68,13 @@ impl VectorIndex {
         })
     }
 
-    /// Whether the index holds a vector for each of `chunks` and nothing else.
+    /// Whether the index holds the vectors of exactly `chunks`, in their order (a build writes them so).
     pub fn covers(&self, chunks: &[MemoryChunk]) -> bool {
         let entries = self.meta.as_ref().map_or(&[][..], |m| &m.entries);
-        let indexed: HashSet<&str> = entries.iter().map(|e| e.content_sha256.as_str()).collect();
-        entries.len() == chunks.len()
-            && chunks
-                .iter()
-                .all(|c| indexed.contains(c.content_sha256.as_str()))
+        entries
+            .iter()
+            .map(|e| &e.content_sha256)
+            .eq(chunks.iter().map(|c| &c.content_sha256))
     }
 
     /// The vectors a new build for this model may copy; none when the index is missing, has no

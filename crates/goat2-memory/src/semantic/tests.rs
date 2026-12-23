@@ -309,6 +309,14 @@ fn an_edited_file_is_embedded_alone_and_a_deleted_file_drops_out() {
     let mut chunks = three_files();
     let mut idx = VectorIndex::open(dir.path());
     idx.rebuild(&chunks, &embedder).unwrap();
+    assert!(idx.covers(&chunks));
+    let mut repeated = chunks.clone();
+    repeated[1] = repeated[0].clone();
+    assert!(
+        !idx.covers(&repeated),
+        "a section replaced by a copy of another"
+    );
+    assert!(!idx.covers(&chunks[1..]));
     let (alpha, beta) = (
         vectors_of(&idx, "projects/alpha.md"),
         vectors_of(&idx, "projects/beta.md"),

@@ -94,7 +94,8 @@ Plan audit (independent, claude-opus-5-6 high): GO-WITH-FIXES, 0 P0/P1, 6 P2, 4 
 9 and 10 and the build.
 
 Final review of d3d9d59dae (independent, claude-opus-5-6 high): GO-WITH-FIXES, 0 P0/P1, 2 P2, 2 P3, all fixed (decision 11,
-one test race, one wrong count here).
+one test race, one wrong count here). Closure round on 72220635f1: PASS, 2 P3. One is fixed (the index comparison is now
+exact and in order); the other is the first open gap below.
 
 New tests: `semantic/tests.rs` (3: reuse, delete, model change, old index, damaged index, forget), `onnx_backend/tests.rs`
 (2: the thread choice, and the thread count of a child process with a real ONNX session), `service/vector_build/tests.rs`
@@ -121,5 +122,7 @@ NOT RUN: Linux and Windows worker runs (nice value, `BELOW_NORMAL_PRIORITY_CLASS
 NOT RUN: `cargo test --workspace` (crate-scoped).
 
 ## Open Gaps
+- Turning semantic search off in the moment a model load finishes can show `ready_warm` until the idle unload, about 2
+  minutes later (older race in `model_manager.rs` `prewarm`). Next step: publish the state under the embedder lock.
 - The first change after the update embeds the whole vault once, because older indexes have no checksum.
 - An external edit still rebuilds the whole FTS index (SQLite only, no model).
