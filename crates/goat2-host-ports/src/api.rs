@@ -104,6 +104,29 @@ pub trait ChannelOAuthCallbackApi: Send + Sync + 'static {
     ) -> Result<String, ChannelOAuthCallbackError>;
 }
 
+/// Why the host did not take an answer about the Google Workspace AI-transfer policy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TransferCommandError {
+    InvalidConnector,
+    UnknownProvider,
+    /// The account, plan or key changed since the person saw it.
+    FingerprintStale,
+    /// The host cannot tell which exact Gemini key is in use.
+    KeyNotAttestable,
+    /// The sign-in is blocked, with the policy's reason.
+    Blocked(Option<String>),
+    Unavailable,
+}
+
+/// The Google Workspace AI-transfer policy of this host's receivers.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TransferStates {
+    pub default: Option<goat2_contracts::GoogleAiTransferPolicyState>,
+    pub per_bot: std::collections::BTreeMap<String, goat2_contracts::GoogleAiTransferPolicyState>,
+    pub per_provider:
+        std::collections::BTreeMap<String, goat2_contracts::GoogleAiTransferPolicyState>,
+}
+
 /// What the WebSocket module needs from the host.
 #[async_trait]
 pub trait WsHost: Send + Sync + 'static {
@@ -720,6 +743,28 @@ pub trait WsHost: Send + Sync + 'static {
     /// Unified Personal Extensible Bot Connectors service (Phase 1, Layer 3).
     fn connectors_service(&self) -> Option<Arc<crate::connectors::ConnectorService>> {
         None
+    }
+    /// The Google Workspace AI-transfer policy of every receiver on this machine.
+    fn google_ai_transfer_states(&self) -> TransferStates {
+        TransferStates::default()
+    }
+    /// Records or withdraws a person's consent for one connector and current fingerprint.
+    fn set_google_ai_transfer_consent(
+        &self,
+        _connector_id: &str,
+        _fingerprint: &str,
+        _consented: bool,
+    ) -> Result<(), TransferCommandError> {
+        Err(TransferCommandError::Unavailable)
+    }
+    /// Records or clears a person's word that an instance's current Gemini key is on paid billing.
+    fn set_google_ai_transfer_paid_key(
+        &self,
+        _provider_instance_id: &str,
+        _fingerprint: &str,
+        _attested: bool,
+    ) -> Result<(), TransferCommandError> {
+        Err(TransferCommandError::Unavailable)
     }
     /// Live 1st-party channel connection status summaries (Slack, Discord, Telegram) for Connectors Hub.
     fn connector_channel_summaries(&self) -> Vec<goat2_contracts::ConnectorChannelSummary> {

@@ -68,6 +68,25 @@ impl WsHost for Host {
     fn connectors_service(&self) -> Option<Arc<goat2_host_ports::connectors::ConnectorService>> {
         self.inner.mcp.connectors().cloned()
     }
+    fn google_ai_transfer_states(&self) -> goat2_host_ports::api::TransferStates {
+        self.google_ai_transfer_all()
+    }
+    fn set_google_ai_transfer_consent(
+        &self,
+        connector_id: &str,
+        fingerprint: &str,
+        consented: bool,
+    ) -> Result<(), goat2_host_ports::api::TransferCommandError> {
+        self.google_ai_transfer_consent(connector_id, fingerprint, consented)
+    }
+    fn set_google_ai_transfer_paid_key(
+        &self,
+        provider_instance_id: &str,
+        fingerprint: &str,
+        attested: bool,
+    ) -> Result<(), goat2_host_ports::api::TransferCommandError> {
+        self.google_ai_transfer_paid_key(provider_instance_id, fingerprint, attested)
+    }
     fn connector_channel_summaries(&self) -> Vec<goat2_contracts::ConnectorChannelSummary> {
         let f = self
             .bot_channels()

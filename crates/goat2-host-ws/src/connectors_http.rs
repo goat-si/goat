@@ -43,6 +43,8 @@ use crate::peer_http_proxy::{PeerHttpRequest, proxy_peer_http, valid_machine_id}
 
 #[path = "connectors_oauth_http.rs"]
 mod oauth;
+#[path = "google_ai_transfer_http.rs"]
+mod transfer;
 
 pub const PEER_CONNECTORS_SNAPSHOT_PATH: &str = "/peer/connectors/snapshot";
 pub const CONNECTORS_BOTS_PATH: &str = "/api/connectors/bots";
@@ -133,6 +135,14 @@ pub fn router(
             CONNECTORS_BOT_SCOPE_PATH,
             post(post_bot_scope).options(preflight_post),
         )
+        .route(
+            goat2_contracts::GOOGLE_AI_TRANSFER_CONSENT_PATH,
+            post(transfer::post_consent).options(preflight_post),
+        )
+        .route(
+            goat2_contracts::GOOGLE_AI_TRANSFER_PAID_KEY_PATH,
+            post(transfer::post_paid_key).options(preflight_post),
+        )
         .with_state(state)
 }
 
@@ -180,6 +190,14 @@ pub fn phone_router_with_bound_port(
             post(post_revoke_bot_read_only_allow),
         )
         .route(CONNECTORS_VAULT_SECRET_PATH, post(post_vault_secret))
+        .route(
+            goat2_contracts::GOOGLE_AI_TRANSFER_CONSENT_PATH,
+            post(transfer::post_consent),
+        )
+        .route(
+            goat2_contracts::GOOGLE_AI_TRANSFER_PAID_KEY_PATH,
+            post(transfer::post_paid_key),
+        )
         .route(
             CONNECTORS_OAUTH_LOGIN_PATH,
             post(oauth::post_phone_oauth_login),
@@ -390,7 +408,12 @@ async fn get_local_snapshot_only(
             goat2_host_ports::connectors::catalog::builtin_github_summary(github_connected),
         );
     }
-    let snap = svc.snapshot(machine_id, true, Some(channels));
+    let mut snap = svc.snapshot(machine_id, true, Some(channels));
+    let states = s.host.google_ai_transfer_states();
+    snap.google_ai_transfer = states.default;
+    snap.google_ai_transfer_per_bot = (!states.per_bot.is_empty()).then_some(states.per_bot);
+    snap.google_ai_transfer_per_provider =
+        (!states.per_provider.is_empty()).then_some(states.per_provider);
     finish(&s, &headers, json_response(StatusCode::OK, json!(snap)))
 }
 
@@ -1802,6 +1825,66 @@ mod tests {
                 .and_then(|v| v.to_str().ok()),
             Some("nosniff")
         );
+    }
+
+    /// The fake host keeps the trait's default answer (503), so 503 means the command was reached.
+    #[tokio::test]
+    async fn ai_transfer_commands_need_the_ui_token_and_are_not_peer_routes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (lane_store, _) =
+            goat2_host_store::LaneAStore::open_unsynced(dir.path()).expect("store");
+        let host: Arc<dyn WsHost> = Arc::new(FakeConnectorsHost {
+            svc: ConnectorService::open(dir.path()).expect("open connector service"),
+            store: Arc::new(lane_store),
+            bots: std::sync::Mutex::new(Vec::new()),
+            upserted_mcp: std::sync::Mutex::new(Vec::new()),
+            patched_mcp: std::sync::Mutex::new(Vec::new()),
+            removed_mcp: std::sync::Mutex::new(Vec::new()),
+        });
+        let guard = HttpGuard::new(HttpGuardConfig::base(Some(41234), false));
+        let data_dir = dir.path().to_path_buf();
+        let ui = serve(router(
+            host.clone(),
+            data_dir.clone(),
+            "tok-secret".to_owned(),
+            guard,
+        ))
+        .await;
+        let phone = serve(phone_router(host.clone(), data_dir.clone())).await;
+        let peer = serve(peer_snapshot_router(host, data_dir)).await;
+        let client = reqwest::Client::new();
+        for (path, body) in [
+            (
+                goat2_contracts::GOOGLE_AI_TRANSFER_CONSENT_PATH,
+                json!({"connectorId":"gmail","fingerprint":"f","consented":true}),
+            ),
+            (
+                goat2_contracts::GOOGLE_AI_TRANSFER_PAID_KEY_PATH,
+                json!({"providerInstanceId":"antigravity","fingerprint":"f","attested":true}),
+            ),
+        ] {
+            let post = |base: &str, query: &str, token: Option<&str>| {
+                let mut request = client.post(format!("{base}{path}{query}")).json(&body);
+                if let Some(token) = token {
+                    request = request.bearer_auth(token);
+                }
+                async move { request.send().await.unwrap() }
+            };
+            assert_eq!(post(&ui, "", None).await.status(), 401, "{path}");
+            assert_eq!(post(&ui, "", Some("wrong")).await.status(), 401, "{path}");
+            let reached = post(&ui, "", Some("tok-secret")).await;
+            assert_eq!(reached.status(), 503, "{path}");
+            assert_no_store(&reached);
+            let remote = post(
+                &ui,
+                "?machine=11111111-1111-4111-8111-111111111111",
+                Some("tok-secret"),
+            );
+            assert_eq!(remote.await.status(), 403, "{path}");
+            // The owner-phone check wraps this router where it is mounted (ws/phone.rs).
+            assert_eq!(post(&phone, "", None).await.status(), 503, "{path}");
+            assert_eq!(post(&peer, "", None).await.status(), 404, "{path}");
+        }
     }
 
     #[tokio::test]

@@ -1,0 +1,254 @@
+//! The Google Workspace AI-transfer policy of this host's provider sign-ins, and the two commands a
+//! person answers it with. Only digests leave this module, never a key, a token or an email.
+
+use std::collections::BTreeMap;
+
+use goat2_contracts::{BotRole, GoogleAiTransferPolicyState};
+use goat2_host_ports::api::{TransferCommandError, TransferStates};
+use goat2_host_ports::connectors::google_ai_transfer::{
+    GeminiKeyUse, TransferConsentStore, TransferStoreError, TransferSubject, WORKSPACE_CONNECTORS,
+    classify,
+};
+use serde_json::{Value, json};
+
+use super::Host;
+use crate::providers::transfer_facts::{GeminiKey, TransferFacts};
+
+/// Turns facts into a keyed digest; None when the host has no durable private key store.
+type Digest<'a> = &'a dyn Fn(&Value) -> Option<String>;
+
+fn paid_key_digest(digest: Digest<'_>, instance_id: &str, facts: &TransferFacts) -> Option<String> {
+    let GeminiKey::Exact(key) = &facts.gemini_key else {
+        return None;
+    };
+    digest(&json!(["google-ai-transfer/paid-key/v1", instance_id, key]))
+}
+
+/// The state of one provider instance, for the model about to run when it is known.
+fn state_of(
+    instance_id: &str,
+    model: Option<&str>,
+    facts: &TransferFacts,
+    digest: Digest<'_>,
+    store: &TransferConsentStore,
+) -> GoogleAiTransferPolicyState {
+    let paid_key = paid_key_digest(digest, instance_id, facts);
+    let class = classify(&TransferSubject {
+        driver: &facts.driver,
+        vendor: None,
+        auth_kind: facts.auth_kind.as_deref(),
+        plan: facts.plan.as_deref(),
+        custom_endpoint: facts.custom_endpoint,
+        key_override: facts.key_override,
+        model,
+        gemini_key: match &facts.gemini_key {
+            GeminiKey::None => GeminiKeyUse::None,
+            GeminiKey::NotRuledOut => GeminiKeyUse::NotRuledOut,
+            GeminiKey::Unreadable => GeminiKeyUse::Present {
+                readable: false,
+                attested: false,
+            },
+            GeminiKey::Exact(_) => GeminiKeyUse::Present {
+                readable: paid_key.is_some(),
+                attested: paid_key
+                    .as_deref()
+                    .is_some_and(|key| store.is_paid_key(instance_id, key)),
+            },
+        },
+        verified_local_runtime: false,
+    });
+    let account_id = facts.identity.as_ref().and_then(|identity| {
+        digest(&json!([
+            "google-ai-transfer/account/v1",
+            facts.driver,
+            identity
+        ]))
+    });
+    // Without a known account there is nothing to bind a consent to.
+    let fingerprint = account_id.as_ref().and_then(|account| {
+        digest(&json!([
+            "google-ai-transfer/fingerprint/v1",
+            instance_id,
+            facts.driver,
+            account,
+            facts.auth_kind,
+            facts.plan,
+            facts.custom_endpoint,
+            facts.key_override
+        ]))
+    });
+    GoogleAiTransferPolicyState {
+        policy: class.policy,
+        provider_id: Some(facts.driver.clone()),
+        provider_instance_id: Some(instance_id.to_owned()),
+        account_id,
+        plan_tier: facts.plan.clone().or_else(|| facts.auth_kind.clone()),
+        fingerprint,
+        reason: class.reason.map(str::to_owned),
+        can_attest_paid_gemini_key: class.can_attest_paid_gemini_key.then_some(true),
+        paid_gemini_key_attested: class
+            .can_attest_paid_gemini_key
+            .then_some(class.paid_gemini_key_attested),
+    }
+}
+
+fn set_consent(
+    states: &BTreeMap<String, GoogleAiTransferPolicyState>,
+    store: &TransferConsentStore,
+    connector_id: &str,
+    fingerprint: &str,
+    consented: bool,
+    now_ms: i64,
+) -> Result<(), TransferCommandError> {
+    if !WORKSPACE_CONNECTORS.contains(&connector_id) {
+        return Err(TransferCommandError::InvalidConnector);
+    }
+    let (instance_id, state) = states
+        .iter()
+        .find(|(_, s)| s.fingerprint.as_deref() == Some(fingerprint) && !fingerprint.is_empty())
+        .ok_or(TransferCommandError::FingerprintStale)?;
+    if consented && state.policy == goat2_contracts::GoogleAiTransferPolicy::FreeGeminiBlocked {
+        return Err(TransferCommandError::Blocked(state.reason.clone()));
+    }
+    store
+        .set_consent(connector_id, instance_id, fingerprint, consented, now_ms)
+        .map_err(store_error)
+}
+
+fn store_error(error: TransferStoreError) -> TransferCommandError {
+    match error {
+        TransferStoreError::InvalidField(_) => TransferCommandError::InvalidConnector,
+        TransferStoreError::Unavailable => TransferCommandError::Unavailable,
+    }
+}
+
+impl Host {
+    /// The AI-transfer policy of a provider instance now. None when the host cannot check it: no such
+    /// instance, or no connector records.
+    pub fn google_ai_transfer_state(
+        &self,
+        instance_id: &str,
+        model: Option<&str>,
+    ) -> Option<GoogleAiTransferPolicyState> {
+        let store = &self.inner.mcp.connectors()?.transfer_consents;
+        let facts = self.inner.providers.transfer_facts(instance_id)?;
+        let keys = self.keys();
+        let digest = |value: &Value| keys.durable().map(|store| store.digest(value));
+        Some(state_of(instance_id, model, &facts, &digest, store))
+    }
+
+    pub(super) fn google_ai_transfer_all(&self) -> TransferStates {
+        let per_provider: BTreeMap<_, _> = self
+            .inner
+            .providers
+            .instance_ids()
+            .into_iter()
+            .filter(|id| self.inner.providers.instance(id).is_some_and(|i| i.enabled))
+            .filter_map(|id| {
+                let state = self.google_ai_transfer_state(&id, None)?;
+                Some((id, state))
+            })
+            .collect();
+        let bots = goat2_host_ports::api::WsHost::bots(self);
+        let of_bot = |bot: &goat2_contracts::BotProfile| {
+            let selection = &bot.default_model_selection;
+            self.google_ai_transfer_state(selection.instance_id.as_str(), Some(&selection.model))
+        };
+        let default = bots
+            .iter()
+            .find(|bot| bot.role == BotRole::Main)
+            .and_then(of_bot)
+            .or_else(|| {
+                self.inner
+                    .providers
+                    .instance_ids()
+                    .iter()
+                    .find_map(|id| per_provider.get(id).cloned())
+            });
+        TransferStates {
+            default,
+            per_bot: bots
+                .iter()
+                .filter_map(|bot| Some((bot.bot_id.as_str().to_owned(), of_bot(bot)?)))
+                .collect(),
+            per_provider,
+        }
+    }
+
+    pub(super) fn google_ai_transfer_consent(
+        &self,
+        connector_id: &str,
+        fingerprint: &str,
+        consented: bool,
+    ) -> Result<(), TransferCommandError> {
+        let connectors = self
+            .inner
+            .mcp
+            .connectors()
+            .ok_or(TransferCommandError::Unavailable)?;
+        set_consent(
+            &self.google_ai_transfer_all().per_provider,
+            &connectors.transfer_consents,
+            connector_id,
+            fingerprint,
+            consented,
+            goat2_host_ports::connectors::ConnectorService::now_ms(),
+        )
+    }
+
+    pub(super) fn google_ai_transfer_paid_key(
+        &self,
+        instance_id: &str,
+        fingerprint: &str,
+        attested: bool,
+    ) -> Result<(), TransferCommandError> {
+        let store = &self
+            .inner
+            .mcp
+            .connectors()
+            .ok_or(TransferCommandError::Unavailable)?
+            .transfer_consents;
+        // One read of the settings: the fingerprint checked and the key saved are the same key.
+        let facts = self
+            .inner
+            .providers
+            .transfer_facts(instance_id)
+            .ok_or(TransferCommandError::UnknownProvider)?;
+        let keys = self.keys();
+        let durable = keys.durable().ok_or(TransferCommandError::Unavailable)?;
+        let digest = |value: &Value| Some(durable.digest(value));
+        set_paid_key(
+            instance_id,
+            &facts,
+            &digest,
+            store,
+            fingerprint,
+            attested,
+            goat2_host_ports::connectors::ConnectorService::now_ms(),
+        )
+    }
+}
+
+fn set_paid_key(
+    instance_id: &str,
+    facts: &TransferFacts,
+    digest: Digest<'_>,
+    store: &TransferConsentStore,
+    fingerprint: &str,
+    attested: bool,
+    now_ms: i64,
+) -> Result<(), TransferCommandError> {
+    let key = paid_key_digest(digest, instance_id, facts)
+        .ok_or(TransferCommandError::KeyNotAttestable)?;
+    let current = state_of(instance_id, None, facts, digest, store).fingerprint;
+    if fingerprint.is_empty() || current.as_deref() != Some(fingerprint) {
+        return Err(TransferCommandError::FingerprintStale);
+    }
+    store
+        .set_paid_key(instance_id, &key, attested, now_ms)
+        .map_err(store_error)
+}
+
+#[cfg(test)]
+#[path = "google_ai_transfer_tests.rs"]
+mod tests;

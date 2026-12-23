@@ -231,7 +231,7 @@ The PR is not ready until all eight are in, because a partial set would look enf
     `gemini_key_not_ruled_out`.
   - An API-key sign-in to Codex or Claude has no readable key or account, so a key swapped outside GOAT
     does not change the fingerprint.
-  - A provider list restored from the disk cache has to be told apart from a finished check.
+  - Checked and closed: the disk cache restores model lists only, never sign-in facts.
 - There is no baseline run. It was stopped because editing started before it had finished building.
 - NOT RUN: the other `goat2-contracts` tests, `pnpm check:ratchets`, `pnpm check:parity`,
   `scripts/check-discipline.ts`, TypeScript type checks.
