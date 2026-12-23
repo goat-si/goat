@@ -733,3 +733,186 @@ fn an_installed_app_that_is_closed_never_offers_a_way_in() {
         }
     }
 }
+
+#[test]
+fn a_block_this_version_does_not_know_stays_a_block() {
+    let blocked = GoogleAiTransferPolicy::FreeGeminiBlocked;
+    let unknown = json!({
+        "policy": "enterprise_policy_blocked", "providerId": "p", "planTier": "t", "canAttestPaidGeminiKey": true,
+    });
+    let item = google_policy(unknown.clone());
+    assert_eq!(item.google_ai_transfer_policy, blocked);
+    assert!(item.requires_google_ai_transfer_consent);
+    assert!(
+        !item.can_attest_paid_gemini_key,
+        "a paid Gemini key lifts only the block it is about"
+    );
+
+    // Bots, providers and entries that cannot be read follow the same rule.
+    let local = json!({ "policy": "local_only", "providerId": "p", "planTier": "t" });
+    let mut snapshot = host(vec![entry("gmail")], vec![]);
+    snapshot["googleAiTransfer"] = local;
+    snapshot["googleAiTransferPerBot"] = json!({ "bot": unknown.clone() });
+    snapshot["googleAiTransferPerProvider"] = json!({ "live-voice:x": unknown.clone() });
+    let projection = project(snapshot.clone(), json!({ "botId": "bot" }));
+    assert_eq!(only(&projection).google_ai_transfer_policy, blocked);
+    assert_eq!(
+        projection.google_ai_transfer_per_provider["live-voice:x"].policy,
+        blocked
+    );
+
+    snapshot["googleAiTransfer"] = unknown;
+    snapshot["googleAiTransferPerBot"] = json!({ "bot": 7 });
+    let projection = project(snapshot, json!({ "botId": "bot" }));
+    assert_eq!(only(&projection).google_ai_transfer_policy, blocked);
+}
+
+#[test]
+fn every_bot_rule_is_returned_whatever_bot_the_query_names() {
+    let mut snapshot = host(vec![entry("gmail")], vec![]);
+    snapshot["googleAiTransfer"] =
+        json!({ "policy": "local_only", "providerId": "p", "planTier": "t" });
+    snapshot["googleAiTransferPerBot"] = json!({
+        "a": { "policy": "free_gemini_blocked", "reason": "gemini_key_not_ruled_out" },
+        "b": { "policy": "commercial_or_api_confirm", "providerId": "p", "planTier": "t" },
+        "c": 7,
+    });
+    let policies = |projected: &Value| {
+        let of = |id: &str| projected["googleAiTransferPerBot"][id]["policy"].clone();
+        [of("a"), of("b"), of("c")]
+    };
+    for (query, own) in [
+        (json!({}), "local_only"),
+        (json!({ "botId": "a" }), "free_gemini_blocked"),
+        (json!({ "botId": "b" }), "commercial_or_api_confirm"),
+        (json!({ "botId": "z" }), "local_only"),
+    ] {
+        let projected = as_json(&project(snapshot.clone(), query.clone()));
+        assert_eq!(projected["googleAiTransfer"]["policy"], own, "{query}");
+        assert_eq!(
+            policies(&projected),
+            [
+                "free_gemini_blocked",
+                "commercial_or_api_confirm",
+                "personal_plan_confirm"
+            ],
+            "{query}"
+        );
+        assert_eq!(
+            projected["googleAiTransferUnlistedBot"]["policy"], "local_only",
+            "{query}"
+        );
+    }
+
+    // Bot rules that cannot be read hold for every bot, so a client must not read the empty map as the computer's rule.
+    snapshot["googleAiTransferPerBot"] = json!(["not a map"]);
+    let projected = as_json(&project(snapshot, json!({})));
+    assert_eq!(projected["googleAiTransferPerBot"], json!({}));
+    assert_eq!(projected["googleAiTransfer"]["policy"], "local_only");
+    assert_eq!(
+        projected["googleAiTransferUnlistedBot"]["policy"],
+        "personal_plan_confirm"
+    );
+}
+
+#[test]
+fn an_account_keeps_the_email_the_host_sends() {
+    let mut record = connector("a", "connected", "healthy");
+    record["accounts"] = json!([
+        { "id": "default", "label": "default", "displayEmail": " minji@example.com ", "email": "raw@example.com" },
+        { "id": "b", "label": "Work", "email": "b@example.com" },
+        { "id": "c", "displayEmail": " ", "email": "c@example.com" },
+        { "id": "d", "displayEmail": null, "email": 7 },
+        { "id": "e" },
+    ]);
+    let projected = as_json(&project(host(vec![entry("a")], vec![record]), json!({})));
+    let emails: Vec<&Value> = projected["items"][0]["accounts"]
+        .as_array()
+        .expect("accounts")
+        .iter()
+        .map(|account| {
+            account
+                .get("displayEmail")
+                .expect("the key is always there")
+        })
+        .collect();
+    assert_eq!(
+        emails,
+        [
+            &json!("minji@example.com"),
+            &json!("b@example.com"),
+            &json!("c@example.com"),
+            &Value::Null,
+            &Value::Null,
+        ]
+    );
+}
+
+/// The rule in "signedOutAccountRule" of the shared fixture, for an app a person can sign in to.
+#[test]
+fn one_signed_out_account_asks_for_a_sign_in_and_does_not_end_the_connection() {
+    let account = |id: &str, default: bool, out: bool| json!({ "id": id, "isDefault": default, "needsSignIn": out });
+    for (accounts, state, reason, needs_reauth, connected) in [
+        (
+            json!([account("a", true, false)]),
+            State::Connected,
+            None,
+            false,
+            1,
+        ),
+        (
+            json!([account("a", true, false), account("b", false, true)]),
+            State::Connected,
+            None,
+            true,
+            1,
+        ),
+        (
+            json!([account("a", true, true), account("b", false, false)]),
+            State::Connected,
+            None,
+            true,
+            1,
+        ),
+        (
+            json!([account("a", true, true), account("b", false, true)]),
+            State::NeedsReauth,
+            Some(Reason::SignedOut),
+            true,
+            0,
+        ),
+    ] {
+        let mut record = with(
+            connector("a", "connected", "healthy"),
+            "accounts",
+            accounts.clone(),
+        );
+        record["consentedSurfaceHash"] = json!("hash");
+        let projection = project(host(vec![entry("a")], vec![record.clone()]), json!({}));
+        let item = only(&projection);
+        assert_eq!(
+            (item.state, item.state_reason),
+            (state, reason),
+            "{accounts}"
+        );
+        assert_eq!(item.needs_reauth, needs_reauth, "{accounts}");
+        assert_eq!(projection.connected_count, connected, "{accounts}");
+        assert_eq!(projection.needs_reauth_count, usize::from(needs_reauth));
+        assert_eq!(projection.show_reauth_dot, needs_reauth);
+        assert_eq!(
+            item.allowed_actions.first(),
+            Some(if needs_reauth {
+                &Action::SignIn
+            } else {
+                &Action::SignOut
+            }),
+            "{accounts}"
+        );
+
+        // Without a sign-in nobody could clear the dot.
+        record["spec"]["oauth_supported"] = json!(false);
+        let projection = project(host(vec![entry("a")], vec![record]), json!({}));
+        assert_eq!(only(&projection).state, State::Connected, "{accounts}");
+        assert!(!projection.show_reauth_dot, "{accounts}");
+    }
+}
