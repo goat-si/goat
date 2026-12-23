@@ -66,8 +66,10 @@ Decisions marked (A1) changed after audit round 1.
   minutes, doubling to 4 hours. The message names each channel, why it was picked, and how to undo it.
 - **D7 Readers follow the connection.** A channel is read through the connection stored with it. Without one, or when
   it is gone: the default Slack connection or the Discord token of Settings, else the only running one, else
-  the first that knows the channel. Slack may allow very few history reads a minute, so channels whose last read
-  failed go first at the next check.
+  the first that knows the channel. Slack may allow one short history page a minute (A3). So the channel whose last
+  turn is longest ago goes first, a connection that lets nothing more through is not asked again in the same check, and
+  the pages that did arrive count at once. A channel the platform refuses is left alone for an hour. Channels that were
+  not fully read are reported as incomplete.
 - **D8 Start at one day back (A1).** A channel without a cursor starts 24 hours back, also when an old row exists without
   one. Before each check the host drops the cursors and dismisses the collected items of channels that are not
   listed, switched off or muted. Old items can neither crowd out new ones nor return after a later add. This is skipped
@@ -76,13 +78,14 @@ Decisions marked (A1) changed after audit round 1.
   connection or the Discord token of Settings, the two senders that exist today. Other connections are read only.
 - **D10 Audit (A1).** One function compares the channel state with the last one logged, so chat, first channels, Settings and
   phones all leave a row. Rows carry the source `channel_change`, keep their own limit of 200, do not count as
-  the last run, and use an outcome older clients know. While proactive is off nothing is read, no database is opened
-  and no row is written.
+  the last run, and use an outcome older clients know. While proactive is off no channel is read and no database is
+  created. A change made then is still logged when a database already exists.
 - **D11 What the person removed stays removed (A1).** First channels never pick a removed channel. In the chat it needs to be named
   by the person, like a private one. Listing it again clears the entry. With `ownChoice` the bot can neither bring back a removed
-  channel nor unmute a muted one. A Hub move carries removals and choices (`quieter_of`), and the quieter side wins.
+  channel, nor unmute a muted one, nor turn on a source that was turned off (A3). A Hub move carries removals, choices and a source that was turned off (`quieter_of`), and the quieter side wins.
 - **D12 Naming (A2).** A private or removed channel counts as named only when its id, `#name` or whole name is in the person's own
-  messages of this run, or in the bot's last message right before it ("yes, that one", "put it back"). Older messages do not
+  messages of this run, or in the bot's last message right before it ("yes, that one", "put it back"). That message counts only when it answered the
+  person's own messages, because a reply to a worker's report can repeat it (A3). A name of one word needs its `#`. Older messages do not
   count, so "drop #x" is no reason to add it next week. Proactive messages never count, because they can repeat channel text.
 - **D13 Discord visibility (A1).** Public means the `@everyone` role can view the channel: base role permissions, then that role's
   overwrite. A thread follows its parent, a private thread is private, and anything missing is private. The bridge for
@@ -99,6 +102,10 @@ Decisions marked (A1) changed after audit round 1.
 
 - **Round 2** (same reviewer): the 6 P1 are closed. 1 new P1, folded: a Slack rate limit could refuse a valid add (D3). P2 and P3
   folded into D5, D6, D8, D12 and the gaps.
+
+- **Round 3** (independent, on the finished diff at `d139398b98`): GO-WITH-FIXES, 0 P0, 1 P1. Fixed: a busy Slack channel under a
+  tight rate limit was never read and kept the others waiting (D7). All P2 fixed (D3, D7, D11, D12), and P3 in D6, D10, D12 and the
+  Settings list.
 
 ## Four-layer wiring
 

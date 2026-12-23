@@ -56,6 +56,15 @@ pub enum ReadCheck {
     NoText,
 }
 
+/// Why a page of messages was not read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageMiss {
+    /// The platform said no: not a member, archived, a missing permission. Asking again soon does not help.
+    Refused,
+    /// Rate limited, too slow or not connected. Another channel of the connection fares no better now.
+    Later,
+}
+
 const SLACK_SCOPES: &str = "The Slack app lacks a permission to read this channel. Re-authorize the workspace, or add channels:read and channels:history (groups:read and groups:history for a private channel).";
 
 /// One Slack connection, through whichever transport holds it.
@@ -86,6 +95,16 @@ impl SlackWatch<'_> {
         params["connectionId"] = json!(self.connection_id);
         params["leaseSeq"] = json!(self.lease_seq);
         self.io.request(method, params, timeout).await
+    }
+
+    /// One page of messages, as `slack/channel_history` answers it.
+    pub async fn page(&self, params: Value, timeout: Duration) -> Result<Value, PageMiss> {
+        self.request("slack/channel_history", params, timeout)
+            .await
+            .map_err(|error| match slack_refusal(&error) {
+                Some(_) => PageMiss::Refused,
+                None => PageMiss::Later,
+            })
     }
 
     pub async fn find(&self, id: &str) -> Result<WatchChannel, WatchError> {

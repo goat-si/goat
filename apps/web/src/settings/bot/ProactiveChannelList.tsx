@@ -1,6 +1,6 @@
 // The Slack or Discord channels the main bot reads for its proactive messages: one row each, with who added it, and the
 // four changes a person can make. Each change is the exact reverse of another, like in the chat with the bot.
-import { useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { ProactiveBotSettings, ProactiveSourcesSettings, ProactiveWatchedChannel } from "@goat2/contracts-rs";
 import { parseCsvTokens, type ProactiveSettingsChange } from "../../bot-home/proactiveClient.ts";
 import { HintTooltip } from "../../HintTooltip.tsx";
@@ -83,21 +83,31 @@ export function ProactiveChannelList({ source, settings, disabled, inputStyle, o
   readonly settings: ProactiveBotSettings;
   readonly disabled: boolean;
   readonly inputStyle: CSSProperties;
-  readonly onChange: (change: ProactiveSettingsChange) => void;
+  /** Saves a change; false when it was not saved. */
+  readonly onChange: (change: ProactiveSettingsChange) => Promise<boolean>;
 }): ReactNode {
   const tr = useWebT();
   const imeForm = useImeSafeFormProps();
   const [draft, setDraft] = useState("");
   const [removed, setRemoved] = useState<Removed | null>(null);
   const ids = listOf(settings.sources, source);
-  // Undo belongs to the channel that is gone; once it is back on the list there is nothing left to undo.
-  const undo = removed && !ids.includes(removed.id) ? removed : null;
+  const undoRow = useRef<HTMLDivElement>(null);
+  // Undo belongs to this one removal. Once the channel is listed again, from anywhere, it is over: a later
+  // removal in the chat must not bring this one's details back.
+  const back = removed !== null && ids.includes(removed.id);
+  if (back) setRemoved(null);
+  const undo = back ? null : removed;
+  const undoId = undo?.id;
+  // The button that was pressed is gone with its row. Keyboard focus goes on to Undo.
+  useEffect(() => {
+    if (undoId !== undefined && !disabled) undoRow.current?.querySelector("button")?.focus();
+  }, [undoId, disabled]);
   const added = parseCsvTokens(draft);
 
-  const submit = () => {
+  const submit = async () => {
     if (disabled || added.length === 0) return;
-    onChange(addChannels(source, added));
-    setDraft("");
+    // What was typed stays when it could not be saved.
+    if (await onChange(addChannels(source, added))) setDraft("");
   };
 
   return (
@@ -127,7 +137,7 @@ export function ProactiveChannelList({ source, settings, disabled, inputStyle, o
                 <Button
                   disabled={disabled}
                   label={tr(muted ? "settings.bot.proactive.channels.unmuteNamed" : "settings.bot.proactive.channels.muteNamed", { name: label })}
-                  onClick={() => onChange(setMuted(source, id, !muted))}
+                  onClick={() => void onChange(setMuted(source, id, !muted))}
                 >
                   {tr(muted ? "settings.bot.proactive.unmute" : "settings.bot.proactive.channels.mute")}
                 </Button>
@@ -135,8 +145,9 @@ export function ProactiveChannelList({ source, settings, disabled, inputStyle, o
                   disabled={disabled}
                   label={tr("settings.bot.proactive.channels.removeNamed", { name: label })}
                   onClick={() => {
-                    setRemoved({ id, label, details, muted });
-                    onChange(removeChannel(source, id));
+                    void onChange(removeChannel(source, id)).then((saved) => {
+                      if (saved) setRemoved({ id, label, details, muted });
+                    });
                   }}
                 >
                   {tr("settings.bot.proactive.channels.remove")}
@@ -152,9 +163,9 @@ export function ProactiveChannelList({ source, settings, disabled, inputStyle, o
       )}
 
       {undo ? (
-        <div role="status" data-proactive-channel-undo="" style={{ alignItems: "center", color: "var(--fg-muted)", display: "flex", fontSize: 12, gap: 8, lineHeight: "17px" }}>
+        <div ref={undoRow} role="status" data-proactive-channel-undo="" style={{ alignItems: "center", color: "var(--fg-muted)", display: "flex", fontSize: 12, gap: 8, lineHeight: "17px" }}>
           <span>{tr("settings.bot.proactive.channels.removed", { name: undo.label })}</span>
-          <Button disabled={disabled} onClick={() => onChange(putBack(source, undo))}>
+          <Button disabled={disabled} onClick={() => void onChange(putBack(source, undo))}>
             {tr("settings.bot.proactive.channels.undo")}
           </Button>
         </div>
@@ -165,7 +176,7 @@ export function ProactiveChannelList({ source, settings, disabled, inputStyle, o
         style={{ alignItems: "center", display: "flex", flexWrap: "wrap", gap: 8 }}
         onSubmit={(event) => {
           event.preventDefault();
-          submit();
+          void submit();
         }}
       >
         <input
@@ -179,7 +190,7 @@ export function ProactiveChannelList({ source, settings, disabled, inputStyle, o
           onChange={(event) => setDraft(event.currentTarget.value)}
           style={{ ...inputStyle, flex: "1 1 220px", minWidth: 0 }}
         />
-        <Button disabled={disabled || added.length === 0} onClick={submit}>
+        <Button disabled={disabled || added.length === 0} onClick={() => void submit()}>
           {tr("settings.bot.proactive.channels.add")}
         </Button>
       </form>

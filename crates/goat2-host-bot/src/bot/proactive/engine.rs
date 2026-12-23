@@ -209,6 +209,7 @@ mod actions;
 pub(crate) mod cycle;
 mod run_loop;
 pub use actions::handle_action;
+pub(super) use run_loop::main_busy;
 pub use run_loop::run_background_loop;
 #[cfg(test)]
 pub(super) use run_loop::{run_background_loop_with_clock, sweep_every_ms};

@@ -122,6 +122,13 @@ pub(crate) fn quieter_of(
             ProactiveSourceKind::Discord => sources.discord_channel_ids.retain(|id| !gone(id)),
             _ => sources.slack_channel_ids.retain(|id| !gone(id)),
         }
+        // Off after a choice is "stop reading Slack". Off without one is only the default.
+        if moved.sources.channels_chosen.contains(&source) && !moved.sources.is_on(source) {
+            match source {
+                ProactiveSourceKind::Discord => sources.discord_enabled = false,
+                _ => sources.slack_enabled = false,
+            }
+        }
     }
     (sources.removed_channels).extend(moved.sources.removed_channels.iter().cloned());
     (sources.channels_chosen).extend(moved.sources.channels_chosen.iter().copied());
@@ -263,6 +270,26 @@ mod tests {
             after.sources.channels_chosen,
             [ProactiveSourceKind::Discord]
         );
+    }
+
+    #[test]
+    fn proactive_move_carries_a_source_that_was_turned_off() {
+        let reads = ProactiveBotSettings {
+            sources: ProactiveSourcesSettings {
+                slack_enabled: true,
+                slack_channel_ids: vec!["C1".into()],
+                discord_enabled: true,
+                discord_channel_ids: vec!["7".into()],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        // "Stop reading Slack" on the other machine. Discord was never touched there.
+        let mut moved = ProactiveBotSettings::default();
+        moved.sources.channels_chosen = vec![ProactiveSourceKind::Slack];
+        let after = quieter_of(&reads, &moved);
+        assert!(!after.sources.slack_enabled && after.sources.discord_enabled);
+        assert_eq!(after.sources.slack_channel_ids, ["C1"]);
     }
 
     #[test]

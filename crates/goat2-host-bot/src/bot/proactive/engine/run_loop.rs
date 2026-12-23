@@ -28,7 +28,7 @@ pub async fn run_background_loop(host: Host) {
 }
 
 /// A model turn, a queued message or an open question in the main bot's chat.
-fn main_busy(host: &Host, bot_id: &BotId) -> bool {
+pub(in crate::bot::proactive) fn main_busy(host: &Host, bot_id: &BotId) -> bool {
     host.bot(bot_id).is_some_and(|bot| {
         let thread = &bot.session_thread_id;
         host.runtime_of(thread)

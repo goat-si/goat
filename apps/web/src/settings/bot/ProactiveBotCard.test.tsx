@@ -10,7 +10,7 @@ import { memoryStorage } from "../../host/outbox.ts";
 import { setWebLocaleForTest } from "../../i18n/index.ts";
 import { DEFAULT_PROACTIVE_BOT_SETTINGS } from "@goat2/client";
 import { ProactiveBotCard } from "./ProactiveBotCard.tsx";
-import { addChannels } from "./ProactiveChannelList.tsx";
+import { addChannels, ProactiveChannelList } from "./ProactiveChannelList.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -227,10 +227,40 @@ describe("ProactiveBotCard", () => {
     expect(saved().sources.slackChannelIds).toEqual(["C09OPS"]);
     expect(saved().mutedChannels).toEqual([]);
     expect(host.querySelector("[data-proactive-channel-undo]")?.textContent).toContain("#releases removed.");
+    expect(document.activeElement).toBe(buttonByText(host, "Undo"));
     await click("Undo");
     expect(new Set(saved().sources.slackChannelIds)).toEqual(new Set(muted.sources.slackChannelIds));
     expect(saved().sources.channels).toContainEqual(details);
     expect(saved().mutedChannels).toEqual(muted.mutedChannels);
+    expect(host.querySelector("[data-proactive-channel-undo]")).toBeNull();
+
+    // Removed later from the chat: the old Undo does not come back with its old mute.
+    await act(async () => {
+      await client.updateSettings({ proactiveBot: { ...saved(), sources: { ...saved().sources, slackChannelIds: ["C09OPS"] } } });
+    });
+    await flush();
+    expect(row("C08RELEASE")).toBeNull();
+    expect(host.querySelector("[data-proactive-channel-undo]")).toBeNull();
+  });
+
+  it("keeps the typed channel ids and offers no undo when the change was not saved", async () => {
+    const settings = { ...DEFAULT_PROACTIVE_BOT_SETTINGS, sources: { ...DEFAULT_PROACTIVE_BOT_SETTINGS.sources, slackChannelIds: ["C1"] } };
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    cleanup = () => {
+      act(() => root.unmount());
+      host.remove();
+    };
+    act(() => root.render(
+      <ProactiveChannelList source="slack" settings={settings} disabled={false} inputStyle={{}} onChange={() => Promise.resolve(false)} />,
+    ));
+    const input = host.querySelector<HTMLInputElement>('[data-proactive-channel-input="slack"]')!;
+    act(() => setInputValue(input, "C2"));
+    act(() => input.closest("form")?.requestSubmit());
+    act(() => buttonByText(host, "Remove C1")?.click());
+    await flush();
+    expect(input.value).toBe("C2");
     expect(host.querySelector("[data-proactive-channel-undo]")).toBeNull();
   });
 

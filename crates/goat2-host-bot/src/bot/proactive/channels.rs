@@ -14,7 +14,7 @@ use goat2_host_channels::discord_passive::{
     DiscordPassiveClient, DiscordPassiveError, DiscordPassiveMessage,
 };
 use goat2_host_channels::slack::tools::SlackToolIo;
-use goat2_host_channels::watch::{ReadCheck, SlackWatch, WatchChannel, WatchError};
+use goat2_host_channels::watch::{PageMiss, ReadCheck, SlackWatch, WatchChannel, WatchError};
 use goat2_host_core::channels::slack_runtime;
 use goat2_host_core::core::Host;
 use serde_json::Value;
@@ -55,8 +55,13 @@ pub(crate) trait Platforms: Send + Sync {
         source: ProactiveSourceKind,
         connection: &str,
     ) -> Result<Vec<WatchChannel>, WatchError>;
-    /// One page of a Slack channel, as `slack/channel_history` answers it. None when it failed.
-    async fn slack_page(&self, host: &Host, connection: &str, params: Value) -> Option<Value>;
+    /// One page of a Slack channel, as `slack/channel_history` answers it.
+    async fn slack_page(
+        &self,
+        host: &Host,
+        connection: &str,
+        params: Value,
+    ) -> Result<Value, PageMiss>;
     /// New messages of a Discord channel, oldest first. None when it failed.
     async fn discord_messages(
         &self,
@@ -249,14 +254,15 @@ impl Platforms for Connected {
         channels.discord_tools().watch_public(connection).await
     }
 
-    async fn slack_page(&self, host: &Host, connection: &str, params: Value) -> Option<Value> {
-        let hold = slack_hold(host, connection)?;
-        with_slack!(hold, connection, |watch| watch.request(
-            "slack/channel_history",
-            params,
-            HISTORY_TIMEOUT
-        ))
-        .ok()
+    async fn slack_page(
+        &self,
+        host: &Host,
+        connection: &str,
+        params: Value,
+    ) -> Result<Value, PageMiss> {
+        let hold = slack_hold(host, connection).ok_or(PageMiss::Later)?;
+        with_slack!(hold, connection, |watch| watch
+            .page(params, HISTORY_TIMEOUT))
     }
 
     async fn discord_messages(
@@ -525,27 +531,39 @@ pub(super) fn label(
     name.map_or_else(|| id.to_owned(), |name| format!("#{name}"))
 }
 
-/// Bare names shorter than this are often plain words ("it", "team"), so they need their `#`.
-const PLAIN_NAME: usize = 5;
+/// What Korean writes right after a name ("#공지도 봐줘").
+const PARTICLES: [&str; 20] = [
+    "은", "는", "이", "가", "을", "를", "도", "만", "에", "의", "로", "으로", "랑", "이랑", "과",
+    "와", "에서", "부터", "까지", "채널",
+];
 
-/// Whether `text` names the channel: its id, `#name`, or the whole name as a word of its own.
+/// Whether `text` names the channel: its id, `#name`, or a whole name of several words such as
+/// `deal-room`. A name of one word ("design") is often just a word, so it needs its `#`.
 pub(super) fn names_channel(text: &str, name: &str, id: &str) -> bool {
     let text = text.to_lowercase();
     let part_of_word = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_');
-    // Korean writes particles right after a name ("#eng도"), so only the same script joins it.
-    let continues = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_');
+    // Whether the name ends here. After a Korean one only a particle may follow, or "#디자인팀" would
+    // name "디자인". After a Latin one ("#eng도") another script cannot be part of it.
+    let ends = |needle: &str, rest: &str| {
+        let more: String = rest.chars().take_while(|c| part_of_word(*c)).collect();
+        match more.chars().next() {
+            None => true,
+            Some(c) if c.is_ascii() => false,
+            Some(_) if needle.is_ascii() => true,
+            Some(_) => PARTICLES.contains(&more.as_str()),
+        }
+    };
     let found = |needle: &str, marked: bool| {
         !needle.is_empty()
             && text.match_indices(needle).any(|(at, _)| {
                 let before = text[..at].chars().next_back();
-                let after = text[at + needle.len()..].chars().next();
                 before.is_none_or(|c| !part_of_word(c))
                     && (!marked || before == Some('#'))
-                    && after.is_none_or(|c| !continues(c))
+                    && ends(needle, &text[at + needle.len()..])
             })
     };
     let name = name.trim().trim_start_matches('#').to_lowercase();
-    found(&id.to_lowercase(), false) || found(&name, name.chars().count() < PLAIN_NAME)
+    found(&id.to_lowercase(), false) || found(&name, !name.contains(['-', '_']))
 }
 
 /// The keys (`slack:<id>`, `discord:<id>`) of the channels that are read now.

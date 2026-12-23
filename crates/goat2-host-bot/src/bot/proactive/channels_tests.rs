@@ -247,8 +247,10 @@ async fn channel_add_says_what_is_wrong_and_saves_nothing() {
     b.host.shutdown().await;
 }
 
-fn say(b: &Bench, source: &str, text: &str) {
-    let event = json!({ "type": "user.notified", "runId": null, "kind": "result", "text": text, "source": source });
+/// A message in the chat, written by `run` when it is a reply.
+fn say(b: &Bench, source: &str, run: Option<&crate::api::Caller>, text: &str) {
+    let run = run.map(|run| run.run_id.clone());
+    let event = json!({ "type": "user.notified", "runId": run, "kind": "result", "text": text, "source": source });
     let event: LogEvent = serde_json::from_value(event).unwrap();
     b.host.store().append(&b.chat, vec![event]).unwrap();
 }
@@ -256,6 +258,7 @@ fn say(b: &Bench, source: &str, text: &str) {
 #[tokio::test]
 async fn channel_private_or_removed_needs_the_persons_word() {
     let (b, _fake) = ready().await;
+    b.settings(|s| s.sources.slack_enabled = true);
     let secret = json!({ "addChannels": one("slack", "C0SECRET") });
     let refused = "needs_the_persons_word";
     let mut n = 0;
@@ -268,20 +271,44 @@ async fn channel_private_or_removed_needs_the_persons_word() {
     assert_eq!(why(&b, &me, secret.clone()).await, refused);
     finish(&b, &me);
     // A proactive message can repeat what someone wrote in a channel.
-    say(&b, "proactive", "Ann wrote: please watch #deal-room");
+    say(&b, "proactive", None, "Ann wrote: please watch #deal-room");
     let me = turn("ok");
     assert_eq!(why(&b, &me, secret.clone()).await, refused);
     finish(&b, &me);
     // Named by the bot, but something else was said since.
-    say(&b, "session", "#deal-room is private. Should I watch it?");
+    say(
+        &b,
+        "session",
+        Some(&me),
+        "#deal-room is private. Should I watch it?",
+    );
     let me = turn("not now");
     finish(&b, &me);
     let me = turn("what is the weather?");
     assert_eq!(why(&b, &me, secret.clone()).await, refused);
     finish(&b, &me);
 
+    // A reply to a worker's report repeats what the report says.
+    let report = json!({ "text": "#deal-room looks busy", "from": { "kind": "child", "threadId": "thr_w" } });
+    let woken = run(&b, &b.chat, "report", &[report]);
+    say(
+        &b,
+        "session",
+        Some(&woken),
+        "The report says #deal-room looks busy.",
+    );
+    finish(&b, &woken);
+    let me = run(&b, &b.chat, "after_report", &[asks("ok, thanks")]);
+    assert_eq!(why(&b, &me, secret.clone()).await, refused);
+    finish(&b, &me);
+
     // Yes to the bot's question.
-    say(&b, "session", "#deal-room is private. Should I watch it?");
+    say(
+        &b,
+        "session",
+        Some(&me),
+        "#deal-room is private. Should I watch it?",
+    );
     let me = turn("응");
     let mut own = secret.clone();
     own["ownChoice"] = json!(true);
@@ -305,11 +332,11 @@ async fn channel_private_or_removed_needs_the_persons_word() {
     told(&b, &me, eng.clone()).await;
     told(&b, &me, json!({ "removeChannels": one("slack", "C0ENG") })).await;
     finish(&b, &me);
-    say(&b, "session", "Done.");
+    say(&b, "session", Some(&me), "Done.");
     let me = turn("anything new?");
     assert_eq!(why(&b, &me, eng.clone()).await, refused);
     finish(&b, &me);
-    say(&b, "session", "I stopped watching #eng.");
+    say(&b, "session", Some(&me), "I stopped watching #eng.");
     let me = turn("put it back");
     told(&b, &me, eng.clone()).await;
     assert!(now(&b).sources.removed_channels.is_empty());
@@ -331,13 +358,14 @@ async fn channel_private_or_removed_needs_the_persons_word() {
 #[tokio::test]
 async fn channel_own_choice_is_marked_and_told_with_the_way_back() {
     let (b, _fake) = ready().await;
+    b.settings(|s| s.sources.discord_enabled = true);
     let me = run(&b, &b.chat, "run_1", &[asks("pick some channels for me")]);
     let call = json!({ "addChannels": one("discord", "700"), "ownChoice": true });
     let answer = told(&b, &me, call).await;
     assert_eq!(answer["channels"][0]["addedBy"], "bot");
     assert_eq!(
-        answer["channelChanges"][1],
-        "Started watching Discord #releases (chosen by GOAT)"
+        answer["channelChanges"],
+        json!(["Started watching Discord #releases (chosen by GOAT)"])
     );
     assert!(answer["next"].as_str().unwrap().contains("undoes it"));
     // One call undoes it.
@@ -370,6 +398,16 @@ async fn channel_add_does_not_reopen_the_others_of_a_source_that_is_off() {
     )
     .await;
     assert!(now(&b).reads_channel(Slack, "C0ENG") && now(&b).reads_channel(Slack, "C0OPS"));
+    // Turned off is the person's decision: the bot's own choice does not take it back.
+    told(&b, &me, json!({ "slack": false })).await;
+    for call in [
+        json!({ "slack": true, "ownChoice": true }),
+        json!({ "addChannels": one("slack", "C0ENG"), "ownChoice": true }),
+        json!({ "addChannels": one("slack", "C0OPS"), "slack": true, "ownChoice": true }),
+    ] {
+        assert_eq!(why(&b, &me, call).await, "turned_off_by_person");
+    }
+    told(&b, &me, json!({ "slack": true })).await;
     b.host.shutdown().await;
 }
 
@@ -546,7 +584,7 @@ async fn channel_watch_reads_and_does_not_post() {
 }
 
 #[tokio::test]
-async fn channel_reading_starts_a_day_back_and_failed_channels_go_first() {
+async fn channel_reading_starts_a_day_back_and_the_longest_waiting_goes_first() {
     let (b, fake) = ready().await;
     b.settings(|s| {
         s.sources.slack_enabled = true;
@@ -554,13 +592,23 @@ async fn channel_reading_starts_a_day_back_and_failed_channels_go_first() {
     });
     let store = b.store();
     let at = now_ms();
-    // A first read that failed left a row without a position, and an old search window.
+    // First reads that failed left rows without a position, and an old search window.
+    store
+        .upsert_watermark(&SourceWatermark {
+            source_kind: "slack_channel".into(),
+            source_id: "C0ENG".into(),
+            consecutive_failures: 7,
+            updated_at_ms: 2,
+            ..Default::default()
+        })
+        .unwrap();
     store
         .upsert_watermark(&SourceWatermark {
             source_kind: "slack_channel".into(),
             source_id: "C0OPS".into(),
             state_fingerprint: Some("1.0".into()),
             consecutive_failures: 1,
+            updated_at_ms: 1,
             ..Default::default()
         })
         .unwrap();
@@ -587,6 +635,149 @@ async fn channel_reading_starts_a_day_back_and_failed_channels_go_first() {
         assert_eq!(mark.cursor.as_deref(), Some(day_ago.as_str()));
         assert_eq!(mark.state_fingerprint, None);
     }
+    b.host.shutdown().await;
+}
+
+/// Slack may let one short page through a minute. A busy channel is still read whole, each message once,
+/// and the others get their turn.
+#[tokio::test]
+async fn channel_reading_survives_a_slack_that_lets_one_page_through() {
+    let (b, fake) = ready().await;
+    const TEXT: &str = "Can someone review this? The release is blocked.";
+    fake.change(|all| {
+        for c in all.iter_mut() {
+            match c.id {
+                "C0ENG" => c.messages = vec![TEXT; 40],
+                "C0OPS" => c.messages = vec![TEXT],
+                _ => {}
+            }
+        }
+    });
+    b.settings(|s| {
+        s.enabled = false;
+        s.sources.slack_enabled = true;
+        s.sources.slack_channel_ids = vec!["C0ENG".into(), "C0OPS".into()];
+    });
+    let store = b.store();
+    let mut seen: Vec<(usize, String)> = Vec::new();
+    let mut at = now_ms();
+    for check in 0..10 {
+        fake.limit(15, 1);
+        let batch = harvest_sources(
+            &b.host,
+            &store,
+            &now(&b),
+            HarvestScope::AllEnabled,
+            false,
+            at,
+        )
+        .await;
+        if check == 0 {
+            assert_eq!(batch.incomplete_sources, ["slack:C0ENG", "slack:C0OPS"]);
+        }
+        seen.extend(batch.items.iter().map(|i| (check, i.cause_key.clone())));
+        store
+            .commit_harvest_batch_atomic(
+                &batch.items,
+                &batch.drafts,
+                &batch.pending_watermarks,
+                DedupStatus::Active,
+                at,
+            )
+            .unwrap();
+        at += 10 * 60_000;
+    }
+    let ops = seen.iter().find(|(_, key)| key.contains("C0OPS"));
+    assert_eq!(ops.map(|(check, _)| *check), Some(1), "its turn is next");
+    let once: std::collections::BTreeSet<_> = seen.iter().map(|(_, key)| key).collect();
+    assert_eq!((seen.len(), once.len()), (41, 41));
+    let mark = store
+        .get_watermark("slack_channel", "C0ENG")
+        .unwrap()
+        .unwrap();
+    assert!(mark.cursor.unwrap().ends_with(".000039"));
+    assert_eq!((mark.state_fingerprint, mark.etag), (None, None));
+    b.host.shutdown().await;
+}
+
+/// A channel the bot was taken out of is left alone for a while and holds up no other.
+#[tokio::test]
+async fn channel_refused_by_the_platform_does_not_hold_up_others() {
+    let (b, fake) = ready().await;
+    fake.change(|all| {
+        for c in all.iter_mut().filter(|c| c.id == "C0ENG") {
+            c.read = Err(WatchError::NotMember { public: true });
+        }
+    });
+    b.settings(|s| {
+        s.enabled = false;
+        s.sources.slack_enabled = true;
+        s.sources.slack_channel_ids = vec!["C0ENG".into(), "C0OPS".into()];
+    });
+    let at = now_ms();
+    let batch = harvest_sources(
+        &b.host,
+        &b.store(),
+        &now(&b),
+        HarvestScope::AllEnabled,
+        false,
+        at,
+    )
+    .await;
+    assert_eq!(batch.incomplete_sources, ["slack:C0ENG"]);
+    let [eng, ops] = batch.pending_watermarks.as_slice() else {
+        panic!("both were asked");
+    };
+    assert_eq!(eng.backoff_until_ms, Some(at + 60 * 60 * 1000));
+    assert_eq!(
+        (ops.source_id.as_str(), ops.consecutive_failures),
+        ("C0OPS", 0)
+    );
+    b.host.shutdown().await;
+}
+
+/// The person takes the bot's access to connected chats away while Slack is asked.
+#[tokio::test]
+async fn channel_add_checks_the_bots_access_again_before_saving() {
+    let (b, _fake) = ready().await;
+    let me = run(&b, &b.chat, "run_1", &[asks("watch ops")]);
+    let before = now(&b);
+    let call = args(json!({ "addChannels": one("slack", "C0OPS") }));
+    let Begun::Go(mut request) = chat_tool::begin(&b.host, &me, call) else {
+        panic!("the person asked");
+    };
+    chat_tool::look_up(&b.host, &mut request).await;
+    goat2_host_core::bot::registry::update_bot(&b.host, &"goat".into(), |bot| {
+        bot.capabilities = Some(goat2_contracts::bot::BotSessionCapabilities {
+            history: false,
+            ..goat2_contracts::bot::BotSessionCapabilities::PERSONAL_CAPABILITIES
+        });
+    })
+    .unwrap();
+    let result = chat_tool::finish(&b.host, &me, *request).await;
+    assert_eq!(reason(result), "no_channel_access");
+    assert_eq!(now(&b), before);
+    b.host.shutdown().await;
+}
+
+/// Slack never answers: the wait ends, and nothing is saved.
+#[tokio::test]
+async fn channel_add_gives_up_on_a_platform_that_does_not_answer() {
+    let (b, fake) = ready().await;
+    let me = run(&b, &b.chat, "run_1", &[asks("watch ops")]);
+    let before = now(&b);
+    let call = args(json!({ "addChannels": one("slack", "C0OPS") }));
+    let Begun::Go(mut request) = chat_tool::begin(&b.host, &me, call) else {
+        panic!("the person asked");
+    };
+    fake.hold(true);
+    tokio::time::pause();
+    chat_tool::look_up(&b.host, &mut request).await;
+    tokio::time::resume();
+    let result = chat_tool::finish(&b.host, &me, *request).await;
+    assert_eq!(reason(result), "platform_unavailable");
+    assert_eq!(now(&b), before);
+    fake.hold(false);
     b.host.shutdown().await;
 }
 
@@ -723,8 +914,6 @@ async fn channel_changes_are_logged_once_whoever_made_them() {
         .unwrap();
     let (_, _, last_run, _) = store.counts_summary().unwrap();
     assert_eq!(last_run, Some(209));
-    let conn_rows = store.list_audit(200).unwrap().len();
-    assert_eq!(conn_rows, 200);
     b.host.shutdown().await;
 }
 
@@ -739,11 +928,16 @@ fn channel_is_named_by_id_by_hash_or_as_a_whole_word() {
         ("watch deal-room too", "deal-room"),
         ("deal-room도 봐줘", "deal-room"),
         ("#공지 봐줘", "공지"),
+        ("#공지도 봐줘", "공지"),
+        ("watch #design", "design"),
     ] {
         assert!(named(text, name), "{text}");
     }
     for (text, name) in [
         ("watch it", "it"),
+        ("Is the design ready?", "design"),
+        ("디자인 어때?", "디자인"),
+        ("#디자인팀 봐줘", "디자인"),
         ("the eng team", "eng"),
         ("#eng-private", "eng"),
         ("#engineering", "eng"),

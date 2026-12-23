@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use goat2_contracts::{
     BotId, BotProfile, InputId, LogEvent, NotificationSource, ProactiveBotSettings,
-    ProactiveChannelAddedBy, ProactiveLevel, ProactiveSourceKind, ProactiveWatchedChannel,
+    ProactiveChannelAddedBy, ProactiveLevel, ProactiveSourceKind, ProactiveWatchedChannel, RunId,
     ThreadKind,
 };
 use goat2_host_channels::watch::ReadCheck;
@@ -67,7 +67,8 @@ struct Words {
     /// The person's messages in the run.
     person: Vec<String>,
     /// The bot's reply right before them, so "yes, that one" and "put it back" have something to
-    /// point at. Never a proactive message: those can repeat what others wrote in a channel.
+    /// point at. Only a reply to the person's own messages: a proactive message, or a reply to a
+    /// report, can repeat what others wrote.
     bot_before: Option<String>,
 }
 
@@ -80,76 +81,118 @@ impl Words {
     }
 }
 
+/// The messages of one run, collected from the log newest line first.
+struct RunInputs {
+    run: RunId,
+    wanted: BTreeSet<InputId>,
+    started: bool,
+    texts: Vec<String>,
+}
+
+impl RunInputs {
+    fn new(run: RunId, wanted: BTreeSet<InputId>) -> Self {
+        Self {
+            run,
+            wanted,
+            started: false,
+            texts: Vec::new(),
+        }
+    }
+
+    fn complete(&self) -> bool {
+        self.started && self.wanted.is_empty() && !self.texts.is_empty()
+    }
+
+    /// Reads the next older line. False once a message is not the person's own, unchanged words. An
+    /// agent can change the text of a message that waits, so a changed one does not count.
+    fn take(&mut self, event: &LogEvent) -> bool {
+        match event {
+            LogEvent::InputSteering(e) if e.run_id == self.run => {
+                self.wanted.insert(e.input_id.clone());
+            }
+            LogEvent::InputDelivered(e) if e.run_id == self.run => {
+                self.wanted.insert(e.input_id.clone());
+            }
+            LogEvent::RunStarted(e) if e.run_id == self.run => {
+                self.started = true;
+                self.wanted.extend(e.input_ids.iter().cloned());
+            }
+            LogEvent::InputChanged(e) if e.text.is_some() && self.wanted.contains(&e.input_id) => {
+                return false;
+            }
+            LogEvent::InputAccepted(input) if self.wanted.remove(&input.input_id) => {
+                if !is_person_composed_input(
+                    &input.from,
+                    input.created_by.as_ref(),
+                    input.sender_thread_id.as_ref(),
+                    input.creation_source.as_ref(),
+                ) {
+                    return false;
+                }
+                self.texts.push(input.text.clone());
+            }
+            _ => {}
+        }
+        true
+    }
+}
+
 /// The words of a run whose every message was written by the person: those it started with, and
 /// those that joined it since, whether the engine has read them yet or not. None for any other run.
-/// Read from the log, because the thread's state forgets a joined message once it is read. A message
-/// whose text was changed while it waited does not count: an agent can do that too.
+/// Read from the log, because the thread's state forgets a joined message once it is read.
 fn persons_words(host: &Host, caller: &Caller) -> Option<Words> {
     let fold = host.store().fold(&caller.thread_id)?;
     if fold.active_run_id.as_ref() != Some(&caller.run_id) || fold.active_run_input_ids.is_empty() {
         return None;
     }
-    let mut words = Words::default();
     let mut wanted: BTreeSet<InputId> = fold.active_run_input_ids.iter().cloned().collect();
     let joined = fold.steered_inputs.iter().chain(&fold.pending_steers);
     wanted.extend(joined.map(|q| q.input_id.clone()));
-    let mut started = false;
+    let mut run = RunInputs::new(caller.run_id.clone(), wanted);
+    // The bot's last reply before the run, and the run that wrote it.
+    let mut reply: Option<(String, RunInputs)> = None;
     let mut before = host.store().last_seq(&caller.thread_id)? + 1;
-    for _ in 0..INPUT_PAGES {
-        let all_theirs = started && wanted.is_empty();
+    'pages: for _ in 0..INPUT_PAGES {
         let page = host.store().read_page(&caller.thread_id, before, PAGE);
         let Some((lines, first)) = page
             .ok()
             .and_then(|(lines, _)| lines.first().map(|l| l.seq).map(|first| (lines, first)))
         else {
-            return all_theirs.then_some(words);
+            break;
         };
-        // Newest first, so a message is known to belong to the run before its own line is read.
+        // Newest first, so a message is known to belong to a run before its own line is read.
         for line in lines.iter().rev() {
-            if started && wanted.is_empty() {
-                match &line.event {
-                    LogEvent::UserNotified(n) if n.source == Some(NotificationSource::Watchdog) => {
-                    }
-                    LogEvent::UserNotified(n) => {
-                        let own_reply =
-                            matches!(n.source, None | Some(NotificationSource::Session));
-                        words.bot_before = own_reply.then(|| n.text.clone());
-                        return Some(words);
-                    }
-                    LogEvent::InputAccepted(_) | LogEvent::SessionCleared(_) => return Some(words),
-                    _ => {}
+            if !run.complete() {
+                if !run.take(&line.event) {
+                    return None;
+                }
+                continue;
+            }
+            if let Some((_, by)) = &mut reply {
+                if !by.take(&line.event) || by.complete() {
+                    break 'pages;
                 }
                 continue;
             }
             match &line.event {
-                LogEvent::InputSteering(e) if e.run_id == caller.run_id => {
-                    wanted.insert(e.input_id.clone());
-                }
-                LogEvent::InputDelivered(e) if e.run_id == caller.run_id => {
-                    wanted.insert(e.input_id.clone());
-                }
-                LogEvent::RunStarted(e) if e.run_id == caller.run_id => started = true,
-                LogEvent::InputChanged(e) if e.text.is_some() && wanted.contains(&e.input_id) => {
-                    return None;
-                }
-                LogEvent::InputAccepted(input) if wanted.contains(&input.input_id) => {
-                    if !is_person_composed_input(
-                        &input.from,
-                        input.created_by.as_ref(),
-                        input.sender_thread_id.as_ref(),
-                        input.creation_source.as_ref(),
-                    ) {
-                        return None;
+                LogEvent::UserNotified(n) if n.source == Some(NotificationSource::Watchdog) => {}
+                LogEvent::UserNotified(n) => match (&n.source, &n.run_id) {
+                    (None | Some(NotificationSource::Session), Some(by)) => {
+                        reply = Some((n.text.clone(), RunInputs::new(by.clone(), BTreeSet::new())));
                     }
-                    words.person.push(input.text.clone());
-                    wanted.remove(&input.input_id);
-                }
+                    _ => break 'pages,
+                },
+                LogEvent::InputAccepted(_) | LogEvent::SessionCleared(_) => break 'pages,
                 _ => {}
             }
         }
         before = first;
     }
-    (started && wanted.is_empty()).then_some(words)
+    run.complete().then(|| Words {
+        person: run.texts,
+        // A reply to a report or a channel message can repeat what others wrote there.
+        bot_before: reply.filter(|(_, by)| by.complete()).map(|(text, _)| text),
+    })
 }
 
 /// The person's words, or why this caller may not see or change the settings.
@@ -524,11 +567,29 @@ fn change_channels(
     now: i64,
 ) -> Result<(), Refusal> {
     let own_choice = change.args.own_choice == Some(true);
+    // Off although somebody chose before: that was a decision, and only the person takes it back.
+    let stays_off = |source: ProactiveSourceKind| {
+        let off = own_choice
+            && !current.sources.is_on(source)
+            && current.sources.channels_chosen.contains(&source);
+        off.then(|| {
+            Refusal::new(
+                "turned_off_by_person",
+                format!(
+                    "{} reading is turned off; turn it on or add a channel there only when the person asks",
+                    platform_name(source)
+                ),
+            )
+        })
+    };
     for (source, on) in [
         (ProactiveSourceKind::Slack, change.args.slack),
         (ProactiveSourceKind::Discord, change.args.discord),
     ] {
         if let Some(on) = on {
+            if let Some(refusal) = stays_off(source).filter(|_| on) {
+                return Err(refusal);
+            }
             *source_switch(next, source) = on;
             next.sources.channels_chosen.push(source);
         }
@@ -541,6 +602,9 @@ fn change_channels(
     for wanted in &change.add {
         let (source, id) = (wanted.source, &wanted.id);
         let platform = platform_name(source);
+        if let Some(refusal) = stays_off(source) {
+            return Err(refusal);
+        }
         // Turning the source on would also read every other channel on its list again.
         let others = next.sources.channel_ids(source).iter().any(|listed| {
             !change
@@ -643,6 +707,19 @@ fn invalid(refusal: Refusal) -> SurfaceResult {
     SurfaceResult::err(code, refusal.reason, refusal.message, refusal.retryable)
 }
 
+/// Whether the bot may read connected channels at all. The person can take that away at any time.
+fn may_read(host: &Host, caller: &Caller, change: &Change) -> Result<(), SurfaceResult> {
+    let can =
+        goat2_host_core::bot::capabilities::effective_thread_capabilities(host, &caller.thread_id);
+    if change.add.is_empty() || (can.chats && can.history) {
+        return Ok(());
+    }
+    Err(refused(
+        "no_channel_access",
+        "this bot may not read connected channels",
+    ))
+}
+
 /// Checks the caller and the arguments.
 pub fn begin(host: &Host, caller: &Caller, args: BotProactiveUpdateArgs) -> Begun {
     if let Err(denied) = allowed(host, caller) {
@@ -657,17 +734,8 @@ pub fn begin(host: &Host, caller: &Caller, args: BotProactiveUpdateArgs) -> Begu
         Ok(change) => change,
         Err(why) => return Begun::Done(invalid(why.into())),
     };
-    if !change.add.is_empty() {
-        let can = goat2_host_core::bot::capabilities::effective_thread_capabilities(
-            host,
-            &caller.thread_id,
-        );
-        if !(can.chats && can.history) {
-            return Begun::Done(refused(
-                "no_channel_access",
-                "this bot may not read connected channels",
-            ));
-        }
+    if let Err(denied) = may_read(host, caller, &change) {
+        return Begun::Done(denied);
     }
     Begun::Go(Box::new(Request {
         change,
@@ -715,6 +783,9 @@ pub async fn finish(host: &Host, caller: &Caller, request: Request) -> SurfaceRe
         Err(denied) => return denied,
     };
     let Request { change, found } = request;
+    if let Err(denied) = may_read(host, caller, &change) {
+        return denied;
+    }
     let found = match found {
         Ok(found) => found,
         Err(why) => return invalid(why),

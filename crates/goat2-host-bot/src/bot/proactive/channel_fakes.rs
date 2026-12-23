@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use goat2_contracts::ProactiveSourceKind;
 use goat2_host_channels::discord_passive::DiscordPassiveMessage;
-use goat2_host_channels::watch::{ReadCheck, WatchChannel, WatchError};
+use goat2_host_channels::watch::{PageMiss, ReadCheck, WatchChannel, WatchError};
 use goat2_host_core::core::Host;
 use serde_json::{Value, json};
 
@@ -51,6 +51,10 @@ pub struct FakePlatforms {
     running: Mutex<Vec<(ProactiveSourceKind, &'static str)>>,
     asked: Mutex<Vec<String>>,
     held: tokio::sync::watch::Sender<bool>,
+    /// Slack: messages a page, and pages it still lets through (None: no limit).
+    page: Mutex<(usize, Option<usize>)>,
+    /// The time of the newest messages, in seconds.
+    since: i64,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -69,6 +73,8 @@ impl FakePlatforms {
             running: Mutex::new(running.to_vec()),
             asked: Mutex::default(),
             held: tokio::sync::watch::channel(false).0,
+            page: Mutex::new((30, None)),
+            since: chrono::Utc::now().timestamp(),
         });
         host.bot_services().proactive.platforms.set(fake.clone());
         fake
@@ -90,6 +96,11 @@ impl FakePlatforms {
     /// While held, lookups wait.
     pub fn hold(&self, on: bool) {
         self.held.send_replace(on);
+    }
+
+    /// Slack answers with short pages and lets only so many through.
+    pub fn limit(&self, page_size: usize, pages: usize) {
+        *lock(&self.page) = (page_size, Some(pages));
     }
 
     async fn ask(
@@ -166,21 +177,47 @@ impl Platforms for FakePlatforms {
             .collect())
     }
 
-    async fn slack_page(&self, _: &Host, connection: &str, params: Value) -> Option<Value> {
+    /// Newest first and page by page, between `oldest` and `latest`, as Slack does.
+    async fn slack_page(
+        &self,
+        _: &Host,
+        connection: &str,
+        params: Value,
+    ) -> Result<Value, PageMiss> {
         let id = params["channelId"].as_str().unwrap_or_default();
         let source = ProactiveSourceKind::Slack;
-        let channel = self.ask("read", source, connection, id).await.ok()?;
-        channel.read.clone().ok()?;
-        let now = chrono::Utc::now().timestamp();
-        let messages: Vec<Value> = channel
+        let channel = self.ask("read", source, connection, id).await;
+        let channel = channel.map_err(|_| PageMiss::Refused)?;
+        channel.read.clone().map_err(|_| PageMiss::Refused)?;
+        let size = {
+            let mut page = lock(&self.page);
+            match &mut page.1 {
+                Some(0) => return Err(PageMiss::Later),
+                Some(left) => *left -= 1,
+                None => {}
+            }
+            page.0
+        };
+        let since = self.since;
+        let bound = |name: &str| params[name].as_str().map(str::to_owned);
+        let below = bound("cursor").or_else(|| bound("latest"));
+        let mut found: Vec<(String, &str)> = channel
             .messages
             .iter()
             .enumerate()
-            .map(
-                |(n, text)| json!({ "ts": format!("{now}.{n:06}"), "user": "U0ANN", "text": text }),
-            )
+            .map(|(n, text)| (format!("{since}.{n:06}"), *text))
+            .filter(|(ts, _)| bound("oldest").is_none_or(|oldest| *ts > oldest))
+            .filter(|(ts, _)| below.as_ref().is_none_or(|below| ts < below))
             .collect();
-        Some(json!({ "messages": messages, "hasMore": false }))
+        found.reverse();
+        let more = found.len() > size;
+        found.truncate(size);
+        let next = found.last().filter(|_| more).map(|(ts, _)| ts.clone());
+        let messages: Vec<Value> = found
+            .iter()
+            .map(|(ts, text)| json!({ "ts": ts, "user": "U0ANN", "text": text }))
+            .collect();
+        Ok(json!({ "messages": messages, "hasMore": more, "nextCursor": next }))
     }
 
     async fn discord_messages(

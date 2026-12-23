@@ -144,8 +144,9 @@ export function ProactiveBotCard({ editable }: ProactiveBotCardProps): ReactNode
     settings.pausedUntilMs !== undefined && settings.pausedUntilMs > nowMs;
   const isPaused = settings.paused || isPausedUntil;
 
-  const commitSettings = async (change: ProactiveSettingsChange) => {
-    if (locked) return;
+  /** Whether the change was saved. */
+  const commitSettings = async (change: ProactiveSettingsChange): Promise<boolean> => {
+    if (locked) return false;
     setSaving(true);
     setError(null);
     const previous = settings;
@@ -156,6 +157,7 @@ export function ProactiveBotCard({ editable }: ProactiveBotCardProps): ReactNode
       setSettings(previous);
       setError(res.errorMessage ?? tr("botHome.proactive.saveFailed"));
     }
+    return res.ok;
   };
 
   const levelLabel = (level: ProactiveLevel): string => {
@@ -673,7 +675,7 @@ export function ProactiveBotCard({ editable }: ProactiveBotCardProps): ReactNode
             settings={settings}
             disabled={disabled}
             inputStyle={inputStyle}
-            onChange={(change) => void commitSettings(change)}
+            onChange={commitSettings}
           />
         </div>
 
@@ -696,7 +698,7 @@ export function ProactiveBotCard({ editable }: ProactiveBotCardProps): ReactNode
             settings={settings}
             disabled={disabled}
             inputStyle={inputStyle}
-            onChange={(change) => void commitSettings(change)}
+            onChange={commitSettings}
           />
 
           <div style={{ display: "flex", flexDirection: "column", gap: 6, paddingTop: 4 }}>

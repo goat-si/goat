@@ -22,7 +22,8 @@ use serde::{Deserialize, Serialize};
 
 use super::channels::{self, clean_name, platform_name, platforms};
 use super::checkpoint::verify_fence_now;
-use super::engine::authorize_main;
+use super::engine::{authorize_main, main_busy, now_ms};
+use super::scheduler::is_quiet_hours_now;
 use super::store::{ProactiveStore, SourceWatermark};
 use super::synthesis;
 use crate::bot::HostBots;
@@ -344,7 +345,7 @@ fn message(source: ProactiveSourceKind, picks: &[Pick], korean: bool) -> String 
 /// has checked that proactive runs, that it is not quiet hours and that the chat is idle.
 pub(super) async fn step(host: &Host, store: &ProactiveStore, step: &mut Step, now: i64) {
     if step.check_open {
-        match finish_open(host, store).await {
+        match finish_open(host, store, now).await {
             Ok(()) => step.check_open = false,
             Err(error) => {
                 tracing::debug!(%error, "first channels not told yet; tried again");
@@ -426,6 +427,11 @@ async fn add(
         .bot(&id)
         .filter(|b| b.archived_at.is_none())
         .ok_or("the main bot is not here")?;
+    // The platform had minutes to answer. Quiet hours may have begun, or the person may be talking.
+    let quiet = is_quiet_hours_now(&host.settings_store().get().notifications, now_ms());
+    if quiet || main_busy(host, &id) {
+        return write.finish(host).await;
+    }
     let korean = synthesis::wrote_korean(&synthesis::recent_chat(host, &bot.session_thread_id));
     let open = Open {
         source,
@@ -497,11 +503,18 @@ fn tell(
 
 /// Ends what a stop or a failed append left open: says it once for the channels that are still on the
 /// list, or forgets it when none is.
-async fn finish_open(host: &Host, store: &ProactiveStore) -> Result<(), String> {
+///
+/// The person may have chosen cards only since. Then the record stays open and its channels unread, until
+/// messages in the chat are wanted again.
+async fn finish_open(host: &Host, store: &ProactiveStore, now: i64) -> Result<(), String> {
     for source in ProactiveSourceKind::CHANNEL_SOURCES {
         let Some(mut open) = open_record(store, source)? else {
             continue;
         };
+        let mode = host.settings_store().get().proactive_bot.delivery_mode;
+        if mode != ProactiveDeliveryMode::ChatAndCard {
+            return Err("the person wants cards only".into());
+        }
         let _guard = host.bot_services().proactive.run_lock.lock().await;
         let write = host.bot_runtime().begin_bot_write(host).await?;
         let (id, thread) = authorize_main(host).await?;
@@ -522,6 +535,8 @@ async fn finish_open(host: &Host, store: &ProactiveStore) -> Result<(), String> 
                 open.text = message(source, &open.picks, open.korean);
             }
             verify_fence_now(host, thread.as_ref())?;
+            // The record says what is sent, or a stop right after this would send it twice.
+            save_record(store, &open, now)?;
             tell(host, store, chat, &open)?;
         }
         write.finish(host).await?;

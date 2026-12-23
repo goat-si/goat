@@ -218,20 +218,20 @@ async fn first_channels_survive_a_stop_between_any_two_steps() {
     let b = bench("codex").await;
     workspace(&b);
     record(&b);
-    finish_open(&b.host, &b.store()).await.unwrap();
+    finish_open(&b.host, &b.store(), 2).await.unwrap();
     assert!(said(&b).is_empty() && untold(&b.store()).is_empty());
 
     // Stopped after the settings: said now, once, and not read before that.
     let open = record(&b);
     listed(&b, &["C0A", "C0E"]);
     assert_eq!(untold(&b.store()), ["slack:C0A", "slack:C0E"]);
-    finish_open(&b.host, &b.store()).await.unwrap();
+    finish_open(&b.host, &b.store(), 2).await.unwrap();
     assert_eq!(said(&b), [open.text.clone()]);
     assert!(untold(&b.store()).is_empty());
 
     // Stopped after the message: not said again.
     record(&b);
-    finish_open(&b.host, &b.store()).await.unwrap();
+    finish_open(&b.host, &b.store(), 2).await.unwrap();
     assert_eq!(said(&b).len(), 1);
     assert!(untold(&b.store()).is_empty());
 
@@ -248,8 +248,73 @@ async fn first_channels_survive_a_stop_between_any_two_steps() {
         1,
     )
     .unwrap();
-    finish_open(&b.host, &b.store()).await.unwrap();
+    finish_open(&b.host, &b.store(), 2).await.unwrap();
     assert_eq!(said(&b)[1..], [kept]);
+    b.host.shutdown().await;
+}
+
+/// The person wants no chat messages any more: nothing is said, and the channels stay unread.
+#[tokio::test]
+async fn first_channels_left_open_wait_while_only_cards_are_wanted() {
+    let b = bench("codex").await;
+    let fake = workspace(&b);
+    let open = record(&b);
+    listed(&b, &["C0A", "C0E"]);
+    b.settings(|s| s.delivery_mode = ProactiveDeliveryMode::CardOnly);
+    assert!(finish_open(&b.host, &b.store(), 2).await.is_err());
+    assert!(said(&b).is_empty());
+    b.settings(|s| {
+        s.enabled = true;
+        s.sources.threads_enabled = false;
+        s.sources.github_enabled = false;
+    });
+    b.cycle(
+        goat2_contracts::ProactiveBriefingKind::ContextualNudge,
+        "n1",
+        now_ms(),
+    )
+    .await;
+    let read = |fake: &FakePlatforms| fake.asked().iter().any(|a| a.starts_with("read"));
+    assert!(!read(&fake), "not read before it was said");
+
+    b.settings(|s| {
+        s.enabled = false;
+        s.delivery_mode = ProactiveDeliveryMode::ChatAndCard;
+    });
+    finish_open(&b.host, &b.store(), 3).await.unwrap();
+    assert_eq!(said(&b), [open.text]);
+    b.host.shutdown().await;
+}
+
+/// Quiet hours that begin while the platform is asked hold the first channels back.
+#[tokio::test]
+async fn first_channels_wait_when_quiet_hours_begin_during_the_search() {
+    let b = bench("codex").await;
+    let fake = workspace(&b);
+    b.settings(|s| {
+        *s = ProactiveBotSettings::default();
+        s.enabled = false;
+    });
+    let picks = pick(&b.host, Slack, &[TEAM.to_owned()]).await;
+    assert_eq!(picks.len(), MAX_FIRST);
+    b.host
+        .settings_store()
+        .update(|s| {
+            s.notifications.quiet_hours = Some(goat2_contracts::QuietHoursSettings {
+                enabled: true,
+                start: "00:00".into(),
+                end: "23:59".into(),
+                timezone: None,
+            });
+        })
+        .unwrap();
+    let before = now(&b);
+    add(&b.host, &b.store(), Slack, picks, now_ms())
+        .await
+        .unwrap();
+    assert_eq!(now(&b), before);
+    assert!(said(&b).is_empty() && untold(&b.store()).is_empty());
+    drop(fake);
     b.host.shutdown().await;
 }
 
