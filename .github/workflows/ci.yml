@@ -1762,6 +1762,11 @@ jobs:
                 -p goat2-acp-mcp-bridge --bin goat2-acp-mcp-bridge -p goat2-screen-cell --bin goat2-screen-cell) ;;
             *) echo "::error::unknown XBUILD_PART '${XBUILD_PART:-}'"; exit 1 ;;
           esac
+          # The sandbox launcher goes with aux or all. Linux only: Windows has no Vault fence.
+          case "$PLATFORM-$XBUILD_PART" in
+            linux-all) packages+=(-p goat2-sandbox) ;;
+            linux-aux) packages+=(-p goat2-sandbox --bin goat2-sandbox-exec) ;;
+          esac
           # --timings writes target/cargo-timings/cargo-timing.html (step "Upload the build timings").
           read -r -a xwin_args <<< "${XWIN_ARGS:-}"
           # cc-rs reads CC_<target-with-dashes> before the CC_<target_with_underscores> that cargo-xwin sets.

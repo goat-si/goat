@@ -3,16 +3,16 @@
 Ubuntu 23.10 and later stop ordinary programs from creating user namespaces
 (`kernel.apparmor_restrict_unprivileged_userns=1`). GOAT's sandbox launcher needs one for two things:
 
-- the Vault fence, which hides GOAT's credentials from agents with full access
+- the Vault fence, which will hide GOAT's credentials from agents with full access. No agent uses it yet
 - the ordinary sandbox when it may write to a workspace
 
-Without the profile, a full-access agent still starts, but without the fence. GOAT then reports
+Without the profile, a full-access agent will still start, but without the fence. GOAT then reports
 `user_namespace_blocked` and does not use saved secrets on its own. A sandboxed run that writes to a workspace is refused.
 
 Only three reasons let a full-access agent start without the fence: `user_namespace_blocked`, `launcher_missing` and
 `kernel_too_old`. They describe the machine. After any other refusal, for example `data_folder_changed`, the agent does
-not start, because an earlier agent could have caused it. With the profile installed, the second kind can appear on a
-machine that only showed `user_namespace_blocked` before.
+not start, because an earlier agent could have caused it. The launcher looks at the paths first, so such a refusal can
+appear with and without the profile.
 
 GOAT does not install this profile. An administrator of the machine decides.
 
@@ -32,7 +32,9 @@ What the profile changes:
 
 ## Install
 
-Copy the launcher that came with your GOAT version. Repeat this step after each GOAT update.
+Copy the launcher that came with your GOAT version. It is in the same folder as `goat2-host`. That is
+`~/.local/share/goat2-host/versions/<version>` for a server installation and `resources/bin` in the Linux desktop
+package. Versions from before the launcher was shipped do not have it. Repeat this step after each GOAT update.
 
 ```sh
 sudo install -D -o root -g root -m 0755 goat2-sandbox-exec /usr/lib/goat2/goat2-sandbox-exec

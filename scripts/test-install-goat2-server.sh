@@ -724,6 +724,43 @@ for missing in speech-engine/contract.json speech-engine/libtranscribe.so node/b
  grep -q "archive lacks $missing" "$scratch/out" || { echo "no refusal naming $missing" >&2; exit 1; }
  [ ! -e "$HOME/.local/share/goat2-host/versions/partial" ]
 done
+# 11. The sandbox launcher goat2-sandbox-exec: an archive without it installs with one line saying so, an archive with it
+#     puts it executable beside goat2-host, an update brings its own copy and a rollback the older one.
+no_launcher='This archive has no goat2-sandbox-exec'
+versions=$HOME/.local/share/goat2-host/versions
+launcher_archive() { # <name> <launcher text, empty for none>
+ rm -rf "$scratch/launcher"; cp -R "$scratch/fixture" "$scratch/launcher"
+ # Not executable in the archive: the installer sets the mode.
+ [ -z "$2" ] || printf '#!/bin/sh\necho %s\n' "$2" > "$scratch/launcher/goat2-sandbox-exec"
+ tar -czf "$scratch/$1.tar.gz" -C "$scratch/launcher" .
+}
+install_launcher_archive() { install --archive "$scratch/$1.tar.gz" --sha256 "$(sum_of "$scratch/$1.tar.gz")" --version "$1" --no-service; }
+# What the launcher beside the installed goat2-host prints, found the way the host does (its own real folder).
+active_launcher() { "$(dirname "$(readlink "$HOME/.local/bin/goat2-host")")/goat2-sandbox-exec"; }
+launcher_archive sandbox-old ''; launcher_archive sandbox-v1 one; launcher_archive sandbox-v2 two
+for FAKE_OS in Linux Darwin; do
+ if [ "$FAKE_OS" = Linux ]; then FAKE_ARCH=x86_64; else FAKE_ARCH=arm64; fi
+ rm -rf "$versions/sandbox-old" "$versions/sandbox-v1" "$versions/sandbox-v2"
+ install_launcher_archive sandbox-old
+ [ "$(grep -c "$no_launcher" "$scratch/out")" -eq 1 ] || { echo "$FAKE_OS: no single line about the missing launcher" >&2; exit 1; }
+ launcher_version sandbox-old
+ [ ! -e "$versions/sandbox-old/goat2-sandbox-exec" ]
+ for step in v1:one v2:two v1:one; do
+  install_launcher_archive "sandbox-${step%%:*}"
+  if grep -q "$no_launcher" "$scratch/out"; then echo "$FAKE_OS: a present launcher was reported missing" >&2; exit 1; fi
+  [ "$(active_launcher)" = "${step#*:}" ] || { echo "$FAKE_OS: the launcher does not belong to ${step%%:*}" >&2; exit 1; }
+ done
+ # Back to a version from before the launcher: none is left beside the host.
+ install_launcher_archive sandbox-old
+ launcher_version sandbox-old
+ [ ! -e "$(dirname "$(readlink "$HOME/.local/bin/goat2-host")")/goat2-sandbox-exec" ]
+done
+# Two launchers in one archive are refused, like every other binary.
+mkdir "$scratch/launcher/extra"; cp "$scratch/launcher/goat2-sandbox-exec" "$scratch/launcher/extra/"
+tar -czf "$scratch/sandbox-twice.tar.gz" -C "$scratch/launcher" .
+if install_launcher_archive sandbox-twice; then echo 'two sandbox launchers accepted' >&2; exit 1; fi
+grep -q 'multiple goat2-sandbox-exec binaries' "$scratch/out"
+
 # 9. Intel (x86_64) Macs fail fast before any download.
 FAKE_OS=Darwin; FAKE_ARCH=x86_64; export FAKE_OS FAKE_ARCH
 if install --version v1 --no-service; then echo 'darwin-x64 accepted' >&2; exit 1; fi

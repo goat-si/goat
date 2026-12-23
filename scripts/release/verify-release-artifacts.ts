@@ -121,8 +121,8 @@ async function verifyAppBundle(
     const binNames = new Set(binFiles.map((e) => e.name));
     if (binFiles.length === 0) ctx.problems.push(`${label}: Contents/Resources/bin contains no binaries`);
     // Every file here is codesign-verified and Mach-O arm64 checked below, the Pen 2 nodes (goat2-pen, goat2-pen-rust)
-    // included.
-    for (const reqBin of [...rt.GOAT2_CLI_BINARIES, "hc", ...rt.GOAT2_PEN_BINARIES]) {
+    // and the sandbox launcher included.
+    for (const reqBin of [...rt.GOAT2_CLI_BINARIES, "hc", ...rt.GOAT2_PEN_BINARIES, rt.GOAT2_SANDBOX_BINARY]) {
       if (!binNames.has(reqBin)) ctx.problems.push(`${label}: missing required binary Contents/Resources/bin/${reqBin}`);
     }
     for (const entry of binFiles) {
@@ -370,7 +370,7 @@ export async function verifyMacArtifacts(
         } else {
           const rootDir = join(tempExtract, cliStem);
           const beforeBins = problems.length;
-          for (const binaryName of [...rt.GOAT2_CLI_BINARIES, ...rt.serverPenRelPaths("darwin"), "hc", "node/bin/node"]) {
+          for (const binaryName of [...rt.GOAT2_CLI_BINARIES, ...rt.serverPenRelPaths("darwin"), ...rt.serverSandboxRelPaths("darwin"), "hc", "node/bin/node"]) {
             const binPath = join(rootDir, binaryName);
             if (await checkRegularFile(binPath, cliName, binaryName, problems)) {
               await verifyTeamCodeSign(ctx, binPath, false, `${cliName}: ${binaryName}`);
@@ -387,7 +387,7 @@ export async function verifyMacArtifacts(
           const cliSigFailed = problems.length > beforeBins;
           await verifyHostMetadataAndSmoke({
             rootDir, archiveLabel: cliName, platform: "darwin", arch: "arm64", version, channel: options.channel,
-            sha, binaries: [...rt.GOAT2_CLI_BINARIES, ...rt.serverPenRelPaths("darwin")], runSmoke: !cliSigFailed,
+            sha, binaries: [...rt.GOAT2_CLI_BINARIES, ...rt.serverPenRelPaths("darwin"), ...rt.serverSandboxRelPaths("darwin")], runSmoke: !cliSigFailed,
             ...(options.expectHostVersion !== undefined ? { expectHostVersion: options.expectHostVersion } : {}),
             ...(cliSigFailed ? { skipSmokeReason: "skipped CLI smoke execution due to failed signature/arch check" } : {}),
             runner, problems, checks,
@@ -592,7 +592,7 @@ export async function verifyPlatformArtifacts(
           });
           await verifyHostMetadataAndSmoke({
             rootDir, archiveLabel: cliName, platform, arch, version, channel: options.channel,
-            sha, binaries: [...expectedBins, ...rt.serverPenRelPaths(platform)], runSmoke: binsOk && escapes.length === 0, runner, problems, checks,
+            sha, binaries: [...expectedBins, ...rt.serverPenRelPaths(platform), ...rt.serverSandboxRelPaths(platform)], runSmoke: binsOk && escapes.length === 0, runner, problems, checks,
             ...(options.expectHostVersion !== undefined ? { expectHostVersion: options.expectHostVersion } : {}),
           });
           await checkServerPieces({

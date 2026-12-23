@@ -985,6 +985,11 @@ jobs:
                 -p goat2-acp-mcp-bridge --bin goat2-acp-mcp-bridge -p goat2-screen-cell --bin goat2-screen-cell) ;;
             *) echo "::error::unknown XBUILD_PART '${XBUILD_PART:-}'"; exit 1 ;;
           esac
+          # The sandbox launcher goes with aux or all. Linux only: Windows has no Vault fence.
+          case "$PLATFORM-$XBUILD_PART" in
+            linux-all) packages+=(-p goat2-sandbox) ;;
+            linux-aux) packages+=(-p goat2-sandbox --bin goat2-sandbox-exec) ;;
+          esac
           # --timings writes target/cargo-timings/cargo-timing.html (step "Upload the build timings").
           read -r -a xwin_args <<< "${XWIN_ARGS:-}"
           # cc-rs reads CC_<target-with-dashes> before the CC_<target_with_underscores> that cargo-xwin sets.
@@ -1035,6 +1040,7 @@ jobs:
             aux) bins=(goat2 goat2-acp-mcp-bridge goat2-screen-cell goat2-pen-rust) ;;
             *) echo "::error::unknown XBUILD_PART '${XBUILD_PART:-}'"; exit 1 ;;
           esac
+          case "$PLATFORM-$XBUILD_PART" in linux-all | linux-aux) bins+=(goat2-sandbox-exec) ;; esac
           names=()
           for b in "${bins[@]}"; do names+=("$b$suffix"); done
           fail=0
@@ -1292,7 +1298,8 @@ jobs:
               -p goat2-host \
               --features goat2-host/semantic-onnx-dynamic \
               -p goat2-acp-mcp-bridge \
-              -p goat2-screen-cell
+              -p goat2-screen-cell \
+              -p goat2-sandbox
           else
             GOAT2_BUILD_VERSION="$TAG" GOAT2_BUILD_COMMIT="$SHA" cargo build --release --locked \
               --target "$RUST_TARGET" \
@@ -1442,6 +1449,9 @@ jobs:
           for b in goat2-host goat2 goat2-acp-mcp-bridge goat2-screen-cell goat2-pen-rust; do
             [ -f "$bin_dir/$b$suffix" ] || { echo "::error::no cross-built $b$suffix for $MATRIX_KEY"; exit 1; }
           done
+          if [ "$PLATFORM" = "linux" ] && [ ! -f "$bin_dir/goat2-sandbox-exec" ]; then
+            echo "::error::no cross-built goat2-sandbox-exec for $MATRIX_KEY"; exit 1
+          fi
 
       # The staged speech engine must load through this target's own goat2-host, built here or unpacked above.
       - name: Probe the staged speech engine
@@ -1991,6 +2001,13 @@ jobs:
                   fi
                 done
                 glibc_floor "${dir}/goat2-pen-rust"
+                # Without a policy the sandbox launcher refuses with its own name in front: proof it runs here.
+                sandbox_out="$("${dir}/goat2-sandbox-exec" 2>&1 || true)"
+                case "${sandbox_out}" in
+                  "goat2-sandbox-exec: "*) echo "${dir}/goat2-sandbox-exec runs" ;;
+                  *) echo "::error::${dir}/goat2-sandbox-exec does not run: ${sandbox_out}"; exit 1 ;;
+                esac
+                glibc_floor "${dir}/goat2-sandbox-exec"
               done
             '
 

@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import {
-  DEFAULT_ED25519_SIGNING_KEY_ENV, GOAT2_APPLE_TEAM_ID, GOAT2_CLI_BINARIES, GOAT2_PEN_BINARIES, GOAT2_RELEASES_REPO,
+  DEFAULT_ED25519_SIGNING_KEY_ENV, GOAT2_APPLE_TEAM_ID, GOAT2_CLI_BINARIES, GOAT2_PEN_BINARIES, GOAT2_RELEASES_REPO, GOAT2_SANDBOX_BINARY,
   cliArchiveFileName, cliArchiveStem, desktopPackageFileName, expectedCuHelperBundleId, expectedDesktopBundleId,
   macDmgFileName, macZipFileName, parseSha256Sums, releaseManifestFileName,
   verifyEd25519Base64, verifyReportFileName,
@@ -127,7 +127,7 @@ async function seedMockAppTree(
   );
   const machBuf = buildMinimalMachOBuffer(machOArch);
   stageMacAppFuseFixture(appDir, machBuf, fuseWire);
-  for (const bin of [...GOAT2_CLI_BINARIES, "hc", ...(omitPen ? [] : GOAT2_PEN_BINARIES)]) {
+  for (const bin of [...GOAT2_CLI_BINARIES, "hc", ...(omitPen ? [] : [...GOAT2_PEN_BINARIES, GOAT2_SANDBOX_BINARY])]) {
     await writeFile(join(appDir, "Contents", "Resources", "bin", bin), machBuf);
   }
   if (pubKeyPem !== undefined) {
@@ -262,7 +262,7 @@ function createMockVerifyRunner(
           commit: cfg.manifestCommit ?? cfg.sha,
           platform: "darwin",
           arch: "arm64",
-          binaries: [...GOAT2_CLI_BINARIES, "goat2-pen", "goat2-pen-rust"],
+          binaries: [...GOAT2_CLI_BINARIES, "goat2-pen", "goat2-pen-rust", GOAT2_SANDBOX_BINARY],
         }),
       );
       await seedServerPieces(rootDir, "darwin", "arm64", machBuf, cfg.dmgPubKeyPem ?? SERVER_ONLY_KEY_PEM);
@@ -737,7 +737,7 @@ describe("verifyPlatformArtifacts server archive pieces", () => {
       assert.match(missing, /missing server piece engine-helper\/node_modules\//u);
       // The Pen 2 node ships beside goat2-host in every server archive; one without it, or not this release's build, is refused.
       assert.ok(ok.checks.some((c) => c.includes(`goat2-pen version (pen ${STABLE_VERSION})`)), ok.checks.join("\n"));
-      const penCases = [["no-pen", { omitServerPieces: ["goat2-pen"] }, /missing server piece goat2-pen/u], ["pen-version", { penVersionStdout: "pen dev\n" }, /goat2-pen version printed "pen dev", expected "pen /u]] as const;
+      const penCases = [["no-pen", { omitServerPieces: ["goat2-pen"] }, /missing server piece goat2-pen/u], ["no-sandbox", { omitServerPieces: ["goat2-sandbox-exec"] }, /missing server piece goat2-sandbox-exec/u], ["pen-version", { penVersionStdout: "pen dev\n" }, /goat2-pen version printed "pen dev", expected "pen /u]] as const;
       for (const [name, opts, problem] of penCases) {
         const reportPath = join(work, `${name}.json`);
         await assert.rejects(() => verifyPlatformArtifacts({ platform: "linux", arch: "x64", dir, version: STABLE_VERSION, channel: "stable", sha: TEST_SHA, reportPath }, createMockPlatformRunner({ ...base, ...opts })));

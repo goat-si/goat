@@ -312,7 +312,7 @@ export async function inspectLinuxDesktopTree(params: {
   let penRustOk = false;
   // goat2-pen and goat2-pen-rust: the Pen 2 nodes, beside goat2-host where the host looks for the selected one first.
   const penBins: readonly string[] = rt.GOAT2_PEN_BINARIES;
-  for (const bin of [...rt.GOAT2_CLI_BINARIES, "hc", ...penBins, "libonnxruntime.so"]) {
+  for (const bin of [...rt.GOAT2_CLI_BINARIES, "hc", ...penBins, rt.GOAT2_SANDBOX_BINARY, "libonnxruntime.so"]) {
     const binPath = join(appRoot, "resources", "bin", bin);
     const elf = await inspectElfArch(binPath);
     if (!elf.ok) problems.push(`${label}: resources/bin/${bin}: ${elf.error}`);
@@ -320,7 +320,7 @@ export async function inspectLinuxDesktopTree(params: {
       problems.push(`${label}: resources/bin/${bin}: ELF arch mismatch (expected ${arch}, got ${elf.arch})`);
     } else {
       let executable = true;
-      if (bin === "hc" || penBins.includes(bin)) {
+      if (bin === "hc" || bin === rt.GOAT2_SANDBOX_BINARY || penBins.includes(bin)) {
         const st = await lstat(binPath);
         executable = (st.mode & 0o111) !== 0;
         if (!executable) problems.push(`${label}: resources/bin/${bin} is not executable`);

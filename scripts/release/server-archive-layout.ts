@@ -22,6 +22,13 @@ export function serverPenRustRelPath(platform: ReleasePlatform): string { return
 export function serverPenRelPaths(platform: ReleasePlatform): readonly string[] { return [serverPenRelPath(platform), serverPenRustRelPath(platform)]; }
 
 /**
+ * The sandbox launcher (crates/goat2-sandbox) that starts agents behind the Vault fence. goat2-host looks for it in its
+ * own folder. Linux and macOS only: Windows has no such fence and ships no launcher.
+ */
+export const GOAT2_SANDBOX_BINARY = "goat2-sandbox-exec";
+export function serverSandboxRelPaths(platform: ReleasePlatform): readonly string[] { return platform === "windows" ? [] : [GOAT2_SANDBOX_BINARY]; }
+
+/**
  * Platforms whose desktop and server archives bundle the pinned cua-driver files beside goat2-host.
  * Linux is out until goat-cu rebuilds cua-driver-rs for the glibc 2.28 floor (verify-abi-floor.ts
  * LINUX_MAX_GLIBC_VERSION): the cua-driver-rs-v0.73.1-goat.2 Linux prebuilts need GLIBC_2.29/2.30, so
