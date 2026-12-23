@@ -386,6 +386,7 @@ internal object ThreadHeldInputsParser {
                 if (reqId.isEmpty()) continue
                 if (req.optNonNull("origin").trim().equals("agent", ignoreCase = true)) continue
                 val kind = req.optNonNull("kind").trim().lowercase()
+                CodeCellApprovals.record(reqId, req)
                 val nestedItem = req.optJSONObject("item")
                 val isInRunWithoutPayload = req.optNonNull("runId").trim().isNotEmpty() &&
                     nestedItem == null &&

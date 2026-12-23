@@ -764,7 +764,7 @@ class Beta23NewTaskPushTerminalChromeTest {
 
         fun terminalSubscriptions() = bridge.sentSubscriptions.count { it.topic == LiveGoatCoreClientDevSurfaces.TOPIC_SUBSCRIBE_TERMINAL }
 
-        private fun terminalSubId() = checkNotNull(client.runtime.rpcCoordinator.subscriptionIdForScope(HUB, "terminal:t1"))
+        private fun terminalSubId() = checkNotNull(client.runtime.rpcCoordinator.subscriptionIdForScope(HUB, bridge.sentSubscriptions.last { it.topic == LiveGoatCoreClientDevSurfaces.TOPIC_SUBSCRIBE_TERMINAL }.scopeId))
 
         fun terminalFailed(code: String = "remote_unreachable", message: String = "Peer is offline or unreachable") =
             frame(JSONObject().put("type", "error").put("subId", terminalSubId()).put("code", code).put("message", message))

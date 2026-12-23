@@ -1,5 +1,6 @@
 package si.goat.mobile.features.richcontent.livehtml
 
+import si.goat.mobile.features.richcontent.LocalRichContentScope
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
@@ -50,6 +51,9 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.io.ByteArrayInputStream
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import si.goat.mobile.R
 import si.goat.mobile.designsystem.theme.GoatColorTokens
@@ -119,6 +123,7 @@ internal fun configureLiveVisualWebViewSettings(
         javaScriptCanOpenWindowsAutomatically = false
         setSupportMultipleWindows(false)
         mediaPlaybackRequiresUserGesture = true
+        blockNetworkLoads = true
     }
     runCatching {
         val cookieManager = CookieManager.getInstance()
@@ -249,6 +254,10 @@ private class LiveVisualJsBridge(
     }
 }
 
+/**
+ * The sandboxed WebView. With [page], [html] is a finished page of its own and is loaded as written. Otherwise it is
+ * patched into GOAT's shell, also while it is still being written.
+ */
 @Composable
 internal fun LiveVisualWebViewSurface(
     html: String,
@@ -259,6 +268,7 @@ internal fun LiveVisualWebViewSurface(
     compact: Boolean,
     visible: Boolean,
     maxBytes: Int = WIDGET_STREAM_MAX_BYTES,
+    page: Boolean = false,
     onReady: ((Int) -> Unit)? = null,
     onHeightChange: ((Int, Boolean) -> Unit)? = null,
     onError: ((LiveVisualRuntimeError) -> Unit)? = null,
@@ -266,7 +276,8 @@ internal fun LiveVisualWebViewSurface(
 ) {
     val context = LocalContext.current
     val colors = GoatTheme.colors
-    val surfaceBackgroundArgb = resolveLiveVisualSurfaceBackgroundColor(colors, fullscreen = fullscreen)
+    // A page that sets no background expects a browser's white one. It stays hidden until it is ready, so nothing flashes.
+    val surfaceBackgroundArgb = if (page) AndroidColor.WHITE else resolveLiveVisualSurfaceBackgroundColor(colors, fullscreen = fullscreen)
     val scope = rememberCoroutineScope()
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
 
@@ -275,6 +286,10 @@ internal fun LiveVisualWebViewSurface(
     val latestOnError by rememberUpdatedState(onError)
     val latestOnFollowUp by rememberUpdatedState(onFollowUp)
     val latestTheme by rememberUpdatedState(theme)
+    val latestScope by rememberUpdatedState(LocalRichContentScope.current)
+    fun openVisualLink(url: String) {
+        if (isAllowedExternalHttpUrl(url) && latestScope?.onOpenWebLink?.invoke(url) != true) openExternalHttpLink(context, url)
+    }
 
     var generation by remember { mutableIntStateOf(0) }
     val bridgeSecret = remember { generateBridgeSecret() }
@@ -463,7 +478,7 @@ internal fun LiveVisualWebViewSurface(
 
                             is LiveVisualBridgeMessage.OpenLink -> {
                                 if (isRecentNativeTouch(webView.lastTouchEndAtMs)) {
-                                    openExternalHttpLink(viewContext, message.href)
+                                    openVisualLink(message.href)
                                 }
                             }
 
@@ -500,7 +515,7 @@ internal fun LiveVisualWebViewSurface(
                                 extraUrl != null &&
                                 isAllowedExternalHttpUrl(extraUrl)
                             ) {
-                                openExternalHttpLink(viewContext, extraUrl)
+                                openVisualLink(extraUrl)
                             }
                             return false
                         }
@@ -520,9 +535,10 @@ internal fun LiveVisualWebViewSurface(
                                     isUserLinkActivated = userActivated,
                                 )
                             ) {
-                                Wave2NavigationDecision.Allow -> false
+                                // Only a refresh brings a page to about:blank, and that would leave it empty.
+                                Wave2NavigationDecision.Allow -> page && request.isForMainFrame
                                 is Wave2NavigationDecision.OpenExternal -> {
-                                    openExternalHttpLink(viewContext, decision.url)
+                                    openVisualLink(decision.url)
                                     true
                                 }
                                 Wave2NavigationDecision.Block -> true
@@ -548,6 +564,10 @@ internal fun LiveVisualWebViewSurface(
                         }
 
                         override fun onPageFinished(view: WebView, url: String?) {
+                            if (page) {
+                                scheduleDoubleFrameReveal()
+                                return
+                            }
                             patchController.onShellLoaded(
                                 themeScript = latestThemeScript,
                                 visibilityScript = latestVisibilityScript,
@@ -584,13 +604,19 @@ internal fun LiveVisualWebViewSurface(
                     if (shouldPause) {
                         runCatching { webView.onPause() }
                     }
-                    webView.loadDataWithBaseURL(
-                        LIVE_VISUAL_BASE_URL,
-                        shellHtml,
-                        "text/html",
-                        "utf-8",
-                        null,
-                    )
+                    fun load(document: String) =
+                        webView.loadDataWithBaseURL(LIVE_VISUAL_BASE_URL, document, "text/html", "utf-8", null)
+                    if (page) {
+                        scope.launch {
+                            // A page can be 1 MiB, too much to go through on the main thread.
+                            val document = withContext(Dispatchers.Default) {
+                                buildLiveVisualPage(html, bridgeSecret) { loadOfflineChartRuntimeAsset(viewContext) }
+                            }
+                            if (!pendingRevealCancelled[0] && !localRendererGone[0]) load(document)
+                        }
+                    } else {
+                        load(shellHtml)
+                    }
                     webView
                 },
                 update = { view ->

@@ -1,5 +1,6 @@
 package si.goat.mobile.features.threads.detail
 
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.TextRange
 import si.goat.mobile.features.threads.composer.ComposerMentionLinks
@@ -197,9 +198,13 @@ fun ThreadQueueStrip(
                         val isEditing = editingId == item.id
                         if (isEditing) {
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                val parts = ThreadMentionDraft.of(editDraft.text)
+                                if (parts.hasChips) {
+                                    ThreadMentionChipRow(parts, enabled = isMutable, onChange = { editDraft = TextFieldValue(it, TextRange(parts.body.length)) })
+                                }
                                 GoatTextField(
-                                    value = editDraft,
-                                    onValueChange = { editDraft = ComposerMentionLinks.keepWhole(editDraft, it) },
+                                    value = parts.shownIn(editDraft),
+                                    onValueChange = { editDraft = ComposerMentionLinks.keepWhole(editDraft, parts.withBody(it)) },
                                     visualTransformation = rememberMentionLabels(),
                                     placeholder = ComposerCopy.editQueuedPlaceholder(),
                                     enabled = isMutable,
@@ -233,7 +238,7 @@ fun ThreadQueueStrip(
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
                                 Text(
-                                    text = remember(item.text) { ComposerContextDisplay.forCopy(item.text) }.ifBlank {
+                                    text = remember(item.text) { ComposerContextDisplay.forReading(item.text) }.ifBlank {
                                         if (item.attachments.isNotEmpty()) "Attachments" else "Queued message"
                                     },
                                     style = PendingBodyStyle,
@@ -256,7 +261,7 @@ fun ThreadQueueStrip(
                                     enabled = isMutable,
                                     onClick = {
                                         editingId = item.id
-                                        editDraft = ComposerContextDisplay.forDraft(item.text).let { TextFieldValue(it, TextRange(it.length)) }
+                                        editDraft = ComposerContextDisplay.forDraft(item.text).let { TextFieldValue(it, TextRange(ThreadMentionDraft.of(it).body.length)) }
                                     },
                                 )
                                 if (index > 0) {
@@ -322,15 +327,22 @@ private fun QueueStripIconAction(
 internal fun ThreadWorktreeSetupSlot(
     feed: ThreadFeedUiState,
     controller: ThreadFeedController,
-    controlCoordinator: ThreadControlCoordinator,
+    canWork: Boolean,
+    onOpenThread: ((String) -> Unit)?,
 ) {
     val snapshot = feed.worktreeSetup
     val preparing = feed.latestRunStatus == ThreadFeedRunStatus.PREPARING
     if (snapshot == null && !preparing) return
     var detailsOpen by remember(snapshot?.threadId) { mutableStateOf(false) }
     val turnStarted = feed.rows.any { it is ThreadFeedRow.Working || it is ThreadFeedRow.Thinking }
-    val onWorkLocally: (() -> Unit)? = if (controlCoordinator.isAvailable) {
-        { controller.cancelWorktreeSetupAndWorkLocally(controlCoordinator) }
+    val context = LocalContext.current
+    val isMoving by controller.workLocally.isRunning.collectAsStateWithLifecycle()
+    val onWorkLocally: (() -> Unit)? = if (canWork && !isMoving && onOpenThread != null && controller.canWorkLocally()) {
+        {
+            controller.workLocally.start(
+                context.noBackupFilesDir, texts = ThreadWorkLocallyTexts.of(context.resources), onOpenThread = onOpenThread,
+            )
+        }
     } else {
         null
     }

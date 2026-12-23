@@ -126,6 +126,10 @@ internal suspend fun loadThreadProjectScriptsCached(
 ): List<ThreadProjectScript> {
     val root = workspaceRoot?.trim()?.takeIf { it.isNotEmpty() } ?: return emptyList()
     val env = environmentId.trim()
+    ThreadSavedProjectScripts.projectOf(coreClient, env, threadKey, root)?.let { project ->
+        // Saved scripts replace the file's. With the file's actions turned off nothing else may run either.
+        if (project.scripts.isNotEmpty() || !project.repositoryActionsEnabled) return ThreadSavedProjectScripts.menuItems(project)
+    }
     val cacheKey = "$env|$root"
     projectScriptsCache[cacheKey]?.takeIf { nowMs - it.loadedAtMs < PROJECT_SCRIPTS_TTL_MS }?.let { return it.scripts }
 

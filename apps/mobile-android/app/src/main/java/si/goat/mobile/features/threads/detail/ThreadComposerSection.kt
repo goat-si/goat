@@ -1,5 +1,8 @@
 package si.goat.mobile.features.threads.detail
 
+import si.goat.mobile.features.threads.ComposerAttachHostCalls
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.features.threads.ComposerFileAttachmentCapability
 import si.goat.mobile.features.liveview.overlay.Wave11FDictationControl
 import si.goat.mobile.features.liveview.overlay.wave11fDictationActive
 import androidx.compose.foundation.layout.Box
@@ -168,6 +171,10 @@ internal fun ThreadComposerSection(
     val pasteController = remember(context, coreClient, viewModel) {
         ThreadComposerPasteController(context, coreClient, viewModel, pasteScope)
     }
+    ThreadComposerDropEffect(isReady = state.hasSnapshot && !state.isSending, scope = pasteScope, paste = pasteController) {
+        val answer = (coreClient as? ComposerAttachHostCalls)?.getComposerFileAttachmentCapability(environmentId)
+        (answer as? CoreValueResult.Success<ComposerFileAttachmentCapability>)?.value?.takeIf { it.supported }?.maxUploadBytes
+    }
 
     ThreadWorkspaceBannerSlot(
         coreClient = coreClient,
@@ -209,6 +216,7 @@ internal fun ThreadComposerSection(
     )
 
     ThreadCompactBeforeSendNotice(compactFirst)
+    ThreadModelSwitchHoldNotice(viewModel.modelSwitchHold)
 
     // The capsule's send button reads the choice from here: a long press offers Steer or Queue while a run is active.
     CompositionLocalProvider(
@@ -219,6 +227,7 @@ internal fun ThreadComposerSection(
         ThreadComposerBar(
             state = state, onDraftChange = viewModel::updateDraftText, onSend = send, onAlternateSend = sendAlternate,
             onPasteImageUris = pasteController::paste,
+            onSelectionChange = viewModel::updateComposerCursor,
             onStop = viewModel::stopRun, onOpenModelPicker = viewModel::openModelPicker, onRemoveAttachment = viewModel::removeAttachment,
             attachButton = {
                 ComposerAttachmentMenuButton(
