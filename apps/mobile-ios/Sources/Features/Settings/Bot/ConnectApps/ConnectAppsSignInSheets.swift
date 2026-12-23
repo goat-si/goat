@@ -11,11 +11,17 @@ struct ConnectorSignInSheets: ViewModifier {
     let openChangeAI: (() -> Void)?
     @State private var authorization = SettingsChannelAuthorization()
     @State private var opensChangeAI = false
+    @State private var presence = ConnectorSheetPresence()
 
     func body(content: Content) -> some View {
         content
             .onAppear {
-                model.signIn.authorize = { [authorization, scheme = model.callbackScheme] in try await authorization.authorize($0, callbackScheme: scheme) }
+                let flow = model.signIn, scheme = model.callbackScheme
+                flow.authorize = { [unowned flow, authorization, presence] url in
+                    // A session that starts while a sheet still slides away has no screen to open on.
+                    if flow.sheet == nil { await presence.waitUntilGone() }
+                    return try await authorization.authorize(url, callbackScheme: scheme)
+                }
                 model.setOpenURL { url in
                     let accepted = await withCheckedContinuation { continuation in
                         openURL(url) { continuation.resume(returning: $0) }
@@ -28,6 +34,7 @@ struct ConnectorSignInSheets: ViewModifier {
                 get: { isActive ? model.signIn.sheet : nil },
                 set: { if $0 == nil, isActive { Task { await model.closeSignInSheet() } } }
             ), onDismiss: {
+                presence.isUp = false
                 // The question is gone first, so the page opens where the person can see it.
                 guard opensChangeAI else { return }
                 opensChangeAI = false
@@ -52,7 +59,19 @@ struct ConnectorSignInSheets: ViewModifier {
                 }
                 .environment(\.goatPalette, palette)
                 .environment(\.locale, GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
+                .onAppear { presence.isUp = true }
             }
+    }
+}
+
+/// Whether a sheet of the sign-in is still on the screen, its closing animation included.
+@MainActor
+final class ConnectorSheetPresence {
+    var isUp = false
+
+    func waitUntilGone(atMost limit: Duration = .seconds(2)) async {
+        let end = ContinuousClock.now + limit
+        while isUp, ContinuousClock.now < end, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(20)) }
     }
 }
 
