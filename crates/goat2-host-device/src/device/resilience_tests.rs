@@ -529,6 +529,9 @@ fn assert_one_safe_warning(log: &LogCapture, message: &str, fields: &[&str], add
 #[tokio::test]
 async fn b10_hub_failures_seen_by_the_proxy_are_logged_once_each() {
     let log = LogCapture::start();
+    // The body breaks only once the client has read its first part.
+    let first_part_read = Arc::new(tokio::sync::Notify::new());
+    let break_body = first_part_read.clone();
     let hub = Router::new()
         .route(
             "/api/devices",
@@ -536,10 +539,9 @@ async fn b10_hub_failures_seen_by_the_proxy_are_logged_once_each() {
         )
         .route(
             "/vendor/serve-emu/health",
-            get(|| async {
-                // The head and the first part leave before the body breaks.
-                let broken = futures_util::stream::once(async {
-                    tokio::time::sleep(Duration::from_millis(100)).await;
+            get(move || async move {
+                let broken = futures_util::stream::once(async move {
+                    break_body.notified().await;
                     Err(std::io::Error::other("SECRET-CAUSE"))
                 });
                 Body::from_stream(
@@ -565,7 +567,9 @@ async fn b10_hub_failures_seen_by_the_proxy_are_logged_once_each() {
     for _ in 0..3 {
         let answer = hub_get(addr, &format!("/api/devices{SECRET_QUERY}")).await;
         assert_eq!(answer.status(), StatusCode::INTERNAL_SERVER_ERROR);
-        let answer = hub_get(addr, &format!("/vendor/serve-emu/health{SECRET_QUERY}")).await;
+        let mut answer = hub_get(addr, &format!("/vendor/serve-emu/health{SECRET_QUERY}")).await;
+        assert_eq!(answer.chunk().await.unwrap().as_deref(), Some(&b"part"[..]));
+        first_part_read.notify_one();
         assert!(answer.bytes().await.is_err(), "the body breaks");
         let ticket = tickets.mint(None).unwrap().ticket;
         let (mut ws, _) = tokio_tungstenite::connect_async(format!(

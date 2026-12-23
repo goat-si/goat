@@ -1800,6 +1800,7 @@ async fn supervisor_logs_a_daemon_that_exits_after_startup() {
     unsafe { libc::killpg(last_daemon_pid(&marker), libc::SIGKILL) };
     tokio::time::timeout(Duration::from_secs(10), async {
         while daemon.current().await.is_some() {
+            // discipline-allow: test-fixed-sleep bounded poll for the killed fake daemon to be reaped
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })

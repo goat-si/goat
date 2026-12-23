@@ -106,7 +106,9 @@ async fn b10_a_sidecar_that_exits_after_startup_is_logged_once_with_its_exit_cod
         assert!(transport.call_raw("die", json!({})).await.unwrap().ok);
         let deadline = Instant::now() + Duration::from_secs(10);
         while transport.has_running_child().await {
+            // discipline-allow: test-wall-clock bounded wait for the fake sidecar to exit
             assert!(Instant::now() < deadline, "the fake sidecar never exited");
+            // discipline-allow: test-fixed-sleep poll interval while waiting for that exit
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }
