@@ -95,6 +95,8 @@ final class ThreadFeedScrollTracker {
     var hasRows = false
     var rowsRecheck: Task<Void, Never>?
     var blankRescue: Task<Void, Never>?
+    /// Which rescue `blankRescue` is, so that one that was cancelled does not clear a later one.
+    var blankRescueNumber = 0
     /// The row that was being read when rows were last on screen, and the feed's rows of that moment.
     var readingPlace: ThreadFeedReadingPlace?
     var rowsAtPlace: [ThreadFeedRow] = []
@@ -170,7 +172,7 @@ final class ThreadFeedScrollTracker {
     func handleGeometryChange(_ new: ThreadFeedCoarseScrollState) -> Bool {
         let wasSettling = endFollow.isSettling
         lastState = new
-        endFollow.geometryChanged(nearBottom: new.nearBottom || new.contentFits, userScrolling: userScrolling)
+        if mayMoveReadingPlace { endFollow.geometryChanged(nearBottom: new.nearBottom || new.contentFits, userScrolling: userScrolling) }
         return endFollow.isSettling != wasSettling
     }
 

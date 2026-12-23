@@ -57,9 +57,10 @@ extension ThreadFloatingControlModel {
         }
     }
 
-    /// Ends the tasks of a thread whose turn is over. The host has one stop for all of them.
-    func stopTasks(thread: GoatThreadRef, client: any GoatCoreClientProtocol) async {
-        guard canStopTasks else { return }
+    /// Ends the tasks of a thread whose turn is over. The host has one stop for all of them, which would end a turn that just
+    /// began. `turnRuns` is what the thread's own log says, which can know of it first.
+    func stopTasks(thread: GoatThreadRef, client: any GoatCoreClientProtocol, turnRuns: Bool = false) async {
+        guard canStopTasks, !turnRuns else { return }
         await stop(thread: thread, ids: tasks.map(\.taskID)) {
             await Self.failure { try await client.interruptThreadTurn(environmentID: thread.environmentId, threadID: thread.threadId) }
         }

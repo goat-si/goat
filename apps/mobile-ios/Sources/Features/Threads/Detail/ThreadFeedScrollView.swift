@@ -466,8 +466,10 @@ public struct ThreadFeedScrollView: View {
     /// Goes on until a row is on screen or the screen is left. A task of its own, which neither a page load nor a fold cancels.
     private func rescueBlankFeed(proxy: ScrollViewProxy) {
         guard scrollTracker.blankRescue == nil, scrollTracker.isOnScreen else { return }
+        scrollTracker.blankRescueNumber += 1
+        let number = scrollTracker.blankRescueNumber
         scrollTracker.blankRescue = Task { @MainActor in
-            defer { scrollTracker.blankRescue = nil }
+            defer { if scrollTracker.blankRescueNumber == number { scrollTracker.blankRescue = nil } }
             var rescue = ChatFeedBlankRescue()
             while true {
                 try? await Task.sleep(for: .milliseconds(rescue.pauseMs))
@@ -482,7 +484,7 @@ public struct ThreadFeedScrollView: View {
                 case .away(let rows): moveToReadingPlace(proxy: proxy, rowsAway: rows)
                 case .back: moveToReadingPlace(proxy: proxy, rowsAway: 0)
                 case .finished:
-                    if !scrollTracker.endFollow.isFollowing, heldMatch() == nil, let place = scrollTracker.readingPlace, rescue.moves > 0 {
+                    if !scrollTracker.endFollow.isFollowing, !scrollTracker.userScrolling, heldMatch() == nil, let place = scrollTracker.readingPlace, rescue.moves > 0 {
                         scrollTracker.places.correct(to: place)
                     }
                     // What was held back meanwhile, such as following a reply that grew. The rescue is over, or it would hold this back too.
@@ -505,8 +507,8 @@ public struct ThreadFeedScrollView: View {
         }
         withTransaction(Transaction(animation: nil)) {
             if rowsAway > 0 {
-                // Before the row, or after it near the top.
-                proxy.scrollTo(ids[goal >= rowsAway ? goal - rowsAway : min(ids.count - 1, goal + rowsAway)], anchor: .top)
+                let row = ChatFeedBlankRescue.awayRow(from: goal, rowsAway: rowsAway, rowsPerScreen: scrollTracker.rowsPerScreen, count: ids.count)
+                proxy.scrollTo(ids[row], anchor: .top)
             } else {
                 proxy.scrollTo(ids[goal], anchor: match != nil ? .bottom : place?.anchor ?? .top)
             }

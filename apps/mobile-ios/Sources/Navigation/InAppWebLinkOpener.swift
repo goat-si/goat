@@ -119,7 +119,12 @@ public enum InAppWebLinkOpener {
         parts.port = nil
         parts.user = nil
         parts.password = nil
-        let segments = parts.path.lowercased().split(separator: "/").map(String.init)
+        // A browser takes "." and ".." out of an address, also written as "%2e", before it asks for the page.
+        var segments: [String] = []
+        for segment in parts.path.lowercased().split(whereSeparator: { $0 == "/" || $0 == "\\" }).map(String.init) where segment != "." {
+            if segment == ".." { _ = segments.popLast() } else { segments.append(segment) }
+        }
+        parts.path = "/" + segments.joined(separator: "/")
         if let first = segments.first, ["approve", "web-login", "mesh-join", "connect-onboarding", "oauth", "pair"].contains(first) { return true }
         if segments.starts(with: ["settings", "auth"]) { return true }
         // Only the page counts, not what a query or a doubled slash does to the strict parser.

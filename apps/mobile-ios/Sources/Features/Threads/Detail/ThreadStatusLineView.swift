@@ -118,7 +118,7 @@ struct ThreadStatusLineMount: View {
     private func stop(_ stop: ThreadStatusLine.Stop?) async {
         switch stop {
         case .agents: await floating.stopAgents(thread: thread, client: viewModel.client)
-        case .tasks: await floating.stopTasks(thread: thread, client: viewModel.client)
+        case .tasks: await floating.stopTasks(thread: thread, client: viewModel.client, turnRuns: viewModel.turnRunsOrStarts)
         case .choose: open()
         case nil: break
         }
@@ -143,13 +143,19 @@ struct ThreadStatusLineMount: View {
         }
         facts.tasks = floating.tasks.map { .init(label: $0.label, isWatch: $0.taskID.hasPrefix("pull-request-watch:")) }
         facts.persistence = viewModel.persistenceState
-        facts.stop = viewModel.isMachineOffline ? nil : floating.statusStop
+        facts.stop = viewModel.isMachineOffline || (floating.statusStop == .tasks && viewModel.turnRunsOrStarts) ? nil : floating.statusStop
         facts.isStopping = floating.isStopping(thread: thread)
         return facts
     }
 }
 
 extension ThreadDetailViewModel {
+    /// A turn runs, or a message that starts one is on its way.
+    var turnRunsOrStarts: Bool {
+        guard case .loaded(let detail) = loadState else { return true }
+        return isSending || detail.feed?.latestRun?.status == .running
+    }
+
     /// Persistence mode, unless an active goal has its own controls (`ThreadStatusSheet`).
     var persistenceState: ThreadStatusLine.Persistence? {
         guard isPersistenceOn, turnControl.control.goal?.status != "active" else { return nil }

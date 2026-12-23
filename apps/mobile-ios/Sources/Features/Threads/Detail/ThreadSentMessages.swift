@@ -43,6 +43,11 @@ struct ThreadSentMessages {
     func files(of requestID: String) -> ThreadSentFiles? { byRequestID[requestID]?.files }
     func items(of requestID: String) -> [ComposerAttachmentItem] { byRequestID[requestID]?.items ?? [] }
 
+    mutating func hold(_ files: ThreadSentFiles, for requestID: String) {
+        guard let sent = byRequestID[requestID] else { return }
+        byRequestID[requestID] = Sent(rowID: sent.rowID, pictures: sent.pictures, items: files.items, files: files)
+    }
+
     /// The files of a message whose host copy arrived; asked once.
     mutating func takeFiles(_ requestID: String) -> ThreadSentFiles? {
         defer { byRequestID[requestID]?.files = nil }
@@ -52,8 +57,15 @@ struct ThreadSentMessages {
     /// The host's copy or the confirmed one, in the row and with the pictures the message had. The host may have renamed or
     /// converted a photo, so pictures go by their place.
     mutating func adopting(_ message: ThreadMessageItem) -> ThreadMessageItem {
-        guard let requestID = message.clientRequestID ?? requestIDByHostID[message.id], let sent = byRequestID[requestID] else { return message }
+        // A message edited while it waited left with another ID, and only the host's own ID leads back to its row.
+        guard let requestID = [message.clientRequestID, requestIDByHostID[message.id]].compactMap(\.self).first(where: knows) else { return message }
         requestIDByHostID[message.id] = requestID
+        return placing(message, sentAs: requestID)
+    }
+
+    /// The message in its row and with its pictures.
+    func placing(_ message: ThreadMessageItem, sentAs requestID: String) -> ThreadMessageItem {
+        guard let sent = byRequestID[requestID] else { return message }
         var message = message
         message.clientRequestID = requestID
         message.sentRowID = sent.rowID
@@ -162,6 +174,31 @@ extension ThreadDetailViewModel {
         recordSentAttachmentPreviews(from: confirmed)
         if !hostHasMessage(requestID) { recordRecentlyConfirmed(confirmed) }
         replaceOptimisticMessage(optimisticID: optimistic.id, with: confirmed)
+    }
+
+    /// The host took a message that waited. It keeps its row, and its files until the host's copy is in the feed.
+    func confirmRetriedMessage(_ answer: ThreadMessageItem, entryID: String, files: [ComposerAttachmentItem]) {
+        var confirmed = answer
+        let requestID = ThreadSentMessages.requestID(ofOutboxEntry: entryID).flatMap { sentMessages.knows($0) ? $0 : nil }
+        if let requestID {
+            // Held before the outbox lets go of them.
+            if let hold = holdSentFiles(files) {
+                hold.own(takeOwnedStagedFiles(for: files))
+                sentMessages.hold(hold, for: requestID)
+            }
+            confirmed.clientRequestID = requestID
+            confirmed = sentMessages.adopting(confirmed)
+        } else {
+            deleteOwnedStagedFiles(for: files)
+        }
+        recordRecentlyConfirmed(confirmed)
+        locallyQueuedOutboxEntries.removeAll { $0.entry.id == entryID }
+        outboxEntries.removeAll { $0.id == entryID }
+        guard let requestID else { return upsertMessage(confirmed, countAsUnread: false) }
+        let isEchoed = hostHasMessage(requestID)
+        replaceOptimisticMessage(optimisticID: ThreadQueuedMessages.messageIDPrefix + entryID, with: confirmed)
+        // The host's copy came first.
+        if isEchoed, case .loaded(let detail) = loadState { settleEchoedMessages(in: detail.messages) }
     }
 
     /// The message did not go out: its bubble goes, and nothing is deleted. One that waits in the outbox goes out later.

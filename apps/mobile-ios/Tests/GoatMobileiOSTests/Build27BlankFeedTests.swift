@@ -188,6 +188,22 @@ final class Build27BlankFeedTests: XCTestCase {
         XCTAssertEqual(rest.count, 1, "and then it holds still")
     }
 
+    /// The rows come back while the rescue is away from the reader's place. It still ends there.
+    func testRowsThatShowOnTheWayDoNotBecomeTheReadersPlace() async throws {
+        _ = try await show(Self.history + Self.started(41) + (43...50).map(Self.command))
+        let feed = try XCTUnwrap(scrollView), places = try XCTUnwrap(places)
+        try await scroll(to: feed.contentSize.height * 0.6)
+        let read = try XCTUnwrap(rowsOnScreen.min { $0.value < $1.value }), start = feed.contentOffset.y
+        places.hidesRowsForTesting = true
+        await arrive([Self.command(51)])
+        let limit = Date().addingTimeInterval(5)
+        while abs(feed.contentOffset.y - start) < 100, Date() < limit { try await settle(0.002) }
+        XCTAssertGreaterThan(abs(feed.contentOffset.y - start), 100, "it is away")
+        places.hidesRowsForTesting = false
+        try await settle(1)
+        XCTAssertEqual(try XCTUnwrap(rowsOnScreen[read.key]), read.value, accuracy: 2)
+    }
+
     func testABlankFeedThatFollowsTheEndReturnsToTheEnd() async throws {
         _ = try await show(Self.history + Self.started(41) + (43...50).map(Self.command))
         let feed = try XCTUnwrap(scrollView), places = try XCTUnwrap(places)

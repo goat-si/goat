@@ -440,6 +440,9 @@ extension LiveGoatCoreClient {
             GoatCoreLog.warning("Drafts of a removed machine could not be cleared env=\(id): \(error)")
         }
         removeThreadCopies(environmentID: id)
+        do { try ThreadWorkLocallyJournal.shared.discardStarts(environmentID: id) } catch {
+            GoatCoreLog.warning("Local starts of a removed machine could not be cleared env=\(id): \(error)")
+        }
         // An unread list of saved machines would read as "every other machine is gone" and take their messages too.
         guard !hasPendingHydrationRetry else { return }
         let paired = lock.withLock { Set(pairedMachines.keys) }.subtracting([id])

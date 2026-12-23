@@ -282,7 +282,7 @@ public final class ThreadDetailViewModel {
         if outboxEntries.isEmpty { return detail }
         _ = waitingPicturesRevision
         if let cachedFeedDetail { return cachedFeedDetail }
-        let built = ThreadQueuedMessages.feedDetail(detail, outbox: outboxEntries)
+        let built = ThreadQueuedMessages.feedDetail(detail, outbox: outboxEntries, sent: sentMessages)
         cachedFeedDetail = built
         return built
     }

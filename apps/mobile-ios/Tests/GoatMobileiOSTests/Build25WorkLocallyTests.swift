@@ -271,6 +271,21 @@ final class Build25WorkLocallyTests: XCTestCase {
         XCTAssertEqual(script.threads, 1)
     }
 
+    func testARemovedComputerLeavesNoMessageButTheThreadsThatMoved() throws {
+        addTeardownBlock { [journalFile] in try? FileManager.default.removeItem(at: journalFile) }
+        let journal = ThreadWorkLocallyJournal(file: journalFile)
+        func ref(_ computer: String, _ thread: String) -> GoatThreadRef { GoatThreadRef(environmentId: computer, threadId: thread) }
+        func start(_ computer: String) -> LocalThreadStart { LocalThreadStart(paramsJSON: "{}", transportEnvironmentID: computer, ownerEnvironmentID: computer) }
+        try journal.willSend(start("env-1"), for: ref("env-1", "a"))
+        try journal.willSend(start("env-2"), for: ref("env-2", "a"))
+        try journal.moved(ref("env-1", "b"))
+        try journal.discardStarts(environmentID: "env-1")
+        let after = ThreadWorkLocallyJournal(file: journalFile)
+        XCTAssertNil(try after.unanswered(ref("env-1", "a")))
+        XCTAssertNotNil(try after.unanswered(ref("env-2", "a")))
+        XCTAssertTrue(after.hasMoved(ref("env-1", "b")))
+    }
+
     func testAnEditedAndReorderedQueueIsWhatStarts() async throws {
         let screen = try await screen(["inputId": "in-1", "text": "Fix the login"], after: [
             ["v": 1, "seq": 2, "at": "2026-12-23T01:00:01Z", "type": "input.accepted", "from": ["kind": "user"], "inputId": "in-2", "text": "Then add a test"],

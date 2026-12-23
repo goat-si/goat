@@ -241,12 +241,15 @@ extension ThreadDetailViewModel {
         defer { unpinDraftAttachments(attachmentsSnapshot) }
         isSending = true
         sendErrorMessage = nil
-        clearDraft(keepingSavedCopy: compactsFirst)
+        // While small copies of the photos are made nothing else holds the message yet, so its saved draft stays that long.
+        let makesPictures = PhonePhotoThumbnails.shared.isMissing(anyOf: attachmentsSnapshot)
+        clearDraft(keepingSavedCopy: compactsFirst || makesPictures)
         defer { isSending = false }
 
         // Optimistic user message ensures the utterance never vanishes during network latency (Audit-N2 P1-4).
         let requestID = UUID().uuidString
         let optimistic = await showSentMessage(trimmed, files: attachmentsSnapshot, requestID: requestID)
+        if makesPictures, !compactsFirst { releaseHeldDraft() }
 
         do {
             if compactsFirst {
@@ -381,11 +384,7 @@ extension ThreadDetailViewModel {
                 }
                 return
             }
-            recordRecentlyConfirmed(sent)
-            locallyQueuedOutboxEntries.removeAll { $0.entry.id == id }
-            outboxEntries.removeAll { $0.id == id }
-            upsertMessage(sent, countAsUnread: false)
-            deleteOwnedStagedFiles(for: attachmentsSnapshot)
+            confirmRetriedMessage(sent, entryID: id, files: attachmentsSnapshot)
         } catch {
             sendErrorMessage = error.localizedDescription
         }
