@@ -16,7 +16,7 @@ import {
   type GoatBotFaceShell,
   type GoatBotRowStatus,
 } from "./face.ts";
-import { GOAT_BOT_READING_LIMIT_MS } from "./rows.ts";
+import { GOAT_BOT_READING_LIMIT_MS } from "./rowModel.ts";
 
 const T0 = Date.parse("2026-11-07T10:00:00.000Z");
 const at = (ms: number) => DateTime.makeUnsafe(ms);

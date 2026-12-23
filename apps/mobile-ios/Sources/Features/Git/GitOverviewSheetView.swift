@@ -10,6 +10,8 @@ public struct GitOverviewSheetView: View {
 
     @State private var viewModel: GitOverviewViewModel
     @State private var worktreeInventory: WorktreeInventoryViewModel?
+    @State private var showsPublish = false
+    @State private var showsCreatePullRequest = false
     private let loadOnAppear: Bool
     private let gitInitClient: (any GoatGitInitPatchClientProtocol)?
     private let makeWorktreeInventory: (@MainActor () -> WorktreeInventoryViewModel?)?
@@ -154,6 +156,22 @@ public struct GitOverviewSheetView: View {
             WorktreeInventorySheetView(viewModel: model)
                 .environment(\.goatPalette, palette)
         }
+        .sheet(isPresented: $showsPublish) {
+            GitPublishSheet(viewModel: viewModel.makePublishModel(), locale: effectiveLocale) { await viewModel.refresh() }
+                .environment(\.goatPalette, palette)
+        }
+        .sheet(isPresented: $showsCreatePullRequest) {
+            GitCreatePullRequestSheet(
+                draft: viewModel.pullRequestDraft,
+                title: GitL10n.createShortLabel(viewModel.terminology.shortLabel, locale: effectiveLocale), locale: effectiveLocale
+            ) { draft in
+                showsCreatePullRequest = false
+                let model = viewModel
+                closeSheet()
+                Task { await model.createPullRequest(draft) }
+            }
+            .environment(\.goatPalette, palette)
+        }
         .alert(
             bindableModel.alertTitle ?? "",
             isPresented: $bindableModel.isAlertPresented
@@ -178,6 +196,17 @@ public struct GitOverviewSheetView: View {
                     isDisabled: row.item.disabled
                 ) {
                     handleMenuRowTap(row)
+                }
+            }
+
+            if viewModel.canPublish {
+                GitOverviewRow(
+                    symbol: "icloud.and.arrow.up",
+                    label: ForgeText.publishToGitHub.string(effectiveLocale),
+                    description: ForgeText.publishRowHint.string(effectiveLocale),
+                    isDisabled: viewModel.isBusy
+                ) {
+                    showsPublish = true
                 }
             }
 
@@ -262,6 +291,8 @@ public struct GitOverviewSheetView: View {
             let model = viewModel
             closeSheet()
             Task { _ = await model.runAction(request) }
+        case .composePullRequest:
+            showsCreatePullRequest = true
         case .showAlert(let title, let message):
             viewModel.presentAlert(title: title, message: message)
         }

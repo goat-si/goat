@@ -130,11 +130,12 @@ internal fun GoatBotOnScreenEffect(
         } else {
             val env = environmentId.trim()
             val rawTid = HostScopedThreadId.parse(threadId.trim(), env).threadId
+            val screen = Any()
             val release = GoatBotOnScreenTracker.markOnScreen(env, rawTid)
-            presenceClient?.setActiveThreadPresence(env, rawTid)
+            presenceClient?.enterThread(env, rawTid, screen)
             onDispose {
                 release()
-                presenceClient?.clearActiveThreadPresence(env, rawTid)
+                presenceClient?.leaveThread(env, rawTid, screen)
             }
         }
     }

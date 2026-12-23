@@ -126,6 +126,7 @@ import type { ReplyModelOverride } from "./ReplyModelOverride.ts";
 import type { RequestId } from "./RequestId.ts";
 import type { RequestOutcomeKnown } from "./RequestOutcomeKnown.ts";
 import type { RunId } from "./RunId.ts";
+import type { RunningSessionSwitchPolicy } from "./RunningSessionSwitchPolicy.ts";
 import type { RuntimeMode } from "./RuntimeMode.ts";
 import type { RuntimeModeKnown } from "./RuntimeModeKnown.ts";
 import type { ScheduledTaskNotificationPolicy } from "./ScheduledTaskNotificationPolicy.ts";
@@ -557,6 +558,38 @@ proactiveBot?: ProactiveBotSettings,
  * Absent leaves it unchanged; null or invalid entries are refused.
  */
 allowedModelProviders?: Array<string>,
+/**
+ * Replaces [crate::HostSettings::driver_default_accounts]; an empty map clears it. Absent leaves it; null is invalid. A person's setting, as are the account settings below.
+ */
+driverDefaultAccounts?: { [key in string]: string },
+/**
+ * Replaces [crate::HostSettings::provider_account_order]; an empty map clears it.
+ */
+providerAccountOrder?: { [key in string]: Array<string> },
+/**
+ * Replaces [crate::HostSettings::paused_accounts]; an empty map clears it.
+ */
+pausedAccounts?: { [key in string]: Array<string> },
+/**
+ * Sets [crate::HostSettings::automatic_account_switching]; false turns it off, absent leaves it.
+ */
+automaticAccountSwitching?: boolean,
+/**
+ * Sets [crate::HostSettings::exclude_api_keys_from_auto_switch].
+ */
+excludeApiKeysFromAutoSwitch?: boolean,
+/**
+ * Sets [crate::HostSettings::codex_allow_extra_credits].
+ */
+codexAllowExtraCredits?: boolean,
+/**
+ * Sets [crate::HostSettings::running_session_switch_policy].
+ */
+runningSessionSwitchPolicy?: RunningSessionSwitchPolicy,
+/**
+ * Sets [crate::HostSettings::claude_oauth_usage_checks].
+ */
+claudeOAuthUsageChecks?: boolean,
 /**
  * Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true).
  */

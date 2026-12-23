@@ -537,6 +537,8 @@ pub(super) fn minimax_usage_snapshot(
         windows,
         status: None,
         status_detail: None,
+        credits: None,
+        reset_credits: None,
     }
 }
 

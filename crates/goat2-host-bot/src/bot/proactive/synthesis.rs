@@ -76,7 +76,7 @@ fn clip(text: &str, max: usize) -> String {
 }
 
 /// Outside text on one line, unable to close the prompt's data section or open a link.
-fn quoted(text: &str, max: usize) -> String {
+pub(super) fn quoted(text: &str, max: usize) -> String {
     let flat: String = neutralize_channel_text(text)
         .chars()
         .map(|c| match c {
@@ -268,7 +268,7 @@ pub(super) fn keep_known_links(text: &str, known: &BTreeSet<String>) -> String {
 }
 
 /// `www.` alone becomes a link in the chat, so it goes too.
-fn without_addresses(text: &str) -> String {
+pub(super) fn without_addresses(text: &str) -> String {
     let mut text = text.replace("```", "").replace("~~~", "");
     while let Some(at) = text.to_ascii_lowercase().find("www.") {
         text.replace_range(at..at + 4, "");

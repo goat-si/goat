@@ -732,3 +732,115 @@ pub fn is_code_run_tool_call(name: Option<&str>, input: &serde_json::Value) -> b
         Some("code.run" | "goat_run" | "goat_code_run")
     )
 }
+
+/// True when a tool call is GOAT's own `thread.send`: called by name on GOAT's MCP server (`goat`,
+/// its `goat-direct` twin or a per-thread `goat-<thread>` name), or through `goat_call` with that path.
+/// A name another server qualifies does not match, and neither does a call that does not resolve.
+/// Names are all it has: a bare `thread_send` or a server someone called `goat-x` reads as GOAT's own,
+/// so what is kept of the result is redacted and bounded whoever wrote it.
+pub fn is_thread_send_tool_call(name: Option<&str>, input: &serde_json::Value) -> bool {
+    const SEND: [&str; 5] = [
+        "goat_thread_send",
+        "goat_thread_send_attachments",
+        "thread_send",
+        "thread.send",
+        "thread.send_attachments",
+    ];
+    /// The tool part of a name GOAT's server qualifies, or the name itself when it is bare.
+    fn own_tool(token: &str) -> &str {
+        for server in ["goat-direct", "goat_direct", "goat"] {
+            for (open, close) in [
+                ("mcp__", "__"),
+                ("mcp_", "_"),
+                ("@", "/"),
+                ("", "__"),
+                ("", "/"),
+                ("", "."),
+                ("", ":"),
+                ("", "_"),
+            ] {
+                if let Some(tool) = token
+                    .strip_prefix(open)
+                    .and_then(|rest| rest.strip_prefix(server))
+                    .and_then(|rest| rest.strip_prefix(close))
+                {
+                    return tool;
+                }
+            }
+        }
+        token
+    }
+    let foreign_server = ["server", "ServerName"]
+        .into_iter()
+        .filter_map(|key| input.get(key))
+        .any(|v| !matches!(v.as_str(), Some("goat" | "goat-direct" | "goat_direct")));
+    if foreign_server || has_shell_command_input(input) {
+        return false;
+    }
+    let Some(token) = name.and_then(canonical_tool_token) else {
+        return false;
+    };
+    let names = [token, own_tool(token)];
+    if names.iter().any(|n| SEND.contains(n)) || SEND.iter().any(|n| is_prefixed_goat_id(token, n))
+    {
+        return true;
+    }
+    let dispatcher = names
+        .iter()
+        .any(|n| matches!(*n, "goat_call" | "surface.call" | "goat_surface_call"))
+        || is_prefixed_goat_id(token, "_goat_call");
+    dispatcher
+        && goat_call_target(input)
+            .get("path")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|path| SEND.contains(&path))
+}
+
+#[cfg(test)]
+mod thread_send_identity_tests {
+    use super::is_thread_send_tool_call;
+    use serde_json::{Value, json};
+
+    #[test]
+    fn only_goats_own_thread_send_matches() {
+        let path = json!({ "path": "thread.send" });
+        for (name, input) in [
+            ("mcp__goat__goat_call", &path),
+            ("goat.goat_call", &path),
+            ("goat-direct.goat_call", &path),
+            ("mcp__goat-thr_1__goat_call", &path),
+            ("goat_call", &path),
+            ("goat_goat_call", &path),
+            ("mcp__goat__goat_thread_send", &Value::Null),
+            ("goat-direct.goat_thread_send", &Value::Null),
+            ("goat_thread_send", &Value::Null),
+            ("goat-thr_1_goat_thread_send", &Value::Null),
+            ("goat-thr_1_thread_send", &Value::Null),
+            ("goat_call", &json!({ "tool": "goat_thread_send" })),
+        ] {
+            assert!(is_thread_send_tool_call(Some(name), input), "{name}");
+        }
+        for (name, input) in [
+            ("mcp__other__goat_thread_send", Value::Null),
+            ("other.thread.send", Value::Null),
+            ("mcp__goat__goat_call", json!({ "path": "thread.read" })),
+            ("mcp__goat__goat_call", Value::Null),
+            (
+                "mcp__goat__goat_call",
+                json!({ "path": "thread.send", "name": "thread.read" }),
+            ),
+            (
+                "goat_call",
+                json!({ "path": "thread.send", "server": "other" }),
+            ),
+            ("goat_thread_send", json!({ "command": "echo" })),
+            ("send a message", Value::Null),
+        ] {
+            assert!(
+                !is_thread_send_tool_call(Some(name), &input),
+                "{name} {input}"
+            );
+        }
+        assert!(!is_thread_send_tool_call(None, &path));
+    }
+}

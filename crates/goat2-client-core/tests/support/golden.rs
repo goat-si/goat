@@ -1,5 +1,5 @@
-//! Replays a sectioned JSON fixture that `packages/goat2-client` replays too (`src/testing/sharedGolden.test-utils.ts`). `expect` is
-//! the TypeScript answer; a case with `rustExpect` is a recorded difference, and `difference` says why.
+//! Replays a sectioned JSON fixture. `packages/goat2-client` replays the shared ones too
+//! (`src/testing/sharedGolden.test-utils.ts`). `expect` is the TypeScript answer; a case with `rustExpect` is a recorded difference, and `difference` says why.
 
 use serde_json::Value;
 

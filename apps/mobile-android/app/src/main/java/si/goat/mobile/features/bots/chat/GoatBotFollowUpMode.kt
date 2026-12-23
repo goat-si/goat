@@ -24,6 +24,8 @@ import si.goat.mobile.features.bots.LiveGoatBotOutbox
 import si.goat.mobile.features.settings.bot.AutomationPillButton
 import si.goat.mobile.features.threads.detail.ComposerDispatchMode
 import si.goat.mobile.features.threads.resolveLiveThreadRuntime
+import si.goat.mobile.features.threads.resolveThreadControlOperationsClient
+import si.goat.mobile.features.threads.ServerQueueAndHoldStore
 
 /**
  * Carries the chosen mode of the next message to the live service, as [GoatBotSendContextBridge] carries its context.
@@ -45,6 +47,10 @@ internal object GoatBotFollowUpBridge {
 
 /** The queue calls of [client]. The core keeps a message it is sending right now, so a cancel is checked. */
 internal fun goatBotQueueCalls(client: GoatCoreClient) = GoatBotQueueCalls(
+    edit = { threadId, inputId, text ->
+        resolveThreadControlOperationsClient(client)?.editQueuedInput(threadId, inputId, text, ServerQueueAndHoldStore.queueRevisionFor(threadId))
+            ?: CoreActionResult.Unavailable("Queue edit unavailable.")
+    },
     cancel = { threadId, entryId ->
         val runtime = resolveLiveThreadRuntime(client)?.takeIf { GoatBotQueueCalls.isOnThisPhone(entryId) }
         if (runtime != null && !LiveGoatBotOutbox.isWaiting(runtime, entryId)) {
@@ -64,10 +70,12 @@ internal fun goatBotQueueCalls(client: GoatCoreClient) = GoatBotQueueCalls(
     },
 )
 
-/** Takes back or retries a waiting message through the client the threads use for their own queue. */
+/** Takes back, retries or changes a waiting message through the client the threads use for their own queue. */
 class GoatBotQueueCalls(
     val cancel: suspend (threadId: String, entryId: String) -> CoreActionResult,
     val retry: suspend (threadId: String, entryId: String) -> CoreActionResult,
+    /** Replaces the text of a message the computer holds. Its files and its place stay. */
+    val edit: suspend (threadId: String, inputId: String, text: String) -> CoreActionResult,
 ) {
     companion object {
         /** An entry of this phone's outbox. The host's own queue names its messages by input id. */
@@ -82,24 +90,32 @@ class GoatBotQueueCalls(
     }
 }
 
-/**
- * Edit moves only the text back. It is not offered for a message with files, nor for one the host holds, whose files this
- * phone does not know.
- */
+/** The computer holds this message until the turn ends, so an edit changes it there and its files stay. */
+internal val GoatBotEntry.User.isHeldByComputer: Boolean
+    get() = delivery == GoatBotDelivery.QUEUED && !GoatBotQueueCalls.isOnThisPhone(id)
+
+/** Leaving the chat ends an edit. The message stays queued there as it was. */
+internal fun GoatBotFullUiState.withoutEditOfAnotherChat(): GoatBotFullUiState {
+    val open = snapshot?.activeThreadId
+    if (editingQueuedId == null || open == null || open == editingQueuedThreadId) return this
+    return copy(editingQueuedId = null, editingQueuedThreadId = null, composerText = "")
+}
+
+/** Edit moves only the text back, so a message of this phone that has files does not offer it. */
 internal val GoatBotEntry.User.canReturnToComposer: Boolean
-    get() = attachments.isEmpty() && (delivery == GoatBotDelivery.FAILED || GoatBotQueueCalls.isOnThisPhone(id))
+    get() = isHeldByComputer || (attachments.isEmpty() && (delivery == GoatBotDelivery.FAILED || GoatBotQueueCalls.isOnThisPhone(id)))
 
 /** The mode the next message goes out with, or null while no turn runs or nothing is typed. */
 internal fun GoatBotFullUiState.offeredFollowUpMode(): ComposerDispatchMode? {
     val snap = snapshot?.takeIf { it.isOnline && !it.activeRunId.isNullOrBlank() } ?: return null
-    if (composerText.isBlank() && attachments.isEmpty()) return null
+    if (editingQueuedId != null || (composerText.isBlank() && attachments.isEmpty())) return null
     if (attachments.isEmpty() && GoatBotComposerRules.isClearCommand(composerText)) return null
     return followUpChoice ?: snap.followUpDefault
 }
 
-/** True when this draft can wait on the phone until the computer is back. Files need the computer to upload to. */
+/** True when this draft can wait on the phone until the computer is back. Files wait with it on a paired computer. */
 internal fun GoatBotFullSnapshot.keepsUnsent(text: String, attachmentCount: Int): Boolean =
-    !isOnline && canQueueOffline && refusedBy == null && attachmentCount == 0 && !GoatBotComposerRules.isClearCommand(text)
+    !isOnline && canQueueOffline && refusedBy == null && (attachmentCount == 0 || attachmentsSupported) && !GoatBotComposerRules.isClearCommand(text)
 
 /** Above the message box while the bot works: whether the message reaches this turn or waits for its end. */
 @Composable
@@ -128,6 +144,24 @@ internal fun GoatBotFollowUpModeRow(mode: ComposerDispatchMode, onSelect: (Compo
             style = MaterialTheme.typography.bodySmall,
             color = GoatTheme.colors.foregroundMuted,
             modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+/** Above the message box while its text belongs to a message the computer holds. */
+@Composable
+internal fun GoatBotQueuedEditRow(onCancel: () -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            stringResource(R.string.b25_bot_editing_queued),
+            style = MaterialTheme.typography.bodySmall,
+            color = GoatTheme.colors.foregroundMuted,
+            modifier = Modifier.weight(1f),
+        )
+        AutomationPillButton(
+            label = stringResource(R.string.b25_bot_editing_cancel),
+            onClick = onCancel,
+            modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
         )
     }
 }

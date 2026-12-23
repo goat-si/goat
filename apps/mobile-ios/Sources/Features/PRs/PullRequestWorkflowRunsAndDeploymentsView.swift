@@ -11,8 +11,10 @@ public struct PullRequestWorkflowRunsTabView: View {
     public let headSha: String
     public let canWrite: Bool
     public let refreshNonce: Int
+    public let canDispatch: Bool
     public let client: any PullRequestExtendedOperationsProviding
 
+    @State private var showsDispatch = false
     @State private var result: PullRequestWorkflowRunsResult?
     @State private var jobsByRunID: [UInt64: [PullRequestWorkflowJobItem]] = [:]
     @State private var loadingJobsRunIDs: Set<UInt64> = []
@@ -29,10 +31,12 @@ public struct PullRequestWorkflowRunsTabView: View {
         headSha: String,
         canWrite: Bool,
         refreshNonce: Int = 0,
+        canDispatch: Bool = false,
         client: any PullRequestExtendedOperationsProviding
     ) {
         self.target = target
         self.headSha = headSha
+        self.canDispatch = canDispatch
         self.canWrite = canWrite
         self.refreshNonce = refreshNonce
         self.client = client
@@ -48,6 +52,23 @@ public struct PullRequestWorkflowRunsTabView: View {
                 Text(errorMessage)
                     .font(GoatTokens.Typography.caption)
                     .foregroundStyle(palette.danger.color)
+            }
+
+            if canDispatch, !headSha.isEmpty, let workflows = result?.workflows, !workflows.isEmpty {
+                GoatSecondaryButton(
+                    ForgeText.runWorkflow.string(effectiveLocale), systemImage: "play", isFullWidth: true, isDisabled: isMutating
+                ) {
+                    showsDispatch = true
+                }
+                .sheet(isPresented: $showsDispatch) {
+                    PullRequestDispatchWorkflowSheet(workflows: workflows, locale: effectiveLocale) { form in
+                        try await client.runPullRequestForgeAction(target: target, action: .dispatchWorkflow(
+                            headSha: headSha, workflowID: form.workflow.id, inputs: form.payload
+                        ))
+                        await load()
+                    }
+                    .environment(\.goatPalette, palette)
+                }
             }
 
             if isLoading && result == nil {

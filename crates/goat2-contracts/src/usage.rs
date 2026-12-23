@@ -270,6 +270,53 @@ pub fn sanitize_usage_status_detail(raw: Option<String>) -> Option<String> {
     Some(out)
 }
 
+/// Paid credits an account can go on with once its plan limits are used up.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderCreditsSnapshot {
+    /// The account has credits it can spend now: false once they are used up or a spend limit is reached.
+    pub has_credits: bool,
+    pub unlimited: bool,
+    /// The provider's own decimal text, absent when it names none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub balance: Option<String>,
+}
+
+impl ProviderCreditsSnapshot {
+    /// Whether the account can go on with credits: unlimited ones or a balance above zero.
+    pub fn spendable(&self) -> bool {
+        self.has_credits
+            && (self.unlimited
+                || self
+                    .balance
+                    .as_deref()
+                    .and_then(|b| {
+                        b.trim()
+                            .trim_start_matches('$')
+                            .replace(',', "")
+                            .parse::<f64>()
+                            .ok()
+                    })
+                    .is_some_and(|b| b.is_finite() && b > 0.0))
+    }
+}
+
+/// Earned resets of an account's plan limits that were not redeemed yet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderResetCredits {
+    pub available_count: u32,
+    /// When the next one expires; absent when none does or the provider gave no details.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub next_expires_at: Option<String>,
+    /// The provider's opaque id of the reset that expires next.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub next_credit_id: Option<String>,
+}
+
 /// The latest rate limits the host saw for one provider instance (and account), from engine
 /// events only (v1 `account.rate-limits.updated`, `ServerProviderUsageLimits` subset). Feeds the
 /// composer usage ring; nothing is fetched when a menu opens. `checkedAt` is when the driver
@@ -307,6 +354,14 @@ pub struct ProviderUsageSnapshot {
     #[ts(optional)]
     #[schemars(with = "String")]
     pub status_detail: Option<String>,
+    /// Paid credits of the account, when the provider reports them (Codex). Older hosts omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub credits: Option<Box<ProviderCreditsSnapshot>>,
+    /// Earned resets of the plan limits the account can still redeem (Codex). Older hosts omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reset_credits: Option<Box<ProviderResetCredits>>,
 }
 
 /// Provider usage safe for a providers frame. Account identifiers never cross the wire: the
@@ -380,6 +435,14 @@ pub struct ProviderWireUsage {
     )]
     #[ts(optional)]
     pub route: Option<ProviderUsageRoute>,
+    /// Paid credits of the account, when the provider reports them (Codex). Older hosts omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub credits: Option<Box<ProviderCreditsSnapshot>>,
+    /// Earned resets of the plan limits the account can still redeem (Codex). Older hosts omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reset_credits: Option<Box<ProviderResetCredits>>,
 }
 
 /// [ProviderWireUsage::route].
@@ -403,6 +466,8 @@ impl From<ProviderUsageSnapshot> for ProviderWireUsage {
             account_key: None,
             account_label: None,
             route: None,
+            credits: value.credits,
+            reset_credits: value.reset_credits,
         }
     }
 }

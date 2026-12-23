@@ -16,6 +16,7 @@ import {
   SmartphoneIcon as Smartphone,
   SquareIcon as Square,
   TextIcon as Type,
+  UnlinkIcon as Unlink,
   XIcon as X,
   MoonIcon,
   SunIcon,
@@ -48,6 +49,8 @@ export function DeviceControlsRail(props: {
   toolsOpen: boolean;
   onTools: () => void;
   onClose: () => void;
+  /** Ends the thread's session and leaves the device running. */
+  onRemoveFromThread?: (() => void) | undefined;
   onPowerOff: () => void;
   onOpenSettings?: (() => void) | undefined;
 }) {
@@ -260,6 +263,12 @@ export function DeviceControlsRail(props: {
               <X />
               {t("deviceUi.closePanel")}
             </MenuItem>
+            {props.onRemoveFromThread ? (
+              <MenuItem onClick={props.onRemoveFromThread}>
+                <Unlink />
+                {t("deviceUi.removeFromThread")}
+              </MenuItem>
+            ) : null}
             {!props.physical && <><MenuSeparator />
             <MenuItem variant="destructive" onClick={props.onPowerOff}>
               <Power />

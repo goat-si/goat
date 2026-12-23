@@ -1,20 +1,20 @@
 import { webT } from "~/composer/webI18n";
-import { deriveProviderExtensionStatuses } from "@goat2/client-runtime/state/thread-execution";
-import type { ThreadStructure } from "@goat2/client-runtime/state/models";
+import { deriveProviderExtensionStatuses } from "@goat2/client/runtime/state/threadExecution";
+import type { ThreadStructure } from "@goat2/client/runtime/state/models";
 import type {
   OrchestrationV2PendingBackgroundTask,
   OrchestrationV2ProviderGoal,
   EnvironmentId,
   ThreadId,
 } from "@goat2/contracts";
-import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
+import type { EnvironmentThreadShell } from "@goat2/client/runtime/state/models";
 import {
   HELD_TURN_STOP_NOTE,
   presentPendingBackgroundWork,
   presentProviderGoal,
   type RunStartHoldPresentation,
   type RunStopPresentation,
-} from "@goat2/client-runtime/state/thread-execution";
+} from "@goat2/client/runtime/state/threadExecution";
 import { childThreadInputsTitle } from "~/lib/threadState.ts";
 import {
   ClockIcon,

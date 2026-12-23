@@ -7,7 +7,7 @@ import * as Schema from "effect/Schema";
 import { findThreadCard, resolveLauncherOwnerKey, threadKey } from "../host/threadIdentity.ts";
 import { effectiveThreadCwd } from "../host/threadCwd.ts";
 import { readLocalNodeId, useLocalNodeId } from "./fleetSnapshot.ts";
-import type { EnvironmentProject, EnvironmentThread, EnvironmentThreadShell, EnvironmentThreadStructure } from "@goat2/client-runtime/state/models";
+import type { EnvironmentProject, EnvironmentThread, EnvironmentThreadShell, EnvironmentThreadStructure } from "@goat2/client/runtime/state/models";
 import { GOAT2_SCRATCH_ROOT, draftProjects, listedProjects, readNewThreadDraft, subscribeNewThreadDraft, useListedProjects } from "../newThreadDraft";
 import { InNewThreadHero } from "../inNewThreadHero";
 import { parseScopedThreadKey } from "../scopedThreadKey.ts";
@@ -563,6 +563,6 @@ export function useAssistantMessageText(
 // tab is opened that way, it reads no turn items, so a tool-call selection finds no row and keeps its revision.
 export function useQuietThreadVisibleTurnItems(
   _ref: ScopedThreadRef | null,
-): ReadonlyArray<import("@goat2/client-runtime/state/models").ThreadStructureVisibleTurnItem> {
+): ReadonlyArray<import("@goat2/client/runtime/state/models").ThreadStructureVisibleTurnItem> {
   return [];
 }

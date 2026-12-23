@@ -68,6 +68,7 @@
   "deviceUi.remoteStatusWorking": "Agente trabajando",
   "deviceUi.remoteThreadDevices": "Dispositivos de este hilo",
   "deviceUi.remoteTitle": "Dispositivos en {machine}",
+  "deviceUi.removeFromThread": "Quitar del hilo",
   "deviceUi.reopenAuth": "Se requiere una acción en {device}",
   "deviceUi.reset3d": "Restablecer vista 3D",
   "deviceUi.resetStream": "Restablecer transmisión",

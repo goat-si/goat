@@ -5,6 +5,15 @@ import { ModelSelection } from "./modelSelection.ts";
 
 const routing = Schema.Literals(["session", "reception"]);
 export const ProactiveLevel = Schema.Literals(["off", "briefings_only", "balanced", "proactive"]);
+/** What is known about a listed channel: the connection it was found on, its name and who added it. */
+export const ProactiveWatchedChannel = Schema.Struct({
+  source: Schema.Literals(["threads", "github", "slack", "discord"]),
+  id: Schema.String,
+  connectionId: Schema.optionalKey(Schema.String),
+  name: Schema.optionalKey(Schema.String),
+  addedBy: Schema.Literals(["person", "bot"]),
+  addedAtMs: Schema.Number,
+});
 export const ProactiveSourcesSettings = Schema.Struct({
   threadsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   githubEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
@@ -12,6 +21,12 @@ export const ProactiveSourcesSettings = Schema.Struct({
   slackChannelIds: Schema.Array(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   discordEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   discordChannelIds: Schema.Array(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+  // Absent until there is something to say. The host keeps them when a client leaves them out.
+  channels: Schema.optionalKey(Schema.Array(ProactiveWatchedChannel)),
+  removedChannels: Schema.optionalKey(Schema.Array(Schema.String)),
+  channelsChosen: Schema.optionalKey(
+    Schema.Array(Schema.Literals(["threads", "github", "slack", "discord"])),
+  ),
 });
 export const ProactiveBotSettings = Schema.Struct({
   enabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),

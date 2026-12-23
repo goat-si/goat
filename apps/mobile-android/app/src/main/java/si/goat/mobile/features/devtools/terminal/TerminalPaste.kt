@@ -40,7 +40,7 @@ suspend fun sendTerminalChunkedPayload(
     payload: String,
 ): CoreValueResult<TerminalSessionItem> {
     val chunks = LiveGoatCoreClientDevSurfaces.chunkTerminalInputUtf16(payload).filter { it.isNotEmpty() }
-    if (chunks.isEmpty()) return CoreValueResult.Failure("Paste payload is empty.")
+    if (chunks.isEmpty()) return CoreValueResult.Failure(TerminalStrings.pasteFailed)
     var latest: TerminalSessionItem? = null
     for (chunk in chunks) {
         when (val res = coreClient.sendTerminalInput(sessionId, chunk)) {
@@ -48,5 +48,5 @@ suspend fun sendTerminalChunkedPayload(
             is CoreValueResult.Success -> latest = res.value
         }
     }
-    return latest?.let { CoreValueResult.Success(it) } ?: CoreValueResult.Failure("Paste send produced no response.")
+    return latest?.let { CoreValueResult.Success(it) } ?: CoreValueResult.Failure(TerminalStrings.pasteFailed)
 }

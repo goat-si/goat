@@ -453,6 +453,8 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<ProactiveDeliveryMode>(&cfg)?;
         export::<ProactiveLevel>(&cfg)?;
         export::<ProactiveSourceKind>(&cfg)?;
+        export::<ProactiveChannelAddedBy>(&cfg)?;
+        export::<ProactiveWatchedChannel>(&cfg)?;
         export::<ProactiveSourcesSettings>(&cfg)?;
         export::<ProactiveBotSettings>(&cfg)?;
         export::<ProactiveBriefingKind>(&cfg)?;

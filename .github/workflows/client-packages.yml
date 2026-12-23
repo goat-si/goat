@@ -1,11 +1,11 @@
 name: client packages
 
-# Every suite of the lifted GOAT 1 client packages (packages/contracts, shared, client-runtime and pen-protocol; formerly
-# packages/v1/*), the package closure used by mobile and the providers. No CI job ran them, so 22 of
+# Every suite of the lifted GOAT 1 client packages (packages/contracts, shared and pen-protocol; formerly
+# packages/v1/*), the package closure used by the web app and the providers. No CI job ran them, so 22 of
 # 24 suites failed at setup unnoticed until 87467264f37. A workflow of its own so it is not a release gate yet: the
 # release gate (scripts/goat2-release.ts, goat2-release.yml) needs a green run of the whole ci.yml workflow on the SHA,
 # so a job inside ci.yml would gate releases even without a REQUIRED_CI_JOBS entry. packages/goat2-client is watched too:
-# client-runtime's one-line forwarders and the tests that stayed in client-runtime reach the code that moved there (P13-M2).
+# packages/shared's one-line forwarders and the tests beside them reach the code that moved there (P13-M2).
 
 on:
   push:
@@ -15,7 +15,6 @@ on:
     paths:
       - "packages/contracts/**"
       - "packages/shared/**"
-      - "packages/client-runtime/**"
       - "packages/pen-protocol/**"
       - "packages/contracts-rs/**"
       - "packages/usage-model/**"
@@ -34,7 +33,6 @@ on:
     paths:
       - "packages/contracts/**"
       - "packages/shared/**"
-      - "packages/client-runtime/**"
       - "packages/pen-protocol/**"
       - "packages/contracts-rs/**"
       - "packages/usage-model/**"
@@ -87,5 +85,5 @@ jobs:
       - name: Test client packages
         run: >-
           pnpm -r --no-bail --workspace-concurrency 2
-          --filter ./packages/contracts --filter ./packages/shared --filter ./packages/client-runtime --filter ./packages/pen-protocol
+          --filter ./packages/contracts --filter ./packages/shared --filter ./packages/pen-protocol
           run test

@@ -398,7 +398,16 @@ impl CellState<'_> {
             ) => outcome,
         };
         drop(vault_permit);
-        let body = reply_outcome.body;
+        let mut body = reply_outcome.body;
+        if let Some(value) = body.get_mut("result").and_then(|r| r.get_mut("v")) {
+            let mut held = images.lock().unwrap_or_else(|e| e.into_inner());
+            let mut table = bindings.lock().unwrap_or_else(|e| e.into_inner());
+            table.settle_shot(
+                value,
+                &mut held,
+                shot_dedupe::wants_dedupe(frame.get("args")),
+            );
+        }
         if clipboard_chord == Some(TabClipboardChord::Copy)
             && let Some(app_engine) = engine.as_ref()
         {

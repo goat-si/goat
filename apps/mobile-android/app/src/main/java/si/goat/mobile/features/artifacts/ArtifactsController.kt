@@ -14,6 +14,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import si.goat.mobile.core.media.ArtifactDetail
 import si.goat.mobile.core.media.ArtifactRecord
+import si.goat.mobile.core.media.ArtifactVersionRecord
 import si.goat.mobile.core.media.GoatRichContentHost
 import si.goat.mobile.core.media.HostCallError
 import si.goat.mobile.core.media.HostCallResult
@@ -90,6 +91,10 @@ class ArtifactsController(
     internal fun currentOpenSeq(): Int = openSeq
     internal fun bumpReadSeq(): Int = ++readSeq
 
+    internal fun launch(block: suspend () -> Unit) {
+        scope.launch(dispatcher) { block() }
+    }
+
     fun dispose() {
         openSeq += 1
         readSeq += 1
@@ -158,7 +163,7 @@ class ArtifactsController(
         selectedVersion = null
         // An action still in flight belongs to the closed artifact; its late answer no longer touches this state.
         mutableState.update {
-            it.copy(viewer = null, sheet = null, renameOpen = false, confirmDelete = false, actionBusy = false, actionError = null)
+            it.copy(viewer = null, draft = null, sheet = null, renameOpen = false, confirmDelete = false, actionBusy = false, actionError = null)
         }
         onBack?.invoke()
     }
@@ -281,6 +286,7 @@ class ArtifactsController(
             if (!cache.current()) return@launch
             val id = event.artifact.artifactId
             if (event.deleted) {
+                ArtifactDrafts.markGone(environmentId, id)
                 withCacheIo { cache.remove(id) }
                 if (!cache.current()) return@launch
                 val viewerDeleted = mutableState.value.viewer?.artifact?.artifactId == id
@@ -300,6 +306,7 @@ class ArtifactsController(
                     prev.copy(
                         list = nextList,
                         viewer = if (isCurrentlyViewed) null else prev.viewer,
+                        draft = if (isCurrentlyViewed) null else prev.draft,
                         sheet = if (isCurrentlyViewed) null else prev.sheet,
                         renameOpen = if (isCurrentlyViewed) false else prev.renameOpen,
                         confirmDelete = if (isCurrentlyViewed) false else prev.confirmDelete,
@@ -373,12 +380,14 @@ class ArtifactsController(
     internal suspend fun stopOnDenial(result: HostCallResult<*>): Boolean {
         if (!cache.current()) return true
         if (result !is HostCallResult.Failure || !result.error.isDenied) return false
+        mutableState.value.draft?.let { ArtifactDrafts.markGone(environmentId, it.artifactId) }
         openSeq += 1
         readSeq += 1
         listSeq += 1
         mutableState.update {
             it.copy(
                 viewer = null,
+                draft = null,
                 sheet = null,
                 renameOpen = false,
                 confirmDelete = false,
@@ -411,6 +420,7 @@ class ArtifactsController(
 
     private suspend fun stopOnMissing(result: HostCallResult<*>, artifactId: String): Boolean {
         if (result !is HostCallResult.Failure || !result.error.isNotFound) return false
+        ArtifactDrafts.markGone(environmentId, artifactId)
         openSeq += 1
         readSeq += 1
         listSeq += 1
@@ -424,6 +434,7 @@ class ArtifactsController(
             val matchesViewer = prev.viewer?.artifact?.artifactId == artifactId
             prev.copy(
                 viewer = if (matchesViewer) null else prev.viewer,
+                draft = if (matchesViewer) null else prev.draft,
                 sheet = if (matchesViewer) null else prev.sheet,
                 renameOpen = if (matchesViewer) false else prev.renameOpen,
                 confirmDelete = if (matchesViewer) false else prev.confirmDelete,
@@ -549,6 +560,18 @@ class ArtifactsController(
         }
     }
 
+    /**
+     * The text on screen when it is of exactly [version]. The cache refuses long texts, so this can be the only copy the
+     * phone has, and a lost connection must not take it away.
+     */
+    private fun textOnScreen(artifactId: String, version: ArtifactVersionRecord?): CachedEntry<String>? {
+        val viewer = mutableState.value.viewer?.takeIf { it.artifact.artifactId == artifactId } ?: return null
+        val ready = viewer.text as? ArtifactTextState.Ready ?: return null
+        val shown = viewer.detail?.versions?.firstOrNull { it.version == viewer.version } ?: return null
+        if (shown.versionId != version?.versionId || shown.contentSha256 != version.contentSha256) return null
+        return CachedEntry(ready.text, (ready.source as? ArtifactSource.Cached)?.savedAtMs ?: clock())
+    }
+
     private suspend fun openArtifactInternal(
         artifact: ArtifactRecord,
         connected: Boolean,
@@ -563,13 +586,16 @@ class ArtifactsController(
         } else {
             initialVersion
         }
-        val (cached, version, cachedText) = withCacheIo {
-            val c = cache.readDetail(artifact.artifactId)
+        // A change made elsewhere drops the stored versions. The ones on screen are then the newest this phone has.
+        val shown = mutableState.value.viewer?.takeIf { it.artifact.artifactId == artifact.artifactId && !forceInitialVersion }
+        val (cached, version, storedText) = withCacheIo {
+            val c = cache.readDetail(artifact.artifactId) ?: shown?.detail?.let { CachedEntry(it.copy(artifact = shown.artifact), clock()) }
             val v = c?.let { selectVersion(it.value.versions, wanted) }
             val t = v?.let { cache.readText(artifact.artifactId, it.versionId, it.contentSha256) }
             Triple(c, v, t)
         }
         if (openSeq != seq || !cache.current()) return
+        val cachedText = storedText ?: textOnScreen(artifact.artifactId, version)
         val reading = ++readSeq
         mutableState.update { prev ->
             prev.copy(
@@ -634,6 +660,7 @@ class ArtifactsController(
         val seq = ++readSeq
         if (wanted != null) selectedVersion = artifact.artifactId to wanted
         val version = detail?.let { selectVersion(it.versions, wanted) }
+        val onScreen = textOnScreen(artifact.artifactId, version)
         mutableState.update { prev ->
             val currentViewer = prev.viewer
             if (currentViewer == null || currentViewer.artifact.artifactId != artifact.artifactId) return@update prev
@@ -647,7 +674,7 @@ class ArtifactsController(
             )
         }
         if (seq != readSeq || !cache.current()) return
-        val cached = version?.let { withCacheIo { cache.readText(artifact.artifactId, it.versionId, it.contentSha256) } }
+        val cached = version?.let { withCacheIo { cache.readText(artifact.artifactId, it.versionId, it.contentSha256) } } ?: onScreen
         if (seq != readSeq || !cache.current()) return
         if (cached != null) {
             mutableState.update { prev ->

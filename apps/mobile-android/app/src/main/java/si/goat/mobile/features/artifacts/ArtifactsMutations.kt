@@ -15,7 +15,7 @@ private inline fun ArtifactsController.updateActionState(owner: Int, crossinline
     if (owner == currentOpenSeq()) mutableState.update { change(it) }
 }
 
-private suspend inline fun <T> safeArtifactCall(crossinline call: suspend () -> HostCallResult<T>): HostCallResult<T> =
+internal suspend inline fun <T> safeArtifactCall(crossinline call: suspend () -> HostCallResult<T>): HostCallResult<T> =
     try {
         call()
     } catch (e: CancellationException) {
@@ -201,22 +201,7 @@ private suspend fun ArtifactsController.runVersionWriteMutation(
         if (stopOnWriteDenial(result)) return
         updateActionState(owner) { it.copy(actionBusy = false) }
         when (result) {
-            is HostCallResult.Success -> {
-                updateRecord(result.value.artifact)
-                val detailResult = safeArtifactCall { host.getArtifact(environmentId, artifactId) }
-                if (stopOnDenial(detailResult)) return
-                when (detailResult) {
-                    is HostCallResult.Success -> {
-                        withCacheIo { cache.writeDetail(detailResult.value, now = nowMs()) }
-                        if (owner == currentOpenSeq()) {
-                            showVersionInternal(result.value.artifact, detailResult.value, result.value.version.version, connected)
-                        }
-                    }
-                    is HostCallResult.Failure -> updateActionState(owner) {
-                        it.copy(actionError = detailResult.error.displayMessage ?: strings.versionsLoadFailed())
-                    }
-                }
-            }
+            is HostCallResult.Success -> showWritten(result.value.artifact, result.value.version.version, owner, connected)
             is HostCallResult.Failure -> updateActionState(owner) {
                 val msg = if (result.error.isVersionConflict) strings.versionConflict()
                 else result.error.displayMessage ?: fallbackError
@@ -225,6 +210,22 @@ private suspend fun ArtifactsController.runVersionWriteMutation(
         }
     } finally {
         updateActionState(owner) { it.copy(actionBusy = false) }
+    }
+}
+
+/** Opens the version a write made, with the version list the host has now. */
+internal suspend fun ArtifactsController.showWritten(record: ArtifactRecord, version: Int, owner: Int, connected: Boolean) {
+    updateRecord(record)
+    val detail = safeArtifactCall { host.getArtifact(environmentId, record.artifactId) }
+    if (stopOnDenial(detail)) return
+    when (detail) {
+        is HostCallResult.Success -> {
+            withCacheIo { cache.writeDetail(detail.value, now = nowMs()) }
+            if (owner == currentOpenSeq()) showVersionInternal(record, detail.value, version, connected)
+        }
+        is HostCallResult.Failure -> updateActionState(owner) {
+            it.copy(actionError = detail.error.displayMessage ?: strings.versionsLoadFailed())
+        }
     }
 }
 

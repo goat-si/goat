@@ -27,6 +27,9 @@ sealed class GoatRoute(val name: GoatRouteName) {
         val projectId: String,
         val repository: String,
         val number: Int,
+        /** The forge the address named, and the address itself with its anchor. Null when the route came from a list. */
+        val host: String? = null,
+        val navigationUrl: String? = null,
     ) : GoatRoute(GoatRouteName.PullRequest)
     data class PullRequestGuideStop(val params: GoatRouteParams = GoatRouteParams.None) : GoatRoute(GoatRouteName.PullRequestGuideStop)
     data class PullRequestFile(val params: GoatRouteParams = GoatRouteParams.None) : GoatRoute(GoatRouteName.PullRequestFile)

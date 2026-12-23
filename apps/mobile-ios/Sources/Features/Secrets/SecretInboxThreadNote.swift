@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The Inbox has no secret fields. The thread checks the site and the connection, so a value is typed only there.
+/// The Inbox and a bot chat have no secret fields. The thread checks the site and the connection, so a value is typed only there.
 struct SecretInboxThreadNote: View {
     @Environment(\.goatPalette) private var palette
     let openThread: () -> Void

@@ -138,6 +138,7 @@ public struct ThreadChromeDestinations {
             (.confirmGitAction, confirmGitAction != nil),
             (.mergeBack, mergeBack != nil),
             (.copyThread, copyThread != nil),
+            (.openBrowser, floating.openBrowserPreview != nil),
             (.openSideChat, openSideChat != nil),
             (.backToMainThread, backToMainThread != nil),
             (.openParentThread, openThread != nil),
@@ -168,6 +169,7 @@ public struct ThreadChromeDestinations {
         case .openNewTerminal(let listed): return run(openNewTerminal.map { open in { open(listed) } })
         case .runProjectScript(let id): return run(runProjectScript.map { start in { start(id) } })
         case .copyThread: return run(copyThread)
+        case .openBrowser: return run(floating.openBrowserPreview.map { open in { open(gitActionsThread?.environmentId ?? "") } })
         case .openSideChat: return run(openSideChat)
         case .backToMainThread: return run(backToMainThread)
         case .openParentThread(let parent): return run(openThread.map { open in { open(parent.threadID, parent.environmentID) } })

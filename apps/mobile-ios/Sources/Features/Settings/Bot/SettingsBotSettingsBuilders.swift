@@ -32,28 +32,88 @@ extension SettingsPageDestinations {
                     selectModel: { try await client.setSettingsBotModel(environmentID: $0, botID: $1, selection: $2) },
                     saveRouting: { try await client.setSettingsBotRouting(environmentID: $0, update: $1) }
                 ) },
-                proactive: { id in SettingsBotProactiveModel(
-                    load: { try await client.loadSettingsBotProactive(environmentID: id) },
-                    save: { try await client.saveSettingsBotProactive(environmentID: $0, settings: $1) },
-                    run: { try await client.runSettingsBotProactive(environmentID: $0) },
-                    token: { try await client.setSettingsBotProactiveDiscordToken(environmentID: $0, token: $1) },
-                    unmute: { try await client.unmuteSettingsBotProactiveSource(environmentID: $0, kind: $1, sourceID: $2) }
-                ) },
-                api: botApiModel(client)
+                proactive: { proactiveModel(client, environmentID: $0) },
+                api: botApiModel(client),
+                tools: botToolsModel(client)
             )) { SettingsBotHomePage(model: $0, preferences: context.preferences) }) },
-            .settingsChannels: { _, _ in AnyView(SettingsStatefulPage(SettingsBotChannelsModel(
-                load: { try await client.loadBotSettingsChannels() }, callbackScheme: context.identity.urlScheme,
-                run: { try await client.performBotChannelOperation($0) },
-                acceptsScheme: { GoatDeepLink.acceptsScheme($0) }
-            )) { SettingsBotChannelsPage(model: $0, callbackScheme: context.identity.urlScheme) }) },
-            .settingsConnectors: { _, open in AnyView(SettingsStatefulPage(SettingsBotConnectorsModel(
-                load: { try await client.loadBotSettingsConnectors() }, canOpen: context.canOpenExternal,
-                onOpen: open, callbackScheme: context.identity.urlScheme, setEnabled: { try await client.setBotSettingsConnectorEnabled(id: $0, enabled: $1) },
-                perform: { try await client.performSettingsConnectorAction($0) },
-                acceptsScheme: { GoatDeepLink.acceptsScheme($0) },
-                computerService: client as? any SettingsConnectorComputersServing
-            )) { SettingsBotConnectorsPage(model: $0) }) },
+            .settingsChannels: { _, _ in AnyView(SettingsStatefulPage(channelsModel(context)) { SettingsBotChannelsPage(model: $0, callbackScheme: context.identity.urlScheme) }) },
+            .settingsConnectors: { _, open in AnyView(SettingsStatefulPage(connectorsModel(context, open: open)) { SettingsBotConnectorsPage(model: $0) }) },
         ]
+    }
+}
+
+extension SettingsPageDestinations {
+    @MainActor
+    private static func proactiveModel(_ client: any GoatCoreClientProtocol, environmentID: String) -> SettingsBotProactiveModel {
+        var savePatch: SettingsBotProactiveModel.SavePatch?
+        var live: SettingsBotProactiveModel.Live?
+        if let patcher = client as? any SettingsBotProactivePatchSaving {
+            savePatch = { id, change in try await patcher.saveSettingsBotProactive(environmentID: id, change: change) }
+            live = { id in await patcher.liveSettingsBotProactive(environmentID: id) }
+        }
+        return SettingsBotProactiveModel(
+            load: { try await client.loadSettingsBotProactive(environmentID: environmentID) },
+            save: { try await client.saveSettingsBotProactive(environmentID: $0, settings: $1) },
+            savePatch: savePatch,
+            live: live,
+            run: { try await client.runSettingsBotProactive(environmentID: $0) },
+            token: { try await client.setSettingsBotProactiveDiscordToken(environmentID: $0, token: $1) },
+            unmute: { try await client.unmuteSettingsBotProactiveSource(environmentID: $0, kind: $1, sourceID: $2) },
+            workMachine: { id, machineID in
+                guard let saver = client as? any SettingsBotProactiveWorkMachineSaving else {
+                    throw GoatCoreError.coreBindingNotAttached(operation: "setProactiveWorkMachine")
+                }
+                try await saver.setSettingsBotProactiveWorkMachine(environmentID: id, machineID: machineID)
+            }
+        )
+    }
+
+    /// Nil for a client without the tool requests (previews): the page then shows no tools section.
+    @MainActor
+    private static func botToolsModel(_ client: any GoatCoreClientProtocol) -> (@MainActor (String) -> SettingsBotToolsModel)? {
+        guard let service = client as? any SettingsBotToolsServing else { return nil }
+        return { SettingsBotToolsModel(environmentID: $0, service: service) }
+    }
+
+    @MainActor
+    private static func channelsModel(_ context: SettingsPageContext) -> SettingsBotChannelsModel {
+        let client = context.client
+        return SettingsBotChannelsModel(
+            load: { try await client.loadBotSettingsChannels() }, callbackScheme: context.identity.urlScheme,
+            run: { try await client.performBotChannelOperation($0) },
+            acceptsScheme: { GoatDeepLink.acceptsScheme($0) },
+            listScopes: { platform, connectionID in
+                guard let service = client as? any SettingsBotChannelRoutingServing else {
+                    throw GoatCoreError.coreBindingNotAttached(operation: "listBotChannelScopes")
+                }
+                return try await service.listBotChannelScopes(platform: platform, connectionID: connectionID)
+            },
+            listBots: {
+                guard let service = client as? any SettingsBotChannelRoutingServing else {
+                    throw GoatCoreError.coreBindingNotAttached(operation: "listBotChannelBots")
+                }
+                return try await service.listBotChannelBots()
+            }
+        )
+    }
+
+    @MainActor
+    private static func connectorsModel(_ context: SettingsPageContext, open: @escaping @MainActor (SettingsRouteRequest) -> Void) -> SettingsBotConnectorsModel {
+        let client = context.client
+        return SettingsBotConnectorsModel(
+            load: { try await client.loadBotSettingsConnectors() }, canOpen: context.canOpenExternal,
+            onOpen: open, callbackScheme: context.identity.urlScheme, setEnabled: { try await client.setBotSettingsConnectorEnabled(id: $0, enabled: $1) },
+            perform: { try await client.performSettingsConnectorAction($0) },
+            acceptsScheme: { GoatDeepLink.acceptsScheme($0) },
+            computerService: client as? any SettingsConnectorComputersServing,
+            performDetail: { action in
+                guard let service = client as? any SettingsConnectorDetailsServing else {
+                    throw GoatCoreError.coreBindingNotAttached(operation: "performSettingsConnectorDetailAction")
+                }
+                try await service.performSettingsConnectorDetailAction(action)
+            },
+            detailService: client as? any SettingsConnectorDetailsServing
+        )
     }
 }
 

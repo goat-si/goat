@@ -2,7 +2,8 @@
 // @goat2/client (frameRouter.ts, Part 3 Wave 6A); this layer owns the maps, the listeners and the effects.
 import { apply, isToolOutputFrame } from "../hostStore.ts";
 import type { HostFrame, LogLine } from "@goat2/contracts-rs";
-import { agentCursorEvent, cardFrameStep, foldBrowserOwnerFrame, previewUnsupported, foldThreadAgentCursor, isPreviewSubscribeRefusal, isThreadInputStreamFrame, recordCleanupRun, scopeFrameThread, takeRefusedWatch, terminalErrorNotice, vcsBranchEvent, vcsStatusEvent, watchRefusal } from "../frameRouter.ts";
+import { receiveBrowserOwnerFrame } from "../threadCommands.ts";
+import { agentCursorEvent, cardFrameStep, previewUnsupported, foldThreadAgentCursor, isPreviewSubscribeRefusal, isThreadInputStreamFrame, recordCleanupRun, scopeFrameThread, takeRefusedWatch, terminalErrorNotice, vcsBranchEvent, vcsStatusEvent, watchRefusal } from "../frameRouter.ts";
 import { attributeAnonymousRejection } from "../rejectionAttribution.ts";
 import { collectAcceptedClientRequestIds } from "../outbox.ts";
 import { foldComputerUseState } from "../computerUseState.ts";
@@ -27,9 +28,7 @@ export abstract class HostClientFrames extends HostClientConnection {
       return;
     }
     if (frame.type === "browser_tab_owner" || frame.type === "browser_tab_owners_caught_up") {
-      const step = foldBrowserOwnerFrame(this.browserOwners, this.browserOwnersReady, frame, this.snapshot.state.threads[frame.threadId]?.subId);
-      if (step === "clear") this.clearBrowserOwners(frame.threadId);
-      if (step === "notify") for (const listener of [...this.browserOwnerWatchers]) listener(frame);
+      receiveBrowserOwnerFrame(this.browserOwnerRegistry, frame, this.snapshot.state.threads[frame.threadId]?.subId);
       return;
     }
     if ((frame.type === "thread_caught_up" || frame.type === "thread_reset") && this.snapshot.state.threads[frame.threadId]?.subId === frame.subId) this.clearBrowserOwners(frame.threadId);

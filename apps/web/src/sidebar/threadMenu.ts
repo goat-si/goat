@@ -13,13 +13,13 @@ import { hasDisplayParent } from "./threadParent.ts";
 import { threadLinkMarkdown } from "./threadLinkMarkdown.ts";
 import type { TimestampFormat } from "@goat2/contracts/settings";
 import { scopeProjectRef } from "@goat2/client/scoped-refs";
-import { threadRuntimeCanArchive, type EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
+import { threadRuntimeCanArchive, type EnvironmentThreadShell } from "@goat2/client/runtime/state/models";
 import type { HostClient } from "../host/client.ts";
 import { remoteActionDetail, remoteProjectSettingsDetail } from "../host/remoteAction.ts";
 import type { Goat2SidebarCard as ThreadCard } from "./cardShell.ts";
 import { cardSnoozed } from "../host/cardSnooze.ts";
 import { threadKey } from "../host/threadIdentity.ts";
-import { canSnooze } from "@goat2/client-runtime/state/thread-settled";
+import { canSnooze } from "@goat2/client/runtime/state/threadSettled";
 import { pickSnoozePreset, resolveSnoozePresets, type SnoozePreset } from "@goat2/client/snooze-presets";
 import { canStopSidebarDelegatedChild, isSidebarDelegatedChildThread } from "../components/Sidebar.logic.ts";
 import {

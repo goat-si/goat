@@ -1,8 +1,5 @@
 package si.goat.mobile.features.bots.proactive
 
-import android.content.ActivityNotFoundException
-import android.content.Intent
-import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -37,7 +34,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import si.goat.mobile.R
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -56,6 +52,8 @@ import si.goat.mobile.features.bots.chat.GoatBotFullSnapshot
 import si.goat.mobile.features.bots.chat.GoatBotProactiveBriefing
 import si.goat.mobile.features.bots.chat.GoatBotProactiveBriefingItem
 import si.goat.mobile.features.bots.rememberBotText
+import si.goat.mobile.features.bots.LocalBotLinks
+import si.goat.mobile.features.richcontent.markdown.ForgeLinks
 
 private const val COLLAPSED_ITEMS = 3
 
@@ -73,7 +71,7 @@ internal fun BotProactiveBriefing(
     val state by controller.state.collectAsStateWithLifecycle()
     val text = rememberBotText()
     state.review?.let { DraftReviewSheet(it, controller, text) }
-    val briefing = unreadBriefing(snapshot.proactive, snapshot.botId) ?: return
+    val briefing = unreadBriefing(snapshot.proactive, snapshot.botId, state.hidden) ?: return
     // The card shares the screen with the chat, so a long briefing scrolls inside it.
     val maxHeight = (LocalConfiguration.current.screenHeightDp * 0.45f).dp
     BotCard(Modifier.padding(horizontal = 12.dp, vertical = 8.dp).heightIn(max = maxHeight)) {
@@ -133,7 +131,7 @@ private fun BriefingItem(
     onOpenThread: ((String, String) -> Unit)?,
 ) {
     val colors = GoatTheme.colors
-    val context = LocalContext.current
+    val links = LocalBotLinks.current
     var whyOpen by remember(briefing.id, item.causeKey) { mutableStateOf(false) }
     var snoozeOpen by remember(briefing.id, item.causeKey) { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -167,20 +165,22 @@ private fun BriefingItem(
                 }, primary = true)
             }
             item.externalUrl?.let { url ->
-                BotPill(text.of("Open PR", "PR 열기"), {
-                    try {
-                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                    } catch (_: ActivityNotFoundException) {
-                        controller.reportError(text.of("Could not open link.", "링크를 열지 못했어요."))
-                    }
-                }, about = item.title)
+                val label = when (ForgeLinks.parse(url)?.isIssue) {
+                    false -> text.of("Open PR", "PR 열기")
+                    true -> stringResource(R.string.b25_open_issue)
+                    null -> stringResource(R.string.b25_open_link)
+                }
+                BotPill(label, {
+                    controller.markRead(briefing)
+                    links?.open(url)
+                }, about = item.title, enabled = links != null)
             }
             if (canReply(item, snapshot.proactive)) {
                 BotPill(text.of("Draft reply", "답장 초안"), { controller.openReview(item, snapshot.proactive.drafts) }, about = item.title)
             }
             BotPill(text.of("Snooze", "다시 알림"), { snoozeOpen = !snoozeOpen }, about = item.title, enabled = !state.busy)
             if (item.sourceKind != null && item.muteSourceId != null) {
-                BotPill(text.of("Mute", "음소거"), { controller.mute(item) }, about = item.title, enabled = !state.busy)
+                BotPill(text.of("Mute", "음소거"), { controller.mute(briefing, item) }, about = item.title, enabled = !state.busy)
             }
             BotPill(text.of("Why this fired", "알림이 뜬 이유"), { whyOpen = !whyOpen }, about = item.title)
         }
@@ -193,7 +193,7 @@ private fun BriefingItem(
                 ).forEach { (preset, label) ->
                     BotPill(label, {
                         snoozeOpen = false
-                        controller.snooze(item, preset)
+                        controller.snooze(briefing, item, preset)
                     }, enabled = !state.busy)
                 }
             }

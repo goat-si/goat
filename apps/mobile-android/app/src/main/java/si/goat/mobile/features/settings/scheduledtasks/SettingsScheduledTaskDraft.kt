@@ -329,8 +329,9 @@ fun keepsThread(draft: ScheduledTaskDraft, threadModes: Boolean = true): Boolean
         draft.threadMode != ScheduledTaskThreadMode.NEW_THREAD &&
         (!threadModes || draft.projectId == draft.task.projectId)
 
+/** Important updates go to a thread that is there already, or to the one a saved fresh-session routine is about to make. */
 fun offersImportantUpdates(draft: ScheduledTaskDraft, threadModes: Boolean = true): Boolean =
-    keepsThread(draft, threadModes)
+    keepsThread(draft, threadModes) || (draft.task != null && draft.threadMode == ScheduledTaskThreadMode.FRESH_SESSION)
 
 private fun settleNotice(draft: ScheduledTaskDraft): ScheduledTaskDraft =
     if (keepsThread(draft)) draft.copy(notificationPolicyReset = false) else draft

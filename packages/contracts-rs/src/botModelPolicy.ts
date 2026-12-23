@@ -198,11 +198,6 @@ export function replyModelOverride(selection: ModelSelection, threadProvider: st
   return { selection, consent };
 }
 
-/** The extra `send_input` fields: `{ modelOverride }` only on a policy host, else none. */
-export function modelOverrideFields(supported: boolean | null, override: PolicyReplyOverride | null | undefined): { modelOverride?: PolicyReplyOverride } {
-  return supported === true && override ? { modelOverride: override } : {};
-}
-
 /** The extra `update_bot` / `create_bot` fields: `{ approvedFallbacks }` only on a policy host, else none. */
 export function approvedFallbacksFields(
   supported: boolean | null,
@@ -351,22 +346,6 @@ export function confirmedExecution(execution: PolicyActualExecution): ConfirmedE
     machine: execution.machine.status === "confirmed" ? execution.machine.value : null,
     fallback: kind === "approved_fallback" ? "approved_fallback" : kind === "reply_override" ? "reply_override" : null,
   };
-}
-
-/**
- * The caption parts under a reply: the confirmed model (or, without it, the confirmed provider), then the confirmed
- * machine. Unknown facts are left out, never filled from what was requested. Empty when nothing is confirmed.
- */
-export function executionCaptionParts(
-  execution: PolicyActualExecution,
-  label: { readonly provider: (instanceId: string) => string; readonly machine: (nodeId: string) => string },
-): string[] {
-  const c = confirmedExecution(execution);
-  const parts: string[] = [];
-  if (c.model !== null) parts.push(c.model);
-  else if (c.provider !== null) parts.push(label.provider(c.provider));
-  if (c.machine !== null) parts.push(label.machine(c.machine));
-  return parts;
 }
 
 // ---------------------------------------------------------------------------------------------------------------

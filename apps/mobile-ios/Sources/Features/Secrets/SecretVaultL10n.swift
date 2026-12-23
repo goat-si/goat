@@ -94,6 +94,11 @@ enum SecretVaultL10n {
         pick("비밀 정보는 스레드에서 사이트와 연결을 확인한 뒤 입력해요.", "Enter it in the thread, where the site and connection are checked first.", locale)
     }
 
+    static func cardHoldsKey(_ locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("카드에 적은 글에 키가 들어 있어 보내지 않았어요. 필요하면 메시지로 직접 보내 주세요.",
+             "The text in the card contains a key, so it was not sent. Send it as a message if you need to.", locale)
+    }
+
     static func trustHub(_ locale: Locale = GoatL10n.activeLocale) -> String { pick("허브를 신뢰하고 잠금 풀기", "Trust hub and unlock", locale) }
 
     // MARK: Skip notices

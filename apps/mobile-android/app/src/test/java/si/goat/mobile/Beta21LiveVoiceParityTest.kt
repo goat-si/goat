@@ -71,8 +71,7 @@ import si.goat.mobile.features.voice.VoicePhase
 import si.goat.mobile.features.voice.VoiceRecordingClock
 import si.goat.mobile.features.voice.VoiceTranscriber
 import si.goat.mobile.features.voice.live.HostBackedLiveVoiceSessionController
-import si.goat.mobile.features.voice.live.LiveV2AudioFormat
-import si.goat.mobile.features.voice.live.LiveV2Offer
+import si.goat.mobile.features.voice.live.LiveV2Transport
 import si.goat.mobile.features.voice.live.LiveV2WorkState
 import si.goat.mobile.features.voice.live.LiveVoiceAudioBridge
 import si.goat.mobile.features.voice.live.LiveVoiceCallHost
@@ -340,7 +339,7 @@ class Beta21LiveVoiceParityTest {
     }
 
     @Test
-    fun p1_06_unstartedCallGoesAwayAndBackgroundEndsAMinimizedCall() {
+    fun p1_06_unstartedCallGoesAwayAndAMinimizedCallOutlivesTheBackground() {
         val store = store()
         store.open(target("thr_1")) { Call(it).controller }
         store.minimize()
@@ -352,9 +351,12 @@ class Beta21LiveVoiceParityTest {
         store.minimize()
         lifecycle.registry.currentState = Lifecycle.State.CREATED
         idle()
+        assertEquals(LiveVoiceV2SessionState.LISTENING, store.call.value?.controller?.snapshot?.value?.sessionState)
+        assertEquals(0, call.audio.releases)
+
+        store.end()
         assertTrue(call.audio.releases > 0)
         awaitClosed(call.socket)
-        assertNull(store.call.value)
         assertEquals("The store still observes the app", 0, lifecycle.registry.observerCount)
     }
 
@@ -611,7 +613,7 @@ class Beta21LiveVoiceParityTest {
         }
 
         fun start() {
-            holder.start("thread:thr_1", LiveV2Offer.GeminiPcm(LiveV2AudioFormat.PCM16, 16_000))
+            holder.start("thread:thr_1", LiveV2Transport.GEMINI_PCM)
             idle()
             assertEquals(LiveVoiceV2SessionState.LISTENING, holder.state.value.sessionState)
         }

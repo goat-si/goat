@@ -18,11 +18,17 @@ struct GoatBotTaskSummaryView: View {
     private var isLong: Bool { GoatBotTaskSummaryFold.isLong(summary) }
     private var isExpanded: Bool { expandedWorkKey == workKey }
 
+    /// The bot writes Markdown. Its links open through the sheet's own link handler, as they do in the chat.
+    static func words(_ summary: String, palette: GoatColorPalette) -> AttributedString {
+        ThreadInlineMarkdownRenderer.attributedString(
+            for: GoatBotThreadLinks.native(summary, namingMachine: true), palette: palette, baseFont: .subheadline, baseColor: palette.foreground.color, canOpenFeedFile: false
+        )
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(summary)
-                .font(.subheadline)
-                .foregroundStyle(palette.foreground.color)
+            Text(Self.words(summary, palette: palette))
+                .tint(palette.foreground.color)
                 .lineLimit((isLong && !isExpanded) ? GoatBotTaskSummaryFold.maxCollapsedLines : nil)
                 .fixedSize(horizontal: false, vertical: true)
             if isLong {

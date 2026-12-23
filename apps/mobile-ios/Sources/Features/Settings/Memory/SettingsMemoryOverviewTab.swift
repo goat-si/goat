@@ -5,6 +5,8 @@ struct SettingsMemoryOverviewTab: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
     @Bindable var model: SettingsMemoryV2ViewModel
+    @State private var showsNewPage = false
+    @State private var pendingPage: SettingsMemoryNewPageSheet.Request?
 
     private var effectiveLocale: Locale {
         GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
@@ -114,17 +116,35 @@ struct SettingsMemoryOverviewTab: View {
 
     @ViewBuilder
     private var fileListSections: some View {
-        if model.fileSections.isEmpty {
+        if model.fileSections.isEmpty || model.canCreatePages {
             Section("Memory files") {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("No memory files yet")
-                        .font(.body.weight(.medium))
-                        .foregroundStyle(palette.foreground.color)
-                    Text("Create USER.md or start a conversation to build memory.")
-                        .font(.footnote)
-                        .foregroundStyle(palette.foregroundMuted.color)
+                if model.fileSections.isEmpty {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("No memory files yet")
+                            .font(.body.weight(.medium))
+                            .foregroundStyle(palette.foreground.color)
+                        Text("Create USER.md or start a conversation to build memory.")
+                            .font(.footnote)
+                            .foregroundStyle(palette.foregroundMuted.color)
+                    }
+                    .listRowBackground(palette.groupedCard.color)
                 }
-                .listRowBackground(palette.groupedCard.color)
+                if model.showsCreateUserFile {
+                    Button { model.beginCreatingUserFile() } label: {
+                        Label(SettingsMemoryNewPageL10n.createUserFile, systemImage: "person.text.rectangle")
+                    }
+                    .listRowBackground(palette.groupedCard.color)
+                }
+                if model.canCreatePages {
+                    Button { showsNewPage = true } label: {
+                        Label(SettingsMemoryNewPageL10n.newPage, systemImage: "doc.badge.plus")
+                    }
+                    .listRowBackground(palette.groupedCard.color)
+                    // The editor is a sheet too, so it opens once this one is gone.
+                    .sheet(isPresented: $showsNewPage, onDismiss: openPendingPage) {
+                        SettingsMemoryNewPageSheet(exists: model.hasFile) { pendingPage = $0 }
+                    }
+                }
             }
         }
         ForEach(model.groupedSections) { section in
@@ -170,6 +190,12 @@ struct SettingsMemoryOverviewTab: View {
                 }
             }
         }
+    }
+
+    private func openPendingPage() {
+        guard let page = pendingPage else { return }
+        pendingPage = nil
+        model.beginCreatingPage(folder: page.folder, name: page.name)
     }
 
     private var externalSourcesSection: some View {

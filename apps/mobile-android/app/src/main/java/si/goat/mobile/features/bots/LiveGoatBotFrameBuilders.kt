@@ -115,6 +115,8 @@ internal object LiveGoatBotFrameBuilders {
         cachedMarkers: List<ThreadFeedItem>,
         prependOlder: Boolean,
         fallbackTsMs: Long,
+        /** Rows the newest page does not have yet, oldest first ([LiveGoatBotPageMerge.newerRows]). */
+        newerRows: List<ThreadFeedItem> = emptyList(),
     ): List<ThreadFeedItem> {
         val parsedCleared = GoatBotSessionCleared.parseSessionClearedLines(rawLines, fallbackTsMs)
         val combinedIncoming = buildList(pageItems.size + parsedCleared.size + cachedMarkers.size) {
@@ -125,7 +127,8 @@ internal object LiveGoatBotFrameBuilders {
         return if (prependOlder) {
             LiveGoatCoreClientFeedParser.mergeFeedItemsNewestFirst(existingItems, combinedIncoming)
         } else if (combinedIncoming.isNotEmpty() || existingItems.isEmpty()) {
-            LiveGoatCoreClientFeedParser.mergeFeedItemsNewestFirst(emptyList(), combinedIncoming)
+            val onPage = LiveGoatCoreClientFeedParser.mergeFeedItemsNewestFirst(emptyList(), combinedIncoming)
+            if (newerRows.isEmpty()) onPage else LiveGoatCoreClientFeedParser.mergeFeedItemsNewestFirst(onPage, newerRows)
         } else {
             existingItems
         }

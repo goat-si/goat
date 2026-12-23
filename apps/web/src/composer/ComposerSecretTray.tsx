@@ -1,12 +1,15 @@
 // Everything the composer shows about secrets, above the editor: pasted keys, a warning after a key was sent, and the
 // Add secret dialog.
+import { lazy, Suspense } from "react";
 import { useWebT } from "../i18n/index.ts";
 import { CircleAlertIcon } from "../components/solar";
 import { Button } from "../components/ui/button";
-import { ComposerAddSecretDialog } from "./ComposerAddSecretDialog.tsx";
 import { ComposerSecretChipStrip } from "./ComposerSecretChipStrip.tsx";
 import type { PlaceholderReplacer } from "./composerSecretStore.ts";
-import { dismissSentSecretNotice, useSentSecretNotice } from "./composerSecretUi.ts";
+import { dismissSentSecretNotice, useAddSecretDialogOpen, useSentSecretNotice } from "./composerSecretUi.ts";
+
+// Opens on a command, so the composer's first frame does not carry it.
+const ComposerAddSecretDialog = lazy(() => import("./ComposerAddSecretDialog.tsx").then((module) => ({ default: module.ComposerAddSecretDialog })));
 
 export function ComposerSecretTray({
   scopeKey,
@@ -21,6 +24,7 @@ export function ComposerSecretTray({
 }) {
   const t = useWebT();
   const notice = useSentSecretNotice(scopeKey);
+  const adding = useAddSecretDialogOpen(scopeKey);
   return (
     <>
       {notice !== null ? (
@@ -37,7 +41,11 @@ export function ComposerSecretTray({
         </div>
       ) : null}
       <ComposerSecretChipStrip scopeKey={scopeKey} disabled={disabled} onReplacePlaceholder={onReplacePlaceholder} />
-      <ComposerAddSecretDialog scopeKey={scopeKey} onInsertText={onInsertText} />
+      {adding ? (
+        <Suspense fallback={null}>
+          <ComposerAddSecretDialog scopeKey={scopeKey} onInsertText={onInsertText} />
+        </Suspense>
+      ) : null}
     </>
   );
 }

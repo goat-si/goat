@@ -93,7 +93,8 @@ extension NewTaskDraftViewModel {
         var record = record
         if let previous = record.pendingSubmission {
             do {
-                let committed = try await flow.client.newThreadEnqueueStatus(messageId: previous.messageId)
+                var committed = try await flow.client.newThreadEnqueueStatus(messageId: previous.messageId)
+                if committed == nil { committed = try await repeatedStart(previous, environmentID: project.environmentId) }
                 // Read the draft again: it may have changed while the outbox answered.
                 guard let latest = flow.store.record(draftId) else {
                     isSubmitting = false
@@ -102,6 +103,20 @@ extension NewTaskDraftViewModel {
                 record = latest
                 if let committed {
                     let unchanged = previous.isUnchanged(in: record)
+                    if unchanged, previous.hasOtherSettings(than: record) {
+                        // The thread has the settings of the first tap. Deleting the draft would drop the new ones unseen.
+                        flow.store.abandonSubmission(draftId, messageId: previous.messageId)
+                        syncFromStore()
+                        isSubmitting = false
+                        alert = NewTaskDraftAlert(
+                            title: GoatL10n.sourceText("This task was already sent", ko: "이미 보낸 작업입니다"),
+                            message: GoatL10n.sourceText(
+                                "It uses the settings from before your last change. Send again to start another one with the new settings.",
+                                ko: "마지막으로 변경하기 전 설정으로 시작됩니다. 새 설정으로 하나 더 시작하려면 다시 보내세요."
+                            )
+                        )
+                        return nil
+                    }
                     guard flow.store.completeSubmission(draftId, messageId: previous.messageId) else {
                         // The finished message could not be cleared; sending again would reuse its id.
                         isSubmitting = false
@@ -183,7 +198,7 @@ extension NewTaskDraftViewModel {
         )
 
         do {
-            let ref = try await flow.client.enqueueNewThread(request)
+            let ref = try await start(request)
             isSubmitting = false
             flow.store.completeSubmission(draftId, messageId: pending.messageId)
             if !project.isScratch, project.id != newTaskNoProjectStartLocationID {
@@ -196,11 +211,43 @@ extension NewTaskDraftViewModel {
             onOpenThread(ref)
             return ref
         } catch {
+            if error is NewTaskStartRefused {
+                flow.store.abandonSubmission(draftId, messageId: pending.messageId)
+                syncFromStore()
+            }
             isSubmitting = false
             alert = NewTaskDraftAlert(
                 title: "Could not queue task",
                 message: Self.resolvedErrorMessage(error, fallback: "The task could not be saved to the outbox.")
             )
+            return nil
+        }
+    }
+
+    private func start(_ request: NewTaskEnqueueRequest) async throws -> GoatThreadRef {
+        guard let replay = flow.client as? any NewTaskStartReplayClient else { return try await flow.client.enqueueNewThread(request) }
+        let store = flow.store, draftId = draftId
+        return try await replay.enqueueNewThread(request) { params in
+            try store.recordStart(draftId, messageId: request.messageId, params: params, environmentID: request.environmentId)
+        }
+    }
+
+    /// Settles a start whose answer was lost by sending exactly that request again. Nil when nothing was sent, or when the
+    /// computer refused it: then the draft goes out as a new request. So does a draft that was moved to another computer or
+    /// project since, because the saved request names the folder, project and files of the first one. A request with a key
+    /// is repeated only while the draft still shows it.
+    private func repeatedStart(_ previous: NewTaskPendingSubmission, environmentID: String) async throws -> GoatThreadRef? {
+        guard previous.startEnvironmentID != nil, let replay = flow.client as? any NewTaskStartReplayClient else { return nil }
+        let hidesKey = previous.submittedText.map(ComposerSecretScanner.containsSecret) == true
+            && previous.submittedText != flow.store.record(draftId)?.text
+        guard previous.startParams != nil, !hidesKey, previous.startEnvironmentID == environmentID, previous.submittedSettings?.projectId == flow.store.record(draftId)?.projectId else {
+            flow.store.abandonSubmission(draftId, messageId: previous.messageId)
+            return nil
+        }
+        do {
+            return try await replay.replayNewThread(previous, environmentID: environmentID)
+        } catch is NewTaskStartRefused {
+            flow.store.abandonSubmission(draftId, messageId: previous.messageId)
             return nil
         }
     }

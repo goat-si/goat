@@ -166,7 +166,7 @@ extension GoatBotFullViewModel {
     }
 
     public var hasDraft: Bool {
-        !composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty
+        !composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty || attachmentsBeingFitted > 0
     }
 
     /// RN `GoatBotEmptyChat` `onSelectStarter`: populates the composer only when empty and ready.
@@ -179,8 +179,8 @@ extension GoatBotFullViewModel {
         return true
     }
 
-    /// RN canSubmit: the chat can send and there is a draft (text or attachments).
-    public var canSubmit: Bool { chatCanCompose && hasDraft }
+    /// RN canSubmit: the chat can send and there is a draft (text or attachments). A photo still being made smaller belongs to it.
+    public var canSubmit: Bool { chatCanCompose && hasDraft && attachmentsBeingFitted == 0 }
 
     /// RN showStopAction: no draft and a turn is running (GoatBotComposer.tsx:114).
     public var showsStop: Bool { !hasDraft && turnRunning }
@@ -310,64 +310,6 @@ extension GoatBotFullViewModel {
 
     // MARK: - Attachments
 
-    /// Copies picked files into the chat's staging folder (RN pickComposerFiles), under the RN count and image limits.
-    public func stageFiles(_ urls: [URL]) {
-        for url in urls {
-            let accessing = url.startAccessingSecurityScopedResource()
-            defer { if accessing { url.stopAccessingSecurityScopedResource() } }
-            do {
-                let data = try Data(contentsOf: url)
-                stageData(data, fileName: url.lastPathComponent, mimeType: Self.mimeType(for: url), failureTitle: GoatBotChatCopy.attachFailed)
-            } catch {
-                attachmentAlert = GoatBotAlertMessage(title: GoatBotChatCopy.attachFailed, message: BotL10n.failedToRead(url.lastPathComponent, GoatL10n.activeLocale))
-            }
-        }
-    }
-
-    /// Stages one photo or file the pickers handed over as data. A pick that started before a chat switch
-    /// (expectedGeneration no longer current) is dropped.
-    public func stageData(
-        _ data: Data,
-        fileName: String,
-        mimeType: String,
-        failureTitle: String,
-        expectedGeneration: Int? = nil
-    ) {
-        if let expectedGeneration, expectedGeneration != generation { return }
-        guard attachments.count < GoatBotAttachmentLimits.maxCount else {
-            attachmentAlert = GoatBotAlertMessage(
-                title: failureTitle,
-                message: BotL10n.chatAttachmentLimit(GoatBotAttachmentLimits.maxCount, GoatL10n.activeLocale)
-            )
-            return
-        }
-        let name = fileName.trimmingCharacters(in: .whitespaces).isEmpty ? "file" : fileName
-        if mimeType.hasPrefix("image/") && data.count > GoatBotAttachmentLimits.maxImageBytes {
-            attachmentAlert = GoatBotAlertMessage(title: failureTitle, message: BotL10n.chatImageTooLarge(name, GoatL10n.activeLocale))
-            return
-        }
-        do {
-            let folder = attachmentStagingDirectory
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            // Every bot chat stages into this folder, so a name counted per chat would overwrite another chat's file.
-            let key = UUID().uuidString
-            let safeName = name.replacingOccurrences(of: "/", with: "_")
-            let staged = folder.appendingPathComponent(GoatBotOutbox.fileName(id: key, original: safeName))
-            try data.write(to: staged, options: .atomic)
-            attachments.append(
-                ComposerAttachmentItem(
-                    id: "att-\(key)",
-                    fileName: safeName,
-                    mimeType: mimeType,
-                    sizeLabel: ByteCountFormatter.string(fromByteCount: Int64(data.count), countStyle: .file),
-                    localURI: staged.absoluteString
-                )
-            )
-        } catch {
-            attachmentAlert = GoatBotAlertMessage(title: failureTitle, message: error.localizedDescription)
-        }
-    }
-
     /// RN Remove {name}: the local copy is deleted with the tile.
     public func removeAttachment(id: String) {
         guard let item = attachments.first(where: { $0.id == id }) else { return }
@@ -473,6 +415,39 @@ extension GoatBotFullViewModel {
         } catch {
             guard captured == generation, !(error is CancellationError) else { return }
             banner = Self.message(for: error)
+        }
+    }
+
+    /// Renames the selected chat tab through the host's `rename_thread` operation. The old title remains in the tab list
+    /// until the host accepts the write.
+    @discardableResult
+    public func renameChatTab(_ chatID: String, title: String) async -> Bool {
+        let cleanTitle = GoatBotChatTabRename.normalizedTitle(title)
+        switch GoatBotChatTabRename.validation(for: cleanTitle) {
+        case .empty:
+            banner = GoatBotHomeL10n.chatTabNameEmpty(GoatL10n.activeLocale)
+            return false
+        case .tooLong:
+            banner = GoatBotHomeL10n.chatTabNameTooLong(GoatL10n.activeLocale)
+            return false
+        case .valid:
+            break
+        }
+        guard let bot, let renamer = service as? any GoatBotChatTabRenaming else {
+            banner = GoatBotHomeL10n.chatTabRenameFailed("This computer cannot rename chat tabs.", GoatL10n.activeLocale)
+            return false
+        }
+        let captured = generation
+        do {
+            try await renamer.renameChatTab(botID: bot.id, chatID: chatID, title: cleanTitle)
+            guard captured == generation else { return false }
+            guard let index = chats.firstIndex(where: { $0.id == chatID }) else { return true }
+            chats[index] = GoatBotChat(id: chatID, title: cleanTitle)
+            return true
+        } catch {
+            guard captured == generation, !(error is CancellationError) else { return false }
+            banner = GoatBotHomeL10n.chatTabRenameFailed(Self.message(for: error), GoatL10n.activeLocale)
+            return false
         }
     }
 

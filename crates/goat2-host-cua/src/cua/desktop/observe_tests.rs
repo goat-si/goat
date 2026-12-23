@@ -1396,3 +1396,84 @@ async fn missing_window_diagnostic_names_the_bound_window() {
         assert!(!err.error.next_step.contains("999"));
     }
 }
+
+/// A repeated read whose driver sends the whole tree again: Linux and Windows drivers have no diff,
+/// and any driver may have lost the snapshot.
+#[tokio::test]
+async fn a_whole_tree_for_a_diff_request_is_compared_with_the_tree_the_agent_saw() {
+    let changed = |snapshot: &str| {
+        let mut next = state(7, json!({"snapshot_id": snapshot}));
+        next["tree_markdown"] = json!(TREE.replace("hello", "goodbye"));
+        next["elements"][2]["value"] = json!("goodbye");
+        next
+    };
+    let mut lost = changed("snap-3");
+    lost["since_status"] = json!("unknown_snapshot");
+    let fake = Fake::new(vec![
+        state(7, json!({})),
+        changed("snap-2"),
+        lost,
+        changed("snap-4"),
+        changed("snap-5"),
+    ]);
+    let mut observations = ScreenObservations::default();
+    let mut bound = BoundWindow::new(target(), 42, 7, "TextEdit".into());
+    let mut epoch = 1;
+    let mut base = String::new();
+    let mut read = async |bound: &mut BoundWindow, diff: bool| {
+        let args = if diff {
+            json!({"mode": "diff", "baseObservationId": base})
+        } else {
+            json!({})
+        };
+        let value = observe(&fake, &mut observations, bound, &mut epoch, false, args)
+            .await
+            .unwrap()
+            .value;
+        base = value["observationId"].as_str().unwrap().to_owned();
+        value
+    };
+    let returned = |bound: &mut BoundWindow, value: &Value| {
+        let cell = json!({"text": value["indexedText"]});
+        bound.shown_tree.as_mut().unwrap().note_shown(&cell);
+    };
+    let first = read(&mut bound, false).await;
+    returned(&mut bound, &first);
+    let first_id = first["observationId"].as_str().unwrap();
+
+    let second = read(&mut bound, true).await;
+    assert_eq!(second["mode"], "diff", "{second}");
+    assert_eq!(second["baseObservationId"], first_id);
+    assert_eq!(second["baseSnapshotId"], "snap-1");
+    assert_eq!(second["snapshot"], "snap-2");
+    assert_eq!(
+        second["delta"],
+        json!({"added": 0, "changed": 1, "removed": 0})
+    );
+    assert_eq!(
+        second["indexedText"],
+        format!(
+            "~ [2] AXTextArea = \"goodbye\"\nother numbers unchanged since {first_id}; observe({{diff:false}}) lists every current number"
+        )
+    );
+    // Every element is still there to act on.
+    assert_eq!(second["elements"].as_array().unwrap().len(), 4);
+
+    // The diff itself was never returned, so its tree is no base: the next read is whole.
+    let third = read(&mut bound, true).await;
+    assert_eq!(third["mode"], "full");
+    assert_eq!(third["resetReason"], "full read: snapshot expired");
+    assert!(third.get("delta").is_none());
+    returned(&mut bound, &third);
+    let fourth = read(&mut bound, true).await;
+    assert_eq!(fourth["mode"], "diff");
+    assert!(
+        fourth["indexedText"]
+            .as_str()
+            .unwrap()
+            .starts_with("no change since ")
+    );
+    returned(&mut bound, &fourth);
+    // diff: false always reads whole.
+    assert_eq!(read(&mut bound, false).await["mode"], "full");
+}

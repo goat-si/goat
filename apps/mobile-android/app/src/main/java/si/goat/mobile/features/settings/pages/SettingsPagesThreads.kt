@@ -102,7 +102,7 @@ internal fun threads(snapshot: SettingsSuiteSnapshot, ui: SettingsPageUi = Setti
             section(
                 toggle(SettingsControlIds.THREAD_WORKING_SECTION, "Working section", prefs.workingSection),
                 title = "Beta",
-                footer = "Order active threads by when each last came back to you. Running work stays in Priority at the top of the list. While this is on, active threads cannot be moved.",
+                footer = "Order active threads by when each last came back to you. Running work stays in Priority at the top of the list.",
             ),
         )
         add(

@@ -55,6 +55,12 @@ interface TerminalNativeBridge {
   fun nativeClearSelection(handle: Long)
 
   fun nativeGetSelectionText(handle: Long): ByteArray?
+
+  /** Bits of [TerminalModes]. */
+  fun nativeModes(handle: Long): Int
+
+  /** The line and link at a cell of the viewport, as [TerminalTap.decode] reads it, or null outside the screen. */
+  fun nativeTapTarget(handle: Long, col: Int, row: Int): ByteArray?
 }
 
 object TerminalNativeBridges {

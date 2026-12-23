@@ -10,6 +10,7 @@ import WidgetKit
 struct GOAT2NativeWidgetBundle: WidgetBundle {
     var body: some Widget {
         GoatAgentStatusWidget()
+        GoatSubscriptionUsageWidget()
         GoatAgentActivityLiveActivity()
     }
 }

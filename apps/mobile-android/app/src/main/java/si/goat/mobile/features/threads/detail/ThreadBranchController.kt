@@ -82,7 +82,10 @@ internal data class ThreadBranchUiState(
 /** What restoring files would change, computed by the computer without writing anything. */
 internal sealed interface ThreadBranchFilePlan {
     data object Loading : ThreadBranchFilePlan
-    data class Ready(val hash: String, val created: Int, val modified: Int, val deleted: Int, val editedOutside: Int) : ThreadBranchFilePlan
+    data class Ready(
+        val hash: String, val created: Int, val modified: Int, val deleted: Int, val editedOutside: Int,
+        val files: List<ThreadRestoreFile> = emptyList(),
+    ) : ThreadBranchFilePlan
     data class Refused(val message: String) : ThreadBranchFilePlan
 }
 
@@ -224,7 +227,8 @@ internal class ThreadBranchController(
         if (refusal != null || result.status != "planned" || hash == null) {
             return ThreadBranchFilePlan.Refused(refusal?.optString("message").orEmpty().ifBlank { text(R.string.b23_branch_plan_failed) })
         }
-        return ThreadBranchFilePlan.Ready(hash, result.created, result.modified, result.deleted, plan?.optJSONArray("dirtyConflicts")?.length() ?: 0)
+        return ThreadBranchFilePlan.Ready(hash, result.created, result.modified, result.deleted, plan?.optJSONArray("dirtyConflicts")?.length() ?: 0,
+            files = plan?.let(ThreadRestoreFiles::of).orEmpty())
     }
 
     /** The turn being edited was already replaced, for example by a send whose answer got lost. Sending again would run it twice. */
@@ -297,7 +301,7 @@ internal class ThreadBranchController(
             if (coreClient.loadOlderThreadHistory(threadKey) != CoreActionResult.Accepted) return
             // Another load of the same page answers at once, so wait until a page arrived.
             withTimeoutOrNull(PAGE_TIMEOUT_MS) {
-                coreClient.observeThread(threadKey).first { it == null || !it.hasMoreHistory || it.items.size != before.items.size }
+                coreClient.observeThread(threadKey).first { it == null || !it.hasMoreHistory || it.items.size != before.items.size || it.oldestSeq != before.oldestSeq }
             } ?: return
         }
     }

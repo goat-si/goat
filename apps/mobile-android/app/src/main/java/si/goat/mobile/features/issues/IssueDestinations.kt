@@ -1,5 +1,6 @@
 package si.goat.mobile.features.issues
 
+import si.goat.mobile.features.prs.ui.ProvideForgeLinks
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
@@ -42,7 +43,10 @@ import si.goat.mobile.navigation.LocalGoatNavigator
 /** Registers the Forge Issues list, detail and create routes (WEB forge/V1IssuesScreen.tsx, iOS IssuesView.swift). */
 internal fun GoatDestinationRegistry.registerIssueDestinations(coreClient: GoatCoreClient) {
     register(GoatRouteName.Issues) { route -> IssuesRouteScreen(route as GoatRoute.Issues, coreClient) }
-    register(GoatRouteName.IssueDetail) { route -> IssueDetailRouteScreen(route as GoatRoute.IssueDetail, coreClient) }
+    register(GoatRouteName.IssueDetail) { route ->
+        val issue = route as GoatRoute.IssueDetail
+        ProvideForgeLinks(coreClient, issue.environmentId, issue.projectId) { IssueDetailRouteScreen(issue, coreClient) }
+    }
     register(GoatRouteName.IssueCreate) { route -> IssueCreateRouteScreen(route as GoatRoute.IssueCreate, coreClient) }
 }
 

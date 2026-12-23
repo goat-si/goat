@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
 // FLEET-WIRE-3 (#4502): the Web sidebar's status view lists an unlinked busy machine's running and needs-you threads
 // from its live heads (no card link open), a loaded card always wins (one row per thread), and a click opens the remote
-// thread through the sidebar's open path. Web replays the same LIVE_SCENARIO as @goat2/client, client-runtime and Mobile.
+// thread through the sidebar's open path. Web replays the same LIVE_SCENARIO as @goat2/client.
 import { applyFleetSummaryFrame, createFleetSummaryState, threadKey, type FleetLiveHeadRow } from "@goat2/client";
 import { LIVE_SCENARIO, LIVE_SCENARIO_LOCAL, LIVE_SCENARIO_PEER } from "@goat2/client/testing/fleetLiveHeads";
 import type { FleetMachine, FleetSnapshot } from "@goat2/contracts-rs";
-import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
+import type { EnvironmentThreadShell } from "@goat2/client/runtime/state/models";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";

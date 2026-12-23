@@ -68,6 +68,7 @@
   "deviceUi.remoteStatusWorking": "Agente trabalhando",
   "deviceUi.remoteThreadDevices": "Dispositivos desta conversa",
   "deviceUi.remoteTitle": "Dispositivos em {machine}",
+  "deviceUi.removeFromThread": "Remover da conversa",
   "deviceUi.reopenAuth": "Ação necessária em {device}",
   "deviceUi.reset3d": "Restaurar vista 3D",
   "deviceUi.resetStream": "Redefinir transmissão",

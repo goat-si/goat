@@ -61,6 +61,15 @@ final class ComposerSecretFlowTests: XCTestCase {
         XCTAssertFalse(storedDrafts().contains(key))
     }
 
+    func testAPastedReviewCommentWithAKeyBecomesAChipWithoutTheKey() async throws {
+        let vm = try await loadedViewModel()
+        let handled = vm.handlePastedText("<review_comment file=\"a.swift\">OPENAI_KEY=\(key)</review_comment>", selectionLength: 0)
+        XCTAssertEqual(handled, .attached)
+        XCTAssertTrue(vm.draftText.contains("<review_comment"))
+        XCTAssertFalse(vm.draftText.contains(key))
+        XCTAssertEqual(vm.composerSecretChips.count, 1)
+    }
+
     func testALongPasteWithAKeyIsStillAttached() async throws {
         let vm = try await loadedViewModel()
         let log = String(repeating: "line of a log\n", count: 20_000)

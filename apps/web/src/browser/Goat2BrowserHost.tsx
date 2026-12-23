@@ -70,6 +70,7 @@ import { forwardedPreviewShortcuts } from "./forwardedShortcuts";
 import { BrowserDownloadsTracker } from "./BrowserDownloadPill";
 import { BrowserPermissionDock } from "./BrowserPermissionDock";
 import { BrowserPromptDock } from "./BrowserPromptDock";
+import { watchHostTabLists } from "./hostTabList";
 import { watchRemoteBrowserTabs } from "./remoteBrowserTabs";
 import { useShownBrowserTabs } from "./shownBrowserTabs";
 
@@ -370,10 +371,14 @@ function useBrowserHostLifetime(): void {
     const unsubscribeRemoteTabs = client
       ? watchRemoteBrowserTabs(client, { includeHostThreads: previewBridge === null })
       : undefined;
+    const onTabList = client
+      ? watchHostTabLists(client, (threadId, tabId) => useAgentBrowserSessions.getState().close(tabId, threadId))
+      : undefined;
     const unsubscribeHoldCursors = client?.subscribeBrowserOwners((event) => {
       const previous = event.type === "browser_tab_owner" ? usePersonHeldBrowserTabs.getState().owners[event.tabId] : undefined;
       const newest = event.type === "browser_tab_owner" && (!previous || event.sequence > previous.sequence);
       if (event.type === "browser_tab_owner" && !event.closed && newest) useAgentBrowserSessions.getState().reopened(event.tabId, event.threadId);
+      onTabList?.(event);
       if (event.type === "browser_tab_owner" && event.closed) {
         if (newest) useAgentBrowserSessions.getState().close(event.tabId, event.threadId);
         // Closed on its host (by another window, a phone or the agent): a host-served Browser tab leaves this panel too.

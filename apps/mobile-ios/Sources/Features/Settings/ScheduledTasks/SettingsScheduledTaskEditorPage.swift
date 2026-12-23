@@ -26,6 +26,7 @@ public struct SettingsScheduledTaskEditorPage: View {
             runsOnSection
             taskSection
             contextSection
+            if model.showsDestination { SettingsScheduledTaskDestinationSection(model: model) }
             scheduleSection
             submitSection
         }

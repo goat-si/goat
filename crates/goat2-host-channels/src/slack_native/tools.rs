@@ -788,13 +788,20 @@ async fn channels_list(ctx: &ApiCtx, params: &Params) -> Result<Map<String, Valu
     }
     let query = opt_text(params, "query", 100)?.map(|s| s.to_lowercase());
     let max = limit(params, "limit", 200, 1000)? as usize;
+    // Slack lists only the bot's own conversations here, without saying so on each of them.
+    let joined = params.get("joinedOnly") == Some(&Value::Bool(true));
+    let api = if joined {
+        "users.conversations"
+    } else {
+        "conversations.list"
+    };
     let mut cursor = None;
     let mut seen = std::collections::HashSet::new();
     let mut raw = Vec::new();
     for _ in 0..5 {
         let answer = ctx
             .call(
-                "conversations.list",
+                api,
                 Body::new()
                     .put("types", types.as_str())
                     .put("exclude_archived", true)
@@ -879,7 +886,7 @@ async fn channels_list(ctx: &ApiCtx, params: &Params) -> Result<Map<String, Valu
                 .put("id", text_field(Some(c), "id").unwrap_or_default())
                 .put("name", name)
                 .put("kind", kind)
-                .put("isMember", flag("is_member"))
+                .put("isMember", joined || flag("is_member"))
                 .opt("isArchived", c.get("is_archived").and_then(Value::as_bool))
                 .opt("topic", topic)
                 .opt("purpose", purpose)

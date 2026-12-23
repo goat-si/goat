@@ -4,6 +4,7 @@ import { useState, useSyncExternalStore } from "react";
 import type {
   ProactiveAction,
   ProactiveActionResult,
+  ProactiveAuditEntry,
   ProactiveAuditOutcome,
   ProactiveBotSettings,
   ProactiveSourceKind,
@@ -110,6 +111,13 @@ export function proactiveOutcomeLabelKey(
     case "error":
       return "settings.bot.proactive.outcome.error";
   }
+}
+
+/** The headline of an activity log row. A changed channel is no run, so it has its own. */
+export function proactiveAuditLabelKey(entry: Pick<ProactiveAuditEntry, "outcome" | "sources">) {
+  return entry.sources.includes("channel_change")
+    ? ("settings.bot.proactive.outcome.channelsChanged" as const)
+    : proactiveOutcomeLabelKey(entry.outcome);
 }
 
 export function formatProactiveTimestamp(ms: number): string {

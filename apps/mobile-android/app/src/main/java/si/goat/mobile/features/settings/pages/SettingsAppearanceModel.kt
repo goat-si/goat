@@ -1,5 +1,6 @@
 package si.goat.mobile.features.settings.pages
 
+import si.goat.mobile.designsystem.theme.GoatDiffColors
 import si.goat.mobile.designsystem.theme.GoatTextAppearance
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.M4CServiceError
@@ -29,6 +30,11 @@ object SettingsAppearanceModel {
     const val SECTION_TEXT = "Text"
     const val SECTION_TERMINAL = "Terminal"
     const val SECTION_CODE_DIFFS = "Code & Diffs"
+    const val SECTION_ACCESSIBILITY = "Accessibility"
+    const val HIGH_CONTRAST_DETAIL = "Increase border and muted-text contrast across light and dark surfaces."
+
+    /** In the order of [GoatDiffColors]. */
+    val DIFF_COLOR_LABELS = listOf("Red / Green", "Blue / Orange")
     const val AGENT_RESET_LABEL = "Reset to default"
     const val AGENT_RESET_SUBTITLE = "Removes the theme and layout an agent set on this machine."
     val TEXT_SIZE_RANGE = GoatTextAppearance.TEXT_SIZE_RANGE
@@ -88,7 +94,13 @@ internal fun applyAppearancePreviewMutation(
     mutation: SettingsMutation,
 ): M4CResult<SettingsSuiteSnapshot>? {
     return when (mutation) {
+        is SettingsMutation.Toggle -> if (mutation.id != SettingsControlIds.APPEARANCE_HIGH_CONTRAST) null else {
+            M4CResult.Success(snapshot.copy(appearance = snapshot.appearance.copy(highContrast = mutation.value)))
+        }
         is SettingsMutation.Choose -> when (mutation.id) {
+            SettingsControlIds.APPEARANCE_DIFF_COLORS -> GoatDiffColors.entries.getOrNull(mutation.index)
+                ?.let { M4CResult.Success(snapshot.copy(appearance = snapshot.appearance.copy(diffColors = it))) }
+                ?: M4CResult.Failure(M4CServiceError.ValidationFailed("Choice ${mutation.id} is outside the available options."))
             SettingsControlIds.APPEARANCE_LIGHT_THEME,
             SettingsControlIds.APPEARANCE_DARK_THEME,
             SettingsControlIds.APPEARANCE_BOTH_THEMES,

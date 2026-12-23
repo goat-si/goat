@@ -117,7 +117,9 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
     let boardEvents = LiveBoardEventBroker()
     let gitProgress = LiveGitProgressBroker()
     let botWork = LiveBotWorkBroker()
+    let proactive = LiveProactiveFrameStore()
     let botTurns = LiveBotTurnCardStore()
+    let botChats = LiveBotChatFeeds()
     let runtimeStore = LiveThreadRuntimeStore()
     let sessionStore = RustBotSessionStoreBridge()
     private var byEnv: [String: EnvironmentSnapshot] = [:]
@@ -130,6 +132,7 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
 
     func clearEnvironment(_ environmentID: String) {
         botTurns.clear(environmentID: environmentID)
+        botChats.clear(environmentID: environmentID)
         let (waiters, tasks): ([CheckedContinuation<Bool, Never>], [Task<Void, Never>]) = lock.withLock {
             _ = byEnv.removeValue(forKey: environmentID)
             let hs = hostStatusWaitersByEnv.removeValue(forKey: environmentID) ?? [:]
@@ -147,6 +150,7 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
         boardEvents.clearEnvironment(environmentID)
         gitProgress.clearEnvironment(environmentID)
         botWork.clearEnvironment(environmentID)
+        proactive.clearEnvironment(environmentID)
         runtimeStore.clearEnvironment(environmentID)
         sessionStore.setHostState(environmentID: environmentID, machineLabel: environmentID, isOnline: false)
         LiveLoopbackAssetServer.shared.clearEnvironment(environmentID)
@@ -181,6 +185,7 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
             boardEvents.clearEnvironment(envID)
             gitProgress.clearEnvironment(envID)
             botWork.clearEnvironment(envID)
+            proactive.clearEnvironment(envID)
             runtimeStore.clearEnvironment(envID)
             sessionStore.setHostState(environmentID: envID, machineLabel: envID, isOnline: false)
             LiveLoopbackAssetServer.shared.clearEnvironment(envID)
@@ -760,14 +765,7 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
             return true
 
         case "proactive_changed":
-            let statusObj = root["status"] as? [String: Any]
-            let discordConfigured = statusObj?["discordTokenConfigured"] as? Bool
-            lock.withLock {
-                mutateEnvLocked(environmentID) { entry in
-                    if let discordConfigured { entry.proactiveDiscordConfigured = discordConfigured }
-                }
-            }
-            return true
+            return handleProactiveChangedFrame(root, environmentID: environmentID)
 
         case "fleet", "fleet_summary", "fleet_delta":
             let snapshotObj = (root["snapshot"] as? [String: Any]) ?? root

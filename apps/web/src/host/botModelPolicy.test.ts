@@ -5,9 +5,7 @@ import {
   approvedFallbacksFields,
   approvedFallbacksProblem,
   confirmedExecution,
-  executionCaptionParts,
   modelDockPlan,
-  modelOverrideFields,
   parseActualExecution,
   parseModelUnavailable,
   policyThreadFacts,
@@ -35,7 +33,6 @@ describe("bot model policy wire helpers", () => {
     const ae = parseActualExecution({ requested: { instanceId: "codex", model: "gpt-5-pro" }, provider: { status: "confirmed", value: "codex" }, model: { status: "unknown" }, options: { status: "unknown" }, machine: { status: "confirmed", value: "n1" } });
     expect(ae).not.toBeNull();
     expect(confirmedExecution(ae!)).toEqual({ model: null, provider: "codex", machine: "n1", fallback: null });
-    expect(executionCaptionParts(ae!, { provider: (id) => id.toUpperCase(), machine: (n) => "mac-" + n })).toEqual(["CODEX", "mac-n1"]);
     expect(parseActualExecution({ requested: SEL, provider: { status: "confirmed" }, model: { status: "unknown" }, options: { status: "unknown" }, machine: { status: "unknown" } })).toBeNull();
   });
 
@@ -55,11 +52,7 @@ describe("bot model policy wire helpers", () => {
     expect(policyThreadFacts(partial).refusal?.inputs).toEqual([{ inputId: "i1", text: "hello", extras: false }, { inputId: "i0", text: "", extras: true }]);
   });
 
-  it("writes modelOverride and approvedFallbacks only for a host that runs the policy", () => {
-    const o = replyModelOverride(SEL, "codex");
-    expect(modelOverrideFields(true, o)).toEqual({ modelOverride: { selection: SEL } });
-    expect(modelOverrideFields(false, o)).toEqual({});
-    expect(modelOverrideFields(null, o)).toEqual({});
+  it("writes approvedFallbacks only for a host that runs the policy", () => {
     expect(approvedFallbacksFields(true, [])).toEqual({ approvedFallbacks: [] });
     expect(approvedFallbacksFields(false, [])).toEqual({});
     expect(approvedFallbacksFields(null, [{ selection: SEL }])).toEqual({});

@@ -1,6 +1,6 @@
 import { ExternalLinkIcon, PaperclipIcon } from "~/components/solar";
-import { markdownImageSourceFragment } from "@goat2/client-runtime/markdown-images";
-import { sourceControlClients } from "@goat2/client-runtime/source-control-clients";
+import { markdownImageSourceFragment } from "@goat2/client/markdown-images";
+import { sourceControlClients } from "@goat2/client/runtime/sourceControlClients";
 import {
   SOURCE_CONTROL_MEDIA_ASSET,
   type AssetResource,

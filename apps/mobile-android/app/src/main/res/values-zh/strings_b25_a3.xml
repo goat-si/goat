@@ -1,0 +1,400 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Beta .25: files, Git, issues, pull requests and Media Studio. -->
+<resources>
+    <string name="b25_media_relayed">直接与 %1$s 配对后，才能更改其密钥或已保存的项目，或进行编辑和生成视频。</string>
+    <string name="b25_save">保存</string>
+    <string name="b25_go">前往</string>
+    <string name="b25_open_in_browser">在浏览器中打开</string>
+    <string name="b25_files_edit">编辑</string>
+    <string name="b25_files_find">在文件中查找</string>
+    <string name="b25_files_go_to_line">转到行</string>
+    <string name="b25_files_line_number">行号</string>
+    <string name="b25_files_no_matches">无匹配项</string>
+    <string name="b25_files_previous_match">上一个匹配项</string>
+    <string name="b25_files_next_match">下一个匹配项</string>
+    <string name="b25_files_close_find">关闭查找</string>
+    <string name="b25_files_close_editor">关闭编辑器</string>
+    <string name="b25_files_unsaved">未保存的更改</string>
+    <string name="b25_files_contents_of">%1$s 的内容</string>
+    <string name="b25_files_discard_title">放弃更改？</string>
+    <string name="b25_files_discard_message">你对此文件的更改尚未保存。</string>
+    <string name="b25_files_discard">放弃</string>
+    <string name="b25_files_keep_editing">继续编辑</string>
+    <string name="b25_files_changed_title">此文件已在电脑上更改</string>
+    <string name="b25_files_changed_message">用你的文本覆盖它，或放弃你的文本并使用电脑上的版本。</string>
+    <string name="b25_files_changed_locked">此处已无法再编辑它。关闭编辑器前请先复制你的文本。</string>
+    <string name="b25_files_overwrite">覆盖</string>
+    <string name="b25_files_use_latest">使用电脑上的版本</string>
+    <string name="b25_files_deleted_title">此文件已在电脑上删除</string>
+    <string name="b25_files_deleted_message">用你的文本重新创建它，或继续编辑。</string>
+    <string name="b25_files_create_again">重新创建</string>
+    <string name="b25_git_search_branches">搜索分支</string>
+    <string name="b25_git_no_matching_branches">没有匹配的分支</string>
+    <string name="b25_git_remote_branches">远程分支</string>
+    <string name="b25_git_no_remote_branches">没有其他远程分支</string>
+    <string name="b25_git_branch_remote">仅存在于远程。检出时会创建本地分支。</string>
+    <string name="b25_git_pr_title">标题</string>
+    <string name="b25_git_pr_description">描述</string>
+    <string name="b25_git_pr_base">基础分支</string>
+    <string name="b25_git_pr_generated">留空则自动填写</string>
+    <string name="b25_git_pr_base_default">默认分支</string>
+    <string name="b25_git_pr_draft">创建为草稿</string>
+    <string name="b25_git_pr_create">推送并创建</string>
+    <string name="b25_git_publish">发布到 GitHub</string>
+    <string name="b25_git_publish_hint">创建 GitHub 仓库并将此文件夹推送上去。</string>
+    <string name="b25_git_publish_unfinished">发布中途停止。请继续。</string>
+    <string name="b25_git_publish_checking">正在检查 GitHub 账号…</string>
+    <string name="b25_git_publish_sign_in">此电脑尚未登录 GitHub。请先在电脑上登录。</string>
+    <string name="b25_git_publish_account">GitHub 账号 %1$s</string>
+    <string name="b25_git_publish_repository">仓库</string>
+    <string name="b25_git_publish_private">私有仓库</string>
+    <string name="b25_git_publish_action">发布</string>
+    <string name="b25_git_publishing">正在发布…</string>
+    <string name="b25_git_publish_resume">继续发布</string>
+    <string name="b25_git_published">仓库已发布</string>
+    <string name="b25_git_published_no_commit">还没有可推送的提交。请先提交，再推送。</string>
+    <string-array name="b25_pr_text">
+        <item>\u0020已批准</item>
+        <item>\u0020发表了评论</item>
+        <item>\u0020请求更改</item>
+        <item>\u0020发起了讨论</item>
+        <item>#{0} · 离线</item>
+        <item>1 个更改的文件</item>
+        <item>1 个文件</item>
+        <item>1 站</item>
+        <item>已隐藏 1 个测试文件</item>
+        <item>显示 1 个文件</item>
+        <item>需要检查的接口契约</item>
+        <item>一项产品决策</item>
+        <item>需要评估的风险</item>
+        <item>需要权衡的取舍</item>
+        <item>需要操作</item>
+        <item>活动</item>
+        <item>此主机不提供活动记录。</item>
+        <item>活动类型，{0}</item>
+        <item>添加回应</item>
+        <item>添加评论</item>
+        <item>添加标签</item>
+        <item>按原样添加提交。分支必须包含基础分支。</item>
+        <item>添加提交，不创建合并提交。</item>
+        <item>处理反馈</item>
+        <item>所有活动</item>
+        <item>所有检查均已通过</item>
+        <item>允许维护者修改</item>
+        <item>允许运行此合并请求的工作流？请先检查工作流的更改。</item>
+        <item>允许运行此拉取请求的工作流？请先检查工作流的更改。</item>
+        <item>一项无障碍决策</item>
+        <item>智能体正在阅读更改并编写导览。你可以先离开，准备好后再回来。</item>
+        <item>批准工作流</item>
+        <item>已批准</item>
+        <item>在最新提交前已批准</item>
+        <item>由 {0} 批准</item>
+        <item>已归档的线程</item>
+        <item>提问</item>
+        <item>附件</item>
+        <item>等待自动合并</item>
+        <item>等待自动合并 ({0})</item>
+        <item>等待审查</item>
+        <item>基准分支：{0}。打开某个层以进行审查，或将堆叠合并到该层。</item>
+        <item>机器人评论</item>
+        <item>分支</item>
+        <item>分支，{0}</item>
+        <item>已取消</item>
+        <item>更改的文件</item>
+        <item>需要修改</item>
+        <item>已勾选</item>
+        <item>正在查找已保存的指南…</item>
+        <item>正在检查堆叠归属…</item>
+        <item>正在检查堆叠…</item>
+        <item>检查已完成</item>
+        <item>检查需要处理</item>
+        <item>检查运行中</item>
+        <item>检查，{0}</item>
+        <item>关闭合并请求</item>
+        <item>关闭拉取请求</item>
+        <item>不合并更改直接关闭此合并请求？</item>
+        <item>不合并更改直接关闭此拉取请求？</item>
+        <item>已关闭</item>
+        <item>代码</item>
+        <item>收起描述</item>
+        <item>已折叠</item>
+        <item>将这些提交合并为一个提交。</item>
+        <item>已评论</item>
+        <item>评论</item>
+        <item>提交</item>
+        <item>与 {0} 冲突</item>
+        <item>上下文</item>
+        <item>继续线程</item>
+        <item>转换为草稿</item>
+        <item>复制基础分支 {0}</item>
+        <item>复制源分支 {0}</item>
+        <item>复制链接</item>
+        <item>无法刷新指南</item>
+        <item>无法保存维护者访问权限</item>
+        <item>无法保存描述</item>
+        <item>无法启动审查指南。</item>
+        <item>无法编写指南</item>
+        <item>无法检查堆叠归属。合并前请先刷新。</item>
+        <item>无法完成合并操作</item>
+        <item>无法加载此合并请求</item>
+        <item>无法加载此拉取请求</item>
+        <item>无法打开线程</item>
+        <item>无法保存回应</item>
+        <item>无法更新此合并请求</item>
+        <item>无法更新此拉取请求</item>
+        <item>创建合并提交</item>
+        <item>创建回滚合并请求</item>
+        <item>创建回滚拉取请求</item>
+        <item>当前</item>
+        <item>删除分支</item>
+        <item>要从 {1} 中删除 {0} 吗？本地分支和工作树不会被更改。</item>
+        <item>正在删除…</item>
+        <item>描述</item>
+        <item>禁用自动合并</item>
+        <item>停用自动合并？</item>
+        <item>讨论</item>
+        <item>讨论回复</item>
+        <item>文档</item>
+        <item>草稿</item>
+        <item>编辑</item>
+        <item>编辑评论</item>
+        <item>编辑说明</item>
+        <item>编辑标签</item>
+        <item>编辑标题</item>
+        <item>启用自动合并</item>
+        <item>启用自动合并？</item>
+        <item>指南结束</item>
+        <item>在针对当前 HEAD 重写指南之前，代码摘录将保持隐藏。</item>
+        <item>展开描述</item>
+        <item>已展开</item>
+        <item>解释此 MR</item>
+        <item>解释此 PR</item>
+        <item>失败</item>
+        <item>快进合并</item>
+        <item>筛选活动，已隐藏 {0} 项</item>
+        <item>筛选审查文件</item>
+        <item>完成审查</item>
+        <item>完成导览</item>
+        <item>修复失败的检查</item>
+        <item>生成的代码</item>
+        <item>通过代码摘录和重点说明带你浏览此更改。</item>
+        <item>指南</item>
+        <item>指南选项</item>
+        <item>存在冲突</item>
+        <item>隐藏测试文件</item>
+        <item>保留提交并添加一个合并提交。</item>
+        <item>加载更多文件</item>
+        <item>加载更多回复</item>
+        <item>正在加载更改的文件</item>
+        <item>正在加载指南…</item>
+        <item>正在加载拉取请求详情</item>
+        <item>正在加载站点…</item>
+        <item>正在加载 {0}…</item>
+        <item>正在加载...</item>
+        <item>MR 智能体操作</item>
+        <item>维护者可以向此分支推送。如果你的复刻包含工作流，这也可能允许他们访问其密钥。</item>
+        <item>请将所有要合并的层标记为可审查。</item>
+        <item>标记为可审查</item>
+        <item>合并前请先将此草稿标记为可审查。</item>
+        <item>合并</item>
+        <item>使用{2}将 #{0} 合并到 {1}。</item>
+        <item>满足要求后，使用{1}合并 #{0}。这可能会立即生效。</item>
+        <item>合并合并请求</item>
+        <item>合并选项</item>
+        <item>合并拉取请求</item>
+        <item>合并请求状态，{0}</item>
+        <item>无法合并</item>
+        <item>使用{2}将 {0} 合并到 {1}。#{3} 之上的层将保持打开状态。</item>
+        <item>合并 {0} 个堆叠层？</item>
+        <item>已合并</item>
+        <item>模拟</item>
+        <item>更多操作</item>
+        <item>提供方网站上还有更多活动。</item>
+        <item>中性</item>
+        <item>此指南之后有新的更改</item>
+        <item>最新</item>
+        <item>最新优先</item>
+        <item>下一站</item>
+        <item>下一步 · {0} / {1}</item>
+        <item>没有符合这些筛选条件的活动。</item>
+        <item>未报告任何检查</item>
+        <item>未报告任何检查。</item>
+        <item>无冲突</item>
+        <item>与 {0} 无冲突</item>
+        <item>未提供描述。</item>
+        <item>尚未加载非测试文件</item>
+        <item>没有文本更改。</item>
+        <item>未分配</item>
+        <item>未上报</item>
+        <item>本站备注</item>
+        <item>最早</item>
+        <item>最早优先</item>
+        <item>仅更改了测试文件</item>
+        <item>开放</item>
+        <item>创建一个撤销这些更改的新合并请求？</item>
+        <item>创建一个撤销这些更改的新拉取请求？</item>
+        <item>打开附件 {0}</item>
+        <item>在提供商处打开检查</item>
+        <item>在 {0} 中打开</item>
+        <item>打开 {0} 中已解决的讨论</item>
+        <item>打开 {0} 中未解决的讨论</item>
+        <item>在完整差异中打开 {0} 第 {1} 行</item>
+        <item>已过时</item>
+        <item>概览</item>
+        <item>PR 智能体操作</item>
+        <item>通过</item>
+        <item>待处理</item>
+        <item>正在发布…</item>
+        <item>拉取请求状态，{0}</item>
+        <item>需要思考的问题</item>
+        <item>只读连接</item>
+        <item>变基</item>
+        <item>变基并合并</item>
+        <item>请重新连接，或请有写入权限的人重试。</item>
+        <item>请重新连接以删除此分支。</item>
+        <item>重新连接以合并</item>
+        <item>重新连接后才能合并。</item>
+        <item>合并前请先刷新堆叠。</item>
+        <item>合并前请刷新堆叠以加载最新修订。</item>
+        <item>重命名自 {0}</item>
+        <item>重新打开合并请求</item>
+        <item>重新打开拉取请求</item>
+        <item>合并此堆叠前，请重新打开已关闭的层。</item>
+        <item>合并前请先重新打开此合并请求。</item>
+        <item>重新打开此合并请求？</item>
+        <item>合并前请先重新打开此拉取请求。</item>
+        <item>重新打开此拉取请求？</item>
+        <item>回复</item>
+        <item>回复已发布。</item>
+        <item>回复…</item>
+        <item>仓库根目录</item>
+        <item>请求审查</item>
+        <item>请求审查</item>
+        <item>标记已解决</item>
+        <item>解决冲突</item>
+        <item>解决冲突以合并</item>
+        <item>合并前请先解决分支冲突。</item>
+        <item>已解决</item>
+        <item>已解决或已驳回</item>
+        <item>重新加载文件</item>
+        <item>重试堆叠查询</item>
+        <item>审查指南</item>
+        <item>此服务器已禁用审查指南。</item>
+        <item>审查</item>
+        <item>审查已批准</item>
+        <item>重写指南</item>
+        <item>正在重写指南</item>
+        <item>正在重写…</item>
+        <item>正在保存...</item>
+        <item>已处理的线程</item>
+        <item>已处理：{0}</item>
+        <item>分享…</item>
+        <item>收起</item>
+        <item>展开更多</item>
+        <item>显示测试文件</item>
+        <item>已跳过</item>
+        <item>压缩合并</item>
+        <item>压缩并合并</item>
+        <item>堆叠</item>
+        <item>堆叠，第 {0}/{1} 个</item>
+        <item>堆叠，第 {0}/{1} 个，正在显示已保存的堆叠</item>
+        <item>开始新线程</item>
+        <item>开始导览</item>
+        <item>开始于 {0}</item>
+        <item>从此 MR 开始工作需要源代码管理的写入权限。</item>
+        <item>从此 PR 开始工作需要源代码管理的写入权限。</item>
+        <item>停止提供商自动合并此合并请求。</item>
+        <item>停止提供商自动合并此拉取请求。</item>
+        <item>第 {0} 站</item>
+        <item>第 {0} 站：{1}</item>
+        <item>提交审查</item>
+        <item>提交审查 · {0}</item>
+        <item>此审查中已隐藏测试文件。</item>
+        <item>包含测试文件</item>
+        <item>测试</item>
+        <item>提供方无法完成此操作。</item>
+        <item>截至此合并请求没有可合并的开放层。</item>
+        <item>截至此拉取请求没有可合并的开放层。</item>
+        <item>此讨论已不再可用。</item>
+        <item>此环境可以显示堆叠，但无法合并。</item>
+        <item>此环境连接为只读。</item>
+        <item>此指南已重写。请返回以开始新的导览。</item>
+        <item>此合并请求已合并。</item>
+        <item>此合并请求已不在堆叠中。请刷新。</item>
+        <item>此提供商不支持在此处合并。</item>
+        <item>无法在此合并该提供方的堆叠。请先合并最底部的开放层。</item>
+        <item>此拉取请求已合并。</item>
+        <item>此拉取请求已不在堆叠中。请刷新。</item>
+        <item>此仓库没有可用的合并方式。</item>
+        <item>重试</item>
+        <item>请稍后再试。</item>
+        <item>请重试。</item>
+        <item>不可用</item>
+        <item>未勾选</item>
+        <item>未知作者</item>
+        <item>未知审查者</item>
+        <item>标为未解决</item>
+        <item>未解决</item>
+        <item>已是最新</item>
+        <item>更新分支</item>
+        <item>通过合并更新</item>
+        <item>通过变基更新</item>
+        <item>{0}前更新</item>
+        <item>正在更新…</item>
+        <item>查看提交 {0}，{1}</item>
+        <item>查看 {0} 的差异，新增 {1}，删除 {2}</item>
+        <item>查看 {0} 的差异，新增 {1}，删除 {2}，已查看</item>
+        <item>查看文件差异</item>
+        <item>在提供商处查看审查者</item>
+        <item>关注 MR</item>
+        <item>关注 PR</item>
+        <item>自动换行</item>
+        <item>处理 MR</item>
+        <item>处理 PR</item>
+        <item>正在处理…</item>
+        <item>编写指南</item>
+        <item>编写指南需要连接和写入权限。</item>
+        <item>正在编写指南…</item>
+        <item>你</item>
+        <item>在智能体编写更新时，你可以继续阅读此指南。</item>
+        <item>你可以阅读之前的指南，或针对最新更改重写。</item>
+        <item>你的账号无法合并此合并请求。</item>
+        <item>你的账号无法合并此拉取请求。</item>
+        <item>落后于 {0}</item>
+        <item>合并请求</item>
+        <item>源代码管理</item>
+        <item>概览</item>
+        <item>涉及 1 个文件</item>
+        <item>涉及 {0} 个文件</item>
+        <item>点踩</item>
+        <item>点赞</item>
+        <item>{0}和{1}</item>
+        <item>{0} 人已批准</item>
+        <item>{0} 项等待操作</item>
+        <item>落后 {1} {0} 个提交</item>
+        <item>{0} 个更改的文件</item>
+        <item>{0} 项检查失败</item>
+        <item>{0} 项检查失败</item>
+        <item>{0} 项已完成</item>
+        <item>{0} 个文件</item>
+        <item>已隐藏 {0} 项</item>
+        <item>{0} 项需要处理</item>
+        <item>{0} 项需要处理</item>
+        <item>{0} / {1}</item>
+        <item>{1} 项中 {0} 项通过</item>
+        <item>{0} 项待处理</item>
+        <item>{0} 用{1}作出了回应</item>
+        <item>{0} 位审查者</item>
+        <item>{0} 位审查者</item>
+        <item>{0}堆叠 ({1})</item>
+        <item>{0} 站</item>
+        <item>已隐藏 {0} 个测试文件</item>
+        <item>已查看 {0} 个</item>
+        <item>显示 {0} 个文件</item>
+        <item>{0} 个等待批准</item>
+        <item>{0} · 已关闭自动合并</item>
+        <item>{0} · 已开启自动合并</item>
+        <item>{0}，已请求审查</item>
+        <item>{0}:{1}–{2} 不在已加载的差异中。</item>
+    </string-array>
+</resources>

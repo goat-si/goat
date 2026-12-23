@@ -62,6 +62,7 @@ public final class ThreadLiveVoiceSessionStore {
     private var startTask: Task<Void, Never>?
     /// The call is on its way to another thread. Its old session is closed and the new one is not up yet.
     private var isMoving = false
+    @ObservationIgnored private var isInBackground = false
 
     public convenience init() {
         self.init(audioManagerFactory: { AVFoundationLiveVoiceAudioManager() }, consent: .shared)
@@ -249,7 +250,9 @@ public final class ThreadLiveVoiceSessionStore {
                 await previous?.value
                 guard !Task.isCancelled else { return }
                 await controller.startBestPcmSession(target: target, continuesCall: true)
-                if !Task.isCancelled { self?.isMoving = false }
+                guard !Task.isCancelled, let self else { return }
+                self.isMoving = false
+                if self.isInBackground { await controller.handleBackgroundTransition() }
             }
         }
         Task { await nameTarget(target) }
@@ -303,15 +306,24 @@ public final class ThreadLiveVoiceSessionStore {
         await currentController?.endSession(reason: reason)
     }
 
+    /// A locked phone or another app closes the microphone. The call itself goes on (RN liveConversation.ts).
     public func handleBackgroundTransition() async {
-        startTask?.cancel()
-        startTask = nil
+        isInBackground = true
         byokViewModel?.clearAllDraftSecrets()
-        guard let currentController = controller else { return }
+        guard let currentController = controller, !isMoving || currentController.phase.isActiveSession else { return }
+        if !isSessionActive {
+            startTask?.cancel()
+            startTask = nil
+        }
         await currentController.handleBackgroundTransition()
         if controller === currentController, !currentController.phase.isActiveSession {
             clearCall()
         }
+    }
+
+    public func handleForegroundTransition() async {
+        isInBackground = false
+        await controller?.handleForegroundTransition()
     }
 
     private func clearCall() {

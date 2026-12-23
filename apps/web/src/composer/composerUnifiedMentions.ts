@@ -3,6 +3,8 @@ import { webT, type WebLocale } from "../i18n/index.ts";
 // Unified `@` mention assembly bridging GOAT 2's pure ranking & section engines with live composer sources:
 // Skills + Computer Use Apps/Windows + Open Browser Tabs + Workspace Files + Threads + Models.
 import type {
+  BotFace,
+  BotProfile,
   GlobalSkillEntry,
   MachineRef,
   ServerProviderEntry,
@@ -52,6 +54,19 @@ export interface UnifiedCapabilityItem {
   readonly category: "Capabilities" | "Recent";
   readonly capability: "browser" | "computer-use" | "phone";
   readonly label: "Browser" | "Computer" | "Phone";
+  readonly description: string;
+}
+
+export interface UnifiedBotItem {
+  readonly id: string;
+  readonly kind: "bot";
+  readonly category: "Bots" | "Recent";
+  readonly botId: string;
+  /** The bot's session thread. */
+  readonly threadId: string;
+  readonly main: boolean;
+  readonly face: BotFace;
+  readonly label: string;
   readonly description: string;
 }
 
@@ -161,6 +176,7 @@ export type UnifiedAtSkillItem = Omit<ComposerSkillTriggerItem, "category"> & {
 };
 
 export type UnifiedMentionItem =
+  | UnifiedBotItem
   | UnifiedCapabilityItem
   | UnifiedPathItem
   | UnifiedTabItem
@@ -173,6 +189,7 @@ export type UnifiedMentionItem =
   | UnifiedAtSkillItem;
 
 type CandidatePayload =
+  | { readonly itemType: "bot"; readonly item: UnifiedBotItem }
   | { readonly itemType: "capability"; readonly item: UnifiedCapabilityItem }
   | { readonly itemType: "path"; readonly item: UnifiedPathItem }
   | { readonly itemType: "tab"; readonly item: UnifiedTabItem }
@@ -230,6 +247,8 @@ export interface BuildUnifiedAtMentionItemsInput {
   readonly pathSearchTarget?: ComposerPathSearchTarget | null | undefined;
   readonly browserTabs: Readonly<Record<string, Goat2BrowserTab>> | null | undefined;
   readonly cards: Readonly<Record<string, ThreadCard>> | null | undefined;
+  /** The bots a message here can reach (host/botIdentity.ts reachableBots). */
+  readonly bots?: ReadonlyArray<BotProfile> | undefined;
   readonly searchedThreads?: ReadonlyArray<PaletteThreadSearchMatch> | undefined;
   readonly providers: ReadonlyArray<ServerProviderEntry> | null | undefined;
   readonly catalogSkills: ReadonlyArray<ComposerSkillEntry> | null | undefined;
@@ -491,6 +510,32 @@ export function buildUnifiedAtMentionItems(
     }
   }
 
+  for (const bot of input.bots ?? []) {
+    const name = bot.name.trim() || bot.botId;
+    const purpose = bot.purpose.trim();
+    candidates.push({
+      id: `bot:${bot.botId}`,
+      kind: "bot",
+      primary: name,
+      ...(purpose ? { secondary: [{ text: purpose, weight: SECONDARY_WEIGHT_DESCRIPTION }] } : {}),
+      label: name,
+      data: {
+        itemType: "bot",
+        item: {
+          id: `bot:${bot.botId}`,
+          kind: "bot",
+          category: "Bots",
+          botId: bot.botId,
+          threadId: bot.sessionThreadId,
+          main: bot.role === "main",
+          face: bot.face,
+          label: name,
+          description: purpose,
+        },
+      },
+    });
+  }
+
   const threadKey = (host: string | undefined, id: string) => host ? `${host}:${id}` : `local:${id}`;
   const activeParts = input.threadId ? threadKeyParts(input.threadId) : null;
   const activeRawThreadId = activeParts?.threadId ?? input.threadId;
@@ -662,6 +707,9 @@ export function buildUnifiedAtMentionItems(
         continue;
       }
       switch (payload.itemType) {
+        case "bot":
+          out.push({ ...payload.item, category: isRecent ? "Recent" : "Bots" });
+          break;
         case "capability":
           out.push({
             ...payload.item,

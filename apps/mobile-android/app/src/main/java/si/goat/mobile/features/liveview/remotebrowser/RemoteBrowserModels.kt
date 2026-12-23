@@ -432,7 +432,19 @@ interface RemoteBrowserClient {
         input: RemoteBrowserInput,
     )
 
+    /** Presses and releases [key] on the page. The preview's demo pages react to no keys. */
+    suspend fun pressKey(
+        threadId: String,
+        surface: RemoteBrowserSurface,
+        tabId: String?,
+        generation: Long,
+        key: RemoteBrowserKey,
+    ) = Unit
+
     suspend fun openAddress(threadId: String, tabId: String?, url: String): RemoteBrowserOpenResult
+
+    /** Opens [url] in a tab of its own, also when the thread has none yet. Needs no control of another tab. */
+    suspend fun openNewTab(threadId: String, url: String): RemoteBrowserOpenResult = openAddress(threadId, null, url)
 
     suspend fun closeTab(threadId: String, tabId: String) = Unit
 

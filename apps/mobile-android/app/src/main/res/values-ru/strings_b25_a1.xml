@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b25a1_publish_title">Опубликовать на GitHub</string>
+    <string name="b25a1_publish_detail">Приватный репозиторий в аккаунте %1$s</string>
+    <string name="b25a1_publish_folder_note">Компьютер создаст папку проекта с Git и первым коммитом.</string>
+    <string name="b25a1_publish_creating">Создание проекта…</string>
+    <string name="b25a1_publish_running">Публикация %1$s…</string>
+    <string name="b25a1_publish_failed_title">Проект создан, но публикация на GitHub не завершена</string>
+    <string name="b25a1_publish_unanswered">Компьютер не ответил. Проверьте GitHub, прежде чем публиковать снова.</string>
+    <string name="b25a1_create_unanswered">Компьютер не ответил. Повторите попытку с тем же названием.</string>
+    <string name="b25a1_no_first_commit">Создано без первого коммита</string>
+    <string name="b25a1_create_branch_failed">Не удалось создать ветку</string>
+    <string name="b25a1_model_unavailable">%1$s недоступен на компьютере</string>
+    <string name="b25a1_model_not_offered">Компьютер сейчас не предлагает %1$s. Выберите другую модель или повторите попытку позже.</string>
+    <string name="b25a1_publish_checking">Проверка GitHub на этом компьютере…</string>
+    <string name="b25a1_publish_not_ready">GitHub не готов на этом компьютере. Войдите там в аккаунт или выключите этот параметр.</string>
+</resources>

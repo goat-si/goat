@@ -63,6 +63,8 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     private let machineHydrationRetryLock = NSLock()
     private var machineHydrationPending = false
     var focusedThreadSurface: NativeClientSurface?
+    /// The thread as its screen asked for it. How it is reached can change while the screen is open.
+    var focusedThread: FocusedThreadRequest?
     let surfaceLock = NSLock()
     var socketGenerationByEnv: [String: UInt64] = [:], connectionStatusByEnv: [String: MachineConnectionStatus] = [:]
     var subscribedThreadsByEnv: [String: Set<String>] = [:]
@@ -170,6 +172,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
             connectionStatusByEnv[rec.environmentID] = .offline
             frames.catalog.recordLocalNodeID(rec.environmentID, forTransport: rec.environmentID)
         }
+        historyPages.threadOnScreen = { [weak self] in self?.focusedThreadTarget()?.cacheScopedID }
         activeMachineID = hydrated.activeMachineID.flatMap { pairedMachines[$0] != nil ? $0 : nil } ?? machineOrder.first
         if let homeID = activeMachineID { _ = socketGovernor.setHomeEnvironmentID(homeID); bridge.syncSupervisorHomeHost(homeID) }
         socketGovernor.setTimerEvictionHandler { [weak self] evicted in self?.applyGovernorEvictions([evicted]) }
@@ -199,6 +202,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         frames.onOfflineSummaryInvalidated = { [weak self] in self?.lock.withLock { self?.invalidateOfflineShellSummaryLocked() } }
         frames.shouldNotifyCardThreadChanged = { [weak self] envID, rawID in self?.isThreadObservedForCardNotifications(environmentID: envID, rawThreadID: rawID) ?? false }
         frames.onThreadChanged = { [weak self] envID, rawID in self?.notifyThreadChanged(environmentID: envID, rawThreadID: rawID) }
+        frames.botSettings.runtimeStore.onReasoningStarted = { [weak self] envID, rawID in self?.notifyThreadChanged(environmentID: envID, rawThreadID: rawID) }
         frames.onCardsCaughtUp = { [weak self] envID in
             guard let self else { return }
             let notify = self.lock.withLock { () -> Bool in
