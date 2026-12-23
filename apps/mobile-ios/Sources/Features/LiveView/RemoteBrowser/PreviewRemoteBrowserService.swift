@@ -85,6 +85,8 @@ public actor PreviewRemoteBrowserService: RemoteBrowserServiceProtocol {
     private var frameSubscribers: [UUID: (tabId: String?, continuation: AsyncStream<RemoteBrowserFrameEvent>.Continuation)] = [:]
     private var controlSubscribers: [UUID: (tabId: String?, continuation: AsyncStream<RemoteBrowserControlState?>.Continuation)] = [:]
     private var tabSubscribers: [UUID: AsyncStream<[RemoteBrowserTab]>.Continuation] = [:]
+    private var activity = RemoteBrowserAgentActivity(stepRunning: true, emergencyStopped: false)
+    private var activitySubscribers: [UUID: AsyncStream<RemoteBrowserAgentActivity>.Continuation] = [:]
     private var inputs: [RemoteBrowserRecordedInput] = []
     private var pausesInput = false
     private var pausedInputContinuations: [CheckedContinuation<Void, Never>] = []
@@ -224,6 +226,27 @@ public actor PreviewRemoteBrowserService: RemoteBrowserServiceProtocol {
     }
 
     // MARK: Contract
+
+    /// The agent starts or ends a step, or the computer stops or resumes agent control.
+    public func setAgentActivity(_ next: RemoteBrowserAgentActivity) {
+        activity = next
+        for continuation in activitySubscribers.values { continuation.yield(next) }
+    }
+
+    public nonisolated func agentActivity(threadId: String) -> AsyncStream<RemoteBrowserAgentActivity> {
+        AsyncStream { continuation in
+            let id = UUID()
+            continuation.onTermination = { _ in Task { await self.removeActivitySubscriber(id) } }
+            Task { await self.addActivitySubscriber(id, continuation) }
+        }
+    }
+
+    private func addActivitySubscriber(_ id: UUID, _ continuation: AsyncStream<RemoteBrowserAgentActivity>.Continuation) {
+        activitySubscribers[id] = continuation
+        continuation.yield(activity)
+    }
+
+    private func removeActivitySubscriber(_ id: UUID) { activitySubscribers[id] = nil }
 
     public func capabilities() async throws -> RemoteBrowserCapabilities {
         capabilityCalls += 1
