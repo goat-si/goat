@@ -31,6 +31,7 @@ pub(crate) mod fetch_fence;
 pub(crate) mod guard;
 pub mod lifecycle;
 pub(crate) mod network_record;
+mod new_pages;
 pub(crate) mod oopif;
 pub(crate) mod ops;
 pub(crate) mod ops_download;
@@ -61,6 +62,8 @@ pub(crate) mod ops_upload;
 #[cfg(test)]
 mod ops_upload_tests;
 pub(crate) mod ops_wait;
+#[cfg(test)]
+mod ops_wait_contract_tests;
 pub(crate) mod outcome;
 pub mod paint_guard;
 pub(crate) mod pdf_text;

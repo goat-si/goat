@@ -22,6 +22,16 @@ pub(super) fn is_person_queued(q: &QueuedInput) -> bool {
     )
 }
 
+/// The screen hints of one delivered input. Only a person's own message lets the agent borrow a tab it names.
+pub(super) fn hints_of(q: &QueuedInput) -> crate::screen::ScreenBindingHints {
+    let hints = crate::screen::ScreenBindingHints::from_context_records(&q.context_records);
+    if is_person_queued(q) {
+        hints.from_person()
+    } else {
+        hints
+    }
+}
+
 /// Which inputs' composer context records (`contextRecords`) a thread admits and delivers,
 /// decided once per check from the live capability walk.
 ///

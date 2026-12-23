@@ -2,7 +2,7 @@
 //!
 //! A CSS-selector or text condition waits inside the page (MutationObserver + animation frame in the
 //! isolated world) instead of polling observe(); role selectors, refs, points and state checks keep the
-//! observe() poll. A text needle that overlaps a value the masking knows (a cookie, a masked field)
+//! observe() poll. Text counts only while it is in view. A text needle that overlaps a value the masking knows (a cookie, a masked field)
 //! never gets an in-page answer: it stays on observe()'s masked path. networkIdle means a loaded page
 //! whose main frame and own origin had no open request for half a second (network_record.rs).
 //! wait_for_function lives in ops_wait_function.rs and dom_settle in ops_dom_settle.rs.
@@ -49,6 +49,8 @@ pub(crate) struct Condition {
     pub(crate) checked: Option<bool>,
     pub(crate) selected: Option<bool>,
     pub(crate) state: Option<String>,
+    /// The current value of the target, or of any element when there is no target.
+    pub(crate) value: Option<String>,
 }
 
 pub(crate) fn parse_condition(raw: Option<&Value>) -> Option<Condition> {
@@ -88,6 +90,7 @@ pub(crate) fn parse_condition(raw: Option<&Value>) -> Option<Condition> {
         checked: boolean("checked")?,
         selected: boolean("selected")?,
         state: string("state")?,
+        value: string("value")?,
     })
 }
 
@@ -152,6 +155,193 @@ pub(crate) struct Checked {
     pub(crate) nav_phase: String,
 }
 
+/// The observed element a target names, if any.
+fn find_target<'a>(
+    elements: &[&'a Value],
+    target: &Target,
+    selector_node: Option<u64>,
+) -> Option<&'a Value> {
+    match target {
+        Target::Ref(id) => elements
+            .iter()
+            .find(|e| e["backendNodeId"].as_u64() == Some(*id))
+            .copied(),
+        Target::Selector(s) => match parse_role_selector_spec(s) {
+            Some((role, matcher)) => {
+                let compiled = match &matcher {
+                    Some(RoleNameMatcher::Regex { source, flags }) => {
+                        compile_role_regex(source, flags)
+                    }
+                    _ => None,
+                };
+                let invalid_regex =
+                    matches!(matcher, Some(RoleNameMatcher::Regex { .. })) && compiled.is_none();
+                if invalid_regex {
+                    None
+                } else {
+                    elements
+                        .iter()
+                        .find(|e| {
+                            e["role"].as_str().map(str::to_ascii_lowercase).as_deref()
+                                == Some(role.as_str())
+                                && matcher.as_ref().is_none_or(|m| {
+                                    e["name"].as_str().is_some_and(|text| {
+                                        matches_role_name(m, compiled.as_ref(), text)
+                                    }) || e["text"].as_str().is_some_and(|text| {
+                                        matches_role_name(m, compiled.as_ref(), text)
+                                    })
+                                })
+                        })
+                        .copied()
+                }
+            }
+            None => selector_node.and_then(|id| {
+                elements
+                    .iter()
+                    .find(|e| e["backendNodeId"].as_u64() == Some(id))
+                    .copied()
+            }),
+        },
+        Target::Point(x, y) | Target::ScreenshotPoint(x, y) => elements
+            .iter()
+            .find(|e| {
+                let b = &e["bounds"];
+                match (
+                    b["x"].as_f64(),
+                    b["y"].as_f64(),
+                    b["width"].as_f64(),
+                    b["height"].as_f64(),
+                ) {
+                    (Some(bx), Some(by), Some(w), Some(h)) => {
+                        *x >= bx && *x <= bx + w && *y >= by && *y <= by + h
+                    }
+                    _ => false,
+                }
+            })
+            .copied(),
+    }
+}
+
+/// Whether an observed element is outside the viewport or covered.
+fn out_of_sight(element: &Value) -> bool {
+    element["states"].as_array().is_some_and(|states| {
+        states
+            .iter()
+            .any(|s| matches!(s.as_str(), Some("offscreen" | "occluded")))
+    })
+}
+
+/// Whether a value condition asks about a value the masking hides: it is then never met, so it cannot be
+/// used to guess one. An unreadable secret list hides every value.
+fn value_is_secret(wanted: &str, secrets: Option<&[String]>) -> bool {
+    let Some(secrets) = secrets else { return true };
+    super::redact::redact_observed_text(wanted) != wanted
+        || secrets.iter().any(|secret| {
+            !secret.is_empty()
+                && (secret == wanted
+                    || (secret.chars().count() >= MIN_SECRET_CHARS
+                        && wanted.contains(secret.as_str())))
+        })
+}
+
+/// Whether the value part of a condition holds. With a target it is that element's current value; without
+/// one, some element shows exactly this text, name or chosen option.
+async fn value_met(
+    handle: &TabHandle,
+    condition: &Condition,
+    observation: Option<&Value>,
+    selector_node: Option<u64>,
+) -> bool {
+    let (Some(wanted), Some(observation)) = (&condition.value, observation) else {
+        return true;
+    };
+    let known = super::ops::known_secrets(handle)
+        .await
+        .map(|k| k.secret_values());
+    if value_is_secret(wanted, known.as_deref()) {
+        return false;
+    }
+    let elements: Vec<&Value> = observation["elements"]
+        .as_array()
+        .map(|a| a.iter().collect())
+        .unwrap_or_default();
+    let shows = |e: &Value| {
+        e["field"]["selected"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|v| v == wanted.as_str()))
+            || e["text"] == wanted.as_str()
+            || e["name"] == wanted.as_str()
+    };
+    let Some(target) = &condition.target else {
+        return elements.into_iter().any(shows);
+    };
+    // A missing element was judged by the rest of the condition (hidden and detached accept it).
+    let Some(element) = find_target(&elements, target, selector_node) else {
+        return true;
+    };
+    let Some(node) = element["backendNodeId"].as_u64() else {
+        return false;
+    };
+    let answer = handle
+        .call_world(
+            scripts::MATCH_VALUE_BY_ID_FN,
+            &[json!({"backendNodeId": node, "value": wanted})],
+        )
+        .await;
+    match answer.as_ref().ok().and_then(Value::as_str) {
+        Some("match") => true,
+        // An element of another process or a closed shadow tree: only what observe() read of it is known.
+        Some("not_found") => {
+            element["field"]["selected"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|v| v == wanted.as_str()))
+                || (element["field"].is_null() && element["text"] == wanted.as_str())
+        }
+        _ => false,
+    }
+}
+
+fn shows_text(element: &Value, needle: &str) -> bool {
+    !out_of_sight(element)
+        && ["text", "name"]
+            .iter()
+            .any(|key| element[*key].as_str().is_some_and(|t| t.contains(needle)))
+}
+
+/// Whether a text is in view, as far as the page itself can say: it knows exactly which words are, also of a text the
+/// observation cut short or shows only in part. None keeps the observation's answer. The page is never asked about text
+/// that overlaps a secret, and it does not read frames, closed shadow roots and most names: what it did not find, and an
+/// out-of-view text that a name or a frame shows too, stay as observed.
+async fn page_text_in_view(
+    handle: &TabHandle,
+    observation: Option<&Value>,
+    needle: &str,
+) -> Option<bool> {
+    let observation = observation?;
+    let known = super::ops::known_secrets(handle)
+        .await
+        .map(|k| k.secret_values());
+    if text_overlaps_secret(needle, known.as_deref()) {
+        return None;
+    }
+    let args = PageWaitArgs {
+        text: Some(needle.to_owned()),
+        ..Default::default()
+    };
+    let args = [serde_json::to_value(&args).ok()?];
+    let read = handle.call_world(scripts::PAGE_WAIT_FN, &args).await.ok()?;
+    let page = scripts::parse_page_wait_result(&read)?;
+    if page.met {
+        return Some(true);
+    }
+    let main_frame = &observation["frames"][0]["frameId"];
+    let own_text_only = observation["elements"].as_array()?.iter().all(|e| {
+        !shows_text(e, needle)
+            || e["frameId"] == *main_frame && e["text"].as_str().is_some_and(|t| t.contains(needle))
+    });
+    (own_text_only && page.reason.as_deref() == Some("text_offscreen")).then_some(false)
+}
+
 /// conditions.ts evaluateCondition over a status and an optional observation.
 pub(crate) fn evaluate_condition(
     status: (&str, &str, &str),
@@ -178,80 +368,12 @@ pub(crate) fn evaluate_condition(
         .and_then(|o| o["elements"].as_array())
         .map(|a| a.iter().collect())
         .unwrap_or_default();
-    if met && let (Some(needle), Some(obs)) = (&condition.text, observation) {
-        let in_title = obs["title"]
-            .as_str()
-            .is_some_and(|t| t.contains(needle.as_str()));
-        let in_elements = elements.iter().any(|e| {
-            e["text"]
-                .as_str()
-                .is_some_and(|t| t.contains(needle.as_str()))
-                || e["name"]
-                    .as_str()
-                    .is_some_and(|t| t.contains(needle.as_str()))
-        });
-        met = in_title || in_elements;
+    if met && let (Some(needle), Some(_)) = (&condition.text, observation) {
+        // Text a person can see now, as on Desktop: never the page title, never text out of view or covered.
+        met = elements.iter().any(|e| shows_text(e, needle));
     }
     if met && let (Some(target), Some(_)) = (&condition.target, observation) {
-        let element = match target {
-            Target::Ref(id) => elements
-                .iter()
-                .find(|e| e["backendNodeId"].as_u64() == Some(*id))
-                .copied(),
-            Target::Selector(s) => match parse_role_selector_spec(s) {
-                Some((role, matcher)) => {
-                    let compiled = match &matcher {
-                        Some(RoleNameMatcher::Regex { source, flags }) => {
-                            compile_role_regex(source, flags)
-                        }
-                        _ => None,
-                    };
-                    let invalid_regex = matches!(matcher, Some(RoleNameMatcher::Regex { .. }))
-                        && compiled.is_none();
-                    if invalid_regex {
-                        None
-                    } else {
-                        elements
-                            .iter()
-                            .find(|e| {
-                                e["role"].as_str().map(str::to_ascii_lowercase).as_deref()
-                                    == Some(role.as_str())
-                                    && matcher.as_ref().is_none_or(|m| {
-                                        e["name"].as_str().is_some_and(|text| {
-                                            matches_role_name(m, compiled.as_ref(), text)
-                                        }) || e["text"].as_str().is_some_and(|text| {
-                                            matches_role_name(m, compiled.as_ref(), text)
-                                        })
-                                    })
-                            })
-                            .copied()
-                    }
-                }
-                None => selector_node.and_then(|id| {
-                    elements
-                        .iter()
-                        .find(|e| e["backendNodeId"].as_u64() == Some(id))
-                        .copied()
-                }),
-            },
-            Target::Point(x, y) | Target::ScreenshotPoint(x, y) => elements
-                .iter()
-                .find(|e| {
-                    let b = &e["bounds"];
-                    match (
-                        b["x"].as_f64(),
-                        b["y"].as_f64(),
-                        b["width"].as_f64(),
-                        b["height"].as_f64(),
-                    ) {
-                        (Some(bx), Some(by), Some(w), Some(h)) => {
-                            *x >= bx && *x <= bx + w && *y >= by && *y <= by + h
-                        }
-                        _ => false,
-                    }
-                })
-                .copied(),
-        };
+        let element = find_target(&elements, target, selector_node);
         met = match element {
             None => matches!(condition.state.as_deref(), Some("hidden" | "detached")),
             Some(el) => {
@@ -323,7 +445,8 @@ async fn status_check(handle: &TabHandle, condition: &Condition) -> Option<Check
 
 async fn check_full(handle: &TabHandle, condition: &Condition) -> Option<Checked> {
     let (url, title, phase) = status_of(handle).await?;
-    let needs_observe = condition.text.is_some() || condition.target.is_some();
+    let needs_observe =
+        condition.text.is_some() || condition.target.is_some() || condition.value.is_some();
     let mut observation = None;
     let mut selector_node = None;
     if needs_observe {
@@ -364,17 +487,38 @@ async fn check_full(handle: &TabHandle, condition: &Condition) -> Option<Checked
         }
         _ => None,
     };
+    let mut resolved = scaled_condition.as_ref().unwrap_or(condition).clone();
+    let mut text_met = true;
+    if let Some(needle) = &condition.text
+        && let Some(in_view) = page_text_in_view(handle, observation.as_ref(), needle).await
+    {
+        text_met = in_view;
+        resolved.text = None;
+    }
     let mut checked = evaluate_condition(
         (&url, &title, &phase),
-        scaled_condition.as_ref().unwrap_or(condition),
+        &resolved,
         observation.as_ref(),
         selector_node,
     );
-    checked.met = checked.met && network_idle_met(handle, condition);
+    checked.met = checked.met
+        && text_met
+        && network_idle_met(handle, condition)
+        && value_met(
+            handle,
+            scaled_condition.as_ref().unwrap_or(condition),
+            observation.as_ref(),
+            selector_node,
+        )
+        .await;
     Some(checked)
 }
 
 fn in_page_args(condition: &Condition) -> Option<PageWaitArgs> {
+    // Values are compared on the masked path only.
+    if condition.value.is_some() {
+        return None;
+    }
     let selector = match &condition.target {
         None => None,
         Some(Target::Selector(s)) if parse_role_selector_spec(s).is_none() => Some(s.clone()),

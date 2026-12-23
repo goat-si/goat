@@ -39,6 +39,8 @@ pub struct TabBindingHint {
     pub url_at_mention: Option<String>,
     pub environment_id: Option<String>,
     pub browser_instance_id: Option<String>,
+    /// The person wrote the message that names the tab, which is their consent to claim it.
+    pub from_person: bool,
 }
 
 /// Host-side binding hint for a mentioned desktop application.
@@ -65,12 +67,16 @@ pub struct ScreenBindingHints {
     pub tabs: Vec<TabBindingHint>,
     pub apps: Vec<AppBindingHint>,
     pub windows: Vec<WindowBindingHint>,
+    /// Mentions of a later message that reused the mention id of another target. The id alone names neither
+    /// reliably, so these are reached by tab id only.
+    pub clashing_tabs: Vec<TabBindingHint>,
 }
 
 static EMPTY_SCREEN_BINDING_HINTS: ScreenBindingHints = ScreenBindingHints {
     tabs: Vec::new(),
     apps: Vec::new(),
     windows: Vec::new(),
+    clashing_tabs: Vec::new(),
 };
 
 impl ScreenBindingHints {
@@ -79,6 +85,7 @@ impl ScreenBindingHints {
         tabs: Vec::new(),
         apps: Vec::new(),
         windows: Vec::new(),
+        clashing_tabs: Vec::new(),
     };
 
     /// Returns a `'static` reference to an empty [`ScreenBindingHints`].
@@ -128,6 +135,7 @@ impl ScreenBindingHints {
                         url_at_mention: url.clone(),
                         environment_id: environment_id.clone(),
                         browser_instance_id: browser_instance_id.clone(),
+                        from_person: false,
                     });
                 }
                 ComposerContextRecord::App {
@@ -177,12 +185,47 @@ impl ScreenBindingHints {
         hints
     }
 
+    /// Marks the tab mentions as the person's own words. Only a person's message may call this.
+    #[must_use]
+    pub fn from_person(mut self) -> Self {
+        for tab in &mut self.tabs {
+            tab.from_person = true;
+        }
+        self
+    }
+
+    /// The person's own mention of this tab, whatever its mention id.
+    pub fn consented_tab(&self, tab_id: &str) -> Option<&TabBindingHint> {
+        self.tabs
+            .iter()
+            .chain(&self.clashing_tabs)
+            .find(|t| t.from_person && t.tab_id == tab_id)
+    }
+
+    /// Whether two messages of the turn used this mention id for different targets.
+    pub fn is_clashing(&self, mention_id: &str) -> bool {
+        self.clashing_tabs
+            .iter()
+            .any(|t| t.mention_id == mention_id)
+    }
+
     /// Merges hints from steered inputs into this turn's hints without overwriting an existing
     /// `mention_id` (whether identical or conflicting).
     pub fn merge(&mut self, other: Self) {
+        self.clashing_tabs.extend(other.clashing_tabs);
         for tab in other.tabs {
             if !self.has_mention_id(&tab.mention_id) {
                 self.tabs.push(tab);
+                continue;
+            }
+            match self
+                .tabs
+                .iter_mut()
+                .find(|t| t.mention_id == tab.mention_id)
+            {
+                // The person naming the same tab again adds their consent.
+                Some(same) if same.tab_id == tab.tab_id => same.from_person |= tab.from_person,
+                _ => self.clashing_tabs.push(tab),
             }
         }
         for app in other.apps {
@@ -597,6 +640,33 @@ mod tests {
         );
         assert_eq!(base.tab_by_mention_id("tab_2").unwrap().tab_id, "t-steered");
         assert!(base.app_by_mention_id("tab_1").is_none());
+    }
+
+    #[test]
+    fn only_a_persons_mention_is_consent_and_a_reused_mention_id_names_neither_tab() {
+        let tab = |mention: &str, id: &str| {
+            ScreenBindingHints::from_context_records(&[ComposerContextRecord::Tab {
+                mention_id: mention.into(),
+                tab_id: id.into(),
+                title: None,
+                url: None,
+                environment_id: None,
+                browser_instance_id: None,
+            }])
+        };
+        let mut hints = tab("tab_1", "a");
+        assert!(hints.consented_tab("a").is_none(), "an agent wrote it");
+        // The person names the same tab later in the turn.
+        hints.merge(tab("tab_1", "a").from_person());
+        assert!(hints.consented_tab("a").is_some());
+        assert!(!hints.is_clashing("tab_1"));
+        // Every message numbers its mentions from tab_1, so the next one means another tab.
+        hints.merge(tab("tab_1", "b").from_person());
+        assert!(hints.is_clashing("tab_1"));
+        assert!(hints.consented_tab("b").is_some(), "its tab id still works");
+        // An agent's message cannot add consent by reusing an id.
+        hints.merge(tab("tab_1", "c"));
+        assert!(hints.consented_tab("c").is_none());
     }
 
     #[test]

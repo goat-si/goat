@@ -79,8 +79,26 @@
     }
     return roots;
   }
-  // Rendered text outside sensitive regions, inline runs joined as innerText joins them (one space between blocks).
-  function safeText(root) {
+  // Whether an element is inside the viewport, by the rule observe() uses for "offscreen". A page that reports no viewport
+  // or no geometry cannot be judged, so everything counts as inside.
+  function inView(el) {
+    if (!(typeof innerWidth === "number" && innerWidth > 0 && innerHeight > 0)) return true;
+    var r = el.getBoundingClientRect();
+    return typeof r.left !== "number" || typeof r.top !== "number" || boxInView(r);
+  }
+  // The box of characters [from, to) of a text node, or null when this page has no viewport or geometry to judge by.
+  function boxOf(node, from, to) {
+    if (!(typeof innerWidth === "number" && innerWidth > 0 && innerHeight > 0) || typeof document.createRange !== "function") return null;
+    var range = document.createRange();
+    range.setStart(node, from);
+    range.setEnd(node, to);
+    var r = range.getBoundingClientRect();
+    return typeof r.left === "number" && typeof r.top === "number" ? r : null;
+  }
+  function boxInView(r) { return r === null || (r.right > 0 && r.bottom > 0 && r.left < innerWidth && r.top < innerHeight); }
+  // Rendered text outside sensitive regions, inline runs joined as innerText joins them (one space between blocks): the
+  // text nodes in order, and { node: null } for the space between two blocks.
+  function safeParts(root) {
     var parts = [];
     var lastBlock = null;
     var blockOf = function (el) {
@@ -99,29 +117,95 @@
       if (!shown.has(parent)) shown.set(parent, typeof parent.checkVisibility === "function" ? parent.checkVisibility({ visibilityProperty: true }) : true);
       if (!shown.get(parent) || sensitiveEl(parent) || (node.assignedSlot && sensitiveEl(node.assignedSlot))) return;
       var block = blockOf(parent);
-      if (lastBlock !== null && block !== lastBlock) parts.push(" ");
+      if (lastBlock !== null && block !== lastBlock) parts.push({ node: null, text: " " });
       lastBlock = block;
-      parts.push(node.nodeValue || "");
+      parts.push({ node: node, text: node.nodeValue || "" });
     });
-    return norm(parts.join(""));
+    return parts;
   }
-  function textPresent() {
+  // Whether some occurrence of the needle has a part inside the viewport. Only the occurrences are measured, never the
+  // text around them, so a long log costs no more than a short one.
+  function needleInView(parts) {
+    if (needle === "") return true;
+    // The text as norm() writes it, with the part and the offset each character came from.
+    var chars = [], partAt = [], offsetAt = [], space = true;
+    for (var p = 0; p < parts.length; p += 1) {
+      var text = parts[p].text;
+      for (var i = 0; i < text.length; i += 1) {
+        var blank = text.charAt(i).trim() === "";
+        if (blank && space) continue;
+        space = blank;
+        chars.push(blank ? " " : text.charAt(i));
+        partAt.push(p);
+        offsetAt.push(i);
+      }
+    }
+    var joined = chars.join("");
+    // 0: a part of the occurrence at this index is in view; -1: it is above the viewport; 1: anywhere else outside.
+    var placeOf = function (index) {
+      var end = index + needle.length - 1, place = null;
+      for (var a = index; a <= end;) {
+        var b = a;
+        while (b < end && partAt[b + 1] === partAt[a]) b += 1;
+        var node = parts[partAt[a]].node;
+        if (node) {
+          var box = boxOf(node, offsetAt[a], offsetAt[b] + 1);
+          if (boxInView(box)) return 0;
+          if (place === null) place = box.bottom <= 0 ? -1 : 1;
+        }
+        a = b + 1;
+      }
+      return place === null ? 1 : place;
+    };
+    var next = joined.indexOf(needle);
+    while (next !== -1) {
+      // The occurrences that start in one text node, in order.
+      var part = partAt[next], found = [];
+      while (next !== -1 && partAt[next] === part) { found.push(next); next = joined.indexOf(needle, next + 1); }
+      var from = 0;
+      if (found.length > 64) {
+        // A text runs down the page, so the first occurrence that is not above the viewport is found by halving.
+        var hi = found.length;
+        while (from < hi) {
+          var mid = (from + hi) >> 1, place = placeOf(found[mid]);
+          if (place === 0) return true;
+          if (place === -1) from = mid + 1; else hi = mid;
+        }
+      }
+      for (var k = from; k < found.length && k < from + 64; k += 1) if (placeOf(found[k]) === 0) return true;
+      // The last one may run on into the next text node.
+      if (placeOf(found[found.length - 1]) === 0) return true;
+    }
+    return false;
+  }
+  // "yes": in the viewport; "offscreen": only outside it; "no": not on the page.
+  function textPlace() {
     var root = document.body || document.documentElement;
-    if (!root) return false;
+    if (!root) return "no";
+    var place = "no";
     sensitiveCache = new Map();
     // innerText is the cheap negative, but it leaves out shadow trees: with open shadow roots the walk always runs.
     // A positive is confirmed without the text of sensitive regions.
     var roots = openRoots();
-    if ((roots.length > 1 || norm(root.innerText || "").indexOf(needle) !== -1) && safeText(root).indexOf(needle) !== -1) return true;
+    if (roots.length > 1 || norm(root.innerText || "").indexOf(needle) !== -1) {
+      var parts = safeParts(root);
+      if (norm(parts.map(function (part) { return part.text; }).join("")).indexOf(needle) !== -1) {
+        if (needleInView(parts)) return "yes";
+        place = "offscreen";
+      }
+    }
     for (var r = 0, seen = 0; r < roots.length && seen < 5000; r += 1) {
       var named = roots[r].querySelectorAll("[aria-label],input[type=submit],input[type=button],input[type=reset],img[alt]");
       for (var i = 0; i < named.length && seen < 5000; i += 1, seen += 1) {
         var el = named[i];
         var label = el.tagName === "INPUT" ? el.value : el.tagName === "IMG" ? attr(el, "alt") : attr(el, "aria-label");
-        if (label && norm(label).indexOf(needle) !== -1 && visible(el) && !sensitiveEl(el)) return true;
+        if (label && norm(label).indexOf(needle) !== -1 && visible(el) && !sensitiveEl(el)) {
+          if (inView(el)) return "yes";
+          place = "offscreen";
+        }
       }
     }
-    return false;
+    return place;
   }
   function check() {
     var matched;
@@ -155,7 +239,10 @@
         }
       }
     }
-    if (needle !== null && !textPresent()) return { met: false, selectorMatched: matched, reason: "text_not_found" };
+    if (needle !== null) {
+      var place = textPlace();
+      if (place !== "yes") return { met: false, selectorMatched: matched, reason: place === "offscreen" ? "text_offscreen" : "text_not_found" };
+    }
     return { met: true, selectorMatched: matched };
   }
   function fin(r) {
@@ -164,7 +251,15 @@
     if (!out.met && r.reason) out.reason = r.reason;
     return out;
   }
+  // Text that stays outside the viewport ends the wait early: only scrolling shows it, and the caller decides that.
+  var offscreenSince = null;
+  function settled(r) {
+    if (r.reason !== "text_offscreen") { offscreenSince = null; return r.met || r.final === true; }
+    if (offscreenSince === null) offscreenSince = Date.now();
+    return Date.now() - offscreenSince >= 1500;
+  }
   var first = check();
+  settled(first);
   if (first.met || first.final || !(args.timeoutMs > 0)) return Promise.resolve(fin(first));
   return new Promise(function (resolve) {
     var done = false;
@@ -193,7 +288,7 @@
       ran = t;
       clearScheduled();
       var r = check();
-      if (r.met || r.final) finish(r);
+      if (settled(r)) finish(r);
     }
     function schedule() {
       if (done || token > ran) return;

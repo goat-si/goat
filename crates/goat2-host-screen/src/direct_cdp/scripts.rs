@@ -9,6 +9,7 @@ pub(crate) const SELECT_OPTION_BY_ID_FN: &str = include_str!("js/select_option_b
 pub(crate) const SELECT_TEXT_BY_ID_FN: &str = include_str!("js/select_text_by_id.js");
 pub(crate) const SET_VALUE_BY_ID_FN: &str = include_str!("js/set_value_by_id.js");
 pub(crate) const COLLECT_REDACTION_FN: &str = include_str!("js/collect_redaction.js");
+pub(crate) const MATCH_VALUE_BY_ID_FN: &str = include_str!("js/match_value_by_id.js");
 pub(crate) const PAGE_WAIT_FN: &str = include_str!("js/page_wait.js");
 pub(crate) const DOM_SETTLE_FN: &str = include_str!("js/dom_settle.js");
 pub(crate) const PAGE_WITNESS_FN: &str = include_str!("js/page_witness.js");
@@ -78,6 +79,7 @@ pub(crate) fn parse_page_wait_result(v: &Value) -> Option<PageWaitResult> {
                 "still_attached",
                 "state_mismatch",
                 "text_not_found",
+                "text_offscreen",
             ]
             .contains(s)
         })

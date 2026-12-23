@@ -57,13 +57,13 @@ pub(crate) struct State {
     pub(crate) child_contexts: super::oopif::ChildContexts,
     pub(crate) hops: HashMap<String, String>,
     hop_order: VecDeque<String>,
-    /// Pages auto-attached before their opener claimed them: target id -> session id.
-    pub(crate) pending_pages: HashMap<String, String>,
+    /// New pages without an opener, until it is known whose they are (new_pages.rs).
+    pub(crate) new_pages: super::new_pages::NewPages,
     /// The last popup number given out under each root opener tab (never reused).
     pub(crate) popup_seq: HashMap<String, u64>,
-    /// Popups being adopted: target id -> thread. They hold a tab slot until they are registered
+    /// Popups being adopted: target id -> (thread, context id). They hold a tab slot until they are registered
     /// or discarded, so simultaneous popups cannot pass the tab limits together.
-    pub(crate) adopting: HashMap<String, String>,
+    pub(crate) adopting: HashMap<String, (String, String)>,
     closed: HashMap<String, String>,
     closed_order: VecDeque<String>,
 }
@@ -106,7 +106,7 @@ impl State {
             .values()
             .filter(|t| t.thread_key == thread)
             .count()
-            + self.adopting.values().filter(|t| *t == thread).count();
+            + self.adopting.values().filter(|(t, _)| t == thread).count();
         (per_thread, self.tabs.len() + self.adopting.len())
     }
 

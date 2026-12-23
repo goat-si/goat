@@ -664,11 +664,17 @@ test("S2-04, S2-05, S2-06, S2-07, S2-08: observe filters, wait_for/click/hover, 
   assert.equal(titleMatch.kind, "ok");
   assert.equal((titleMatch.value as { met: boolean }).met, false);
 
-  // S2-05: Playwright loadState ("load", "domContentLoaded", "networkIdle")
-  for (const loadState of ["load", "domContentLoaded", "networkIdle"]) {
+  // S2-05: a loaded page meets "load" and "domContentLoaded"; "networkIdle" also needs half a second without requests.
+  for (const [loadState, met] of [["load", true], ["domContentLoaded", true], ["networkIdle", false]] as const) {
     const ls = await serveRequest(port, reqId(35), { op: "verify_state", tabRef: ref, condition: { loadState } }, 60_000, () => 0);
-    assert.equal((ls as { value: { met: boolean } }).value.met, true, loadState);
+    assert.equal((ls as { value: { met: boolean } }).value.met, met, loadState);
   }
+  // Without a network record the condition is refused: a loaded page never stands in for an idle one.
+  const { networkIdleState: _noRecord, ...unrecorded } = port;
+  assert.deepEqual(
+    await serveRequest(unrecorded as typeof port, reqId(35), { op: "verify_state", tabRef: ref, condition: { loadState: "networkIdle" } }, 60_000, () => 0),
+    { kind: "refused", reason: "unavailable" },
+  );
 
   // S2-05: condition.value matches via matchElementValue, never matches sensitive element
   const valOk = await serveRequest(

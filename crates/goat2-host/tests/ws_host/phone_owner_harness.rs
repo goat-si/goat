@@ -302,7 +302,7 @@
                     return;
                 };
                 let (Some(relay), Some(seq)) = (weak.upgrade(), seq.get().copied()) else { return };
-                let ScreenTabRequest::Close { tab_ref } = request else { return };
+                let ScreenTabRequest::Close { tab_ref, .. } = request else { return };
                 seen.lock().unwrap().push(tab_ref.clone());
                 relay.event_with_controller(
                     seq,
