@@ -32,7 +32,7 @@ final class Build12KoL10nCoreTests: XCTestCase {
         XCTAssertEqual(AccountMenuItem.pullRequests.localizedTitle(locale: ko), "풀 리퀘스트")
         XCTAssertEqual(AccountMenuItem.usage.localizedTitle(locale: ko), "사용량")
         XCTAssertEqual(AccountMenuItem.settings.localizedTitle(locale: ko), "설정")
-        XCTAssertEqual(AccountMenuItem.pairMachine.localizedTitle(locale: ko), "기기 연결")
+        XCTAssertEqual(AccountMenuItem.pairMachine.localizedTitle(locale: ko), "컴퓨터 연결")
         XCTAssertEqual(AccountMenuItem.pairedHosts.localizedTitle(locale: ko), "기기")
         XCTAssertEqual(AccountMenuItem.mediaStudio.localizedTitle(locale: ko), "미디어 스튜디오")
 
@@ -42,7 +42,7 @@ final class Build12KoL10nCoreTests: XCTestCase {
         XCTAssertEqual(AccountMenuItem.mediaStudio.localizedTitle(locale: en), "Media Studio")
         XCTAssertEqual(AccountMenuItem.usage.localizedTitle(locale: en), "Usage")
         XCTAssertEqual(AccountMenuItem.settings.localizedTitle(locale: en), "Settings")
-        XCTAssertEqual(AccountMenuItem.pairMachine.localizedTitle(locale: en), "Pair a machine")
+        XCTAssertEqual(AccountMenuItem.pairMachine.localizedTitle(locale: en), "Pair a computer")
 
         // WorkspaceTab & Route table titles
         XCTAssertEqual(WorkspaceTab.bots.localizedTitle(locale: ko), "봇")

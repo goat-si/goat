@@ -2,6 +2,7 @@
 <resources>
     <string name="b26_inbox_loading">Anfrage von %1$s wird geladen…</string>
     <string name="b26_inbox_failed">Die Anfrage von %1$s konnte nicht geladen werden.</string>
+    <string name="b28_inbox_closed">Diese Anfrage ist nicht mehr offen.</string>
     <string name="b26_inbox_owner_only">Beantworte das in GOAT auf %1$s.</string>
     <string name="b26_inbox_open_thread">Diese Anfrage kann hier nicht beantwortet werden. Öffne den Thread, um fortzufahren.</string>
     <string name="b26_work_count">%1$d Aufgaben</string>

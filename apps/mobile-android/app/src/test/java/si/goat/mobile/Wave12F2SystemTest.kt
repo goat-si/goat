@@ -239,8 +239,7 @@ class Wave12F2SystemTest {
                 "Open source licenses",
                 "Legal",
                 "Version",
-                // Only the production app offers the beta builds.
-            ) + if (BuildConfig.APPLICATION_ID == "si.goat.goat2.mobile") listOf("Check beta builds") else emptyList(),
+            ),
             labels,
         )
         val diagnostics = about.sections.single().controls[1] as SettingsControl.Action
@@ -250,12 +249,16 @@ class Wave12F2SystemTest {
 
     @Test
     fun n305LegalUrlAllowListAndWebViewStateTransitionsMatchRn() {
-        assertEquals("https://goat-si.github.io/goat/legal", LegalDocumentUrl.LEGAL_URL)
-        assertTrue(LegalDocumentUrl.isLegalDocumentUrl("https://goat-si.github.io/goat/legal"))
-        assertTrue(LegalDocumentUrl.isLegalDocumentUrl("https://goat-si.github.io/goat/privacy-policy/"))
-        assertTrue(LegalDocumentUrl.isLegalDocumentUrl("https://goat-si.github.io/goat/terms-of-service?ref=app"))
-        assertTrue(LegalDocumentUrl.isLegalDocumentUrl("https://goat-si.github.io/goat/security-policy#top"))
+        assertEquals(
+            listOf("legal/", "privacy-policy/", "terms-of-service/", "security-policy/").map { "https://trygoat.ai/$it" },
+            LegalDocumentUrl.ALLOWED_LEGAL_DOCUMENT_URLS,
+        )
+        assertTrue(LegalDocumentUrl.isLegalDocumentUrl("https://trygoat.ai/legal"))
+        assertTrue(LegalDocumentUrl.isLegalDocumentUrl("https://trygoat.ai/privacy-policy/"))
+        assertTrue(LegalDocumentUrl.isLegalDocumentUrl("https://trygoat.ai/terms-of-service?ref=app"))
+        assertTrue(LegalDocumentUrl.isLegalDocumentUrl("https://trygoat.ai/security-policy#top"))
         assertFalse(LegalDocumentUrl.isLegalDocumentUrl("https://example.com/legal"))
+        assertFalse(LegalDocumentUrl.isLegalDocumentUrl("https://goat-si.github.io/goat/legal"))
         assertFalse(LegalDocumentUrl.isLegalDocumentUrl("javascript:alert(1)"))
         assertTrue(LegalDocumentUrl.isAllowedExternalScheme("https://example.com"))
         assertTrue(LegalDocumentUrl.isAllowedExternalScheme("mailto:support@trygoat.ai"))

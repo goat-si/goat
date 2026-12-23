@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(GoatClientCore)
+import GoatClientCore
+#endif
 import SwiftUI
 
 // MARK: - Remote Thread ID Parser (`<env>::goat2-remote:<node>:<raw>` / `goat2-remote:<node>:<raw>`)
@@ -302,7 +305,8 @@ public enum ComposerContextSerializer {
                     guard curEnv.isEmpty ? parsedID.remoteNodeID != nil : nodeID != curEnv else { return nil }
                     return ComposerWireContextRecord.MachineRef(nodeID: nodeID, name: sanitizeLabel(registered?.machineName) ?? nodeID)
                 }()
-                let botID = sanitizeField(registered?.bot?.botID ?? ""), botName = botID == nil ? nil : sanitizeLabel(registered?.bot?.name)
+                let bot = registered?.bot.map { botChatContextRecord(botId: $0.botID, name: $0.name, chatThreadId: rawThreadID) }
+                let botID = sanitizeField(bot?.botId ?? ""), botName = botID == nil ? nil : sanitizeLabel(bot?.botName)
                 if let safeThreadID = sanitizeField(rawThreadID), records.count < maxContextRecords {
                     let mentionID = makeValidMentionID(
                         raw: contextIDHint ?? "thread_\(safeThreadID)",

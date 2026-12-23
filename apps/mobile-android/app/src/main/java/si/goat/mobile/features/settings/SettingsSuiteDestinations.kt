@@ -14,6 +14,7 @@ import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewmodel.compose.viewModel
 import si.goat.mobile.BuildConfig
 import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.features.threads.openWebPage
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
@@ -165,7 +166,8 @@ internal val REGISTERED_PAGES: Set<SettingsRoute> = SettingsRoute.entries.toSet(
 fun rememberSettingsActions(): SettingsActions {
     val navigator = LocalGoatNavigator.current
     val uriHandler = LocalUriHandler.current
-    return remember(navigator, uriHandler) { settingsActions(navigator) { uriHandler.openUri(it) } }
+    val context = LocalContext.current
+    return remember(navigator, uriHandler, context) { settingsActions(navigator) { openWebPage(context, uriHandler, it) } }
 }
 
 /** [SettingsActions] for a navigator: a target opens only when the navigator can draw its route. */

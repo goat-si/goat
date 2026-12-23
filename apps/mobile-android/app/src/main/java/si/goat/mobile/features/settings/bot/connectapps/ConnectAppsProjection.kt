@@ -34,7 +34,7 @@ internal object ConnectAppsProjection : ConnectAppsProjector {
         return ConnectAppsView(
             apps = apps,
             connectedCount = apps.count { it.state == ConnectAppState.CONNECTED },
-            showReauthDot = apps.any { it.state == ConnectAppState.SIGN_IN_AGAIN && it.action != ConnectAppAction.UNAVAILABLE },
+            showReauthDot = apps.any { it.needsReauth || (it.state == ConnectAppState.SIGN_IN_AGAIN && it.action != ConnectAppAction.UNAVAILABLE) },
             topics = ConnectAppTopic.entries.filter { topic -> apps.any { it.topic == topic && it.action != ConnectAppAction.UNAVAILABLE } },
             recommendedIds = recommended,
             featuredIds = featured(catalog, apps).filter { it !in recommended },
@@ -70,12 +70,15 @@ internal object ConnectAppsProjection : ConnectAppsProjector {
         val unavailable = if (googleShut) host != ConnectAppState.CONNECTED
         else closed && approval == null && host !in setOf(ConnectAppState.CONNECTED, ConnectAppState.NEEDS_RECONSENT, ConnectAppState.PENDING_APPROVAL)
         val reconfirm = state == ConnectAppState.CONNECTED && id in local.reconfirm && !googleShut
+        // An app that is closed here, a Google one above all, keeps working with its other account and offers no sign-in.
+        val needsReauth = state == ConnectAppState.CONNECTED && installed?.needsReauth == true && !closed
         return ConnectApp(
             id = id,
             name = entry?.name ?: checkNotNull(installed).name,
             state = state,
-            action = if (reconfirm) ConnectAppAction.REVIEW else if (unavailable) ConnectAppAction.UNAVAILABLE else actionOf(state, installed != null, entry?.channelPlatform != null, canInstall, turnedOff, signIn, hasOwnClient),
+            action = if (reconfirm) ConnectAppAction.REVIEW else if (unavailable) ConnectAppAction.UNAVAILABLE else if (needsReauth) ConnectAppAction.SIGN_IN_AGAIN else actionOf(state, installed != null, entry?.channelPlatform != null, canInstall, turnedOff, signIn, hasOwnClient),
             reconfirm = reconfirm,
+            needsReauth = needsReauth,
             connectorId = installed?.id,
             topic = entry?.let { it.topic ?: KNOWN_TOPICS[it.id] },
             signInMode = signIn,
@@ -100,7 +103,7 @@ internal object ConnectAppsProjection : ConnectAppsProjector {
 
     private fun isTurnedOff(app: InstalledApp) = app.setupState == "disabled" || (!app.enabled && app.setupState != "pending_approval")
 
-    /** What the computer says on its own. An account it already knows is what tells signing in again from signing in. */
+    /** What the computer says on its own. */
     private fun hostState(app: InstalledApp?, channel: AppChannel?): ConnectAppState {
         if (channel != null) return if (channel.connected) ConnectAppState.CONNECTED else ConnectAppState.NOT_CONNECTED
         if (app == null) return ConnectAppState.NOT_CONNECTED
@@ -108,11 +111,10 @@ internal object ConnectAppsProjection : ConnectAppsProjector {
         return when {
             app.setupState == "pending_approval" -> ConnectAppState.PENDING_APPROVAL
             isTurnedOff(app) -> ConnectAppState.NOT_CONNECTED
+            app.signedOut -> ConnectAppState.SIGN_IN_AGAIN
             app.setupState == "needs_reconsent" || app.health == "needs_reconsent" -> ConnectAppState.NEEDS_RECONSENT
-            app.setupState == "failed" -> ConnectAppState.FAILED
+            app.failed || app.setupState == "failed" -> ConnectAppState.FAILED
             app.setupState in setOf("installing", "auth_in_progress", "verifying") -> ConnectAppState.CONNECTING
-            app.setupState == "expired" || app.accounts.any { it.needsSignIn } -> ConnectAppState.SIGN_IN_AGAIN
-            app.setupState in setOf("needs_auth", "needs_sign_in") -> if (app.accounts.isEmpty()) ConnectAppState.NOT_CONNECTED else ConnectAppState.SIGN_IN_AGAIN
             setUp && app.health == "needs_auth" -> ConnectAppState.SIGN_IN_AGAIN
             setUp && app.health in setOf("degraded", "refused", "unreachable", "stopped") -> ConnectAppState.FAILED
             setUp -> ConnectAppState.CONNECTED
@@ -178,7 +180,7 @@ internal data class ConnectAppsSection(val kind: ConnectAppsSectionKind, val app
 
 private val ConnectApp.needsAttention: Boolean
     get() = action != ConnectAppAction.UNAVAILABLE && (
-        reconfirm || state == ConnectAppState.SIGN_IN_AGAIN || state == ConnectAppState.PENDING_APPROVAL || state == ConnectAppState.NEEDS_RECONSENT ||
+        reconfirm || needsReauth || state == ConnectAppState.SIGN_IN_AGAIN || state == ConnectAppState.PENDING_APPROVAL || state == ConnectAppState.NEEDS_RECONSENT ||
             state == ConnectAppState.FAILED
         )
 

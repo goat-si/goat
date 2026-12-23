@@ -10,6 +10,7 @@ import android.os.Looper
 import android.provider.Settings
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.BroadcastFrameClock
 import androidx.compose.runtime.Recomposer
@@ -34,6 +35,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import org.junit.After
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -148,6 +150,10 @@ class FirstPairingQuestionTest {
     private val question get() = shadowOf(controller.get()).lastRequestedPermission
     private val isAsked get() = question?.requestedPermissions?.contains(Manifest.permission.POST_NOTIFICATIONS) == true
 
+    /** Whether the settings of the app were opened since the last call. */
+    private fun opensSettings() = generateSequence { shadowOf(controller.get()).nextStartedActivity }.toList()
+        .any { it.action == Settings.ACTION_APPLICATION_DETAILS_SETTINGS }
+
     /** Pairs the first machine. The phone is connected to it a moment before the page says so. */
     private fun pair() {
         controller.get().getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("link", FIRST_LINK))
@@ -202,6 +208,49 @@ class FirstPairingQuestionTest {
         controller.get().onRequestPermissionsResult(asked.requestCode, asked.requestedPermissions, intArrayOf(PackageManager.PERMISSION_DENIED))
         pass(5_000)
         assertSame("nobody is asked twice", asked, question)
+        assertFalse("a refusal opens no settings", opensSettings())
+        assertTrue("the button is still there", nodes().any { node -> node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "Enable notifications" } })
+
+        // Android no longer shows its question. Now the tap itself asks for the settings.
+        click("Enable notifications")
+        pass(100)
+        assertSame(asked, question)
+        assertTrue(opensSettings())
+    }
+
+    @Test fun aRefusalThatCanBeAskedAgainIsAskedAgainOnTheNextTap() {
+        open()
+        pair()
+        click("Enable notifications")
+        pass(100)
+        val asked = question
+        controller.get().onRequestPermissionsResult(asked.requestCode, asked.requestedPermissions, intArrayOf(PackageManager.PERMISSION_DENIED))
+        shadowOf(controller.get().packageManager).setShouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS, true)
+        pass(100)
+        click("Enable notifications")
+        pass(100)
+        assertNotSame(asked, question)
+        assertFalse(opensSettings())
+    }
+
+    @Test fun theWindowStaysProtectedUntilTheCodeIsOffTheDisplay() {
+        fun isSecure() = controller.get().window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0
+        fun showsCode() = nodes().any { node -> node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { "482" in it.text } }
+        open()
+        assertFalse(isSecure())
+        controller.get().getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("link", FIRST_LINK))
+        click("Paste pairing link")
+        var isSeen = false
+        for (step in 1..100) {
+            pass(20)
+            if (showsCode()) { isSeen = true; assertTrue(isSecure()) } else if (isSeen) break
+        }
+        assertTrue("the code was shown and is gone", isSeen && !showsCode())
+        assertTrue("the last frame with the code can still be on the display", isSecure())
+        pass(300)
+        assertTrue(isSecure())
+        pass(300)
+        assertFalse(isSecure())
     }
 }
 

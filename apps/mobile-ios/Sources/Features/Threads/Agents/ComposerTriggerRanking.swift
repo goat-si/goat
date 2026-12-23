@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(GoatClientCore)
+import GoatClientCore
+#endif
 
 private let hangulChoseong = ["ㄱ","ㄲ","ㄴ","ㄷ","ㄸ","ㄹ","ㅁ","ㅂ","ㅃ","ㅅ","ㅆ","ㅇ","ㅈ","ㅉ","ㅊ","ㅋ","ㅌ","ㅍ","ㅎ"]
 
@@ -280,7 +283,10 @@ public func rankComposerTriggerRows(trigger: ComposerTrigger, candidates: [Compo
             let secondary = candidate.subtitle.map { [($0, secondaryWeight(candidate.kind))] } ?? []
             // A model mention splits words on `:`, `/` and `-` (RN `composerModelMentions.ts`).
             let query = candidate.kind == .model ? regexReplace(#"[:/\-]+"#, parsed.query, " ") : parsed.query
-            guard let match = scoreText(query, primary: candidate.title, aliases: candidate.aliases, secondary: secondary) else { return nil }
+            // A bot is also found by its handle, and by its name with the particle the query ends with.
+            let aliases = candidate.kind == .bot
+                ? botMentionAliases(query: query, name: candidate.title, botId: candidate.bot?.botID ?? "") : candidate.aliases
+            guard let match = scoreText(query, primary: candidate.title, aliases: aliases, secondary: secondary) else { return nil }
             return (candidate, 100 * match + Double(kindPrior[candidate.kind] ?? 0))
         }.sorted { $0.1 == $1.1 ? $0.0.title < $1.0.title : $0.1 > $1.1 }
         if parsed.prefix != nil {

@@ -1157,8 +1157,12 @@ class AndroidTF5AWireAndCoreTest {
             bridge.sentRpcs.any { it.method == "resolve_request" && JSONObject(it.paramsJson).optString("outcome") == "accept" },
         )
 
-        // Decline does NOT require biometric
-        assertTrue(queueVm.approve(item, "decline", grouped = false))
+        // Decline does NOT require biometric. It is for the next request, because the first one is answered.
+        bridge.emitInboundFrame(
+            envId, "sock-$envId",
+            """{"type":"inbox","items":[{"id":"appr-bio-2","status":"open","kind":"approval","title":"Next","pending":{"threadId":"thr-bio-1","requestId":"req-bio-2"}}]}""",
+        )
+        assertTrue(queueVm.approve(client.inboxQueue.value.items.single(), "decline", grouped = false))
         runCurrent()
         assertEquals("Decline must not prompt biometric", 0, promptCount)
         assertTrue(

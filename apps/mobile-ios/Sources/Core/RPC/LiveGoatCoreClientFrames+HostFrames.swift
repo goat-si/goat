@@ -106,6 +106,8 @@ public struct NormalizedHostFrameEvent: Sendable, Equatable {
     public let terminalID: String?, cwd: String?, sequence: UInt64?, epoch: String?
     public let ok: Bool?, count: UInt32?, errorCode: String?, errorMessage: String?
     public let hasReplayGap: Bool, requiresResync: Bool, rawJSON: String
+    /// Whether the end of a browser tab list named every open tab. Nil when the computer did not say, and for other frames.
+    public let tabsComplete: Bool?
 }
 
 // MARK: - Typed U-P1-5 Live HostFrame Events (Exact `goat2-contracts` Wire Schemas)
@@ -313,7 +315,8 @@ public enum HostFrameRouter {
             boardID: str(root["boardId"]), terminalID: str(root["terminalId"]),
             cwd: str(root["cwd"]) ?? (root["directories"] as? [String])?.first,
             sequence: sequence, epoch: epoch, ok: ok, count: count, errorCode: errorCode, errorMessage: errorMessage,
-            hasReplayGap: kind == .threadCaughtUp && hasGapObj, requiresResync: requiresResync, rawJSON: rawJSON
+            hasReplayGap: kind == .threadCaughtUp && hasGapObj, requiresResync: requiresResync, rawJSON: rawJSON,
+            tabsComplete: kind == .browserTabOwnersCaughtUp ? root["tabsComplete"] as? Bool : nil
         )
     }
 
@@ -324,7 +327,7 @@ public enum HostFrameRouter {
             wireType: f.wireType, subID: f.subId, reqID: f.reqId, machineNodeID: f.machineNodeId, machineName: f.machineName,
             threadID: f.threadId, itemID: f.itemId, botID: f.botId, boardID: f.boardId, terminalID: f.terminalId, cwd: f.cwd,
             sequence: f.sequence, epoch: f.epoch, ok: f.ok, count: f.count, errorCode: f.errorCode, errorMessage: f.errorMessage,
-            hasReplayGap: f.hasReplayGap, requiresResync: f.requiresResync, rawJSON: f.rawJson
+            hasReplayGap: f.hasReplayGap, requiresResync: f.requiresResync, rawJSON: f.rawJson, tabsComplete: f.tabsComplete
         )
     }
 

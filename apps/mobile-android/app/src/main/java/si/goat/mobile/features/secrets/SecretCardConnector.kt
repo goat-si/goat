@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import si.goat.mobile.core.ffi.DirectSecretSealUniFfi
+import si.goat.mobile.core.ffi.InboxRef
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.rpc.HostLiveFeatureFrameBus
@@ -160,19 +161,11 @@ private fun scanTarget(path: SecretAnswerPath): GoatRoute? {
     return SettingsSuiteRoutes.goatRoute(SettingsTarget.PairMachine(ConnectHubIntent.ADD_SERVER, routeFor = known))
 }
 
-/**
- * The way an answer to this request takes, found the same way as in LiveInboxAndThreadsActions.resolveRefTransportAndMachine: with
- * several hubs in front of one computer, the check has to go through the hub that will carry the answer.
- */
+/** The way an answer to this request takes: with several hubs in front of one computer, the check has to go through the hub that carries it. */
 private fun LiveGoatCoreClientRuntime.answerRoute(ref: InboxRequestRef?, environmentId: String): Pair<String?, JSONObject?> {
-    if (ref == null) return resolveTransportAndMachine(environmentId)
-    val meta = inboxResolutionMeta(ref.itemId) ?: inboxResolutionMeta(ref.requestId)
-    return resolveTransportAndMachine(
-        targetEnvironmentId = meta?.environmentId?.ifBlank { null } ?: ref.environmentId.ifBlank { null },
-        remoteMachineNodeId = meta?.remoteMachineNodeId ?: ref.machineId.takeIf { it.isNotBlank() && it != ref.environmentId },
-        remoteMachineName = meta?.remoteMachineName,
-        wireRemoteMachineNodeId = meta?.wireRemoteMachineNodeId,
-    )
+    val row = ref?.let { frames.inbox.find(InboxRef(it.environmentId, it.threadId, it.itemId, it.requestId)) }?.row
+        ?: return resolveTransportAndMachine(ref?.environmentId ?: environmentId)
+    return row.routeEnvironmentId to row.routeMachine?.let { JSONObject().put("nodeId", it.nodeId).put("name", it.name) }
 }
 
 /** [machine] is only used to look a computer up in [paired]. What a hub says about it is never taken over. */

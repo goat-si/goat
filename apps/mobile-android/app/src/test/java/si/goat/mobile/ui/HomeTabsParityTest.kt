@@ -9,6 +9,9 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 import si.goat.mobile.features.bots.BotRosterEntry
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.models.InboxBucket
@@ -19,7 +22,7 @@ import si.goat.mobile.features.threads.ThreadListItemMetadata
 import si.goat.mobile.features.threads.ThreadListStatus
 import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.features.bots.botStatusLine
-import si.goat.mobile.features.bots.rosterSections
+import si.goat.mobile.features.bots.BotRosterCore
 import si.goat.mobile.features.inbox.InboxBiometricAuthorizer
 import si.goat.mobile.features.inbox.InboxBiometricOutcome
 import si.goat.mobile.features.inbox.InboxKindFilter
@@ -55,6 +58,8 @@ import java.io.File
  * integrated architecture.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
 class HomeTabsParityTest {
 
     // ---- Screenshot 7: Account Menu Popover ----
@@ -419,7 +424,7 @@ class HomeTabsParityTest {
         assertFalse(heroStatus.needsYou)
         assertEquals("Working 2m · Demo Mac", heroStatus.subtitle)
 
-        val singleSections = rosterSections(listOf(singleRunningBot), customPinnedIds = emptyList(), showAll = false)
+        val singleSections = BotRosterCore.sections(listOf(singleRunningBot), pinnedIds = emptyList(), showAll = false)
         assertEquals(1, singleSections.pinned.size)
         assertTrue(singleSections.unpinned.isEmpty())
 
@@ -432,35 +437,35 @@ class HomeTabsParityTest {
             BotRosterEntry(id = "bot-ops", name = "Ops Bot"),
             BotRosterEntry(id = "bot-extra", name = "Extra Bot"),
         )
-        val defaultSections = rosterSections(roster, customPinnedIds = null, showAll = false)
+        val defaultSections = BotRosterCore.sections(roster, pinnedIds = null, showAll = false)
         assertEquals(3, defaultSections.pinned.size)
         assertEquals("bot-main", defaultSections.pinned.first().id)
         assertEquals(4, defaultSections.unpinned.size)
         assertTrue(defaultSections.canPinMore)
 
         // Pinning promotes unpinned bots into pinned grid (capped at 6) and main bot stays pinned.
-        val pinnedFour = rosterSections(
+        val pinnedFour = BotRosterCore.sections(
             roster,
-            customPinnedIds = listOf("bot-triage", "bot-docs", "bot-release"),
+            pinnedIds = listOf("bot-triage", "bot-docs", "bot-release"),
             showAll = false,
         )
         assertEquals(4, pinnedFour.pinned.size)
         assertEquals("bot-main", pinnedFour.pinned.first().id)
         assertEquals(3, pinnedFour.unpinned.size)
 
-        val cappedSections = rosterSections(
+        val cappedSections = BotRosterCore.sections(
             roster,
-            customPinnedIds = roster.map { it.id },
+            pinnedIds = roster.map { it.id },
             showAll = false,
         )
         assertEquals(6, cappedSections.pinned.size)
         assertFalse(cappedSections.canPinMore)
-        assertEquals(listOf("bot-extra"), cappedSections.unpinned.map { it.id })
+        assertEquals("Behind the main bot the order is by name, so Triage is the seventh", listOf("bot-triage"), cappedSections.unpinned.map { it.id })
 
         // Unpinning returns the bot to unpinned rows.
-        val unpinnedRelease = rosterSections(
+        val unpinnedRelease = BotRosterCore.sections(
             roster,
-            customPinnedIds = listOf("bot-triage", "bot-docs"),
+            pinnedIds = listOf("bot-triage", "bot-docs"),
             showAll = false,
         )
         assertEquals(3, unpinnedRelease.pinned.size)

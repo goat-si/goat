@@ -374,7 +374,10 @@ final class Build24PerfSvgA11yTests: XCTestCase {
         let elsewhere = [listed("env-a::thr_dup", machine: "Studio"), listed("env-b::thr_dup", machine: "Mini")]
         let unnamed = ThreadFeedTurnThreadCard(threadID: "thr_dup", childKind: .subthread, via: .send, nodeID: "device-9")
         XCTAssertNil(TurnThreadCardsExtractor.matchLiveThread(for: unnamed, in: elsewhere), "two machines leave it open")
-        XCTAssertEqual(TurnThreadCardsExtractor.listedTitle(of: "thr_dup", in: elsewhere), "Fix the build", "both agree on the title")
+        let here = TurnThreadCardsContext(threadID: "env-c::thr_here", environmentID: "env-c")
+        XCTAssertEqual(CrossThreadTitleIndex.listedTitle(for: card, in: copies, context: here), "Fix the build", "one machine, listed twice")
+        XCTAssertEqual(CrossThreadTitleIndex.listedTitle(for: card, in: elsewhere, context: here), "Fix the build", "the card names Studio")
+        XCTAssertNil(CrossThreadTitleIndex.listedTitle(for: unnamed, in: elsewhere, context: here), "nothing says which of the two it is")
     }
 
     func testCardsCoverEveryThreadOnceAndOpenOnTheRightMachine() {

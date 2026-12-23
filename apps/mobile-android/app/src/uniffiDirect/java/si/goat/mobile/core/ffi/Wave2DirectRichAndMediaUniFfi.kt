@@ -118,8 +118,7 @@ internal object Wave2DirectRichAndMediaUniFfi {
             null
         }
 
-    fun createBotSessionStore(): RustWave2BotSessionAdapter? =
-        try { DirectBotSessionAdapter(BotSessionStoreHandle()) } catch (_: LinkageError) { null }
+    fun createBotSessionStore(): RustWave2BotSessionAdapter = DirectBotSessionAdapter(BotSessionStoreHandle())
 
     fun usageQueueSchemaVersion(): Int? =
         try { nativeUsageQueueSchemaVersion() } catch (_: LinkageError) { null }
@@ -255,6 +254,17 @@ private class DirectBotSessionAdapter(private val handle: BotSessionStoreHandle)
 
     override fun projectRoster(scopeKey: String, nowMs: Long): FfiBotSessionEnvelope =
         handle.projectRoster(scopeKey, nowMs).let { FfiBotSessionEnvelope(it.schemaVersion, it.payloadJson) }
+
+    override fun projectRosterView(requestJson: String, nowMs: Long): FfiBotSessionEnvelope =
+        handle.projectRosterView(requestJson, nowMs).let { FfiBotSessionEnvelope(it.schemaVersion, it.payloadJson) }
+
+    override fun changeRosterPin(requestJson: String, key: String, pinned: Boolean, nowMs: Long): FfiBotSessionEnvelope =
+        handle.changeRosterPin(requestJson, key, pinned, nowMs).let { FfiBotSessionEnvelope(it.schemaVersion, it.payloadJson) }
+
+    override fun listBotRooms(requestJson: String, nowMs: Long): FfiBotSessionEnvelope =
+        handle.listBotRooms(requestJson, nowMs).let { FfiBotSessionEnvelope(it.schemaVersion, it.payloadJson) }
+
+    override fun close() = handle.close()
 
     override fun projectBotSession(environmentId: String, botId: String): FfiBotSessionEnvelope =
         handle.projectBotSession(environmentId, botId).let { FfiBotSessionEnvelope(it.schemaVersion, it.payloadJson) }

@@ -31,7 +31,6 @@ import si.goat.mobile.features.threads.detail.CrossThreadBot
 import si.goat.mobile.features.threads.detail.ThreadRemoteReportsParser
 import si.goat.mobile.features.threads.detail.ThreadRequestWireParser
 import si.goat.mobile.features.threads.detail.parseCompactionTurnItem
-import si.goat.mobile.features.threads.detail.parseTurnThreadCardTargets
 import si.goat.mobile.features.threads.detail.parseWireInputIntent
 import si.goat.mobile.features.threads.questionDetails
 import si.goat.mobile.features.threads.responseCapability
@@ -329,7 +328,6 @@ internal object LiveGoatCoreClientItemParser {
             ),
             runId = runId,
             createdAtEpochMs = tsMs,
-            threadCardTargets = parseTurnThreadCardTargets(item, "todo_list"),
         )
     }
 

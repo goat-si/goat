@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b28_report_action">Denunciar resposta da IA</string>
+    <string name="b28_report_body">Se uma resposta for nociva, ofensiva ou incorreta, escreva para o e-mail da nossa página de contato e inclua o texto da resposta. Nada desta conversa é enviado automaticamente.</string>
+    <string name="b28_report_open">Abrir página de contato</string>
+</resources>

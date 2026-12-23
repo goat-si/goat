@@ -15,6 +15,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import si.goat.mobile.core.ffi.InboxRef
+import si.goat.mobile.core.ffi.InboxRoute
 import si.goat.mobile.core.auth.ConnectionRouteKind
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.auth.HostConnectionSummary
@@ -874,28 +876,16 @@ class Beta10RealPhoneFixesTest {
 
             val meta = rt.frames.inboxResolutionMeta("req-mini-1")!!
             assertEquals("env-mac-mini", meta.remoteMachineNodeId)
-            assertEquals("node-mini-uuid", meta.wireRemoteMachineNodeId)
+            fun way() = rt.frames.inbox.answerTarget(InboxRef(environmentId = "env-mac-mini", threadId = "thr-mini-1", requestId = "req-mini-1"), null) as InboxRoute.To
 
             // Case A: Mini direct socket offline -> relay via Studio using RAW wire nodeId ("node-mini-uuid")!
-            val (relayTransport, relayRef) = rt.resolveTransportAndMachine(
-                targetEnvironmentId = meta.environmentId,
-                remoteMachineNodeId = meta.remoteMachineNodeId,
-                remoteMachineName = meta.remoteMachineName,
-                wireRemoteMachineNodeId = meta.wireRemoteMachineNodeId,
-            )
-            assertEquals("env-mac-studio", relayTransport)
-            assertEquals("node-mini-uuid", relayRef?.optString("nodeId"))
+            assertEquals("env-mac-studio", way().environmentId)
+            assertEquals("node-mini-uuid", way().machine?.nodeId)
 
             // Case B: Mini direct socket online -> route DIRECTLY to env-mac-mini with machineRef == null!
             rt.attachedSockets["env-mac-mini"] = LiveGoatCoreClientRuntime.AttachedSocket("env-mac-mini", "sock-mini", 1L)
-            val (directTransport, directRef) = rt.resolveTransportAndMachine(
-                targetEnvironmentId = meta.environmentId,
-                remoteMachineNodeId = meta.remoteMachineNodeId,
-                remoteMachineName = meta.remoteMachineName,
-                wireRemoteMachineNodeId = meta.wireRemoteMachineNodeId,
-            )
-            assertEquals("env-mac-mini", directTransport)
-            assertNull("When directly paired peer is attached, route directly without machine relay ref", directRef)
+            assertEquals("env-mac-mini", way().environmentId)
+            assertNull("When directly paired peer is attached, route directly without machine relay ref", way().machine)
 
             // Case C: Remote cards_reset carrying raw wire nodeId ("node-mini-uuid") clears canonicalized peer cards
             rt.frames.handleInboundFrame(

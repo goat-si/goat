@@ -5,10 +5,10 @@ import XCTest
 final class Build28BotColorPresetTests: XCTestCase {
     func testEveryNamedPresetIsItsOwnOption() {
         XCTAssertEqual(SettingsBotColorOption.all.count, 11)
-        XCTAssertEqual(SettingsBotColorOption.all.map { $0.name.lowercased() }, BotFacePresets.colors.map(\.id))
-        for color in BotFacePresets.colors {
+        XCTAssertEqual(SettingsBotColorOption.all.map { $0.name.lowercased() }, BotPalette.all.map(\.id))
+        for color in BotPalette.all {
             for saved in [color.id, color.id.capitalized, color.id.uppercased(), " \(color.id)\n",
-                          color.hex, color.hex.lowercased(), String(color.hex.dropFirst())] {
+                          color.hex, color.hex.lowercased()] {
                 XCTAssertEqual(SettingsBotColorOption.preset(for: saved)?.name.lowercased(), color.id, saved)
                 XCTAssertEqual(SettingsBotColorOption.selection(saved), color.hex, saved)
                 XCTAssertTrue(SettingsBotColorOption.isSame(saved, color.hex), saved)

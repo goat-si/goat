@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -265,6 +266,8 @@ internal fun GoatBotHomeSheet(
         onDismissRequest = {
             if (peekTask != null) viewModel.closeTaskPeek() else onDismiss()
         },
+        // On the sheet itself, not on its content: a tall sheet ends below the clock, a short one gets no empty space.
+        modifier = Modifier.statusBarsPadding(),
         sheetState = sheetState,
         containerColor = colors.screen,
         contentColor = colors.foreground,

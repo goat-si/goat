@@ -25,6 +25,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import si.goat.mobile.R
@@ -49,6 +51,8 @@ import si.goat.mobile.features.pairing.pairing.AccountSessionSnapshot
 import si.goat.mobile.features.pairing.pairing.AccountSessionStatus
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.features.settings.about.LegalDocumentUrl
+import si.goat.mobile.features.threads.openWebPage
 
 private val InnerCardShape = RoundedCornerShape(16.dp)
 private val ActionButtonShape = RoundedCornerShape(12.dp)
@@ -369,6 +373,8 @@ private fun SignedInMachinesSection(
     onSignOut: () -> Unit,
 ) {
     val colors = GoatTheme.colors
+    val context = LocalContext.current
+    val browser = LocalUriHandler.current
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -405,6 +411,23 @@ private fun SignedInMachinesSection(
                 text = "Sign out",
                 style = PairingText.xsMedium,
                 color = colors.foregroundMuted,
+            )
+        }
+        // Settings deletes an account through a paired computer. This way is open without one.
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = GoatTokens.MinTouchTarget)
+                .testTag("mobile-account-delete")
+                .clip(ActionButtonShape)
+                .clickable(role = Role.Button) { openWebPage(context, browser, LegalDocumentUrl.ACCOUNT_DELETION_URL) }
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = stringResource(R.string.settings_suite_route_account_delete),
+                style = PairingText.xsMedium,
+                color = colors.danger,
             )
         }
     }

@@ -10,9 +10,8 @@ public struct SettingsAboutPage: View {
     public var body: some View {
         let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         SettingsDeviceList(sections: model.sections(locale: effectiveLocale)) { id in
-            Task { await model.perform(id) }
+            model.perform(id)
         }
         .settingsDeviceChrome(title: SettingsRouteName.settingsAbout.localizedTitle(locale: effectiveLocale))
-        .settingsDeviceAlert(model.alert, dismiss: { model.dismissAlert() }, accept: { _ in Task { await model.acceptAlert() } })
     }
 }

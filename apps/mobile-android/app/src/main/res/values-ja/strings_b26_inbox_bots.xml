@@ -2,6 +2,7 @@
 <resources>
     <string name="b26_inbox_loading">%1$s からリクエストを読み込み中…</string>
     <string name="b26_inbox_failed">%1$s からリクエストを読み込めませんでした。</string>
+    <string name="b28_inbox_closed">このリクエストはすでに閉じられています。</string>
     <string name="b26_inbox_owner_only">%1$s の GOAT で回答してください。</string>
     <string name="b26_inbox_open_thread">このリクエストにはここでは回答できません。スレッドを開いて続けてください。</string>
     <string name="b26_work_count">作業 %1$d 件</string>

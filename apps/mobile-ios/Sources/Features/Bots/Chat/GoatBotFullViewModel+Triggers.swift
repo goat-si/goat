@@ -9,6 +9,8 @@ final class GoatBotComposerTriggerState {
     var addressedTarget: GoatBotComposerTarget?
     var addressedGeneration: Int = -1
     var unknownHandle: String?
+    /// Several bots have the refused name.
+    var isAmbiguousHandle = false
     var unknownHandleDraftText: String = ""
     /// The bot a `/clear` or `/compact` was addressed to, and the text that asked for it.
     var refusedCommand: (target: GoatBotComposerTarget, text: String)?
@@ -50,6 +52,9 @@ extension GoatBotFullViewModel {
         guard state.unknownHandleDraftText == composerText else { return nil }
         return state.unknownHandle
     }
+
+    /// Whether the refused name is one that several bots have.
+    var isAmbiguousBotHandle: Bool { unknownBotHandle != nil && triggerState.isAmbiguousHandle }
 
     /// The listed bot behind `addressedBotTarget`, for its face and current name.
     var addressedBot: GoatBotFullBot? {
@@ -242,8 +247,9 @@ extension GoatBotFullViewModel {
             typed = .none
         }
         switch typed {
-        case .unknown(let handle):
+        case .unknown(let handle), .ambiguous(let handle):
             state.unknownHandle = handle
+            if case .ambiguous = typed { state.isAmbiguousHandle = true } else { state.isAmbiguousHandle = false }
             state.unknownHandleDraftText = composerText
             return
         case .bot(let typedTarget, let body):
