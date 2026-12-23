@@ -9,6 +9,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -88,14 +89,17 @@ fun RichMarkdownDocument(
     val alreadySelectable = LocalInsideSelectionContainer.current
     // Every block that draws Markdown text reads the document's math setting (RN passes it to the renderer,
     // EnrichedMarkdownText.tsx:314-317), not only the display-math block (N13-101).
-    val env = RichBlockEnv(
-        body = MaterialTheme.typography.bodyLarge.copy(color = GoatTheme.colors.foreground),
-        streaming = streaming,
-        visualScopeId = visualScopeId,
-        gallery = images,
-        mathRenderingEnabled = mathRenderingEnabled,
-        onUseArtifactTemplate = onUseArtifactTemplate,
-    )
+    val body = MaterialTheme.typography.bodyLarge.copy(color = GoatTheme.colors.foreground)
+    val env = remember(body, streaming, visualScopeId, images, mathRenderingEnabled, onUseArtifactTemplate) {
+        RichBlockEnv(
+            body = body,
+            streaming = streaming,
+            visualScopeId = visualScopeId,
+            gallery = images,
+            mathRenderingEnabled = mathRenderingEnabled,
+            onUseArtifactTemplate = onUseArtifactTemplate,
+        )
+    }
     val renderBlocks: @Composable (Modifier) -> Unit = { contentModifier ->
         Column(contentModifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
             RichBlockChildren(blocks, env)
@@ -130,6 +134,7 @@ internal fun collectMarkdownImages(blocks: List<RichBlock>): List<MarkdownImageR
 }
 
 /** What every block of one document shares, however deep it sits. [body] is the text style of the surrounding block. */
+@Immutable
 internal data class RichBlockEnv(
     val body: TextStyle,
     val streaming: Boolean,

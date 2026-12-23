@@ -60,6 +60,11 @@ struct Asked {
 }
 
 async fn asked() -> Asked {
+    asked_for(None).await
+}
+
+/// Without `origin` the agent asks for a file.
+async fn asked_for(origin: Option<&str>) -> Asked {
     let mesh = Mesh::new().await;
     let pair = |test: &TestHost, id: &str, seed: u8| {
         let phone = identity(seed);
@@ -93,8 +98,8 @@ async fn asked() -> Asked {
         label: "Webhook secret".into(),
         reason: "Required for task.".into(),
         placeholder: None,
-        delivery: Some(RequestSecretDelivery::File),
-        origin: None,
+        delivery: origin.is_none().then_some(RequestSecretDelivery::File),
+        origin: origin.map(Into::into),
         timeout_ms: Some(30_000),
         client_request_id: Some("sealed-1".into()),
         wait: Some(false),
@@ -450,6 +455,123 @@ async fn only_a_listed_phone_with_a_key_gets_an_offer() {
     let trust = &reply["secretIntake"]["routeTrust"];
     assert_ne!(trust["kind"], through_a, "{reply}");
     assert!(reply["secretIntake"]["offer"].is_null(), "{reply}");
+    drop(ws);
+    asked.mesh.close().await;
+}
+
+const ITEM_CANARY: &str = "Billing-Item-Name-4417";
+
+impl Asked {
+    /// Saves an item for the request's site on B and returns its id.
+    async fn save_item(&self) -> String {
+        let frame = json!({"type": "create_secret", "reqId": "s", "clientRequestId": "s", "name": ITEM_CANARY,
+            "scope": "provider", "domain": "shop.example", "value": SECRET_CANARY});
+        let host = &self.mesh.b.host;
+        let saved = host.command(serde_json::from_value(frame).unwrap()).await;
+        saved.unwrap().secret.unwrap().id
+    }
+
+    fn pick(&self, item: &str, machine: Option<Value>) -> Value {
+        let mut frame = json!({"type": "answer_secret_request", "reqId": "pick", "clientRequestId": "pick",
+            "threadId": self.thread, "requestId": self.request,
+            "answer": {"type": "reference", "reference": {"provider": "local_vault", "reference": item}}});
+        if let Some(machine) = machine {
+            frame["machine"] = machine;
+        }
+        frame
+    }
+}
+
+#[tokio::test]
+async fn only_the_persons_own_devices_are_offered_saved_items() {
+    let asked = asked_for(Some("https://shop.example")).await;
+    let id = asked.save_item().await;
+    let (a, b) = (&asked.mesh.a.host, &asked.mesh.b.host);
+    for (host, sender, machine, offered) in [
+        (b, SealedSender::LocalWindow, None, true),
+        (b, phone(OWN_PHONE, 3), None, true),
+        (b, SealedSender::WebSession, None, false),
+        (b, SealedSender::Browser, None, false),
+        (a, SealedSender::LocalWindow, Some(remote()), false),
+        (a, phone(HUB_PHONE, 2), Some(remote()), false),
+    ] {
+        let from = (host, sender.clone(), machine);
+        let reply = asked.send(from, "open_secret_intake", None).await.unwrap();
+        assert!(!format!("{reply:?}").contains(ITEM_CANARY), "{sender:?}");
+        let intake = json!(reply.secret_intake.unwrap());
+        assert!(intake.get("vaultSkip").is_none(), "{intake}");
+        let choice = json!([{"id": id, "name": ITEM_CANARY, "origin": "https://shop.example", "provider": "local_vault"}]);
+        let expected = offered.then_some(&choice);
+        assert_eq!(intake.get("vaultChoices"), expected, "{sender:?}");
+        assert!(!intake.to_string().contains(SECRET_CANARY));
+    }
+
+    // Agents read the thread folder, and ask for the state of their own request.
+    let threads = asked.mesh.b._dir.path().join("threads");
+    assert_eq!(
+        files_containing(&threads, ITEM_CANARY),
+        Vec::<std::path::PathBuf>::new()
+    );
+    let state = b
+        .mcp()
+        .handoff_create(&asked.caller, asked.input.clone())
+        .await;
+    assert!(!format!("{state:?}").contains(ITEM_CANARY), "{state:?}");
+    asked.mesh.close().await;
+}
+
+/// A hub may answer with a typed value. If it could name an item, it would decide which saved value the agent gets.
+#[tokio::test]
+async fn a_saved_item_is_picked_on_its_own_machine_and_never_through_another() {
+    let asked = asked_for(Some("https://shop.example")).await;
+    let id = asked.save_item().await;
+    let mut hub = asked.mesh.connect().await;
+    send(&mut hub, asked.pick(&id, Some(remote()))).await;
+    let refused = command_result(&mut hub, "pick").await;
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(refused["error"]["reason"], "not_allowed", "{refused}");
+    drop(hub);
+    assert!(asked.is_open());
+
+    let b = &asked.mesh.b.host;
+    let picked = |item: &str| b.command(serde_json::from_value(asked.pick(item, None)).unwrap());
+    let missing = picked("sec_00000000000000000000000000000000")
+        .await
+        .unwrap_err();
+    assert_eq!(missing.reason, "reference_unreadable");
+    assert!(asked.is_open());
+    let reply = picked(&id).await.unwrap();
+    assert!(!format!("{reply:?}").contains(SECRET_CANARY));
+    assert!(!asked.is_open());
+    let state = b
+        .mcp()
+        .handoff_create(&asked.caller, asked.input.clone())
+        .await;
+    assert!(matches!(state, SurfaceResult::Ok { .. }), "{state:?}");
+    assert!(!format!("{state:?}").contains(SECRET_CANARY), "{state:?}");
+    let threads = asked.mesh.b._dir.path().join("threads");
+    for canary in [ITEM_CANARY, SECRET_CANARY] {
+        assert_eq!(
+            files_containing(&threads, canary),
+            Vec::<std::path::PathBuf>::new()
+        );
+    }
+    asked.mesh.close().await;
+}
+
+/// Behind a proxy the host cannot tell whose browser it is.
+#[tokio::test]
+async fn a_browser_that_the_host_cannot_place_cannot_pick_a_saved_item() {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
+    let asked = asked_for(Some("https://shop.example")).await;
+    let url = format!("{}?token=ui-token", asked.mesh.url);
+    let mut request = url.into_client_request().unwrap();
+    let headers = request.headers_mut();
+    headers.insert("x-forwarded-for", "203.0.113.7".parse().unwrap());
+    let mut ws = tokio_tungstenite::connect_async(request).await.unwrap().0;
+    send(&mut ws, asked.pick("sec_1", None)).await;
+    let reply = command_result(&mut ws, "pick").await;
+    assert_eq!(reply["error"]["reason"], "not_allowed", "{reply}");
     drop(ws);
     asked.mesh.close().await;
 }

@@ -156,16 +156,39 @@ public final class ThreadFloatingControlModel {
     public var backgroundStopFailure: String?
 
     /// RN's device state is reactive; the device service has no snapshot stream, so the count is read again at
-    /// this interval while the thread is on screen.
+    /// this interval while the thread on screen has a device.
     public static let devicePollInterval: Duration = .seconds(5)
+    /// The interval without a device. Another thread and the return to the app read at once.
+    public static let idleDevicePollInterval: Duration = .seconds(60)
     @ObservationIgnored private let devicePollInterval: Duration
+    @ObservationIgnored private let idleDevicePollInterval: Duration
+    @ObservationIgnored private let clock: any Clock<Duration>
+    @ObservationIgnored private let foregroundNotification: Notification.Name
+    @ObservationIgnored private var devicePause: Task<Void, Never>?
+    @ObservationIgnored private var failedDeviceReads = 0
+    /// The app came back. A read that was under way then may be from before, so another one follows it.
+    @ObservationIgnored private var readsDevicesAgain = false
+
+    public static var defaultForegroundNotification: Notification.Name {
+        #if canImport(UIKit)
+        SuspensionLifecycleNotifications.uiKitDefault.willEnterForeground
+        #else
+        SuspensionLifecycleNotifications.platformDefault.willEnterForeground
+        #endif
+    }
 
     public init(
         stopStore: ThreadBackgroundStopStore = .shared,
-        devicePollInterval: Duration = ThreadFloatingControlModel.devicePollInterval
+        devicePollInterval: Duration = ThreadFloatingControlModel.devicePollInterval,
+        idleDevicePollInterval: Duration = ThreadFloatingControlModel.idleDevicePollInterval,
+        clock: any Clock<Duration> = ContinuousClock(),
+        foregroundNotification: Notification.Name = ThreadFloatingControlModel.defaultForegroundNotification
     ) {
         self.stopStore = stopStore
         self.devicePollInterval = devicePollInterval
+        self.idleDevicePollInterval = idleDevicePollInterval
+        self.clock = clock
+        self.foregroundNotification = foregroundNotification
     }
 
     func receiveAgents(_ roster: ThreadAgentRoster?, canStop: Bool? = nil) {
@@ -194,6 +217,7 @@ public final class ThreadFloatingControlModel {
             }
             if let device = scopedLive.device {
                 group.addTask { await self.pollDevices(threadID: threadID, client: device) }
+                group.addTask { await self.readDevicesOnReturn() }
             }
         }
     }
@@ -231,23 +255,43 @@ public final class ThreadFloatingControlModel {
         }
     }
 
+    /// A read that failed says nothing about devices. It is tried again soon, and less often while it keeps failing.
+    private var nextDevicePause: Duration {
+        if failedDeviceReads > 0 {
+            return min(idleDevicePollInterval, devicePollInterval * (1 << min(failedDeviceReads - 1, 8)))
+        }
+        return devicePreviewCount > 0 ? devicePollInterval : idleDevicePollInterval
+    }
+
+    private func readDevicesOnReturn() async {
+        for await _ in NotificationCenter.default.notifications(named: foregroundNotification).map({ _ in () }) {
+            guard !Task.isCancelled else { return }
+            failedDeviceReads = 0
+            readsDevicesAgain = true
+            devicePause?.cancel()
+        }
+    }
+
     private func pollDevices(threadID: String, client: any DevicePreviewClientProtocol) async {
+        failedDeviceReads = 0
         while !Task.isCancelled {
+            readsDevicesAgain = false
             do {
                 let snapshot = try await client.loadSnapshot(threadId: threadID)
                 guard !Task.isCancelled else { return }
                 receiveDevices(snapshot, threadId: threadID)
+                failedDeviceReads = 0
             } catch is CancellationError {
                 return
             } catch {
                 guard !Task.isCancelled else { return }
                 receiveDevices(nil, threadId: threadID)
+                failedDeviceReads += 1
             }
-            do {
-                try await Task.sleep(for: devicePollInterval)
-            } catch {
-                return
-            }
+            if readsDevicesAgain { continue }
+            let pause = Task { [clock, interval = nextDevicePause] in _ = try? await clock.sleep(for: interval) }
+            devicePause = pause
+            await withTaskCancellationHandler { await pause.value } onCancel: { pause.cancel() }
         }
     }
 }

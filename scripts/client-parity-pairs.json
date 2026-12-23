@@ -400,6 +400,51 @@
       "reason": "KNOWN_SUFFIXES is a private part of the TypeScript tool list."
     },
     {
+      "tsPath": "packages/goat2-client/runtime/shared/turnThreadTargets.ts",
+      "rustPath": "crates/goat2-client-core/src/composer_subagent/turn_thread_cards.rs",
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/cross-thread.json",
+      "goldenSections": [
+        "turnThreadTargets"
+      ],
+      "intentionalDiffs": [
+        "TypeScript also gives a send's message id and its text as the call has it. The web shows that text when a card is opened, and makes the preview an older host did not send from it when it draws the card.",
+        "Rust also gives the call kind, whether the thread is a subagent, its model and its provider, which only the native apps show.",
+        "Rust also resolves which known machine a card means; the web does it in apps/web/src/state/turnThreadCardPlace.ts."
+      ]
+    },
+    {
+      "tsPath": "packages/goat2-client/runtime/shared/turnThreadTargets.ts",
+      "rustPath": "crates/goat2-client-core/src/composer_subagent/feed_thread_titles.rs",
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/cross-thread.json",
+      "goldenSections": [
+        "feedThreadTitles",
+        "turnThreadTargets"
+      ]
+    },
+    {
+      "tsPath": "packages/goat2-client/src/shared/botAddress.ts",
+      "rustPath": "crates/goat2-client-core/src/composer_subagent/bot_address.rs",
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/cross-thread.json",
+      "goldenSections": [
+        "botMentionAliases",
+        "koreanAddress"
+      ],
+      "intentionalDiffs": [
+        "Rust also reads the bot a message is typed to (typedBotAddress in native-rules.json) and builds bot records; on the web a recipient is always picked."
+      ]
+    },
+    {
+      "tsPath": "packages/goat2-client/src/shared/secretText.ts",
+      "rustPath": "crates/goat2-client-core/src/diagnostics/redactor.rs",
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/cross-thread.json",
+      "goldenSections": [
+        "redactedText"
+      ],
+      "intentionalDiffs": [
+        "TypeScript takes the whole line of a credential header inside a sentence, all text after a secret key's bracket, and every link inside a link that has a query, fragment or user; Rust finds where they end."
+      ]
+    },
+    {
       "tsPath": "packages/goat2-client/runtime/shared/model.ts",
       "rustPath": "crates/goat2-client-core/src/thread_control/model_switch.rs",
       "goldenFixture": "crates/goat2-client-core/tests/fixtures/runtime-rules.json",
@@ -603,6 +648,73 @@
       "goldenFixture": "packages/bot-face/fixtures/face-state.json",
       "intentionalDiffs": [
         "The vectors hold the face state, its hold and its next change. Of the row signals Rust has only the end of reading, and the apps count their tasks themselves."
+      ]
+    },
+    {
+      "tsPath": "packages/bot-face/src/engine/colors.ts",
+      "rustPath": "crates/goat2-client-core/src/mobile_ui_contracts/bot_colors.rs",
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/bot-colors.json",
+      "goldenSections": [
+        "palette",
+        "resolve",
+        "derivedFace"
+      ],
+      "intentionalDiffs": [
+        "Rust also answers the black or white foreground of a color, which only the phones draw."
+      ]
+    },
+    {
+      "tsPath": "packages/goat2-client/src/botRoster.ts",
+      "rustPath": "crates/goat2-client-core/src/domains/bot_session/roster_layout.rs",
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/bot-roster.json",
+      "goldenSections": [
+        "desktop"
+      ],
+      "intentionalDiffs": [
+        "Rust also has the phone layout, its pin changes and hidden bots, which only the native apps show (bot-roster-native.json)."
+      ]
+    },
+    {
+      "tsPath": "packages/goat2-client/src/testing/inboxFleet.ts",
+      "rustPath": "crates/goat2-client-core/src/inbox_requests/fleet.rs",
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/inbox-requests.json",
+      "goldenSections": [
+        "fleet"
+      ],
+      "intentionalDiffs": [
+        "Rust keeps the lists in a store and reads them from JSON; TypeScript is given the decoded lists.",
+        "Rust also reads an item without the fields that the wire contract requires."
+      ]
+    },
+    {
+      "tsPath": "packages/goat2-client/src/inboxRequests.ts",
+      "rustPath": "crates/goat2-client-core/src/inbox_requests/matcher.rs",
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/inbox-requests.json",
+      "goldenSections": [
+        "requestKind",
+        "ownerOnlyRequest",
+        "matchRequest"
+      ],
+      "intentionalDiffs": [
+        "Rust also folds the open requests out of a thread's log lines; TypeScript has them from deriveThread.ts."
+      ]
+    },
+    {
+      "tsPath": "packages/goat2-client/src/testing/inboxRequestState.ts",
+      "rustPath": "crates/goat2-client-core/src/inbox_requests/actions.rs",
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/inbox-requests.json",
+      "goldenSections": [
+        "availableActions",
+        "actionCommand"
+      ]
+    },
+    {
+      "tsPath": "packages/goat2-client/src/testing/inboxRequestState.ts",
+      "rustPath": "crates/goat2-client-core/src/inbox_requests/state.rs",
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/inbox-requests.json",
+      "goldenSections": [
+        "answerFailure",
+        "transitions"
       ]
     }
   ],

@@ -5,8 +5,10 @@
 //! observe() poll. A text needle that overlaps a value the masking knows (a cookie, a masked field)
 //! never gets an in-page answer: it stays on observe()'s masked path. networkIdle means a loaded page
 //! whose main frame and own origin had no open request for half a second (network_record.rs).
-//! wait_for_function lives in ops_wait_function.rs.
+//! wait_for_function lives in ops_wait_function.rs and dom_settle in ops_dom_settle.rs.
 
+#[path = "ops_dom_settle.rs"]
+mod dom_settle;
 #[path = "ops_wait_function.rs"]
 mod function;
 
@@ -595,6 +597,7 @@ pub(crate) async fn run(handle: &TabHandle, op: &str, request: &Map<String, Valu
             wait_for(handle, &condition, Some(left.saturating_sub(spent))).await
         }
         "wait_for_function" => function::run(handle, request).await,
+        "dom_settle" => dom_settle::run(handle, request).await,
         _ => refused("unsupported_op"),
     }
 }

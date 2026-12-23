@@ -8,7 +8,7 @@ import {
   V1SettingsSection,
   V1SettingsSelect,
   V1SettingsSwitch,
-} from "../../surfaces.ts";
+} from "../../surfaces.settings.ts";
 import { useWebT, type WebTranslationKey } from "../../i18n/index.ts";
 
 const PANEL_ANIMATION_SPEED_PRESETS: ReadonlyArray<{

@@ -13,7 +13,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 
 export function HistoryNavigationButtons() {
   return (
-    <div className="hidden items-center [-webkit-app-region:no-drag] md:flex">
+    <div className="hidden items-center gap-[var(--chrome-gap-topbar)] [-webkit-app-region:no-drag] md:flex">
       <HistoryNavigationButton direction="back" />
       <HistoryNavigationButton direction="forward" />
     </div>
@@ -38,12 +38,13 @@ function HistoryNavigationButton({ direction }: { direction: HistoryDirection })
             aria-label={label}
             disabled={!enabled}
             onClick={() => navigateHistory(direction)}
+            className="size-7 rounded-[var(--chrome-radius-btn)] focus-visible:ring-[var(--goat2-focus-ring)] sm:size-7"
             size="icon-sm"
             variant="ghost"
           />
         }
       >
-        <Icon className="size-3.5" />
+        <Icon className="size-4" />
       </TooltipTrigger>
       <TooltipPopup side="bottom">
         {label}

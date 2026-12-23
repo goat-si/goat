@@ -64,7 +64,7 @@ Member bots replace headbutt with nod and ear flick with a quick shiver.
 | sleeping | No z marks (owner decision, 2026-12-23). The face itself sleeps: eyelids closed in a downward curve, head tilted 6 degrees and lowered 9, body slightly settled, ears hanging. It breathes twice (about 10 s), then stays still. An ear flick or shiver about once a minute. At 56 px and up a small round mouth opens and closes with the breaths. Captures: `reference/sleep.png`, rows A and B |
 | connecting | Half-closed eyes, still |
 
-- Each state draws moves from a shuffled bag, so the same move never repeats back to back. The bot id seeds the order, so two bots do not move together. The seed is FNV-1a (32 bit) over the UTF-16 units of the id, and 1 when the result is 0.
+- Each state draws moves from a shuffled bag, so the same move never repeats back to back. The bot id seeds the order on iOS and Android, so two bots do not move together. On web a face starts anew more often, so each start takes the next of a short list of seeds that bring a working bot no full turn in the first 8 s. The seed is FNV-1a (32 bit) over the UTF-16 units of the id, and 1 when the result is 0.
 - Full turns (spin, flip) happen at most once every 15 s by themselves, across state changes. A turn the person asks for by touch is not limited.
 - After 60 s in one state, pauses between moves become three times longer. In working they become eight times longer, and its small bob stops too.
 
@@ -98,7 +98,24 @@ Web and desktop (`WelcomeShell`, 100 px):
 
 The face reacts to touch here as in any hero size. A step change never waits for a move, and buttons work from the first frame. With reduced motion the greeting shows the awake rest picture.
 
-iOS and Android: when no machine is paired yet, the first connection screen shows the GOAT face at 96 units above the title. It wakes up once, looks toward the scanner or code field while in use, shows the connecting face while pairing, and hops and spins when pairing succeeds. Once a machine is paired, that screen keeps today's layout. On small screens or with large text the face is left out before any control has to move.
+iOS and Android: when no machine is paired yet, the first connection screen shows the GOAT face above the title. It wakes up once, looks toward the scanner or code field while in use, shows the connecting face while pairing, and hops and spins when pairing succeeds. Once a machine is paired, that screen keeps today's layout.
+
+The size of that face follows the room on the screen, by the same rule in both apps:
+
+- The sign-in buttons and the whole scan card stay visible without scrolling. "Paste pairing link" and the text below it may move below the first screen.
+- The face is 96 units where the paste button stays in view as well, otherwise 72 units with closer spacing. It is left out when 72 units do not fit, or with accessibility text sizes.
+- The page visibly goes on below the scan card, at least with the upper part of the paste button. There is no extra hint for it.
+- A common screen size is never within a unit or two of the next step, whatever its system bars.
+- The order and labels for screen readers stay. The size is decided once, so nothing jumps when the keyboard opens or pairing starts.
+- When the screen turns, the size is decided again and the page starts at the top, unless the person is typing.
+- With no machine paired when the page opened, its title stays "Pair a machine" until the person leaves it.
+- Android asks about notifications after the happy face, 4 s after pairing. Without a face or animations, or when the person leaves the page, it asks at once.
+
+| Screen on Android, in dp | Face |
+|---|---|
+| 360 x 640 | none |
+| 360 x 780, 360 x 800 | 72 |
+| 393 x 851, 411 x 891, 412 x 915 | 96 |
 
 ### 3.7 Size
 

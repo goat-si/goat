@@ -342,7 +342,7 @@ impl Runner {
         else {
             return Gate::Reject(PERMISSION_REVOKED_BEFORE_RUN);
         };
-        if !task.enabled || batch.events.is_empty() {
+        if !task.live_at(self.now_ms()) || batch.events.is_empty() {
             return Gate::Reject(PERMISSION_REVOKED_BEFORE_RUN);
         }
         if schedule_scope(&task.schedule) != batch.scope {

@@ -132,7 +132,7 @@ class PairingRouteViewModel(
         _state.update {
             it.copy(
                 intent = intent,
-                copy = pairingScreenCopy(intent),
+                copy = screenCopy(intent, it.isFirstConnection),
                 pairingReady = snapshot.loaded,
                 hostAttached = snapshot.attached,
                 hasAccount = snapshot.hasAccount,
@@ -149,11 +149,16 @@ class PairingRouteViewModel(
     private fun decideFirstConnection() {
         if (_state.value.isFirstConnection != null || !connections.loaded || !knowsPenMachines) return
         _state.update {
-            it.copy(
-                isFirstConnection = params.routeFor == null && connections.environments.isEmpty() &&
-                    it.penMachines.isEmpty() && it.pendingPenNodeIds.isEmpty(),
-            )
+            val isFirst = params.routeFor == null && connections.environments.isEmpty() &&
+                it.penMachines.isEmpty() && it.pendingPenNodeIds.isEmpty()
+            it.copy(isFirstConnection = isFirst, copy = screenCopy(it.intent, isFirst))
         }
+    }
+
+    /** A link always comes to add a machine. Without one on this phone there is no other, also while the first is paired. */
+    private fun screenCopy(intent: ConnectHubIntent, isFirstConnection: Boolean?): PairingScreenCopy {
+        val hasNoMachine = isFirstConnection ?: (connections.loaded && connections.environments.isEmpty())
+        return pairingScreenCopy(if (hasNoMachine && intent == ConnectHubIntent.ADD_SERVER) ConnectHubIntent.HUB else intent)
     }
 
     private fun resetForRoute() {

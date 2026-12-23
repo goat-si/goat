@@ -760,11 +760,10 @@ export function parseUnifiedDiff(unifiedDiff: string): readonly UnifiedDiffRow[]
   return rows;
 }
 
-function utcDayKey(ms: number): string {
-  const d = new Date(ms);
-  const y = d.getUTCFullYear();
-  const m = String(d.getUTCMonth() + 1).padStart(2, "0");
-  const day = String(d.getUTCDate()).padStart(2, "0");
+function localDayKey(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
   return `${y}-${m}-${day}`;
 }
 
@@ -781,12 +780,14 @@ export function groupHistoryRunsByDay(
   runs: readonly MemoryHistoryRun[],
   nowMs: number = Date.now(),
 ): readonly HistoryRunDayGroup[] {
-  const todayKey = utcDayKey(nowMs);
-  const yesterdayKey = utcDayKey(nowMs - 86_400_000);
+  const now = new Date(nowMs);
+  const todayKey = localDayKey(now);
+  // The previous calendar day, not 24 hours ago: a day can be 23 or 25 hours long.
+  const yesterdayKey = localDayKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1));
   const buckets = new Map<string, MemoryHistoryRun[]>();
   for (const run of runs) {
     const parsedMs = Date.parse(run.at);
-    const dayKey = Number.isFinite(parsedMs) ? utcDayKey(parsedMs) : run.at.slice(0, 10) || "unknown";
+    const dayKey = Number.isFinite(parsedMs) ? localDayKey(new Date(parsedMs)) : run.at.slice(0, 10) || "unknown";
     const list = buckets.get(dayKey) ?? [];
     list.push(run);
     buckets.set(dayKey, list);

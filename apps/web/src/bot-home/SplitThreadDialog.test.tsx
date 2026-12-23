@@ -26,4 +26,26 @@ describe("SplitThreadDialog", () => {
     expect(onClose).toHaveBeenCalledOnce();
     act(() => root.unmount()); host.remove();
   });
+  it("moves the highlight with the arrows while focus stays in the search, and opens with Enter", () => {
+    const card = (title: string, updatedAt: string) => ({ title, updatedAt, archivedAt: null }) as ThreadCard;
+    const cards = { one: card("One", "2026-12-03"), two: card("Two", "2026-12-02"), three: card("Three", "2026-12-01") };
+    const onSelect = vi.fn();
+    const host = document.createElement("div"); document.body.append(host);
+    const opener = document.createElement("button"); document.body.append(opener); opener.focus();
+    const root = createRoot(host);
+    act(() => root.render(<SplitThreadDialog cards={cards} currentThreadId={null} onClose={vi.fn()} onSelect={onSelect} />));
+    const input = host.querySelector("input")!;
+    const press = (key: string, init: KeyboardEventInit = {}) => act(() => { input.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init })); });
+    const active = () => document.getElementById(input.getAttribute("aria-activedescendant")!)?.textContent;
+    expect(active()).toBe("One");
+    press("ArrowUp"); expect(active()).toBe("Three");
+    press("ArrowDown"); press("ArrowDown"); expect(active()).toBe("Two");
+    expect(host.querySelectorAll('[role="option"][aria-selected="true"]')).toHaveLength(1);
+    expect(document.activeElement).toBe(input);
+    press("Enter", { isComposing: true }); expect(onSelect).not.toHaveBeenCalled();
+    press("Enter"); expect(onSelect).toHaveBeenCalledExactlyOnceWith("two");
+    act(() => root.unmount());
+    expect(document.activeElement).toBe(opener);
+    host.remove(); opener.remove();
+  });
 });

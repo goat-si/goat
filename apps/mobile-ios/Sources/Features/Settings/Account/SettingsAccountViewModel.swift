@@ -128,7 +128,6 @@ public final class SettingsAccountViewModel {
     private var meshError: String?
     private var meshNotice: String?
     private var revokingDeviceID: String?
-    private var pendingMeshID: String?
 
     private enum Busy: Equatable { case logout, unbind }
 
@@ -352,8 +351,9 @@ public final class SettingsAccountViewModel {
 
     public func cancelSignOut() { signOutPrompt = nil }
 
-    public func confirmSignOut() async {
-        guard let machine, let service, signOutPrompt != nil, busy == nil else { return }
+    /// Takes the prompt the alert showed: the alert clears `signOutPrompt` before its button's task runs.
+    public func confirmSignOut(_ prompt: SettingsConfirm) async {
+        guard let machine, let service, busy == nil else { return }
         signOutPrompt = nil
         busy = .logout
         actionError = nil
@@ -381,8 +381,9 @@ public final class SettingsAccountViewModel {
 
     public func cancelUnbind() { unbindPrompt = nil }
 
-    public func confirmUnbind() async {
-        guard let machine, let service, unbindPrompt != nil, busy == nil else { return }
+    /// Takes the prompt the alert showed, as `confirmSignOut` does.
+    public func confirmUnbind(_ prompt: SettingsConfirm) async {
+        guard let machine, let service, busy == nil else { return }
         unbindPrompt = nil
         busy = .unbind
         actionError = nil
@@ -554,25 +555,22 @@ public final class SettingsAccountViewModel {
     public func requestRevokeMesh(_ id: String) {
         guard revokingDeviceID == nil, let device = devices.first(where: { $0.id == id }) else { return }
         let name = device.name.isEmpty ? "Unnamed device" : device.name
-        pendingMeshID = id
         meshDevices?.confirm = SettingsConfirm(
             title: "Revoke \(name)",
             message: "Immediately revoke \(name)'s keys and disconnect its active sessions? You can pair it again later if needed.",
             confirmTitle: "Revoke",
             cancelTitle: "Cancel",
-            isDestructive: true
+            isDestructive: true,
+            targetID: id
         )
     }
 
-    public func cancelMeshRevoke() {
-        pendingMeshID = nil
-        publishSideData()
-    }
+    public func cancelMeshRevoke() { publishSideData() }
 
-    public func confirmMeshRevoke() async {
-        guard let service, let machine, let id = pendingMeshID, revokingDeviceID == nil else { return }
+    /// Takes the prompt the alert showed, which names the device: closing the alert clears the shown one first.
+    public func confirmMeshRevoke(_ prompt: SettingsConfirm) async {
+        guard let service, let machine, let id = prompt.targetID, revokingDeviceID == nil else { return }
         let name = devices.first { $0.id == id }?.name ?? "Unnamed device"
-        pendingMeshID = nil
         revokingDeviceID = id
         publishSideData()
         defer { revokingDeviceID = nil; publishSideData() }

@@ -62,6 +62,7 @@ import si.goat.mobile.designsystem.components.goatDropShadow
 import si.goat.mobile.designsystem.theme.GoatComposerStyle
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.features.threads.agents.composerMenuHeading
 
 /** Sectioned floating `$` / `@` / `/` popover above `GoatBotComposerBar` (`W5-P1-1`). */
 @Composable
@@ -107,7 +108,7 @@ internal fun GoatBotTriggerPopover(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = section.title.uppercase(Locale.ROOT),
+                        text = composerMenuHeading(section.title).uppercase(Locale.ROOT),
                         color = colors.foregroundMuted,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,

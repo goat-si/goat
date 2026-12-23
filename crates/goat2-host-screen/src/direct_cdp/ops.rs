@@ -17,6 +17,32 @@ use super::scripts;
 use super::tab::{OpError, TabHandle, attach_dialog_location};
 use serde_json::{Map, Value, json};
 use std::path::PathBuf;
+use std::time::Duration;
+use tokio::time::Instant;
+
+/// The pause before each try of a click or hover target, in milliseconds. The last one repeats until the
+/// request's `timeoutMs` ends. The desktop uses the same ladder (ActionabilityRetry.ts).
+pub(super) const ACTIONABILITY_RETRY_MS: [u64; 5] = [0, 20, 100, 100, 500];
+
+/// Paces the tries of one request. The first try needs no pause.
+#[derive(Default)]
+pub(super) struct ActionabilityRetry {
+    tries: usize,
+}
+
+impl ActionabilityRetry {
+    fn next_pause(&mut self) -> Duration {
+        self.tries += 1;
+        let rung = self.tries.min(ACTIONABILITY_RETRY_MS.len() - 1);
+        Duration::from_millis(ACTIONABILITY_RETRY_MS[rung])
+    }
+
+    /// Waits for the next try, at most until `until`.
+    pub(super) async fn pause(&mut self, until: Instant) {
+        let left = until.saturating_duration_since(Instant::now());
+        tokio::time::sleep(self.next_pause().min(left)).await;
+    }
+}
 
 /// Routes one tab op (ownership, generation and guards were checked by the port).
 pub(crate) async fn dispatch(
@@ -75,7 +101,7 @@ async fn dispatch_core(
         | "select" | "select_text" => {
             super::ops_input::run(handle, op, request, upload_roots).await
         }
-        "wait_for" | "verify_state" | "wait_for_function" => {
+        "wait_for" | "verify_state" | "wait_for_function" | "dom_settle" => {
             super::ops_wait::run(handle, op, request).await
         }
         "emulate" | "clear_storage" | "dialog" | "evaluate" | "pdf" => {
@@ -125,7 +151,7 @@ fn dialog_only_raw(dialog: &super::tab::PendingDialog) -> Value {
 /// Runs `fut` while returning `Ok(None)` immediately if a JavaScript dialog opens on the tab
 /// (a modal JS dialog pauses the renderer thread so in-flight `Runtime.callFunctionOn` /
 /// `DOMSnapshot` calls would otherwise stall until `handle.deadline`).
-async fn race_with_dialog<T>(
+pub(super) async fn race_with_dialog<T>(
     handle: &TabHandle,
     fut: impl std::future::Future<Output = Result<T, OpError>>,
 ) -> Result<Option<T>, OpError> {

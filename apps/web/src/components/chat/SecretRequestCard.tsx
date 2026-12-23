@@ -279,8 +279,11 @@ function SecretRequestCardContent({
   }
 
   const extras = hostFacts?.extras;
-  const vaultSkip = extras?.vaultSkip ?? null;
-  const choices = extras?.vaultChoices ?? [];
+  // The host sends saved items with its connection report. The request itself is only read when the report has none.
+  const reported = actions.vaultItems;
+  const items = reported && (reported.vaultSkip !== null || reported.vaultChoices.length > 0) ? reported : extras;
+  const vaultSkip = items?.vaultSkip ?? null;
+  const choices = items?.vaultChoices ?? [];
   const origin = actions.originConflict ? null : canonicalSecretOrigin(item.siteOrigin);
   const canInteract = !disabled && !submitting && Boolean(onSubmit || onDecline || client);
   const canEnter = canInteract && !actions.inputLocked;

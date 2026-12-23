@@ -38,6 +38,7 @@ fn plan() -> FencePlan {
         hidden: Vec::new(),
         aliases: Vec::new(),
         denied: vec![data.join("secrets"), data.join("settings.json")],
+        host_program: "/Users/a/apps/goat/goat2-host".into(),
         denied_loopback_ports: vec![4100, 4101],
     }
 }
@@ -184,7 +185,12 @@ fn nothing_starts_outside_the_profile_and_other_processes_stay_closed() {
     for operation in ["job-creation", "lsopen", "appleevent-send"] {
         assert_eq!(rules(operation), [format!("(deny {operation})")]);
     }
-    for operation in ["process-info*", "mach-priv-task-port"] {
+    for operation in [
+        "process-info*",
+        "mach-priv-task-port",
+        "mach-task-read",
+        "mach-task-inspect",
+    ] {
         assert_eq!(
             rules(operation),
             [

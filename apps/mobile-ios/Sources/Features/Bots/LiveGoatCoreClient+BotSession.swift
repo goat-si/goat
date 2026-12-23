@@ -422,7 +422,8 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
             canOperate: canOperate,
             runningItems: frames.botSettings.runtimeStore.runningToolItems(environmentID: confirmed.botEnvironmentID, rawThreadID: chatID),
             cardRun: botCardRun(confirmed, chatID: chatID),
-            earlierLines: savedBotLines(confirmed, chatID: chatID)
+            earlierLines: savedBotLines(confirmed, chatID: chatID),
+            peerBot: peerBots(ofBot: botID, environmentID: confirmed.botEnvironmentID)
         )
         let catalogModels = resolvedBotModels(for: confirmed.transportEnvironmentID)
         let isRemote = confirmed.remoteMachine != nil
@@ -521,7 +522,8 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
             activeMarkdownOverride: nil,
             botID: botID,
             chatID: chatID,
-            canOperate: canOperate
+            canOperate: canOperate,
+            peerBot: peerBots(ofBot: botID, environmentID: confirmed.botEnvironmentID)
         )
     }
 

@@ -8,7 +8,7 @@ import {
   type OnboardingChecklistItem,
   type OnboardingChecklistStepId,
 } from "@goat2/client";
-import { V1SettingsButton, V1SettingsRow, V1SettingsSection } from "../../surfaces.ts";
+import { V1SettingsButton, V1SettingsRow, V1SettingsSection } from "../../surfaces.settings.ts";
 import { type CloudAccountStoreSnapshot, useCloudAccountStore } from "../../auth/cloudAccountClient.ts";
 import { useOptionalHostClient } from "../../host/HostProvider.tsx";
 import type { HostClient } from "../../host/client.ts";

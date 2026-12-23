@@ -15,8 +15,11 @@ final class Build27UseUXTests: XCTestCase {
         ], environmentID: "env")
     }
 
+    /// The end of a complete list. `Build28HostWireTests` has the lists that may be short.
     private func caughtUp(_ broker: LivePreviewRelayBroker, sub: String = "s1") {
-        broker.handleFrame("browser_tab_owners_caught_up", root: ["subId": sub, "threadId": "thr"], environmentID: "env")
+        broker.handleFrame(
+            "browser_tab_owners_caught_up", root: ["subId": sub, "threadId": "thr", "tabsComplete": true], environmentID: "env"
+        )
     }
 
     private func tabs(_ broker: LivePreviewRelayBroker) -> [String] {

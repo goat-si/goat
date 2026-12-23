@@ -174,6 +174,16 @@ pub(super) fn boxed_ui_thread_control<'a>(
                 false,
             );
         }
+        if matches!(&frame, goat2_contracts::ClientFrame::AnswerSecretRequest { answer, .. } if answer.picks_saved_item())
+        {
+            return PeerRpcResponse::err(
+                req_id,
+                ErrorCode::PermissionDenied,
+                "not_allowed",
+                "A saved item cannot be chosen through another machine",
+                false,
+            );
+        }
         if from_phone
             && !matches!(
                 frame,

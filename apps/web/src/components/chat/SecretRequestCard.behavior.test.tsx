@@ -496,6 +496,27 @@ describe("saved items", () => {
     expect(find("[data-secret-receipt]")?.dataset.secretReceipt).toBe("vault_item_sent");
   });
 
+  it("shows the items of the host's connection report, and why there are none", async () => {
+    const report = (more: Record<string, unknown>) => ({
+      ok: true,
+      value: { secretIntake: { routeTrust: { kind: "local", targetMachine: "Mac Studio" }, ...more } },
+    });
+    const host = makeHost(
+      { secretIntake: true },
+      { open_secret_intake: () => report({ vaultChoices: [choices[0]] }) },
+    );
+    const container = await mount(host, entry({ siteOrigin: "https://app.example" }));
+    expect(container.innerHTML).not.toContain("must-not-appear");
+    await click('[data-secret-vault-choice="s1"]');
+    expect(answers(host)).toEqual([{ type: "reference", reference: { provider: "local_vault", reference: "s1" } }]);
+    cleanup?.();
+    cleanup = null;
+    const locked = { open_secret_intake: () => report({ vaultSkip: "vault_locked" }) };
+    await mount(makeHost({ secretIntake: true }, locked), entry({ siteOrigin: "https://app.example" }));
+    expect(find("[data-secret-vault-choices]")).toBeNull();
+    expect(find("[data-secret-vault-skip]")?.dataset.secretVaultSkip).toBe("vault_locked");
+  });
+
   it("marks one exact match but waits for the press, and marks nothing on a plain http page", async () => {
     const host = makeHost({});
     await mount(host, entry({ siteOrigin: "https://app.example", vaultChoices: [choices[0]] }));

@@ -1,6 +1,7 @@
 package si.goat.mobile.features.settings
 
 import android.content.Context
+import androidx.annotation.VisibleForTesting
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.BufferOverflow
@@ -29,6 +30,7 @@ import si.goat.mobile.features.settings.bot.PreferencesPendingChannelOAuthStore
 import si.goat.mobile.features.settings.bot.SettingsApprovalScope
 import si.goat.mobile.features.settings.bot.SettingsBotAlerts
 import si.goat.mobile.features.settings.bot.SettingsConnectorGrant
+import si.goat.mobile.features.settings.bot.connectapps.GOOGLE_DISCONNECT_PURGE_CONFIRMATION_UI_IMPLEMENTED
 import si.goat.mobile.features.settings.machines.EnvironmentDetailData
 import si.goat.mobile.features.settings.machines.EnvironmentUpdateReport
 import si.goat.mobile.features.settings.machines.HostLanConnectionsStore
@@ -118,6 +120,10 @@ internal class LiveSettingsSuiteService(
     internal data class CachedServerMeta(val serverVersion: String? = null, val platform: String? = null, val availableVersion: String? = null)
     /** [environmentId] is set when the call belongs to one computer, whichever one Settings shows. */
     internal data class PlannedHostRpc(val method: String, val params: JSONObject, val environmentId: String? = null, val onSuccess: ((String) -> Unit)? = null)
+
+    /** Only tests change it, to reach the open Google gate. */
+    @VisibleForTesting
+    internal var googleDisconnectPurgeConfirmationUIImplemented = GOOGLE_DISCONNECT_PURGE_CONFIRMATION_UI_IMPLEMENTED
 
     internal val localPrefsStore = SettingsLocalPrefsStore(contextProvider)
     internal val appCaches by lazy { newAppCaches() }

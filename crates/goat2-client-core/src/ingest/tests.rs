@@ -256,3 +256,27 @@ fn card_changed_cards_changed_multi_machine_and_board_resync_metadata_are_accura
         Some("history compacted past cursor")
     );
 }
+
+#[test]
+fn a_tab_list_marker_keeps_whether_the_list_is_complete() {
+    let route = |extra: &str| {
+        let raw = format!(
+            r#"{{"type":"browser_tab_owners_caught_up","subId":"s","threadId":"t","ownerEpoch":"e1"{extra}}}"#
+        );
+        let routed = parse_and_route_host_frame(&raw).expect("caught up marker");
+        assert_eq!(routed.kind, HostFrameRouteKind::BrowserTabOwnersCaughtUp);
+        assert_eq!(routed.epoch.as_deref(), Some("e1"));
+        serde_json::to_value(&routed).expect("serializes")["tabsComplete"].clone()
+    };
+    assert_eq!(route(r#","tabsComplete":true"#), true);
+    assert_eq!(route(r#","tabsComplete":false"#), false);
+    // Older hosts leave the field out, and so does a host whose list may be short. It says nothing about the tabs then.
+    assert_eq!(route(""), Value::Null);
+
+    let other = parse_and_route_host_frame(r#"{"type":"projects","subId":"s","projects":[]}"#)
+        .expect("projects");
+    assert_eq!(
+        serde_json::to_value(&other).expect("serializes")["tabsComplete"],
+        Value::Null
+    );
+}

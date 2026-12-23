@@ -7,7 +7,8 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type RefObject } from "react";
 import type { PhoneInvite, PhoneRow } from "@goat2/contracts-rs";
 import { directModeOf } from "@goat2/client";
-import { confirmDialog, V1QRCodeSvg } from "../surfaces.ts";
+import { confirmDialog } from "../surfaces.ts";
+import { V1QRCodeSvg } from "../surfaces.settings.ts";
 import { useCloudAccountStore } from "../auth/cloudAccountClient.ts";
 import { writeClipboardText } from "../bot-home/useCopyFeedback.ts";
 import { useClient } from "../host/HostProvider.tsx";

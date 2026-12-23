@@ -3,7 +3,7 @@ package si.goat.mobile.features.bots
 import java.util.Locale
 import kotlinx.coroutines.flow.StateFlow
 import si.goat.mobile.core.auth.CoreActionResult
-import si.goat.mobile.features.bots.chat.GoatBotReplySanitizer
+import si.goat.mobile.features.bots.chat.GoatBotReplyText
 import si.goat.mobile.features.bots.face.BotFaceInput
 import si.goat.mobile.features.devtools.CoreValueResult
 
@@ -209,13 +209,13 @@ private val SILENT_WORDS = setOf("NO_REPLY", "NOTHING_TO_DO", "SILENT")
 fun botRosterExcerpt(answer: String?): String? {
     val text = answer?.trim().orEmpty()
     if (isSilentAnswer(text)) return null
-    return botPlainLine(GoatBotReplySanitizer.sanitizeBotAssistantText(text)).takeUnless(::isSilentAnswer)
+    return GoatBotReplyText.shown(text)?.let(::botPlainLine)?.takeUnless(::isSilentAnswer)
 }
 
 private fun isSilentAnswer(text: String): Boolean {
     val words = text.trim { it.isWhitespace() || it in SILENT_WRAPPING }
     return words.isEmpty() || words.uppercase(Locale.US) in SILENT_WORDS || text.startsWith(SILENT_MARKER, ignoreCase = true) ||
-        GoatBotReplySanitizer.isSuppressedBotReply(text) || GoatBotReplySanitizer.isSuppressedBotReply(words)
+        GoatBotReplyText.shown(text) == null || GoatBotReplyText.shown(words) == null
 }
 
 private val BOT_PLAIN_FENCE_REGEX = Regex("```[^\\n]*\\n?")

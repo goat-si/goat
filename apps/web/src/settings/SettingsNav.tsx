@@ -3,7 +3,8 @@
 import { useEffect, useRef, useState, type ComponentType, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { useLatestRef } from "../lib/useLatest.ts";
 import { useWindowListener } from "../hooks/useGlobalListener.ts";
-import { scrollToSettingsTarget, setV1Location } from "../surfaces.ts";
+import { setV1Location } from "../surfaces.ts";
+import { scrollToSettingsTarget } from "../surfaces.settings.ts";
 import { XIcon } from "../solarEntry.ts";
 import { FAINT, INK, MUTED, text } from "../providers/ui.tsx";
 import "./settingsChrome.css";

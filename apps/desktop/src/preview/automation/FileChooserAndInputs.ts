@@ -180,6 +180,8 @@ export async function uploadViaFileChooserIntercept(
     const inFrame = triggerFrameId !== undefined ? { frameId: triggerFrameId } : {};
     const probe = async (point: { readonly x: number; readonly y: number }): Promise<string> => {
       const state = await probeClickTargetAcrossFrames(sendFor, { backendNodeId: triggerBackendNodeId, ...inFrame }, point);
+      // A label opens no chooser for a checkbox, so it counts as covering here.
+      if (state === "via_label") return "occluded";
       if (state !== "occluded") return state;
       // Styled upload buttons often sit under a transparent file input. A click there opens the same chooser, so the
       // input is tested in the button's place: a dialog over both still counts as covering.

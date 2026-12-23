@@ -26,6 +26,8 @@ final class ThreadMessageClassificationCache {
         let inputAttribution: ThreadInputAttribution?
         let scheduledTaskId: String?
         let taskTitle: String?
+        let senderThreadID: String?
+        let senderBot: CrossThreadBot?
     }
 
     static let shared = ThreadMessageClassificationCache(capacity: 512)
@@ -66,7 +68,8 @@ final class ThreadMessageClassificationCache {
     func classify(
         message: ThreadMessageItem,
         locale: Locale = GoatL10n.activeLocale,
-        taskTitle: String? = nil
+        taskTitle: String? = nil,
+        senderBot: CrossThreadBot? = nil
     ) -> ThreadMessageClassificationResult {
         let localeCode = message.role == .system ? GoatSupportedLocale.resolve(from: locale).rawValue : ""
         let key = Key(
@@ -76,7 +79,9 @@ final class ThreadMessageClassificationCache {
             localeCode: localeCode,
             inputAttribution: message.inputAttribution,
             scheduledTaskId: message.scheduledTaskId,
-            taskTitle: taskTitle
+            taskTitle: taskTitle,
+            senderThreadID: message.senderThreadID,
+            senderBot: senderBot
         )
         if let entry = storage[key] {
             hits += 1
@@ -86,7 +91,7 @@ final class ThreadMessageClassificationCache {
         }
 
         misses += 1
-        let computed = Self.computeClassification(message: message, locale: locale, taskTitle: taskTitle)
+        let computed = Self.computeClassification(message: message, locale: locale, taskTitle: taskTitle, senderBot: senderBot)
         accessClock &+= 1
         storage[key] = (value: computed, stamp: accessClock)
         if storage.count > capacity, let evicted = storage.min(by: { $0.value.stamp < $1.value.stamp })?.key {
@@ -113,7 +118,8 @@ final class ThreadMessageClassificationCache {
     private static func computeClassification(
         message: ThreadMessageItem,
         locale: Locale,
-        taskTitle: String?
+        taskTitle: String?,
+        senderBot: CrossThreadBot?
     ) -> ThreadMessageClassificationResult {
         let body = message.body
         let role = message.role
@@ -147,13 +153,13 @@ final class ThreadMessageClassificationCache {
 
         if role == .system || message.inputAttribution == .agent,
            mayBeInternalDelivery(body),
-           let delivery = ThreadInternalDeliveryClassifier.classify(message: message, locale: locale)
+           let delivery = ThreadInternalDeliveryClassifier.classify(message: message, locale: locale, senderBot: senderBot)
         {
             return .internalDelivery(delivery)
         }
 
         if message.inputAttribution == .agent,
-           let delivery = ThreadAutomationMessageClassifier.classifyAgentDelivery(message: message)
+           let delivery = ThreadAutomationMessageClassifier.classifyAgentDelivery(message: message, senderBot: senderBot)
         {
             return .internalDelivery(delivery)
         }

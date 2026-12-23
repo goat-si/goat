@@ -113,6 +113,7 @@ mod bind;
 mod cached_zoom;
 mod call;
 mod callbacks;
+mod closed_menu;
 mod construct;
 mod cursor_targets;
 mod driver_adapters;
@@ -742,6 +743,8 @@ pub struct CuaAppEngine {
     helper_escape_tap: Arc<callbacks::HelperEscapeTap>,
     /// The system clipboard's change counter (same-cell paste ownership).
     pasteboard: Arc<dyn crate::cua::desktop::clipboard_owner::PasteboardChangeCount>,
+    /// Presses closed menu items through the macOS helper.
+    closed_menu: Arc<dyn closed_menu::ClosedMenuRpc>,
     /// Live broadcast of `CuaActivityState` for lifecycle status & NDJSON event stream.
     activity_tx: tokio::sync::watch::Sender<CuaActivityState>,
     /// Timeout waiting for fd 3 overlay hide `ack` before screenshot capture (default 250ms).

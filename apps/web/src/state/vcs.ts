@@ -748,9 +748,3 @@ export const vcsEnvironment = {
     },
   } satisfies AtomCommand<Target, GitDeleteBranchResult, Error>,
 };
-
-export {
-  BranchPickerDeletableItem,
-  showBranchDeletedUndoToast,
-  useCommandPaletteDeleteBranchItem,
-} from "../palette/branchDelete.tsx";

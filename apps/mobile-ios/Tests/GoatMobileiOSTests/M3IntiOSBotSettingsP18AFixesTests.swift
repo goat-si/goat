@@ -444,7 +444,7 @@ final class M3IntiOSBotSettingsP18AFixesTests: XCTestCase {
         }
 
         let snap = try await client.loadBotSettingsConnectors()
-        guard case let .detailed(connectors, _, _, _, _) = snap else {
+        guard case let .detailed(connectors, _, _, _, _, _) = snap else {
             return XCTFail("Expected .detailed connectors from online machine, got \(snap)")
         }
         XCTAssertEqual(connectors.first?.id, "gmail")

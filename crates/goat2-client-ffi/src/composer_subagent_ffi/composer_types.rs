@@ -430,6 +430,38 @@ pub struct FfiComposerContextRecordInput {
     pub bot_name: Option<String>,
 }
 
+impl From<core::ComposerContextRecordKind> for FfiComposerContextRecordKind {
+    fn from(v: core::ComposerContextRecordKind) -> Self {
+        match v {
+            core::ComposerContextRecordKind::Tab => Self::Tab,
+            core::ComposerContextRecordKind::App => Self::App,
+            core::ComposerContextRecordKind::Window => Self::Window,
+            core::ComposerContextRecordKind::Thread => Self::Thread,
+            core::ComposerContextRecordKind::Bot => Self::Bot,
+        }
+    }
+}
+
+impl From<core::ComposerContextRecordInput> for FfiComposerContextRecordInput {
+    fn from(v: core::ComposerContextRecordInput) -> Self {
+        Self {
+            kind: v.kind.into(),
+            mention_id: v.mention_id,
+            primary_id: v.primary_id,
+            secondary_id: v.secondary_id,
+            label: v.label,
+            secondary_label: v.secondary_label,
+            url: v.url,
+            browser_instance_id: v.browser_instance_id,
+            machine_node_id: v.machine_node_id,
+            machine_name: v.machine_name,
+            always_attach: v.always_attach,
+            bot_id: v.bot_id,
+            bot_name: v.bot_name,
+        }
+    }
+}
+
 impl From<FfiComposerContextRecordInput> for core::ComposerContextRecordInput {
     fn from(v: FfiComposerContextRecordInput) -> Self {
         Self {

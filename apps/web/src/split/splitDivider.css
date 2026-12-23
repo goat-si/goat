@@ -1,0 +1,60 @@
+/* The shared split divider (SplitDivider.tsx): a 1px seam under a 10px pointer band. Hover answers at once with a 2px line
+   and a centered grip; the focus ring color appears only for keyboard focus and a live drag. Tokens: app.css :root. */
+.goat2-split-divider {
+  --divider-line: var(--pane-divider-rest);
+  position: relative;
+  z-index: 2;
+  flex: 0 0 1px;
+  align-self: stretch;
+  outline: none;
+  touch-action: none;
+  user-select: none;
+}
+.goat2-split-divider[data-line="vertical"] { cursor: col-resize; }
+.goat2-split-divider[data-line="horizontal"] { cursor: row-resize; }
+.goat2-split-divider::before {
+  content: "";
+  position: absolute;
+  inset: 0 calc((1px - var(--pane-divider-hit)) / 2);
+}
+.goat2-split-divider[data-line="horizontal"]::before { inset: calc((1px - var(--pane-divider-hit)) / 2) 0; }
+.goat2-split-divider[data-edge] {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 1px;
+}
+.goat2-split-divider[data-bare] { --divider-line: transparent; }
+
+.goat2-split-divider-line,
+.goat2-split-divider-grip {
+  position: absolute;
+  pointer-events: none;
+  transition: background-color 90ms ease-out, opacity 90ms ease-out;
+}
+.goat2-split-divider-line { inset: 0; background-color: var(--divider-line); }
+.goat2-split-divider-grip {
+  top: 50%;
+  left: 50%;
+  width: 4px;
+  height: 28px;
+  border-radius: 999px;
+  background-color: var(--pane-divider-grip-idle);
+  opacity: 0;
+  translate: -50% -50%;
+}
+.goat2-split-divider[data-line="horizontal"] > .goat2-split-divider-grip { width: 28px; height: 4px; }
+
+.goat2-split-divider:is(:hover, :focus-visible, [data-dragging="true"]) > * { transition-duration: 0ms; }
+.goat2-split-divider:is(:hover, :focus-visible, [data-dragging="true"]) > .goat2-split-divider-line { inset: 0 -0.5px; }
+.goat2-split-divider[data-line="horizontal"]:is(:hover, :focus-visible, [data-dragging="true"]) > .goat2-split-divider-line { inset: -0.5px 0; }
+.goat2-split-divider:is(:hover, :focus-visible, [data-dragging="true"]) > .goat2-split-divider-grip { opacity: 1; }
+.goat2-split-divider:hover { --divider-line: var(--pane-divider-hover); }
+.goat2-split-divider:is(:focus-visible, [data-dragging="true"]) { --divider-line: var(--pane-divider-active); }
+.goat2-split-divider:is(:focus-visible, [data-dragging="true"]) > .goat2-split-divider-grip { background-color: var(--pane-divider-grip-active); }
+
+html[data-reduced-motion="true"] .goat2-split-divider > * { transition: none; }
+@media (prefers-reduced-motion: reduce) {
+  .goat2-split-divider > * { transition: none; }
+}

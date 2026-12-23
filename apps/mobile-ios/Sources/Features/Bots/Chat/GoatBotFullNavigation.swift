@@ -92,11 +92,9 @@ extension GoatBotFullViewModel {
         if let id = requestedBotID {
             return listed.first { isRequested($0, id: id) }
         }
+        // Neither does a named computer: while it is offline the list holds the other computers' bots only.
         if let machineID = requestedMachineID {
-            if let matched = listed.first(where: { $0.machineID == machineID && $0.isMain })
-                ?? listed.first(where: { $0.machineID == machineID }) {
-                return matched
-            }
+            return listed.first { $0.machineID == machineID && $0.isMain } ?? listed.first { $0.machineID == machineID }
         }
         return listed.first(where: \.isMain) ?? listed.first
     }
