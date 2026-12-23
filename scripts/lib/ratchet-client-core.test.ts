@@ -421,6 +421,6 @@ test('the repo measures every client-core ratchet', () => {
   assert.ok(scanned.zoneA.includes('packages/goat2-client/src/index.ts'));
   assert.ok(scanned.zoneA.includes('packages/goat2-client/src/shared/modelShortName.ts'));
   assert.ok(scanned.zoneB.includes('packages/goat2-client/runtime/webGlobals.d.ts'));
-  assert.ok(scanned.zoneB.includes('packages/goat2-client/runtime/goatBot/home.ts'));
+  assert.ok(scanned.zoneB.includes('packages/goat2-client/runtime/goatBot/face.ts'));
   assert.ok(scanned.zoneB.includes('packages/goat2-client/runtime/storageMigration.test.ts'));
 });

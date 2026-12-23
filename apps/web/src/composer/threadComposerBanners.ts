@@ -10,8 +10,8 @@ import {
   type OrchestrationV2PendingBackgroundTask,
   type OrchestrationV2ProviderGoal,
 } from "@goat2/contracts";
-import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
-import type { RunStartHoldPresentation } from "@goat2/client-runtime/state/thread-execution";
+import type { EnvironmentThreadShell } from "@goat2/client/runtime/state/models";
+import type { RunStartHoldPresentation } from "@goat2/client/runtime/state/threadExecution";
 import {
   isKnownTurnItem,
   type LogLine,

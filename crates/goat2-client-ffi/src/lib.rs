@@ -21,6 +21,8 @@ uniffi::setup_scaffolding!("goat_client_core");
 mod activity;
 mod batcher_ffi;
 mod board_ffi;
+mod bot_face_ffi;
+pub use bot_face_ffi::*;
 mod cache;
 pub mod cache_shell_ffi;
 pub mod cloud_auth_ffi;

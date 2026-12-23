@@ -49,6 +49,8 @@ import si.goat.mobile.features.bots.tab.BotsNewBotOptions
 import si.goat.mobile.features.bots.tab.botFaceShapes
 import si.goat.mobile.features.settings.LiveSettingsSuiteService
 import si.goat.mobile.features.settings.M4CResult
+import si.goat.mobile.features.bots.editor.BotToolsSection
+import si.goat.mobile.features.bots.editor.BotTools
 
 /** The host's runtime modes, narrowest first (crates/goat2-contracts RuntimeMode). */
 internal val BOT_RUNTIME_MODES = listOf(
@@ -75,15 +77,17 @@ internal data class BotProfileDraft(
     val runtimeMode: String? = null,
     val finalConfirm: Boolean? = null,
     val faceKnown: Boolean = true,
+    val tools: BotTools? = null,
 )
 
 /** Keeps the person's edits, and the values they started from, when the activity is recreated. */
 internal val DraftSaver = listSaver<BotProfileDraft, Any?>(
-    save = { with(it) { listOf(name, purpose, instructions, avatar, color, imageUrl, imageCrop, runtimeMode, finalConfirm, faceKnown) } },
+    save = { with(it) { listOf(name, purpose, instructions, avatar, color, imageUrl, imageCrop, runtimeMode, finalConfirm, faceKnown, tools?.toJson()?.toString()) } },
     restore = {
         BotProfileDraft(
             it[0] as String, it[1] as String, it[2] as String?, it[3] as String, it[4] as String?, it[5] as String?,
             it[6] as String?, it[7] as String?, it[8] as Boolean?, it[9] as Boolean,
+            (it[10] as String?)?.let { tools -> BotTools.of(JSONObject(tools)) },
         )
     },
 )
@@ -125,12 +129,14 @@ internal fun botProfilePatch(saved: BotProfileDraft, draft: BotProfileDraft): JS
     }
     if (draft.runtimeMode != null && draft.runtimeMode != saved.runtimeMode) patch.put("runtimeMode", draft.runtimeMode)
     if (draft.finalConfirm != null && draft.finalConfirm != saved.finalConfirm) patch.put("finalConfirm", draft.finalConfirm)
+    draft.tools?.takeIf { saved.tools != null && !it.isSameAs(saved.tools) }?.let { patch.put("tools", it.toJson()) }
     return patch
 }
 
 /** True when the bot the computer answered with has every value of [patch]; an older computer ignores newer fields. */
 internal fun botHasPatch(bot: JSONObject, patch: JSONObject): Boolean = patch.keys().asSequence().all { key ->
     when (key) {
+        "tools" -> BotTools.of(bot.optJSONObject(key)).isSameAs(BotTools.of(patch.getJSONObject(key)))
         "finalConfirm" -> bot.optBoolean(key, false) == patch.getBoolean(key)
         "face" -> {
             val wanted = patch.getJSONObject(key)
@@ -172,7 +178,7 @@ internal fun BotProfileEditorSheet(
     var error by remember { mutableStateOf<String?>(null) }
     val busy = saving || uploading
     val patch = botProfilePatch(saved, draft)
-    val canSave = !busy && draft.name.isNotBlank() && patch.length() > 0
+    val canSave = !busy && draft.name.isNotBlank() && patch.length() > 0 && draft.tools?.isValid != false
     ModalBottomSheet(
         onDismissRequest = { if (!busy) onDismiss() },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = { !busy }),
@@ -244,6 +250,7 @@ internal fun BotProfileEditorSheet(
             Choices(listOf(true to R.string.b21_bot_on, false to R.string.b21_bot_off), draft.finalConfirm, !busy) {
                 draft = draft.copy(finalConfirm = it)
             }
+            BotToolsSection(environmentId, saved.name, saved.tools, draft.tools, busy) { draft = draft.copy(tools = it) }
         }
     }
 }

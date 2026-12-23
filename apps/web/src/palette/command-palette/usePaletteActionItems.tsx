@@ -15,7 +15,7 @@ import { validateMemorySettingsSearch } from "../../components/settings/MemorySe
 import { threadPullRequestLinkMode } from "@goat2/client/runtime/threadPullRequestCompatibility";
 import { visibleThreadPullRequests } from "@goat2/shared/threadPullRequests";
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
-import { sourceControlClients } from "@goat2/client-runtime/source-control-clients";
+import { sourceControlClients } from "@goat2/client/runtime/sourceControlClients";
 import { threadIdCopyAction } from "../../lib/copyThreadReference";
 import { squashAtomCommandFailure } from "~/lib/atomCommands.ts";
 import {

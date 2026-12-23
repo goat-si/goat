@@ -1,11 +1,11 @@
 import { isSideChatThread } from "@goat2/contracts";
-import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
+import type { EnvironmentThreadShell } from "@goat2/client/runtime/state/models";
 import type { ScopedThreadRef } from "@goat2/contracts";
 import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
 import { useRightPanelStore } from "../../rightPanelStore";
 import { useSideChatStore } from "./sideChatStore";
 
-export { parseSideChatCommand } from "@goat2/client-runtime/state/unsent-question-answers";
+export { parseSideChatCommand } from "@goat2/client/unsent-question-answers";
 
 /**
  * The side chat a thread shows: its newest live one. Clearing a side chat deletes it, so

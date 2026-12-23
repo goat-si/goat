@@ -9,7 +9,7 @@
 //    remote_dispatch.rs ui_thread_panel).
 // Every other thread-scoped frame reaches the client's own host, which does not have the thread: it refuses
 // (thread_not_found) or, when a local thread has the same id, acts on the WRONG thread. So each thread-scoped frame type
-// declares its remote behaviour here, and the clients (web HostClient.command, client-runtime dispatchGoat2Command)
+// declares its remote behaviour here, and the clients (web HostClient.command)
 // refuse an unsupported one with its reason before sending. A new thread-scoped ClientFrame without an entry fails the
 // typecheck (the mapped type below), and an "owner" entry for a frame without a machine field fails it too.
 import type { ClientFrame } from "./generated/ClientFrame.ts";

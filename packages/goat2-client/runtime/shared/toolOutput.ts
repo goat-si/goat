@@ -3,10 +3,7 @@ import {
   GOAT_MCP_APP_OUTPUT_KEY as MCP_APP_OUTPUT_KEY,
   LEGACY_MCP_APP_OUTPUT_KEY,
 } from "@goat2/contracts/legacyT3Names";
-import {
-  isProviderSendTurnSupportedImageMimeType,
-  PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
-} from "@goat2/contracts";
+import { isProviderSendTurnSupportedImageMimeType } from "@goat2/contracts";
 import * as Predicate from "effect/Predicate";
 
 import {
@@ -409,9 +406,6 @@ function outputBlocks(value: unknown): ReadonlyArray<unknown> {
 }
 
 export const MAX_TOOL_OUTPUT_IMAGES = 8;
-
-export const MAX_TOOL_OUTPUT_IMAGE_BASE64_LENGTH =
-  Math.ceil(PROVIDER_SEND_TURN_MAX_IMAGE_BYTES / 3) * 4;
 
 export function toolOutputImageBlocks(value: unknown): ReadonlyArray<unknown> {
   const blocks: unknown[] = [];

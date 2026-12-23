@@ -2,8 +2,7 @@
 // moved unchanged from the former web copy of packages/client-runtime (src/providerSkills.ts) except its imports, which
 // name @goat2/client (the clock and the workspace refresh key live there) or a sibling kit module.
 // Web only until the phone takes it: app/plugin skill scopes read as apps, and a provider refresh can retry without a catalog digest.
-// Part 13 P13-3 moved it to the web kit: web files import ~/lib/providerSkills.ts; files inside packages/client-runtime keep
-// the package's own module (Stage 3 PR-5 retired the package bridges).
+// Part 13 P13-3 moved it to the web kit: web files import ~/lib/providerSkills.ts.
 import {
   BUILTIN_SKILL_PROVIDER_DRIVERS,
   BUILTIN_SKILL_SCOPE,

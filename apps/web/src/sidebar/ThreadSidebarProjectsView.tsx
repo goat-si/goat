@@ -5,7 +5,7 @@
 // visible project at once (shown from two projects up), and an "Add project" CTA.
 import { useEffect, useState, type MouseEvent, type ReactNode } from "react";
 import type { ContextMenuItem } from "@goat2/contracts";
-import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
+import type { EnvironmentThreadShell } from "@goat2/client/runtime/state/models";
 import { sortPinnedThreadsByOrderKey } from "@goat2/client/thread-sort";
 import { FillWindow, PageControls, pageScope, pageWindow, threadScope, useProjectBudgets } from "./sidebarPaging.tsx";
 import type { ProjectCardPager, ProjectPageState } from "@goat2/client";

@@ -157,7 +157,7 @@ class CiSelectRustCratesTests(unittest.TestCase):
                 "apps/desktop/src/main.ts",
                 "packages/contracts/src/index.ts",
                 "packages/shared/src/index.ts",
-                "packages/client-runtime/src/index.ts",
+                "packages/pen-protocol/src/index.ts",
                 "packages/pen-protocol/src/wire.ts",
                 "packages/goat2-client/src/index.ts",
             ]
@@ -311,6 +311,13 @@ class CiSelectRustCratesTests(unittest.TestCase):
                 self.assertTrue(data["rust"])
                 self.assertIn(expected_crate, data["touched"])
                 self.assertIn(expected_crate, data["crates"])
+
+    def test_the_shared_bot_face_data_selects_the_rust_face(self) -> None:
+        for path in ("packages/bot-face/rig/face-rig.json", "packages/bot-face/fixtures/face-frames.json"):
+            with self.subTest(path=path):
+                data = json.loads(self.run_cached("--changed-stdin", stdin_text=f"{path}\n").stdout)
+                self.assertEqual(data["mode"], "scoped")
+                self.assertEqual(set(data["touched"]), {"goat2-bot-face", "goat2-client-ffi"})
 
     def test_pen_transport_packages_also_select_the_phone_transport(self) -> None:
         for path in (

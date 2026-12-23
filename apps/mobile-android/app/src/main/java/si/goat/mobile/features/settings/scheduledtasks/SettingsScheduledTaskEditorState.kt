@@ -43,7 +43,7 @@ data class SettingsScheduledTaskEditorUiState(
     val activeEnvironment: ScheduledTaskEnvironmentCatalog?
         get() = catalog.environments.firstOrNull { it.environmentId == environmentId }
 
-    /** RN fixedRunContext = goat2Phone: only Project (locked on edit) and the note; no Model, Destination or Workspace. */
+    /** RN fixedRunContext = goat2Phone: only Project (locked on edit), the note and [fixedThreadModes]; no Model or Workspace. */
     val fixedRunContext: Boolean
         get() = activeEnvironment?.goat2Host == true
 
@@ -63,10 +63,24 @@ data class SettingsScheduledTaskEditorUiState(
     val signatureConfigured: Boolean
         get() = (draft?.task?.schedule as? ScheduledTaskSchedule.Webhook)?.signature != null
 
-    /** RN canRotate = !goat2Phone || signatureConfigured. */
+    /**
+     * RN canRotate = !goat2Phone || signatureConfigured. A GOAT 2 host rotates the signing secret of a saved routine and
+     * keeps the address to itself (#7046), so only the older hosts, which rotate the address, need one here.
+     */
     val canRotateWebhook: Boolean
         get() = canManage && !busy && draft?.task?.schedule is ScheduledTaskSchedule.Webhook &&
-            !draft.task.webhookUrl.isNullOrBlank() && (!fixedRunContext || signatureConfigured)
+            if (fixedRunContext) signatureConfigured else !draft.task.webhookUrl.isNullOrBlank()
+
+    /**
+     * Where a GOAT 2 host can send the runs of this routine. It binds a thread itself when runs share one, each in a fresh
+     * session; one ongoing conversation needs a thread that is bound already, and a phone cannot unbind it.
+     */
+    val fixedThreadModes: List<ScheduledTaskThreadMode>
+        get() = if (draft?.task?.threadId != null) {
+            listOf(ScheduledTaskThreadMode.CONTINUE, ScheduledTaskThreadMode.FRESH_SESSION)
+        } else {
+            listOf(ScheduledTaskThreadMode.NEW_THREAD, ScheduledTaskThreadMode.FRESH_SESSION)
+        }
 
     val canSave: Boolean
         get() = canManage && !webhookReadOnly && !busy && draft != null && draft.schedule.mode in scheduleModes

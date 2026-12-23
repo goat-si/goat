@@ -1,3 +1,4 @@
+// Parity-Pair: crates/goat2-bot-face/src/goat.rs
 // GOAT's head: a ball with solid horns and ears that pass in front of it and behind it.
 import { Eyes } from "./eyes.ts";
 import { clamp, item, RAD } from "./math.ts";

@@ -2,6 +2,8 @@ package si.goat.mobile.features.richcontent.markdown
 
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import si.goat.mobile.features.artifacts.SavableVisualCard
+import si.goat.mobile.features.artifacts.SavableVisualKind
 import si.goat.mobile.features.richcontent.LocalRichContentScope
 import si.goat.mobile.features.richcontent.RustWave2RichContentAdapter
 import si.goat.mobile.features.richcontent.Wave2RichFenceRoute
@@ -72,25 +74,28 @@ fun RichFenceBlock(
     val (route, meta) = resolveRichFenceRouteAndMeta(fence, isFinal, mathRenderingEnabled)
     when (route) {
         Wave2RichFenceRoute.LIVE_HTML -> ProvideViewportWidgetVisibility(modifier = modifier) {
-            LiveVisualCard(
-                id = if (visualScopeId != null) "$visualScopeId:live-html:${fence.sourceOffset}" else "live-html:${fence.sourceOffset}",
-                html = fence.code,
+            SavableVisualCard(SavableVisualKind.HTML, source = fence.code, title = meta.title, isFinal = isFinal) {
+                LiveVisualCard(
+                    id = if (visualScopeId != null) "$visualScopeId:live-html:${fence.sourceOffset}" else "live-html:${fence.sourceOffset}",
+                    html = fence.code,
+                    isFinal = isFinal,
+                    modifier = Modifier,
+                    mode = meta.mode,
+                    compact = meta.compact,
+                    title = meta.title,
+                    onRequestFix = scope?.onRequestVisualFix,
+                    onFollowUp = scope?.onVisualFollowUp,
+                )
+            }
+        }
+        Wave2RichFenceRoute.CHART -> SavableVisualCard(SavableVisualKind.CHART, fence.code, meta.title, isFinal, modifier) {
+            NativeChartCard(
+                rawJson = fence.code,
                 isFinal = isFinal,
-                modifier = Modifier,
-                mode = meta.mode,
-                compact = meta.compact,
                 title = meta.title,
-                onRequestFix = scope?.onRequestVisualFix,
-                onFollowUp = scope?.onVisualFollowUp,
+                renderFallback = { code -> HighlightedCodeBlock(code = code, language = "json") },
             )
         }
-        Wave2RichFenceRoute.CHART -> NativeChartCard(
-            rawJson = fence.code,
-            isFinal = isFinal,
-            modifier = modifier,
-            title = meta.title,
-            renderFallback = { code -> HighlightedCodeBlock(code = code, language = "json") },
-        )
         Wave2RichFenceRoute.GEN_UI -> GenUiCardHost(
             code = fence.code,
             isFinal = isFinal,

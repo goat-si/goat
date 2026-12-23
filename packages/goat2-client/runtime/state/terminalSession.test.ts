@@ -9,7 +9,6 @@ import {
 
 import {
   applyTerminalAttachStreamEvent,
-  applyTerminalMetadataStreamEvent,
   combineTerminalSessionState,
   EMPTY_TERMINAL_BUFFER_STATE,
   INITIAL_TERMINAL_OUTPUT_CURSOR,
@@ -62,39 +61,6 @@ describe("terminal session reducers", () => {
         snapshot: BASE_SNAPSHOT,
       }).grid,
     ).toBeNull();
-  });
-
-  it("prefers live attach status over stale metadata after the attach stream starts", () => {
-    const summary = applyTerminalMetadataStreamEvent([], {
-      type: "snapshot",
-      terminals: [
-        {
-          threadId: BASE_SNAPSHOT.threadId,
-          terminalId: BASE_SNAPSHOT.terminalId,
-          cwd: BASE_SNAPSHOT.cwd,
-          worktreePath: BASE_SNAPSHOT.worktreePath,
-          status: "running",
-          pid: BASE_SNAPSHOT.pid,
-          exitCode: BASE_SNAPSHOT.exitCode,
-          exitSignal: BASE_SNAPSHOT.exitSignal,
-          updatedAt: BASE_SNAPSHOT.updatedAt,
-          hasRunningSubprocess: false,
-          label: BASE_SNAPSHOT.label,
-        },
-      ],
-    })[0]!;
-    const attached = applyTerminalAttachStreamEvent(EMPTY_TERMINAL_BUFFER_STATE, {
-      type: "error",
-      threadId: TARGET.threadId,
-      terminalId: TARGET.terminalId,
-      message: "Terminal disconnected.",
-    });
-
-    expect(combineTerminalSessionState(summary, attached)).toMatchObject({
-      status: "error",
-      error: "Terminal disconnected.",
-      version: 1,
-    });
   });
 
   it("preserves a BOM code point at a new output chunk boundary", () => {

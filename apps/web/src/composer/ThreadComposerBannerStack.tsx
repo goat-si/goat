@@ -5,8 +5,8 @@ import { useWebT } from "../i18n/index.ts";
 // and ComposerTasksBadge/Content/Drawer above the unified two-row composer.
 import { useState, type ReactNode } from "react";
 import { RunId, ThreadId, type OrchestrationV2ProviderGoal } from "@goat2/contracts";
-import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
-import type { RunStartHoldPresentation } from "@goat2/client-runtime/state/thread-execution";
+import type { EnvironmentThreadShell } from "@goat2/client/runtime/state/models";
+import type { RunStartHoldPresentation } from "@goat2/client/runtime/state/threadExecution";
 import type { GoalControlAction, LogLine, ThreadCard, TurnItem } from "@goat2/contracts-rs";
 import type { AgentEntry } from "../agents/model.ts";
 import { useLocalNodeId } from "../state/fleetSnapshot.ts";

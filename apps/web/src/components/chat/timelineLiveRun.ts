@@ -1,4 +1,4 @@
-import type { ThreadRunSummary } from "@goat2/client-runtime/state/models";
+import type { ThreadRunSummary } from "@goat2/client/runtime/state/models";
 import type { RunId } from "@goat2/contracts";
 
 type LatestRun = Pick<ThreadRunSummary, "runId" | "status" | "completedAt" | "turnEnded">;

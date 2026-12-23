@@ -6,7 +6,6 @@
 // the primary computer (is it awake?). "Brain online, primary asleep" is a stand-in; "brain offline, primary asleep" means
 // messages wait until a desktop that may answer is back.
 import type { CommandValue, FleetSnapshot, PoolBrainStatus, PoolFailoverNotice } from "@goat2/contracts-rs";
-import { createOwnedFlags } from "../capability.ts";
 import { fleetMachineState } from "../fleetMachineState.ts";
 
 export type { PoolBrainStatus, PoolFailoverNotice } from "@goat2/contracts-rs";
@@ -83,10 +82,6 @@ export function poolPrimaryFailure(error: unknown): PoolPrimaryOutcome {
   return { ok: false, message: null };
 }
 
-/** The phone session's method that sends pool_primary_set (@goat2/client-runtime goat2/poolBrainMethods.ts). Input
- * `{ primary: string | null }`, answer a PoolPrimaryOutcome. */
-export const GOAT2_POOL_PRIMARY_SET_METHOD = "goat2.poolPrimarySet" as const;
-
 // Dismissed failover notices: a notice id changes with every new brain lease, so a dismissal hides that failover only.
 export const MAX_DISMISSED_FAILOVERS = 16;
 
@@ -110,46 +105,4 @@ export function addDismissedFailover(ids: readonly string[], id: string): readon
 export function visibleFailover(brain: PoolBrainStatus | null | undefined, dismissed: readonly string[]): PoolFailoverNotice | null {
   const notice = brain?.failover ?? null;
   return notice && !dismissed.includes(notice.id) ? notice : null;
-}
-
-/** A stable key for one status's content, so a client can skip a status that changed nothing. */
-export function poolBrainKey(brain: PoolBrainStatus | null | undefined): string {
-  return brain ? JSON.stringify([brain.machine, brain.primarySet ?? null, brain.primary ?? null, brain.answering ?? null, brain.failover?.id ?? null, brain.failover?.sleepingMachine ?? null, brain.failover?.answeredBy ?? null]) : "null";
-}
-
-// host_status.poolBrain of each paired GOAT 2 session (the phone): set by the session from host_status
-// (@goat2/client-runtime goat2/session.ts), read by the phone's Bot screens. A new session takes a machine's value over;
-// once it has, the older session's late statuses are ignored (so its finalizer cannot remove the newer value either).
-// A status with the same content keeps the object the readers hold.
-const brains = createOwnedFlags<PoolBrainStatus | null>({ notifyClaim: "changed" });
-const brainKeys = new Map<string, string>();
-const brainOwners = new Map<string, object>();
-const supersededOwners = new Map<string, WeakSet<object>>();
-
-export function setPoolBrainStatus(environmentId: string, owner: object, brain: PoolBrainStatus | null | undefined): void {
-  if (supersededOwners.get(environmentId)?.has(owner)) return;
-  const previous = brainOwners.get(environmentId);
-  if (previous !== undefined && previous !== owner) {
-    let superseded = supersededOwners.get(environmentId);
-    if (!superseded) supersededOwners.set(environmentId, (superseded = new WeakSet()));
-    superseded.add(previous);
-  }
-  brainOwners.set(environmentId, owner);
-  const next = brain ?? null;
-  const key = poolBrainKey(next);
-  const held = brains.read(environmentId);
-  if (held !== undefined && brainKeys.get(environmentId) === key) {
-    // Same content: only take the ownership over, keeping the held object.
-    brains.claim(environmentId, owner, held);
-    return;
-  }
-  brainKeys.set(environmentId, key);
-  brains.claim(environmentId, owner, next);
-}
-
-export function clearPoolBrainStatus(environmentId: string, owner: object): void {
-  if (brainOwners.get(environmentId) !== owner) return;
-  brainOwners.delete(environmentId);
-  brains.release(environmentId, owner);
-  if (brains.read(environmentId) === undefined) brainKeys.delete(environmentId);
 }

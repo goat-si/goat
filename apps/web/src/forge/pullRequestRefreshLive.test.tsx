@@ -8,7 +8,7 @@ import type { HostClient } from "../host/client.ts";
 import type { HostFrame, PullRequestSummary } from "@goat2/contracts-rs";
 import { V1Boundary } from "../V1Boundary.tsx";
 import { installForgePort } from "./forgePort.ts";
-import { makeHarness } from "./forgePortTestHarness.ts";
+import { makeHarness } from "./testing/forgePortTestHarness.ts";
 import { PR_OPEN } from "./forgeUi.fixtures.ts";
 import { resetThreadPrDiscoveryHoldForTests } from "./threadPrDiscoveryHold.ts";
 import { V1PullRequestsSurface } from "./V1PullRequestsSurface.tsx";

@@ -69,8 +69,6 @@ import si.goat.mobile.features.pairing.pairing.PairingConnectionsSnapshot
 import si.goat.mobile.features.pairing.pairing.PairingHost
 import si.goat.mobile.features.threads.OutboxStatus
 import si.goat.mobile.features.threads.detail.ThreadDraftStore
-import si.goat.mobile.features.voice.live.LiveV2AudioFormat
-import si.goat.mobile.features.voice.live.LiveV2Offer
 import si.goat.mobile.features.voice.live.LiveVoiceAudioBridge
 import si.goat.mobile.features.voice.live.LiveVoiceHttpResponse
 import si.goat.mobile.features.voice.live.LiveVoiceHttpTransport
@@ -480,7 +478,7 @@ class Beta24PushNotesPairingRemoteBranchTest {
         )
 
         fun start() {
-            holder.start("thread:thr-1", LiveV2Offer.LocalStt(LiveV2AudioFormat.PCM16, 24_000))
+            holder.start("thread:thr-1")
             test.runCurrent()
         }
     }

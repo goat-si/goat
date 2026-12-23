@@ -146,6 +146,8 @@ export interface ComposerPromptEditorProps {
   readonly onTriggerEvent?: (event: ComposerTriggerEditorEvent) => void;
   /** W5-S2 pre-keydown hook (runs after IME check, BEFORE Enter-to-send & ArrowUp/Down history). */
   readonly onEditorKeyDown?: (event: KeyboardEvent) => boolean;
+  /** Plain Backspace with the caret before the first character; true when it did something (cleared the recipient). */
+  readonly onBackspaceAtStart?: (() => boolean) | undefined;
 }
 
 function buildExtensions(
@@ -227,6 +229,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
       onPasteFolders,
       onTriggerEvent,
       onEditorKeyDown,
+      onBackspaceAtStart,
     } = props;
 
     const storedSendShortcut = useClientSettings((s) => s.sendShortcut);
@@ -285,6 +288,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
       onPasteFolders,
       onTriggerEvent,
       onEditorKeyDown,
+      onBackspaceAtStart,
     });
 
     // Only evaluated when the editor instance mounts or recreates on a richText/extensions toggle: later value, chip
@@ -363,6 +367,13 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
               if (event.key === "Enter") {
                 lastMenuEnterPickAtRef.current = now;
               }
+              return true;
+            }
+
+            // A held key that just ate the text stops there: clearing the recipient takes its own press.
+            if (event.key === "Backspace" && !event.repeat && !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey && !cb.disabled &&
+              view.state.selection.empty && view.state.selection.from <= 1 && cb.onBackspaceAtStart?.()) {
+              event.preventDefault();
               return true;
             }
 
@@ -692,7 +703,12 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
           editor.view.focus();
         },
         insertTextAtCursor,
-        openAddSecret: () => openAddSecretDialog(callbacksRef.current.secretScopeKey),
+        openAddSecret: () => {
+          const view = editor && !editor.isDestroyed && editor.view.hasFocus() ? editor.view : null;
+          // The dialog's code may still be loading: a key pasted meanwhile must not land in the message.
+          view?.dom.blur();
+          openAddSecretDialog(callbacksRef.current.secretScopeKey, view === null ? null : () => { if (editor && !editor.isDestroyed) editor.commands.focus(); });
+        },
         insertChips: (chips: ReadonlyArray<ComposerChipInsertion>) => {
           if (chips.length === 0) return;
           if (!editor || editor.isDestroyed) {
