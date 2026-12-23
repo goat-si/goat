@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The overlay sits on top of any app, so it looks the same in light and dark. -->
+<resources>
+    <color name="overlay_ink">#0B0B0D</color>
+    <color name="overlay_line">#F1F2F5</color>
+    <color name="overlay_border">#2D3038</color>
+</resources>
+

@@ -1,0 +1,81 @@
+/* The bot home's split thread: one 36px header, flush with the bot chat's tab bar across the seam, and the active side
+   marked by a tonal lift, an ink dot and a heavier title. Neutral only (FE-COLOR-RESTRAINT-01, FE-SIDE-ACCENT-01). */
+.split-thread-pane {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.split-thread-header {
+  position: relative;
+  z-index: 3;
+  box-sizing: border-box;
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 8px;
+  height: var(--chrome-tabbar-h);
+  padding: 0 8px 0 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  background-color: var(--pane-header-idle-bg);
+  color: var(--fg-muted);
+}
+.split-thread-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+[data-split-panel][data-pane-focused="true"] .split-thread-header {
+  background-color: var(--pane-header-active-bg);
+  box-shadow: var(--pane-header-active-shadow);
+  color: var(--fg-primary);
+}
+[data-split-panel][data-pane-focused="true"] .split-thread-title { font-weight: 600; }
+.split-thread-back {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 4px;
+  height: var(--chrome-btn-pane);
+  padding: 0 8px 0 4px;
+  border: 0;
+  border-radius: var(--chrome-radius-btn);
+  background-color: transparent;
+  color: var(--fg-muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 90ms ease-out, color 90ms ease-out;
+}
+.split-thread-back:hover { background-color: var(--surface-row-hover); color: var(--fg-primary); transition-duration: 0ms; }
+.split-thread-back:focus-visible { outline: 2px solid var(--goat2-focus-ring); outline-offset: -2px; }
+.split-thread-width { position: relative; display: flex; }
+.split-thread-width-menu { position: absolute; top: calc(100% + 6px); right: 0; min-width: 168px; }
+.split-thread-width-menu .goat2-menu-item { gap: 8px; }
+.split-thread-width-menu .goat2-menu-item > span:first-child { flex: 1; }
+.split-thread-width-value { color: var(--fg-muted); font-weight: 400; font-variant-numeric: tabular-nums; }
+.split-thread-width-check { display: inline-flex; width: 14px; }
+
+/* The bot chat's own tab bar takes the same marks while a thread is open beside it. */
+[data-split-main][data-pane-focused] .bct-bar { background-color: var(--pane-header-idle-bg); }
+[data-split-main][data-pane-focused="true"] .bct-bar { background-color: var(--pane-header-active-bg); box-shadow: var(--pane-header-active-shadow); }
+[data-split-main][data-pane-focused] .bct-bar::before {
+  content: "";
+  flex-shrink: 0;
+  width: 6px;
+  height: 6px;
+  margin-inline-end: 6px;
+  border-radius: 999px;
+}
+[data-split-main][data-pane-focused="true"] .bct-bar::before { background-color: var(--pane-focus-dot); }
+[data-split-main][data-pane-focused="true"] .bct-tab[data-active] { font-weight: 600; }
+@media (prefers-reduced-motion: reduce) {
+  .split-thread-back { transition: none; }
+}

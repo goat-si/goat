@@ -58,13 +58,13 @@ export function TerminalHeaderExtras({ threadId, terminalId }: { readonly thread
       {runtime.needsYou !== null ? <span className="goat-mux-needs-you" role="img" aria-label={t("mux.needsYou.badge")} data-terminal-needs-you="" /> : null}
       <button
         type="button"
-        className="goat-mux-icon-button"
+        className="goat2-pane-btn"
         aria-pressed={runtime.muted}
         aria-label={t(runtime.muted ? "mux.terminal.unmute" : "mux.terminal.mute")}
         data-terminal-mute=""
         onClick={() => setTerminalMuted(threadId, terminalId, !runtime.muted)}
       >
-        <BellGlyph muted={runtime.muted} />
+        <BellGlyph muted={runtime.muted} size={14} />
       </button>
     </>
   );
@@ -167,7 +167,7 @@ export function TerminalPaneChrome({ threadId, terminalId, reach, machineName, c
       {notice ? (
         <div className="goat-mux-term-bar" data-terminal-bar="fallback" role="status">
           <span>{t(notice.step === "project" ? "mux.terminal.fallbackProject" : "mux.terminal.fallbackHome", { missing: notice.missing })}</span>
-          <button type="button" className="goat-mux-icon-button" aria-label={t("mux.spaces.dismiss")} onClick={actions.onDismissNotice}><CloseGlyph /></button>
+          <button type="button" className="goat2-pane-btn" aria-label={t("mux.spaces.dismiss")} onClick={actions.onDismissNotice}><CloseGlyph /></button>
         </div>
       ) : null}
       {bar}

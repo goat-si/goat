@@ -604,7 +604,7 @@ pub(super) fn reconcile_describe_summary(
     }
 }
 
-fn strip_android_transport_prefix(requested: &str) -> Option<&str> {
+pub(super) fn strip_android_transport_prefix(requested: &str) -> Option<&str> {
     let trimmed = requested.trim();
     for prefix in ["android:", "adb:"] {
         if let Some(head) = trimmed.get(..prefix.len())

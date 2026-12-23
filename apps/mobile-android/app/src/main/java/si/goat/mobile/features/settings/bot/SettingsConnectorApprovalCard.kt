@@ -25,6 +25,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatRadius
 import si.goat.mobile.designsystem.theme.GoatTheme
@@ -162,6 +164,7 @@ internal fun ConnectorApprovalCard(
                     )
                 }
             }
+            if (!approval.canApprove) Text(stringResource(R.string.connect_apps_state_unavailable), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
             approval.expiresAtMs?.let { at ->
                 val context = LocalContext.current
                 val until = remember(at) { DateUtils.formatDateTime(context, at, DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME or DateUtils.FORMAT_ABBREV_ALL) }
@@ -177,6 +180,7 @@ internal fun ConnectorApprovalCard(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 AutomationPillButton(label = localizedSettingsText("Deny"), enabled = !busy, onClick = onDeny)
+                if (!approval.canApprove) return@FlowRow
                 SettingsConnectorsLogic.standingChoices(approval).forEach { (scope, label) ->
                     AutomationPillButton(label = localizedSettingsText(label), enabled = !busy && !expired, onClick = { onApprove(scope) })
                 }

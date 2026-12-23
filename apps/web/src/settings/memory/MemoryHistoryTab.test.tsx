@@ -9,13 +9,16 @@ import { containsForbiddenJargon } from "./memoryViewModel.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
-const NOW_MS = Date.parse("2026-12-02T12:00:00.000Z");
+/** A December 2026 wall-clock time on this machine, so day labels hold in every time zone (day 0 is Nov 30). */
+const localIso = (day: number, hour: number, minute = 0) => new Date(2026, 11, day, hour, minute).toISOString();
+const NOW_MS = Date.parse(localIso(2, 12));
 const cleanups: Array<() => void> = [];
 
 afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup();
   document.body.innerHTML = "";
   setWebLocaleForTest(null);
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
 
@@ -41,7 +44,7 @@ function makeSampleRuns(): readonly MemoryHistoryRun[] {
     {
       runId: "run-dream-1",
       kind: "dreaming",
-      at: "2026-12-02T04:00:00.000Z",
+      at: localIso(2, 4),
       actor: "dreamer",
       deviceId: "home-mac",
       summary: "Nightly consolidation",
@@ -71,7 +74,7 @@ function makeSampleRuns(): readonly MemoryHistoryRun[] {
     {
       runId: "run-extract-1",
       kind: "extraction",
-      at: "2026-12-02T09:15:00.000Z",
+      at: localIso(2, 9, 15),
       actor: "extractor",
       deviceId: "home-mac",
       summary: "Appended 4 notes from 2 conversations",
@@ -81,7 +84,7 @@ function makeSampleRuns(): readonly MemoryHistoryRun[] {
     {
       runId: "run-edit-1",
       kind: "edit",
-      at: "2026-12-01T18:30:00.000Z",
+      at: localIso(1, 18, 30),
       actor: "user",
       deviceId: "laptop-mac",
       summary: "Updated USER.md preferences",
@@ -91,7 +94,7 @@ function makeSampleRuns(): readonly MemoryHistoryRun[] {
     {
       runId: "run-remove-1",
       kind: "remove",
-      at: "2026-12-01T16:10:00.000Z",
+      at: localIso(1, 16, 10),
       actor: "user",
       deviceId: "laptop-mac",
       summary: "Removed sites/old-portal.md",
@@ -102,7 +105,7 @@ function makeSampleRuns(): readonly MemoryHistoryRun[] {
     {
       runId: "run-revert-1",
       kind: "revert",
-      at: "2026-11-30T10:00:00.000Z",
+      at: localIso(0, 10),
       actor: "user",
       deviceId: "home-mac",
       summary: "Reverted remove run",
@@ -113,6 +116,33 @@ function makeSampleRuns(): readonly MemoryHistoryRun[] {
 }
 
 describe("MemoryHistoryTab", () => {
+  it.each([
+    ["Asia/Seoul", "Today · Dec 2, 2026", "2026-12-02", "12:30 AM"],
+    ["America/New_York", "Yesterday · Dec 1, 2026", "2026-12-01", "10:30 AM"],
+  ])("shows the local day and the local clock time together in %s", (zone, label, dayKey, clock) => {
+    vi.stubEnv("TZ", zone);
+    setWebLocaleForTest("en");
+    const run = { ...makeSampleRuns()[1]!, at: "2026-12-01T15:30:00.000Z" };
+    const { container } = render(
+      <MemoryHistoryTab
+        runs={[run]}
+        loading={false}
+        unavailable={false}
+        error={null}
+        filter="all"
+        revertingRunId={null}
+        lastRevertResult={null}
+        nowMs={Date.parse("2026-12-02T14:00:00.000Z")}
+        onFilterChange={vi.fn()}
+        onRevertRun={vi.fn()}
+      />,
+    );
+    const day = container.querySelector(`[data-memory-history-day="${dayKey}"]`);
+    expect(day?.querySelector("h3")?.textContent).toBe(label);
+    expect(day?.querySelector("[data-memory-run-time]")?.textContent?.replace(/\s/gu, " ")).toBe(clock);
+    expect(container.textContent).not.toContain("UTC");
+  });
+
   it("groups runs by day, leads with human summary, and filters all kinds including edits+removes", () => {
     setWebLocaleForTest("en");
     const runs = makeSampleRuns();

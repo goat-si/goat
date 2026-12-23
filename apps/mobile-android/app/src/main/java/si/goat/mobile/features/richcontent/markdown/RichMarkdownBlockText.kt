@@ -1,5 +1,7 @@
 package si.goat.mobile.features.richcontent.markdown
 
+import androidx.compose.runtime.Immutable
+
 private val ALERT_MARKER = Regex("""^\[!([A-Za-z]+)][ \t]*$""")
 
 /** GitHub alert of a quote (`[!NOTE]` and its siblings). GitHub shows these titles in English in every language. */
@@ -20,6 +22,7 @@ enum class MarkdownAlertKind(val title: String) {
 }
 
 /** One list item: its own blocks (text, nested lists, code, tables) and, for a task item, whether it is done. */
+@Immutable
 data class RichListItem(val blocks: List<RichBlock>, val checked: Boolean? = null) {
     /** The item as Markdown without its own marker, for a surface that draws an item as one string. */
     fun toMarkdown(): String {

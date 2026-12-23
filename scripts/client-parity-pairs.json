@@ -604,6 +604,30 @@
       "intentionalDiffs": [
         "The vectors hold the face state, its hold and its next change. Of the row signals Rust has only the end of reading, and the apps count their tasks themselves."
       ]
+    },
+    {
+      "tsPath": "packages/bot-face/src/engine/colors.ts",
+      "rustPath": "crates/goat2-client-core/src/mobile_ui_contracts/bot_colors.rs",
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/bot-colors.json",
+      "goldenSections": [
+        "palette",
+        "resolve",
+        "derivedFace"
+      ],
+      "intentionalDiffs": [
+        "Rust also answers the black or white foreground of a color, which only the phones draw."
+      ]
+    },
+    {
+      "tsPath": "packages/goat2-client/src/botRoster.ts",
+      "rustPath": "crates/goat2-client-core/src/domains/bot_session/roster_layout.rs",
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/bot-roster.json",
+      "goldenSections": [
+        "desktop"
+      ],
+      "intentionalDiffs": [
+        "Rust also has the phone layout, its pin changes and hidden bots, which only the native apps show (bot-roster-native.json)."
+      ]
     }
   ],
   "counterpartElsewhere": [

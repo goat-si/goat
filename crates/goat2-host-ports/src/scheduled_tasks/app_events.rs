@@ -406,7 +406,7 @@ pub fn still_in_scope(schedule: &StoredSchedule, event: &QueuedAppEvent) -> bool
 }
 
 /// Whether a routine listens to this event's provider, connection, account and type.
-pub fn listens(task: &TaskRecord, event: &AppEventEnvelope) -> bool {
+pub fn listens(task: &TaskRecord, event: &AppEventEnvelope, now_ms: i64) -> bool {
     match &task.schedule {
         StoredSchedule::AppEvent {
             provider,
@@ -415,7 +415,7 @@ pub fn listens(task: &TaskRecord, event: &AppEventEnvelope) -> bool {
             event_type,
             ..
         } => {
-            task.enabled
+            task.live_at(now_ms)
                 && *provider == event.provider
                 && *connection_id == event.connection_id
                 && account_id
@@ -689,7 +689,7 @@ impl ScheduledTaskService {
             };
             let plans: Vec<AppEventPlan> = tasks
                 .iter()
-                .filter(|t| listens(t, &event))
+                .filter(|t| listens(t, &event, now))
                 .map(|t| {
                     let (coalesce, same) = match &t.schedule {
                         StoredSchedule::AppEvent {

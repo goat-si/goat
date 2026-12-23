@@ -10,7 +10,7 @@ export const DEFAULT_BROWSER_WARM_SOFT_CAP = 3;
 export const DEFAULT_BROWSER_IDLE_TTL_MS = 90_000;
 export const BROWSER_REQUEST_GRACE_MS = 60_000;
 
-/** How hard this machine's memory is pressed, from its host status (hostLoad.ts reads the same reasons for the fleet). */
+/** How hard this machine's memory is pressed, from its host status (hostLoad.ts reads the same reasons for the fleet) and the desktop watchdog. */
 export type BrowserMemoryTone = "elevated" | "critical" | null;
 
 export interface BrowserWarmLimits {
@@ -41,6 +41,20 @@ export function localMemoryTone(
     if (reason.level === "elevated" || reason.level === "warning") tone = "elevated";
   }
   return tone;
+}
+
+/** The level in a desktop "memory:watchdog" event or watchdog status; undefined when it carries none. */
+export function watchdogMemoryTone(payload: unknown): BrowserMemoryTone | undefined {
+  switch ((payload as { readonly severity?: unknown } | null | undefined)?.severity) {
+    case "critical": return "critical";
+    case "warning": return "elevated";
+    case "normal": return null;
+    default: return undefined;
+  }
+}
+
+export function worstMemoryTone(a: BrowserMemoryTone, b: BrowserMemoryTone): BrowserMemoryTone {
+  return a === "critical" || b === "critical" ? "critical" : (a ?? b);
 }
 
 export interface BrowserWarmCandidate {

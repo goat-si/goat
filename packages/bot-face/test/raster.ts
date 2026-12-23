@@ -59,3 +59,18 @@ export function difference(a: Uint8Array, b: Uint8Array): number {
   });
   return (100 * different) / filled;
 }
+
+/** How far a point lies inside a closed contour, in units. Negative outside. */
+export function distanceInside(contour: Contour, [x, y]: readonly [number, number]): number {
+  let inside = false;
+  let near = Infinity;
+  contour.forEach((a, i) => {
+    const b = contour[(i + 1) % contour.length]!;
+    if (a[1] > y !== b[1] > y && x < a[0] + ((b[0] - a[0]) * (y - a[1])) / (b[1] - a[1])) inside = !inside;
+    const dx = b[0] - a[0];
+    const dy = b[1] - a[1];
+    const share = Math.min(1, Math.max(0, ((x - a[0]) * dx + (y - a[1]) * dy) / (dx * dx + dy * dy || 1)));
+    near = Math.min(near, Math.hypot(x - a[0] - dx * share, y - a[1] - dy * share));
+  });
+  return inside ? near : -near;
+}

@@ -48,3 +48,58 @@ fn account_room_table_enforces_max_open_rooms_cap() {
     }
     svc.shutdown();
 }
+
+/// Runs one call whose request ends with `outcome` after the shutdown began, in the poll that had seen no stop yet.
+/// That is the order in which a dying runtime makes the request itself fail.
+fn shut_down_inside_the_request<T>(
+    outcome: impl FnOnce() -> Result<T, PenServiceError>,
+) -> Result<T, PenServiceError> {
+    let svc = PenPairingService::new(default_pen_pairing_config());
+    svc.guarded(|| {
+        svc.block(async {
+            svc.close_all();
+            outcome()
+        })
+    })
+}
+
+#[test]
+fn a_request_that_ends_during_shutdown_reports_the_shutdown() {
+    let failed = shut_down_inside_the_request(|| {
+        Err::<String, _>(PenServiceError::new(codes::ACCOUNT_LOGIN, "login: lost"))
+    });
+    assert_eq!(failed.unwrap_err().code(), codes::RS_SHUT_DOWN);
+
+    // A probe turns every failure into "not issued", which a shutdown did not find out.
+    let probed = shut_down_inside_the_request(|| Ok(false));
+    assert_eq!(probed.unwrap_err().code(), codes::RS_SHUT_DOWN);
+}
+
+#[test]
+fn a_lookup_in_tables_the_shutdown_emptied_reports_the_shutdown() {
+    let svc = PenPairingService::new(default_pen_pairing_config());
+    let pairing = svc.guarded(|| {
+        svc.close_all();
+        svc.pairing("pp-1").map(|_| ())
+    });
+    assert_eq!(pairing.unwrap_err().code(), codes::RS_SHUT_DOWN);
+
+    let svc = PenPairingService::new(default_pen_pairing_config());
+    let room = svc.guarded(|| {
+        svc.close_all();
+        svc.room("ar-1").map(|_| ())
+    });
+    assert_eq!(room.unwrap_err().code(), codes::RS_SHUT_DOWN);
+}
+
+#[test]
+fn a_request_that_fails_without_a_shutdown_keeps_its_own_code() {
+    let svc = PenPairingService::new(default_pen_pairing_config());
+    let failed = svc.guarded(|| {
+        svc.block(async { Err::<(), _>(PenServiceError::new(codes::ACCOUNT_LOGIN, "login: lost")) })
+    });
+    assert_eq!(failed.unwrap_err().code(), codes::ACCOUNT_LOGIN);
+    let unknown = svc.guarded(|| svc.pairing("pp-1").map(|_| ()));
+    assert_eq!(unknown.unwrap_err().code(), codes::PAIR_REQUEST);
+    svc.shutdown();
+}

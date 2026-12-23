@@ -1,0 +1,84 @@
+package ai.trygoat.bridge.rpc
+
+import ai.trygoat.bridge.Rig
+import ai.trygoat.bridge.net.BridgeTransport
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.CoroutineScope
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+
+@OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+class BridgeSessionTest {
+    private val sent = ArrayList<JSONObject>()
+    private val link = object : BridgeTransport.Link {
+        override fun send(text: String) = sent.add(JSONObject(text))
+        override fun close() = Unit
+    }
+    private var answered = 0
+
+    private fun TestScope.session(rig: Rig) = BridgeSession(
+        CoroutineScope(backgroundScope.coroutineContext + UnconfinedTestDispatcher(testScheduler)),
+        link,
+        rig.dispatcher,
+        { 5 },
+    ) { answered++ }
+
+    private fun ids() = sent.map { it.optString("id") }
+
+    @Test
+    fun aPauseOvertakesRunningWork() = runTest {
+        val rig = Rig()
+        val session = session(rig)
+        // The screenshot waits for the overlay to disappear, and the pause arrives in that moment.
+        session.onText("""{"id":"shot","op":"screenshot","params":{}}""")
+        session.onText("""{"id":"next","op":"tap","params":{"x":5,"y":500}}""")
+        session.onText("""{"id":"pause","op":"control_state","params":{"action":"pause"}}""")
+        assertEquals(listOf("pause"), ids())
+        advanceTimeBy(1000)
+        assertEquals(listOf("pause", "shot", "next"), ids())
+        assertTrue(sent.drop(1).all { it.getJSONObject("error").getString("code") == "paused" })
+        assertTrue(rig.touches.isEmpty())
+        assertEquals("suppress false", rig.device.log.last())
+        assertEquals(1, answered)
+    }
+
+    @Test
+    fun aFullQueueSaysBusy() = runTest {
+        val session = session(Rig())
+        repeat(40) { session.onText("""{"id":"s$it","op":"screenshot"}""") }
+        val busy = sent.filter { it.getJSONObject("error").getString("code") == "busy" }
+        assertEquals(7, busy.size)
+        assertTrue(busy.all { it.getJSONObject("error").getBoolean("retryable") })
+    }
+
+    @Test
+    fun aClosedSessionStopsWaitingWork() = runTest {
+        val rig = Rig()
+        val session = session(rig)
+        session.onText("""{"id":"shot","op":"screenshot"}""")
+        session.onText("""{"id":"next","op":"tap","params":{"x":5,"y":500}}""")
+        session.close()
+        advanceTimeBy(1000)
+        assertTrue(rig.touches.isEmpty())
+        assertEquals("the overlay is back", "suppress false", rig.device.log.last())
+    }
+
+    @Test
+    fun badMessagesGetAnAnswer() = runTest {
+        val session = session(Rig())
+        session.onText("nonsense")
+        session.onText("""{"id":"r1"}""")
+        assertEquals(listOf("", "r1"), ids())
+        assertTrue(sent.all { it.getJSONObject("error").getString("code") == "invalid_request" })
+    }
+}
+

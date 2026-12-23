@@ -11,7 +11,10 @@ mod message_delivery;
 pub mod outbox;
 pub mod outbox_store;
 pub mod projections;
+pub mod rooms;
 pub mod roster;
+pub mod roster_layout;
+pub mod roster_view;
 pub mod store;
 mod store_ingest;
 pub mod types;
@@ -24,6 +27,8 @@ mod tests_frames;
 mod tests_message_delivery;
 #[cfg(test)]
 mod tests_outbox;
+#[cfg(test)]
+mod tests_roster_view;
 
 pub use approvals::parse_approvals_from_page_json;
 pub use frames::{
@@ -53,9 +58,21 @@ pub use projections::{
     normalize_raw_thread_id, parse_routines_from_json, project_bot_chat_tabs,
     routine_schedule_label, run_status_presentation,
 };
+pub use rooms::{
+    BOT_ROOM_DEFAULT_FACES, BOT_ROOM_MAX_FACES, BotMachineSummary, BotRoomBoard, BotRoomBot,
+    BotRoomFace, BotRoomMember, BotRoomProjection, BotRoomThread, BotRoomsInput, project_bot_rooms,
+};
 pub use roster::{
     ALL_ENVIRONMENTS_SCOPE, BOT_ROSTER_CACHE_MAX_SCOPES, BOT_ROSTER_CACHE_TTL_MS,
     normalize_scope_key, parse_bot_profile_value,
+};
+pub use roster_layout::{
+    BotActivity, BotRosterLayoutInput, BotRosterRow, BotRosterSections, BotRosterStyle,
+    change_phone_pins, layout_bot_roster,
+};
+pub use roster_view::{
+    BotOnScreenThread, BotPinChange, BotRoomsRequest, BotRoomsSnapshot, BotRosterView,
+    BotRosterViewRequest,
 };
 pub use store::BotSessionStore;
 pub use types::{
