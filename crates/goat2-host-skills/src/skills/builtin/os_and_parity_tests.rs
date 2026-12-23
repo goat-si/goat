@@ -456,7 +456,7 @@ fn phone_use_skill_is_registered_loadable_and_covers_safety_and_recipes() {
         "FLAG_SECURE",
         "taint_abort",
         "phone.fillSecret",
-        "@eN-sK",
+        "{ ref, snapshotId? }",
         "App Switcher",
         "Control Center",
         "Notification Center",
@@ -650,7 +650,7 @@ fn single_source_of_truth_runtime_parity_across_skills_and_references() {
         );
     }
 
-    // All 13 phone refusal codes + uncatchable taint_abort in errors.md and phone.md.
+    // Main phone refusal codes + uncatchable taint_abort; phone_contract_tests.rs checks every code.
     for (label, text) in [
         ("references/errors.md", SCREEN_ERRORS_REFERENCE_MD),
         ("references/phone.md", PHONE_USE_REFERENCE_MD),

@@ -833,6 +833,10 @@ pub fn materialize_capability_delta_in_scope(
 }
 
 #[cfg(test)]
+#[path = "builtin/phone_contract_tests.rs"]
+mod phone_contract_tests;
+
+#[cfg(test)]
 mod skill_claim_tests;
 #[cfg(test)]
 mod tests;
