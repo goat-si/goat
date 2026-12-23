@@ -223,6 +223,9 @@ final class Build27InboxAnswersTests: XCTestCase {
         }
         XCTAssertEqual(host.answers().count, 0)
         XCTAssertNotNil(model.itemErrors[listed.id])
+        model.stageApproval(item: card, action: .approve, queue: [card], client: host.client, shown: shown(listed, host, model))
+        XCTAssertNil(model.itemErrors[listed.id], "the tap was accepted")
+        model.undoStaged(itemID: listed.id)
         let sent = await model.respondApprovalNow(item: card, action: .approve, client: host.client, shown: shown(listed, host, model))
         XCTAssertTrue(sent)
         _ = try assertSent(host, "a2", "accept")
@@ -268,6 +271,20 @@ final class Build27InboxAnswersTests: XCTestCase {
         let again = await open(listed, host, model)
         XCTAssertTrue(again.canOperate)
         XCTAssertEqual(shown(listed, host, model), "a1")
+    }
+
+    /// The Decisions screen releases its model from a plain main queue turn. An isolated deinit aborts there on iOS 26.0.
+    func testAModelThatHeardRefusalsCanBeReleasedOutsideATask() throws {
+        let released = expectation(description: "released")
+        DispatchQueue.main.async {
+            let model = InboxViewModel()
+            model.refusals = InboxRefusalObserver { [weak model] in model?.noteRefusedAnswers($0) }
+            DispatchQueue.main.async { released.fulfill() }
+        }
+        wait(for: [released], timeout: 10)
+        let source = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("Sources/Features/Inbox/InboxViewModel+Requests.swift"), encoding: .utf8)
+        XCTAssertFalse(source.contains("isolated deinit {"), "macOS does not abort, so the source is read too")
     }
 
     // MARK: I1, I5: permission and state

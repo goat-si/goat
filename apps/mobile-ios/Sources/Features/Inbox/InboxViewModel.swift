@@ -267,6 +267,7 @@ public final class InboxViewModel {
         guard item.canOperate && !item.isPaused && item.approval?.isLive != false else { return }
         // The answer goes to the request on screen now, whatever the item id names when the undo time ends.
         guard let answerID = answerID(for: item, shown: shown) else { return }
+        itemErrors[item.id] = nil
         #if os(iOS)
         UINotificationFeedbackGenerator().notificationOccurred(.success)
         #endif

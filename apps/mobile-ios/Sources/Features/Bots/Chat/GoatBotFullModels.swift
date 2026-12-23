@@ -495,7 +495,7 @@ public struct GoatBotChatSnapshot: Sendable, Equatable {
     public let activityPlacement: GoatBotActivityPlacement
     /// The run has given its answer, so the text the agent still writes is not shown.
     public let hidesLiveReply: Bool
-    /// What workers reported on this page and no line of it repeats.
+    /// What workers reported up to the end of this page.
     public let workReports: [GoatBotWorkReport]
 
     public init(

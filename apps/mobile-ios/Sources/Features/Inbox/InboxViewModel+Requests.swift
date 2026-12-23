@@ -175,9 +175,10 @@ enum InboxOutboxEntryID {
 }
 
 /// Hears about answers a computer refused after the outbox had taken them.
-@MainActor
-final class InboxRefusalObserver {
-    private var token: (any NSObjectProtocol)?
+///
+/// The deinit is a plain one: a screen releases its model outside a task, and an isolated deinit aborts there on iOS 26.0.
+final class InboxRefusalObserver: @unchecked Sendable {
+    private let token: any NSObjectProtocol
 
     init(_ onRefusal: @escaping @MainActor ([RefusedOfflineApproval]) -> Void) {
         token = NotificationCenter.default.addObserver(forName: .goatOfflineApprovalRefused, object: nil, queue: .main) { note in
@@ -186,5 +187,5 @@ final class InboxRefusalObserver {
         }
     }
 
-    isolated deinit { if let token { NotificationCenter.default.removeObserver(token) } }
+    deinit { NotificationCenter.default.removeObserver(token) }
 }

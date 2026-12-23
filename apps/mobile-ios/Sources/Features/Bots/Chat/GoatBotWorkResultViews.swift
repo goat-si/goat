@@ -172,12 +172,17 @@ extension GoatBotFullViewModel {
         if !isActivityLineOpen(key) { toggleActivityLine(key) }
     }
 
-    /// A group is open under any of its rows, because an older page can put a new row first.
-    func isWorkGroupOpen(_ rows: [GoatBotChatRow]) -> Bool { rows.contains { isActivityLineOpen(GoatBotWorkResultsView.groupKey($0.id)) } }
+    /// A group is open under any of its rows, because an older page can put a new row first. It is also open while a report in it
+    /// is, so the next result does not close what the person reads.
+    func isWorkGroupOpen(_ rows: [GoatBotChatRow]) -> Bool { !openWorkKeys(rows).isEmpty }
 
     func toggleWorkGroup(_ rows: [GoatBotChatRow]) {
-        let open = rows.map { GoatBotWorkResultsView.groupKey($0.id) }.filter(isActivityLineOpen)
+        let open = openWorkKeys(rows)
         for key in open.isEmpty ? rows.prefix(1).map({ GoatBotWorkResultsView.groupKey($0.id) }) : open { toggleActivityLine(key) }
+    }
+
+    private func openWorkKeys(_ rows: [GoatBotChatRow]) -> [String] {
+        rows.flatMap { [GoatBotWorkResultsView.groupKey($0.id), GoatBotWorkResultsView.disclosureKey($0.id)] }.filter(isActivityLineOpen)
     }
 }
 

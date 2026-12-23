@@ -590,7 +590,7 @@ enum GoatBotPageProjection {
             liveStatus: derivedLiveStatus, turnRunning: turnRunning,
             hasMoreHistory: hasMoreHistory, oldestSeq: oldestSeq,
             activeWork: activeWork, activityPlacement: activityPlacement, personRequests: personRequests.open,
-            hidesLiveReply: isRunAnswered(activeRunID), workReports: workResults.openReports
+            hidesLiveReply: isRunAnswered(activeRunID), workReports: workResults.knownReports
         )
     }
 }
