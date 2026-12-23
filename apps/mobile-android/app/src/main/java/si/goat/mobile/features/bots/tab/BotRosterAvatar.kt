@@ -37,6 +37,7 @@ import si.goat.mobile.features.bots.BotRosterEntry
 import si.goat.mobile.features.bots.GoatBotRosterClient
 import si.goat.mobile.features.bots.botAvatarChoice
 import si.goat.mobile.features.bots.botAvatarColor
+import si.goat.mobile.features.bots.readableBotAccent
 import si.goat.mobile.features.media.studio.CachedDecodedMedia
 import si.goat.mobile.features.media.studio.UnifiedMediaCache
 import si.goat.mobile.features.media.studio.botAvatarBitmapCacheKey
@@ -191,7 +192,7 @@ internal fun BotRosterAvatar(
 
     // Graceful bot shape / initial fallback (never permanent "!" latch).
     val colors = GoatTheme.colors
-    val accent = botAvatarColor(bot)?.let { Color(it) }
+    val accent = botAvatarColor(bot)?.let { readableBotAccent(Color(it), colors) }
     when (val avatar = botAvatarChoice(bot)) {
         is BotAvatarChoice.Shape -> BotAvatar(
             botAvatarArt(avatar.value, accent ?: colors.foreground, colors.screen, needsYou, working),
