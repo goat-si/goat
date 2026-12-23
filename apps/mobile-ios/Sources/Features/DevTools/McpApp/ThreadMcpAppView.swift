@@ -61,11 +61,13 @@ struct ThreadMcpAppView: View {
                 if let fullscreenRoute, navigator?.canOpen(fullscreenRoute.name) == true { header }
                 app.frame(height: runtime.height)
             }
-            .onChange(of: isRoutePresented) { _, presented in
+            .onChange(of: isRoutePresented, initial: true) { _, presented in
                 if presented {
                     runtime.routeOpened()
                 } else {
-                    Task { await runtime.returnFromFullscreen(isActive: pool.isActive(slotID: slotID)) }
+                    Task {
+                        await runtime.returnFromFullscreen(isActive: pool.isActive(slotID: slotID), isPresented: isRoutePresented)
+                    }
                 }
             }
         }

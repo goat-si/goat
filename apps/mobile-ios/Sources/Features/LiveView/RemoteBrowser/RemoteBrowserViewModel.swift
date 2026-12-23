@@ -66,6 +66,8 @@ public final class RemoteBrowserViewModel {
 
     var tabsLoaded = false
     var newTabRequested = false
+    /// Counts the times a person picked a tab or gave up a new one, so a tab the host selects is never taken for their choice.
+    @ObservationIgnored var tabChoices = 0
     /// The address this screen was opened for. It is opened once, by the first load that finishes.
     @ObservationIgnored var initialPage: String?
     /// A tab this phone opened that the host's tab list does not name yet (RemoteBrowserViewModel+Tabs.swift).
@@ -339,6 +341,7 @@ public final class RemoteBrowserViewModel {
     }
 
     public func selectTab(_ tabId: String) {
+        tabChoices += 1
         guard tabId != activeTabId else { return }
         changeActiveTab(to: tabId)
     }

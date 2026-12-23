@@ -209,6 +209,12 @@ public actor PreviewRemoteBrowserService: RemoteBrowserServiceProtocol {
         broadcastControl(tabId: tabId)
     }
 
+    /// The host reports tabs it had not listed yet.
+    public func hostListsTabs(_ listed: [RemoteBrowserTab]) {
+        tabs = listed
+        for continuation in tabSubscribers.values { continuation.yield(tabs) }
+    }
+
     /// The host closed a tab: the owners stream drops it and its frame stream reports windowGone.
     public func hostClosedTab(_ tabId: String) {
         tabs.removeAll { $0.id == tabId }

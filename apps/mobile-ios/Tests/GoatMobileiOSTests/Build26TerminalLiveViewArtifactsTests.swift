@@ -316,6 +316,35 @@ final class Build26TerminalLiveViewArtifactsTests: XCTestCase {
         }
     }
 
+    /// The host's list can arrive while the first page opens. The tab it selects by itself is nobody's choice.
+    func testTabsThatArriveLateDoNotHideTheOpenedPage() async throws {
+        let service = PreviewRemoteBrowserService(tabs: [])
+        await service.setPausesNavigation(true, openInNewTab: false)
+        let model = RemoteBrowserViewModel(service: service, threadId: "thread", initialPage: "http://localhost:3000/")
+        let loading = Task { await model.load() }
+        await waitUntilPolled("the host opens the page") { await service.pausedNavigationCount() == 1 }
+        await service.hostListsTabs(PreviewRemoteBrowserService.defaultTabs)
+        await waitUntilPolled("the late tabs") { model.activeTabId != nil }
+        await service.resumeNavigations()
+        await loading.value
+        let opened = await service.lastOpenedTabId()
+        XCTAssertEqual(model.activeTabId, opened)
+        model.teardown()
+    }
+
+    func testAPageAskedForWhileOfflineOpensOnceConnected() async throws {
+        let service = PreviewRemoteBrowserService()
+        await service.pushSessionState(.disconnected)
+        let model = RemoteBrowserViewModel(service: service, threadId: "thread", initialPage: "http://localhost:3000/")
+        await model.load()
+        await waitUntilPolled("offline") { model.loadState == .live }
+        await model.openInitialPage()
+        XCTAssertNotNil(model.initialPage, "it waits for the connection")
+        await service.pushSessionState(.connected(generation: 2))
+        await waitUntilPolled("the page") { await service.navigations().count == 1 }
+        model.teardown()
+    }
+
     func testANewTabThatClosedUnseenIsNotKept() async throws {
         let (model, _) = try await Self.browser()
         let listed = model.tabs

@@ -24,6 +24,7 @@ extension RemoteBrowserViewModel {
 
     public func cancelNewTab() {
         guard newTabRequested else { return }
+        tabChoices += 1
         newTabRequested = false
         addressDraft = ""
         addressError = nil
@@ -52,17 +53,16 @@ extension RemoteBrowserViewModel {
         errorMessage = nil
         navigationGeneration += 1
         let generation = navigationGeneration
-        let shown = activeTabId
-        let requested = newTabRequested
+        let choices = tabChoices
         isNavigating = true
         log("open tab \(RemoteBrowserRedactor.redactURL(url))")
         do {
             let state = try await service.openTab(threadId: threadId, url: url)
             guard generation == navigationGeneration else { return }
             isNavigating = false
-            // A person who moved to another tab in the meantime stays there. The new tab is in the list. A reconnect or a trip to
-            // the background is not a choice.
-            guard loadState != .idle, newTabRequested == requested, shown == nil || activeTabId == shown else { return }
+            // A person who moved to another tab in the meantime stays there. The new tab is in the list. A reconnect, a trip to the
+            // background or a tab list that arrives late is not a choice.
+            guard loadState != .idle, choices == tabChoices else { return }
             newTabRequested = false
             addressDraft = ""
             if let opened = state?.tabId { follow(openedTab: opened) }
@@ -77,7 +77,8 @@ extension RemoteBrowserViewModel {
 
     /// Opens the address the screen was opened for. Where this phone may not open pages, the screen says so.
     func openInitialPage() async {
-        guard loadState == .live, let page = initialPage else { return }
+        // Offline it waits. The load after the reconnect opens it.
+        guard loadState == .live, tabsLoaded, unavailableReason != .disconnected, let page = initialPage else { return }
         initialPage = nil
         guard canOpenPage else {
             errorMessage = RemoteBrowserL10n.string(.openFailed)

@@ -142,6 +142,14 @@ final class Build26McpAppFullscreenTests: XCTestCase {
         XCTAssertNotNil(runtime.coordinator)
     }
 
+    func testARouteOpenedAgainWhileTheFeedWaitsKeepsTheFeedEmpty() async throws {
+        let runtime = try await runtime(Screen())
+        runtime.routeOpened()
+        await runtime.returnFromFullscreen(isActive: true, isPresented: true)
+        XCTAssertTrue(runtime.isShownFullscreen)
+        XCTAssertNil(runtime.coordinator)
+    }
+
     func testTheFullScreenAppCanGoBack() async throws {
         let screen = Screen()
         let runtime = try await runtime(screen, mode: .fullscreen)

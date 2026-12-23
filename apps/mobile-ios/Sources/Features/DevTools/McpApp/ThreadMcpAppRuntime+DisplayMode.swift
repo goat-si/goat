@@ -85,9 +85,11 @@ extension ThreadMcpAppRuntime {
     }
 
     /// The route closed, so the feed shows the app again, once the copy that was there has saved its work.
-    func returnFromFullscreen(isActive: @autoclosure () -> Bool) async {
+    /// A link can open the route again in the meantime.
+    func returnFromFullscreen(isActive: @autoclosure () -> Bool, isPresented: @autoclosure () -> Bool = false) async {
         guard isShownFullscreen else { return }
         if let copy = Self.fullscreenCopy, copy.reference == reference { await copy.leave() }
+        guard !isPresented() else { return }
         isShownFullscreen = false
         if isActive() { await start() }
     }
