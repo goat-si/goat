@@ -228,6 +228,12 @@ describe("ProactiveBotCard", () => {
     expect(saved().mutedChannels).toEqual([]);
     expect(host.querySelector("[data-proactive-channel-undo]")?.textContent).toContain("#releases removed.");
     expect(document.activeElement).toBe(buttonByText(host, "Undo"));
+    // Once: a later save on the card does not send the next Enter to Undo.
+    const field = host.querySelector<HTMLInputElement>('[data-proactive-channel-input="slack"]')!;
+    act(() => field.focus());
+    await add("discord", "223456789012345678");
+    expect(buttonByText(host, "Undo")).not.toBeNull();
+    expect(document.activeElement).not.toBe(buttonByText(host, "Undo"));
     await click("Undo");
     expect(new Set(saved().sources.slackChannelIds)).toEqual(new Set(muted.sources.slackChannelIds));
     expect(saved().sources.channels).toContainEqual(details);

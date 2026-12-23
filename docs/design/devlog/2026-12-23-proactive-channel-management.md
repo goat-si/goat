@@ -107,6 +107,11 @@ Decisions marked (A1) changed after audit round 1.
   tight rate limit was never read and kept the others waiting (D7). All P2 fixed (D3, D7, D11, D12), and P3 in D6, D10, D12 and the
   Settings list.
 
+- **Round 4** (same reviewer, on the fixes at `5ad2266c88`): GO-WITH-FIXES, 0 P0, 1 P1. Fixed: a move to a machine that never read
+  Slack and back turned Slack off, because "off by default" looked like "turned off". Turning a platform off is now stored on
+  its own (`slack:` or `discord:` in `removedChannels[]`). The P2 are fixed too: a reply from a run that a report also joined, focus
+  that kept jumping to Undo, and a backlog that never ends (given up after three days).
+
 ## Four-layer wiring
 
 | Layer | Files | What | Proof |
@@ -165,6 +170,8 @@ Filled in while the work runs.
 ## Open Gaps
 
 - Draft replies through one-click Slack workspaces and the connected Discord bot (D9).
+- When Slack lets one page of 15 messages a minute through, several busy channels are more than the checks can read. Reading then
+  restarts a day back after three days, and the briefing names those channels as incomplete.
 - Native mobile settings show ids only.
 - Clients save the whole settings object. A phone with an old copy can undo a newer channel change, and the host then keeps
   that as the person's removal or re-add. It shows in the activity log. A revision check on settings writes would fix it for

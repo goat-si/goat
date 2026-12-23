@@ -1,4 +1,4 @@
-use goat2_contracts::{ProactiveBotSettings, ProactiveLevel, RunId, ThreadId};
+use goat2_contracts::{LogEvent, ProactiveBotSettings, ProactiveLevel, RunId, ThreadId};
 use serde_json::{Value, json};
 
 use super::super::engine_tests::{Bench, bench};

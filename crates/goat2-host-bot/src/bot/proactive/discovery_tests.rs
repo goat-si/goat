@@ -10,6 +10,8 @@ use super::super::engine::now_ms;
 use super::super::engine_tests::{Bench, bench};
 use super::*;
 
+type Change = fn(&mut ProactiveBotSettings);
+
 const TEAM: &str = "team-a";
 
 /// A Slack workspace with work channels, a social one, a private one and more than fit.
@@ -134,7 +136,7 @@ async fn first_channels_wait_for_a_person_who_chose_or_cannot_be_told() {
     let b = bench("codex").await;
     workspace(&b);
     let store = b.store();
-    let quiet: [(&str, fn(&mut ProactiveBotSettings)); 7] = [
+    let quiet: [(&str, Change); 7] = [
         ("off", |s| s.enabled = false),
         ("level off", |s| s.proactivity_level = ProactiveLevel::Off),
         ("cards only", |s| {
@@ -226,7 +228,7 @@ async fn first_channels_survive_a_stop_between_any_two_steps() {
     listed(&b, &["C0A", "C0E"]);
     assert_eq!(untold(&b.store()), ["slack:C0A", "slack:C0E"]);
     finish_open(&b.host, &b.store(), 2).await.unwrap();
-    assert_eq!(said(&b), [open.text.clone()]);
+    assert_eq!(said(&b), std::slice::from_ref(&open.text));
     assert!(untold(&b.store()).is_empty());
 
     // Stopped after the message: not said again.
@@ -265,6 +267,7 @@ async fn first_channels_left_open_wait_while_only_cards_are_wanted() {
     assert!(said(&b).is_empty());
     b.settings(|s| {
         s.enabled = true;
+        s.sources.slack_channel_ids.push("C0D".into());
         s.sources.threads_enabled = false;
         s.sources.github_enabled = false;
     });
@@ -274,8 +277,16 @@ async fn first_channels_left_open_wait_while_only_cards_are_wanted() {
         now_ms(),
     )
     .await;
-    let read = |fake: &FakePlatforms| fake.asked().iter().any(|a| a.starts_with("read"));
-    assert!(!read(&fake), "not read before it was said");
+    let read: Vec<_> = fake
+        .asked()
+        .into_iter()
+        .filter(|a| a.starts_with("read"))
+        .collect();
+    assert_eq!(
+        read,
+        ["read Slack team-a C0D"],
+        "the others were not told yet"
+    );
 
     b.settings(|s| {
         s.enabled = false;

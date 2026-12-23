@@ -5,10 +5,12 @@ use async_trait::async_trait;
 use super::*;
 
 type Answer = Result<Value, SlackTransportError>;
+type Answers = Vec<(&'static str, fn() -> Answer)>;
+type Case<T, E> = (fn() -> Answer, Result<T, E>);
 
 /// A Slack connection that answers each method the same way and keeps what it was asked.
 struct Slack {
-    answers: Vec<(&'static str, fn() -> Answer)>,
+    answers: Answers,
     asked: Mutex<Vec<(String, Value)>>,
 }
 
@@ -21,7 +23,7 @@ impl SlackToolIo for Slack {
     }
 }
 
-fn slack(answers: Vec<(&'static str, fn() -> Answer)>) -> Slack {
+fn slack(answers: Answers) -> Slack {
     Slack {
         answers,
         asked: Mutex::default(),
@@ -63,7 +65,7 @@ async fn slack_find_says_what_a_channel_is_or_why_not() {
             public,
         })
     };
-    let cases: Vec<(fn() -> Answer, Result<WatchChannel, WatchError>)> = vec![
+    let cases: Vec<Case<WatchChannel, WatchError>> = vec![
         (|| info(json!({})), eng(true)),
         (|| info(json!({ "isPrivate": true })), eng(false)),
         // Not saying whether it is private is not the same as public.
@@ -104,7 +106,7 @@ async fn slack_find_says_what_a_channel_is_or_why_not() {
 
 #[tokio::test(start_paused = true)]
 async fn slack_read_check_refuses_only_on_a_definite_answer() {
-    let cases: [(fn() -> Answer, Result<ReadCheck, WatchError>); 5] = [
+    let cases: [Case<ReadCheck, WatchError>; 5] = [
         (|| Ok(json!({ "messages": [] })), Ok(ReadCheck::Confirmed)),
         (
             || {
@@ -174,4 +176,33 @@ async fn slack_joined_channels_are_public_and_inside_the_connections_list() {
     let asked = io.asked.lock().unwrap();
     assert_eq!(asked[0].1["joinedOnly"], true);
     assert_eq!(asked[0].1["types"], "public_channel");
+}
+
+#[tokio::test]
+async fn slack_page_tells_a_refusal_a_failure_and_a_limit_apart() {
+    let limited = || {
+        Err(SlackTransportError::RateLimited {
+            message: "slow down".into(),
+            retry_after_ms: Some(60_000),
+        })
+    };
+    let cases: [Case<Value, PageMiss>; 5] = [
+        (
+            || Ok(json!({ "messages": [] })),
+            Ok(json!({ "messages": [] })),
+        ),
+        (|| refused("not_in_channel"), Err(PageMiss::Refused)),
+        (|| refused("fatal_error"), Err(PageMiss::Failed)),
+        (limited, Err(PageMiss::Later)),
+        (
+            || Err(SlackTransportError::Timeout(LOOKUP_TIMEOUT)),
+            Err(PageMiss::Later),
+        ),
+    ];
+    for (n, (answer, expected)) in cases.into_iter().enumerate() {
+        let io = slack(vec![("slack/channel_history", answer)]);
+        let slack = watch(&io);
+        let page = slack.page(json!({ "channelId": "C0ENG" }), LOOKUP_TIMEOUT);
+        assert_eq!(page.await, expected, "case {n}");
+    }
 }

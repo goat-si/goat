@@ -1,6 +1,6 @@
 // The Slack or Discord channels the main bot reads for its proactive messages: one row each, with who added it, and the
 // four changes a person can make. Each change is the exact reverse of another, like in the chat with the bot.
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useState, type CSSProperties, type ReactNode } from "react";
 import type { ProactiveBotSettings, ProactiveSourcesSettings, ProactiveWatchedChannel } from "@goat2/contracts-rs";
 import { parseCsvTokens, type ProactiveSettingsChange } from "../../bot-home/proactiveClient.ts";
 import { HintTooltip } from "../../HintTooltip.tsx";
@@ -78,6 +78,11 @@ function setMuted(source: ChannelSource, id: string, muted: boolean): ProactiveS
   };
 }
 
+/** The button that was pressed is gone with its row, so keyboard focus goes on to Undo, once, when it appears. */
+function focusButton(row: HTMLElement | null) {
+  row?.querySelector("button")?.focus();
+}
+
 export function ProactiveChannelList({ source, settings, disabled, inputStyle, onChange }: {
   readonly source: ChannelSource;
   readonly settings: ProactiveBotSettings;
@@ -91,17 +96,11 @@ export function ProactiveChannelList({ source, settings, disabled, inputStyle, o
   const [draft, setDraft] = useState("");
   const [removed, setRemoved] = useState<Removed | null>(null);
   const ids = listOf(settings.sources, source);
-  const undoRow = useRef<HTMLDivElement>(null);
   // Undo belongs to this one removal. Once the channel is listed again, from anywhere, it is over: a later
   // removal in the chat must not bring this one's details back.
   const back = removed !== null && ids.includes(removed.id);
   if (back) setRemoved(null);
   const undo = back ? null : removed;
-  const undoId = undo?.id;
-  // The button that was pressed is gone with its row. Keyboard focus goes on to Undo.
-  useEffect(() => {
-    if (undoId !== undefined && !disabled) undoRow.current?.querySelector("button")?.focus();
-  }, [undoId, disabled]);
   const added = parseCsvTokens(draft);
 
   const submit = async () => {
@@ -163,7 +162,7 @@ export function ProactiveChannelList({ source, settings, disabled, inputStyle, o
       )}
 
       {undo ? (
-        <div ref={undoRow} role="status" data-proactive-channel-undo="" style={{ alignItems: "center", color: "var(--fg-muted)", display: "flex", fontSize: 12, gap: 8, lineHeight: "17px" }}>
+        <div key={undo.id} ref={focusButton} role="status" data-proactive-channel-undo="" style={{ alignItems: "center", color: "var(--fg-muted)", display: "flex", fontSize: 12, gap: 8, lineHeight: "17px" }}>
           <span>{tr("settings.bot.proactive.channels.removed", { name: undo.label })}</span>
           <Button disabled={disabled} onClick={() => void onChange(putBack(source, undo))}>
             {tr("settings.bot.proactive.channels.undo")}

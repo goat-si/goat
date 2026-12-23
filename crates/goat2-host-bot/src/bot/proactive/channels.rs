@@ -532,9 +532,9 @@ pub(super) fn label(
 }
 
 /// What Korean writes right after a name ("#공지도 봐줘").
-const PARTICLES: [&str; 20] = [
+const PARTICLES: [&str; 26] = [
     "은", "는", "이", "가", "을", "를", "도", "만", "에", "의", "로", "으로", "랑", "이랑", "과",
-    "와", "에서", "부터", "까지", "채널",
+    "와", "에서", "부터", "까지", "채널", "요", "이요", "이나", "하고", "한테", "처럼",
 ];
 
 /// Whether `text` names the channel: its id, `#name`, or a whole name of several words such as
@@ -550,7 +550,8 @@ pub(super) fn names_channel(text: &str, name: &str, id: &str) -> bool {
             None => true,
             Some(c) if c.is_ascii() => false,
             Some(_) if needle.is_ascii() => true,
-            Some(_) => PARTICLES.contains(&more.as_str()),
+            // Japanese writes on without a space ("#開発も見て").
+            Some(c) => "もをはがにでと".contains(c) || PARTICLES.contains(&more.as_str()),
         }
     };
     let found = |needle: &str, marked: bool| {

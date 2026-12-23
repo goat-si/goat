@@ -104,7 +104,7 @@
           "type": "boolean"
         },
         "removedChannels": {
-          "description": "Channels that left the lists (`slack:<id>`, `discord:<id>`). The bot does not bring them back\non its own.",
+          "description": "Channels that left the lists (`slack:<id>`, `discord:<id>`), and a whole platform that was turned\noff (`slack:`, `discord:`). The bot does not bring them back on its own.",
           "items": {
             "type": "string"
           },

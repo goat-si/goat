@@ -61,6 +61,8 @@ pub enum ReadCheck {
 pub enum PageMiss {
     /// The platform said no: not a member, archived, a missing permission. Asking again soon does not help.
     Refused,
+    /// Slack answered with an error that says nothing about the other channels.
+    Failed,
     /// Rate limited, too slow or not connected. Another channel of the connection fares no better now.
     Later,
 }
@@ -101,9 +103,10 @@ impl SlackWatch<'_> {
     pub async fn page(&self, params: Value, timeout: Duration) -> Result<Value, PageMiss> {
         self.request("slack/channel_history", params, timeout)
             .await
-            .map_err(|error| match slack_refusal(&error) {
-                Some(_) => PageMiss::Refused,
-                None => PageMiss::Later,
+            .map_err(|error| match (slack_refusal(&error), error.slack_error()) {
+                (Some(_), _) => PageMiss::Refused,
+                (None, Some(_)) => PageMiss::Failed,
+                (None, None) => PageMiss::Later,
             })
     }
 

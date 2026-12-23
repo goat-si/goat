@@ -35,8 +35,8 @@ discordChannelIds: Array<string>,
  */
 channels?: Array<ProactiveWatchedChannel>,
 /**
- * Channels that left the lists (`slack:<id>`, `discord:<id>`). The bot does not bring them back
- * on its own.
+ * Channels that left the lists (`slack:<id>`, `discord:<id>`), and a whole platform that was turned
+ * off (`slack:`, `discord:`). The bot does not bring them back on its own.
  */
 removedChannels?: Array<string>,
 /**

@@ -122,8 +122,8 @@ pub(crate) fn quieter_of(
             ProactiveSourceKind::Discord => sources.discord_channel_ids.retain(|id| !gone(id)),
             _ => sources.slack_channel_ids.retain(|id| !gone(id)),
         }
-        // Off after a choice is "stop reading Slack". Off without one is only the default.
-        if moved.sources.channels_chosen.contains(&source) && !moved.sources.is_on(source) {
+        // "Stop reading Slack" holds here too. Off by default on a machine that never read it does not.
+        if moved.sources.turned_off(source) {
             match source {
                 ProactiveSourceKind::Discord => sources.discord_enabled = false,
                 _ => sources.slack_enabled = false,
@@ -286,10 +286,29 @@ mod tests {
         };
         // "Stop reading Slack" on the other machine. Discord was never touched there.
         let mut moved = ProactiveBotSettings::default();
-        moved.sources.channels_chosen = vec![ProactiveSourceKind::Slack];
+        moved.sources.note_turned_off(ProactiveSourceKind::Slack);
         let after = quieter_of(&reads, &moved);
         assert!(!after.sources.slack_enabled && after.sources.discord_enabled);
         assert_eq!(after.sources.slack_channel_ids, ["C1"]);
+        // It holds on the way back as well.
+        assert!(!quieter_of(&reads, &after).sources.slack_enabled);
+    }
+
+    #[test]
+    fn proactive_move_there_and_back_keeps_reading() {
+        let home = ProactiveBotSettings {
+            sources: ProactiveSourcesSettings {
+                slack_enabled: true,
+                slack_channel_ids: vec!["C1".into()],
+                channels_chosen: vec![ProactiveSourceKind::Slack],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        // The other machine never read Slack: its switch is off because that is the default.
+        let away = quieter_of(&ProactiveBotSettings::default(), &home);
+        assert_eq!(away.sources.channels_chosen, [ProactiveSourceKind::Slack]);
+        assert_eq!(quieter_of(&home, &away), home);
     }
 
     #[test]

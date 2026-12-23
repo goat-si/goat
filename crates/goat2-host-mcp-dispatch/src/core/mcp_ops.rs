@@ -1568,7 +1568,7 @@ impl McpHost for McpSurface {
                 Err(e) => return *e,
             };
             match begin(self, caller, args) {
-                Begun::Done(result) => return result,
+                Begun::Done(result) => return *result,
                 Begun::Go(request) => request,
             }
         };

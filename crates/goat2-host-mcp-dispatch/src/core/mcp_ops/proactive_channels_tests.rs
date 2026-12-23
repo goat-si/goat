@@ -34,7 +34,7 @@ async fn stop_does_not_wait_for_a_channel_lookup_and_nothing_is_saved_after_it()
 
     fake.hold(true);
     let (asking, me) = (host.clone(), caller.clone());
-    let adding = tokio::spawn(async move { asking.bot_proactive_update(&me, call()).await });
+    let adding = tokio::spawn(async move { asking.mcp().bot_proactive_update(&me, call()).await });
     tokio::time::timeout(Duration::from_secs(10), async {
         while fake.asked().is_empty() {
             tokio::task::yield_now().await;
@@ -55,7 +55,7 @@ async fn stop_does_not_wait_for_a_channel_lookup_and_nothing_is_saved_after_it()
     // The same call in a run that is still active.
     person_says(&host, &chat, "two", "watch eng").await;
     let caller = wait_for_active_caller(&host, &chat, ThreadKind::Bot).await;
-    let result = host.bot_proactive_update(&caller, call()).await;
+    let result = host.mcp().bot_proactive_update(&caller, call()).await;
     assert!(result.is_ok(), "{result:?}");
     assert_eq!(
         host.settings_store()

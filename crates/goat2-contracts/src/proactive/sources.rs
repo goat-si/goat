@@ -98,8 +98,8 @@ pub struct ProactiveSourcesSettings {
     #[ts(optional, as = "Option<Vec<ProactiveWatchedChannel>>")]
     #[schemars(length(max = 100))]
     pub channels: Vec<ProactiveWatchedChannel>,
-    /// Channels that left the lists (`slack:<id>`, `discord:<id>`). The bot does not bring them back
-    /// on its own.
+    /// Channels that left the lists (`slack:<id>`, `discord:<id>`), and a whole platform that was turned
+    /// off (`slack:`, `discord:`). The bot does not bring them back on its own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(optional, as = "Option<Vec<String>>")]
     #[schemars(length(max = 200))]
@@ -141,6 +141,20 @@ impl ProactiveSourcesSettings {
             ProactiveSourceKind::Slack => self.slack_enabled,
             ProactiveSourceKind::Discord => self.discord_enabled,
         }
+    }
+
+    /// Whether the source is off because someone turned it off. Off is also the default, so the switch
+    /// alone does not say that.
+    pub fn turned_off(&self, source: ProactiveSourceKind) -> bool {
+        !self.is_on(source)
+            && source
+                .channel_key("")
+                .is_some_and(|key| self.removed_channels.contains(&key))
+    }
+
+    /// Remembers that someone turned the source off. Forgotten once it is on ([Self::settle_channels]).
+    pub fn note_turned_off(&mut self, source: ProactiveSourceKind) {
+        self.removed_channels.extend(source.channel_key(""));
     }
 
     /// The listed channels of a source; empty for one without channels.
@@ -189,10 +203,19 @@ impl ProactiveSourcesSettings {
                     .filter_map(|id| source.channel_key(id))
             })
             .collect();
+        let on: Vec<String> = ProactiveSourceKind::CHANNEL_SOURCES
+            .iter()
+            .filter(|source| self.is_on(**source))
+            .filter_map(|source| source.channel_key(""))
+            .collect();
         let mut removed: Vec<String> = Vec::new();
         for key in std::mem::take(&mut self.removed_channels) {
             let key = key.trim().to_owned();
-            if !key.is_empty() && !listed.contains(&key) && !removed.contains(&key) {
+            if !key.is_empty()
+                && !listed.contains(&key)
+                && !on.contains(&key)
+                && !removed.contains(&key)
+            {
                 removed.push(key);
             }
         }
@@ -317,11 +340,20 @@ mod tests {
         on.sources.discord_enabled = true;
         let turned_on = on.clone().following(&off);
         assert!(turned_on.sources.channels_chosen.is_empty());
+        let off_by_default = off.clone();
         let turned_off = off.following(&on);
         assert_eq!(
             turned_off.sources.channels_chosen,
             [ProactiveSourceKind::Discord]
         );
+        // Off by a decision is not the same as off by default, until it is turned on again.
+        let discord = ProactiveSourceKind::Discord;
+        assert!(turned_off.sources.turned_off(discord));
+        assert!(!off_by_default.sources.turned_off(discord));
+        let mut again = turned_off.clone();
+        again.sources.discord_enabled = true;
+        let again = again.following(&turned_off);
+        assert!(again.sources.removed_channels.is_empty());
     }
 
     #[test]

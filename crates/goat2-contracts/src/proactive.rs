@@ -209,8 +209,12 @@ impl ProactiveBotSettings {
                 .channel_ids(source)
                 .iter()
                 .any(|id| !was.lists(source, id));
-            if came || !gone.is_empty() || (was.is_on(source) && !next.sources.is_on(source)) {
+            let stopped = was.is_on(source) && !next.sources.is_on(source);
+            if came || !gone.is_empty() || stopped {
                 chosen.push(source);
+            }
+            if stopped {
+                removed.extend(source.channel_key(""));
             }
             // Removed again counts as the newest removal.
             removed.retain(|key| !gone.contains(key));

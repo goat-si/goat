@@ -290,17 +290,27 @@ async fn channel_private_or_removed_needs_the_persons_word() {
 
     // A reply to a worker's report repeats what the report says.
     let report = json!({ "text": "#deal-room looks busy", "from": { "kind": "child", "threadId": "thr_w" } });
-    let woken = run(&b, &b.chat, "report", &[report]);
-    say(
-        &b,
-        "session",
-        Some(&woken),
-        "The report says #deal-room looks busy.",
-    );
-    finish(&b, &woken);
-    let me = run(&b, &b.chat, "after_report", &[asks("ok, thanks")]);
-    assert_eq!(why(&b, &me, secret.clone()).await, refused);
-    finish(&b, &me);
+    // Also when the person's own message is in the same run, on either side of it.
+    for (n, inputs) in [
+        vec![report.clone()],
+        vec![report.clone(), asks("how is it going?")],
+        vec![asks("how is it going?"), report],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let woken = run(&b, &b.chat, &format!("report_{n}"), &inputs);
+        say(
+            &b,
+            "session",
+            Some(&woken),
+            "The report says #deal-room looks busy.",
+        );
+        finish(&b, &woken);
+        let me = run(&b, &b.chat, &format!("after_{n}"), &[asks("ok, thanks")]);
+        assert_eq!(why(&b, &me, secret.clone()).await, refused, "{n}");
+        finish(&b, &me);
+    }
 
     // Yes to the bot's question.
     say(
@@ -700,6 +710,62 @@ async fn channel_reading_survives_a_slack_that_lets_one_page_through() {
     b.host.shutdown().await;
 }
 
+/// Deeper than one check reads, then cut short, then more than one check handles, starting from a row of
+/// the version before: every message is told once.
+#[tokio::test]
+async fn channel_reading_mixes_deep_short_and_full_checks_without_loss() {
+    let (b, fake) = ready().await;
+    const TEXT: &str = "Can someone review this? The release is blocked.";
+    fake.change(|all| {
+        for c in all.iter_mut().filter(|c| c.id == "C0ENG") {
+            c.messages = vec![TEXT; 90];
+        }
+    });
+    b.settings(|s| {
+        s.enabled = false;
+        s.sources.slack_enabled = true;
+        s.sources.slack_channel_ids = vec!["C0ENG".into()];
+    });
+    let store = b.store();
+    let mut at = now_ms();
+    store
+        .upsert_watermark(&SourceWatermark {
+            source_kind: "slack_channel".into(),
+            source_id: "C0ENG".into(),
+            cursor: Some(format!("{}.000000", at / 1000 - 3_600)),
+            ..Default::default()
+        })
+        .unwrap();
+    let mut seen: Vec<String> = Vec::new();
+    // Five pages of 5: too deep. One of 5, then Slack stops. After that everything gets through.
+    for (size, pages) in [(5, 9), (5, 1), (30, 9), (30, 9), (30, 9), (30, 9), (30, 9)] {
+        fake.limit(size, pages);
+        let batch = harvest_sources(
+            &b.host,
+            &store,
+            &now(&b),
+            HarvestScope::AllEnabled,
+            false,
+            at,
+        )
+        .await;
+        seen.extend(batch.items.iter().map(|i| i.cause_key.clone()));
+        store
+            .commit_harvest_batch_atomic(
+                &batch.items,
+                &batch.drafts,
+                &batch.pending_watermarks,
+                DedupStatus::Active,
+                at,
+            )
+            .unwrap();
+        at += 10 * 60_000;
+    }
+    let once: std::collections::BTreeSet<_> = seen.iter().collect();
+    assert_eq!((seen.len(), once.len()), (90, 90));
+    b.host.shutdown().await;
+}
+
 /// A channel the bot was taken out of is left alone for a while and holds up no other.
 #[tokio::test]
 async fn channel_refused_by_the_platform_does_not_hold_up_others() {
@@ -929,6 +995,8 @@ fn channel_is_named_by_id_by_hash_or_as_a_whole_word() {
         ("deal-room도 봐줘", "deal-room"),
         ("#공지 봐줘", "공지"),
         ("#공지도 봐줘", "공지"),
+        ("#공지요", "공지"),
+        ("#開発も見て", "開発"),
         ("watch #design", "design"),
     ] {
         assert!(named(text, name), "{text}");
@@ -938,6 +1006,7 @@ fn channel_is_named_by_id_by_hash_or_as_a_whole_word() {
         ("Is the design ready?", "design"),
         ("디자인 어때?", "디자인"),
         ("#디자인팀 봐줘", "디자인"),
+        ("#開発部", "開発"),
         ("the eng team", "eng"),
         ("#eng-private", "eng"),
         ("#engineering", "eng"),

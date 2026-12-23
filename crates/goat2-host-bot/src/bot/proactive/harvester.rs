@@ -40,6 +40,8 @@ const MAX_ISSUES_PER_REPO: usize = 20;
 const MAX_OPEN_PRS_TO_WATCH: usize = 15;
 const MAX_MESSAGES_PER_CHANNEL: usize = 30;
 const MAX_SLACK_BACKLOG_PAGES: usize = 5;
+/// How far behind a channel's reading may fall while a backlog is worked off.
+const MAX_BEHIND_MS: i64 = 3 * 24 * 60 * 60 * 1000;
 /// How long a channel is left alone after the platform refused it.
 const REFUSED_WAIT_MS: i64 = 60 * 60 * 1000;
 
@@ -855,6 +857,27 @@ fn first_cursor(source: ProactiveSourceKind, now_ms: i64) -> String {
     }
 }
 
+/// A backlog that still is not worked off after [MAX_BEHIND_MS] is more than the platform lets through.
+/// Reading goes on a day back, so that briefings tell news. What was handled already is not read again.
+fn give_up_old_backlog(wm: &mut SourceWatermark, source: ProactiveSourceKind, now_ms: i64) {
+    let Some(bottom) = &wm.state_fingerprint else {
+        return;
+    };
+    let limit = format!("{}.000000", (now_ms - MAX_BEHIND_MS) / 1000);
+    if wm.cursor.as_ref().is_none_or(|cursor| *cursor >= limit) {
+        return;
+    }
+    let from = first_cursor(source, now_ms);
+    wm.cursor_tie_ids.clear();
+    if *bottom > from {
+        wm.cursor = Some(from);
+    } else {
+        // The gap is all older than that.
+        wm.cursor = wm.etag.take().max(Some(from));
+        wm.state_fingerprint = None;
+    }
+}
+
 /// The reading positions of the channels to read now, the one whose last turn is longest ago first. A
 /// platform that allows few reads a minute may not get to all of them in one check, and neither a busy
 /// channel nor one that fails may keep the others waiting.
@@ -888,6 +911,7 @@ fn due_channels(
                 wm.state_fingerprint = None;
                 wm.etag = None;
             }
+            give_up_old_backlog(&mut wm, source, now_ms);
             wm
         })
         .filter(|wm| wm.backoff_until_ms.is_none_or(|until| now_ms >= until))
@@ -1093,7 +1117,9 @@ async fn harvest_slack_passive(
                     PageMiss::Refused => (REFUSED_WAIT_MS, now_ms),
                     // Its turn comes before that of the channels read in this check, and after that
                     // of those that were not asked.
-                    PageMiss::Later => ((5_000i64 << failures.min(6)).min(300_000), now_ms - 1),
+                    PageMiss::Failed | PageMiss::Later => {
+                        ((5_000i64 << failures.min(6)).min(300_000), now_ms - 1)
+                    }
                 };
                 SourceWatermark {
                     consecutive_failures: failures,
@@ -1637,5 +1663,30 @@ mod tests {
                 "{kind} {summary:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_backlog_older_than_three_days_is_given_up() {
+        const DAY: i64 = 24 * 60 * 60 * 1000;
+        let now = 1_800_000_000_000;
+        let ts = |days: i64| format!("{}.000000", (now - days * DAY) / 1000);
+        let left = |cursor: i64, bottom: Option<i64>, top: Option<i64>| {
+            let mut wm = SourceWatermark {
+                cursor: Some(ts(cursor)),
+                state_fingerprint: bottom.map(ts),
+                etag: top.map(ts),
+                ..Default::default()
+            };
+            give_up_old_backlog(&mut wm, ProactiveSourceKind::Slack, now);
+            (wm.cursor.unwrap(), wm.state_fingerprint, wm.etag)
+        };
+        // No backlog, or a young one: a long weekend is still told.
+        assert_eq!(left(9, None, None), (ts(9), None, None));
+        assert_eq!(left(3, Some(2), None), (ts(3), Some(ts(2)), None));
+        // The gap is older than a day: on from what was handled, or from a day back.
+        assert_eq!(left(5, Some(2), Some(0)), (ts(0), None, None));
+        assert_eq!(left(5, Some(2), None), (ts(1), None, None));
+        // Part of the gap is from the last day: only that part is left.
+        assert_eq!(left(5, Some(0), None), (ts(1), Some(ts(0)), None));
     }
 }
