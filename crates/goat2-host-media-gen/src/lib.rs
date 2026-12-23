@@ -39,3 +39,7 @@ pub use circuit_breaker::{
 pub use error::MediaGenError;
 pub use providers::ProviderEndpoints;
 pub use service::{MediaExecutionContext, MediaGenService, validate_thread_id};
+
+// Linked so its isolation runs before the tests: the vault stays out of the system keyring.
+#[cfg(test)]
+use goat2_host_testkit as _;

@@ -734,7 +734,7 @@ impl McpOAuthBroker {
         account_id: Option<&str>,
         allow_legacy_fallback: bool,
     ) -> Result<String, McpOAuthErrorCode> {
-        let rec = self.usable_record_for_account(server, account_id, allow_legacy_fallback)?;
+        let mut rec = self.usable_record_for_account(server, account_id, allow_legacy_fallback)?;
         let storage_key = rec.storage_key();
         self.register_live_secret(&format!("oauth:{storage_key}:access"), &rec.access_token);
         if let Some(ref rt) = rec.refresh_token {
@@ -743,7 +743,7 @@ impl McpOAuthBroker {
         let unrefreshable_but_valid =
             rec.refresh_token.is_none() && rec.expires_at_ms.is_some_and(|at| at > now_ms());
         if !Self::expiring(&rec) || unrefreshable_but_valid {
-            return Ok(rec.access_token);
+            return Ok(std::mem::take(&mut rec.access_token));
         }
         self.refresh_for_account(server, account_id, allow_legacy_fallback, &rec.access_token)
             .await
@@ -767,11 +767,11 @@ impl McpOAuthBroker {
         let _flight = lock.lock().await;
         let mut rec = self.usable_record_for_account(server, account_id, allow_legacy_fallback)?;
         if rec.access_token != rejected && !Self::expiring(&rec) {
-            return Ok(rec.access_token);
+            return Ok(std::mem::take(&mut rec.access_token));
         }
         let Some(refresh_token) = rec.refresh_token.clone() else {
             if rec.access_token != rejected && rec.expires_at_ms.is_some_and(|at| at > now_ms()) {
-                return Ok(rec.access_token);
+                return Ok(std::mem::take(&mut rec.access_token));
             }
             self.mark_needs_sign_in(&mut rec);
             return Err(McpOAuthErrorCode::Refresh);
@@ -825,7 +825,7 @@ impl McpOAuthBroker {
         if self.retire_stale_locked(&lock_key).await? {
             return Err(McpOAuthErrorCode::Refresh);
         }
-        Ok(rec.access_token)
+        Ok(std::mem::take(&mut rec.access_token))
     }
 
     /// Refreshes `server`'s token after `rejected` was refused or expired.

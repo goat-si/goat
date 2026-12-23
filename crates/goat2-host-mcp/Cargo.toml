@@ -64,6 +64,8 @@ url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+# Keeps the tests' secret vault in memory, away from the system keyring.
+goat2-host-testkit.workspace = true
 goat2-engine-acp.workspace = true
 goat2-engine-claude.workspace = true
 goat2-engine-sdk.workspace = true

@@ -154,10 +154,21 @@ impl FileSecretStore {
     }
 }
 
+/// The file's bytes; `None` when it does not exist.
+#[cfg(not(unix))]
+pub(crate) fn read_value(path: &Path) -> Result<Option<Vec<u8>>, StoreError> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(StoreError::Read(e)),
+    }
+}
+
+/// The file's bytes; `None` when it does not exist.
 // The directory is trusted. Check the opened descriptor so the final component
 // cannot redirect a read and opening a FIFO cannot wait for a writer.
 #[cfg(unix)]
-fn read_value(path: &Path) -> Result<Option<Vec<u8>>, StoreError> {
+pub(crate) fn read_value(path: &Path) -> Result<Option<Vec<u8>>, StoreError> {
     use std::io::Read;
     use std::os::unix::fs::OpenOptionsExt;
 
@@ -186,15 +197,7 @@ impl SecretStore for FileSecretStore {
     }
 
     fn get(&self, name: &str) -> Result<Option<Vec<u8>>, StoreError> {
-        #[cfg(unix)]
-        return read_value(&self.path(name)?);
-
-        #[cfg(not(unix))]
-        match fs::read(self.path(name)?) {
-            Ok(bytes) => Ok(Some(bytes)),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(StoreError::Read(e)),
-        }
+        read_value(&self.path(name)?)
     }
 
     fn set(&self, name: &str, value: &[u8]) -> Result<(), StoreError> {
@@ -262,8 +265,17 @@ impl SecretStore for FileSecretStore {
         for entry in entries.flatten() {
             let name = entry.file_name();
             let Some(name) = name.to_str() else { continue };
-            // `<name>.bin.<uuid>.tmp` or `<name>.sealed.<uuid>.tmp` from atomic writes.
-            if !(name.ends_with(".tmp") && (name.contains(".bin.") || name.contains(".sealed."))) {
+            // `<name>.bin.<uuid>.tmp` and its like from atomic writes.
+            let ours = [
+                ".bin.",
+                ".sealed.",
+                ".vault.",
+                ".wrapped.",
+                "vault-state.json.",
+            ]
+            .iter()
+            .any(|part| name.contains(part));
+            if !(name.ends_with(".tmp") && ours) {
                 continue;
             }
             if is_stale(&entry, now_ms) && fs::remove_file(entry.path()).is_ok() {
@@ -297,6 +309,28 @@ pub fn write_exclusive(path: &Path, value: &[u8], sync: bool) -> io::Result<()> 
     file.write_all(value)?;
     if sync {
         file.sync_all()?;
+    }
+    Ok(())
+}
+
+/// Replaces `path` durably: an owner-only temporary file, synced and read back, renamed into
+/// place, then the folder synced. On an error the old file is still there.
+pub(crate) fn write_verified(path: &Path, value: &[u8]) -> io::Result<()> {
+    let temp = FileSecretStore::temp_path(path);
+    let written = write_exclusive(&temp, value, true).and_then(|()| {
+        if fs::read(&temp)? != value {
+            return Err(io::Error::other("the written file reads back differently"));
+        }
+        replace_file(&temp, path)
+    });
+    if let Err(err) = written {
+        let _ = fs::remove_file(&temp);
+        return Err(err);
+    }
+    // Windows cannot open a folder as a file, and NTFS journals the rename.
+    #[cfg(unix)]
+    if let Some(dir) = path.parent() {
+        fs::File::open(dir)?.sync_all()?;
     }
     Ok(())
 }

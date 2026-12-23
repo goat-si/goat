@@ -25,3 +25,7 @@ pub(crate) use goat2_host_engines::providers;
 pub(crate) use goat2_host_kit::{auth, http_guard, util};
 pub(crate) use goat2_host_ports::{api, bot, control, core};
 pub(crate) use goat2_host_screen::screen;
+
+// Linked so its isolation runs before the tests: the vault stays out of the system keyring.
+#[cfg(test)]
+use goat2_host_testkit as _;
