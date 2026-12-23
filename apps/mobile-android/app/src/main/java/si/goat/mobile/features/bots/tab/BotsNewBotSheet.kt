@@ -45,6 +45,7 @@ import si.goat.mobile.designsystem.components.GoatFaceChoice
 import si.goat.mobile.designsystem.components.GoatRosterTextInput
 import si.goat.mobile.core.transport.FleetMachine
 import si.goat.mobile.core.transport.FleetStatus
+import si.goat.mobile.features.bots.readableBotAccent
 import si.goat.mobile.features.bots.BotRosterEntry
 import si.goat.mobile.features.bots.BotCreationProfile
 import si.goat.mobile.features.bots.GoatBotRosterClient
@@ -117,7 +118,7 @@ internal fun BotsNewBotSheet(initialName: String, machineName: String, busy: Boo
                     shapes.forEach { shape ->
                         val label = stringResource(botShapeLabel(shape))
                         GoatFaceChoice(label, imageUrl == null && avatar == shape, !effectiveBusy, onClick = { avatar = shape; imageUrl = null }) {
-                            BotAvatar(botAvatarArt(shape, color?.let { Color(android.graphics.Color.parseColor(it)) } ?: colors.foreground, colors.screen), 40.dp, false)
+                            BotAvatar(botAvatarArt(shape, color?.let { readableBotAccent(Color(android.graphics.Color.parseColor(it)), colors) } ?: colors.foreground, colors.screen), 40.dp, false)
                         }
                     }
                 }

@@ -60,7 +60,7 @@ internal interface ConnectAppsSource {
     /** The AI that answers for the main bot on this computer, as far as the phone knows. */
     fun aiRecipient(machineId: String): AiRecipient
 
-    /** Tells the computer about the yes, or takes it back. Done also for an older computer that keeps none. */
+    /** Tells the computer about the yes, or takes it back. A computer that keeps none refuses the yes, and there taking it back is Done. */
     suspend fun recordConsent(machineId: String, connectorId: String, fingerprint: String, consented: Boolean): ConnectAppsResult
 
     /** The person's word that the Gemini key in use is a paid one. */
@@ -132,7 +132,9 @@ internal class LiveConnectAppsSource(private val service: () -> LiveSettingsSuit
 
     override suspend fun recordConsent(machineId: String, connectorId: String, fingerprint: String, consented: Boolean): ConnectAppsResult = post(
         machineId, "/api/connectors/google-ai-transfer/consent",
-        JSONObject().put("connectorId", connectorId).put("fingerprint", fingerprint).put("consented", consented), missingIsDone = true,
+        JSONObject().put("connectorId", connectorId).put("fingerprint", fingerprint).put("consented", consented),
+        // Without the route a yes is kept nowhere, so nothing may follow it. Taking one back then has nothing to do.
+        missingIsDone = !consented,
     )
 
     override suspend fun attestPaidKey(machineId: String, providerInstanceId: String, fingerprint: String): ConnectAppsResult = post(

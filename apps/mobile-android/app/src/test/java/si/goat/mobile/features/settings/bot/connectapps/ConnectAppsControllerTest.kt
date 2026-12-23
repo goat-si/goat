@@ -224,6 +224,43 @@ class ConnectAppsControllerTest {
     }
 
     @Test
+    fun anAiThePhoneDoesNotKnowYetFollowsTheGeneralRuling() = runTest {
+        val controller = controller(Wire.connector("google-calendar", "connected"), change = managed())
+        source.agreed["m1/google-calendar"] = "openai-plus"
+        controller.refresh()
+        runCurrent()
+        assertFalse("The yes is for the general ruling", controller.app("google-calendar").reconfirm)
+        source.agreed["m1/google-calendar"] = "openai-pro"
+        controller.refresh()
+        runCurrent()
+        assertTrue("The computer rules on another AI than the one agreed to", controller.app("google-calendar").reconfirm)
+    }
+
+    @Test
+    fun aGateThatShutsDuringACallStopsWhatComesNext() = runTest {
+        val off = Wire.connector("google-calendar", "connected") { put("enabled", false) }
+        for ((slow, connector) in listOf("consent" to off, "consent" to calendar, "signIn" to calendar)) {
+            source.calls.clear()
+            source.browsers = 0
+            val gate = CompletableDeferred<Unit>().also { source.callWaits[slow] = it }
+            val controller = controller(connector, change = managed())
+            press(controller, "google-calendar")
+            agree(controller)
+            source.snapshots.getValue("m1").put("googleDisconnectPurgeSupported", false)
+            controller.refresh()
+            runCurrent()
+            gate.complete(Unit)
+            runCurrent()
+            source.callWaits.clear()
+            val case = "$slow of ${connector.getString("onboardingState")}"
+            assertFalse("$case turned it on: " + source.calls, source.calls.any { it.startsWith("enabled") })
+            assertEquals("$case opened a browser", 0, source.browsers)
+            assertEquals(case, ConnectAppState.NOT_CONNECTED to ConnectAppAction.UNAVAILABLE, controller.app("google-calendar").let { it.state to it.action })
+            assertEquals(case, listOf(null, null, null), controller.state.value.let { listOf(it.consentAppId, it.setupAppId, it.busyAppId) })
+        }
+    }
+
+    @Test
     fun aYesForOneAiIsNoneForAnother() = runTest {
         val controller = controller(calendar, change = managed())
         press(controller, "google-calendar")

@@ -301,8 +301,8 @@ class ConnectAppsScreenTest {
     }
 
     @Test
-    fun anOlderComputerWithoutTheConsentRouteStillSignsIn() = runTest {
-        for ((status, opens) in listOf(404 to true, 500 to false)) {
+    fun aYesTheComputerCannotKeepOpensNothing() = runTest {
+        for (status in listOf(404, 405, 501, 500)) {
             val live = computer(Wire.connector("google-calendar", "needs_auth", "needs_auth")) {
                 googleHasOneTap()
                 put("googleAiTransfer", JSONObject().put("policy", "commercial_or_api_confirm").put("providerId", "codex").put("fingerprint", "f"))
@@ -314,7 +314,7 @@ class ConnectAppsScreenTest {
             ui.click("Agree and connect")
             ui.await("the answer") { live.posts("/api/connectors/google-ai-transfer/consent").isNotEmpty() }
             ui.settle()
-            assertEquals("HTTP $status", opens, live.posts("/api/connectors/oauth/login").isNotEmpty())
+            assertTrue("HTTP $status", live.posts("/api/connectors/oauth/login").isEmpty())
         }
     }
 
