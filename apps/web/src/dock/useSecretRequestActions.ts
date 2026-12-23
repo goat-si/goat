@@ -288,7 +288,10 @@ export function useSecretRequestActions(input: {
   );
   const machine = input.machine ?? cardMachine;
   const support = useSecretHostSupport(client);
-  const checkKey = [threadId, requestId, machine?.nodeId ?? ""].join("\u0000");
+  // Snapshots rebuild the machine object, so the check depends on its two strings.
+  const machineId = machine?.nodeId;
+  const machineName = machine?.name ?? "";
+  const checkKey = [threadId, requestId, machineId ?? ""].join("\u0000");
   const [checked, setChecked] = useState<{ readonly key: string; readonly route: SecretRouteState } | null>(null);
   const [trustedKey, setTrustedKey] = useState<string | null>(null);
   const [changedKey, setChangedKey] = useState<string | null>(null);
@@ -298,19 +301,18 @@ export function useSecretRequestActions(input: {
 
   const check = useCallback(async (): Promise<SecretRouteState> => {
     if (!client) return { type: "failed" };
-    const route = await openSecretIntake(client, { threadId, requestId, machine });
+    const target = machineId === undefined ? undefined : { nodeId: machineId, name: machineName };
+    const route = await openSecretIntake(client, { threadId, requestId, machine: target });
     setChecked({ key: checkKey, route });
     return route;
-  }, [checkKey, client, machine, requestId, threadId]);
+  }, [checkKey, client, machineId, machineName, requestId, threadId]);
 
   // ratchet-allow react-effect-hooks -- Asks the host how a value would travel when the card opens or the host changes.
   useEffect(() => {
     if (!intake || !active) return;
     rememberSupport([CONNECTED_HOST]);
     void check();
-    // The machine object may be rebuilt on each snapshot; its id is part of checkKey.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, checkKey, client, intake]);
+  }, [active, check, intake]);
 
   // ratchet-allow react-effect-hooks -- Drops the value kept for a retry when the card leaves the screen.
   useEffect(

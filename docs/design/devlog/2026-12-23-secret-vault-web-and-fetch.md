@@ -27,13 +27,24 @@ four changed the plan before any code was written.
   single-value secrets, never for logins, cards or one-time codes.
 - The card shows the sealed relay text only when the host reports the Pen lock as on. An older host that
   reports nothing gets a neutral line and a usable input. A route the host calls unverified locks the input.
-- Receipts say a value was delivered to the machine. They say it was entered on a site only when the host
-  confirms the fill.
+- Receipts say a value was delivered to the machine. No host confirms a completed page fill yet, so none says
+  that a value was entered on a page.
+- When another machine asks and the connected host cannot seal the value for it, the card starts locked and the
+  person has to accept that the hub can read it. A host that supported the check once and stops locks for good.
+- A key pasted as a name is refused, because the agent reads names.
 - `secret.fetch` resolves DNS once, refuses the request if any address is not public, connects to the checked
   address, follows no redirect, and accepts placeholders only in header values.
 
 ## Proof
-Added as each part lands.
+- Client runtime: 74 tests in the five `secret*` files. Linear regex check: 0 open.
+- Web: composer, dock, inbox and card suites, including `SecretRequestCard.behavior.test.tsx` (route lock and
+  downgrade, saved items without a value, save before answer, retry without a second copy).
+- Browser: `SecretSurfaces.browser.test.tsx`, 8 checks in light and dark (one primary button, 12px text,
+  no sideways overflow at 640px and 360px).
+- `secret.fetch` core: 15 tests. Review of the first version found that Base64 of a longer text holding the secret
+  was scrubbed at one of three alignments only, that JSON slash escapes passed, and that a cut inside a character
+  failed the response. Each has a test that failed first.
 
 ## Open
-- NOT RUN: every build, test and browser check for this change.
+- The connection check has run against fakes only. The host side comes from the vault transport lane.
+- Allowed methods and path prefixes for `secret.fetch` are enforced when present, but the vault cannot store them yet.
