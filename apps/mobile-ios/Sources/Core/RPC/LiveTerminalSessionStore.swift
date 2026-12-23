@@ -244,7 +244,8 @@ final class LiveTerminalSessionStore: @unchecked Sendable {
     ) -> [LiveStoredTerminalSession] {
         lock.withLock {
             let entries = listed.filter { (closeIndexByKey[$0.compositeKey] ?? 0) <= ticket.closeCount }
-            let incomingKeys = Set(entries.map(\.compositeKey))
+            // An ID closed since then can belong to a new terminal by now, so the early list does not remove it either.
+            let incomingKeys = Set(listed.map(\.compositeKey))
             for (key, existing) in sessionsByCompositeKey
                 where existing.transportEnvironmentID == transportEnvironmentID
                     && existing.remoteMachine?.nodeID == remoteNodeID

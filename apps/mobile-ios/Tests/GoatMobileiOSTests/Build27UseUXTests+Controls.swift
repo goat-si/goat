@@ -202,7 +202,9 @@ final class Build27UseControlsTests: XCTestCase {
         let model = DevicePreviewViewModel(
             threadId: DeviceServiceSnapshot.previewThreadId, client: client,
             sleeper: { ms in
-                if ms != DevicePreviewViewModel.recheckIntervalMs { try await Task.sleep(for: .seconds(3600)) } else { try await Task.sleep(for: .milliseconds(1)) }
+                let isRecheck = ms == DevicePreviewViewModel.recheckIntervalMs
+                // discipline-allow: test-fixed-sleep the model's injected clock; the test polls for the lists, no child process
+                try await Task.sleep(for: isRecheck ? .milliseconds(1) : .seconds(3600))
             }
         )
         await model.load()
@@ -223,6 +225,21 @@ final class Build27UseControlsTests: XCTestCase {
         XCTAssertTrue(calls.contains(.remove(first, threadId: DeviceServiceSnapshot.previewThreadId)))
         XCTAssertFalse(calls.contains(.shutdown(first)))
         XCTAssertNotEqual(model.selectedPreview?.key, first)
+        model.stop()
+    }
+
+    func testAListAskedForBeforeTheRemovalDoesNotBringTheDeviceBack() async throws {
+        let client = PreviewDevicePreviewClient()
+        let model = await device(client)
+        let first = try XCTUnwrap(model.selectedPreview?.key)
+        await client.holdNextLoad()
+        let late = Task { await model.recheck() }
+        await waitUntilPolled("the held list") { await client.isLoadHeld }
+        await model.removeFromThread()
+        XCTAssertFalse(model.previews.contains { $0.key == first })
+        await client.resumeHeldLoad()
+        await late.value
+        XCTAssertFalse(model.previews.contains { $0.key == first })
         model.stop()
     }
 

@@ -134,6 +134,8 @@ public final class DevicePreviewViewModel {
 
     // MARK: Loading and selection
 
+    @ObservationIgnored private var listRevision: UInt64 = 0
+
     /// Loads the thread's devices and opens the selected one. A load that answers after stop() or after its task
     /// was cancelled changes nothing.
     public func load() async {
@@ -153,14 +155,17 @@ public final class DevicePreviewViewModel {
 
     /// Reads the list again without a loading state. A list that cannot be read says nothing about the devices.
     public func recheck() async {
+        let asked = listRevision
         guard loadState == .loaded, !isStopped, !isRemoving, !isShuttingDown,
               let loaded = try? await client.loadSnapshot(threadId: threadId) else { return }
         let reading = await client.liveAccess()
-        guard loadState == .loaded, !Task.isCancelled, !isStopped, !isRemoving, !isShuttingDown else { return }
+        // A list read since then is newer, for example after a device was taken out of the thread.
+        guard asked == listRevision, loadState == .loaded, !Task.isCancelled, !isStopped, !isRemoving, !isShuttingDown else { return }
         apply(loaded, reading: reading)
     }
 
     private func apply(_ loaded: DeviceServiceSnapshot, reading: DeviceLiveAccessReading) {
+        listRevision &+= 1
         snapshot = loaded
         previews = ThreadDevicePreviews.previews(snapshot: loaded, threadId: threadId)
         liveAccessGate = DeviceLiveAccessGate.gate(reading: reading, remoteThread: isRemoteThread)

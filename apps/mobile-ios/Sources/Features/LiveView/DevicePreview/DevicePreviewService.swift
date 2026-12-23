@@ -108,6 +108,8 @@ public actor PreviewDevicePreviewClient: DevicePreviewClientProtocol {
 
     public func loadSnapshot(threadId: String) async throws -> DeviceServiceSnapshot {
         loadCount += 1
+        // A held list tells what was there when it was asked for.
+        let snapshot = snapshot
         if holdLoad {
             holdLoad = false
             await withCheckedContinuation { heldLoad = $0 }
