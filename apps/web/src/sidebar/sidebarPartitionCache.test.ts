@@ -8,6 +8,7 @@ import { demoWorld } from "../host/demoWorld.ts";
 import { withOwnerLoad } from "../host/demoOwnerLoad.ts";
 import { withMeshLoad } from "../host/demoMeshLoad.ts";
 import { threadKey } from "../host/threadIdentity.ts";
+import { noteIdleReclaimCandidate } from "../lib/idleMemoryReclaim.ts";
 import type { Goat2SidebarCard } from "./cardShell.ts";
 import { deriveSidebarPartition, deriveSidebarShells, type SidebarPartitionResult } from "./sidebarPartitionCache.ts";
 
@@ -673,4 +674,104 @@ it("folds a launched thread under its launcher again when it is unpinned", () =>
     holds: { current: new Map() }, releasedKeys: { current: new Set() }, releasingKeys: { current: new Map() } });
   expect(keysOf(next.fold.roots)).toEqual(keysOf(full.fold.roots));
   expect([...next.fold.childrenByParentKey].map(([parent, rows]) => [parent, keysOf(rows)])).toEqual([...full.fold.childrenByParentKey].map(([parent, rows]) => [parent, keysOf(rows)]));
+});
+
+describe("what a delta keeps of the last full build", () => {
+  const at = "2026-12-23T08:00:00.000Z";
+  const peer = { nodeId: "node-peer", name: "Peer" };
+  const make = (id: string, patch: Partial<Goat2SidebarCard> = {}): Goat2SidebarCard => ({
+    ...demoWorld().threads["t-copy"]!.card, id, title: id, createdAt: at, updatedAt: at, machine: null, parent: null, launchedBy: null, status: "idle", activeRunId: null,
+    needsYou: null, settledOverride: null, snoozedUntil: null, ...patch,
+  } as unknown as Goat2SidebarCard);
+  const record = (...cards: Goat2SidebarCard[]) => Object.fromEntries(cards.map((card) => [threadKey(card.id, card.machine), card]));
+  const shellOf = (data: ReturnType<typeof deriveSidebarShells>, id: string) => data.shells.find((shell) => shell.id === id)!;
+  const delegated = (threadId: string, environmentId: string | null) =>
+    ({ kind: "launch", threadId, environmentId, environmentLabel: null, threadTitle: "launcher", via: "delegate_task" }) as Goat2SidebarCard["launchedBy"];
+
+  it("still lists the running child on another machine when the launcher's own turn ends", () => {
+    let cards = record(
+      make("launcher", { status: "running", activeRunId: "r" }),
+      make("same-machine", { machine: peer }),
+      make("child", { machine: peer, status: "running", activeRunId: "r", launchedBy: delegated("launcher", "goat2-local") }),
+      make("plain"),
+    );
+    deriveSidebarShells(cards, keyOf);
+    cards = { ...cards, launcher: { ...cards.launcher!, status: "idle", activeRunId: null, updatedAt: "2026-12-23T08:01:00.000Z" } };
+    const next = deriveSidebarShells(cards, keyOf);
+    expect(next.delta).toBeDefined();
+    expect(shellOf(next, "launcher").pendingBackgroundTasks).toHaveLength(1);
+    expect(shellOf(next, "launcher")).toEqual(shellOf(deriveSidebarShells(cards, keyOf, { incremental: false }), "launcher"));
+  });
+
+  it("places a launcher by a machine only unrelated cards come from, and leaves an ambiguous one unplaced", () => {
+    const third = { nodeId: "node-third", name: "Third" };
+    const fourth = { nodeId: "node-fourth", name: "Fourth" };
+    let cards = record(
+      make("unrelated", { machine: peer }),
+      // Another machine holds a thread with the launcher's id; the launcher named its own.
+      make("same-id", { machine: third }),
+      make("by-machine", { launchedBy: delegated("same-id", "node-peer") }),
+      make("twin", { machine: third }),
+      make("twin", { machine: fourth }),
+      make("by-id", { launchedBy: delegated("twin", "device-unknown") }),
+    );
+    deriveSidebarShells(cards, keyOf);
+    for (const id of ["by-machine", "by-id"]) {
+      cards = { ...cards, [id]: { ...cards[id]!, latestAnswerExcerpt: "Changed", updatedAt: "2026-12-23T08:02:00.000Z" } };
+      const next = deriveSidebarShells(cards, keyOf);
+      expect(next.delta).toBeDefined();
+      expect(shellOf(next, id).source.launchedBy).toEqual(shellOf(deriveSidebarShells(cards, keyOf, { incremental: false }), id).source.launchedBy);
+    }
+    expect(shellOf(deriveSidebarShells(cards, keyOf), "by-machine").source.launchedBy?.environmentId).toBe("node-peer");
+  });
+
+  it("lets go of the full build's cards map, and shares the row maps instead of copying them", async () => {
+    setFlagsFromString("--expose_gc");
+    const gc = runInNewContext("gc") as () => void;
+    let cards = record(...Array.from({ length: 400 }, (_, i) => make("c" + i)));
+    const full = new WeakRef(cards);
+    const change = (i: number) => {
+      const id = "c" + i;
+      cards = { ...cards, [id]: { ...cards[id]!, title: "Title " + i, updatedAt: "2026-12-23T09:00:00.000Z" } };
+      return deriveSidebarShells(cards, keyOf);
+    };
+    deriveSidebarShells(cards, keyOf);
+    const copies = vi.spyOn(Map.prototype, "set");
+    let data = change(0);
+    // Two patches of one row each, none of the 400 rows.
+    expect(copies.mock.calls.length).toBeLessThan(20);
+    copies.mockRestore();
+    const before = data.shellByKey;
+    const key = keyOf(shellOf(data, "c1"));
+    const old = before.get(key);
+    data = change(1);
+    expect(before.get(key)).toBe(old);
+    expect(data.shellByKey.get(key)).not.toBe(old);
+    // Past the share the patch folds into a new base; the content is the full build's all along.
+    for (let i = 2; i < 80; i++) data = change(i);
+    const rebuilt = deriveSidebarShells(cards, keyOf, { incremental: false });
+    expect(data.delta).toBeDefined();
+    expect([...data.shellByKey]).toEqual([...rebuilt.shellByKey]);
+    expect([...data.cardByKey.values()]).toEqual([...rebuilt.cardByKey.values()]);
+    expect([data.cardByKey.size, [...data.cardByKey.keys()].length, data.cardByKey.has(key)]).toEqual([400, 400, true]);
+    for (let round = 0; round < 3; round++) { await new Promise((r) => setTimeout(r, 0)); gc(); }
+    expect(full.deref()).toBeUndefined();
+  });
+
+  it("drops the base when the window hides or memory runs low, and builds the same rows again", () => {
+    let cards = record(make("a"), make("b"));
+    let data = deriveSidebarShells(cards, keyOf);
+    for (const reason of ["window-hidden", "memory-watchdog"] as const) {
+      noteIdleReclaimCandidate("thread-switch");
+      expect(deriveSidebarShells(cards, keyOf)).toBe(data);
+      noteIdleReclaimCandidate(reason);
+      const again = deriveSidebarShells(cards, keyOf);
+      expect(again).not.toBe(data);
+      expect(again.shells).toEqual(data.shells);
+      noteIdleReclaimCandidate(reason);
+      cards = { ...cards, a: { ...cards.a!, title: "a " + reason } };
+      data = deriveSidebarShells(cards, keyOf);
+      expect(data.delta).toBeUndefined();
+    }
+  });
 });

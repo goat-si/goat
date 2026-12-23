@@ -12,6 +12,8 @@ import type {
   TurnCheckpoint,
 } from "../host/wire.ts";
 import { webT, type WebTranslationKey } from "../i18n/index.ts";
+import { registerIdleReclaimer } from "../lib/idleMemoryReclaim.ts";
+import { holdShownThread, onlyShownThreads, resetDroppedEpochs, withNewestThread, withNextEpoch } from "./checkpointThreadLimit.ts";
 import { toastManager } from "../components/ui/toast.tsx";
 import { backgroundDiff, isBusyDiffError } from "../timeline/backgroundDiff.ts";
 import {
@@ -156,12 +158,7 @@ export const useCheckpointRollbackStore = create<CheckpointRollbackStoreState>((
   undoneRevertedByThread: initialPersistedReverted.undoSlotByThread,
   revertedHistoryByThread: initialPersistedReverted.historyByThread,
   bumpDiffEpoch: (threadId) =>
-    set((state) => ({
-      diffEpochByThread: {
-        ...state.diffEpochByThread,
-        [threadId]: (state.diffEpochByThread[threadId] ?? 0) + 1,
-      },
-    })),
+    set((state) => ({ diffEpochByThread: withNextEpoch(state.diffEpochByThread, threadId) })),
   setReverting: (threadId, reverting) =>
     set((state) => ({
       revertingByThread: {
@@ -184,7 +181,7 @@ export const useCheckpointRollbackStore = create<CheckpointRollbackStoreState>((
     set((state) => {
       const hasUndoEntry = threadId in state.undoByThread;
       const nextDismissed = options?.dismissed
-        ? { ...state.dismissedUndoByThread, [threadId]: true }
+        ? withNewestThread(state.dismissedUndoByThread, threadId, true)
         : (() => {
             if (!(threadId in state.dismissedUndoByThread)) return state.dismissedUndoByThread;
             const { [threadId]: _gone, ...rest } = state.dismissedUndoByThread;
@@ -198,12 +195,7 @@ export const useCheckpointRollbackStore = create<CheckpointRollbackStoreState>((
       };
     }),
   setThreadCheckpoints: (threadId, cache) =>
-    set((state) => ({
-      checkpointsByThread: {
-        ...state.checkpointsByThread,
-        [threadId]: cache,
-      },
-    })),
+    set((state) => ({ checkpointsByThread: withNewestThread(state.checkpointsByThread, threadId, cache) })),
   setRevertedState: (threadId, reverted, history) =>
     set((state) => {
       const prevActive = state.revertedByThread[threadId];
@@ -278,6 +270,7 @@ export const useCheckpointRollbackStore = create<CheckpointRollbackStoreState>((
     }),
   resetForTests: () => {
     persistRevertedState({}, {}, {});
+    resetDroppedEpochs();
     set({
       diffEpochByThread: {},
       revertingByThread: {},
@@ -290,6 +283,14 @@ export const useCheckpointRollbackStore = create<CheckpointRollbackStoreState>((
     });
   },
 }));
+
+// Checkpoint lists of threads off screen go; opening such a thread reads its list again. The counters and the dismissals stay:
+// they are a few bytes, a dismissed Undo strip would come back, and a counter back at 0 would match a file list cached before
+// a rollback.
+registerIdleReclaimer(({ reason }) => {
+  if (reason !== "memory-watchdog" && reason !== "window-hidden" && globalThis.document?.visibilityState !== "hidden") return;
+  useCheckpointRollbackStore.setState(({ checkpointsByThread }) => ({ checkpointsByThread: onlyShownThreads(checkpointsByThread) }));
+});
 
 export function formatCheckpointTargetLabel(turn: number): string {
   return turn === 0 ? "thread start" : `Turn ${turn}`;
@@ -451,6 +452,8 @@ export async function executeCheckpointRollback(
   }
 
   store.setReverting(threadId, true);
+  // The person may leave the thread meanwhile; the revert record is built from its list.
+  const release = holdShownThread(threadId);
   try {
     const response =
       undo || turn === undefined
@@ -550,6 +553,7 @@ export async function executeCheckpointRollback(
       ...(revert ? { result: revert } : {}),
     };
   } finally {
+    release();
     useCheckpointRollbackStore.getState().setReverting(threadId, false);
   }
 }
@@ -869,6 +873,8 @@ export function useThreadCheckpoints(input: {
 
   // ratchet-allow react-effect-hooks -- fetches host checkpoint turn list, durable undo state, and restore safety over WebSocket
   useEffect(() => {
+    // On screen: its list outlives the limit and the reclaim passes.
+    const release = holdShownThread(threadId);
     if (isGitRepoHint === false) {
       useCheckpointRollbackStore.getState().setThreadCheckpoints(threadId, {
         turns: EMPTY_TURNS,
@@ -876,17 +882,17 @@ export function useThreadCheckpoints(input: {
         loaded: true,
         error: null,
       });
-      return;
+      return release;
     }
-    if (!enabled || !client || !cwd) return;
-    if (client.getSnapshot().connection !== "open") return;
+    if (!enabled || !client || !cwd) return release;
+    if (client.getSnapshot().connection !== "open") return release;
     const key = [threadId, cwd, completedRunCount, rollbackEpoch].join("\0");
     const freshLoad = loadKey.current !== key;
     loadKey.current = key;
     const wasRunning = lastRunning.current;
     lastRunning.current = running;
     // A turn that only started reads nothing; its end (a new run count, or idle again) reads the list.
-    if (!freshLoad && running && !wasRunning) return;
+    if (!freshLoad && running && !wasRunning) return release;
     if (freshLoad && useCheckpointRollbackStore.getState().checkpointsByThread[threadId]) {
       useCheckpointRollbackStore.getState().setThreadCheckpoints(threadId, {
         turns: EMPTY_TURNS,
@@ -962,6 +968,7 @@ export function useThreadCheckpoints(input: {
     };
     read();
     return () => {
+      release();
       cancelled = true;
       if (timer !== undefined) clearTimeout(timer);
       controller.abort();

@@ -1,6 +1,7 @@
 // The page's side of a moving face: its canvas over the still SVG, the theme's colours, and what the person does to it.
 // The engine and the drawing are in a worker (face.worker.ts). faceStage.ts loads this file when a face first has to move.
 import type { FaceMove } from "@goat2/bot-face/engine/still";
+import { registerIdleReclaimer } from "../lib/idleMemoryReclaim.ts";
 import type { FaceSubject, FaceTarget } from "./faceStage.ts";
 import { type FaceInks, type FaceInput, type FacePicture, faceSheet, type FromFaceWorker, type ToFaceWorker } from "./faceWire.ts";
 import { nextStartSeed } from "./startSeeds.ts";
@@ -9,10 +10,36 @@ export { wireTouch } from "./faceTouch.ts";
 
 /** How long a face that gives up the slot takes to go back to its still picture. */
 const HAND_BACK_MS = 150;
+/** The worker outlives its last face this long, so a face that comes back soon does not load the engine again. */
+export const IDLE_WORKER_MS = 30_000;
+/** A reclaim pass ends an idle worker sooner, but never under a face that still fades out. */
+export const RECLAIM_WORKER_MIN_IDLE_MS = 1000;
 
 const faces = new Map<number, LiveFace>();
 let lastId = 0;
 let worker: Worker | null = null;
+let idleSince = 0;
+let idleTimer: ReturnType<typeof setTimeout> | undefined;
+
+/** Starts the clock of a worker that draws no face. The next face stops it. */
+function restWorker(): void {
+  if (worker === null || faces.size > 0) return;
+  clearTimeout(idleTimer);
+  idleSince = Date.now();
+  idleTimer = setTimeout(endIdleWorker, IDLE_WORKER_MS);
+}
+
+function endIdleWorker(): void {
+  if (worker === null || faces.size > 0) return;
+  clearTimeout(idleTimer);
+  worker.terminate();
+  worker = null;
+}
+
+registerIdleReclaimer(({ now, reason }) => {
+  if (reason !== "memory-watchdog" && reason !== "window-hidden" && globalThis.document?.visibilityState !== "hidden") return;
+  if (now - idleSince >= RECLAIM_WORKER_MIN_IDLE_MS) endIdleWorker();
+});
 
 /** The page's one face worker. When it cannot load or run, every face it draws goes back to its still picture. */
 function faceWorker(): Worker {
@@ -30,7 +57,10 @@ function faceWorker(): Worker {
     if (worker === made) worker = null;
     for (const face of [...faces.values()]) face.fail(true);
   };
-  return (worker = made);
+  worker = made;
+  // Until its face is in: a face that cannot start leaves no worker behind.
+  restWorker();
+  return made;
 }
 
 export class LiveFace {
@@ -63,6 +93,7 @@ export class LiveFace {
     // Behind the needs-you dot, which stays where it is.
     host.insertBefore(canvas, host.firstElementChild?.nextSibling ?? null);
     faces.set(this.id, this);
+    clearTimeout(idleTimer);
     this.tell({ type: "start", canvas: offscreen, ...look }, [offscreen]);
     this.theme = new MutationObserver(this.refresh);
     this.theme.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "style", "data-theme"] });
@@ -111,6 +142,7 @@ export class LiveFace {
   stop(fade: boolean): void {
     faces.delete(this.id);
     this.tell({ type: "stop" });
+    restWorker();
     this.theme.disconnect();
     this.zoom?.removeEventListener("change", this.onZoom);
     const { canvas, host } = this;
@@ -170,12 +202,24 @@ export function createLiveFace(host: HTMLElement, subject: FaceSubject, fail: (w
   }
 }
 
+let measuring: CanvasRenderingContext2D | null | undefined;
+/** One canvas measures every text: this runs on each key the person types. */
+function measuringContext(): CanvasRenderingContext2D | null {
+  if (measuring === undefined) {
+    const canvas = document.createElement("canvas");
+    canvas.width = 1;
+    canvas.height = 1;
+    measuring = canvas.getContext("2d");
+  }
+  return measuring;
+}
+
 /** The caret of a field that has one, else the middle of the element. */
 function writingPoint(element: Element): { readonly x: number; readonly y: number } {
   const box = element.getBoundingClientRect();
   const y = box.top + box.height / 2;
   if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) {
-    const context = document.createElement("canvas").getContext("2d");
+    const context = measuringContext();
     if (context !== null) {
       const style = getComputedStyle(element);
       context.font = style.font;

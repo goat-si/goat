@@ -4,7 +4,7 @@ import { runInNewContext } from "node:vm";
 import { emptyState } from "../host/store.ts";
 import { publishCardRevision } from "../host/cardRevisions.ts";
 import { thread_card__example } from "../../../../packages/contracts-rs/test/fixtures.gen.ts";
-import { createActiveProjection } from "./useComputerUseSessions.ts";
+import { createActiveProjection } from "./activeProjectionController.ts";
 
 it("does not retain the preceding card map or projection result", async () => {
   setFlagsFromString("--expose_gc");
