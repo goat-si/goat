@@ -32,6 +32,11 @@ internal class TextStreamOffsets {
         return TextAppendStep.Add(text.drop((held - from).coerceIn(0L, text.length.toLong()).toInt()))
     }
 
+    fun forgetItem(key: String) {
+        endByItem.remove(key)
+        waiting -= key
+    }
+
     fun forget(prefix: String) {
         endByItem.keys.removeAll { it.startsWith(prefix) }
         waiting.removeAll { it.startsWith(prefix) }

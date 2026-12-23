@@ -437,6 +437,15 @@ internal class CutoverGatedGoatCoreClientDelegates(
     override fun clearActiveThreadPresence(environmentId: String?, rawThreadId: String?) {
         currentAs<ClientPresenceClient>()?.clearActiveThreadPresence(environmentId, rawThreadId)
     }
+    override fun enterThread(environmentId: String, rawThreadId: String, screen: Any) {
+        currentAs<ClientPresenceClient>()?.enterThread(environmentId, rawThreadId, screen)
+    }
+    override fun leaveThread(environmentId: String, rawThreadId: String, screen: Any) {
+        currentAs<ClientPresenceClient>()?.leaveThread(environmentId, rawThreadId, screen)
+    }
+    override fun resubscribeThread(environmentId: String, rawThreadId: String) {
+        currentAs<ClientPresenceClient>()?.resubscribeThread(environmentId, rawThreadId)
+    }
     override suspend fun handleOAuthCallback(callbackUrl: String) =
         optValue<OAuthCallbackClient, si.goat.mobile.features.library.projects.CloudAccountSnapshot>("OAuth sign-in is unavailable.") { it.handleOAuthCallback(callbackUrl) }
 

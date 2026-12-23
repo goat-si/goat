@@ -151,4 +151,6 @@ data class ThreadFeedSource(
     val outbox: List<OutboxMessageItem> = emptyList(),
     val timingKnown: Boolean = true,
     val runBoundaries: List<ThreadRunBoundary> = emptyList(),
+    /** The agent works, also when nobody said since when. */
+    val isWorking: Boolean = activeWorkStartedAt != null,
 )

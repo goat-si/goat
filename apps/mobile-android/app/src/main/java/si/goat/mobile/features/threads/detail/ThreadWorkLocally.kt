@@ -1,12 +1,12 @@
 package si.goat.mobile.features.threads.detail
 
+import si.goat.mobile.features.threads.newtask.NewTaskSentStart
 import si.goat.mobile.features.threads.newtask.NewTaskStartJournal
 import kotlinx.coroutines.NonCancellable
 import android.content.res.Resources
 import android.net.Uri
 import java.io.File
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -32,12 +32,14 @@ import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.features.threads.ThreadsListClient
 
 /** The sentences for what can go wrong, in the person's language. */
-internal class ThreadWorkLocallyTexts(val fileUnreadable: (String) -> String, val failed: String, val alreadyStarted: String) {
+internal class ThreadWorkLocallyTexts(
+    val fileUnreadable: (String) -> String, val failed: String, val alreadyStarted: String, val maybeStarted: String = failed,
+) {
     companion object {
         fun of(resources: Resources) =
             ThreadWorkLocallyTexts(
                 { resources.getString(R.string.b25_work_locally_file, it) }, resources.getString(R.string.b25_work_locally_failed),
-                resources.getString(R.string.b25_work_locally_started),
+                resources.getString(R.string.b25_work_locally_started), resources.getString(R.string.b25_work_locally_maybe),
             )
     }
 }
@@ -55,6 +57,7 @@ internal class ThreadWorkLocally(
     private val coreClient: GoatCoreClient,
     private val scope: CoroutineScope,
     private val onProblem: (CoreActionResult) -> Unit,
+    private val clockMs: () -> Long = System::currentTimeMillis,
     private val cancelSetup: suspend () -> CoreActionResult = {
         cancelWorktreeSetupRpc(coreClient, HostScopedThreadId.parse(threadKey).environmentId.ifBlank { null }, threadKey)
     },
@@ -64,7 +67,7 @@ internal class ThreadWorkLocally(
 
     /** Null once the thread has work of its own, or while its start is not loaded. */
     fun waiting(snapshot: ThreadDetailSnapshot?): ThreadWaitingMessages? {
-        if (snapshot == null || snapshot.hasMoreHistory || threadKey in moved) return null
+        if (snapshot == null || snapshot.hasMoreHistory || ThreadWorkLocallyJournal.isMoved(threadKey)) return null
         if (snapshot.runBoundaries.isNotEmpty() || snapshot.items.any { it.kind == ThreadMessageKind.ASSISTANT }) return null
         val metadata = (coreClient as? ThreadsListClient)?.threadsListMetadata?.value?.get(threadKey)
         if (metadata?.hasActiveRun == true) return null
@@ -83,9 +86,6 @@ internal class ThreadWorkLocally(
         return ThreadWaitingMessages(text, attachments, projectId, root)
     }
 
-    /** One start of a new thread. [sent] is the exact request that left the phone. */
-    private class Attempt(val request: NewTaskStartRequest, @Volatile var sent: String? = null)
-
     /** Ends a start before its request leaves the phone. */
     private class NotStarted(val problem: CoreActionResult) : Exception()
 
@@ -97,30 +97,37 @@ internal class ThreadWorkLocally(
     fun start(folder: File, texts: ThreadWorkLocallyTexts, onOpenThread: (String) -> Unit) {
         val snapshot = coreClient.observeThread(threadKey).value
         val waiting = waiting(snapshot) ?: return
+        val before = ThreadWorkLocallyJournal.unanswered(threadKey)
+        if (before != null && !before.sent.isRepeatable(clockMs())) {
+            // The computer has forgotten that start, so the same request would run the messages twice. The person looks first, and
+            // another tap is their decision.
+            ThreadWorkLocallyJournal.refused(threadKey)
+            return onProblem(CoreActionResult.Rejected(texts.maybeStarted))
+        }
         if (!_isRunning.compareAndSet(expect = false, update = true)) return
         scope.launch {
             val copies = File(folder, "$FOLDER_PREFIX${UUID.randomUUID()}")
             withContext(Dispatchers.IO) { deleteOldCopies(folder) }
             try {
-                val attempt = unanswered[threadKey] ?: when (val prepared = prepare(waiting, snapshot!!, copies)) {
+                val start = before?.request() ?: when (val prepared = prepare(waiting, snapshot!!, copies)) {
                     is CoreValueResult.Failure -> return@launch onProblem(CoreActionResult.Rejected(texts.fileUnreadable(prepared.message)))
-                    is CoreValueResult.Success -> Attempt(prepared.value)
+                    is CoreValueResult.Success -> prepared.value
                 }
-                val wasSentBefore = attempt.sent != null
                 // A start whose answer got lost is sent again word for word. The computer starts nothing twice.
-                val journal = NewTaskStartJournal(attempt.sent) { request ->
+                val journal = NewTaskStartJournal(before?.sent?.params) { params ->
                     endSetup(texts)
-                    attempt.sent = request
-                    unanswered[threadKey] = attempt
+                    val sent = NewTaskSentStart(before?.sent?.atMs ?: clockMs(), params)
+                    val entry = ThreadSentLocally(start.requestId, start.environmentId, start.projectId, start.workspaceRoot, sent)
+                    val isSaved = withContext(Dispatchers.IO) { ThreadWorkLocallyJournal.sending(threadKey, entry) }
+                    if (!isSaved) throw NotStarted(CoreActionResult.Rejected(texts.failed))
                 }
-                when (val started = withContext(journal) { coreClient.startNewTask(attempt.request) }) {
+                when (val started = withContext(journal) { coreClient.startNewTask(start) }) {
                     is CoreValueResult.Success -> {
-                        moved += threadKey
-                        unanswered.remove(threadKey)
+                        ThreadWorkLocallyJournal.moved(threadKey)
                         onOpenThread(HostScopedThreadId.format(started.value.environmentId, started.value.threadId))
                     }
                     is CoreValueResult.Failure -> {
-                        if (!mayHaveStarted(started, wasSentBefore)) unanswered.remove(threadKey)
+                        if (!mayHaveStarted(started, wasSentBefore = before != null)) ThreadWorkLocallyJournal.refused(threadKey)
                         onProblem(CoreActionResult.Rejected(started.message.ifBlank { texts.failed }))
                     }
                 }
@@ -199,13 +206,6 @@ internal class ThreadWorkLocally(
             .filter { it.name.startsWith(FOLDER_PREFIX) && System.currentTimeMillis() - it.lastModified() > OLD_COPY_MS }
             .forEach { it.deleteRecursively() }
 
-        /** Threads whose messages went on elsewhere, so that opening one again does not offer to start them twice. */
-        private val moved: MutableSet<String> = ConcurrentHashMap.newKeySet()
-        private val unanswered = ConcurrentHashMap<String, Attempt>()
-
-        internal fun clearForTests() {
-            moved.clear()
-            unanswered.clear()
-        }
+        internal fun clearForTests() = ThreadWorkLocallyJournal.forgetForTests(andSaved = true)
     }
 }

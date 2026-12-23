@@ -504,7 +504,9 @@ internal class LiveGoatCoreClientCardsStore(
                     parsed.second?.let { cardProjectIdByScopedId[summary.id] = it }
                     val pinKey = card.optNonNullString("pinOrderKey").trim().ifEmpty { card.optNonNullString("orderKey").trim() }
                     if (pinKey.isNotEmpty()) pinOrderKeyByScopedId[summary.id] = pinKey else if (!summary.isPinned) pinOrderKeyByScopedId.remove(summary.id)
-                    if (!summary.isRunning && threadFlows.containsKey(summary.id)) {
+                    // An older computer behind a hub never names its turn, for example while an approval waits in it.
+                    val report = ThreadRunState.ofCard(card, isRelayed = summary.environmentId != environmentId)
+                    if (!summary.isRunning && report != null && report.runId == null && threadFlows.containsKey(summary.id)) {
                         (settledThreadIds ?: ArrayList<String>(4).also { settledThreadIds = it }).add(summary.id)
                     }
                 }

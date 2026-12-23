@@ -306,6 +306,8 @@ internal class LiveGoatCoreClientOutboxSync(
             }
         }
         val knownNewest = coverage.newestJoined(scoped.compositeId)
+        val knownLive = coverage.newest(scoped.compositeId)
+        val replayStart = coverage.replayStart(scoped.compositeId)
         val savedWindow = if (fromBaselineCache) null else savedWindows.remove(scoped.compositeId)
         if (!fromBaselineCache) coverage.page(scoped.compositeId, page.maxSeq, isFirstConfirmed = savedWindow != null)
         if (page.maxSeq > 0L) {
@@ -321,7 +323,7 @@ internal class LiveGoatCoreClientOutboxSync(
             savedWindow != null -> savedWindow.itemIds.any { it in freshIds }
             else -> knownNewest >= oldest - 1
         }
-        val prevOldest = if (!reachesBack) null else if (savedWindow != null) savedWindow.oldestSeq else oldestLoadedSeqByThread[scoped.compositeId]
+        val prevOldest = if (!reachesBack) null else if (savedWindow != null) savedWindow.oldestSeq else oldestLoadedSeqByThread[scoped.compositeId] ?: replayStart
         val hadOlderPages = prevOldest != null && oldest != null && prevOldest < oldest
         val pageHasMore = page.hasMore && oldest != null && oldest > 1L
         val olderHasMore = savedWindow?.hasMore ?: hasMoreHistoryByThread[scoped.compositeId] ?: true
@@ -345,24 +347,13 @@ internal class LiveGoatCoreClientOutboxSync(
         val outbox = si.goat.mobile.features.threads.ServerQueueAndHoldStore.mergeOutbox(serverQueueState.queuedInputs, localOutbox)
         val connected = isConnected(scoped.environmentId)
         val cardRunning = workspaceFlow.value.threads.firstOrNull { it.id == scoped.compositeId }?.isRunning == true
-        val nextIsStreaming = if (fromBaselineCache) {
-            connected && cardRunning // A saved page only knows what ran back then.
-        } else if (page.sawRunLifecycle && !page.hasOpenRun) {
-            false
-        } else {
-            page.hasOpenRun || cardRunning
-        }
-        val nowMs = clockMs()
-        val resolvedBoundaries = if (!nextIsStreaming) {
-            page.runBoundaries.map { b ->
-                if (b.finishedAtEpochMs == null) b.copy(finishedAtEpochMs = nowMs) else b
-            }
-        } else {
-            page.runBoundaries
-        }
-        if (!nextIsStreaming) {
-            streamingDeltaFlows[scoped.compositeId]?.value = ""
-        }
+        // A log that was written anew can have smaller numbers than the page this phone saved.
+        val isStale = !fromBaselineCache && page.maxSeq < knownLive && (savedWindow == null || knownLive > knownBefore)
+        val arrival = ThreadPageState.Arrival(
+            isSaved = fromBaselineCache, isStale = isStale, keepsOlder = hadOlderPages, knownBefore = knownBefore,
+            isCardRunning = cardRunning && (connected || !fromBaselineCache), nowMs = clockMs(),
+        )
+        val written = if (fromBaselineCache) emptySet() else frames.threadFrames.live.logHolds(scoped.compositeId, page.items)
         val isRemotePeer = transportEnv != null && scoped.environmentId.isNotBlank() && scoped.environmentId != transportEnv
         val models = resolveAvailableModels(scoped.environmentId, transportEnv, isRemotePeer)
         val summary = findThreadSummary(scoped, scoped.compositeId)
@@ -383,8 +374,7 @@ internal class LiveGoatCoreClientOutboxSync(
             if (fromBaselineCache) appliedBaseline = true
             val base = current ?: defaultThreadSnapshot(scoped.compositeId)
             // Preserve any older history pages already loaded on refresh/resync instead of wiping them.
-            val mergedItems = if (hadOlderPages) ThreadPageMerge.items(page, base.items, freshIds, nextIsStreaming, scoped.threadId)
-            else ThreadPageMerge.arrivedMeanwhile(page, base.items, freshIds, knownBefore) + page.items
+            val state = ThreadPageState.of(page, base.withoutRows(written), arrival, scoped.threadId)
             val nextHasMore = if (hadOlderPages) olderHasMore else pageHasMore
             val nextModels = if (isRemotePeer) models else models.ifEmpty { base.availableModels }
             val nextSelection = if (rawSelection.modelId.isNotBlank()) {
@@ -415,20 +405,21 @@ internal class LiveGoatCoreClientOutboxSync(
                 projectName = hydratedProjectName ?: base.projectName,
                 modelLabel = nextSelection.modelLabel,
                 composerSelection = nextSelection,
-                items = mergedItems,
+                items = state.items,
                 outbox = outbox,
-                runBoundaries = if (hadOlderPages) ThreadPageMerge.runs(resolvedBoundaries, base.runBoundaries, nextIsStreaming, nowMs) else resolvedBoundaries,
-                isStreaming = nextIsStreaming,
+                runBoundaries = state.runs,
+                isStreaming = state.isStreaming,
                 availableModels = nextModels,
                 isOffline = !connected,
                 hasMoreHistory = nextHasMore,
-                pendingResends = page.pendingResends,
-                pendingApprovals = page.foldApprovals,
-                pendingUserInputs = page.foldUserInputs,
+                pendingResends = state.pendingResends,
+                pendingApprovals = state.pendingApprovals,
+                pendingUserInputs = state.pendingUserInputs,
                 hasLoadedHistory = true,
                 loadError = null,
             )
         }
+        if (threadFlows[scoped.compositeId]?.value?.isStreaming != true) frames.clearRawStreamBuffer(scoped.compositeId)
         if (appliedBaseline) {
             savedWindows[scoped.compositeId] = SavedWindow(oldest, pageHasMore, freshIds)
             coverage.page(scoped.compositeId, page.maxSeq, isFirstConfirmed = false)

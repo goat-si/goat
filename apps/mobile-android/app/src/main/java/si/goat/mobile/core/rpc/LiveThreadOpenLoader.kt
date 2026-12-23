@@ -43,7 +43,7 @@ internal class RpcPatience(val maxMs: Long, private val isReceiving: () -> Boole
 /**
  * Opens a thread so that a slow connection shows messages first: what this phone saved, then a small newest page, and only when
  * that page settled the live subscription and the older lines. The subscription replays messages the page already has, so asking
- * for it first makes the page wait behind it.
+ * for it first makes the page wait behind it. A page that takes longer than [PAGE_HEAD_START_MS] no longer holds up what is live.
  */
 internal class LiveThreadOpenLoader(
     private val sync: LiveGoatCoreClientOutboxSync,
@@ -55,6 +55,8 @@ internal class LiveThreadOpenLoader(
     private class Opening(val socketId: String?) {
         var wanted = true
         var isOver = false
+        /** The page had its head start. Whoever wants the thread is subscribed at once. */
+        var isDue = false
         @Volatile var job: Job? = null
     }
 
@@ -91,6 +93,7 @@ internal class LiveThreadOpenLoader(
                 if (running.isOver) return@synchronized false
                 // Over a connection that is gone no answer comes any more.
                 running.wanted = running.socketId == opening.socketId
+                if (running.wanted && running.isDue) subscribe()
                 running.wanted
             }
             if (joins) return
@@ -99,9 +102,18 @@ internal class LiveThreadOpenLoader(
         }
         opening.job = ThreadSyncStore.launchTracked(rt.scope, key) {
             var before: Long? = null
+            val headStart = rt.scope.launch {
+                delay(PAGE_HEAD_START_MS)
+                synchronized(opening) {
+                    if (opening.isOver) return@synchronized
+                    opening.isDue = true
+                    if (opening.wanted && socketId(scoped) == opening.socketId) subscribe()
+                }
+            }
             try {
                 before = load(scoped, again = false).olderBefore
             } finally {
+                headStart.cancel()
                 // A cancelled load has nobody to subscribe for: another one took its place, or the client ends.
                 val isActive = currentCoroutineContext().isActive
                 val follows = synchronized(opening) {
@@ -295,6 +307,7 @@ internal class LiveThreadOpenLoader(
         const val HOLE_LINES = 200
         const val MAX_HOLE_PARTS = 3
         private const val MAX_HOLE_FAILURES = 5
+        const val PAGE_HEAD_START_MS = 2_000L
         const val PAGE_TIMEOUT_MS = 30_000L
         const val PAGE_MAX_TIMEOUT_MS = 60_000L
         /** On a slow link a single frame can take several seconds. */

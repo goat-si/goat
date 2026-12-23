@@ -2,6 +2,7 @@ package si.goat.mobile.features.richcontent.markdown
 
 import si.goat.mobile.navigation.GoatDeepLink
 import si.goat.mobile.navigation.GoatRoute
+import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.navigation.GoatNavigator
@@ -18,6 +19,27 @@ fun GoatNavigator.canOpenLink(link: GoatDeepLink): Boolean = when (link) {
     is GoatDeepLink.Detail -> canDraw(link.route)
     is GoatDeepLink.Draft -> canDraw(GoatRoute.Thread(GoatThreadTarget.Draft(link.draft))) && link.then?.let(::canDraw) != false
     is GoatDeepLink.Route -> canDraw(link.route)
+}
+
+/** Pages that connect another computer or carry out something. An agent, or a page it quotes, can write any link into a message. */
+private val NEVER_FROM_A_MESSAGE = setOf(
+    GoatRouteName.Pair, GoatRouteName.ConnectionsNew, GoatRouteName.SettingsEnvironmentNew, GoatRouteName.GitConfirm,
+)
+
+/**
+ * The app link of a message, or null for one that must not open from there. [GoatDeepLink.parse] serves links from outside the
+ * app as well, such as the pairing code a person scans, so it accepts more than a message may. It refuses approvals and sign-in
+ * callbacks everywhere.
+ */
+internal fun messageAppLink(href: String): GoatDeepLink? = GoatDeepLink.parse(href)?.takeUnless { link ->
+    val route = when (link) {
+        is GoatDeepLink.Route -> link.route
+        is GoatDeepLink.Detail -> link.route
+        is GoatDeepLink.SettingsPage -> link.page
+        is GoatDeepLink.Draft -> link.then
+        is GoatDeepLink.Tab, GoatDeepLink.SettingsTab -> null
+    }
+    route?.name in NEVER_FROM_A_MESSAGE
 }
 
 private val THREAD_LINK_PREFIXES = listOf("goat-thread://v1/", "t3-thread://v1/")

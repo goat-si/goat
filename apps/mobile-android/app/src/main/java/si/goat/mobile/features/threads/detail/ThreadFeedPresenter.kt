@@ -62,7 +62,7 @@ object ThreadFeedPresenter {
             }?.runId
         }.toMutableSet()
         source.latestRun?.takeIf { it.status == ThreadFeedRunStatus.FAILED }?.let { failedRuns.add(it.runId) }
-        val working = source.activeWorkStartedAt != null && source.latestRun?.status != ThreadFeedRunStatus.PREPARING
+        val working = source.isWorking && source.latestRun?.status != ThreadFeedRunStatus.PREPARING
         val result = mutableListOf<ThreadFeedRow>()
         var workingInserted = false
         var workingReady = activeRun != null && grouped.none { entry ->

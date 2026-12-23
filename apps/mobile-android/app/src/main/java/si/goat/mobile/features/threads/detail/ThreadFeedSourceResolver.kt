@@ -166,6 +166,7 @@ object ThreadFeedSourceResolver {
                     inlineAppRevision = item.revision,
                     threadCardTargets = item.threadCardTargets,
                     wasInterrupted = item.wasInterrupted,
+                    isStreaming = kind == ThreadFeedItemKind.REASONING && lifecycle == ThreadFeedLifecycle.IN_PROGRESS,
                 )))
             }
             if (item.diff != null || item.kind == ThreadMessageKind.DIFF) {
@@ -223,6 +224,7 @@ object ThreadFeedSourceResolver {
         return ThreadFeedSource(
             entries, latestRun = run,
             activeWorkStartedAt = if (run?.isUnsettled == true || isStreaming) run?.startedAt ?: lastPrompt else null,
+            isWorking = run?.isUnsettled == true || isStreaming,
             runlessWorkActive = isStreaming && run == null,
             timingKnown = boundaries.isNotEmpty() || items.all { it.createdAtEpochMs != null },
             runBoundaries = boundaries,

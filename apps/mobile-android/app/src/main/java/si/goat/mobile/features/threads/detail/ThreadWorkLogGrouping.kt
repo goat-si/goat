@@ -36,7 +36,9 @@ fun groupAdjacentActivities(entries: List<ThreadFeedSourceEntry>): List<ThreadFe
     entries.forEach { entry ->
         when (entry) {
             is ThreadFeedSourceEntry.Message -> {
-                if (entry.message.item.body.isBlank() && entry.message.item.attachments.isEmpty()) return@forEach
+                val item = entry.message.item
+                // The words of an answer that is being written are not in its row yet.
+                if (item.body.isBlank() && item.attachments.isEmpty() && !item.isStreaming) return@forEach
                 flush()
                 result.add(ThreadFeedGroupedEntry.Message(entry.message))
             }

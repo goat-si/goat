@@ -111,7 +111,7 @@ fun isOpenableMarkdownHref(
     href.startsWith("http://", ignoreCase = true) ||
         href.startsWith("https://", ignoreCase = true) ||
         parseThreadLinkHref(href)?.let(canOpenThreadLink) == true ||
-        GoatDeepLink.parse(href)?.let(canOpenAppLink) == true ||
+        messageAppLink(href)?.let(canOpenAppLink) == true ||
         (allowFileLinks && parseMarkdownFileLink(href)?.let { resolveFileLinkPath(it.path) } != null)
 
 private fun appendInline(

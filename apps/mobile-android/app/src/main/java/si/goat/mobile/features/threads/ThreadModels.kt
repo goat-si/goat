@@ -260,6 +260,8 @@ data class ThreadRunBoundary(
     val runId: String,
     val startedAtEpochMs: Long? = null,
     val finishedAtEpochMs: Long? = null,
+    /** The log has not said when it ended. The phone only heard that nothing runs any more, or that another turn began. */
+    val isEndGuessed: Boolean = false,
 )
 
 data class ThreadFeedItem(

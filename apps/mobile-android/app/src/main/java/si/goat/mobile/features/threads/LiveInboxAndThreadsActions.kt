@@ -47,7 +47,7 @@ internal class LiveInboxAndThreadsActions(
 ) : ThreadControlOperationsBase(), InboxQueueClient, ThreadsListActionsClient {
 
     init {
-        runtime.frames.threadFrames.onTextGap = { environmentId, subId, itemId ->
+        runtime.frames.threadFrames.live.onGap = { environmentId, subId, itemId ->
             ThreadControlWireCodec.resyncItemFrame(subId, itemId)?.let { runtime.sendFireAndForgetFrame(environmentId, it) }
         }
     }

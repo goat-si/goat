@@ -480,7 +480,8 @@ internal class LiveGoatCoreClientFrames(
             }
             "thread_caught_up" -> {
                 coverage.caughtUp(HostScopedThreadId.format(targetEnv, (routed?.threadId ?: root.optNullableString("threadId")).orEmpty().trim()))
-                threadFrames.handleThreadCaughtUp(environmentId, rawJson, root, targetEnv)
+                val caughtUpId = (routed?.threadId ?: root.optNullableString("threadId")).orEmpty().trim()
+                threadFrames.handleThreadCaughtUp(environmentId, rawJson, root, targetEnv, coverage.newest(HostScopedThreadId.format(targetEnv, caughtUpId)))
             }
             "thread_event", "thread_event_batch" -> {
                 val rawThreadId = (routed?.threadId ?: root.optNullableString("threadId"))?.trim().orEmpty()

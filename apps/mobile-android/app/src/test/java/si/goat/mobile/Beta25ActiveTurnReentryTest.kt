@@ -26,24 +26,31 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import si.goat.mobile.app.CutoverMigrationState
 import si.goat.mobile.app.MainActivity
 import si.goat.mobile.core.auth.ConnectionRouteKind
+import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.ffi.DirectFleetBoardUsageUniFfi
 import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientChange
+import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
+import si.goat.mobile.core.models.NewTaskStartRequest
+import si.goat.mobile.core.models.NewTaskStarted
 import si.goat.mobile.core.rpc.CutoverGatedGoatCoreClient
 import si.goat.mobile.core.rpc.FeedRowFactsStore
 import si.goat.mobile.core.rpc.FeedSubagentFacts
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
+import si.goat.mobile.core.rpc.RPC_OUTCOME_UNKNOWN
 import si.goat.mobile.core.storage.CutoverPairedMachineRecord
 import si.goat.mobile.core.storage.CutoverPairedMachineStore
 import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
+import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.richcontent.markdown.InlineMarkdownColors
 import si.goat.mobile.features.richcontent.markdown.LINK_TAG
 import si.goat.mobile.features.richcontent.markdown.RustMarkdownLink
@@ -61,13 +68,20 @@ import si.goat.mobile.features.richcontent.markdown.inlineMarkdown
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
 import si.goat.mobile.features.threads.ThreadFeedSubagent
 import si.goat.mobile.features.threads.ThreadFeedSubagentStatus
+import si.goat.mobile.features.threads.ThreadListItemMetadata
 import si.goat.mobile.features.threads.ThreadMessageKind
+import si.goat.mobile.features.threads.ThreadsListClient
 import si.goat.mobile.features.threads.ToolCallStatus
 import si.goat.mobile.features.threads.detail.ThreadFeedDisclosure
 import si.goat.mobile.features.threads.detail.ThreadFeedPresenter
 import si.goat.mobile.features.threads.detail.ThreadFeedRow
 import si.goat.mobile.features.threads.detail.ThreadFeedSourceResolver
 import si.goat.mobile.features.threads.detail.ThreadSubagentTranscriptSheet
+import si.goat.mobile.features.threads.detail.ThreadWorkLocally
+import si.goat.mobile.features.threads.detail.ThreadWorkLocallyJournal
+import si.goat.mobile.features.threads.detail.ThreadWorkLocallyTexts
+import si.goat.mobile.features.threads.newtask.NewTaskStartJournal
+import si.goat.mobile.preview.PreviewGoatCoreClient
 
 /**
  * Android Beta .25 lane A7: a person leaves a thread that works and comes back. The feed must show what the computer sends, not only a
@@ -281,6 +295,44 @@ class Beta25ActiveTurnReentryTest : Beta22ThreadSteerSyncHarness() {
         assertEquals(listOf("rs-1"), asked.map { it.getString("itemId") })
     }
 
+    @Test
+    fun r5_aMessageOfThePersonEndsNoAnswer() = open { bridge, client ->
+        running(bridge)
+        bridge.frame(append("a-1", "Hel", 0))
+        bridge.frame(event(8, """"type":"item.completed","runId":"r1","item":{"id":"u-1","type":"user_message","messageId":"u-1","text":"Also this","createdBy":"user","inputIntent":"steer"}"""))
+        bridge.frame(append("a-1", "lo", 3))
+        assertEquals("Hello", client.runtime.streamingDeltaFlows.getValue(thread).value)
+        assertTrue(client.now().items.single { it.id == "a-1" }.isStreaming)
+    }
+
+    @Test
+    fun r5_anIdThatALaterTurnUsesAgainKeepsBothAnswers() = open { bridge, client ->
+        running(bridge)
+        bridge.frame(append("a-1", "Long first answer", 0))
+        bridge.frame(event(8, """"type":"item.completed","runId":"r1","item":{"id":"a-1","type":"assistant_message","text":"Long first answer"}"""))
+        bridge.frame(event(9, """"type":"run.finished","runId":"r1""""))
+        bridge.frame(event(10, """"type":"run.started","runId":"r2","inputIds":[]"""))
+        bridge.frame(append("a-1", "Second", 0))
+        assertEquals("Nothing of it is taken for a repeat", "Second", client.runtime.streamingDeltaFlows.getValue(thread).value)
+        val rows = client.now().items.filter { it.kind == ThreadMessageKind.ASSISTANT && it.runId != null }
+        assertEquals(listOf("r2" to true, "r1" to false), rows.map { it.runId to it.isStreaming })
+        assertEquals("Long first answer", rows.last().body)
+        assertEquals("A list cannot hold one id twice", 2, rows.map { it.id }.distinct().size)
+    }
+
+    @Test
+    fun r5_lateWordsDoNotWakeATurnThatEnded() = open { bridge, client ->
+        running(bridge)
+        bridge.frame(append("a-1", "Hel", 0))
+        bridge.frame(event(9, """"type":"run.finished","runId":"r1""""))
+        bridge.nativeDelta("a-1", "lo", isFinal = false)
+        bridge.frame(append("a-1", "lo", 3))
+        bridge.frame(started("cmd-1"))
+        assertFalse(client.now().isStreaming)
+        assertEquals("", client.runtime.streamingDeltaFlows.getValue(thread).value)
+        assertTrue(client.rows().none { it is ThreadFeedRow.Working || it is ThreadFeedRow.Thinking })
+    }
+
     // ---- R6, R8, R12, R17: does it still work? ----
 
     @Test
@@ -341,6 +393,38 @@ class Beta25ActiveTurnReentryTest : Beta22ThreadSteerSyncHarness() {
         assertTrue("An older computer never names its turn", isOpen())
         bridge.frame("""{"type":"thread_caught_up",$machine"threadId":"$raw","cursor":{"epoch":"e","seq":5},"card":{"threadId":"$raw","status":"idle"}}""")
         assertFalse("Its status does say that nothing runs", isOpen())
+    }
+
+    @Test
+    fun r8_anApprovalOnAnOlderComputerDoesNotEndItsTurn() = open(peer = true) { bridge, client ->
+        val far = HostScopedThreadId.format(PEER, raw)
+        client.observeThread(far)
+        val machine = """"machine":{"nodeId":"$PEER","name":"Peer"}"""
+        bridge.answer(bridge.newestReads().last(), page(1..3))
+        runCurrent()
+        bridge.frame("""{"type":"thread_event",$machine,"threadId":"$raw","line":{"seq":5,"type":"run.started","runId":"r1","inputIds":[],"at":"2026-12-20T10:00:00Z"}}""")
+        fun card(status: String, seq: Int) = bridge.frame(
+            """{"type":"card_changed","subId":"c","card":{"id":"$raw","title":"T","status":"$status","appliedSeq":$seq,$machine,"updatedAt":"2026-12-20T10:00:0${seq}Z"}}""",
+        )
+        fun isOpen() = client.runtime.threadFlows.getValue(far).value!!.runBoundaries.any { it.finishedAtEpochMs == null }
+        card("needs_you", 6)
+        assertTrue("It waits for an answer, in its turn", isOpen())
+        card("idle", 7)
+        assertFalse(isOpen())
+    }
+
+    @Test
+    fun r8_aReportOlderThanThePageDoesNotWakeTheThread() = open { bridge, client ->
+        val end = """{"seq":6,"type":"run.finished","runId":"r1","at":"2026-12-20T10:01:00Z"}"""
+        bridge.answer(bridge.newestReads().single(), page(1..3, tail = "$RUN_STARTED,$end"))
+        runCurrent()
+        // The live lines are still behind the page.
+        bridge.frame(caughtUp(5, """"fold":{"activeRunId":"r1"}"""))
+        bridge.frame(started("cmd-1"))
+        bridge.frame(append("a-1", "Hel", 0))
+        bridge.frame(batch(listOf(end)))
+        assertFalse(client.now().isStreaming)
+        assertTrue(client.rows().none { it is ThreadFeedRow.Working || it is ThreadFeedRow.Thinking })
     }
 
     @Test
@@ -494,8 +578,25 @@ class Beta25ActiveTurnReentryTest : Beta22ThreadSteerSyncHarness() {
     }
 
     @Test
-    fun r18_theThreadOnScreenIsStillThereAfterTheAppWasAway() = open { bridge, client ->
-        client.runtime.onAlertFrame = { _, _ -> } // Presence is sent only by an app that shows alerts.
+    fun r16_aForkWhoseOriginIsTooLargeOpensWithoutIt() = open { bridge, client ->
+        loaded(bridge)
+        val before = bridge.subscriptions().size
+        fun refuse() {
+            val sub = client.runtime.threadSubIdsByScopedId.getValue(thread).second
+            bridge.frame("""{"type":"error","subId":"$sub","code":"payload_too_large","message":"inherited history line exceeds frame limit"}""")
+            runCurrent()
+        }
+        refuse()
+        val again = bridge.subscriptions().drop(before)
+        assertEquals(1, again.size)
+        assertFalse(JSONObject(requireNotNull(again.single().paramsJson)).getBoolean("includeInherited"))
+        refuse()
+        advanceTimeBy(40_000)
+        assertEquals("Only once", before + 1, bridge.subscriptions().size)
+    }
+
+    @Test
+    fun r18_theThreadOnScreenIsStillThereAfterTheAppWasAway() = open(alerts = true) { bridge, client ->
         loaded(bridge)
         client.didEnterBackground()
         assertEquals("Away, the computer hears of no thread", emptyList<String>(), bridge.activeThreads())
@@ -519,21 +620,28 @@ class Beta25ActiveTurnReentryTest : Beta22ThreadSteerSyncHarness() {
                     ThreadSubagentTranscriptSheet(
                         agent = ThreadFeedSubagent("b25-live-agent", "Explore", status, "", isProviderNative = true),
                         fetch = { _, _, _, onLoaded -> asked += 1; onLoaded(JSONObject("""{"turnItem":{"prompt":"Look"}}""")) },
-                        onClose = {},
+                        onClose = {}, refreshMs = 40L,
                     )
                 }
             }
-            idleFor(12_000)
-            assertTrue("It works, so there is more to read: $asked", asked in 3..6)
+            // Compose waits in real time here.
+            val until = System.nanoTime() + 10_000_000_000L
+            while (asked < 3 && System.nanoTime() < until) pause()
+            assertTrue("It works, so there is more to read: $asked", asked >= 3)
             status = ThreadFeedSubagentStatus.COMPLETED
-            idleFor(500)
+            repeat(5) { pause() }
             val settled = asked
-            idleFor(12_000)
+            repeat(20) { pause() }
             assertEquals("Nothing more comes", settled, asked)
         } finally {
             controller.pause().stop().destroy()
             idleFor(300)
         }
+    }
+
+    private fun pause() {
+        idleFor(100)
+        java.util.concurrent.locks.LockSupport.parkNanos(10_000_000L)
     }
 
     private fun idleFor(ms: Long) = repeat((ms / 100).toInt()) {
@@ -549,7 +657,7 @@ class Beta25ActiveTurnReentryTest : Beta22ThreadSteerSyncHarness() {
         val token = "a".repeat(43)
         val refused = listOf(
             "goat2://pair?pen=$token", "goat2://PAIR/?pen=$token", "goat2://%70air?pen=$token", "goat2:pair?pen=$token", "goat2://connections/new", "goat2://settings/environment-new",
-            "goat2://approve/req-1", "goat2://oauth/callback?code=1", "goat2://threads/env-1/t2/git-confirm", "goat2://decisions?requestId=req-1",
+            "goat2://approve/req-1", "goat2://oauth/callback?code=1", "goat2://threads/env-1/t2/git-confirm",
         )
         fun links(href: String) = inlineMarkdown("[open]($href)", colors, canOpenAppLink = { true }, canOpenThreadLink = { true })
             .let { text -> text.getStringAnnotations(LINK_TAG, 0, text.length).map { it.item } }
@@ -574,11 +682,88 @@ class Beta25ActiveTurnReentryTest : Beta22ThreadSteerSyncHarness() {
         return RustRichMarkdownDocument(listOf(RustRichMarkdownBlock(1L, span, listOf(RustRichMarkdownBlockNode(null, 0, span, RustRichMarkdownNodeKind.Paragraph(text))))))
     }
 
+    // ---- Work locally: a start whose answer got lost ----
+
+    private val moving = HostScopedThreadId.format(env, rawThread)
+    private var now = START_MS
+    private val problems = mutableListOf<String>()
+    private val texts = ThreadWorkLocallyTexts({ it }, "failed", "already started", "maybe started")
+
+    /** A computer that takes a start and gives [answers], one for each. */
+    private inner class Starts(private val base: HostClient, private vararg val answers: String?) : GoatCoreClient by base, ThreadsListClient by PreviewGoatCoreClient() {
+        val ids = mutableListOf<String>()
+        val sent = mutableListOf<String>()
+        val savedWhenSent = mutableListOf<Boolean>()
+        override val workspace = base.workspace
+        override fun observeThread(threadId: String) = base.observeThread(threadId)
+        override fun threadKey(environmentId: String, threadId: String) = base.threadKey(environmentId, threadId)
+        override val threadsListMetadata = MutableStateFlow(mapOf(moving to ThreadListItemMetadata(moving, env, projectId = "p1", projectWorkspaceRoot = "/repo")))
+        override suspend fun startNewTask(request: NewTaskStartRequest): CoreValueResult<NewTaskStarted> {
+            val journal = requireNotNull(kotlin.coroutines.coroutineContext[NewTaskStartJournal])
+            val params = journal.saved ?: "request ${sent.size}"
+            journal.onSend(params)
+            savedWhenSent += app().getSharedPreferences("goat_work_locally", 0).contains(moving)
+            ids += request.requestId
+            sent += params
+            return answers[ids.size - 1]?.let { CoreValueResult.Success(NewTaskStarted(env, it)) }
+                ?: CoreValueResult.Failure("no answer", isUnavailable = true, errorCode = RPC_OUTCOME_UNKNOWN)
+        }
+    }
+
+    private fun app() = RuntimeEnvironment.getApplication()
+
+    /** One tap on "Work locally", in an app that just started when [isRestarted]. */
+    private fun TestScope.tap(client: Starts, isRestarted: Boolean = false): ThreadWorkLocally {
+        if (isRestarted) ThreadWorkLocallyJournal.forgetForTests(andSaved = false)
+        ThreadWorkLocallyJournal.attach(app())
+        val local = ThreadWorkLocally(moving, client, backgroundScope, { problems += (it as CoreActionResult.Rejected).message }, { now }) { CoreActionResult.Accepted }
+        local.start(java.nio.file.Files.createTempDirectory("b25").toFile(), texts) {}
+        val until = System.nanoTime() + 10_000_000_000L
+        while (local.isRunning.value && System.nanoTime() < until) java.util.concurrent.locks.LockSupport.parkNanos(5_000_000L)
+        assertFalse("It did not finish", local.isRunning.value)
+        return local
+    }
+
+    private fun workLocally(vararg answers: String?, block: suspend TestScope.(Starts) -> Unit) = runTest(UnconfinedTestDispatcher()) {
+        ThreadWorkLocallyJournal.attach(app())
+        ThreadWorkLocallyJournal.forgetForTests(andSaved = true)
+        try { block(Starts(HostClient(snapshot()), *answers)) } finally { ThreadWorkLocallyJournal.forgetForTests(andSaved = true) }
+    }
+
+    @Test
+    fun aLostStartIsRepeatedWordForWordAfterARestart() = workLocally(null, "thr-new") { client ->
+        tap(client)
+        now += 24 * 60_000L
+        tap(client, isRestarted = true)
+        assertEquals("The computer starts nothing twice", 1, client.ids.distinct().size)
+        assertEquals(listOf("request 0", "request 0"), client.sent)
+        assertEquals("Saved before it left", listOf(true, true), client.savedWhenSent)
+    }
+
+    @Test
+    fun aLostStartIsNotRepeatedOnceTheComputerForgotIt() = workLocally(null, "thr-new") { client ->
+        tap(client)
+        now += 25 * 60_000L + 1
+        tap(client, isRestarted = true)
+        assertEquals("Nothing left the phone", 1, client.sent.size)
+        assertEquals("maybe started", problems.last())
+        tap(client)
+        assertEquals("The person looked and tapped again", 2, client.ids.distinct().size)
+    }
+
+    @Test
+    fun aThreadThatWentOnElsewhereIsNotOfferedAgainAfterARestart() = workLocally("thr-new") { client ->
+        tap(client)
+        val local = tap(client, isRestarted = true)
+        assertNull(local.waiting(snapshot()))
+        assertEquals(1, client.sent.size)
+    }
+
     // ---- Harness ----
 
     /** The real client over a scripted bridge, with the thread just opened. With [peer], the hub also lists another computer. */
     private fun open(
-        peer: Boolean = false, hosts: List<String> = listOf(HUB), block: suspend TestScope.(FakeNativeClientBridge, LiveGoatCoreClient) -> Unit,
+        peer: Boolean = false, hosts: List<String> = listOf(HUB), alerts: Boolean = false, block: suspend TestScope.(FakeNativeClientBridge, LiveGoatCoreClient) -> Unit,
     ) = runTest(UnconfinedTestDispatcher()) {
         val secrets = object : SecureSecretStore {
             private val data = HashMap<String, String>()
@@ -597,6 +782,7 @@ class Beta25ActiveTurnReentryTest : Beta22ThreadSteerSyncHarness() {
         val client = LiveGoatCoreClient(
             penChannel = PenChannel.DEV, bridge = bridge, secretStore = secrets,
             ioDispatcher = UnconfinedTestDispatcher(testScheduler), clockMs = { START_MS + testScheduler.currentTime },
+            alertContext = if (alerts) RuntimeEnvironment.getApplication() else null, // Presence is sent only by an app that shows alerts.
         )
         connect(bridge, epoch = 1)
         if (peer) {

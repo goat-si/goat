@@ -21,12 +21,16 @@ internal class LiveThreadCoverage {
     private val newest = ConcurrentHashMap<String, Long>()
     private val holes = ConcurrentHashMap<String, Hole>()
     private val awaitingReplay = ConcurrentHashMap.newKeySet<String>()
+    private val replayStart = ConcurrentHashMap<String, Long>()
     private val holeLock = Any()
     @Volatile var onHole: ((scopedThreadId: String, hole: Hole) -> Unit)? = null
     /** The first lines of a replay follow what the phone has. Gets the ids of their items. */
     @Volatile var onJoined: ((scopedThreadId: String, itemIds: Set<String>) -> Unit)? = null
 
     fun newest(scopedId: String): Long = newest[scopedId] ?: 0L
+
+    /** The first line of a replay that came before any page. Everything after it is here. */
+    fun replayStart(scopedId: String): Long? = replayStart[scopedId]
 
     /** The newest line with nothing missing before it. */
     fun newestJoined(scopedId: String): Long = holes[scopedId]?.after ?: newest(scopedId)
@@ -40,6 +44,7 @@ internal class LiveThreadCoverage {
     /** The newest page ends every hole: it reaches back over it, or it replaces what was before. */
     fun page(scopedId: String, maxSeq: Long, isFirstConfirmed: Boolean) {
         synchronized(holeLock) { holes.remove(scopedId) }
+        replayStart.remove(scopedId)
         if (maxSeq <= 0L) return
         // The numbers of a saved page can come from a log that was written anew since.
         if (isFirstConfirmed) newest[scopedId] = maxSeq else newest.merge(scopedId, maxSeq, ::maxOf)
@@ -61,6 +66,7 @@ internal class LiveThreadCoverage {
         newest.remove(scopedId)
         holes.remove(scopedId)
         awaitingReplay.remove(scopedId)
+        replayStart.remove(scopedId)
     }
 
     /**
@@ -74,14 +80,20 @@ internal class LiveThreadCoverage {
         val known = newest(scopedId)
         val seqs = lines.map { it.optLong("seq", 0L) }.filter { it > 0L }
         val first = seqs.minOrNull()
-        val isFirstReplay = first != null && awaitingReplay.remove(scopedId) && known > 0L
+        val startsReplay = first != null && awaitingReplay.remove(scopedId)
+        if (startsReplay && first != null && known == 0L) replayStart[scopedId] = first
+        val isFirstReplay = startsReplay && known > 0L
         val hole = if (isFirstReplay && first != null && first > known + 1) Hole(known, first) else null
         if (hole != null) holes[scopedId] = hole
         seqs.maxOrNull()?.let { newest.merge(scopedId, it, ::maxOf) }
         val (old, fresh) = lines.partition { it.optLong("seq", 0L) in 1L..known && it.optString("type").lowercase() in RUN_LINES }
         if (old.isNotEmpty()) {
             val runs = runsOf(old)
-            flow?.update { it?.copy(runBoundaries = ThreadPageMerge.olderRuns(it.runBoundaries, runs, it.isStreaming, nowMs)) }
+            // The end of a turn that these lines leave open follows, or the computer says what runs when it is done sending.
+            flow?.update { shown ->
+                val all = ThreadPageMerge.olderRuns(shown?.runBoundaries ?: return@update null, runs, isStreaming = true, nowMs)
+                shown.copy(runBoundaries = all, isStreaming = all.openRun() != null)
+            }
         }
         if (fresh.isNotEmpty()) apply(fresh)
         if (hole != null) onHole?.invoke(scopedId, hole)

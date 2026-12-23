@@ -106,12 +106,14 @@ fun ThreadDetailScreen(
     val threadKey = coreClient.threadKey(environmentId, rawId)
     DisposableEffect(coreClient, environmentId, rawId) {
         val presence = coreClient as? ClientPresenceClient
+        // The page of the same thread that was left a moment ago can still slide out below this one.
+        val screen = Any()
         if (presence != null && environmentId.isNotBlank() && rawId.isNotBlank()) {
-            presence.setActiveThreadPresence(environmentId, rawId)
+            presence.enterThread(environmentId, rawId, screen)
         }
         onDispose {
             if (presence != null && environmentId.isNotBlank() && rawId.isNotBlank()) {
-                presence.clearActiveThreadPresence(environmentId, rawId)
+                presence.leaveThread(environmentId, rawId, screen)
             }
         }
     }
