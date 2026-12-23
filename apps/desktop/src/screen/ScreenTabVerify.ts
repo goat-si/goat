@@ -345,6 +345,7 @@ export function parseCondition(raw: unknown): ScreenTabCondition | null {
 }
 
 import { findByRoleSelector, parseRoleSelector } from "./ScreenTabRoleMatch.ts";
+import { toLayoutCssPoint } from "./ScreenTabShotScale.ts";
 export { findByRoleSelector, parseRoleSelector };
 
 export async function resolveTargetNode(
@@ -374,67 +375,7 @@ export async function resolveTargetNode(
   return refused("params_not_allowed");
 }
 
-interface ScreenshotScaleEntry {
-  readonly generation: number;
-  readonly scaleX: number;
-  readonly scaleY: number;
-  readonly offsetX: number;
-  readonly offsetY: number;
-}
-
-const screenshotScales = new WeakMap<AutomationPort, Map<string, ScreenshotScaleEntry>>();
-
-export function recordScreenshotScale(
-  port: AutomationPort,
-  tabRef: AgentTabRef,
-  width: number,
-  height: number,
-  cssWidth?: number,
-  cssHeight?: number,
-  visualViewport?: { readonly offsetX: number; readonly offsetY: number; readonly scale: number; readonly width: number; readonly height: number },
-): void {
-  const effectiveCssWidth =
-    visualViewport && visualViewport.scale > 0 && visualViewport.scale !== 1 && visualViewport.width > 0
-      ? visualViewport.width
-      : cssWidth;
-  const effectiveCssHeight =
-    visualViewport && visualViewport.scale > 0 && visualViewport.scale !== 1 && visualViewport.height > 0
-      ? visualViewport.height
-      : cssHeight;
-  const scaleX = effectiveCssWidth !== undefined && effectiveCssWidth > 0 && width > 0 ? width / effectiveCssWidth : 1;
-  const scaleY = effectiveCssHeight !== undefined && effectiveCssHeight > 0 && height > 0 ? height / effectiveCssHeight : 1;
-  const offsetX = visualViewport && visualViewport.scale !== 1 ? visualViewport.offsetX : 0;
-  const offsetY = visualViewport && visualViewport.scale !== 1 ? visualViewport.offsetY : 0;
-  let byTab = screenshotScales.get(port);
-  if (!byTab) {
-    byTab = new Map();
-    screenshotScales.set(port, byTab);
-  }
-  byTab.set(tabRef.tabId, { generation: tabRef.generation, scaleX, scaleY, offsetX, offsetY });
-}
-
-type PointWithSpace = { readonly x: number; readonly y: number; readonly observationId?: string; readonly regionId?: string; readonly coordinateSpace?: "css" | "screenshot" };
-
-function mapScreenshotPoint(port: AutomationPort, tabRef: AgentTabRef, point: PointWithSpace, includeOffset: boolean): { readonly x: number; readonly y: number } {
-  const isShot = point.coordinateSpace === "screenshot" || (point.observationId !== undefined && point.regionId !== undefined);
-  if (!isShot) return { x: point.x, y: point.y };
-  const entry = screenshotScales.get(port)?.get(tabRef.tabId);
-  if (!entry || entry.generation !== tabRef.generation) return { x: point.x, y: point.y };
-  const ox = includeOffset ? entry.offsetX : 0;
-  const oy = includeOffset ? entry.offsetY : 0;
-  if (entry.scaleX === 1 && entry.scaleY === 1 && ox === 0 && oy === 0) return { x: point.x, y: point.y };
-  return { x: Math.round(point.x / entry.scaleX + ox), y: Math.round(point.y / entry.scaleY + oy) };
-}
-
-/** Visual-viewport CSS coordinates for Input.dispatchMouseEvent (Chromium adds visualViewport offset internally). */
-export function toCssPoint(port: AutomationPort, tabRef: AgentTabRef, point: PointWithSpace): { readonly x: number; readonly y: number } {
-  return mapScreenshotPoint(port, tabRef, point, false);
-}
-
-/** Layout-viewport CSS coordinates for hit-testing getBoundingClientRect() / observation bounds under pinch-zoom. */
-export function toLayoutCssPoint(port: AutomationPort, tabRef: AgentTabRef, point: PointWithSpace): { readonly x: number; readonly y: number } {
-  return mapScreenshotPoint(port, tabRef, point, true);
-}
+export { recordScreenshotScale, toCssPoint, toLayoutCssPoint } from "./ScreenTabShotScale.ts";
 
 /** Linear-time wildcard matcher (`*` and `?`) with zero regex backtracking. */
 export function globMatches(pattern: string, value: string): boolean {
@@ -482,7 +423,9 @@ export function findElementForTarget(
     if (resolvedNodeId === null) return null;
     return obs.elements.find((el) => el.backendNodeId === resolvedNodeId) ?? null;
   }
-  const { x, y } = toLayoutCssPoint(port, tabRef, target.point);
+  const point = toLayoutCssPoint(port, tabRef, target.point);
+  if (!point) return null;
+  const { x, y } = point;
   return (
     obs.elements.find(
       (el) =>

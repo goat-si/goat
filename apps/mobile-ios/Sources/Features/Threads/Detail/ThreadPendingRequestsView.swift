@@ -298,6 +298,7 @@ struct ThreadPendingApprovalCard: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
+            if let codeCell = approval.codeCell { ThreadCodeCellApprovalView(approval: codeCell) }
             if !approval.canRespond {
                 Text("The provider process for this request is no longer available. Interrupt or restart the run to continue.")
                     .font(.subheadline)

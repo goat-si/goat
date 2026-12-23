@@ -1,3 +1,4 @@
+// Parity-Pair: packages/goat2-client/runtime/shared/goatMcpToolPresentationBase.ts
 //! `TurnThreadCards` target extraction, lazy `get_turn_item` placement, and cross-machine lookup.
 
 use std::collections::HashMap;

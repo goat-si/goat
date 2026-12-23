@@ -1,3 +1,4 @@
+// Parity-Pair: crates/goat2-client-core/src/supervisor/machine_interest.rs
 import type { MachineInterest, MachineRef } from "@goat2/contracts-rs";
 import type { HostTransportPort } from "./ports.ts";
 

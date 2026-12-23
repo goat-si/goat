@@ -1,3 +1,4 @@
+// Parity-Pair: crates/goat2-client-core/src/thread_control/turn_state.rs
 // The input mode a composer sends a message with, shared by Web and Mobile:
 // - A thread with card.followUpMode === "collect" always preserves "collect" (the host's InputMode::Collect).
 // - While a turn is running, respects the user's client setting followUpBehavior ("queue" -> "followup", "steer" -> "steer")

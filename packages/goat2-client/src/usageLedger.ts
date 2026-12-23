@@ -1,3 +1,4 @@
+// Parity-Pair: crates/goat2-client-core/src/usage_omitted/usage_collapse.rs
 // Usage ledger validation shared by the web host client and the phone runtime: a ledger frame from the host is checked
 // row by row before a Usage page reads it.
 import type { UsageLedgerMachineReport, UsageLedgerScopeReport, UsageLedgerSnapshot } from "@goat2/contracts-rs";

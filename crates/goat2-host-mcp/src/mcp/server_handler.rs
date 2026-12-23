@@ -487,14 +487,19 @@ impl ServerHandler for CircuitGuardedService {
             let thread = self.inner.saving_thread(&caller_grant, path)?;
             Some((thread, path.clone()))
         });
+        // The host keeps screen content for a day only, apart from the thread.
+        let screen_of = framing_target
+            .as_ref()
+            .filter(|(path, _)| path == "screen.run" && caller_grant.client.is_none())
+            .map(|_| caller_grant.thread_id.clone());
         if is_turn_diff {
             if outbound::exceeds_cap(&result, max_bytes, false)
                 && let Some((thread, path)) = saving.clone()
                 && let SurfaceResult::Ok { value, .. } = &mut result
                 && let Some(diff) = value.get("diff").filter(|diff| diff.is_string()).cloned()
-                && let Some(saved) = self.inner.save_output(thread, &path, diff, None).await
+                && let Some(saved) = self.inner.save_output(thread, &path, diff, 0, None).await
             {
-                value["outputPath"] = json!(saved.path);
+                outbound::attach_saved(value, Some(&saved));
             }
             outbound::clip_turn_diff(&mut result, max_bytes);
         }
@@ -530,12 +535,23 @@ impl ServerHandler for CircuitGuardedService {
                     .clone()
                     .filter(|_| frame)
                     .map(|call_id| saved_output::Frame { call_id, tier });
-                self.inner.save_output(thread, &path, whole, framing).await
+                let cap = outbound::effective_cap(&result, max_bytes, is_write);
+                self.inner
+                    .save_output(thread, &path, whole, cap, framing)
+                    .await
             }
             _ => None,
         };
-        let mut output =
-            outbound::tool_result_with_saved(result, max_bytes, is_write, saved.as_ref())?;
+        let mut output = outbound::tool_result_saving(
+            result,
+            max_bytes,
+            is_write,
+            |value| self.inner.host.redact_untrusted_value(value),
+            |text| match &screen_of {
+                Some(thread) => self.inner.host.save_long_output(thread, text),
+                None => saved,
+            },
+        )?;
         if frame && let (Some((target, _)), Some(call_id)) = (framing_target, call_id) {
             output.structured_content = None;
             for content in &mut output.content {

@@ -8,12 +8,12 @@
 use std::collections::HashSet;
 
 use goat2_contracts::ThreadId;
+use goat2_host_kit::output_spill::SavedOutput;
 use goat2_host_ports::untrusted::{ModelTrustTier, UntrustedPart, frame_untrusted_tool_output};
 
 use crate::screen::journal::CellJournalStore;
 use crate::screen::supervisor::CellActions;
 
-use super::outbound::SavedOutput;
 use super::*;
 
 /// The threads whose code cells may hold a private answer. Screen and code cells of a thread run in one
@@ -39,8 +39,9 @@ impl PrivateThreads {
 }
 
 /// Answers GOAT keeps out of its files on purpose: memory text (forgetting a memory does not look here),
-/// what is on the person's screen ([goat2_contracts::TurnItem::redact_screen_tool]) and the reply to a
-/// request sent with a secret ([goat2_host_ports::mcp::secret_fetch]).
+/// what is on the person's screen (a `screen.run` answer goes to files the host removes after a day,
+/// [McpHost::save_long_output]) and the reply to a request sent with a secret
+/// ([goat2_host_ports::mcp::secret_fetch]).
 pub(super) fn is_private_path(path: &str) -> bool {
     path.starts_with("memory.") || matches!(path, "screen.run" | "secret.fetch")
 }
@@ -173,12 +174,14 @@ impl Service {
         (!outside && !private).then(|| grant.thread_id.clone())
     }
 
-    /// Writes the whole answer ([readable], or a plain text as it is) without secrets.
+    /// Writes the whole answer ([readable], or a plain text as it is) without secrets, unless it fits
+    /// `cap` once they are gone: then it is shown whole.
     pub(super) async fn save_output(
         &self,
         thread: ThreadId,
         path: &str,
         value: Value,
+        cap: usize,
         frame: Option<Frame>,
     ) -> Option<SavedOutput> {
         let host = Arc::clone(&self.host);
@@ -188,6 +191,9 @@ impl Service {
         let written = tokio::task::spawn_blocking(move || {
             let mut value = value;
             host.redact_untrusted_value(&mut value);
+            if value.to_string().len() <= cap {
+                return None;
+            }
             goat2_secret_redaction::redact_json_credentials(&mut value);
             let (mut text, json_alone) = match value {
                 Value::String(text) => (text, false),
@@ -204,14 +210,14 @@ impl Service {
             };
             let digest = format!("{:x}", Sha256::digest(text.as_bytes()));
             let name = format!("{}-{}.{extension}", path.replace('.', "-"), &digest[..16]);
-            host.write_tool_output(&thread, &name, &text)
+            Some(SavedOutput {
+                path: host.write_tool_output(&thread, &name, &text)?,
+                bytes: text.len(),
+                lines: text.lines().count(),
+            })
         })
         .await;
-        let file = written.ok().flatten()?;
-        Some(SavedOutput {
-            path: file.display().to_string(),
-            untrusted,
-        })
+        written.ok().flatten()
     }
 }
 

@@ -83,7 +83,34 @@ extension LiveGoatCoreClientProjections {
     }
 
     static func extractInheritedHistoryLines(fromSegments segments: [[String: Any]]) -> [[String: Any]] {
-        segments.flatMap { sortedEntriesBySeqAscending(($0["contextLines"] as? [[String: Any]]) ?? []) + sortedEntriesBySeqAscending(($0["lines"] as? [[String: Any]]) ?? []) }
+        withoutOpenRequests(segments.flatMap { sortedEntriesBySeqAscending(($0["contextLines"] as? [[String: Any]]) ?? []) + sortedEntriesBySeqAscending(($0["lines"] as? [[String: Any]]) ?? []) })
+    }
+
+    /// A request the parent thread still waits on belongs to the parent. The fork has no such request, so it does not ask.
+    /// A settled one stays as history.
+    private static func withoutOpenRequests(_ lines: [[String: Any]]) -> [[String: Any]] {
+        func text(_ value: Any?) -> String? { (value as? String)?.helperTrimmedNonEmpty }
+        func type(_ line: [String: Any]) -> String { ((line["type"] as? String) ?? "").lowercased() }
+        var settled: Set<String> = [], openItems: Set<String> = [], open: Set<String> = []
+        for line in lines where ["request.resolved", "request_resolved"].contains(type(line)) {
+            if let id = text(line["requestId"]) { settled.insert(id) }
+        }
+        for line in lines where ["request.opened", "request_opened"].contains(type(line)) {
+            guard let id = text(line["requestId"]) ?? text(line["id"]), !settled.contains(id) else { continue }
+            open.insert(id)
+            if let item = text(line["itemId"]) ?? text((line["item"] as? [String: Any])?["id"]) { openItems.insert(item) }
+        }
+        return lines.filter { line in
+            if ["request.opened", "request_opened"].contains(type(line)) {
+                return (text(line["requestId"]) ?? text(line["id"])).map { !open.contains($0) } ?? true
+            }
+            guard let item = line["item"] as? [String: Any],
+                  ["approval_request", "user_input_request", "secret_request", "human_handoff"].contains(type(item)) else { return true }
+            let ids = [text(item["requestId"]), text(line["requestId"]), text(item["id"])].compactMap { $0 }
+            if ids.contains(where: { open.contains($0) || openItems.contains($0) }) { return false }
+            // Without a request line the item speaks for itself.
+            return ids.contains(where: settled.contains) || !["pending", "waiting", "running", "in_progress", "open"].contains(text(item["status"]) ?? "")
+        }
     }
 
     static func collectContextRecordsByInputID(from rawEntries: [[String: Any]]) -> [String: [[String: Any]]] {
@@ -256,6 +283,7 @@ extension LiveGoatCoreClientProjections {
         let canRespond: Bool
         let supportsFeedback: Bool
         let singleCallOnly: Bool
+        let codeCell: ThreadCodeCellApproval?
     }
 
     static func approvalFacts(_ entry: [String: Any]) -> ApprovalRequestFacts {
@@ -269,7 +297,8 @@ extension LiveGoatCoreClientProjections {
             ?? capability?.supportsFeedback ?? true
         return ApprovalRequestFacts(
             options: options, canRespond: canRespond, supportsFeedback: canRespond && supportsFeedback,
-            singleCallOnly: sources.contains { $0["codeCellApproval"] is [String: Any] }
+            singleCallOnly: sources.contains { $0["codeCellApproval"] is [String: Any] },
+            codeCell: sources.lazy.compactMap { ThreadCodeCellApproval($0["codeCellApproval"]) }.first
         )
     }
 
@@ -313,11 +342,29 @@ extension LiveGoatCoreClientProjections {
         let title = approvalTitle(for: kind, fallback: (entry["summary"] as? String) ?? (entry["title"] as? String) ?? (item?["title"] as? String))
         let summary = (item?["prompt"] as? String) ?? (appr?["prompt"] as? String) ?? (entry["prompt"] as? String) ?? (entry["context"] as? String) ?? (entry["summary"] as? String) ?? extractLineBody(entry)
         let facts = approvalFacts(entry)
-        return ThreadInlineApprovalCard(
+        var card = ThreadInlineApprovalCard(
             decisionID: reqID, title: title, summary: summary.isEmpty ? title : summary, requiresBiometricApproval: false,
             resolutionLabel: entry["resolution"] as? String, options: facts.options, canRespond: facts.canRespond,
             supportsFeedback: facts.supportsFeedback, singleCallOnly: facts.singleCallOnly
         )
+        card.codeCell = facts.codeCell
+        return card
+    }
+
+    /// Codex skipped hooks nobody trusted yet. They are trusted on the computer, so the phone only says so.
+    static func appendHookTrustNotice(requestID: String?, createdAt: Date?, into messages: inout [ThreadMessageItem]) {
+        let id = "hook-trust-\(requestID ?? "notice")"
+        guard !messages.contains(where: { $0.id == id }) else { return }
+        messages.append(ThreadMessageItem(
+            id: id, role: .system, authorLabel: "System", body: ThreadDetailCopy.hooksUntrusted(), timestampLabel: "", isStreaming: false,
+            createdAt: createdAt, updatedAt: createdAt
+        ))
+    }
+
+    static func isHookTrustRequest(_ entry: [String: Any]) -> Bool {
+        [entry, entry["item"] as? [String: Any], entry["approval"] as? [String: Any]].compactMap { $0 }.contains { source in
+            ["requestKind", "kind"].contains { ["codex-hooks", "codex_hooks"].contains((source[$0] as? String)?.lowercased() ?? "") }
+        }
     }
 
     static func parseAskRequest(_ entry: [String: Any], typeTag: String) -> ThreadAskRequestCard? {

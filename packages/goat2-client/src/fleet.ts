@@ -1,3 +1,4 @@
+// Parity-Pair: crates/goat2-client-core/src/fleet_projector.rs
 // Platform-neutral fleet summary/delta reducer and machine-visibility selection helpers.
 // Consumed by Mobile runtime (fleetFeed.ts, fleetInterest.ts) and ready for any GOAT 2 client.
 import type { FleetMachine, FleetMachineSummary } from "@goat2/contracts-rs";

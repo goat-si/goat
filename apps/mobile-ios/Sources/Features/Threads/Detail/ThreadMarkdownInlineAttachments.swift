@@ -404,11 +404,13 @@ enum ThreadMarkdownInlineAttachments {
                     .strikethroughStyle: NSUnderlineStyle.single.rawValue,
                 ])
             case .inlineCode(let value):
-                append(value, [
+                var code: [NSAttributedString.Key: Any] = [
                     .font: UIFont.monospacedSystemFont(ofSize: 14.5, weight: .regular),
                     .foregroundColor: UIColor(palette.foreground.color),
                     .backgroundColor: UIColor(inlineCodeBackground),
-                ])
+                ]
+                if canOpenFeedFile { code[.link] = ThreadInlineCodePath.href(value).flatMap(URL.init(string:)) }
+                append(value, code)
             case .inlineMath(let value):
                 result.append(NativeInlineMathAttachment.attributedString(
                     for: value, font: body, color: base,

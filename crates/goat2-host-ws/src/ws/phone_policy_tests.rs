@@ -802,6 +802,45 @@ fn phone_routine_writes_keep_mcp_and_thread_event_triggers_local_ui_only() {
     }
 }
 
+/// Which account pays for work is chosen at the machine: a phone may not change any account setting, alone or
+/// beside a field it may change.
+#[test]
+fn account_settings_stay_on_the_local_ui() {
+    for (key, value) in [
+        (
+            "driverDefaultAccounts",
+            serde_json::json!({ "codex": "codex_work" }),
+        ),
+        (
+            "providerAccountOrder",
+            serde_json::json!({ "codex": ["codex_work"] }),
+        ),
+        (
+            "pausedAccounts",
+            serde_json::json!({ "codex": ["codex_work"] }),
+        ),
+        ("automaticAccountSwitching", serde_json::json!(false)),
+        ("excludeApiKeysFromAutoSwitch", serde_json::json!(false)),
+        ("codexAllowExtraCredits", serde_json::json!(true)),
+        ("runningSessionSwitchPolicy", serde_json::json!("restart")),
+        ("claudeOAuthUsageChecks", serde_json::json!(true)),
+    ] {
+        let mut raw = serde_json::json!({
+            "type": "update_settings", "reqId": "r", "clientRequestId": "c", "promptSuggestions": true,
+        });
+        let allowed: ClientFrame = serde_json::from_value(raw.clone()).unwrap();
+        assert!(phone_frame_allowed(&allowed));
+        raw[key] = value;
+        let frame: ClientFrame = serde_json::from_value(raw).unwrap();
+        assert_eq!(
+            phone_frame_policy(&frame),
+            PhoneFramePolicy::LocalUiOnly,
+            "{key}"
+        );
+        assert!(!phone_frame_allowed(&frame), "{key}");
+    }
+}
+
 /// Rewind, branch switch and the restore preview from a phone, for a thread here and on another machine.
 #[test]
 fn branching_needs_an_owner_phone_and_files_need_the_filesystem_scopes() {

@@ -285,8 +285,8 @@ final class Build20FfiWire5ThreadPagePushPairingTests: XCTestCase {
         XCTAssertFalse(projected.hasOpenRun)
         XCTAssertTrue(projected.sawRunLifecycle)
         // Inherited prompt + deduplicated Hello + Done! (user.notified duplicate suppressed) + Watchdog notice.
-        // Active markdown override suppressed because run finished; codex-hooks ignored; req-appr-1 resolved to "Approved".
-        XCTAssertEqual(projected.messages.map(\.body), ["Inherited prompt", "Hello", "Done!", "Watchdog heartbeat"])
+        // Active markdown override suppressed because run finished; codex-hooks is a notice; req-appr-1 resolved to "Approved".
+        XCTAssertEqual(projected.messages.map(\.body), ["Inherited prompt", "Hello", "Done!", "Watchdog heartbeat", ThreadDetailCopy.hooksUntrusted()])
         XCTAssertEqual(projected.messages.last?.role, .system)
         let approval = projected.messages.compactMap(\.inlineApproval).first
         XCTAssertEqual(approval?.decisionID, "req-appr-1")

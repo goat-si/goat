@@ -12,7 +12,9 @@ mod open_enum;
 pub(crate) use open_enum::open_enum;
 
 pub mod account;
+pub mod account_health;
 pub mod account_join;
+pub mod account_settings;
 pub mod allowed_model_providers;
 pub mod app_event;
 pub mod appearance;
@@ -117,6 +119,8 @@ pub mod secret;
 pub mod secret_tool;
 pub mod serde_util;
 pub mod telegram_tools;
+pub use account_health::{AccountClosedReason, AccountHealthStatus, ProviderAccountHealth};
+pub use account_settings::RunningSessionSwitchPolicy;
 pub use serde_util::is_ecmascript_whitespace;
 pub mod forge_pr;
 mod pen_impl;

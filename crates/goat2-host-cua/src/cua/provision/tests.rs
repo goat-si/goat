@@ -167,7 +167,7 @@ fn url_and_archive_path_validators_reject_traversal_and_non_https() {
     assert_eq!(
         archive_download_url(pin::LINUX_X86_64),
         "https://github.com/goat-si/goat-cu/releases/download/\
-             cua-driver-rs-v0.79.2-goat.3/cua-driver-rs-0.79.2-goat.3-linux-x86_64-binary.tar.gz"
+             cua-driver-rs-v0.79.2-goat.4/cua-driver-rs-0.79.2-goat.4-linux-x86_64-binary.tar.gz"
     );
     assert_eq!(
         RELEASE_DOWNLOAD_BASE_URL,

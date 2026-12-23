@@ -4,27 +4,18 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.role
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.R
 import si.goat.mobile.features.threads.responseCapability
 import si.goat.mobile.features.bots.string
+import si.goat.mobile.features.secrets.InboxSecretRequest
 import si.goat.mobile.designsystem.components.GoatInboxCustomAnswer
 import si.goat.mobile.designsystem.components.GoatInboxActionPill
 import si.goat.mobile.designsystem.components.GoatInboxLink
@@ -142,64 +133,12 @@ fun InboxRequestBody(
                 openedHuman = item.handoffHuman ?: state.openedHandoffs[item.id],
                 actions = actions,
             )
-            InboxQueueKind.SECRET -> InboxSecretBody(item, enabled && item.secretCanAnswer, actions)
+            InboxQueueKind.SECRET -> InboxSecretRequest(
+                item, enabled && item.secretCanAnswer, stringResource(R.string.inbox_queue_decline),
+            ) { actions.secret(item, InboxSecretReply.Decline()) }
         }
         state.errors[item.id]?.let { GoatInboxError(it) }
         if (!focus && onOpenThread != null) GoatInboxLink(stringResource(R.string.inbox_queue_open_thread), onClick = onOpenThread)
-    }
-}
-
-/** Private inputs stay in composition memory and are never saved in view-model state. */
-@Composable
-private fun InboxSecretBody(item: InboxQueueItem, enabled: Boolean, actions: InboxQueueViewModel) {
-    var fields by remember(item.requestRef(), item.secretKind, item.secretProviders, item.secretCanAnswer) { mutableStateOf(emptyMap<String, String>()) }
-    var opened by remember(item.requestRef()) { mutableStateOf(false) }
-    var provider by remember(item.requestRef(), item.secretProviders) { mutableStateOf("") }
-    val colors = GoatTheme.colors
-    Text(item.title, style = MaterialTheme.typography.titleMedium, color = colors.foreground)
-    item.detail?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted) }
-    if (item.secretKind == InboxSecretKind.SECRET && item.secretProviders.isNotEmpty()) {
-        (listOf(InboxSecretProvider("", stringResource(R.string.inbox_secret_direct))) + item.secretProviders).forEach { option ->
-            GoatInboxActionPill(option.label, primary = provider == option.id, enabled = enabled,
-                modifier = Modifier.semantics { role = Role.RadioButton; selected = provider == option.id }) {
-                provider = option.id
-                fields = emptyMap()
-            }
-        }
-    }
-    val inputs = when (item.secretKind) {
-        InboxSecretKind.SECRET -> listOf("secret" to item.title)
-        InboxSecretKind.LOGIN -> listOf("username" to stringResource(R.string.inbox_secret_username), "password" to stringResource(R.string.inbox_secret_password), "authenticatorSetupKey" to stringResource(R.string.inbox_secret_setup_key))
-        InboxSecretKind.CARD -> listOf("number" to stringResource(R.string.inbox_secret_card_number), "expiryMonth" to stringResource(R.string.inbox_secret_expiry_month), "expiryYear" to stringResource(R.string.inbox_secret_expiry_year), "cvc" to stringResource(R.string.inbox_secret_cvc), "name" to stringResource(R.string.inbox_secret_card_name))
-    }
-    inputs.forEach { (key, label) ->
-        val sensitive = key in setOf("secret", "password", "authenticatorSetupKey", "number", "cvc")
-        OutlinedTextField(value = fields[key].orEmpty(), onValueChange = { fields = fields + (key to it) },
-            label = { Text(label) }, enabled = enabled, singleLine = true,
-            placeholder = if (key == "secret") ({ Text(if (provider.isNotEmpty()) "op://vault/item/field"
-                else item.secretPlaceholder ?: stringResource(R.string.inbox_secret_placeholder)) }) else null,
-            modifier = Modifier.fillMaxWidth().onFocusChanged {
-                if (it.isFocused && enabled && !opened && item.secretPendingHandoff) {
-                    opened = true
-                    actions.markSecretOpened(item)
-                }
-            },
-            keyboardOptions = KeyboardOptions(keyboardType = if (sensitive) KeyboardType.Password else KeyboardType.Text, autoCorrectEnabled = false),
-            visualTransformation = if (sensitive) PasswordVisualTransformation() else VisualTransformation.None)
-    }
-    val answer = when (item.secretKind) {
-        InboxSecretKind.SECRET -> if (provider.isEmpty()) InboxSecretReply.Save(fields["secret"].orEmpty())
-            else InboxSecretReply.Reference(provider, fields["secret"].orEmpty())
-        InboxSecretKind.LOGIN -> InboxSecretReply.Login(fields["username"].orEmpty(), fields["password"].orEmpty(), fields["authenticatorSetupKey"].orEmpty())
-        InboxSecretKind.CARD -> InboxSecretReply.Card(fields)
-    }
-    GoatInboxActionPill(stringResource(R.string.inbox_secret_save), primary = true,
-        enabled = enabled && item.acceptsSecret(answer), modifier = Modifier.fillMaxWidth()) {
-        actions.secret(item, answer) { fields = emptyMap() }
-    }
-    item.secretPrivacyNote?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted) }
-    GoatInboxActionPill(stringResource(R.string.inbox_queue_decline), primary = false, enabled = enabled) {
-        actions.secret(item, InboxSecretReply.Decline()) { fields = emptyMap() }
     }
 }
 

@@ -504,6 +504,18 @@ impl AcpFlavor for Grok {
         if self.is_prompt_auth_error(error).is_some() {
             return None;
         }
+        if error.code == crate::usage_limit::GROK_RATE_LIMIT_CODE {
+            let limited = PromptError {
+                code: 429,
+                message: error.message.clone(),
+                data: error.data.clone(),
+            };
+            return crate::usage_limit::classify_prompt_usage_limit(
+                "Grok",
+                &limited,
+                extra_secrets,
+            );
+        }
         crate::usage_limit::classify_prompt_usage_limit("Grok", error, extra_secrets)
     }
     /// v1 `GROK_ACP_INITIALIZE_META` (acpSupport.ts:187-194): `extension` clients get Auto-mode

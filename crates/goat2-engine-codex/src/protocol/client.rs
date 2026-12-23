@@ -51,9 +51,10 @@ impl InitializeParams {
     }
 }
 
-/// v1 `CodexClientIdentity.ts:4` identity, sent as `CODEX_INTERNAL_ORIGINATOR_OVERRIDE`
-/// to preserve Codex model catalog routing.
-pub const CODEX_ORIGINATOR: &str = "T3 Code";
+/// The originator Codex sends to its backend and records in each session, set through
+/// `CODEX_INTERNAL_ORIGINATOR_OVERRIDE`. The backend can pick its model catalog by this value, so
+/// compare `model/list` before changing it.
+pub const CODEX_ORIGINATOR: &str = "goat2";
 
 /// Initialize client name and title; Codex appends `(<name>; <version>)` to its User-Agent.
 pub const CODEX_CLIENT_NAME: &str = "GOAT";

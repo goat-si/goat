@@ -28,6 +28,8 @@ enum RemoteBrowserPhoneCopy {
 struct RemoteBrowserControlDock: View {
     @Environment(\.goatPalette) private var palette
     @Bindable var viewModel: RemoteBrowserViewModel
+    @Environment(\.locale) private var locale
+    private var language: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
 
     @State private var addressSelection: TextSelection?
     @State private var isEditingAddress = false
@@ -74,6 +76,7 @@ struct RemoteBrowserControlDock: View {
                 }
             }
             if viewModel.hasControlLease {
+                RemoteBrowserKeyRow { viewModel.pressKey($0) }
                 textRow
             }
         }
@@ -200,14 +203,16 @@ struct RemoteBrowserControlDock: View {
     // MARK: Address
 
     private var addressBar: some View {
-        let enabled = viewModel.hasControlLease && !viewModel.isNavigating
+        let enabled = viewModel.canEditAddress
+        let placeholder = RemoteBrowserL10n.string(viewModel.opensNewTab ? .openPage : .enterURL, locale: language)
+        let addressLabel = RemoteBrowserL10n.string(.address, locale: language)
         let canSubmit = enabled && !viewModel.addressDraft.trimmingCharacters(in: .whitespaces).isEmpty
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
                 well(isEnabled: enabled) {
                     if isEditingAddress, enabled {
                         HStack {
-                            TextField("Enter a URL", text: $viewModel.addressDraft, selection: $addressSelection)
+                            TextField(placeholder, text: $viewModel.addressDraft, selection: $addressSelection)
                                 .textFieldStyle(.plain)
                                 .font(.body)
                                 .foregroundStyle(palette.foreground.color)
@@ -215,7 +220,7 @@ struct RemoteBrowserControlDock: View {
                                 .focused($addressFocused)
                                 .onSubmit { submitAddress() }
                                 .remoteBrowserURLFieldTraits()
-                                .accessibilityLabel("Address")
+                                .accessibilityLabel(addressLabel)
                             if !viewModel.addressDraft.isEmpty {
                                 Button {
                                     viewModel.addressDraft = ""
@@ -229,14 +234,20 @@ struct RemoteBrowserControlDock: View {
                     } else {
                         restingField(
                             text: viewModel.addressDraft,
-                            placeholder: "Enter a URL",
-                            accessibilityLabel: "Address",
+                            placeholder: placeholder,
+                            accessibilityLabel: addressLabel,
                             truncation: .middle
                         ) {
                             isEditingAddress = true
                             addressFocused = true
                         }
                         .disabled(!enabled)
+                    }
+                }
+                if viewModel.newTabRequested, !viewModel.tabs.isEmpty {
+                    RemoteBrowserIconButton(symbol: "xmark", label: GoatL10n.string(.actionCancel, locale: language)) {
+                        addressFocused = false
+                        viewModel.cancelNewTab()
                     }
                 }
                 GoatSecondaryButton("Go", isDisabled: !canSubmit) { submitAddress() }
@@ -257,6 +268,11 @@ struct RemoteBrowserControlDock: View {
                 isEditingAddress = false
             }
         }
+        .onChange(of: viewModel.newTabRequested) { _, requested in
+            guard requested else { return }
+            isEditingAddress = true
+            addressFocused = true
+        }
         .onChange(of: viewModel.activeTabId) { _, _ in
             addressFocused = false
             isEditingAddress = false
@@ -265,7 +281,7 @@ struct RemoteBrowserControlDock: View {
 
     private func submitAddress() {
         Task {
-            await viewModel.navigate()
+            await viewModel.submitAddress()
             if viewModel.addressError == nil { addressFocused = false }
         }
     }
@@ -276,6 +292,12 @@ struct RemoteBrowserControlDock: View {
         HStack(spacing: 8) {
             well(isEnabled: true) {
                 if isEditingText {
+                    #if os(iOS)
+                    RemoteBrowserTextField(
+                        placeholder: viewModel.surface.textPlaceholder, text: $viewModel.textDraft, isEditing: $isEditingText,
+                        onSubmit: { viewModel.submitText() }, onKey: { viewModel.pressKey($0) }
+                    )
+                    #else
                     TextField(viewModel.surface.textPlaceholder, text: $viewModel.textDraft)
                         .textFieldStyle(.plain)
                         .font(.body)
@@ -283,7 +305,8 @@ struct RemoteBrowserControlDock: View {
                         .autocorrectionDisabled()
                         .remoteBrowserPlainTextFieldTraits()
                         .focused($textFocused)
-                        .onSubmit { viewModel.sendText() }
+                        .onSubmit { viewModel.submitText() }
+                    #endif
                 } else {
                     restingField(
                         text: viewModel.textDraft,
@@ -292,7 +315,9 @@ struct RemoteBrowserControlDock: View {
                         truncation: .tail
                     ) {
                         isEditingText = true
+                        #if !os(iOS)
                         textFocused = true
+                        #endif
                     }
                 }
             }

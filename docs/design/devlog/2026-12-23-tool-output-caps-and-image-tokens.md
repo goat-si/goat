@@ -26,12 +26,13 @@ Shells that an engine runs itself (Codex, Claude, OpenCode, Pi) are bounded by t
 - The host redacts before writing, with live approval values and provider secrets as well as the shared rules. A value under a key that names a token or session is replaced, so the file can differ from the answer there. The envelope says so.
 - An MCP spill file holds indented JSON, then each long text of the answer verbatim under its JSON pointer, so an agent can search and slice it by line. A file with such texts or an untrusted frame ends in `.txt`, because it is not JSON alone.
 - Outside clients and remote MCP callers get no file and no path.
-- Three kinds of answer are never written: `memory.*` (a later forget has nothing extra to remove), `screen.run` (GOAT never stores what is on a person's screen) and `secret.fetch` (a reply can hold a new secret no rule knows).
+- Two kinds of answer are never written: `memory.*` (a later forget has nothing extra to remove) and `secret.fetch` (a reply can hold a new secret no rule knows).
+- `goat2` gained its own saving of long output while this branch was in review (`b8e256546a`). Joined: its envelope keys, its order (secrets go before the cut) and its rule that only a local agent in full access gets a path hold for every answer. Its files, which the host removes after a day, are for `screen.run` only. Every other answer goes to the thread's folder through the rules here.
 - Screen and code cells of a thread share one process whose globals stay for later cells, and a code cell can read tabs, apps and phones through the `screen` global itself. A thread is marked before a screen cell runs, before a code cell runs whose code names `screen`, when a code cell makes a private call, replays one or loads a stored value, and when a screen call was recorded. None of a marked thread's code cell answers is written until the host restarts, which ends that process too. The word `screen` in a text or comment marks the thread as well: that costs a file and leaks nothing.
 - The client file reader of an ACP session serves its own thread's tool output folder, read only, and not when a symlink stands in its place.
 - Output that counts as untrusted keeps its untrusted frame inside the file, and the envelope repeats the warning beside the path.
 - A terminal gets one file, written once after its command exits. The note beside the path says when the middle was not kept or when reading stopped before the output ended. The counts include what was not kept.
-- The MCP envelope keeps every existing key. New keys are `previewTail`, `omittedBytes`, `approxTokens` and `outputPath`. The hint says how to read the file.
+- The MCP envelope keeps every existing key. New keys are `previewTail`, `omittedBytes`, `approxTokens` and `fullOutput` (`path`, `bytes`, `lines`). The hint says how to read the file.
 - A caller's own bound wins. `outputByteLimit` and `tailBytes` keep their current meaning.
 - `thread.turn_diff` keeps its clipped `diff` and names a file with the whole one.
 - An error over the cap keeps the first 256 bytes of its message whole, where clone cleanup names a leftover folder, and gains the last 256.
@@ -56,7 +57,7 @@ Shells that an engine runs itself (Codex, Claude, OpenCode, Pi) are bounded by t
 - [x] Cuts fall on character boundaries.
 - [x] A failed spill write never fails the call and never names a path.
 - [x] Answers under the cap are byte for byte what they were.
-- [x] No file of the screen, computer use or screen cell crates changes.
+- [x] This branch changes no file of the screen, computer use or screen cell crates.
 
 ## Active Branches/SHAs
 | Branch | Scope | Baseline |

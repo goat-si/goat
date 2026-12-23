@@ -23,13 +23,14 @@ extension ThreadDetailViewModel {
                 title = nil
             }
             let forked: ThreadSummary
+            let source = await forkSourceThreadID(runID: runID)
             if let worktree {
                 guard let forking = actions as? any ThreadForkWorktreeClient else {
                     throw GoatCoreError.coreBindingNotAttached(operation: "forkThread")
                 }
-                forked = try await forking.forkThread(threadID: actionThreadID, runID: runID, title: title, worktree: worktree)
+                forked = try await forking.forkThread(threadID: source, runID: runID, title: title, worktree: worktree)
             } else {
-                forked = try await actions.forkThread(threadID: actionThreadID, runID: runID, title: title)
+                forked = try await actions.forkThread(threadID: source, runID: runID, title: title)
             }
             openedForkedThread = forked
             return forked
@@ -169,7 +170,8 @@ extension ThreadDetailViewModel {
         }
         guard !isSending, !isStagingAttachments else { return false }
         // A simultaneous approval permits drafting feedback, never bypassing a pending question.
-        guard !awaitingQuestionAnswer else { return false }
+        guard !awaitingQuestionAnswer, !hidesOpenRequest else { return false }
+        if sendsBeforeLoading { return await sendBeforeLoading() }
         guard case .loaded(let loadedDetail) = loadState else {
             sendErrorMessage = "Cannot send while thread is not loaded."
             return false
@@ -236,7 +238,7 @@ extension ThreadDetailViewModel {
             role: .user,
             authorLabel: "You",
             body: trimmed + attachmentSuffix,
-            timestampLabel: "Sending…",
+            timestampLabel: ThreadDetailCopy.sending(),
             isStreaming: false,
             localTime: .sending
         )
@@ -293,7 +295,7 @@ extension ThreadDetailViewModel {
                 locallyQueuedOutboxEntries.append(LocallyQueuedOutboxEntry(entry: queued, queuedAfter: snapshotRequestCounter))
                 outboxEntries.append(queued)
                 secretsHeldBack(secretIDs)
-                sendErrorMessage = "Host offline. Queued in outbox for retry."
+                sendErrorMessage = ThreadDetailCopy.queuedOffline(openMachineName)
                 return true
             } catch {
                 restoreFailedDraft(rawDraft: rawDraft, attachments: attachmentsSnapshot, error: error)
@@ -309,6 +311,10 @@ extension ThreadDetailViewModel {
 
     public func queueCurrentDraftToOutbox() async {
         guard !isSending, !isStagingAttachments else { return }
+        if sendsBeforeLoading {
+            _ = await sendBeforeLoading()
+            return
+        }
         guard case .loaded(let loadedDetail) = loadState else {
             sendErrorMessage = "Cannot queue while thread is not loaded."
             return
@@ -619,6 +625,11 @@ extension ThreadDetailViewModel {
     /// the newest write's answer (or its failure) changes the shown configuration. In-flight or pre-write refreshes
     /// are prevented from snapping `composerConfig` back to an older model.
     public func updateComposerConfiguration(_ next: ComposerConfiguration) async {
+        guard !holdsModelSwitch(next) else { return }
+        await writeComposerConfiguration(next)
+    }
+
+    func writeComposerConfiguration(_ next: ComposerConfiguration) async {
         configWriteGeneration &+= 1
         let generation = configWriteGeneration
         activeConfigWriteCount += 1
@@ -673,118 +684,5 @@ extension ThreadDetailViewModel {
                 runState: existing.runState
             )
         )
-    }
-}
-
-// MARK: - Typed Slash Command Intercept Contract (RN `composerSendIntercept.ts:4-23`)
-
-public enum ComposerSendInterceptKind: String, Sendable, Equatable {
-    case status
-    case board
-    case usageLimits = "usage-limits"
-    case fork
-    case clear
-}
-
-public struct ComposerSendInterceptInput: Sendable, Equatable {
-    public var text: String
-    public var attachmentCount: Int
-    public var usageLimitsOffered: Bool
-    public var inThread: Bool
-    public var boardOffered: Bool
-
-    public init(
-        text: String,
-        attachmentCount: Int = 0,
-        usageLimitsOffered: Bool = false,
-        inThread: Bool = true,
-        boardOffered: Bool = false
-    ) {
-        self.text = text
-        self.attachmentCount = attachmentCount
-        self.usageLimitsOffered = usageLimitsOffered
-        self.inThread = inThread
-        self.boardOffered = boardOffered
-    }
-}
-
-public enum ComposerSendIntercept {
-    public static func isUsageLimitsCommand(_ text: String) -> Bool {
-        let lower = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return lower == "/usage" || lower == "/usage-limits"
-    }
-
-    public static func resolve(_ input: ComposerSendInterceptInput) -> ComposerSendInterceptKind? {
-        let trimmedLower = input.text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if trimmedLower == "/status" { return .status }
-        if input.boardOffered && trimmedLower == "/board" && input.attachmentCount == 0 { return .board }
-        if input.usageLimitsOffered && isUsageLimitsCommand(trimmedLower) && input.attachmentCount == 0 {
-            return .usageLimits
-        }
-        // Attachments stay in the draft for the next message (RN `composerSendIntercept.ts:19-20`).
-        if input.inThread && trimmedLower == "/fork" { return .fork }
-        if input.inThread && trimmedLower == "/clear" && input.attachmentCount == 0 { return .clear }
-        return nil
-    }
-}
-
-@MainActor
-public struct ComposerSlashInterceptHandlers {
-    public var boardOffered: Bool
-    public var usageLimitsOffered: Bool
-    public var onOpenStatus: (() -> Void)?
-    public var onOpenBoard: (() -> Void)?
-    public var onOpenUsageLimits: (() -> Bool)?
-
-    public init(
-        boardOffered: Bool = false,
-        usageLimitsOffered: Bool = false,
-        onOpenStatus: (() -> Void)? = nil,
-        onOpenBoard: (() -> Void)? = nil,
-        onOpenUsageLimits: (() -> Bool)? = nil
-    ) {
-        self.boardOffered = boardOffered
-        self.usageLimitsOffered = usageLimitsOffered
-        self.onOpenStatus = onOpenStatus
-        self.onOpenBoard = onOpenBoard
-        self.onOpenUsageLimits = onOpenUsageLimits
-    }
-}
-
-@MainActor
-final class ThreadSlashInterceptRegistry {
-    static let shared = ThreadSlashInterceptRegistry()
-
-    private struct Entry {
-        weak var owner: ThreadDetailViewModel?
-        var handlers: ComposerSlashInterceptHandlers
-    }
-
-    private var entries: [ObjectIdentifier: Entry] = [:]
-
-    func set(_ handlers: ComposerSlashInterceptHandlers, for viewModel: ThreadDetailViewModel) {
-        prune()
-        entries[ObjectIdentifier(viewModel)] = Entry(owner: viewModel, handlers: handlers)
-    }
-
-    func remove(for viewModel: ThreadDetailViewModel) {
-        remove(forID: ObjectIdentifier(viewModel))
-    }
-
-    func remove(forID key: ObjectIdentifier) {
-        entries.removeValue(forKey: key)
-        prune()
-    }
-
-    func handlers(for viewModel: ThreadDetailViewModel) -> ComposerSlashInterceptHandlers {
-        prune()
-        guard let entry = entries[ObjectIdentifier(viewModel)], entry.owner === viewModel else {
-            return ComposerSlashInterceptHandlers()
-        }
-        return entry.handlers
-    }
-
-    private func prune() {
-        entries = entries.filter { $0.value.owner != nil }
     }
 }

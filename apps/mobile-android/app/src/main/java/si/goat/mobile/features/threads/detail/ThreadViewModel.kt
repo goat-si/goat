@@ -24,6 +24,7 @@ import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.rpc.OutboxCopy
 import si.goat.mobile.core.rpc.PromptSuggestionFrameStore
+import si.goat.mobile.features.secrets.ComposerSecretMessage
 import si.goat.mobile.features.threads.AttachmentKind
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.ComposerSelection
@@ -573,6 +574,7 @@ class ThreadViewModel(
         val contextRecords = triggerCoordinator.collectContextRecordsForText(reservation.draftText)
         chrome.update { it.copy(feedbackMessage = null) }
         val handOver = ThreadDraftHandOver(store, threadId, reservation)
+        val secrets = ComposerSecretMessage.forThread(triggerCoordinator.resolveEnvironmentAndRawThreadId())
         val job = scope.launch {
             var shouldClearDraft = false
             try {
@@ -581,13 +583,13 @@ class ThreadViewModel(
                 val result = withContext(dispatchCtx + contextCtx + handOver) {
                     coreClient.sendMessageWithOptions(
                         threadId = threadId,
-                        text = reservation.draftText,
+                        text = secrets.outgoing(reservation.draftText),
                         selection = selection,
                         attachments = reservation.attachments,
                     )
                 }
                 shouldClearDraft = result == CoreActionResult.Accepted || result is CoreActionResult.QueuedOffline
-                if (shouldClearDraft) triggerCoordinator.clearTrackedContextRecords()
+                if (shouldClearDraft) { triggerCoordinator.clearTrackedContextRecords(); secrets.accepted(reservation.draftText) }
                 showSendResult(result, actionResultFeedback(result))
             } catch (cancelled: CancellationException) {
                 shouldClearDraft = handOver.isAccepted

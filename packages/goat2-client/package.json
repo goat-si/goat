@@ -80,6 +80,10 @@
       "types": "./src/testing/fleetCounterScenario.ts",
       "import": "./src/testing/fleetCounterScenario.ts"
     },
+    "./testing/shared-golden": {
+      "types": "./src/testing/sharedGolden.test-utils.ts",
+      "import": "./src/testing/sharedGolden.test-utils.ts"
+    },
     "./testing/fleetLiveHeads": {
       "types": "./src/testing/fleetLiveHeadsScenario.ts",
       "import": "./src/testing/fleetLiveHeadsScenario.ts"

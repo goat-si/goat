@@ -22,13 +22,18 @@ const rustModuleSource = (path: string) => {
   const files = [file, ...(existsSync(dir) ? rustTree(dir).filter((f) => f !== file) : [])];
   return files.map((f) => readFileSync(f, "utf8")).join("\n");
 };
-// A Rust file plus every sibling it loads with `#[path = "..."] mod x;` (`ws/phone.rs` keeps its policy in
-// `phone_policy.rs` since #5128), so a topic split keeps the phone policy in view.
+// A Rust file plus every non-test file it loads with `#[path = "..."] mod x;`, and the files those load in turn
+// (`ws/phone.rs` -> `phone_policy.rs` -> `phone_policy_bot_channel.rs`), so a topic split keeps the phone policy in view.
 const rustPathModuleSource = (path: string) => {
-  const file = resolve(root, path);
-  const text = readFileSync(file, "utf8");
-  const linked = [...text.matchAll(/#\[path\s*=\s*"([^"]+)"\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+;/g)].map((m) => resolve(dirname(file), m[1]!));
-  return [text, ...linked.map((f) => readFileSync(f, "utf8"))].join("\n");
+  const seen = new Set<string>();
+  const read = (file: string): string[] => {
+    if (seen.has(file)) return [];
+    seen.add(file);
+    const text = readFileSync(file, "utf8");
+    const linked = [...text.matchAll(/#\[path\s*=\s*"([^"]+)"\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+;/g)].map((m) => resolve(dirname(file), m[1]!));
+    return [text, ...linked.filter((f) => !isRustTest(basename(f))).flatMap((f) => read(f))];
+  };
+  return read(resolve(root, path)).join("\n");
 };
 
 describe("cross-language seam contracts", () => {

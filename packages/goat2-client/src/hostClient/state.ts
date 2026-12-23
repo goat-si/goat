@@ -213,7 +213,8 @@ export abstract class HostClientState {
   protected threadAgentCursorWatchers = new Map<string, Set<() => void>>();
   protected browserOwnerWatchers = new Set<(event: BrowserOwnerEvent) => void>();
   protected browserOwners = new Map<string, Map<string, FrameOf<HostFrame, "browser_tab_owner">>>();
-  protected browserOwnersReady = new Map<string, string | undefined>();
+  protected browserOwnersUnreadable = new Set<string>();
+  protected browserOwnersReady = new Map<string, FrameOf<HostFrame, "browser_tab_owners_caught_up">>();
   /** The host's settings, or null while unknown or refused (a host without the settings feed). */
   protected lastSettings: HostSettings | null = null;
   protected clientPresenceSeq = 0;

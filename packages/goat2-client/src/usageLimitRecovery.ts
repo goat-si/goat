@@ -1,3 +1,4 @@
+// Parity-Pair: crates/goat2-client-core/src/feed_projection/usage_limit.rs
 import type { LogLine, RequestOpened } from "@goat2/contracts-rs";
 
 export interface UsageLimitRecovery {

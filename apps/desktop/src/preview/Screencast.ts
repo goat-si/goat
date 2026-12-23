@@ -46,6 +46,7 @@ import {
   holdBackgroundThrottlingOff,
   type BackgroundThrottlingController,
 } from "../window/backgroundThrottling.ts";
+import { cropToRegion, type CapturedImage, type CaptureSource } from "./screencastCrop.ts";
 
 // Cold guests can reject capturePage with UnknownVizError or stall; bound each attempt.
 const CAPTURE_PAGE_RETRY_ATTEMPTS = 3;
@@ -80,15 +81,6 @@ interface FrameCaptureSession {
   readonly recordingInputOptions?: RecordingInputOptions;
   readonly consumers: ReadonlySet<FrameCaptureConsumer>;
   readonly unthrottledWebContentsIds: ReadonlySet<number>;
-}
-
-interface CapturedImage {
-  toPNG(): Uint8Array;
-  isEmpty?(): boolean;
-  toJPEG?(quality: number): Uint8Array;
-  crop?(rect: { x: number; y: number; width: number; height: number }): CapturedImage;
-  getSize?(scaleFactor?: number): { width: number; height: number };
-  resize?(options: { width?: number; height?: number; quality?: "good" | "better" | "best" }): CapturedImage;
 }
 
 export interface RedactedCaptureOptions {
@@ -782,7 +774,7 @@ export const createScreencast = (deps: {
   const captureRedactedPng = (
     tabId: string,
     options?: RedactedCaptureOptions,
-  ): Promise<{ readonly png: Uint8Array; readonly width: number; readonly height: number; readonly cssWidth?: number; readonly cssHeight?: number; readonly dpr?: number; readonly pageScaleFactor?: number; readonly visualViewport?: { readonly offsetX: number; readonly offsetY: number; readonly scale: number; readonly width: number; readonly height: number }; readonly mimeType: "image/png" | "image/jpeg" }> =>
+  ): Promise<{ readonly png: Uint8Array; readonly width: number; readonly height: number; readonly cssWidth?: number; readonly cssHeight?: number; readonly dpr?: number; readonly pageScaleFactor?: number; readonly visualViewport?: { readonly offsetX: number; readonly offsetY: number; readonly scale: number; readonly width: number; readonly height: number }; readonly source?: CaptureSource; readonly mimeType: "image/png" | "image/jpeg" }> =>
     withCaptureLock(tabId, async () => {
       const { image, cssWidth: metricsCssWidth, cssHeight: metricsCssHeight, pageScaleFactor, visualViewport } = await captureRedactedUnlocked(tabId, {
         readLayoutMetrics: true,
@@ -793,37 +785,8 @@ export const createScreencast = (deps: {
       let workingImage = image;
       let cssWidth = metricsCssWidth ?? 0;
       let cssHeight = metricsCssHeight ?? 0;
-      if (options?.region) {
-        const rawDipSize = workingImage.getSize?.();
-        const rawSize = workingImage.getSize?.(1) ?? rawDipSize;
-        const usePhysicalScale =
-          rawDipSize !== undefined &&
-          rawSize !== undefined &&
-          rawDipSize.width === rawSize.width &&
-          cssWidth > 0 &&
-          rawSize.width > cssWidth * 1.1;
-        const scaleX = usePhysicalScale ? rawSize.width / cssWidth : 1;
-        const scaleY = usePhysicalScale ? (cssHeight > 0 ? rawSize.height / cssHeight : scaleX) : 1;
-        const rawX = Math.max(0, Math.round(options.region.x * scaleX));
-        const rawY = Math.max(0, Math.round(options.region.y * scaleY));
-        const rawWidth = Math.max(1, Math.round(options.region.width * scaleX));
-        const rawHeight = Math.max(1, Math.round(options.region.height * scaleY));
-        const boundsW = rawDipSize && rawDipSize.width > 0 ? rawDipSize.width : undefined;
-        const boundsH = rawDipSize && rawDipSize.height > 0 ? rawDipSize.height : undefined;
-        const cropX = boundsW !== undefined ? Math.min(rawX, Math.max(0, boundsW - 1)) : rawX;
-        const cropY = boundsH !== undefined ? Math.min(rawY, Math.max(0, boundsH - 1)) : rawY;
-        const cropRect = {
-          x: cropX,
-          y: cropY,
-          width: boundsW !== undefined ? Math.max(1, Math.min(rawWidth, boundsW - cropX)) : rawWidth,
-          height: boundsH !== undefined ? Math.max(1, Math.min(rawHeight, boundsH - cropY)) : rawHeight,
-        };
-        if (workingImage.crop) {
-          workingImage = workingImage.crop(cropRect);
-          cssWidth = Math.max(1, Math.round(cropRect.width / scaleX));
-          cssHeight = Math.max(1, Math.round(cropRect.height / scaleY));
-        }
-      }
+      const cropped = options?.region ? cropToRegion(workingImage, options.region, { width: cssWidth, height: cssHeight }, visualViewport) : undefined;
+      if (cropped) ({ image: workingImage, cssWidth, cssHeight } = cropped);
       // Byte-budget downscaling below restarts from this (possibly cropped) frame each step.
       const croppedImage = workingImage;
       const dipSize = workingImage.getSize?.();
@@ -890,6 +853,7 @@ export const createScreencast = (deps: {
           downscaleWidth = resizedSize.width;
         }
       }
+      const source = cropped?.source(size);
       return {
         png,
         width: size.width,
@@ -899,6 +863,7 @@ export const createScreencast = (deps: {
         ...(rawDpr !== undefined ? { dpr: rawDpr } : {}),
         ...(pageScaleFactor !== undefined ? { pageScaleFactor } : {}),
         ...(visualViewport !== undefined ? { visualViewport } : {}),
+        ...(source !== undefined ? { source } : {}),
         mimeType: jpeg ? "image/jpeg" : "image/png",
       };
     });

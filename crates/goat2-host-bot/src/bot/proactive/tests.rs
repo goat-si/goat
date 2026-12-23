@@ -982,6 +982,7 @@ async fn deferred_channel_item_preserves_its_draft_until_morning_briefing_surfac
             slack_channel_ids: vec!["C777".into()],
             discord_enabled: false,
             discord_channel_ids: vec![],
+            ..Default::default()
         },
         ..Default::default()
     };
@@ -1122,6 +1123,7 @@ async fn thread_per_project_cap_stops_without_advancing_watermark_past_unprocess
             slack_channel_ids: vec![],
             discord_enabled: false,
             discord_channel_ids: vec![],
+            ..Default::default()
         },
         ..Default::default()
     };

@@ -23,6 +23,8 @@ pub(crate) use delivery::{Delivered, Delivery, MAX_RECOMMENDATIONS, Recommendati
 
 const SCHEMA_VERSION: i32 = 2;
 const MAX_AUDIT_ROWS: i64 = 200;
+/// The `sources` of an activity log row that tells of a changed channel, not of a run.
+const CHANNEL_CHANGE: &str = "[\"channel_change\"]";
 /// An older `auto_vacuum = NONE` file up to this size converts with one VACUUM when the store
 /// is maintained ([ProactiveStore::maintain_storage]; the file normally holds a few hundred KiB).
 const AUTO_VACUUM_CONVERSION_MAX_BYTES: u64 = 16 * 1024 * 1024;
@@ -659,12 +661,40 @@ impl ProactiveStore {
         .map_err(|e| format!("record_audit failed: {e}"))?;
         conn.execute(
             "DELETE FROM proactive_audit_log
-             WHERE id NOT IN (SELECT id FROM proactive_audit_log ORDER BY id DESC LIMIT ?1)",
-            params![MAX_AUDIT_ROWS],
+             WHERE (sources_json = ?2) = (?3 = ?2)
+               AND id NOT IN (
+                   SELECT id FROM proactive_audit_log
+                   WHERE (sources_json = ?2) = (?3 = ?2) ORDER BY id DESC LIMIT ?1
+               )",
+            params![MAX_AUDIT_ROWS, CHANNEL_CHANGE, sources_json],
         )
         .ok();
         // The pruned rows' pages go back to the file system once above the free budget.
         let _ = sqlite_space::reclaim_after_commit(&conn);
+        Ok(())
+    }
+
+    /// Writes who changed which channel. These rows keep their own limit, so the frequent checks
+    /// never push them out, and do not count as a run ([Self::counts_summary]).
+    pub(crate) fn record_channel_changes(
+        &self,
+        bot_id: &str,
+        lines: &[String],
+        now_ms: i64,
+    ) -> Result<(), String> {
+        let source: Vec<String> = serde_json::from_str(CHANNEL_CHANGE).unwrap_or_default();
+        for line in lines {
+            self.record_audit(
+                bot_id,
+                ProactiveBriefingKind::ContextualNudge,
+                ProactiveTriggerKind::Event,
+                ProactiveAuditOutcome::Surfaced,
+                0,
+                &source,
+                line,
+                now_ms,
+            )?;
+        }
         Ok(())
     }
 
@@ -750,8 +780,9 @@ impl ProactiveStore {
             .map_err(|e| format!("count pending drafts failed: {e}"))?;
         let last_audit: Option<(i64, String)> = conn
             .query_row(
-                "SELECT created_at_ms, outcome FROM proactive_audit_log ORDER BY id DESC LIMIT 1",
-                [],
+                "SELECT created_at_ms, outcome FROM proactive_audit_log
+                 WHERE sources_json != ?1 ORDER BY id DESC LIMIT 1",
+                params![CHANNEL_CHANGE],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
