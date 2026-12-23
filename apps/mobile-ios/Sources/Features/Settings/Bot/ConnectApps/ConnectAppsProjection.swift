@@ -170,12 +170,15 @@ struct ConnectAppsProjection: Equatable, Sendable {
         default: break
         }
         return ConnectApp(
-            id: connector.id, name: connector.displayName, brandID: brandID, summary: entry?.summary ?? "", connector: connector,
+            id: connector.id, name: shortName(connector.displayName), brandID: brandID, summary: entry?.summary ?? "", connector: connector,
             topic: topic(entry?.topic, brandID: brandID), isFeatured: isFeatured(entry, in: input.catalog),
             isMacOnly: entry?.macOSOnly ?? false, isChannel: false, signInMode: mode, hostState: host.state, state: state,
             action: action, note: host.note
         )
     }
+
+    /// The row says elsewhere that an app needs a Mac.
+    private static func shortName(_ name: String) -> String { name.hasSuffix(" (macOS)") ? String(name.dropLast(8)) : name }
 
     private typealias Rule = (state: ConnectAppsState, action: ConnectAppsAction, note: ConnectAppsNote?)
 
@@ -221,7 +224,7 @@ struct ConnectAppsProjection: Equatable, Sendable {
         default: break
         }
         return ConnectApp(
-            id: entry.id, name: entry.displayName, brandID: entry.id, summary: entry.summary, connector: nil,
+            id: entry.id, name: shortName(entry.displayName), brandID: entry.id, summary: entry.summary, connector: nil,
             topic: topic(entry.topic, brandID: entry.id), isFeatured: isFeatured(entry, in: input.catalog),
             isMacOnly: entry.macOSOnly, isChannel: false, signInMode: mode, hostState: .notConnected, state: state,
             action: reason != nil ? .details : canInstall ? .install : .addOnComputer, note: reason ?? (canInstall ? nil : .finishOnComputer)

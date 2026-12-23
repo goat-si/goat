@@ -107,10 +107,10 @@ struct ConnectAppsComputerRow: View {
     }
 
     private func label(_ computer: SettingsConnectorComputer, _ language: Locale, opens: Bool) -> some View {
-        let name = computer.connected ? computer.label : ConnectAppsText.computerOffline.format(language, computer.label)
+        let text = computer.connected ? ConnectAppsText.computerRow : .computerOffline
         return HStack(spacing: 6) {
             Image(systemName: "desktopcomputer").font(.system(size: 13, weight: .medium)).foregroundStyle(palette.iconMuted.color).accessibilityHidden(true)
-            Text(ConnectAppsText.computerRow.format(language, name))
+            Text(text.format(language, computer.label))
                 .goatScaledFont(size: 14)
                 .foregroundStyle(palette.foregroundMuted.color)
                 .goatSingleLineLabel()

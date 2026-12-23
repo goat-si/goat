@@ -114,19 +114,21 @@ final class ConnectAppsSnapshotTests: XCTestCase {
         let machines = (0..<21).map { index in
             MachineSummary(id: "m\(index)", name: index < names.count ? names[index] : "Machine \(index)", transportLabel: "", status: index == 20 ? .offline : .online, activeThreadCount: 0)
         }
-        let bots = ["GOAT", "Research", "Writer", "Release"].enumerated().map { index, name in
-            BotRosterItem(id: index == 0 ? "bot-main" : "b\(index)", name: name, roleSummary: "Helps with reviews", machineID: "m0", activityState: .idle, needsYou: false, unreadCount: 0, activeThreadID: nil)
-        }
-        let snapshot = WorkspaceSnapshot(
-            accountInitials: base.accountInitials, activeMachine: machines[0], machines: machines, bots: bots,
-            threads: base.threads, inboxItems: base.inboxItems, librarySections: base.librarySections
-        )
+        func bots(on machine: String) -> [BotRosterItem] { ["GOAT", "Research", "Writer", "Release"].enumerated().map { index, name in
+            BotRosterItem(id: index == 0 ? "bot-main" : "b\(index)", name: name, roleSummary: "Helps with reviews", machineID: machine, activityState: .idle, needsYou: false, unreadCount: 0, activeThreadID: nil)
+        } }
         var shots: [Shot] = []
         for (label, picked) in [("all", nil), ("one", "m1"), ("long", "m2")] as [(String, String?)] {
-            let workspace = WorkspaceViewModel(client: PreviewGoatCoreClient(snapshot: snapshot), identity: .preview)
+            let snapshot = WorkspaceSnapshot(
+                accountInitials: base.accountInitials, activeMachine: machines[0], machines: machines, bots: bots(on: picked ?? "m0"),
+                threads: [], inboxItems: [], librarySections: base.librarySections
+            )
+            // Its own storage, so one picture does not pick a machine for the next.
+            let fleet = FleetUIStore(defaults: UserDefaults(suiteName: "connect-apps-pictures-" + label)!)
+            fleet.select(picked)
+            let workspace = WorkspaceViewModel(client: PreviewGoatCoreClient(snapshot: snapshot), identity: .preview, fleetUI: fleet)
             GoatAppDestinations.register(into: workspace.navigator.registry, workspace: workspace)
             await workspace.refresh()
-            workspace.fleetUI.selectedEnvironmentId = picked
             let view = AnyView(BotsTabView(workspace: workspace))
             shots.append(Shot(name: "\(prefix)-\(label)-393", view: view))
             shots.append(Shot(name: "\(prefix)-\(label)-375", view: view, width: 375, height: 667))
@@ -154,7 +156,10 @@ final class ConnectAppsSnapshotTests: XCTestCase {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 2
         format.opaque = true
-        let image = UIGraphicsImageRenderer(size: size, format: format).image { _ in controller.view.layer.render(in: UIGraphicsGetCurrentContext()!) }
+        let image = UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            // Drawing the hierarchy stays black without a host app. Layers leave the glass behind the header out.
+            controller.view.layer.render(in: UIGraphicsGetCurrentContext()!)
+        }
         window.isHidden = true
         return try XCTUnwrap(image.pngData())
     }

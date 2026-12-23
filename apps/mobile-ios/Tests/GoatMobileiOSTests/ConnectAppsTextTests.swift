@@ -54,13 +54,14 @@ final class ConnectAppsTextTests: XCTestCase {
     // MARK: The question about Google data, in the owner's words
 
     private let korean = Locale(identifier: "ko")
+    private func plain(_ text: String) -> String { text.replacingOccurrences(of: ConnectAppsConsentWords.joiner, with: "") }
     private func transfer(_ policy: SettingsGoogleAITransfer.Policy, _ provider: String? = nil) -> SettingsGoogleAITransfer { .init(policy: policy, providerID: provider) }
 
     func testTheKoreanQuestionIsTheAgreedCopy() {
         let words = ConnectAppsConsentWords(transfer(.personalPlan, "codex"), connectorID: "google-calendar", locale: korean)
-        XCTAssertEqual(words.title, "Google 데이터를 ChatGPT에 보낼까요?")
+        XCTAssertEqual(plain(words.title), "Google 데이터를 ChatGPT에 보낼까요?")
         XCTAssertEqual(
-            words.sends + " " + ConnectAppsText.consentTraining.string(korean),
+            plain(words.sends) + " " + ConnectAppsText.consentTraining.string(korean),
             "요청과 설정한 루틴(예약 작업)을 처리하는 데 필요한 일정 내용이 OpenAI로 전송됩니다. 계정 설정에 따라 AI 학습에 쓰일 수 있으니 먼저 학습 설정을 꺼 주세요. GOAT는 이 설정이 꺼졌는지 직접 확인할 수 없습니다."
         )
         XCTAssertEqual(ConnectAppsText.consentCheckbox.string(korean), "학습 설정을 껐으며, 전송에 동의합니다.")
@@ -74,14 +75,14 @@ final class ConnectAppsTextTests: XCTestCase {
 
     func testTheQuestionNamesWhatIsSentAndToWhom() {
         let mail = ConnectAppsConsentWords(transfer(.commercial, "claudeAgent"), connectorID: "gmail", locale: korean)
-        XCTAssertEqual(mail.title, "Google 데이터를 Claude에 보낼까요?")
-        XCTAssertEqual(mail.sends, "요청과 설정한 루틴(예약 작업)을 처리하는 데 필요한 메일 내용이 Anthropic으로 전송됩니다.")
+        XCTAssertEqual(plain(mail.title), "Google 데이터를 Claude에 보낼까요?")
+        XCTAssertEqual(plain(mail.sends), "요청과 설정한 루틴(예약 작업)을 처리하는 데 필요한 메일 내용이 Anthropic으로 전송됩니다.")
         let files = ConnectAppsConsentWords(transfer(.commercial, "grok"), connectorID: "google-drive", locale: Locale(identifier: "en"))
         XCTAssertEqual(files.title, "Send Google data to Grok?")
         XCTAssertEqual(files.sends, "The file content needed to handle your requests and scheduled routines is sent to xAI.")
         let unknown = ConnectAppsConsentWords(.unknown, connectorID: "google-calendar", locale: korean)
-        XCTAssertEqual(unknown.title, "Google 데이터를 선택한 AI에 보낼까요?")
-        XCTAssertTrue(unknown.sends.contains("선택한 AI 회사로"))
+        XCTAssertEqual(plain(unknown.title), "Google 데이터를 선택한 AI에 보낼까요?")
+        XCTAssertTrue(plain(unknown.sends).contains("선택한 AI 회사로"))
     }
 
     func testAnAccountIdNeverReachesTheWords() {

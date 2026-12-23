@@ -54,15 +54,18 @@ enum ConnectAppsAIProvider: String, CaseIterable {
 struct ConnectAppsConsentWords: Equatable {
     let title: String
     let sends: String
+    /// Keeps a Latin name and its Korean ending on one line.
+    static let joiner = "\u{2060}"
 
     init(_ transfer: SettingsGoogleAITransfer, connectorID: String, locale: Locale) {
         let provider = ConnectAppsAIProvider(providerID: transfer.providerID)
+        let isKorean = locale.language.languageCode?.identifier == "ko"
         title = transfer.policy == .blocked
             ? ConnectAppsText.blockedTitle.string(locale)
-            : ConnectAppsText.consentTitle.format(locale, provider?.name ?? ConnectAppsText.consentAnyAI.string(locale))
+            : ConnectAppsText.consentTitle.format(locale, (provider?.name ?? ConnectAppsText.consentAnyAI.string(locale)) + (isKorean ? Self.joiner : ""))
         var company = provider?.company ?? ConnectAppsText.consentAnyCompany.string(locale)
         // Korean joins "to" to the name, and its form follows the last sound.
-        if locale.language.languageCode?.identifier == "ko" { company += provider == .anthropic ? "으로" : "로" }
+        if isKorean { company += Self.joiner + (provider == .anthropic ? "으로" : "로") }
         sends = Self.sending(connectorID).format(locale, company)
     }
 

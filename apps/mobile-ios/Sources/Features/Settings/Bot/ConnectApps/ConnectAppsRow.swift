@@ -26,7 +26,7 @@ struct ConnectAppsRow: View {
                         Text(subtitle(language))
                             .goatScaledFont(size: 13)
                             .foregroundStyle(palette.foregroundMuted.color)
-                            .lineLimit(stacks ? nil : 2)
+                            .lineLimit(stacks ? nil : 3)
                             .multilineTextAlignment(.leading)
                             .fixedSize(horizontal: false, vertical: true)
                         if app.action == .setUpClient, app.state != .connecting {
