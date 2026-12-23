@@ -212,6 +212,98 @@ mod tests {
         }
     }
 
+    /// GitHub's ping does this: `hook.config.url` is the address it was given.
+    #[tokio::test]
+    async fn a_sender_that_repeats_the_address_does_not_give_the_bot_the_token() {
+        let rig = rig().await;
+        let id = rig
+            .host
+            .scheduled_tasks()
+            .create_task(CreateTaskRequest {
+                project_id: "default".into(),
+                title: "Ping".into(),
+                prompt: "{{body.hook.config.url}} {{body}} {{request}} {{headers}}".into(),
+                schedule: webhook(None, false),
+                ..Default::default()
+            })
+            .unwrap()
+            .scheduled_task_id;
+        let token = token(&rig.host, &id);
+        let address = format!("{}/v1/hooks/{id}/{token}", rig.base);
+        let encoded = address.replace(':', "%3A").replace('/', "%2F");
+        let sent = rig
+            .client
+            .post(&address)
+            .header("x-original-url", &address)
+            .json(&serde_json::json!({
+                "hook": { "config": { "url": address } }, "again": encoded, "zen": "Keep it"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(sent.status(), 200);
+        let rows = wait_for(&rig.host, &id, "the ping", |rows| {
+            rows.iter().any(|r| r.firing_accepted == Some(true))
+        })
+        .await;
+        let one = (rig.host.scheduled_tasks())
+            .get_delivery(&id, &rows[0].id, None)
+            .unwrap();
+        let prompt = one.rendered_prompt.clone().unwrap();
+        assert!(prompt.contains("Keep it"), "the rest of the body arrives");
+        let stored = serde_json::to_string(&one).unwrap();
+        assert!(!stored.contains(&token), "{stored}");
+    }
+
+    #[tokio::test]
+    async fn a_body_loses_the_routines_own_signing_secret_whatever_its_length() {
+        let rig = rig().await;
+        for secret in ["short", "ten-chars!", "a-signing-secret-of-usual-length"] {
+            let signature =
+                serde_json::from_value(serde_json::json!({ "header": "x-sig" })).unwrap();
+            let id = create(&rig.host, webhook(Some(signature), false), Some(secret));
+            let svc = rig.host.scheduled_tasks();
+            let task = svc.get_task(&id).unwrap().unwrap();
+            let delivery = crate::gateway::store::PendingWebhook {
+                delivery_id: "d".into(),
+                webhook_id: id,
+                body: format!("{{\"config\":\"{secret}\",\"zen\":1}}").into_bytes(),
+                headers: Default::default(),
+                path: String::new(),
+                query: String::new(),
+                received_at_ms: 0,
+            };
+            let clean = String::from_utf8(svc.scrub_delivery(Some(&task), &delivery).body).unwrap();
+            assert!(!clean.contains(secret) && clean.contains("zen"), "{clean}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_expired_webhook_routine_runs_nothing_before_the_ticker_saw_its_end() {
+        let rig = rig().await;
+        let id = create(&rig.host, webhook(None, false), None);
+        let address = format!("/v1/hooks/{id}/{}", token(&rig.host, &id));
+        // Past its end in the store, while the endpoint still answers.
+        let svc = rig.host.scheduled_tasks();
+        let mut task = svc.get_task(&id).unwrap().unwrap();
+        task.expires_at_ms = Some(1);
+        svc.store().lock().unwrap().update_task(&task).unwrap();
+        assert_eq!(post(&rig, &address, &[], r#"{"action":"late"}"#).await, 200);
+        let rows = wait_for(&rig.host, &id, "the late request", |rows| {
+            rows.iter()
+                .any(|r| r.firing_accepted == Some(false) && r.error.is_some())
+        })
+        .await;
+        assert!(rows.iter().all(|r| r.firing_accepted != Some(true)));
+        assert_eq!(svc.get_task(&id).unwrap().unwrap().run_count, 0);
+        // The ticker's pass then holds the endpoint.
+        svc.expire_due().unwrap();
+        assert_ne!(
+            post(&rig, &address, &[], r#"{"action":"later"}"#).await,
+            200
+        );
+    }
+
     #[tokio::test]
     async fn rotate_disable_and_delete_follow_the_routine() {
         let rig = rig().await;

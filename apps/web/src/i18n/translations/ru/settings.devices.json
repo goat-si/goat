@@ -16,6 +16,8 @@
   "settings.devices.expiresIn": "Истекает через {time}",
   "settings.devices.inviteConnectionLost": "Соединение с GOAT прервалось, поэтому этот код сопряжения может больше не действовать. Нажмите «{action}», чтобы показать новый код.",
   "settings.devices.inviteEnded": "Этот код сопряжения больше не действует. Нажмите «{action}», чтобы показать новый код.",
+  "settings.devices.inviteExpired": "Срок действия этого кода сопряжения истёк.",
+  "settings.devices.inviteGenerateNew": "Создать новый код",
   "settings.devices.inviteReplaced": "Этот код сопряжения заменён более новым. Нажмите «{action}», чтобы показать новый код.",
   "settings.devices.lanFailed": "Этот компьютер не смог принимать подключения в этой сети: {message}",
   "settings.devices.lanOfferAction": "Включить и связать",

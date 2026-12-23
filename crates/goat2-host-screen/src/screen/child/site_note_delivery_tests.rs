@@ -841,3 +841,24 @@ fn a_disabled_menu_item_and_state_marks_reach_the_cell_unchanged() {
     let out = super::format_app_reply_response(AppMethod::GetWindowState, &mut read);
     assert_eq!(out.response["result"]["v"]["indexedText"], text);
 }
+
+/// How the wait after an input ended reaches the cell, also when the driver returned no value.
+#[test]
+fn a_settle_outcome_reaches_the_cell_beside_any_value() {
+    use crate::screen::app_port::{AppMethod, AppReply, Effect};
+    for (result, expected) in [
+        (
+            json!({"n": 1}),
+            json!({"n": 1, "settle": {"settled": true}}),
+        ),
+        (Value::Null, json!({"settle": {"settled": true}})),
+    ] {
+        let mut reply = AppReply {
+            value: json!({"category": "confirmed", "result": result, "settle": {"settled": true}}),
+            effect: Effect::Started,
+            image: None,
+        };
+        let out = super::format_app_reply_response(AppMethod::Click, &mut reply);
+        assert_eq!(out.response["result"]["v"], expected);
+    }
+}

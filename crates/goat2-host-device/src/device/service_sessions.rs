@@ -509,9 +509,22 @@ impl DeviceService {
         }
 
         let ready = self.readiness(Some(host)).await?;
-        let state = self.refresh(&ready).await?;
+        let mut state = self.refresh(&ready).await?;
         let requested_id = input.device_id.clone();
         let resolved_id = self.resolve_device_alias(host, &requested_id);
+        let is_listed = |state: &DeviceServiceState| {
+            state
+                .devices
+                .iter()
+                .any(|d| d.host_id == host && d.id == resolved_id)
+        };
+        // A phone on a loose cable is gone for a moment: wait for one GOAT or adb still knows.
+        if input.platform == DevicePlatform::Android
+            && !is_listed(&state)
+            && self.await_android_phone(host, &resolved_id).await?
+        {
+            state = self.state().await;
+        }
         let mut device = state
             .devices
             .iter()

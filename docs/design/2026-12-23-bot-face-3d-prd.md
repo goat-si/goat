@@ -64,7 +64,7 @@ Member bots replace headbutt with nod and ear flick with a quick shiver.
 | sleeping | No z marks (owner decision, 2026-12-23). The face itself sleeps: eyelids closed in a downward curve, head tilted 6 degrees and lowered 9, body slightly settled, ears hanging. It breathes twice (about 10 s), then stays still. An ear flick or shiver about once a minute. At 56 px and up a small round mouth opens and closes with the breaths. Captures: `reference/sleep.png`, rows A and B |
 | connecting | Half-closed eyes, still |
 
-- Each state draws moves from a shuffled bag, so the same move never repeats back to back. The bot id seeds the order, so two bots do not move together. The seed is FNV-1a (32 bit) over the UTF-16 units of the id, and 1 when the result is 0.
+- Each state draws moves from a shuffled bag, so the same move never repeats back to back. The bot id seeds the order on iOS and Android, so two bots do not move together. On web a face starts anew more often, so each start takes the next of a short list of seeds that bring a working bot no full turn in the first 8 s. The seed is FNV-1a (32 bit) over the UTF-16 units of the id, and 1 when the result is 0.
 - Full turns (spin, flip) happen at most once every 15 s by themselves, across state changes. A turn the person asks for by touch is not limited.
 - After 60 s in one state, pauses between moves become three times longer. In working they become eight times longer, and its small bob stops too.
 

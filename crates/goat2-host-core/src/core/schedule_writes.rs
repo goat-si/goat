@@ -103,7 +103,9 @@ impl Host {
                         .map(|()| tasks.list_deliveries(&a.scheduled_task_id, None))
                     {
                         Ok(Ok(deliveries)) => {
-                            SurfaceResult::ok(json!({ "deliveries": deliveries }))
+                            let seen: Vec<_> =
+                                deliveries.into_iter().map(|d| d.for_agent()).collect();
+                            SurfaceResult::ok(json!({ "deliveries": seen }))
                         }
                         Ok(Err(e)) => schedule_error_to_surface(e),
                         Err(msg) => err(ErrorCode::InvalidRequest, "invalid_params", msg),
@@ -190,7 +192,7 @@ impl Host {
                     Some(refused) => refused,
                     None => {
                         self.peer_schedule_effect(&a.scheduled_task_id.clone(), async {
-                            self.schedule_update_as(a, None, ceiling, None)
+                            self.schedule_update_as(a, None, ceiling, None, false)
                         })
                         .await
                     }
@@ -202,7 +204,9 @@ impl Host {
                     Ok(()) => {
                         self.peer_schedule_effect(&a.scheduled_task_id, async {
                             let deleted = (self.inner.bot.scheduled_tasks())
-                                .delete_task_with_wakes(&a.scheduled_task_id, None);
+                                .delete_task_with_wakes(&a.scheduled_task_id, None, |task| {
+                                    allow_event_routine(task, false)
+                                });
                             self.schedule_deleted(&a.scheduled_task_id, deleted).await
                         })
                         .await
@@ -242,6 +246,7 @@ impl Host {
         let (schedule, webhook_secret, webhook_signature_secret_ref) =
             convert_schedule_trigger(&args.schedule);
         let webhook_routing = webhook_routing_patch(&args.schedule).and_then(|p| p.apply(None));
+        let expires_at_ms = args.expires_at_ms();
         let policy = args
             .notification_policy
             .map(convert_notification_policy)
@@ -263,6 +268,7 @@ impl Host {
             gate_script: args.gate_script,
             gate_timeout_ms: args.gate_timeout_ms,
             webhook_routing,
+            expires_at_ms,
         };
         let thread = req.bound_thread_id.as_deref().map(ThreadId::new);
         let _ticket = self.schedule_ticket(
@@ -274,12 +280,15 @@ impl Host {
 
     /// Changes a scheduled task for a caller in `caller_mode`: the local `schedule.update` (its
     /// `project` and its thread to bind) or a full peer's (any project, nothing to bind).
+    /// `person_asked`: the person asked for it in the main bot's chat, which a routine started by a
+    /// webhook or an app event needs.
     pub fn schedule_update_as(
         &self,
         args: goat2_host_ports::mcp::schedule::ScheduleUpdateArgs,
         project: Option<String>,
         caller_mode: goat2_contracts::RuntimeMode,
         bind_to: Option<&ThreadId>,
+        person_asked: bool,
     ) -> SurfaceResult {
         // Enforce privilege ceiling before modifying prompt, schedule, binding, or enabling:
         // a restricted thread must never escalate by editing a higher-privilege task.
@@ -338,6 +347,7 @@ impl Host {
             );
         }
 
+        let expires_at_ms = args.expires_at_ms();
         let title = match args.title {
             None => None,
             Some(Some(t)) => Some(t),
@@ -396,6 +406,7 @@ impl Host {
             gate_script: args.gate_script,
             gate_timeout_ms: args.gate_timeout_ms,
             webhook_routing_patch: trigger.webhook_routing_patch,
+            expires_at_ms,
             ..Default::default()
         };
         let protected = self.bot_binding(existing.bound_thread_id.as_deref())
@@ -404,7 +415,10 @@ impl Host {
             Ok(ticket) => ticket,
             Err(error) => return schedule_error_to_surface(error),
         };
-        match self.inner.bot.scheduled_tasks().update_task(req) {
+        // The stored kind is read under the store lock: it may have changed since the caller was checked.
+        let saved = (self.inner.bot.scheduled_tasks())
+            .update_task_checked(req, |stored, _| allow_event_routine(stored, person_asked));
+        match saved {
             Ok(view) => SurfaceResult::ok(view),
             Err(e) => schedule_error_to_surface(e),
         }
@@ -433,6 +447,23 @@ impl Host {
         }
     }
 }
+
+/// An agent changes or deletes a routine started by a webhook or an app event only when the person asked
+/// for it in the main bot's chat.
+pub fn allow_event_routine(
+    task: &crate::scheduled_tasks::TaskRecord,
+    person_asked: bool,
+) -> Result<(), crate::scheduled_tasks::ScheduleError> {
+    if task.schedule.is_event_driven() && !person_asked {
+        return Err(crate::scheduled_tasks::ScheduleError::PermissionDenied(
+            EVENT_ROUTINES_ARE_THE_PERSONS.to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// The refusal an agent gets, and where the person does it instead.
+pub const EVENT_ROUTINES_ARE_THE_PERSONS: &str = "Routines started by a webhook or an app event are set up by the person: in Settings > Scheduled Tasks, or by asking the main bot in its own chat.";
 
 /// The model, runtime mode and folder a scheduled task's runs use.
 pub type ScheduleCreator = (

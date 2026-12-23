@@ -10,6 +10,7 @@ use super::super::checkpoint::unclaim_cause;
 use super::super::harvester::{HarvestScope, harvest_sources};
 use super::super::store::{Delivered, Delivery};
 use super::super::synthesis::{self, Written};
+use super::super::web_watch;
 use super::*;
 use goat2_contracts::{
     BotProfile, HostSettings, LogEvent, NotificationSource, NotifyKind, ProactiveDeliveryMode,
@@ -166,8 +167,19 @@ impl Cycle<'_> {
         if let Some((outcome, why)) = held_back(&host_settings, r.kind, r.trigger, now) {
             return Ok(Err(self.done(outcome, why)));
         }
+        // Before the lock and the ticket: a slow site must not hold up snooze, reminders or a Hub move.
+        let reads = if r.scope == HarvestScope::AllEnabled {
+            web_watch::read_due(host, store, &host_settings.proactive_bot, now).await
+        } else {
+            Vec::new()
+        };
         let _guard = host.bot_services().proactive.run_lock.lock().await;
         let _ticket = goat2_host_core::bot::runtime::BotWrite::admit(host)?;
+        // Read again: the person may have changed something while a site answered.
+        let host_settings = host.settings_store().get();
+        if let Some((outcome, why)) = held_back(&host_settings, r.kind, r.trigger, now) {
+            return Ok(Err(self.done(outcome, why)));
+        }
         let settings = &host_settings.proactive_bot;
         let (id, bot_thread) = authorize_main(host).await?;
         let bot_id = id.as_str();
@@ -209,8 +221,10 @@ impl Cycle<'_> {
         // An unreadable settings file reads as defaults, which list no channel at all.
         if host.settings_store().is_authoritative() {
             store.retire_channels(&super::super::channels::read_keys(settings))?;
+            store.retire_watches(settings, now)?;
         }
-        let batch = harvest_sources(host, store, settings, r.scope, manual, now).await;
+        let mut batch = harvest_sources(host, store, settings, r.scope, manual, now).await;
+        web_watch::take(&mut batch, settings, reads, now);
         // Slack and Discord text is excluded from project memory by type.
         for (slug, records) in &batch.project_memory_updates {
             if verify_fence_now(host, bot_thread.as_ref()).is_err() {
@@ -241,7 +255,7 @@ impl Cycle<'_> {
             .list_pending_candidates(!nudge, MAX_PENDING)?
             .into_iter()
             .map(|row| row.item)
-            .filter(|item| !is_item_muted(settings, item))
+            .filter(|item| !is_item_muted(settings, item, now))
             .collect();
         if nudge {
             let earlier = store.delivered_since(now - synthesis::CONTINUITY_MS)?;
@@ -371,7 +385,7 @@ impl Cycle<'_> {
     ) -> Option<(ProactiveAuditOutcome, &'static str)> {
         let settings = self.host.settings_store().get();
         let held = held_back(&settings, self.request.kind, self.request.trigger, self.now);
-        items.retain(|item| !is_item_muted(&settings.proactive_bot, item));
+        items.retain(|item| !is_item_muted(&settings.proactive_bot, item, self.now));
         held.or_else(|| {
             items.is_empty().then_some((
                 ProactiveAuditOutcome::NothingToDo,

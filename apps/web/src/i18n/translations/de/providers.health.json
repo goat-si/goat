@@ -1,0 +1,16 @@
+{
+  "providers.health.accountDeactivated": "Der Anbieter hat dieses Konto oder das Abo geschlossen.",
+  "providers.health.appeal": "Einspruch einlegen",
+  "providers.health.atLimit": "Limit erreicht",
+  "providers.health.billingRefused": "Der Anbieter hat eine Anfrage aus Abrechnungsgründen abgelehnt.",
+  "providers.health.creditsActive": "Das Tariflimit ist aufgebraucht. Dieses Konto verbraucht Zusatzguthaben.",
+  "providers.health.creditsProtected": "Das Tariflimit ist aufgebraucht. GOAT wählt dieses Konto nur dann wegen des Zusatzguthabens, wenn du es erlaubst.",
+  "providers.health.duplicate": "Mit demselben Konto angemeldet wie {account}.",
+  "providers.health.modelLimit": "{model}-Modelle haben ihr Limit erreicht. Die anderen funktionieren weiter.",
+  "providers.health.needsReauth": "Der Anbieter akzeptiert diese Anmeldung nicht mehr. Melde dich erneut an.",
+  "providers.health.onCredits": "Zusatzguthaben",
+  "providers.health.orgDisabled": "Der Anbieter hat die Organisation dieses Kontos deaktiviert.",
+  "providers.health.quotaExhausted": "Das Limit dieses Kontos ist aufgebraucht.",
+  "providers.health.rateLimited": "Der Anbieter begrenzt Anfragen für dieses Konto.",
+  "providers.health.someModelsLimit": "Einige Modelle haben ihr Limit erreicht. Die anderen funktionieren weiter."
+}

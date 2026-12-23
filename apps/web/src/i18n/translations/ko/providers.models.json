@@ -1,0 +1,10 @@
+{
+  "providers.models.afterInstall": "설치하면 표시돼요.",
+  "providers.models.andMore": "{models} 외 {count}개",
+  "providers.models.available": "사용 가능",
+  "providers.models.default": "기본값",
+  "providers.models.noneYet": "아직 알려진 모델이 없어요.",
+  "providers.models.refresh": "모델 새로 고침",
+  "providers.models.refreshing": "새로 고치는 중…",
+  "providers.models.title": "모델"
+}

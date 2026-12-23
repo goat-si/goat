@@ -168,6 +168,7 @@
   "botHome.proactive.source.github": "GitHub",
   "botHome.proactive.source.slack": "Slack",
   "botHome.proactive.source.threads": "スレッド",
+  "botHome.proactive.source.web": "ウェブ",
   "botHome.proactive.turnOff": "オフにする",
   "botHome.proactive.turnedOffToast": "プロアクティブ通知をオフにしました",
   "botHome.proactive.undo": "元に戻す",

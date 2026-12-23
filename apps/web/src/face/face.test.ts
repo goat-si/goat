@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 import { goatBotFace } from "@goat2/client/runtime/goatBot/face";
 import { goatBotSplitEyeArt, type GoatBotFaceState } from "@goat2/client/bot-face-head";
-import { COLORS, resolveFaceColorHex, resolveFaceColorKey, SHAPES } from "@goat2/bot-face";
+import { COLORS, resolveBotColor, SHAPES } from "@goat2/bot-face";
 import { demoWorld } from "../host/demoWorld.ts";
 import type { Goat2SidebarCard } from "../sidebar/cardShell.ts";
 import { faceSplitEyeArt } from "./faceArt.ts";
@@ -38,12 +38,12 @@ describe("bot face engine (v1 goatBot)", () => {
     expect(goatBotFace(botFaceInput(null, [worker], 0, false), now).state).toBe("working");
   });
   it("resolves host-stored hex colors and palette names consistently", () => {
-    expect(resolveFaceColorHex("#D6A23F")).toBe("#D6A23F");
-    expect(resolveFaceColorHex("#e9782f")).toBe("#E9782F");
-    expect(resolveFaceColorHex("wheat")).toBe(COLORS.wheat.hex);
-    expect(resolveFaceColorHex("not-a-color")).toBe(COLORS.zinc.hex);
-    expect(resolveFaceColorKey("#D6A23F")).toBe("wheat");
-    expect(resolveFaceColorKey("#e9782f")).toBe("ember");
+    expect(resolveBotColor("#D6A23F").hex).toBe("#D6A23F");
+    expect(resolveBotColor("#e9782f").hex).toBe("#E9782F");
+    expect(resolveBotColor("wheat").hex).toBe(COLORS.wheat.hex);
+    expect(resolveBotColor("not-a-color").hex).toBe(COLORS.zinc.hex);
+    expect(resolveBotColor("#D6A23F").paletteId).toBe("wheat");
+    expect(resolveBotColor("#e9782f").paletteId).toBe("ember");
   });
 });
 

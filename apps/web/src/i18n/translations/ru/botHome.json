@@ -168,6 +168,7 @@
   "botHome.proactive.source.github": "GitHub",
   "botHome.proactive.source.slack": "Slack",
   "botHome.proactive.source.threads": "Тред",
+  "botHome.proactive.source.web": "Веб",
   "botHome.proactive.turnOff": "Выключить",
   "botHome.proactive.turnedOffToast": "Проактивные сообщения выключены",
   "botHome.proactive.undo": "Отменить",

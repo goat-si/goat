@@ -966,6 +966,40 @@ pub struct ProactiveChannelTarget {
     pub connection_id: Option<String>,
 }
 
+/// Something to look out for: words in the watched channels, or news at a web address.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProactiveWatchAdd {
+    #[serde(default)]
+    pub words: Option<Vec<String>>,
+    /// The https address of a page or feed, as the person wrote it.
+    #[serde(default)]
+    pub url: Option<String>,
+    /// Only these watched channels (`slack:<id>`, `discord:<id>`).
+    #[serde(default)]
+    pub channels: Option<Vec<String>>,
+    #[serde(default)]
+    pub expires_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProactiveWatchChange {
+    pub id: String,
+    #[serde(default)]
+    pub muted: Option<bool>,
+    /// `null` removes the end.
+    #[serde(default, deserialize_with = "present_or_null")]
+    pub expires_at: Option<Option<String>>,
+}
+
+fn present_or_null<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<String>::deserialize(deserializer).map(Some)
+}
+
 /// `bot.proactive_update` / `goat_bot_proactive_update`. A field left out stays as it is. Watching a
 /// channel only reads it: no field lets the bot post.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1014,6 +1048,13 @@ pub struct BotProactiveUpdateArgs {
     /// The bot chose this itself; the person did not ask for these channels.
     #[serde(default)]
     pub own_choice: Option<bool>,
+    #[serde(default)]
+    pub add_watches: Option<Vec<ProactiveWatchAdd>>,
+    #[serde(default)]
+    pub update_watches: Option<Vec<ProactiveWatchChange>>,
+    /// Ids of the rules to remove.
+    #[serde(default)]
+    pub remove_watches: Option<Vec<String>>,
 }
 
 /// `handoff.withdraw` / `goat_handoff_withdraw` (v1 `HandoffWithdrawInput`).

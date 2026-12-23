@@ -193,7 +193,7 @@ describe("BotModelCard multi-provider selection", () => {
       { railLabel: "Cursor", modelText: "Auto", expected: { instanceId: "cursor", model: "auto" } },
       { railLabel: "OpenCode", modelText: "GPT-5 (OpenAI)", expected: { instanceId: "opencode", model: "openai/gpt-5" } },
       { railLabel: "Pi", modelText: "Pi settings model", expected: { instanceId: "pi", model: "default" } },
-      { railLabel: "Codex · Personal", modelText: "GPT-6.1 Terra", expected: { instanceId: "codex", model: "gpt-6.1-terra" } },
+      { railLabel: "Codex", modelText: "GPT-6.1 Terra", expected: { instanceId: "codex", model: "gpt-6.1-terra" } },
     ];
 
     for (const target of targets) {
