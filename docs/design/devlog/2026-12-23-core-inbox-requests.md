@@ -56,11 +56,35 @@ Baseline `ca14ee31d9258f6f96d235be2ecc35e719cbda02` (`origin/goat2`, 2026-12-23)
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `feat/core-inbox-dedup-state-machine` | Shared-Core Wave A3b | this entry | see the PR (2026-12-23) |
+| `feat/core-inbox-dedup-state-machine` | Shared-Core Wave A3b | this entry | code `eededbc001f09fd9d2ec9eb7ea957438a60cdd25` (2026-12-23), then this entry only |
 
 ## Verification Proofs
 
-PROOFS
+Observed at `eededbc001f0` on `goat2` `3972fc0cb3`, on Linux (2026-12-23):
+
+| Command | Result |
+|---|---|
+| `cargo fmt --check -p goat2-client-core -p goat2-client-ffi` | exit 0 |
+| `cargo clippy -j 1 -p goat2-client-core -p goat2-client-ffi --all-targets -- -D warnings` | exit 0 |
+| `cargo test -j 1 -p goat2-client-core -p goat2-client-ffi --no-fail-fast` | exit 0, 1,472 passed, 0 failed, 0 ignored |
+| `pnpm --filter @goat2/client test` | exit 0, 3,873 passed |
+| `vitest run --project unit --project unit-compiled src/inbox (apps/web)` | exit 0, 70 passed |
+| `pnpm check:parity` | exit 0, 0 findings |
+| `pnpm -r --workspace-concurrency 1 typecheck` | exit 0 |
+| `node scripts/check-discipline.ts origin/goat2 HEAD` | exit 0, 0 findings |
+| `python3 scripts/check-layers.py --manifests` | exit 0 |
+| `pnpm check:frontend` | exit 0 |
+| `native/goat-pen-rs/scripts/generate-bindings.sh` | exit 0, Swift and Kotlin bindings hold the new functions |
+| `pnpm check:ratchets` | exit 1, one item: `host-core-src-lines` 88,367 of 88,000 |
+
+- The `check:ratchets` failure comes from the base `3972fc0cb3`. This branch changes no file under `crates/goat2-host-core`, and every
+  other ratchet passes.
+- Two independent reviews (Opus 5.6, high). Round 1 found two P1, and all its findings were fixed. Round 2 read the whole diff at
+  `b864f4b77c` and passed with 0 P0 and 0 P1. Its two P2 and three P3 findings were fixed afterwards, and no reviewer has read
+  those last changes.
+- `scripts/disk-preflight.sh` reports this machine as not ready, because kache and the OpenSSL headers are missing. These crates
+  build without them, and the lane was cleared to build here.
+- NOT RUN: iOS and Android builds, a live phone with two computers, Web browser tests, `check:entry-bundle`, and CI.
 
 ## Open Gaps
 
