@@ -32,7 +32,7 @@ import { requestThreadRename } from "../RenameThreadDialog";
 import { runThreadMenuPick, THREAD_MENU_MORE_ID, threadMenuItems, withoutThreadMenuIds } from "../sidebar/threadMenu";
 import { installTimelineHost } from "../timeline/hostItems.ts";
 import { useNavigate } from "../npm-shims/tanstack-react-router";
-import { getClientSettings, useClientSettings } from "./useSettings";
+import { getClientSettings, useClientSettings } from "../hooks/useSettings";
 
 export interface ThreadActionMenuResult {
   readonly items: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>>;

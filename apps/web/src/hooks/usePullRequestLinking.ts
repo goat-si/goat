@@ -6,7 +6,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { useShallow } from "zustand/react/shallow";
 import type { EnvironmentId, ScopedThreadRef } from "@goat2/contracts";
-import { sourceControlClients } from "@goat2/client-runtime/source-control-clients";
+import { sourceControlClients } from "@goat2/client/runtime/sourceControlClients";
 import { create } from "zustand";
 import type { HostClient } from "../host/client.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";

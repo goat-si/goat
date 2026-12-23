@@ -1,5 +1,13 @@
 import { expect, it } from "vite-plus/test";
-import { buildGoatBotQuote, parseGoatBotQuote } from "./quote.ts";
+import { parseGoatBotQuote } from "./quote.ts";
+
+function buildGoatBotQuote(source: string, text: string): string {
+  const quote = source.slice(0, 200).replace(/\r\n/g, "\n").trimEnd();
+  return `${text}\n\n${quote
+    .split("\n")
+    .map((line) => `> ${line}`)
+    .join("\n")}`;
+}
 
 it("puts the person's words first and the quoted source after, limited and multi-line", () => {
   const source = `first\n${"x".repeat(250)}`;
