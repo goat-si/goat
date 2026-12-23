@@ -1,0 +1,298 @@
+package si.goat.mobile.features.secrets
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalConfiguration
+import java.util.Locale
+
+/**
+ * Korean and English copy for every secret surface. The route, skip and receipt lines are shared word for word with the web and
+ * iOS apps, so change them in all three places or in none.
+ */
+class SecretVaultText internal constructor(private val ko: Boolean) {
+    private fun t(korean: String, english: String) = if (ko) korean else english
+
+    private fun machine(name: String?) = name ?: t("대상 컴퓨터", "the target computer")
+    private fun hub(name: String?) = name ?: t("이 허브", "this hub")
+
+    // Card and sheet
+    val requestBadge = t("비밀 값 요청", "Secret requested")
+    val sheetTitle = t("GOAT 보안 입력", "GOAT secure entry")
+    val enterSecurely = t("안전하게 입력", "Enter securely")
+    val continueEntry = t("이어서 입력", "Continue entry")
+    val decline = t("거절", "Decline")
+    val close = t("닫기", "Close")
+    val cancel = t("취소", "Cancel")
+    val sendOnce = t("한 번만 보내기", "Send once")
+    val saveAndSend = t("저장하고 보내기", "Save and send")
+    val sending = t("보내는 중…", "Sending…")
+    val takeOver = t("직접 조작", "Take over")
+    val handBack = t("다시 맡기기", "Hand back")
+    val agentNoteTitle = t("에이전트가 쓴 설명 · GOAT가 확인하지 않았어요", "Written by the agent · not checked by GOAT")
+    val originLabel = t("입력될 주소", "Goes to")
+    val originMissing = t("이 요청에는 웹 주소가 없어요", "This request has no web address")
+    val originRejected = t("웹 주소를 확인하지 못해 입력칸을 잠갔어요", "The web address could not be checked, so input is locked")
+    val previewCaption = t("에이전트 브라우저 화면 · 그림 속 주소는 믿지 마세요", "The agent's browser · do not trust an address inside the picture")
+    val previewDescription = t("에이전트 브라우저 미리보기", "Preview of the agent's browser")
+    val requestUnavailable = t(
+        "이 요청을 처리하던 프로세스가 끝났어요. 실행을 중단하거나 다시 시작해 주세요.",
+        "The provider process for this request is no longer available. Interrupt or restart the run to continue.",
+    )
+    val cannotAnswer = t("이 연결에서는 비밀 값 요청에 답할 수 없어요.", "This connection cannot answer secret requests.")
+    val notSent = t("보내지 못했어요. 입력한 값은 그대로 있으니 다시 시도해 주세요.", "Not sent. Your entry is still here, so you can try again.")
+    val privacyNote = t(
+        "이 폰에는 저장하지 않아요. 앱을 떠나고 2분이 지나면 지워져요.",
+        "Not stored on this phone. Cleared 2 minutes after you leave the app.",
+    )
+    val routeChanged = t(
+        "연결 보호 수준이 바뀌어 전송을 멈췄어요. 다시 확인해 주세요.",
+        "Connection protection changed, so sending stopped. Review and confirm again.",
+    )
+    val confirmAgain = t("확인했어요", "I reviewed it")
+    val retryCheck = t("다시 확인", "Check again")
+    val compareNumber = t("6자리 번호 비교", "Compare the 6-digit number")
+    val trustHub = t("허브를 믿고 열기", "Trust hub and unlock")
+
+    // Vault choices and sources
+    val savedChoicesTitle = t("저장된 항목으로 답하기", "Answer with a saved item")
+    fun savedChoice(name: String, username: String?) = if (username == null) name else "$name · $username"
+    val fromThisPhoneTitle = t("이 폰에 있는 값", "On this phone")
+    fun useFromPhone(name: String) = t("이 폰의 $name 사용", "Use $name from this phone")
+    val sourceLabel = t("입력 방법", "Source")
+    val sourceValue = t("값", "Value")
+    val source1Password = "1Password"
+    val referencePlaceholder = "op://vault/item/field"
+    val referenceInvalid = t("op://보관함/항목/필드 형식으로 입력해 주세요.", "Use the form op://vault/item/field.")
+    val saveToVault = t("호스트 금고에도 저장", "Also save to the host vault")
+    fun saveToVaultDetail(name: String) = t("$name 이름으로 저장해요", "Saved as $name")
+    fun vaultRefused(machine: String?) = t(
+        "${machine(machine)}의 금고가 폰에서 저장하는 것을 허용하지 않아요. 값은 그대로 있으니 한 번만 보낼 수 있어요.",
+        "The vault on ${machine(machine)} does not accept saves from a phone. Your entry is still here, so you can send it once.",
+    )
+    val vaultFailed = t(
+        "금고에 저장됐는지 확인하지 못했어요. 아직 보내지 않았어요.",
+        "Could not confirm that the vault saved it. Nothing has been sent yet.",
+    )
+
+    // Fields
+    val secretValue = t("비밀 값", "Secret value")
+    val username = t("사용자 이름", "Username")
+    val password = t("비밀번호", "Password")
+    val authenticatorKey = t("인증 앱 설정 키 (선택)", "Authenticator setup key (optional)")
+    val cardNumber = t("카드 번호", "Card number")
+    val expiryMonth = t("만료 월", "Expiry month")
+    val expiryYear = t("만료 연도", "Expiry year")
+    val cvc = "CVC"
+    val cardName = t("카드에 적힌 이름", "Name on card")
+    val reveal = t("값 보기", "Show value")
+    val hide = t("값 숨기기", "Hide value")
+    val paste = t("붙여넣기", "Paste")
+    val clipboardEmpty = t("클립보드에 텍스트가 없어요", "There is no text on the clipboard")
+    val hiddenState = t("숨김", "Hidden")
+    val shownState = t("표시 중", "Visible")
+    fun lockedField(label: String) = t("$label, 잠김", "$label, locked")
+
+    // Route tiers
+    fun routeTitle(route: SecretRouteTrust): String = when (route.tier) {
+        SecretRouteTrustTier.NOT_CONNECTED -> t("이 앱 버전은 연결 보안 정보를 아직 보여 주지 못해요", "This app version cannot show connection details yet")
+        SecretRouteTrustTier.NOT_REPORTED -> t("연결 보안 정보를 호스트가 보고하지 않았어요", "Connection details not reported by host")
+        SecretRouteTrustTier.CHECKING -> t("연결을 확인하는 중이에요", "Checking the connection")
+        SecretRouteTrustTier.CHECK_FAILED -> t("연결을 확인하지 못했어요", "The connection check did not finish")
+        SecretRouteTrustTier.LOCAL -> t("이 기기 안에서만 처리돼요", "Processed on this device only")
+        SecretRouteTrustTier.DIRECT_ENCRYPTED ->
+            t("${machine(route.targetMachine)}와 암호화해 직접 연결됨", "Encrypted direct to ${machine(route.targetMachine)}")
+        SecretRouteTrustTier.PEN_RELAY_SEALED ->
+            t("${machine(route.targetMachine)}만 열 수 있어요 · 중계 경유", "Sealed for ${machine(route.targetMachine)} · via relay")
+        SecretRouteTrustTier.HUB_FORWARDED_SEALED -> t(
+            "${hub(route.hubName)}는 전달만 하고 ${machine(route.targetMachine)}만 열어요",
+            "Forwarded via ${hub(route.hubName)} · sealed for ${machine(route.targetMachine)}",
+        )
+        SecretRouteTrustTier.HUB_WEB_RELAYED ->
+            t("${hub(route.hubName)}를 신뢰할 때만 입력하세요", "Only enter if you trust ${hub(route.hubName)}")
+        SecretRouteTrustTier.HUB_NOT_SEALED, SecretRouteTrustTier.HUB_TRUSTED ->
+            t("대상 기기 전용 봉투를 확인하지 못했어요.", "Target-only sealing was not confirmed on this hop.")
+        SecretRouteTrustTier.DIRECT_UNPINNED_SAS -> t("6자리 안전 번호 확인 필요", "Verify 6-digit safety code")
+        SecretRouteTrustTier.UNVERIFIED -> t("안전한 연결을 확인하지 못했어요", "Could not verify a secure connection")
+    }
+
+    fun routeDetail(route: SecretRouteTrust): String? = when (route.tier) {
+        SecretRouteTrustTier.NOT_CONNECTED, SecretRouteTrustTier.NOT_REPORTED, SecretRouteTrustTier.CHECKING -> null
+        SecretRouteTrustTier.CHECK_FAILED ->
+            t("확인이 끝날 때까지 입력칸을 잠갔어요.", "Input stays locked until the check finishes.")
+        SecretRouteTrustTier.LOCAL -> t(
+            "외부 네트워크를 거치지 않고 이 기기 내부에서만 처리돼요.",
+            "It never leaves this device for an outside network.",
+        )
+        SecretRouteTrustTier.DIRECT_ENCRYPTED -> t(
+            "중계 서버 없이 ${machine(route.targetMachine)}와 직접 암호화 연결되어 있어요.",
+            "Connected to ${machine(route.targetMachine)} directly and encrypted, with no relay server.",
+        )
+        SecretRouteTrustTier.PEN_RELAY_SEALED -> t(
+            "GOAT 중계 서버를 지나지만 일회용 봉투로 잠겨 ${machine(route.targetMachine)}만 열 수 있어요. 서버는 연결 시각, IP, 패딩된 크기만 볼 수 있어요.",
+            "It passes the GOAT relay in a one-time envelope that only ${machine(route.targetMachine)} can open. " +
+                "The relay sees the time, the IP address and a padded size.",
+        )
+        SecretRouteTrustTier.HUB_FORWARDED_SEALED -> t(
+            "${hub(route.hubName)}는 암호화된 봉투를 전달할 뿐 내용을 열 수 없어요.",
+            "${hub(route.hubName)} passes on the encrypted envelope and cannot open it.",
+        )
+        SecretRouteTrustTier.HUB_WEB_RELAYED -> t(
+            "이 웹 화면을 제공한 ${hub(route.hubName)}도 신뢰할 수 있는 경우에만 입력하세요.",
+            "Enter it only if you also trust ${hub(route.hubName)}, which serves this page.",
+        )
+        SecretRouteTrustTier.DIRECT_UNPINNED_SAS -> t(
+            "${machine(route.targetMachine)} 화면의 6자리 번호와 일치하는지 먼저 확인해 주세요.",
+            "First check that the 6-digit number matches the one on ${machine(route.targetMachine)}.",
+        )
+        SecretRouteTrustTier.HUB_NOT_SEALED -> t(
+            "중계 허브도 내용을 볼 수 있으므로 허브를 믿을 때만 입력하세요.",
+            "The forwarding hub can read what you enter — unlock only if you trust it.",
+        )
+        SecretRouteTrustTier.HUB_TRUSTED -> t(
+            "중계 허브도 내용을 볼 수 있어요. 이 요청에서만 허브를 믿기로 했어요.",
+            "The forwarding hub can read what you enter. You trusted it for this request only.",
+        )
+        SecretRouteTrustTier.UNVERIFIED -> t(
+            "호스트 신원 검증에 실패했거나 메시 잠금(pen lock)이 꺼져 있어 입력칸을 잠갔어요.",
+            "The host identity check failed or the mesh lock (pen lock) is off, so input is locked.",
+        )
+    }
+
+    // Why the vault did not fill the field
+    fun skip(reason: SecretVaultSkipReason, machine: String?): String = when (reason) {
+        SecretVaultSkipReason.IDP_BLOCKED -> t(
+            "Google·Apple·GitHub 등 계정 로그인은 보안을 위해 직접 입력해 주세요.",
+            "Sign in directly for Google, Apple, GitHub, and other identity providers.",
+        )
+        SecretVaultSkipReason.ORIGIN_MISMATCH -> t(
+            "현재 페이지 주소가 저장된 사이트와 달라 자동 입력을 멈췄어요.",
+            "Auto-fill paused because the page address does not match the saved site.",
+        )
+        SecretVaultSkipReason.INSECURE_ORIGIN -> t(
+            "암호화되지 않은 HTTP 페이지에는 비밀번호를 자동 입력하지 않아요.",
+            "GOAT will not auto-fill passwords on unencrypted HTTP pages.",
+        )
+        SecretVaultSkipReason.ACCOUNT_CHOICE -> t(
+            "이 사이트에 저장된 계정이 여러 개예요. 사용할 계정을 선택해 주세요.",
+            "Multiple accounts are saved for this site. Choose one to continue.",
+        )
+        SecretVaultSkipReason.VAULT_LOCKED -> t(
+            "대상 기기의 금고가 잠겨 있어 먼저 잠금을 풀어야 해요.",
+            "The vault on the target machine is locked. Unlock it to continue.",
+        )
+        SecretVaultSkipReason.OTHER_MACHINE -> t(
+            "이 사이트 로그인은 다른 기기 금고에 있어요. 이번만 입력하거나 ${machine(machine)}에도 저장할 수 있어요.",
+            "This login is saved on another machine. Enter once or save to ${machine(machine)}.",
+        )
+        SecretVaultSkipReason.SANDBOX_BYPASS -> t(
+            "커널 보호가 해제된 상태라 장기 저장이 잠겨 있어요. 1회 입력만 가능해요.",
+            "Long-term vault save is locked while sandbox bypass is active. One-time entry only.",
+        )
+        SecretVaultSkipReason.NO_SECRET -> t(
+            "이 사이트에 저장된 비밀번호가 없어요. 새로 입력하거나 직접 로그인해 주세요.",
+            "No saved credential for this site. Enter it now or sign in directly.",
+        )
+        SecretVaultSkipReason.FIELD_KIND -> t(
+            "이 입력칸은 자동 입력을 지원하지 않아 직접 확인이 필요해요.",
+            "This field type cannot be auto-filled safely. Check it directly.",
+        )
+        SecretVaultSkipReason.AGENT_SCRIPT -> t(
+            "페이지 스크립트 실행 중에는 자동 입력을 건너뛰었어요.",
+            "Skipped auto-fill while an agent script is active on this page.",
+        )
+    }
+
+    /** [subject] is the origin, or for [SecretReceiptKind.SECRET_FETCH] the host and for [SecretReceiptKind.DECLINED] the label. */
+    fun receipt(
+        kind: SecretReceiptKind,
+        subject: String,
+        machine: String? = null,
+        itemName: String = "",
+        fileTtlSeconds: Long? = null,
+    ): String = when (kind) {
+        SecretReceiptKind.DELIVERED ->
+            t("${subject}에 쓸 수 있도록 ${machine(machine)}에 안전하게 전달했어요.", "Delivered securely to ${machine(machine)} for $subject.")
+        SecretReceiptKind.FILLED_ONCE ->
+            t("${subject}에 입력했어요. GOAT에 보관한 값은 지웠어요.", "Entered on $subject. The temporary value was erased.")
+        SecretReceiptKind.FILLED_AND_SAVED ->
+            t("${subject}에 입력하고 ${machine(machine)} 금고에 저장했어요.", "Entered on $subject and saved to ${machine(machine)} Vault.")
+        SecretReceiptKind.FILLED_FROM_VAULT ->
+            t("${machine(machine)} 금고의 '$itemName'으로 입력했어요.", "Filled using '$itemName' from ${machine(machine)} Vault.")
+        SecretReceiptKind.UNCERTAIN -> t(
+            "입력됐는지 확인하지 못했어요. 재사용되지 않도록 폐기했어요.",
+            "Delivery could not be confirmed. Discarded so it cannot be replayed.",
+        )
+        SecretReceiptKind.SECRET_FETCH ->
+            t("$subject 요청에만 안전하게 사용했어요. AI는 값을 못 봤어요.", "Used securely for $subject only. The AI never saw the value.")
+        SecretReceiptKind.FILE_DELIVERY -> if (fileTtlSeconds != null && fileTtlSeconds <= 3600) {
+            t(
+                "이 작업의 명령이 값을 읽을 수 있어요. 작업 종료 또는 최대 1시간 후 삭제돼요.",
+                "Commands in this task can read the value. Deleted when the turn ends (max 1 hour).",
+            )
+        } else {
+            t(
+                "이 작업의 명령이 값을 읽을 수 있어요. 최대 24시간 후 삭제돼요.",
+                "Commands in this task can read the value. Deleted after at most 24 hours.",
+            )
+        }
+        SecretReceiptKind.DECLINED -> t("$subject · 입력을 건너뛰었어요.", "$subject · Skipped.")
+    }
+
+    // Composer
+    val addSecret = t("비밀 값 추가", "Add secret")
+    val addSecretSubtitle = t("대화에는 이름만 보여요", "Only its name appears in the chat")
+    val slashDescription = t("비밀 값을 이름으로만 추가", "Add a secret by name only")
+    val nameLabel = t("이름", "Name")
+    val namePlaceholder = "API_KEY"
+    val nameInvalid = t(
+        "영문자, 숫자, 밑줄로 64자까지 쓸 수 있어요. 키 자체는 이름이 될 수 없어요.",
+        "Use up to 64 letters, digits and underscores. The key itself cannot be the name.",
+    )
+    val nameTaken = t("이 메시지에 같은 이름이 있어요.", "This message already uses that name.")
+    val replaceExisting = t("기존 값 바꾸기", "Replace the existing value")
+    val add = t("추가", "Add")
+    val rename = t("이름 바꾸기", "Rename")
+    val save = t("저장", "Save")
+    val remove = t("제거", "Remove")
+    val secureAll = t("모두 안전하게 보관", "Secure all")
+    val pastedKeysFound = t("키를 찾아 메시지에서 뺐어요", "Keys were taken out of your message")
+    val pasteAsText = t("텍스트로 붙여넣기", "Paste as text")
+    val pasteAsTextWarning = t(
+        "값이 대화에 그대로 남고 모델과 기록에 전달돼요.",
+        "The value stays in the chat and reaches the model and the logs.",
+    )
+    val pasteAsTextConfirm = t("그래도 텍스트로", "Paste it anyway")
+    val composerNote = t("값은 이 폰의 메모리에만 있어요. 에이전트는 이름만 봐요.", "The value stays in this phone's memory. The agent sees only the name.")
+    fun chipDescription(name: String, masked: String) = t("비밀 값 $name, $masked", "Secret $name, $masked")
+
+    // 6-digit comparison
+    val sasTitle = t("안전 번호 비교", "Compare the safety number")
+    fun sasBody(machine: String) = t(
+        "$machine 화면에 같은 번호가 보이면 확인해 주세요. 다르면 다른 기기가 끼어든 것일 수 있어요.",
+        "Confirm only if $machine shows the same number. A different number can mean another device is in between.",
+    )
+    val sasMatch = t("번호가 같아요", "The numbers match")
+    val sasDiffer = t("번호가 달라요", "The numbers differ")
+    val sasUnavailable = t("비교할 번호를 받지 못했어요. 다시 연결해 주세요.", "No number to compare. Connect again.")
+    fun sasKeyChanged(machine: String) = t(
+        "$machine 의 신원이 전에 확인한 것과 달라요. 입력칸을 계속 잠가 둘게요. 기기를 다시 페어링해 주세요.",
+        "$machine does not have the identity you confirmed before. Input stays locked. Pair the machine again.",
+    )
+    val sasSaveFailed = t("확인 결과를 저장하지 못했어요. 다시 시도해 주세요.", "Could not save the confirmation. Try again.")
+
+    // Biometric prompt
+    fun biometricReason(label: String) = t("$label 보내기", "Send $label")
+}
+
+object SecretVaultStrings {
+    private val korean = SecretVaultText(ko = true)
+    private val english = SecretVaultText(ko = false)
+
+    fun of(locale: Locale = Locale.getDefault()): SecretVaultText = if (locale.language == "ko") korean else english
+}
+
+@Composable
+internal fun rememberSecretVaultText(): SecretVaultText {
+    val locales = LocalConfiguration.current.locales
+    return remember(locales) { SecretVaultStrings.of(if (locales.isEmpty) Locale.getDefault() else locales[0]) }
+}

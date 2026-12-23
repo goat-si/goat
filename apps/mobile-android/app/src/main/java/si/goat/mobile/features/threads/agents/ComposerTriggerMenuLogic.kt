@@ -5,12 +5,16 @@ import java.util.Locale
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
+import si.goat.mobile.features.secrets.SecretVaultStrings
 
 /**
  * Mention ranking and slash menu.
  * composerTriggerParity.ts:450-760 and use-composer-command-menu.ts:136-309.
  */
 object ComposerTriggerMenuLogic {
+    /** The row that opens the secret sheet. The composer handles it by id and removes the typed command. */
+    const val SECRET_COMMAND_ID = "cmd:secret"
+
     private val prefixMap = mapOf(
         "capability" to MentionKind.CAPABILITY,
         "capabilities" to MentionKind.CAPABILITY,
@@ -127,6 +131,7 @@ object ComposerTriggerMenuLogic {
         offersUsageLimits: Boolean = false,
         hasThread: Boolean = true,
         providerDriver: String? = null,
+        offersSecret: Boolean = false,
     ): List<TriggerMenuSection> {
         val commandSeeds = buildSlashSeeds(
             context = context,
@@ -136,6 +141,7 @@ object ComposerTriggerMenuLogic {
             offersUsageLimits = offersUsageLimits,
             hasThread = hasThread,
             providerDriver = providerDriver,
+            offersSecret = offersSecret,
         )
         val normalized = ComposerTriggerScoring.normalizeQuery(query, leadingSlashes)
         val shownCommands = if (normalized.isEmpty()) {
@@ -297,6 +303,7 @@ object ComposerTriggerMenuLogic {
         offersUsageLimits: Boolean,
         hasThread: Boolean,
         providerDriver: String?,
+        offersSecret: Boolean,
     ): List<SlashSeed> {
         val seeds = ArrayList<SlashSeed>()
         fun add(
@@ -311,6 +318,7 @@ object ComposerTriggerMenuLogic {
         add("model", "Switch model", ComposerTriggerAction.OPEN_MODEL_PICKER)
         add("status", "Show session status", ComposerTriggerAction.OPEN_STATUS)
         if (context.offersBoard) add("board", "Open the board", ComposerTriggerAction.OPEN_BOARD)
+        if (offersSecret) add("secret", SecretVaultStrings.of().slashDescription, null, id = SECRET_COMMAND_ID)
         if (context.offersPlanMode && providerOffersPlan) {
             add("plan", "Switch to plan mode", ComposerTriggerAction.SET_PLAN_MODE)
             add("default", "Switch to default mode", ComposerTriggerAction.SET_DEFAULT_MODE)
@@ -328,6 +336,7 @@ object ComposerTriggerMenuLogic {
                 if (context.offersFork || reservesFork) add("fork")
                 if (context.offersClear) add("clear")
                 if (context.offersBoard) add("board")
+                if (offersSecret) add("secret")
                 add("model")
                 add("status")
                 if (context.offersSideChat) { add("side"); add("btw") }

@@ -10,6 +10,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.features.secrets.ComposerPasteRoute
+import si.goat.mobile.features.secrets.PendingComposerSecretsStore
 import si.goat.mobile.features.threads.attach.COMPOSER_MAX_IMAGE_BYTES
 import si.goat.mobile.features.threads.attach.CandidateAttachmentInput
 import si.goat.mobile.features.threads.attach.maxAttachmentsError
@@ -30,6 +32,12 @@ internal class ThreadComposerPasteController(
     private val scope: CoroutineScope,
 ) {
     private val directory = File(context.noBackupFilesDir, DIRECTORY_NAME)
+
+    /**
+     * Keeps pasted keys out of the draft. Insert the pasted text as it is only for [ComposerPasteRoute.PlainText]. [threadKey] comes
+     * from `secretThreadKey`.
+     */
+    fun pasteText(threadKey: String, text: String): ComposerPasteRoute = PendingComposerSecretsStore.shared.routePaste(threadKey, text)
 
     fun paste(uris: List<Uri>) {
         if (uris.isEmpty()) return

@@ -1,0 +1,321 @@
+package si.goat.mobile.features.secrets
+
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import si.goat.mobile.core.storage.SecureSecretStore
+import si.goat.mobile.features.inbox.InboxSecretKind
+import si.goat.mobile.features.inbox.InboxSecretReply
+import si.goat.mobile.features.threads.detail.encodeSecretAnswerJson
+import si.goat.mobile.features.threads.detail.isSecretReplyValid
+
+@OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class SecretAnswerFlowTest {
+    private class MemoryStore(var writable: Boolean = true) : SecureSecretStore {
+        val values = HashMap<String, String>()
+        override fun getString(key: String) = values[key]
+        override fun putString(key: String, value: String) = writable.also { if (it) values[key] = value }
+        override fun remove(key: String) = values.remove(key) != null
+        override fun contains(key: String) = key in values
+    }
+
+    private class Calls(var intake: SecretIntakeResult) : SecretVaultCalls {
+        var asked = 0
+        var save: SecretSaveResult = SecretSaveResult.Saved("sec_1")
+        val saves = mutableListOf<String>()
+        override suspend fun openIntake(requestId: String) = intake.also { asked++ }
+        override suspend fun saveSecret(name: String, value: String, domain: String?, clientRequestId: String): SecretSaveResult {
+            saves += "$name|$value|$domain|$clientRequestId"
+            return save
+        }
+    }
+
+    private val sent = mutableListOf<InboxSecretReply>()
+    private val memory = MemoryStore()
+    private val trust = SecretHostTrust(memory)
+    private val binding = SecretOfferBinding("host", "thr", "req", InboxSecretKind.SECRET, null, "https://a.com")
+
+    private fun reported(tier: SecretRouteTrustTier, machine: String = "Studio", vault: Boolean = false, offer: SecretIntakeOffer? = null) =
+        SecretIntakeResult.Reported(SecretRouteTrust(tier, machine), vault, offer)
+
+    private fun offer(requestId: String = "req") =
+        SecretIntakeOffer("host", "thr", requestId, "secret", null, "https://a.com", Long.MAX_VALUE, "{}")
+
+    private fun flow(connections: SecretCardConnections, kind: InboxSecretKind = InboxSecretKind.SECRET, value: String? = "typed-value"): SecretAnswerFlow {
+        val store = PendingComposerSecretsStore({ 0L }) { _, _ -> }
+        val draft = store.draft(SecretRequestKey("env::thr", "req"), kind)
+        store.openRequest(draft) { true }
+        if (value != null) draft.fill(SecretRequestDraft.FIELD_SECRET, value)
+        return SecretAnswerFlow(draft, "Deploy token", connections, send = { sent += it })
+    }
+
+    private fun connections(calls: SecretVaultCalls?, throughHub: Boolean = false, sender: SecretEnvelopeSender? = null, sas: DirectSasVerificationState? = null) =
+        SecretCardConnections(
+            context = SecretVaultContext(canonicalOrigin = "https://a.com"),
+            calls = calls, hostTrust = trust, binding = binding, throughHub = throughHub, envelopeSender = sender, sas = sas,
+        )
+
+    @Test
+    fun withoutConnectionsTheCardAnswersAsBefore() = runTest {
+        val flow = flow(SecretCardConnections())
+        assertEquals(SecretRouteTrustTier.NOT_CONNECTED, flow.context.route.tier)
+        flow.rememberTarget()
+        flow.submitDraft()
+        assertEquals("typed-value", sent.single().fields["secret"])
+        assertEquals(SecretSubmission.AWAITING, flow.draft.submission)
+        flow.submitDraft()
+        assertEquals(1, sent.size)
+    }
+
+    @Test
+    fun nothingLeavesOnALockedRoute() = runTest {
+        val locked = listOf(SecretIntakeResult.Failed, reported(SecretRouteTrustTier.UNVERIFIED), reported(SecretRouteTrustTier.DIRECT_UNPINNED_SAS))
+        for (result in locked) {
+            val flow = flow(connections(Calls(result)))
+            assertTrue(flow.context.inputLocked)
+            flow.check()
+            assertTrue(flow.context.inputLocked)
+            flow.submitDraft()
+            flow.submitChoice(VaultChoiceItem("id", "name"))
+        }
+        assertTrue(sent.isEmpty())
+    }
+
+    @Test
+    fun aRouteThatChangedStopsTheAnswerUntilReviewed() = runTest {
+        val calls = Calls(reported(SecretRouteTrustTier.LOCAL))
+        val flow = flow(connections(calls))
+        flow.check()
+        flow.rememberTarget()
+        calls.intake = reported(SecretRouteTrustTier.HUB_WEB_RELAYED)
+        flow.submitDraft()
+        assertTrue(sent.isEmpty() && flow.routeChanged && flow.draft.hasValue)
+        flow.submitDraft()
+        assertTrue(sent.isEmpty())
+        flow.acceptRouteChange()
+        flow.submitDraft()
+        assertEquals(1, sent.size)
+    }
+
+    @Test
+    fun anotherMachineCountsAsAChange() = runTest {
+        val calls = Calls(reported(SecretRouteTrustTier.DIRECT_ENCRYPTED, "Studio"))
+        val flow = flow(connections(calls))
+        flow.check()
+        flow.rememberTarget()
+        calls.intake = reported(SecretRouteTrustTier.DIRECT_ENCRYPTED, "Laptop")
+        flow.submitDraft()
+        assertTrue(sent.isEmpty() && flow.routeChanged)
+    }
+
+    @Test
+    fun aChoiceIsAlsoStoppedByAChangedRoute() = runTest {
+        val calls = Calls(reported(SecretRouteTrustTier.LOCAL))
+        val flow = flow(connections(calls), value = null)
+        flow.check()
+        calls.intake = reported(SecretRouteTrustTier.HUB_WEB_RELAYED)
+        flow.submitChoice(VaultChoiceItem("item-1", "Work"))
+        assertTrue(sent.isEmpty() && flow.routeChanged)
+        flow.acceptRouteChange()
+        flow.submitChoice(VaultChoiceItem("item-1", "Work"))
+        val answer = encodeSecretAnswerJson(sent.single())
+        assertEquals("reference", answer.getString("type"))
+        assertEquals("local_vault", answer.getJSONObject("reference").getString("provider"))
+        assertEquals("item-1", answer.getJSONObject("reference").getString("reference"))
+    }
+
+    @Test
+    fun anOldHostIsNeutralDirectlyAndLockedBehindAHub() = runTest {
+        val direct = flow(connections(Calls(SecretIntakeResult.Unsupported)))
+        direct.check()
+        assertEquals(SecretRouteTrustTier.NOT_REPORTED, direct.context.route.tier)
+        assertFalse(direct.context.inputLocked)
+
+        val hub = flow(connections(Calls(SecretIntakeResult.Unsupported), throughHub = true))
+        hub.check()
+        assertEquals(SecretRouteTrustTier.HUB_NOT_SEALED, hub.context.route.tier)
+        hub.submitDraft()
+        assertTrue(sent.isEmpty())
+        hub.trustHub()
+        assertEquals(SecretRouteTrustTier.HUB_TRUSTED, hub.context.route.tier)
+        hub.submitDraft()
+        assertEquals(1, sent.size)
+        // The trust was for that card only.
+        assertTrue(flow(connections(Calls(SecretIntakeResult.Unsupported), throughHub = true)).also { it.check() }.context.inputLocked)
+    }
+
+    @Test
+    fun aHostThatStopsOfferingSealingIsLockedForGood() = runTest {
+        flow(connections(Calls(reported(SecretRouteTrustTier.DIRECT_ENCRYPTED)))).check()
+        assertTrue(trust.hasOfferedSealing("host"))
+        for (throughHub in listOf(false, true)) {
+            val later = flow(connections(Calls(SecretIntakeResult.Unsupported), throughHub))
+            later.check()
+            assertEquals(SecretRouteTrustTier.UNVERIFIED, later.context.route.tier)
+            later.trustHub()
+            assertTrue(later.context.inputLocked)
+        }
+        assertFalse(memory.values.toString().contains("typed-value"))
+    }
+
+    @Test
+    fun withADeviceKeyThereIsNoPlainFallback() = runTest {
+        val envelopes = mutableListOf<InboxSecretReply>()
+        var accept = true
+        val sender = SecretEnvelopeSender { _, reply, _ -> accept.also { if (it) envelopes += reply } }
+        for (wrong in listOf(null, offer("another-request"))) {
+            val flow = flow(connections(Calls(reported(SecretRouteTrustTier.LOCAL, offer = wrong)), sender = sender))
+            flow.check()
+            assertEquals(SecretRouteTrustTier.UNVERIFIED, flow.context.route.tier)
+            flow.submitDraft()
+        }
+        val flow = flow(connections(Calls(reported(SecretRouteTrustTier.LOCAL, offer = offer())), sender = sender))
+        flow.check()
+        accept = false
+        flow.submitDraft()
+        assertEquals(SecretSubmission.NOT_SENT, flow.draft.submission)
+        assertTrue(flow.draft.hasValue && envelopes.isEmpty())
+        accept = true
+        flow.submitDraft()
+        assertEquals(1, envelopes.size)
+        assertTrue(sent.isEmpty())
+    }
+
+    @Test
+    fun theVaultSaveComesFirstAndHappensOnce() = runTest {
+        val calls = Calls(reported(SecretRouteTrustTier.LOCAL, vault = true))
+        val flow = flow(connections(calls))
+        assertFalse(flow.canSaveToVault)
+        flow.check()
+        assertTrue(flow.canSaveToVault)
+        flow.draft.saveToVault = true
+        flow.submitDraft()
+        assertTrue(calls.saves.single().startsWith("DEPLOY_TOKEN|typed-value|https://a.com|sec-"))
+        assertEquals(1, sent.size)
+        // The answer is refused; the retry must not save again.
+        flow.draft.onResponding(true)
+        flow.draft.onResponding(false)
+        assertEquals(SecretSubmission.NOT_SENT, flow.draft.submission)
+        assertTrue(flow.draft.hasValue)
+        flow.submitDraft()
+        assertEquals(1, calls.saves.size)
+        assertEquals(2, sent.size)
+    }
+
+    @Test
+    fun aRefusedOrUnclearSaveSendsNothingAndKeepsTheValue() = runTest {
+        for ((result, notice) in listOf(SecretSaveResult.Refused to SecretFlowNotice.VAULT_REFUSED, SecretSaveResult.Failed to SecretFlowNotice.VAULT_FAILED)) {
+            sent.clear()
+            val calls = Calls(reported(SecretRouteTrustTier.LOCAL, vault = true)).apply { save = result }
+            val flow = flow(connections(calls))
+            flow.check()
+            flow.draft.saveToVault = true
+            flow.submitDraft()
+            assertTrue(sent.isEmpty() && flow.draft.hasValue && !flow.draft.saveToVault)
+            assertEquals(notice, flow.notice)
+            flow.submitDraft()
+            assertEquals(1, calls.saves.size)
+            assertEquals(1, sent.size)
+        }
+    }
+
+    @Test
+    fun savingIsOfferedForSingleValuesOnly() = runTest {
+        for (kind in listOf(InboxSecretKind.LOGIN, InboxSecretKind.CARD)) {
+            val flow = flow(connections(Calls(reported(SecretRouteTrustTier.LOCAL, vault = true))), kind, value = null)
+            flow.check()
+            assertFalse(kind.name, flow.canSaveToVault)
+        }
+        val quiet = flow(connections(Calls(reported(SecretRouteTrustTier.LOCAL))))
+        quiet.check()
+        assertFalse(quiet.canSaveToVault)
+    }
+
+    @Test
+    fun closingTheCardDuringASaveLeavesItUsable() = runTest {
+        val never = CompletableDeferred<SecretSaveResult>()
+        val calls = object : SecretVaultCalls {
+            override suspend fun openIntake(requestId: String) = reported(SecretRouteTrustTier.LOCAL, vault = true)
+            override suspend fun saveSecret(name: String, value: String, domain: String?, clientRequestId: String) = never.await()
+        }
+        val flow = flow(connections(calls))
+        flow.check()
+        flow.draft.saveToVault = true
+        val job = launch { flow.submitDraft() }
+        runCurrent()
+        assertEquals(SecretSubmission.SAVING_TO_VAULT, flow.draft.submission)
+        job.cancel()
+        runCurrent()
+        assertFalse(flow.busy)
+        assertTrue(sent.isEmpty())
+    }
+
+    @Test
+    fun anIgnoredAnswerIsReportedAsNotSent() {
+        val draft = flow(SecretCardConnections()).draft
+        draft.answerSent()
+        draft.onAwaitTimeout()
+        assertEquals(SecretSubmission.NOT_SENT, draft.submission)
+        draft.onResponding(true)
+        draft.onAwaitTimeout()
+        assertEquals(SecretSubmission.RESPONDING, draft.submission)
+    }
+
+    @Test
+    fun aConfirmedNumberUnlocksThatKeyOnly() = runTest {
+        val sas = DirectSasVerificationState("host", "Studio", "123456", "key-a")
+        val calls = Calls(reported(SecretRouteTrustTier.DIRECT_UNPINNED_SAS))
+        val flow = flow(connections(calls, sas = sas))
+        flow.check()
+        assertTrue(flow.context.inputLocked)
+        assertEquals(SasPinResult.PINNED, flow.confirmSafetyNumber())
+        assertFalse(flow.context.inputLocked)
+        flow.submitDraft()
+        assertEquals(1, sent.size)
+
+        val swapped = sas.copy(hostPublicKey = "key-b")
+        assertEquals(DirectPinStatus.CHANGED, trust.pinStatus(swapped))
+        assertEquals(SasPinResult.KEY_CHANGED, trust.pin(swapped))
+        assertEquals(DirectPinStatus.CONFIRMED, trust.pinStatus(sas))
+        val attacked = flow(connections(calls, sas = swapped))
+        attacked.check()
+        assertTrue(attacked.context.inputLocked)
+        for (number in listOf("12345", "12345a", "1234567", "١٢٣٤٥٦")) {
+            assertEquals(SasPinResult.UNAVAILABLE, trust.pin(sas.copy(hostId = "new", safetyNumber = number)))
+        }
+        memory.writable = false
+        assertEquals(SasPinResult.STORAGE_FAILED, trust.pin(sas.copy(hostId = "new")))
+    }
+
+    @Test
+    fun aLoginMayUseASavedItemAndACardMayNot() {
+        val saved = InboxSecretReply.Reference("local_vault", "item-1")
+        assertTrue(isSecretReplyValid(InboxSecretKind.SECRET, saved))
+        assertTrue(isSecretReplyValid(InboxSecretKind.LOGIN, saved))
+        assertFalse(isSecretReplyValid(InboxSecretKind.CARD, saved))
+        assertFalse(isSecretReplyValid(InboxSecretKind.LOGIN, InboxSecretReply.Reference("", "item-1")))
+    }
+
+    @Test
+    fun vaultNamesComeFromTheLabelButNeverFromTheKey() {
+        assertEquals("DEPLOY_TOKEN", vaultSecretName("Deploy token!", "value"))
+        assertEquals("_2FA_KEY", vaultSecretName("2FA key", "value"))
+        assertEquals("SECRET", vaultSecretName("배포 토큰", "value"))
+        assertEquals("SECRET", vaultSecretName("HUNTER2X", "HUNTER2X"))
+        assertNotEquals("", vaultSecretName("", ""))
+        assertNull(vaultSecretName("a".repeat(200), "v").takeIf { it.length > 64 })
+    }
+}
