@@ -189,10 +189,11 @@ extension ThreadsViewModel {
     }
 
     /// RN `renameThread`: empty is rejected, an unchanged title does nothing.
-    public func commitRename(client: any GoatCoreClientProtocol, refresh: @escaping @MainActor () async -> Void) async {
-        guard let thread = renameTarget else { return }
+    /// Takes the thread and the typed title: the alert clears `renameTarget` before its button's task runs.
+    public func commitRename(_ thread: ThreadSummary, title typed: String, client: any GoatCoreClientProtocol,
+                             refresh: @escaping @MainActor () async -> Void) async {
         renameTarget = nil
-        let title = renameText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = typed.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty else {
             alert = ThreadsAlert(title: "Could not rename thread", message: "Thread title cannot be empty.")
             return
@@ -201,8 +202,10 @@ extension ThreadsViewModel {
         await run("Could not rename thread", refresh) { try await list.renameThread(threadID: thread.id, title: title) }
     }
 
-    public func confirmDelete(client: any GoatCoreClientProtocol, refresh: @escaping @MainActor () async -> Void) async {
-        guard let thread = deleteTarget, let list = ThreadListClientResolver.resolve(client) else { return }
+    /// Takes the thread the dialog named: the dialog clears `deleteTarget` before its button's task runs.
+    public func confirmDelete(_ thread: ThreadSummary, client: any GoatCoreClientProtocol,
+                              refresh: @escaping @MainActor () async -> Void) async {
+        guard let list = ThreadListClientResolver.resolve(client) else { return }
         deleteTarget = nil
         guard inFlightActionThreadIDs.insert(thread.id).inserted else { return }
         defer { inFlightActionThreadIDs.remove(thread.id) }

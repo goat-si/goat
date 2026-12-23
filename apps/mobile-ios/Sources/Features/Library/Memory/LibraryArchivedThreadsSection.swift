@@ -36,8 +36,9 @@ public final class LibraryArchivedThreadsModel {
         pendingDelete = nil
     }
 
-    public func confirmDelete(connected: Bool) async {
-        guard let target = pendingDelete, !isDeleting else { return }
+    /// Takes the thread the dialog named: the dialog clears `pendingDelete` before its button's task runs.
+    public func confirmDelete(_ target: ThreadSummary, connected: Bool) async {
+        guard !isDeleting else { return }
         guard connected else {
             errorMessage = "Connect to this machine to delete archived threads."
             pendingDelete = nil
@@ -151,7 +152,7 @@ struct LibraryArchivedThreadsSectionView: View {
                 ) {
                     if let target = model.pendingDelete {
                         Button("Delete “\(target.title)”", role: .destructive) {
-                            Task { await model.confirmDelete(connected: connected) }
+                            Task { await model.confirmDelete(target, connected: connected) }
                         }
                         Button("Cancel", role: .cancel) { model.cancelDelete() }
                     }

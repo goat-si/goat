@@ -401,23 +401,23 @@ public struct SettingsAccountPage: View {
         .scrollContentBackground(.hidden)
         .background(palette.screen.color)
         .navigationTitle(SettingsRouteName.settingsAccount.localizedTitle(locale: effectiveLocale))
-        .alert(model.signOutPrompt?.title ?? "", isPresented: signOutPresented) {
-            Button(localizedAlertTitle(model.signOutPrompt?.cancelTitle, fallback: .actionCancel), role: .cancel) { model.cancelSignOut() }
-            Button(localizedAlertTitle(model.signOutPrompt?.confirmTitle, fallback: .settingsSignOut), role: .destructive) { Task { await model.confirmSignOut() } }
-        } message: {
-            Text(model.signOutPrompt?.message ?? "")
+        .alert(model.signOutPrompt?.title ?? "", isPresented: signOutPresented, presenting: model.signOutPrompt) { prompt in
+            Button(localizedAlertTitle(prompt.cancelTitle, fallback: .actionCancel), role: .cancel) { model.cancelSignOut() }
+            Button(localizedAlertTitle(prompt.confirmTitle, fallback: .settingsSignOut), role: .destructive) { Task { await model.confirmSignOut(prompt) } }
+        } message: { prompt in
+            Text(prompt.message)
         }
-        .alert(model.unbindPrompt?.title ?? "", isPresented: unbindPresented) {
-            Button(localizedAlertTitle(model.unbindPrompt?.cancelTitle, fallback: .actionCancel), role: .cancel) { model.cancelUnbind() }
-            Button(model.unbindPrompt?.confirmTitle ?? "Unbind mesh", role: .destructive) { Task { await model.confirmUnbind() } }
-        } message: {
-            Text(model.unbindPrompt?.message ?? "")
+        .alert(model.unbindPrompt?.title ?? "", isPresented: unbindPresented, presenting: model.unbindPrompt) { prompt in
+            Button(localizedAlertTitle(prompt.cancelTitle, fallback: .actionCancel), role: .cancel) { model.cancelUnbind() }
+            Button(prompt.confirmTitle, role: .destructive) { Task { await model.confirmUnbind(prompt) } }
+        } message: { prompt in
+            Text(prompt.message)
         }
-        .alert(model.meshDevices?.confirm?.title ?? "", isPresented: meshPresented) {
-            Button(localizedAlertTitle(model.meshDevices?.confirm?.cancelTitle, fallback: .actionCancel), role: .cancel) { model.cancelMeshRevoke() }
-            Button(model.meshDevices?.confirm?.confirmTitle ?? "Revoke", role: .destructive) { Task { await model.confirmMeshRevoke() } }
-        } message: {
-            Text(model.meshDevices?.confirm?.message ?? "")
+        .alert(model.meshDevices?.confirm?.title ?? "", isPresented: meshPresented, presenting: model.meshDevices?.confirm) { prompt in
+            Button(localizedAlertTitle(prompt.cancelTitle, fallback: .actionCancel), role: .cancel) { model.cancelMeshRevoke() }
+            Button(prompt.confirmTitle, role: .destructive) { Task { await model.confirmMeshRevoke(prompt) } }
+        } message: { prompt in
+            Text(prompt.message)
         }
         .task { await model.load() }
     }
