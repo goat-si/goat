@@ -857,10 +857,11 @@ fn first_cursor(source: ProactiveSourceKind, now_ms: i64) -> String {
     }
 }
 
-/// A backlog that still is not worked off after [MAX_BEHIND_MS] is more than the platform lets through.
+/// A backlog that still is not worked off after [MAX_BEHIND_MS], in checks the platform cut short, is more
+/// than it lets through. One that is only deep, after days offline, is read to its end.
 /// Reading goes on a day back, so that briefings tell news. What was handled already is not read again.
 fn give_up_old_backlog(wm: &mut SourceWatermark, source: ProactiveSourceKind, now_ms: i64) {
-    let Some(bottom) = &wm.state_fingerprint else {
+    let (Some(bottom), Some(_)) = (&wm.state_fingerprint, &wm.etag) else {
         return;
     };
     let limit = format!("{}.000000", (now_ms - MAX_BEHIND_MS) / 1000);
@@ -1682,11 +1683,13 @@ mod tests {
         };
         // No backlog, or a young one: a long weekend is still told.
         assert_eq!(left(9, None, None), (ts(9), None, None));
-        assert_eq!(left(3, Some(2), None), (ts(3), Some(ts(2)), None));
+        assert_eq!(left(3, Some(2), Some(0)), (ts(3), Some(ts(2)), Some(ts(0))));
+        // An old one that Slack never cut short: the computer was off, and the next checks read it all.
+        assert_eq!(left(5, Some(2), None), (ts(5), Some(ts(2)), None));
         // The gap is older than a day: on from what was handled, or from a day back.
         assert_eq!(left(5, Some(2), Some(0)), (ts(0), None, None));
-        assert_eq!(left(5, Some(2), None), (ts(1), None, None));
+        assert_eq!(left(5, Some(3), Some(2)), (ts(1), None, None));
         // Part of the gap is from the last day: only that part is left.
-        assert_eq!(left(5, Some(0), None), (ts(1), Some(ts(0)), None));
+        assert_eq!(left(5, Some(0), Some(0)), (ts(1), Some(ts(0)), Some(ts(0))));
     }
 }

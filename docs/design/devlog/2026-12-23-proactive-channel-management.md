@@ -111,6 +111,8 @@ Decisions marked (A1) changed after audit round 1.
   Slack and back turned Slack off, because "off by default" looked like "turned off". Turning a platform off is now stored on
   its own (`slack:` or `discord:` in `removedChannels[]`). The P2 are fixed too: a reply from a run that a report also joined, focus
   that kept jumping to Undo, and a backlog that never ends (given up after three days).
+- **Confirmation** (same reviewer, on `6c59fed706`): GO, 0 P0, 0 P1. Fixed after it: a backlog that is only deep is no longer given
+  up, and the record of a platform turned off is not pushed out of a full list. One P2 is kept as an open gap (Hub moves).
 
 ## Four-layer wiring
 
@@ -172,6 +174,8 @@ Filled in while the work runs.
 - Draft replies through one-click Slack workspaces and the connected Discord bot (D9).
 - When Slack lets one page of 15 messages a minute through, several busy channels are more than the checks can read. Reading then
   restarts a day back after three days, and the briefing names those channels as incomplete.
+- A Hub move only makes settings quieter. "Read Slack again" said on one machine does not undo "stop reading Slack" stored on
+  another, as with the main switch. Storing when each decision was made would let the newest one win.
 - Native mobile settings show ids only.
 - Clients save the whole settings object. A phone with an old copy can undo a newer channel change, and the host then keeps
   that as the person's removal or re-add. It shows in the activity log. A revision check on settings writes would fix it for

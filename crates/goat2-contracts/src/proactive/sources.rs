@@ -219,6 +219,8 @@ impl ProactiveSourcesSettings {
                 removed.push(key);
             }
         }
+        // The oldest make room first, a platform that was turned off never.
+        removed.sort_by_key(|key| key.ends_with(':'));
         removed.drain(..removed.len().saturating_sub(MAX_PROACTIVE_REMOVED_CHANNELS));
         self.removed_channels = removed;
         let mut chosen: Vec<ProactiveSourceKind> = Vec::new();
@@ -364,10 +366,20 @@ mod tests {
             .collect();
         let mut sent = before.clone();
         sent.sources.slack_channel_ids.clear();
-        let removed = sent.following(&before).sources.removed_channels;
+        let removed = sent.clone().following(&before).sources.removed_channels;
         assert_eq!(removed.len(), MAX_PROACTIVE_REMOVED_CHANNELS);
         assert_eq!(removed.last().map(String::as_str), Some("slack:C1"));
         assert!(!removed.contains(&"slack:OLD0".to_owned()));
+        // Turned off before all of them, and still known.
+        before.sources.removed_channels[0] = "discord:".into();
+        let after = sent.following(&before);
+        assert!(after.sources.turned_off(ProactiveSourceKind::Discord));
+        assert!(
+            !after
+                .sources
+                .removed_channels
+                .contains(&"slack:OLD1".to_owned())
+        );
     }
 
     #[test]
