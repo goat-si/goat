@@ -127,6 +127,7 @@
   "appConnections.section.skills": "Skills",
   "appConnections.section.yours": "Seus apps",
   "appConnections.setup.body": "O Google ainda não aprovou o GOAT para login com um toque. Até lá, você cria uma chave uma vez e ela vale para todos os apps do Google.",
+  "appConnections.setup.change": "Alterar o ID do cliente",
   "appConnections.setup.clientId": "ID do cliente",
   "appConnections.setup.clientIdWrong": "Um ID do cliente do Google termina em .apps.googleusercontent.com.",
   "appConnections.setup.clientSecret": "Chave secreta do cliente",

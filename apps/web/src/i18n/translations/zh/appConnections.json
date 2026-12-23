@@ -127,6 +127,7 @@
   "appConnections.section.skills": "技能",
   "appConnections.section.yours": "你的应用",
   "appConnections.setup.body": "Google 尚未批准 GOAT 使用一键登录。在此之前，你只需创建一次密钥，即可用于所有 Google 应用。",
+  "appConnections.setup.change": "更改客户端 ID",
   "appConnections.setup.clientId": "客户端 ID",
   "appConnections.setup.clientIdWrong": "Google 客户端 ID 以 .apps.googleusercontent.com 结尾。",
   "appConnections.setup.clientSecret": "客户端密钥",

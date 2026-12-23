@@ -127,6 +127,7 @@
   "appConnections.section.skills": "Навыки",
   "appConnections.section.yours": "Ваши приложения",
   "appConnections.setup.body": "Google ещё не одобрил вход в GOAT в одно касание. Пока создайте ключ один раз, и он подойдёт ко всем приложениям Google.",
+  "appConnections.setup.change": "Изменить идентификатор клиента",
   "appConnections.setup.clientId": "Идентификатор клиента",
   "appConnections.setup.clientIdWrong": "Идентификатор клиента Google заканчивается на .apps.googleusercontent.com.",
   "appConnections.setup.clientSecret": "Секрет клиента",

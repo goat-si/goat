@@ -127,6 +127,7 @@
   "appConnections.section.skills": "スキル",
   "appConnections.section.yours": "使用中のアプリ",
   "appConnections.setup.body": "GOATはまだGoogleのワンタップログインの承認を受けていません。それまでは、キーを一度作ればすべてのGoogleアプリで使えます。",
+  "appConnections.setup.change": "クライアント ID を変更",
   "appConnections.setup.clientId": "クライアント ID",
   "appConnections.setup.clientIdWrong": "GoogleのクライアントIDは .apps.googleusercontent.com で終わります。",
   "appConnections.setup.clientSecret": "クライアント シークレット",

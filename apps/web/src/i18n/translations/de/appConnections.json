@@ -127,6 +127,7 @@
   "appConnections.section.skills": "Skills",
   "appConnections.section.yours": "Deine Apps",
   "appConnections.setup.body": "Google hat GOAT noch nicht für die Anmeldung mit einem Klick freigegeben. Bis dahin erstellst du einmal einen Schlüssel, der für alle deine Google-Apps gilt.",
+  "appConnections.setup.change": "Client-ID ändern",
   "appConnections.setup.clientId": "Client-ID",
   "appConnections.setup.clientIdWrong": "Eine Google-Client-ID endet auf .apps.googleusercontent.com.",
   "appConnections.setup.clientSecret": "Clientschlüssel",

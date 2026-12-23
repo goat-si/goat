@@ -127,6 +127,7 @@
   "appConnections.section.skills": "Skills",
   "appConnections.section.yours": "Vos apps",
   "appConnections.setup.body": "Google n’a pas encore approuvé GOAT pour la connexion en un geste. En attendant, vous créez une clé une seule fois, valable pour toutes vos apps Google.",
+  "appConnections.setup.change": "Modifier l’ID client",
   "appConnections.setup.clientId": "ID client",
   "appConnections.setup.clientIdWrong": "Un ID client Google se termine par .apps.googleusercontent.com.",
   "appConnections.setup.clientSecret": "Code secret du client",

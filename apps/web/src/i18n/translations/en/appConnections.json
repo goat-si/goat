@@ -127,6 +127,7 @@
   "appConnections.section.skills": "Skills",
   "appConnections.section.yours": "Your apps",
   "appConnections.setup.body": "Google hasn’t approved GOAT for one-tap sign-in yet. Until then you make a key once, and it works for all your Google apps.",
+  "appConnections.setup.change": "Change client ID",
   "appConnections.setup.clientId": "Client ID",
   "appConnections.setup.clientIdWrong": "A Google client ID ends in .apps.googleusercontent.com.",
   "appConnections.setup.clientSecret": "Client secret",

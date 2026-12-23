@@ -51,6 +51,8 @@ export interface AppEntry {
   readonly unavailable: ConnectorUnavailableReason | null;
   /** Sign-in needs an OAuth client the person makes, and none is saved yet. */
   readonly needsClient: boolean;
+  /** Sign-in uses a client the person saved, which they can replace. */
+  readonly ownClient: boolean;
   /** A Google app: its page says where content goes before the sign-in, and one saved client serves them all. */
   readonly isGoogle: boolean;
   readonly state: AppState;
@@ -117,20 +119,22 @@ export function appEntries(
     };
     if (entry.category === "first_party_channel") {
       const channel = channels.get(entry.channelPlatform ?? entry.id);
-      return { ...base, id: entry.id, kind: "channel" as const, needsClient: false, state: channel?.connected ? "connected" as const : "not_connected" as const, problem: null, record: null, connection: null };
+      return { ...base, id: entry.id, kind: "channel" as const, needsClient: false, ownClient: false, state: channel?.connected ? "connected" as const : "not_connected" as const, problem: null, record: null, connection: null };
     }
     const record = byPreset.get(entry.id) ?? null;
     if (record) listed.add(record.id);
     const id = record?.id ?? entry.id;
     const connection = connections[id] ?? null;
+    const ownsClient = entry.requiresAppRegistration && entry.managedOauthClient !== true;
     if (base.unavailable !== null && record?.onboardingState !== "connected") {
-      return { ...base, id, kind: "connector" as const, needsClient: false, state: "unavailable" as const, problem: null, record, connection };
+      return { ...base, id, kind: "connector" as const, needsClient: false, ownClient: false, state: "unavailable" as const, problem: null, record, connection };
     }
     return {
       ...base,
       id,
       kind: "connector" as const,
-      needsClient: entry.requiresAppRegistration && entry.managedOauthClient !== true && !ownClients.includes(entry.id),
+      needsClient: ownsClient && !ownClients.includes(entry.id),
+      ownClient: ownsClient && ownClients.includes(entry.id),
       ...connectorState(record, connection, flows[id] ?? null),
       record,
       connection,
@@ -141,7 +145,7 @@ export function appEntries(
     const connection = connections[record.id] ?? null;
     entries.push({
       id: record.id, presetId: record.catalogPresetId ?? record.id, name: record.displayName, hostDescription: "", kind: "connector",
-      topic: null, featured: false, recommended: false, unavailable: null, needsClient: false, isGoogle: false,
+      topic: null, featured: false, recommended: false, unavailable: null, needsClient: false, ownClient: false, isGoogle: false,
       ...connectorState(record, connection, flows[record.id] ?? null), record, connection,
     });
   }

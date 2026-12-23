@@ -68,6 +68,10 @@ afterEach(() => { close(); close = () => {}; vi.useRealTimers(); vi.restoreAllMo
 
 const q = (selector: string) => document.body.querySelector<HTMLElement>(selector);
 async function settle() { for (let i = 0; i < 6; i += 1) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); }); }
+/** The first read of a cold module graph can take longer than a few turns. */
+async function until(probe: () => boolean, what: string) {
+  for (const end = Date.now() + 10_000; !probe(); await settle()) if (Date.now() > end) throw new Error("timed out waiting for " + what);
+}
 async function press(selector: string) {
   const target = q(selector);
   if (!target) throw new Error("missing " + selector);
@@ -99,7 +103,7 @@ describe("App Connections", () => {
   it("opens from the top and from the bottom, and both mark an app that needs a new sign-in", async () => {
     start({ connectors: [record("notion", "expired", "needs_auth")] }, [{ server: "notion", state: "needs_sign_in", scopes: [] } as unknown as McpOAuthConnection]);
     await show();
-    expect(document.querySelectorAll("[data-app-needs-login]")).toHaveLength(2);
+    await until(() => document.querySelectorAll("[data-app-needs-login]").length === 2, "both marks");
     for (const place of ["header", "dock"]) {
       await press('[data-app-connections-open="' + place + '"]');
       expect(q("[data-app-list]")).not.toBeNull();
@@ -142,6 +146,35 @@ describe("App Connections", () => {
     await show("gmail");
     expect(q("[data-app-google-setup]")).toBeNull();
     expect(q("[data-app-consent]")).not.toBeNull();
+  });
+});
+
+describe("the person's own Google client", () => {
+  const field = async (selector: string, value: string) => act(async () => {
+    const input = q(selector) as HTMLInputElement;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  it("replaces a mistyped one in the same place, for every Google app nobody is signed in to", async () => {
+    start({ ownClientIds: ["google-calendar", "google-drive", "gmail"], catalog: [google("google-calendar", "Google Calendar"), google("google-drive", "Google Drive"), google("gmail", "Gmail"), google("google-docs", "Google Docs")], connectors: [record("gmail", "connected", "healthy")] },
+      [{ server: "gmail", state: "connected", scopes: [] } as unknown as McpOAuthConnection]);
+    await show("google-calendar");
+    await press("[data-app-change-client]");
+    // Cancel goes back to the saved one, and nothing was sent.
+    await press("[data-app-later]");
+    expect(q("[data-app-google-setup]")).toBeNull();
+    await press("[data-app-change-client]");
+    await field("[data-app-client-id]", "not a client id");
+    await press("[data-app-consent-check]");
+    await press("[data-app-primary]");
+    expect(q("[data-app-google-setup] [role=alert]")).not.toBeNull();
+    expect(host.calls).toEqual([]);
+    await field("[data-app-client-id]", "123-abc.apps.googleusercontent.com");
+    await field("[data-app-client-secret]", "s3cret");
+    await press("[data-app-primary]");
+    const saved = host.calls.filter((call) => call.body.slotName === "oauth_client_id").map((call) => call.body.connectorId);
+    expect(saved).toEqual(["google-calendar", "google-drive", "google-docs"]);
+    expect(posts().at(-1)).toBe("mcp/oauth/login");
   });
 });
 

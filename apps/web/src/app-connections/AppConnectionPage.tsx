@@ -102,7 +102,7 @@ function PageBody(props: PageProps) {
           </Block>
         );
       }
-      if (entry.needsClient) return <GoogleSetup {...props} />;
+      if (entry.needsClient) return <GoogleSetup {...props} onBack={null} />;
       if (entry.isGoogle) return <GoogleConnect {...props} />;
       return (
         <Block title={entry.state === "cancelled" ? t("appConnections.state.cancelled") : null} body={t("appConnections.connect.body", { name: entry.name })} note={t("appConnections.privacy.any")}>
@@ -263,21 +263,34 @@ function Disconnect({ entry, live, busy }: Pick<PageProps, "entry" | "live" | "b
   );
 }
 
-function GoogleConnect({ entry, live, busy, onSwitchAi }: PageProps) {
+/** A saved client can be a mistyped one: the same form replaces it. */
+function ChangeClient({ entry, onChange }: { readonly entry: AppEntry; readonly onChange: () => void }) {
+  const t = useWebT();
+  return entry.ownClient ? <Button variant="ghost-muted" className="ac-text-action" data-app-change-client="" onClick={onChange}>{t("appConnections.setup.change")}</Button> : null;
+}
+
+function GoogleConnect(props: PageProps) {
+  const { entry, live, busy, onSwitchAi } = props;
   const t = useWebT();
   const { ai } = useGoogleAi();
+  const [changing, setChanging] = useState(false);
+  if (changing) return <GoogleSetup {...props} onBack={() => setChanging(false)} />;
   return (
     <section className="ac-block">
       {entry.state === "cancelled" ? <p className="ac-block-body">{t("appConnections.state.cancelled")}</p> : null}
       <GoogleConsent entry={entry} ai={ai} onSwitchAi={onSwitchAi} disabled={!live || busy} agreeLabel="appConnections.google.connect" onAgree={() => void connectApp(entry, { agreedTo: ai })} onCancel={() => showApp(null)} />
+      <ChangeClient entry={entry} onChange={() => setChanging(true)} />
     </section>
   );
 }
 
 /** A Google app whose sign-in ran out: the question comes first only when the answer would be about another AI. */
-function GoogleSignInAgain({ entry, live, busy, onSwitchAi }: PageProps) {
+function GoogleSignInAgain(props: PageProps) {
+  const { entry, live, busy, onSwitchAi } = props;
   const t = useWebT();
   const { ai, askFirst } = useGoogleAi();
+  const [changing, setChanging] = useState(false);
+  if (changing) return <GoogleSetup {...props} onBack={() => setChanging(false)} />;
   return (
     <section className="ac-block">
       {askFirst ? (
@@ -287,6 +300,7 @@ function GoogleSignInAgain({ entry, live, busy, onSwitchAi }: PageProps) {
           <Button disabled={!live || busy} data-app-primary="" onClick={() => void connectApp(entry)}>{t("appConnections.action.signInAgain")}</Button>
         </div>
       )}
+      <ChangeClient entry={entry} onChange={() => setChanging(true)} />
     </section>
   );
 }
@@ -304,7 +318,8 @@ function GoogleAskAgain({ entry, live, onSwitchAi }: Pick<PageProps, "entry" | "
   );
 }
 
-function GoogleSetup({ entry, entries, live, busy, onSwitchAi }: PageProps) {
+/** `onBack` returns to the saved client; null when none is saved yet. */
+function GoogleSetup({ entry, entries, live, busy, onSwitchAi, onBack }: PageProps & { readonly onBack: (() => void) | null }) {
   const t = useWebT();
   const idField = useId();
   const secretField = useId();
@@ -319,14 +334,16 @@ function GoogleSetup({ entry, entries, live, busy, onSwitchAi }: PageProps) {
   const start = () => {
     setChecked(true);
     if (!isGoogleClientId(clientId) || clientSecret.trim() === "") return;
-    // One Google client signs in to every Google app, so it is saved for all that still need one.
-    const appIds = [entry.presetId, ...entries.filter((other) => other.isGoogle && other.needsClient && other.presetId !== entry.presetId).map((other) => other.presetId)];
+    // One Google client signs in to every Google app, so it is saved for all that still need one. Replacing it also
+    // replaces it where nobody is signed in with it.
+    const takes = (other: AppEntry) => other.needsClient || (onBack !== null && other.ownClient && other.state !== "connected");
+    const appIds = [entry.presetId, ...entries.filter((other) => other.isGoogle && other.presetId !== entry.presetId && takes(other)).map((other) => other.presetId)];
     void connectApp(entry, { client: { clientId: clientId.trim(), clientSecret: clientSecret.trim(), appIds }, agreedTo: ai }).then(() => setClientSecret(""));
   };
   // Agreeing is its own button, so Enter in a field only checks what was pasted.
   const check = (event: FormEvent<HTMLFormElement>) => { event.preventDefault(); setChecked(true); };
   // A key that would be refused is not worth making.
-  if (ai.blocked !== null) return <section className="ac-block"><GoogleConsent entry={entry} ai={ai} onSwitchAi={onSwitchAi} disabled={!live} agreeLabel="appConnections.google.connect" onAgree={() => undefined} onCancel={() => showApp(null)} /></section>;
+  if (ai.blocked !== null) return <section className="ac-block"><GoogleConsent entry={entry} ai={ai} onSwitchAi={onSwitchAi} disabled={!live} agreeLabel="appConnections.google.connect" onAgree={() => undefined} onCancel={onBack ?? (() => showApp(null))} /></section>;
   return (
     <section className="ac-block" data-app-google-setup="">
       <h3 className="ac-block-title">{t("appConnections.setup.title")}</h3>
@@ -355,7 +372,7 @@ function GoogleSetup({ entry, entries, live, busy, onSwitchAi }: PageProps) {
         </li>
       </ol>
       <p className="ac-block-note" data-app-weekly="">{t("appConnections.setup.weekly")}</p>
-      <GoogleConsent entry={entry} ai={ai} onSwitchAi={onSwitchAi} disabled={!live || busy} agreeLabel="appConnections.google.connect" onAgree={start} onCancel={() => showApp(null)} />
+      <GoogleConsent entry={entry} ai={ai} onSwitchAi={onSwitchAi} disabled={!live || busy} agreeLabel="appConnections.google.connect" onAgree={start} onCancel={onBack ?? (() => showApp(null))} />
     </section>
   );
 }
