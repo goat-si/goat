@@ -4,16 +4,34 @@
 // The chip imports it from here. The popup around it is transparent, so nothing shows until the panel is there, and the
 // chip keeps owning Escape and outside clicks meanwhile. A chunk that did not load says so inside the popup, on the
 // tray's own surface, with Try again: a click there stays inside the popup, so the chip does not close it first.
-import { createElement, type ComponentProps } from "react";
+// The effort popover (ComposerEffortPopover.tsx) opens from the same chip the same way, and each links to the other, so
+// preloading the picker fetches both.
+import { createElement, type ComponentProps, type ComponentType } from "react";
 import { DeferredLoadFailedNotice } from "../DeferredLoadFailed.tsx";
-import { deferredSurface } from "../deferredSurface.ts";
+import { deferredSurface, type DeferredSurface } from "../deferredSurface.ts";
+import type { ComposerEffortPopover as EffortPopover } from "./ComposerEffortPopover.tsx";
 import type { ModelPicker as ModelPickerPanel } from "./ModelPickerPanel.tsx";
 
-export const ModelPicker = deferredSurface<ComponentProps<typeof ModelPickerPanel>>(
+export const ComposerEffortPopover = deferredSurface<ComponentProps<typeof EffortPopover>>(
+  () => import("./ComposerEffortPopover.tsx").then((m) => m.ComposerEffortPopover),
+  {
+    failed: ({ retry }) =>
+      createElement("div", { "data-effort-stack": "" },
+        createElement("div", { "data-effort-layer": "", "data-effort-load-failed": "" },
+          createElement(DeferredLoadFailedNotice, { retry }))),
+  },
+);
+
+const Picker = deferredSurface<ComponentProps<typeof ModelPickerPanel>>(
   () => import("./ModelPickerPanel.tsx").then((m) => m.ModelPicker),
   {
     failed: ({ retry, width }) =>
       createElement("div", { "data-model-tray": "", "data-model-picker-load-failed": "", style: { width, justifyContent: "center" } },
         createElement(DeferredLoadFailedNotice, { retry })),
   },
+);
+
+export const ModelPicker: ComponentType<ComponentProps<typeof ModelPickerPanel>> & DeferredSurface = Object.assign(
+  (props: ComponentProps<typeof ModelPickerPanel>) => createElement(Picker, props),
+  { preload: async () => { await Promise.all([Picker.preload(), ComposerEffortPopover.preload()]); } },
 );

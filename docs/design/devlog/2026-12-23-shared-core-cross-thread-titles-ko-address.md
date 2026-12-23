@@ -106,6 +106,23 @@ Failures that the base `8b5d929483` has too, run there the same day:
 NOT RUN: the `@goat2/shared` tests (their runner needs Node.js 26.12.1, which this machine does not have; the change there
 only deletes a module nothing imports), Swift and Kotlin bindings and builds, a live host, and the opt-in CI lanes.
 
+### 2026-12-24: merged with a newer goat2, and the first screen over its budget
+
+goat2 at 1af3058766 is over two first-frame ceilings by itself, and this branch adds 1 to 2 KB on top. Gzip bytes from
+`node apps/web/scripts/check-entry-bundle.mjs`, observed on macOS:
+
+| First frame | Ceiling | goat2 1af3058766 | With this branch | With the effort popover deferred |
+|---|---|---|---|---|
+| bots | 2,593,000 | 2,593,115 | 2,594,129 | 2,589,491 |
+| bots with a worker panel | 2,603,000 | 2,603,670 | 2,604,653 | 2,600,014 |
+| threads with a terminal drawer | 2,960,000 | 2,958,886 | 2,960,889 | 2,956,083 |
+
+- No ceiling was raised. The composer's effort popover mounts only after a click on the model chip, and nothing else in
+  the first frame needs its 26 KB of source. It now loads with the model picker, by the same `deferredSurface` and idle
+  preload (`apps/web/src/providers/deferredModelPicker.ts`).
+- This branch's share is the shared thread rules, which the first render of a thread needs, and three small modules that
+  the deferred link pull request dialog shares with the first screen and that became chunks of their own.
+
 ## Open Gaps
 
 - iOS and Android still run their own copies until the native pull request.
