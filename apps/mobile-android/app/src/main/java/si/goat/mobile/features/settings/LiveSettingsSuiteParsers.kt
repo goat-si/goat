@@ -3,6 +3,15 @@ package si.goat.mobile.features.settings
 import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
+import si.goat.mobile.features.settings.bot.ConnectorAccount
+import si.goat.mobile.features.settings.bot.ConnectorAuthMode
+import si.goat.mobile.features.settings.bot.isGoogleWorkspaceConnector
+import si.goat.mobile.features.settings.bot.connectapps.AppChannel
+import si.goat.mobile.features.settings.bot.connectapps.CatalogApp
+import si.goat.mobile.features.settings.bot.connectapps.ConnectAppTopic
+import si.goat.mobile.features.settings.bot.connectapps.ConnectAppsInput
+import si.goat.mobile.features.settings.bot.connectapps.HostAiTransfer
+import si.goat.mobile.features.settings.bot.connectapps.InstalledApp
 import si.goat.mobile.features.settings.bot.SettingsChannelStatus
 import si.goat.mobile.features.settings.bot.BotConnectorBindings
 import si.goat.mobile.features.settings.bot.SettingsActionClass
@@ -327,6 +336,8 @@ internal object LiveSettingsSuiteParsers {
         val approvals: List<SettingsConnectorApproval>,
         val grants: List<SettingsConnectorGrant>,
         val surfaceHashes: Map<String, String>,
+        /** The same answer as Connect apps reads it: with the apps that are not installed. */
+        val apps: ConnectAppsInput = ConnectAppsInput(),
     )
 
     /** [bindings] are those of the bot the page shows, or null when the computer did not send them. */
@@ -351,6 +362,7 @@ internal object LiveSettingsSuiteParsers {
                 oauthSupported = oauthSupported,
                 signedIn = setupState == "connected",
                 accessKnown = access != null,
+                googleWorkspace = isGoogleWorkspaceConnector(c.optNullableString("catalogPresetId") ?: id, url = spec?.optNullableString("url")),
             )
         }
         val approvals = (root.optJSONArray("pendingApprovals") ?: root.optJSONArray("approvals")).mapObjects { a ->
@@ -395,8 +407,62 @@ internal object LiveSettingsSuiteParsers {
                 expiresAtMs = a.optLong("expiresAtMs", 0L).takeIf { it > 0L },
             )
         }
-        return ConnectorsSnapshot(connectors, approvals, parseConnectorGrants(root), surfaceHashes)
+        return ConnectorsSnapshot(connectors, approvals, parseConnectorGrants(root), surfaceHashes, parseConnectApps(root, approvals))
     }
+
+    /** The catalog next to what is installed. Fields an older computer leaves out stay null or false, so nothing is promised for it. */
+    fun parseConnectApps(root: JSONObject, approvals: List<SettingsConnectorApproval>) = ConnectAppsInput(
+        catalog = root.optJSONArray("catalog").mapObjects { c ->
+            val id = c.optNonBlank("id").ifBlank { return@mapObjects null }
+            CatalogApp(
+                id = id,
+                name = c.optNonBlank("displayName", "name").ifBlank { id },
+                description = c.optNullableString("description").orEmpty(),
+                authMode = ConnectorAuthMode.of(c.optNullableString("authMode")),
+                ready = (c.optNullableString("availability") ?: "ready") == "ready",
+                macOnly = c.optBoolean("macosOnly", false),
+                channelPlatform = c.optNullableString("channelPlatform")?.lowercase(Locale.US),
+                topic = ConnectAppTopic.of(c.optNullableString("topic")),
+                featured = if (c.has("featured") && !c.isNull("featured")) c.optBoolean("featured") else null,
+                managedClient = c.optBoolean("managedOauthClient", false),
+                googleWorkspace = isGoogleWorkspaceConnector(id, c.optNullableString("category"), c.optNullableString("defaultUrl")),
+                unavailable = c.optNullableString("unavailableReason") != null,
+            )
+        },
+        installed = root.optJSONArray("connectors").mapObjects { c ->
+            val id = c.optNonBlank("id", "name").ifBlank { return@mapObjects null }
+            val spec = c.optJSONObject("spec")
+            val presetId = c.optNullableString("catalogPresetId")
+            InstalledApp(
+                id = id,
+                presetId = presetId,
+                name = c.optNonBlank("displayName", "name").ifBlank { id },
+                enabled = c.optBoolean("enabled", true),
+                setupState = c.optNonBlank("onboardingState", "status").lowercase(Locale.US),
+                health = c.optNullableString("health").orEmpty().lowercase(Locale.US),
+                healthDetail = c.optNullableString("healthDetail"),
+                oauth = spec?.optBoolean("oauth_supported", false) == true || spec?.optBoolean("oauthSupported", false) == true,
+                googleWorkspace = isGoogleWorkspaceConnector(presetId ?: id, url = spec?.optNullableString("url")),
+                surfaceHash = c.optNullableString("surfaceHash").orEmpty(),
+                accounts = c.optJSONArray("accounts").mapObjects(ConnectorAccount::parse),
+            )
+        },
+        channels = root.optJSONArray("channels").mapObjects { c ->
+            val platform = c.optNullableString("platform")?.lowercase(Locale.US) ?: return@mapObjects null
+            AppChannel(platform, c.optNonBlank("displayName").ifBlank { platform }, c.optBoolean("connected", false))
+        },
+        approvals = approvals,
+        recommendedIds = root.optJSONArray("recommendedIds")?.toNonBlankStrings(),
+        phoneCanInstallCatalog = root.optBoolean("phoneCanInstallCatalog", false),
+        reviewTools = root.optJSONObject("reviewTools").mapValues { all, id -> all.optJSONArray(id)?.toNonBlankStrings() },
+        ownClientIds = root.optJSONArray("ownClientIds").toNonBlankStrings().toSet(),
+        aiTransfer = HostAiTransfer.parse(root.optJSONObject("googleAiTransfer")),
+        aiTransferPerProvider = root.optJSONObject("googleAiTransferPerProvider").mapValues { all, provider -> HostAiTransfer.parse(all.optJSONObject(provider)) },
+        aiTransferPerBot = root.optJSONObject("googleAiTransferPerBot").mapValues { all, bot -> HostAiTransfer.parse(all.optJSONObject(bot)) },
+    )
+
+    private fun <T : Any> JSONObject?.mapValues(value: (JSONObject, String) -> T?): Map<String, T> =
+        this?.keys()?.asSequence()?.mapNotNull { key -> value(this, key)?.let { key to it } }?.toMap().orEmpty()
 
     private fun parseConnectorGrants(root: JSONObject): List<SettingsConnectorGrant> {
         val standing = root.optJSONArray("standingGrants").mapObjects { g ->
