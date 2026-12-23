@@ -164,8 +164,6 @@ export class FaceSeat {
     }
     if (subject !== null && before !== null && this.face !== null) {
       if (subject.rig !== before.rig || subject.seed !== before.seed) this.stop(false);
-      // A canvas that stands still cannot play the change, so the still picture of the new state shows.
-      else if (subject.state !== before.state && pageVisible() && !this.awake) this.stop(true);
       else this.face.update(subject);
     }
     if (subject?.rig !== before?.rig) this.brokenAt = -Infinity;
@@ -183,7 +181,7 @@ export class FaceSeat {
     return performance.now() - Math.max(this.brokenAt, failedAt) > RETRY_MS && this.subject !== null && this.element !== null && this.onScreen && !still();
   }
 
-  /** The page is in use as far as this face is concerned (motionRest.ts). A face that is not awake keeps its picture. */
+  /** The page is in use as far as this face is concerned (motionRest.ts). */
   get awake(): boolean {
     const rest = readMotionRest();
     return pageVisible() && rest !== "away" && !(rest === "resting" && this.subject !== null && AMBIENT_FACES.has(this.subject.state));
@@ -191,7 +189,7 @@ export class FaceSeat {
 
   /** The canvas draws this face now. */
   get moving(): boolean {
-    return this.face !== null && this.awake;
+    return this.face !== null;
   }
 
   private get holds(): boolean {
@@ -209,6 +207,11 @@ export class FaceSeat {
       this.endTouch();
       arbiter.release(this.label);
       return;
+    }
+    // The page's rest can last for hours, so the face goes back to its still picture. A hidden tab only pauses it.
+    if (this.face !== null && pageVisible() && !this.awake) {
+      this.endTouch();
+      this.stop(true);
     }
     const hero = subject.size >= HERO_MIN_PX;
     if (!hero) {
@@ -240,13 +243,13 @@ export class FaceSeat {
 
   startIfIn(): void {
     if (!this.in || this.subject === null) return;
-    const { awake } = this;
     if (this.face === null) {
-      if (awake) this.start(this.subject);
+      if (this.awake) this.start(this.subject);
       return;
     }
-    this.face.pause(!awake);
-    if (awake) {
+    const visible = pageVisible();
+    this.face.pause(!visible);
+    if (visible) {
       this.beginShake();
       return;
     }

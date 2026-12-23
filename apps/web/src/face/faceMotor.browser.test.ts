@@ -96,6 +96,16 @@ it("asks for no frame while it is paused, not even for an input, and goes on aft
   expect(await askedIn(20)).toBe(0);
 });
 
+it("leaves no frame and no timer when it stops in the middle of a spin", async () => {
+  await start({ ...HERO, state: "idle" });
+  motor.input(["play", "spin"]);
+  expect(await askedIn(20)).toBeGreaterThan(5);
+  const timers = vi.spyOn(globalThis, "setTimeout");
+  motor.stop();
+  expect(await askedIn(20)).toBe(0);
+  expect(timers).not.toHaveBeenCalled();
+});
+
 it("keeps its picture and waits for no timer while it is paused at rest", async () => {
   const timers = vi.spyOn(globalThis, "setTimeout");
   const cleared = vi.spyOn(globalThis, "clearTimeout");

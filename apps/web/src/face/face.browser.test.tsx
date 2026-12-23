@@ -10,7 +10,7 @@ import { setReducedMotion } from "../hooks/useAppearancePrefs.ts";
 import { createMotionController } from "../motion/motionClock.ts";
 import type { Goat2SidebarCard } from "../sidebar/cardShell.ts";
 import { BotFaceDrawing, V1BotFaceForCards } from "./BotFaceV1.tsx";
-import { signalFace } from "./faceStage.ts";
+import { playFace, signalFace } from "./faceStage.ts";
 
 type Drawing = Parameters<typeof BotFaceDrawing>[0];
 const HERO: Drawing = { shape: "goat", color: "zinc", main: true, size: 140, place: "header", state: "idle", seed: "hero" };
@@ -325,19 +325,57 @@ it("pauses in a hidden tab, and stops off screen and with reduced motion", async
   expect(sent.types()).toEqual(["stop"]);
 });
 
-it.each(["idle", "sleeping"] as const)("stands still with its last picture while the page rests, and goes on after it: %s", async (state) => {
+const stillOf = (bot: string) => getComputedStyle(faceOf(bot).querySelector("[data-face]")!).visibility;
+/** Pixels of the eyes that the moving face shows. */
+function eyesShown(): number {
+  const canvas = host.querySelector("canvas")!;
+  const copy = document.createElement("canvas");
+  copy.width = canvas.width;
+  copy.height = canvas.height;
+  const context = copy.getContext("2d", { willReadFrequently: true })!;
+  context.drawImage(canvas, 0, 0);
+  const { data } = context.getImageData(0, 0, copy.width, copy.height);
+  let count = 0;
+  for (let i = 0; i < data.length; i += 4) if (data[i]! > 200 && data[i + 3]! > 200) count++;
+  return count;
+}
+
+it.each(["idle", "sleeping"] as const)("goes back to its still picture while the page rests, and starts again after it: %s", async (state) => {
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
   draw({ ...HERO, state });
   await moves("hero");
-  const canvas = host.querySelector("canvas");
   const sent = toWorker();
   await pageRests(true);
-  expect(sent.types()).toEqual(["pause true"]);
-  expect(moving()).toEqual(["hero"]);
-  expect(host.querySelector("canvas")).toBe(canvas);
+  expect(sent.types()).toEqual(["stop"]);
+  expect(moving()).toEqual([]);
+  expect(stillOf("hero")).toBe("visible");
+  await vi.waitFor(() => expect(host.querySelector("canvas")).toBeNull(), { timeout: 5000 });
   await pageRests(false);
-  expect(sent.types()).toEqual(["pause true", "pause false"]);
-  expect(host.querySelector("canvas")).toBe(canvas);
+  await moves("hero");
+  expect(sent.types()).toEqual(["stop", "start"]);
+});
+
+it("shows its face, not its back, when the page begins to rest in the middle of a spin", async () => {
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  draw(HERO);
+  await moves("hero");
+  expect(eyesShown()).toBeGreaterThan(50);
+  playFace(host, "spin");
+  for (let i = 0; i < 300 && eyesShown() > 0; i++) await frames(1);
+  expect(eyesShown(), "the back of the head").toBe(0);
+  const sent = toWorker();
+  const timers = vi.spyOn(window, "setTimeout");
+  await pageRests(true);
+  expect(moving()).toEqual([]);
+  expect(stillOf("hero")).toBe("visible");
+  await vi.waitFor(() => expect(host.querySelector("canvas")).toBeNull(), { timeout: 5000 });
+  await frames(10);
+  // The touch that asked for the spin ends its drag and hold too, and nothing is planned for later.
+  expect(sent.types()).toEqual(["stop"]);
+  expect(timers.mock.calls.filter(([, ms]) => (ms ?? 0) >= 1000)).toEqual([]);
+  await pageRests(false);
+  await moves("hero");
+  expect(eyesShown()).toBeGreaterThan(50);
 });
 
 it("keeps a working face moving on a resting page until another window has the focus", async () => {
@@ -348,13 +386,15 @@ it("keeps a working face moving on a resting page until another window has the f
   await pageRests(true);
   expect(sent.types()).toEqual([]);
   await windowFocus(focus, false);
-  expect(sent.types()).toEqual(["pause true"]);
+  expect(sent.types()).toEqual(["stop"]);
+  expect(stillOf("row")).toBe("visible");
   await windowFocus(focus, true);
-  expect(sent.types()).toEqual(["pause true", "pause false"]);
+  await moves("row");
+  expect(sent.types()).toEqual(["stop", "start"]);
   // Without the rest, the focus alone stops nothing.
   await pageRests(false);
   await windowFocus(focus, false);
-  expect(sent.types()).toEqual(["pause true", "pause false"]);
+  expect(sent.types()).toEqual(["stop", "start"]);
 });
 
 it("starts no engine on a resting page before it wakes", async () => {
@@ -366,7 +406,7 @@ it("starts no engine on a resting page before it wakes", async () => {
   const sent = toWorker();
   draw(HERO);
   await frames(5);
-  expect(sent.types()).toEqual(["stop"]);
+  expect(sent.types()).toEqual([]);
   await pageRests(false);
   await moves("hero");
 });
@@ -383,6 +423,18 @@ it("shows the new state when it changes on a page that rests", async () => {
   expect(getComputedStyle(still).visibility).toBe("visible");
   await pageRests(false);
   await moves("row");
+});
+
+it("rests when its work ends on a page that rests", async () => {
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  draw({ ...ROW, state: "working" });
+  await moves("row");
+  await pageRests(true);
+  expect(moving()).toEqual(["row"]);
+  draw({ ...ROW, state: "idle" });
+  await frames(2);
+  expect(moving()).toEqual([]);
+  expect(stillOf("row")).toBe("visible");
 });
 
 it("does not give the slot to a resting hero face under the pointer", async () => {
@@ -412,11 +464,11 @@ it("wakes for a press on a resting face, and the press counts", async () => {
   });
   const clock = createMotionController({ doc: document, win: window, idleFreezeMs: 200 });
   try {
-    await vi.waitFor(() => expect(said()).toEqual(["pause true"]), { timeout: 5000 });
+    await vi.waitFor(() => expect(said()).toEqual(["stop"]), { timeout: 5000 });
     pointer(hero, "pointerdown", middle(hero), { buttons: 1 });
     pointer(hero, "pointerup", middle(hero));
     await frames(2);
-    expect(said().slice(0, 3)).toEqual(["pause true", "tap", "pause false"]);
+    expect(said().slice(0, 3)).toEqual(["stop", "start", "tap"]);
   } finally {
     clock.dispose();
   }
