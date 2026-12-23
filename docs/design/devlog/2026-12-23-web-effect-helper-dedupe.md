@@ -52,14 +52,36 @@ take `react-effect-hooks-justified` from 395 to 393 (ceiling left as is).
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `refactor/foundation-web-dedup-effects-1` | foundation web lane | apps/web/src, scripts/ratchets.json | `4f57487a1a` (2026-12-23) |
+| `refactor/foundation-web-dedup-effects-1` | foundation web lane | apps/web/src, scripts/ratchets.json | `6979fbee36` (2026-12-23) |
 
 ## Verification Proofs
-- `pnpm check:ratchets` on `4f57487a1a` -> exit 0; `react-effect-hooks 126 / 126`, `manual-memo-hooks 25 / 25`,
+- `pnpm check:ratchets` on `4f57487a1a` (later commits change no effect) -> exit 0; `react-effect-hooks 126 / 126`, `manual-memo-hooks 25 / 25`,
   `deep-relative-package 13 / 13`, `unwired-stub-placeholders 12 / 16` (sibling ratchets unchanged).
 - `pnpm check:frontend` -> `check-frontend-layers: ok ... 0 new`.
 - `node scripts/check-discipline.ts 612f3c7dc0 HEAD` -> `discipline: 0 finding(s)`.
 - `pnpm lint:oxlint` -> exit 0.
 - `node apps/web/scripts/check-web-flat.mjs` -> exit 1 with the same two Tailwind findings on the base and the head
   (`ComposerSecretChipStrip.tsx`, `deferredPreviewSessionStack.tsx`, files this change does not touch).
-- Diff `612f3c7dc0...9aac5d38ef`: 93 files, +431 / -905 (net -474 lines).
+- `cd apps/web && pnpm typecheck` on `6979fbee36` -> exit 0 (verification task on the Mac mini, Node 22).
+- `cd apps/web && pnpm test` on `6979fbee36` -> 9986 passed, 6 failed, 1 skipped (1448 files). The 6 also fail on
+  `612f3c7dc0` (same task, earlier run): `developerSettings.test.tsx` x4, `timeline/ProofTimelineCard.test.tsx` x1,
+  `voice/liveVoiceV2.test.ts` x1. `threads/steerFlash.test.tsx` passes (it failed 7/7 on `9aac5d38ef`).
+- `node apps/web/scripts/check-entry-bundle.mjs`, base `612f3c7dc0` -> head `6979fbee36` (raw / gzip bytes, same
+  numbers locally and on the Mac mini):
+
+  | Measure | Base | Head | Delta |
+  |---|---|---|---|
+  | entry JS | 4,689,592 / 1,395,786 | 4,688,361 / 1,395,778 | -1,231 / -8 |
+  | first frame, bots | 8,238,311 / 2,559,597 | 8,236,302 / 2,559,234 | -2,009 / -363 |
+  | first frame, bots with a split thread | 8,549,274 / 2,671,310 | 8,547,099 / 2,670,756 | -2,175 / -554 |
+  | first frame, bots with a worker panel | 8,270,975 / 2,570,299 | 8,268,966 / 2,569,938 | -2,009 / -361 |
+  | first frame, threads | 9,172,386 / 2,877,967 | 9,170,127 / 2,877,355 | -2,259 / -612 |
+  | first frame, threads with a terminal drawer | 9,289,664 / 2,917,101 | 9,286,933 / 2,916,295 | -2,731 / -806 |
+
+  `lib/records.ts` defines `isRecord` through `asRecord`: with `asRecord` calling `isRecord` the entry gzip was 17 B
+  over the base.
+- Independent review (P0/P1, on `9aac5d38ef`): one P0 (the `cloudAccountCodec` exports, fixed in `5ffe0a6ebb`) and
+  one P1 (the steer handoff, reverted in `4f57487a1a`); no other P0/P1, no new import cycles.
+- Diff `612f3c7dc0...6979fbee36` in `apps/web/src`: 93 files, +427 / -899 (net -472 lines).
+- NOT RUN: browser vitest projects (the Mac mini lacks Playwright's chromium_headless_shell 1259; this Mac's memory was
+  critical), Playwright e2e, a visual comparison. The PR's `ci:web` jobs run the browser projects.
