@@ -120,6 +120,8 @@ export function AccountSection({ e, onAddAccount, autoSignIn = 0, autoSignInMeth
     const cancel = hideCancel ? null : <Button onClick={() => { setSecrets({}); setTerminalLine(""); void act.run("cancel", () => call("providerAuth.cancel", { instanceId: e.instanceId, flowId: flow.flowId ?? "" })); }}>{tr("providers.action.cancel")}</Button>;
     const respond = (interactionId: string, response: unknown) => call("providerAuth.respond", { instanceId: e.instanceId, flowId: flow.flowId ?? "", interactionId, response });
     const signInUrl = flowSignInUrl(flow);
+    // The page printed, copied and named by a failed copy: a device code belongs to its own step's page.
+    const link = step?.type === "deviceCode" ? step.url : signInUrl;
     const pageOpened = flow.flowId !== null && openedFlowIds.has(flow.flowId);
     let heading = flow.phase === "starting" && !flow.authorizationUrl ? tr("providers.auth.starting") : tr("providers.auth.finishInBrowser");
     let detail: ReactNode = <div style={text(13, MUTED)}>{flow.message ?? (pageOpened ? tr("providers.auth.pageOpened") : tr("providers.auth.openPage"))}</div>;
@@ -183,7 +185,7 @@ export function AccountSection({ e, onAddAccount, autoSignIn = 0, autoSignInMeth
       detail = signInUrl ? <div style={{ display: "flex", flexDirection: "column", gap: 8 }}><div style={text(13, MUTED)}>{tr(pageOpened ? "providers.auth.pageOpened" : "providers.auth.openPage")}</div><div style={text(12, MUTED)}>{tr("providers.auth.pasteCode")}</div><div style={{ alignItems: "center", display: "flex", gap: 8 }}>{input}</div>{transcript}</div> : transcript;
       if (!signInUrl) actions = <>{input}{cancel}</>;
     }
-    const copyFailed = copy.failed !== null && (copy.failed === signInUrl || (step?.type === "deviceCode" && copy.failed === step.url));
+    const showLink = link !== null && !needsConsent(flow);
     const acceptsCallback = flowAcceptsCallback(flow);
     const complete = () => {
       const pasted = callbackUrl.trim();
@@ -194,11 +196,11 @@ export function AccountSection({ e, onAddAccount, autoSignIn = 0, autoSignInMeth
       <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
         <div role="status" aria-live="polite" style={text(15, INK, 600)}>{heading}</div>
         <RemoteAuthStatusCard remoteMachineLabel={remoteMachineLabel} loopbackRelay={flow.loopbackRelay} browserBlocked={browserBlocked} />
-        {signInUrl && !needsConsent(flow) ? <code style={{ ...text(12, MUTED), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", userSelect: "text", minWidth: 0, maxWidth: "100%" }}>{signInUrl}</code> : null}
+        {showLink ? <code style={{ ...text(12, MUTED), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", userSelect: "text", minWidth: 0, maxWidth: "100%" }}>{link}</code> : null}
         {detail}
         <div style={{ alignItems: "center", display: "flex", gap: 8 }}>{actions}</div>
         {/* The link itself is printed above, ready to select. */}
-        <ErrorLine error={copyFailed ? tr("providers.action.copyFailed") : null} />
+        <ErrorLine error={showLink && copy.failed === link ? tr("providers.action.copyFailed") : null} />
         {acceptsCallback ? <ManualCallbackPasteBox value={callbackUrl} busy={act.busy !== null} onChange={setCallbackUrl} onSubmit={complete} /> : null}
         {flow.expiresAt ? <div style={text(12, FAINT)}>{tr("providers.auth.linkExpires", { time: formatAuthClockTime(flow.expiresAt) })}</div> : null}
         {methods.length > 0 ? (

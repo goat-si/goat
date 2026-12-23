@@ -7,6 +7,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import type { FleetSnapshot, MachineRef } from "@goat2/contracts-rs";
 import { HostProvider, type HostContextValue } from "../host/HostProvider.tsx";
 import { demoProviderEntries } from "../host/fakeProviders.ts";
+import { DEFAULT_HOST_SETTINGS } from "../settings/scopedHostSettings.ts";
 import { ProvidersProvider, ScopedProviderEntries } from "./context.tsx";
 import { ModelPicker as DeferredModelPicker } from "./deferredModelPicker.ts";
 import { __resetFavoritesCacheForTests, favoriteKey } from "./favorites.ts";
@@ -54,6 +55,8 @@ interface Options {
   readonly flags?: Record<string, boolean>;
   readonly fleet?: FleetSnapshot | null;
   readonly call?: HostProviderPort["call"];
+  /** The person's provider order (host setting providerOrder). */
+  readonly order?: string[];
 }
 
 function mount(node: ReactNode, options: Options = {}) {
@@ -64,7 +67,8 @@ function mount(node: ReactNode, options: Options = {}) {
     onRefused: () => () => {}, watchState: () => () => {}, call,
   } as unknown as HostProviderPort;
   const client = {
-    setDocumentHidden: () => {}, getSnapshot: () => ({ connection: "open" }), subscribe: () => () => {}, watchSettings: () => () => {},
+    setDocumentHidden: () => {}, getSnapshot: () => ({ connection: "open" }), subscribe: () => () => {},
+    watchSettings: (cb: (settings: unknown) => void) => { if (options.order) cb({ ...DEFAULT_HOST_SETTINGS, providerOrder: options.order }); return () => {}; },
     watchFleet: (cb: (feed: unknown) => void) => { cb({ snapshot: options.fleet === undefined ? fleet({}) : options.fleet, unavailable: null }); return () => {}; },
     watchHostStatus: (cb: (status: unknown) => void) => { cb(options.remoteSettings === null ? null : options.flags ?? { remoteProviderFlows: true, remoteProviderSetup: true }); return () => {}; },
     watchHostCapability: (field: string, cb: (on: boolean | null) => void) => { cb(field === "remoteSettings" ? (options.remoteSettings === undefined ? true : options.remoteSettings) : null); return () => {}; },
@@ -322,7 +326,7 @@ describe("Favorites of a provider that needs a step", () => {
       ["GPT-6.1 Terra · Codex · Personal", false], ["Claude Opus 5.5 · Claude", true], ["Claude Haiku 5.5 · Claude", true], ["Big Pickle · OpenCode", false],
     ]);
     const lists = [...document.querySelectorAll("[data-model-section] [role=list]")];
-    expect(lists.map((l) => l.getAttribute("aria-label"))).toEqual(["Favorites models", "Claude models", "Favorites models"]);
+    expect(lists.map((l) => l.getAttribute("aria-label"))).toEqual(["Codex · Personal models", "Claude models", "OpenCode models"]);
     expect(lists.some((l) => l.querySelector("[data-needs-you]"))).toBe(false);
     expect(strip().compareDocumentPosition(lists[1]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     await press();
@@ -366,8 +370,25 @@ describe("Favorites of a provider that needs a step", () => {
     favorites({ list: withSecondClaude(notInstalled) });
     expect(strips()).toEqual(["claudeAgent"]);
     expect(rows()).toEqual([["Claude Opus 5.5 · Claude", true], ["Claude Opus 5.5 · Claude · Work", true]]);
+    expect(document.querySelector("[data-model-section] [role=list]")!.getAttribute("aria-label")).toBe("Claude, Claude · Work models");
     cleanup?.();
     favorites({ list: withSecondClaude(notInstalled, { config: ["binaryPath"] }) });
+    expect(strips()).toEqual(["claudeAgent", "claude_work"]);
+  });
+});
+
+describe("two accounts that wait for the same program", () => {
+  it("each keep their strip in search, where each account has its own section", () => {
+    picker({ list: withSecondClaude(notInstalled) });
+    search("opus");
+    expect(sections()).toEqual(["claudeAgent", "claude_work"]);
+    expect(strips()).toEqual(["claudeAgent", "claude_work"]);
+  });
+
+  it("each keep their strip in Favorites when another provider's rows are between them", () => {
+    star(["claudeAgent", "claude-opus-5-5"], ["codex", "gpt-6.1-terra"], ["claude_work", "claude-opus-5-5"]);
+    favorites({ list: withSecondClaude(notInstalled), order: ["claudeAgent", "codex", "claude_work"] });
+    expect(rows().map(([name]) => name)).toEqual(["Claude Opus 5.5 · Claude", "GPT-6.1 Terra · Codex · Personal", "Claude Opus 5.5 · Claude · Work"]);
     expect(strips()).toEqual(["claudeAgent", "claude_work"]);
   });
 });

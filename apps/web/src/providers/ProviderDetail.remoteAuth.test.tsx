@@ -322,6 +322,7 @@ describe("Copy sign-in link", () => {
   const cases = [
     ["browser step", flow({ type: "browser", id: "f1", url: LINK, requiresConsent: false, acceptsCallback: false }, LINK)],
     ["device code step", flow({ type: "deviceCode", id: "f1", url: LINK, userCode: "ABCD-1234" }, null)],
+    ["device code step next to another sign-in page", flow({ type: "deviceCode", id: "f1", url: LINK, userCode: "ABCD-1234" }, "https://auth.example.com/other")],
   ] as const;
   const button = (c: HTMLElement) => Array.from(c.querySelectorAll("button")).find((b) => b.textContent === "Copy sign-in link" || b.textContent === "Copied")!;
   const press = async (c: HTMLElement) => { await act(async () => { button(c).click(); }); };

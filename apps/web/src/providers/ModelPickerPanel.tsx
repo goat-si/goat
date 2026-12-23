@@ -286,47 +286,47 @@ export function ModelPicker({ entries, loaded = true, selection, activeSelection
                 ) : null}
               </div>
               {s.blocks.map((b, at) => (
-              <div key={b.entry.instanceId} style={at > 0 ? { marginTop: 6 } : undefined}>
-              {/* The strip names only the provider: with several accounts, Favorites says which one it is about. */}
-              {b.need && s.key === "favorites" && (groupOf(b.entry.instanceId)?.accounts.length ?? 1) > 1 && b.rows.every((r) => r.entry === b.entry) ? (
-                <div data-needs-you-account="" style={{ ...headerStyle, paddingBottom: 2, paddingInline: 8, paddingTop: 4 }}>{title(b.entry)}</div>
-              ) : null}
-              {b.need ? <ModelPickerSetup entry={b.entry} need={b.need} machine={machine} remote={remote} onOpen={() => leaveFor({ instanceId: b.entry.instanceId })} /> : null}
-              {b.rows.length > 0 ? (
-              <div role="list" aria-label={t("providers.modelChip.sectionModels", { name: b.need && s.key === "favorites" ? title(b.entry) : s.title })} style={{ display: "flex", flexDirection: "column", gap: 1 }}>
-                {b.rows.map(({ entry, model }) => {
-                  const selected = entry.instanceId === selection.instanceId && (current ? current.slug === model.slug : model.slug === selection.model);
-                  const fav = favoriteSet.has(favoriteKey(entry.instanceId, model.slug));
-                  const lockedOut = !matchesProviderLock(entry, locked);
-                  const blocked = lockedOut || needsYou(entry) !== null;
-                  const rowHandoffHint = !blocked && entry.instanceId !== runningSelection.instanceId && (locked?.handoff === true || switchingStopsTurn);
-                  // Selection reads as a tonal fill and a heavier name (no check mark), as in the v23 picker.
-                  return (
-                    <div key={entry.instanceId + "/" + model.slug} role="listitem" data-model-row-item="" data-selected={selected ? "true" : undefined}
-                      style={{ opacity: blocked ? 0.5 : 1 }}>
-                      <HintTooltip label={lockedOut ? lockedProviderReason(entry, locked) : blocked ? setupFirstLabel(t, needsYou(entry), title(entry), machine?.name.trim() || null) : rowHandoffHint ? handoffHintText : undefined} describe>
-                        <button type="button" data-model-row="" aria-pressed={selected} disabled={blocked} onClick={() => pick(entry, model)}
-                          style={{ all: "unset", alignItems: "center", display: "flex", flex: "1 1 0%", gap: 6, minWidth: 0, cursor: blocked ? "default" : "pointer", ...text(13, INK, selected ? 600 : undefined) }}>
-                          {s.key === "favorites" ? <Logo icon={iconOf(entry)} size={13} /> : null}
-                          <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                            {model.name}{s.key === "favorites" ? <span style={{ color: selected ? MUTED : FAINT }}> · {title(entry)}</span> : null}
-                          </span>
-                        </button>
-                      </HintTooltip>
-                      <ModelCapabilityPills model={model} />
-                      <button type="button" data-model-fav={fav ? "true" : "false"} aria-label={fav ? t("providers.modelChip.favRemove", { model: model.name }) : t("providers.modelChip.favAdd", { model: model.name })} aria-pressed={fav}
-                        onClick={() => toggleFavorite(favoriteKey(entry.instanceId, model.slug))}
-                        style={{ alignItems: "center", background: "transparent", border: 0, cursor: "pointer", display: "flex", flexShrink: 0, height: 22, justifyContent: "center", padding: 0, width: 18 }}>
-                        <Star filled={fav} size={12} />
-                      </button>
+                <div key={b.entry.instanceId} style={at > 0 ? { marginTop: 6 } : undefined}>
+                  {/* The strip names only the provider: with several accounts, Favorites says which one it is about. */}
+                  {b.need && s.key === "favorites" && (groupOf(b.entry.instanceId)?.accounts.length ?? 1) > 1 && b.rows.every((r) => r.entry === b.entry) ? (
+                    <div data-needs-you-account="" style={{ ...headerStyle, paddingBottom: 2, paddingInline: 8, paddingTop: 4 }}>{title(b.entry)}</div>
+                  ) : null}
+                  {b.need ? <ModelPickerSetup entry={b.entry} need={b.need} machine={machine} remote={remote} onOpen={() => leaveFor({ instanceId: b.entry.instanceId })} /> : null}
+                  {b.rows.length > 0 ? (
+                    <div role="list" aria-label={t("providers.modelChip.sectionModels", { name: s.key === "favorites" ? [...new Set(b.rows.map((r) => title(r.entry)))].join(", ") : s.title })} style={{ display: "flex", flexDirection: "column", gap: 1 }}>
+                      {b.rows.map(({ entry, model }) => {
+                        const selected = entry.instanceId === selection.instanceId && (current ? current.slug === model.slug : model.slug === selection.model);
+                        const fav = favoriteSet.has(favoriteKey(entry.instanceId, model.slug));
+                        const lockedOut = !matchesProviderLock(entry, locked);
+                        const blocked = lockedOut || needsYou(entry) !== null;
+                        const rowHandoffHint = !blocked && entry.instanceId !== runningSelection.instanceId && (locked?.handoff === true || switchingStopsTurn);
+                        // Selection reads as a tonal fill and a heavier name (no check mark), as in the v23 picker.
+                        return (
+                          <div key={entry.instanceId + "/" + model.slug} role="listitem" data-model-row-item="" data-selected={selected ? "true" : undefined}
+                            style={{ opacity: blocked ? 0.5 : 1 }}>
+                            <HintTooltip label={lockedOut ? lockedProviderReason(entry, locked) : blocked ? setupFirstLabel(t, needsYou(entry), title(entry), machine?.name.trim() || null) : rowHandoffHint ? handoffHintText : undefined} describe>
+                              <button type="button" data-model-row="" aria-pressed={selected} disabled={blocked} onClick={() => pick(entry, model)}
+                                style={{ all: "unset", alignItems: "center", display: "flex", flex: "1 1 0%", gap: 6, minWidth: 0, cursor: blocked ? "default" : "pointer", ...text(13, INK, selected ? 600 : undefined) }}>
+                                {s.key === "favorites" ? <Logo icon={iconOf(entry)} size={13} /> : null}
+                                <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                  {model.name}{s.key === "favorites" ? <span style={{ color: selected ? MUTED : FAINT }}> · {title(entry)}</span> : null}
+                                </span>
+                              </button>
+                            </HintTooltip>
+                            <ModelCapabilityPills model={model} />
+                            <button type="button" data-model-fav={fav ? "true" : "false"} aria-label={fav ? t("providers.modelChip.favRemove", { model: model.name }) : t("providers.modelChip.favAdd", { model: model.name })} aria-pressed={fav}
+                              onClick={() => toggleFavorite(favoriteKey(entry.instanceId, model.slug))}
+                              style={{ alignItems: "center", background: "transparent", border: 0, cursor: "pointer", display: "flex", flexShrink: 0, height: 22, justifyContent: "center", padding: 0, width: 18 }}>
+                              <Star filled={fav} size={12} />
+                            </button>
+                          </div>
+                        );
+                      })}
                     </div>
-                  );
-                })}
-              </div>
-              ) : b.need === null ? (
-                <NoModelsYet entry={b.entry} ownMachine={!remote && machine === null} onOpen={!remote && canOpenProviders() ? () => leaveFor({ instanceId: b.entry.instanceId }) : null} />
-              ) : null}
-              </div>
+                  ) : b.need === null ? (
+                    <NoModelsYet entry={b.entry} ownMachine={!remote && machine === null} onOpen={!remote && canOpenProviders() ? () => leaveFor({ instanceId: b.entry.instanceId }) : null} />
+                  ) : null}
+                </div>
               ))}
               {s.blocks.length === 0 ? <div style={{ ...text(12, FAINT), padding: "4px 9px" }}>{t("providers.modelChip.starHint")}</div> : null}
             </div>
