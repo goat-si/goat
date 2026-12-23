@@ -1,0 +1,54 @@
+# Account recovery screens on web and desktop (issue #7089, PR C)
+
+## Goal
+
+A person who changes computers is warned before a sign-out that would lock the new one out, and a new computer that waits
+for or was refused by the others always shows a way on. Work class C4 (account trust, a destructive reset). Branch
+`feat/7089-c-account-recovery-web` into `goat2`. The host and Pen side is in the two sibling changes of the same issue.
+
+## Baseline & Audit Evidence
+
+Baseline `d3b10e6e8c` (2026-12-24), read in the code at that commit and at the heads of the two sibling branches.
+
+- A waiting join offered "Check now" and "Cancel" only. A refusal showed Pen's English text without its duration.
+- The account store's clock stands still outside a pending sign-in, so a countdown on it would freeze.
+- Dropping the browser's reset request does not stop Pen, which finishes a reset confirmed later.
+- On the host a replace cancel can overtake an arm that still waits, and a fleet reset leaves an armed replacement in place.
+- The replace status calls a move inactive after 30 minutes although the move goes on.
+
+Independent plan audit before any product code: 0 P0, 8 P1, 9 P2. All P1 were accepted.
+
+## Decisions
+
+1. The reset lives in a store of its own, outside the join panel: it changes the join state while it runs. Its sign-in never
+   enters the account store, whose polling would complete it as an ordinary one.
+2. A 428 repeats the identical request, at least a second apart. The code's expiry counts only once the host still waits.
+   Cancel tells the host to end the attempt; without that answer the outcome is shown as unknown.
+3. An answer to the reset sign-in that offers a direct provider page or another intent is refused.
+4. Ticking "main Hub" arms at once, so it also holds for an approval without a code. Arm and cancel go one after the other.
+   Leaving the join or starting a reset withdraws it first.
+5. A computer that has not joined yet cannot name the one it replaces. The finished card asks for it and arms again with that
+   id, so the host still decides whether it may be removed.
+6. Removing the old computer opens the existing decommission dialog for exactly that id. The typed device id stays.
+7. Undo after a denial shows only when the host lists the denial. It lasts ten seconds and waits while it is held.
+8. An older host answers 404 or leaves fields out. Each part then hides, and support with the fleet ID remains.
+
+## Active Branches/SHAs
+
+| Branch | Scope | Tip |
+|---|---|---|
+| `feat/7089-c-account-recovery-web` | This entry | see the pull request |
+
+## Verification Proofs
+
+- Vitest `src/auth src/settings src/onboarding src/i18n`: all pass. Six deliberate defects (frozen countdown, Hub check on
+  two missing ids, stale denied answer, cancel without the host, polling by `active`, parallel arm and cancel) each fail a test.
+- Playwright `e2e/account-recovery.spec.ts`: 16 pass, light and dark, English and Korean, with the host's answers simulated.
+- Typecheck, i18n, ratchets, discipline, flat check and the entry bundle budget: see the pull request for the final head.
+
+NOT RUN: against a real host with both sibling changes, the deployed login service, two real computers, the packaged app.
+
+## Open Gaps
+
+- The deny card's Undo covers account requests. The six-digit code join has no denial to take back.
+- Reasons the host writes in a replacement's status are English prose and are shown as sent.

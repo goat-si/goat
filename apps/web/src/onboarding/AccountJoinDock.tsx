@@ -3,10 +3,15 @@
 // Zero useEffects: uses `useSyncExternalStore` over `client.watchHostStatus`.
 import { useState, useSyncExternalStore } from "react";
 import type { AccountJoinApprovalRequest } from "@goat2/contracts-rs";
+import type { PhoneAccountAdmitRequest } from "../auth/cloudAccountApi.ts";
 import type { HostClient } from "../host/client";
 import { useOptionalHostClient } from "../host/HostProvider";
+import { getCloudAccountHttpBridge, useCloudAccountStore } from "../auth/cloudAccountClient.ts";
+import { clearDeniedJoin, fetchDeniedJoins, isRouteMissing, sameDeniedComputer } from "../auth/cloudAccountRecoveryApi.ts";
+import { useDisplacedCornerNotice } from "../auth/FleetResetDisplacedBanner.tsx";
 import { useWebT } from "../i18n/index.ts";
 import { HomeAdmissionCard } from "./HomeAdmissionCard.tsx";
+import { JoinDeniedUndoBar, type DeniedUndo } from "./JoinDeniedUndoBar.tsx";
 import {
   disabledStyle,
   dockCardStyle,
@@ -49,6 +54,27 @@ function approvalsStore(client: HostClient): ApprovalsStore {
   return store;
 }
 
+interface DeniedComputer {
+  readonly id: string;
+  readonly fingerprint: string;
+  readonly name: string;
+}
+
+/**
+ * How long this computer blocks the one just denied. undefined: it cannot be taken back here (an older host or Pen does
+ * not list it). null: it can, but the host did not say for how long.
+ */
+async function blockedFor(computer: DeniedComputer): Promise<number | null | undefined> {
+  const { config, fetchImpl } = getCloudAccountHttpBridge();
+  if (!config) return undefined;
+  try {
+    const entry = (await fetchDeniedJoins(config, fetchImpl)).find((denied) => sameDeniedComputer(denied, computer));
+    return entry ? entry.deniedUntilMs - Date.now() : undefined;
+  } catch (err) {
+    return isRouteMissing(err) ? undefined : null;
+  }
+}
+
 export function AccountJoinDock() {
   const webT = useWebT();
   const client = useOptionalHostClient();
@@ -66,9 +92,49 @@ export function AccountJoinDock() {
   );
   const [answered, setAnswered] = useState<Readonly<Record<string, "allow" | "deny">>>({});
   const [absentIds, setAbsentIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [undos, setUndos] = useState<ReadonlyArray<DeniedUndo & { readonly computer: DeniedComputer }>>([]);
+  // The sign-in gate shows the notice itself; the corner has it for a person who went on without signing in, or signed in.
+  const displaced = useCloudAccountStore((s) => (s.skippedLocal === true || s.data?.authenticated === true ? (s.data?.fleetResetDisplaced ?? null) : null), client !== null);
+  const displacedNotice = useDisplacedCornerNotice(displaced);
 
-  const answer = async (id: string, accept: boolean) => {
+  const setUndoState = (requestId: string, state: DeniedUndo["state"]) =>
+    setUndos((prev) => prev.map((undo) => (undo.requestId === requestId ? { ...undo, state } : undo)));
+  const closeUndo = (requestId: string) => setUndos((prev) => prev.filter((undo) => undo.requestId !== requestId));
+  const offerUndo = async (computer: DeniedComputer) => {
+    const blockedForMs = await blockedFor(computer);
+    if (blockedForMs === undefined) return;
+    setUndos((prev) => [
+      ...prev.filter((undo) => undo.requestId !== computer.id),
+      { requestId: computer.id, name: computer.name, blockedForMs, state: "offered", computer },
+    ]);
+  };
+  const undoDenial = async (computer: DeniedComputer) => {
+    const { config, fetchImpl } = getCloudAccountHttpBridge();
+    setUndoState(computer.id, "clearing");
+    try {
+      if (!config) throw new Error("Not connected to the host.");
+      await clearDeniedJoin(config, computer, fetchImpl);
+    } catch {
+      setUndoState(computer.id, "failed");
+      return;
+    }
+    // The same computer asks again under the same id, so its card must not keep the old answer.
+    setAnswered((prev) => {
+      const next = { ...prev };
+      delete next[computer.id];
+      return next;
+    });
+    setAbsentIds((prev) => {
+      const next = new Set(prev);
+      next.delete(computer.id);
+      return next;
+    });
+    setUndoState(computer.id, "undone");
+  };
+
+  const answer = async (request: AccountJoinApprovalRequest, accept: boolean) => {
     if (client === null) return;
+    const id = request.id;
     setAnswered((prev) => ({ ...prev, [id]: accept ? "allow" : "deny" }));
     const result = await client.accountJoinAnswer(id, accept);
     if (!result.ok) {
@@ -83,10 +149,13 @@ export function AccountJoinDock() {
         next.add(id);
         return next;
       });
+    } else if (!accept) {
+      await offerUndo({ id, fingerprint: request.fingerprint, name: request.name });
     }
   };
 
-  const answerPhoneAdmit = async (id: string, accept: boolean) => {
+  const answerPhoneAdmit = async (phoneReq: PhoneAccountAdmitRequest, accept: boolean) => {
+    const id = phoneReq.id;
     setAnswered((prev) => ({ ...prev, [id]: accept ? "allow" : "deny" }));
     const result = await phoneAccountAdmitsStore.answer(id, accept);
     if (!result.ok) {
@@ -101,6 +170,8 @@ export function AccountJoinDock() {
         next.add(id);
         return next;
       });
+    } else if (!accept) {
+      await offerUndo({ id, fingerprint: phoneReq.fingerprint, name: phoneReq.deviceName });
     }
   };
 
@@ -128,7 +199,11 @@ export function AccountJoinDock() {
   const visibleSignKeyBinds = signKeyBinds.filter((bind) => !absentIds.has(`bind:${bind.bindId}`));
   if (
     client === null ||
-    (visibleRequests.length === 0 && visiblePhoneAdmits.length === 0 && visibleSignKeyBinds.length === 0)
+    (visibleRequests.length === 0 &&
+      visiblePhoneAdmits.length === 0 &&
+      visibleSignKeyBinds.length === 0 &&
+      undos.length === 0 &&
+      displacedNotice === null)
   ) {
     return null;
   }
@@ -149,6 +224,15 @@ export function AccountJoinDock() {
         overflowY: "auto",
       }}
     >
+      {displacedNotice}
+      {undos.map((undo) => (
+        <JoinDeniedUndoBar
+          key={"undo-" + undo.requestId}
+          undo={undo}
+          onUndo={() => void undoDenial(undo.computer)}
+          onClose={() => closeUndo(undo.requestId)}
+        />
+      ))}
       {visibleRequests.map((request) => (
         <HomeAdmissionCard
           key={request.id}
@@ -162,8 +246,8 @@ export function AccountJoinDock() {
             fingerprint: request.fingerprint,
           }}
           pendingAction={answered[request.id] ?? null}
-          onAllow={(id) => void answer(id, true)}
-          onDeny={(id) => void answer(id, false)}
+          onAllow={() => void answer(request, true)}
+          onDeny={() => void answer(request, false)}
         />
       ))}
       {visiblePhoneAdmits.map((phoneReq) => (
@@ -179,8 +263,8 @@ export function AccountJoinDock() {
             fingerprint: phoneReq.fingerprint,
           }}
           pendingAction={answered[phoneReq.id] ?? null}
-          onAllow={(id) => void answerPhoneAdmit(id, true)}
-          onDeny={(id) => void answerPhoneAdmit(id, false)}
+          onAllow={() => void answerPhoneAdmit(phoneReq, true)}
+          onDeny={() => void answerPhoneAdmit(phoneReq, false)}
         />
       ))}
       {visibleSignKeyBinds.map((bind) => {

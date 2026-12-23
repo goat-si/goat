@@ -2,6 +2,7 @@
    Scoped strictly to onboarding & hosted fallback roots so it works identically both today on origin/goat2
    and when global Recessed Precision tokens land, with zero merge conflict. */
 [data-cloud-auth-gate],
+[data-mesh-join-surface],
 [data-hosted-all-offline],
 [data-hosted-tier-gated],
 [data-hosted-session-revoked],
@@ -28,6 +29,7 @@
 }
 
 html.dark [data-cloud-auth-gate],
+html.dark [data-mesh-join-surface],
 html.dark [data-hosted-all-offline],
 html.dark [data-hosted-tier-gated],
 html.dark [data-hosted-session-revoked],
@@ -54,6 +56,7 @@ html.dark [data-hosted-mobile-lite] {
 }
 
 html[data-high-contrast="true"] [data-cloud-auth-gate],
+html[data-high-contrast="true"] [data-mesh-join-surface],
 html[data-high-contrast="true"] [data-hosted-all-offline],
 html[data-high-contrast="true"] [data-hosted-tier-gated],
 html[data-high-contrast="true"] [data-hosted-session-revoked],
@@ -65,6 +68,7 @@ html[data-high-contrast="true"] [data-hosted-mobile-lite] {
 }
 
 html.dark[data-high-contrast="true"] [data-cloud-auth-gate],
+html.dark[data-high-contrast="true"] [data-mesh-join-surface],
 html.dark[data-high-contrast="true"] [data-hosted-all-offline],
 html.dark[data-high-contrast="true"] [data-hosted-tier-gated],
 html.dark[data-high-contrast="true"] [data-hosted-session-revoked],
