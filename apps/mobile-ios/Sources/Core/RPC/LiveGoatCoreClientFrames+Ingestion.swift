@@ -520,7 +520,7 @@ extension LiveGoatCoreClientFrames {
             if last { pendingInboxParts.removeValue(forKey: environmentID); return acc.items }
             pendingInboxParts[environmentID] = acc; return nil
         }
-        guard let completedItems else { return false }
+        guard let completedItems, let report = applyInboxList(completedItems, environmentID: environmentID) else { return false }
         let envName = lock.withLock { hostLabelsByEnv[environmentID] } ?? machineNameLookup(environmentID)
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000.0)
         var projected: [InboxDecisionItem] = [], metas: [InboxResolutionMeta] = [], dismissible: Set<String> = []
@@ -533,42 +533,12 @@ extension LiveGoatCoreClientFrames {
         let changed: Bool = lock.withLock {
             let didChange = (inboxByEnv[environmentID] != projected)
             inboxByEnv[environmentID] = projected
-            replaceInboxMetasLocked(metas, environmentID: environmentID)
-            return didChange
+            inboxMetasByEnv[environmentID] = Dictionary(metas.map { ($0.itemID, $0) }) { _, last in last }
+            return didChange || report.changed
         }
         threadList.facts.recordInbox(dismissible: dismissible, environmentID: environmentID)
         let feedChanged = threadList.recordInboxFeed(LiveInboxFeedRecord(unreadable: unreadable, metas: metas), environmentID: environmentID)
         if changed { GoatCoreLog.info("Inbox updated env=\(environmentID) openItems=\(projected.count)") }
         return changed || feedChanged
-    }
-
-    /// What an answer to this item or request needs. The computer that asks lists its request whole, and a hub can list the same
-    /// request without its question and options, so the owner's record goes first. Otherwise the newest list counts. While the owner
-    /// is away, the answer goes the way of a connected computer that lists the same request.
-    func inboxResolutionMeta(for id: String) -> InboxResolutionMeta? {
-        let newestFirst: [InboxResolutionMeta] = lock.withLock {
-            guard let held = inboxMetaByID[id] else { return [] }
-            return inboxListOrder.reversed().compactMap { held[$0] }
-        }
-        guard let newest = newestFirst.first else { return nil }
-        let sameRequest = newestFirst.filter { $0.threadID == newest.threadID }
-        let whole = sameRequest.first { $0.remoteMachineNodeID == nil } ?? newest
-        func isConnected(_ meta: InboxResolutionMeta) -> Bool { livePreview.currentSessionGeneration(for: meta.environmentID) != nil }
-        guard !isConnected(whole), let carrier = sameRequest.first(where: isConnected) else { return whole }
-        return whole.carried(by: carrier)
-    }
-
-    /// One computer's list replaces only what that computer said before. The caller holds the lock.
-    func replaceInboxMetasLocked(_ metas: [InboxResolutionMeta], environmentID: String) {
-        for (id, held) in inboxMetaByID where held[environmentID] != nil {
-            let others = held.filter { $0.key != environmentID }
-            inboxMetaByID[id] = others.isEmpty ? nil : others
-        }
-        inboxListOrder.removeAll { $0 == environmentID }
-        guard !metas.isEmpty else { return }
-        inboxListOrder.append(environmentID)
-        for meta in metas {
-            for id in [meta.itemID, meta.requestID] where !id.isEmpty { inboxMetaByID[id, default: [:]][environmentID] = meta }
-        }
     }
 }

@@ -75,15 +75,13 @@ public func inboxMachineIsOffline(_ status: MachineConnectionStatus) -> Bool {
     }
 }
 
-/// Excludes stale inbox items belonging to known offline/disconnected machines while applying
-/// `#6417` canonical relay deduplication across multi-host fleets (`B18-ILP-01`), preserving
+/// Excludes stale inbox items belonging to known offline/disconnected machines, preserving
 /// items from connected (`.online` / `.degraded`) machines or uncataloged relayed machine IDs.
 public func inboxLiveItems(
     _ items: [InboxDecisionItem],
     machines: [MachineSummary]
 ) -> [InboxDecisionItem] {
-    let deduplicated = inboxDeduplicateRelayedItems(items, machines: machines)
-    guard !machines.isEmpty else { return deduplicated }
+    guard !machines.isEmpty else { return items }
     var statusByID: [String: MachineConnectionStatus] = [:]
     statusByID.reserveCapacity(machines.count)
     for machine in machines {
@@ -91,7 +89,7 @@ public func inboxLiveItems(
             statusByID[machine.id] = machine.status
         }
     }
-    return deduplicated.filter { item in
+    return items.filter { item in
         guard let status = statusByID[item.machineID] else { return true }
         return !inboxMachineIsOffline(status)
     }
