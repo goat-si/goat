@@ -170,11 +170,6 @@ public enum ArtifactsModel {
         #endif
     }
 
-    public static func sandboxDocument(kind: String, text: String) -> String {
-        guard kind == "svg" else { return text }
-        return "<!doctype html><html><body style=\"margin:0;display:flex;justify-content:center\">" + text + "</body></html>"
-    }
-
     public static func symbol(for kind: String) -> String {
         switch kind {
         case "html": "globe"

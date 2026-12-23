@@ -54,15 +54,19 @@ struct ArtifactContentView: View {
             switch model.mode {
             case .sandboxedHTML:
                 LiveHtmlWebView(
-                    fragment: ArtifactsModel.sandboxDocument(kind: kind, text: text),
+                    fragment: text,
                     mode: kind == "svg" ? .svg : .liveHtml,
                     displayMode: .wide,
                     isFinal: true,
-                    chromeStyle: .card,
+                    chromeStyle: kind == "svg" ? .card : .document,
                     title: title,
                     slotID: "artifact:" + (model.currentVersion?.versionId ?? model.route.artifactID),
-                    onOpenExternalURL: { openURL($0) }
+                    byteLimit: LiveHtmlSecurityPolicy.maxArtifactBytes,
+                    onOpenExternalURL: { openURL($0) },
+                    onShowSource: { model.showSource = true }
                 )
+                // Another version is another page: its errors and its scroll position are its own.
+                .id(model.currentVersion?.versionId)
             case .chart:
                 NativeChartCardView(rawJSON: text, title: title, isFinal: true)
             case .markdown:
@@ -89,13 +93,6 @@ struct ArtifactSourceTextView: View {
 
     var body: some View {
         let languageTag = ArtifactsModel.language(kind: kind, title: title)
-        let syntaxLanguage = SourceSyntaxLanguage.detect(languageTag: languageTag)
-        let highlighted = SourceCodeSyntaxHighlighter.attributedDocument(
-            text,
-            language: syntaxLanguage,
-            palette: palette,
-            isDark: colorScheme == .dark
-        )
         VStack(alignment: .leading, spacing: 12) {
             Text(ArtifactsModel.sourceLabel(kind: kind, title: title))
                 .font(.caption)
@@ -104,19 +101,30 @@ struct ArtifactSourceTextView: View {
                 .padding(.vertical, 4)
                 .background(palette.groupedCard.color)
                 .clipShape(Capsule())
-            ScrollView(.horizontal) {
-                HStack(alignment: .top, spacing: 16) {
-                    Text(ArtifactsModel.lineNumbers(text))
-                        .font(.caption.monospaced())
-                        .monospacedDigit()
-                        .foregroundStyle(palette.foregroundMuted.color)
-                        .multilineTextAlignment(.trailing)
-                        .accessibilityHidden(true)
-                    Text(highlighted)
-                        .font(.caption.monospaced())
-                        .textSelection(.enabled)
-                        .accessibilityIdentifier("artifact-source-text")
-                }
+            // Past this size nothing is colored, so the lines are only laid out as they scroll into view.
+            if text.utf8.count > SourceCodeSyntaxHighlighter.maxHighlightedBytes {
+                LargeSourceTextView(text: text)
+            } else {
+                highlightedText(SourceSyntaxLanguage.detect(languageTag: languageTag))
+            }
+        }
+    }
+
+    private func highlightedText(_ language: SourceSyntaxLanguage) -> some View {
+        ScrollView(.horizontal) {
+            HStack(alignment: .top, spacing: 16) {
+                Text(ArtifactsModel.lineNumbers(text))
+                    .font(.caption.monospaced())
+                    .monospacedDigit()
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .multilineTextAlignment(.trailing)
+                    .accessibilityHidden(true)
+                Text(SourceCodeSyntaxHighlighter.attributedDocument(
+                    text, language: language, palette: palette, isDark: colorScheme == .dark
+                ))
+                    .font(.caption.monospaced())
+                    .textSelection(.enabled)
+                    .accessibilityIdentifier("artifact-source-text")
             }
         }
     }

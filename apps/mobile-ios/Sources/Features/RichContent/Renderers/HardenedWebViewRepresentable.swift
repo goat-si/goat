@@ -117,7 +117,8 @@ final class LiveHtmlWebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDele
         mode: LiveHtmlRenderMode,
         isFinal: Bool,
         fullscreen: Bool,
-        reloadGeneration: Int
+        reloadGeneration: Int,
+        isDocument: Bool = false
     ) {
         guard !rulesFailed else { return }
         latestPalette = palette
@@ -128,6 +129,8 @@ final class LiveHtmlWebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDele
             || lastLoadedMode != mode
             || lastLoadedSourceURL != sourceURL
             || lastLoadedGeneration != reloadGeneration
+            // A page of its own is loaded, never patched into a shell.
+            || (isDocument && lastFragment != fragment)
 
         if needsFullLoad {
             didFinishNavigation = false
@@ -163,6 +166,11 @@ final class LiveHtmlWebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDele
                         return
                     }
                     webView.load(URLRequest(url: uri))
+                } else if isDocument {
+                    let page = LiveHtmlDocumentBuilder.buildArtifactDocument(
+                        html: capturedFragment, palette: capturedPalette, colorScheme: capturedScheme
+                    )
+                    webView.loadHTMLString(page, baseURL: URL(string: "about:blank"))
                 } else {
                     // Load inert bootstrap shell first and funnel all content (initial + streaming + finalization)
                     // through the single DOM-reconciling patch path on `didFinish` so non-final frames never run
@@ -205,6 +213,8 @@ final class LiveHtmlWebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDele
         // Reload-free Light/Dark theme synchronization (queued if navigation is still in-flight).
         if lastThemeSignature != themeSignature {
             lastThemeSignature = themeSignature
+            // A page of its own keeps its own colors, as on the web. It can follow `prefers-color-scheme`.
+            if isDocument, LiveHtmlDocumentBuilder.isStandaloneDocument(fragment) { return }
             if didFinishNavigation {
                 let themeScript = LiveHtmlDocumentBuilder.buildThemeUpdateScript(palette: palette, colorScheme: colorScheme)
                 webView.evaluateJavaScript(themeScript, in: nil, in: .defaultClient)
@@ -411,6 +421,8 @@ struct HardenedWebViewRepresentable: UIViewRepresentable {
     let fullscreen: Bool
     let bridgeSecret: String
     let reloadGeneration: Int
+    /// The fragment is a page of its own (`LiveHtmlChromeStyle.document`).
+    var isDocument = false
     let allowedFrameDomains: [String]
     let mcpChannel: LiveHtmlMcpChannel?
     let onHeightChange: (CGFloat) -> Void
@@ -440,16 +452,20 @@ struct HardenedWebViewRepresentable: UIViewRepresentable {
             coordinator: context.coordinator,
             bridgeSecret: bridgeSecret,
             mode: mode,
-            sourceURL: sourceURL
+            sourceURL: sourceURL,
+            isDocument: isDocument
         )
         configuration.allowsInlineMediaPlayback = true
 
         let webView = WKWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
-        webView.isOpaque = false
-        webView.backgroundColor = .clear
-        webView.scrollView.backgroundColor = .clear
+        // A page of its own is drawn on a browser's canvas: one without a background must not show the app's behind its text.
+        if !isDocument {
+            webView.isOpaque = false
+            webView.backgroundColor = .clear
+            webView.scrollView.backgroundColor = .clear
+        }
         webView.scrollView.bounces = fullscreen
         webView.allowsBackForwardNavigationGestures = false
         mcpChannel?.attach(id: context.coordinator.mcpAttachmentID) { [weak webView] script in
@@ -487,7 +503,8 @@ struct HardenedWebViewRepresentable: UIViewRepresentable {
             mode: mode,
             isFinal: isFinal,
             fullscreen: fullscreen,
-            reloadGeneration: reloadGeneration
+            reloadGeneration: reloadGeneration,
+            isDocument: isDocument
         )
     }
 
@@ -507,6 +524,8 @@ struct HardenedWebViewRepresentable: NSViewRepresentable {
     let fullscreen: Bool
     let bridgeSecret: String
     let reloadGeneration: Int
+    /// The fragment is a page of its own (`LiveHtmlChromeStyle.document`).
+    var isDocument = false
     let allowedFrameDomains: [String]
     let mcpChannel: LiveHtmlMcpChannel?
     let onHeightChange: (CGFloat) -> Void
@@ -536,13 +555,14 @@ struct HardenedWebViewRepresentable: NSViewRepresentable {
             coordinator: context.coordinator,
             bridgeSecret: bridgeSecret,
             mode: mode,
-            sourceURL: sourceURL
+            sourceURL: sourceURL,
+            isDocument: isDocument
         )
 
         let webView = WKWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
-        webView.setValue(false, forKey: "drawsBackground")
+        if !isDocument { webView.setValue(false, forKey: "drawsBackground") }
         mcpChannel?.attach(id: context.coordinator.mcpAttachmentID) { [weak webView] script in
             webView?.evaluateJavaScript(script, in: nil, in: .page)
         }
@@ -578,7 +598,8 @@ struct HardenedWebViewRepresentable: NSViewRepresentable {
             mode: mode,
             isFinal: isFinal,
             fullscreen: fullscreen,
-            reloadGeneration: reloadGeneration
+            reloadGeneration: reloadGeneration,
+            isDocument: isDocument
         )
     }
 

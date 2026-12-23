@@ -46,7 +46,10 @@ public struct ArtifactViewerView: View {
             } else if model.artifact == nil {
                 gateScroll { gate }
             } else {
-                viewerScroll
+                switch model.previewLayout {
+                case .page: pagePreview
+                case .card: viewerScroll
+                }
                 bottomBar
             }
         }
@@ -119,6 +122,21 @@ public struct ArtifactViewerView: View {
                 }
             }
         }
+    }
+
+    /// An HTML artifact from edge to edge. Only a copy read without its machine keeps the version line above it.
+    private var pagePreview: some View {
+        VStack(spacing: 0) {
+            if !connected, case .ready(_, .cached) = model.text {
+                metaRow
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            ArtifactContentView(model: model, connected: connected, connecting: connecting)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .accessibilityIdentifier("artifact-viewer-page")
     }
 
     private var viewerScroll: some View {

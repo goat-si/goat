@@ -68,7 +68,7 @@ final class Build26ArtifactHtmlTests: XCTestCase {
         await viewer.settle()
         XCTAssertNil(viewer.find(WKWebView.self), "half a page must not be shown as the page")
         XCTAssertFalse(viewer.model.showSource)
-        XCTAssertTrue(viewer.press("live-html-show-source"))
+        try viewer.clickThroughTheCard { viewer.model.showSource }
         XCTAssertTrue(viewer.model.showSource)
     }
 
@@ -80,6 +80,106 @@ final class Build26ArtifactHtmlTests: XCTestCase {
         let web = try await viewer.webView()
         let tail = await viewer.poll(web, "window.tail", until: { $0 == "ran" })
         XCTAssertEqual(tail, "ran")
+    }
+
+    /// The page runs behind the same policy as every visual: locked down before its first script, with no way out.
+    func testAPageStaysInsideTheSandbox() async throws {
+        let html = """
+        <!doctype html><html><head><base href="https://evil.example/"><meta http-equiv="refresh" content="0;url=https://evil.example/">
+        <script>window.first=[window.__goatSandboxEgressLocked===true,typeof WebSocket,typeof RTCPeerConnection,window.open('https://evil.example')===null].join()</script>
+        </head><body><iframe src="https://evil.example/"></iframe><script>
+        window.blocked=[];document.addEventListener('securitypolicyviolation',function(e){window.blocked.push(e.effectiveDirective)});
+        var i=new Image();i.src='https://evil.example/x.png';
+        fetch('https://evil.example/').then(function(){window.tail='leaked'},function(){window.tail='refused'});
+        location.href='https://evil.example/gone';
+        </script></body></html>
+        """
+        let viewer = try await ArtifactViewerHost(html: html)
+        defer { viewer.close() }
+        let web = try await viewer.webView()
+        let tail = await viewer.poll(web, "window.tail", until: { $0 == "refused" })
+        XCTAssertEqual(tail, "refused")
+        let first = await viewer.poll(web, "window.first", until: { $0 != nil })
+        XCTAssertEqual(first, "true,undefined,undefined,true")
+        let blocked = await viewer.poll(web, "window.blocked.join()", until: { $0 == "img-src" })
+        XCTAssertEqual(blocked, "img-src")
+        let left = await viewer.poll(web, "[document.querySelectorAll('iframe,base').length,location.href].join()", until: { $0 == "0,about:blank" })
+        XCTAssertEqual(left, "0,about:blank")
+    }
+
+    /// A script that fails while the page still loads is reported, though the bridge itself starts after it.
+    func testAnErrorInThePagesOwnScriptIsReported() async throws {
+        var errors: [String] = []
+        let view = HardenedWebViewRepresentable(
+            fragment: "<!doctype html><body><script>missing()</script></body>", sourceURL: nil, palette: .light, colorScheme: .light,
+            mode: .liveHtml, isFinal: true, fullscreen: true, bridgeSecret: "s3cret", reloadGeneration: 0, isDocument: true,
+            allowedFrameDomains: [], mcpChannel: nil, onHeightChange: { _ in }, onReady: {}, onOpenExternalURL: nil, onMcpAppMessage: nil,
+            onProcessTerminated: {}, onRuntimeError: { errors.append($0) })
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 300), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.animationBehavior = .none
+        window.contentView = NSHostingView(rootView: view)
+        window.orderFront(nil)
+        defer { window.close() }
+        for _ in 0..<200 where errors.isEmpty {
+            // discipline-allow: test-fixed-sleep Bounded poll for the page.
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertEqual(errors.count, 1, "once, from one listener")
+    }
+
+    /// A visual saved from a chat brings its own bridge, and loads without a script error.
+    func testASavedVisualOpensWithoutDefiningTheBridgeTwice() async throws {
+        let saved = LiveHtmlDocumentBuilder.buildDocument(
+            fragment: "<p>Plan</p><script>window.tail=typeof window.goat.openLink</script>", mode: .liveHtml, palette: .light, colorScheme: .light,
+            bridgeSecret: "")
+        let viewer = try await ArtifactViewerHost(html: saved)
+        defer { viewer.close() }
+        let web = try await viewer.webView()
+        let tail = await viewer.poll(web, "window.tail", until: { $0 != nil })
+        XCTAssertEqual(tail, "function")
+        let page = LiveHtmlDocumentBuilder.buildArtifactDocument(html: saved, palette: .light, colorScheme: .light)
+        XCTAssertEqual(page.components(separatedBy: "Object.defineProperty(window,\"goat\"").count - 1, 1)
+    }
+
+    /// An SVG artifact keeps its card and also draws up to the artifact limit.
+    func testALargeSVGKeepsItsCard() async throws {
+        let svg = "<svg viewBox=\"0 0 10 10\"><desc>" + String(repeating: "a", count: 300 * 1024) + "</desc><g id=\"last\"></g></svg>"
+        let viewer = try await ArtifactViewerHost(html: svg, kind: "svg")
+        defer { viewer.close() }
+        XCTAssertEqual(viewer.model.previewLayout, .card)
+        let web = try await viewer.webView()
+        // An SVG page runs no scripts of its own, so ask from GOAT's side.
+        var last: Bool?
+        for _ in 0..<200 where last != true {
+            last = (try? await web.evaluateJavaScript("document.getElementById('last')!==null", in: nil, contentWorld: .defaultClient)) as? Bool
+            // discipline-allow: test-fixed-sleep Bounded poll for the page.
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertEqual(last, true)
+    }
+
+    /// The chat keeps its smaller limit, and says so instead of drawing the start of a visual.
+    func testAChatVisualOverItsLimitIsNotCut() async throws {
+        func webView(_ bytes: Int) async -> WKWebView? {
+            let host = NSHostingView(rootView: LiveHtmlWebView(fragment: String(repeating: "x", count: bytes), title: "Plan").frame(width: 360))
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 360, height: 700), styleMask: [.borderless], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.animationBehavior = .none
+            window.contentView = host
+            window.orderFront(nil)
+            defer { window.close() }
+            for _ in 0..<20 {
+                // discipline-allow: test-fixed-sleep Lets SwiftUI lay the visual out.
+                try? await Task.sleep(for: .milliseconds(25))
+                host.layoutSubtreeIfNeeded()
+            }
+            return ArtifactViewerHost.find(WKWebView.self, in: host)
+        }
+        let atLimit = await webView(256 * 1024)
+        XCTAssertNotNil(atLimit)
+        let over = await webView(256 * 1024 + 1)
+        XCTAssertNil(over)
     }
 
     // MARK: - Pages
@@ -100,6 +200,63 @@ final class Build26ArtifactHtmlTests: XCTestCase {
         return head + String(repeating: "x", count: total - head.utf8.count - tail.utf8.count) + tail
     }
     #endif
+
+    // MARK: - Rules
+
+    func testNothingShortensAPage() {
+        let html = Self.longText + "<script>tail()</script>"
+        XCTAssertTrue(LiveHtmlSecurityPolicy.sanitizeFragment(html, mode: .liveHtml).hasSuffix("<script>tail()</script>"))
+        // "Save as artifact" writes the whole visual too.
+        XCTAssertTrue(LiveHtmlDocumentBuilder.buildDocument(
+            fragment: html, mode: .liveHtml, palette: .light, colorScheme: .light, bridgeSecret: "").contains("<script>tail()</script>"))
+    }
+
+    func testAPageNeverClipsOrPadsItsBody() {
+        let page = LiveHtmlDocumentBuilder.buildArtifactDocument(html: "<!DOCTYPE html><body>x</body>", palette: .light, colorScheme: .light)
+        let fragment = LiveHtmlDocumentBuilder.buildArtifactDocument(html: "<h1>x</h1>", palette: .light, colorScheme: .dark)
+        for html in [page, fragment] {
+            XCTAssertFalse(html.contains("overflow-y:hidden"))
+            XCTAssertTrue(html.contains("overflow-y:visible"))
+            XCTAssertTrue(html.contains(LiveHtmlSecurityPolicy.strictCSP))
+            XCTAssertNotNil(html.range(of: #"body\{margin:[^;]+;padding:0;"#, options: .regularExpression))
+        }
+        XCTAssertTrue(fragment.contains("#goat-viz-root{width:100%;min-width:0;overflow-y:visible"), "a fragment gets GOAT's styles")
+        XCTAssertTrue(fragment.contains("data-theme=\"dark\""))
+        XCTAssertFalse(page.contains("goat-viz-root{"), "a page of its own does not")
+        // The chat's card still sizes itself to its content.
+        XCTAssertTrue(LiveHtmlDocumentBuilder.buildKitCSS(fullscreen: false).contains("overflow-y:hidden"))
+        XCTAssertTrue(LiveHtmlDocumentBuilder.buildKitCSS(fullscreen: true).contains("padding:16px"))
+    }
+
+    func testOnlyAnHTMLPreviewFillsTheScreen() {
+        func layout(_ kind: String, source: Bool = false, bytes: Int = 10) -> ArtifactPreviewLayout {
+            .resolve(kind: kind, mode: ArtifactsModel.viewerMode(for: kind), showSource: source,
+                     text: .ready(text: String(repeating: "x", count: bytes), source: .live))
+        }
+        XCTAssertEqual(layout("html"), .page)
+        XCTAssertEqual(layout("html", bytes: 1_048_576), .page)
+        XCTAssertEqual(layout("html", bytes: 1_048_577), .card)
+        XCTAssertEqual(layout("html", source: true), .card)
+        for kind in ["svg", "markdown", "chart_json", "mermaid", "code"] { XCTAssertEqual(layout(kind), .card, kind) }
+        XCTAssertEqual(ArtifactPreviewLayout.resolve(kind: "html", mode: .sandboxedHTML, showSource: false, text: .loading), .card)
+    }
+
+    func testTheNoticeNamesBothSizes() {
+        XCTAssertEqual(LiveHtmlSecurityPolicy.maxArtifactBytes, ArtifactSaveContent.maxTextBytes)
+        let en = Locale(identifier: "en"), ko = Locale(identifier: "ko")
+        XCTAssertEqual(ArtifactL10n.string(.previewTooLarge, locale: en), "Too large to preview")
+        XCTAssertEqual(LiveHtmlOversizeNotice.detail(bytes: 1_572_864, byteLimit: 1_048_576, locale: en), "This is 1.5 MB. The preview shows up to 1 MB.")
+        XCTAssertEqual(LiveHtmlOversizeNotice.detail(bytes: 317_001, byteLimit: 262_144, locale: ko), "크기가 310kB예요. 미리보기는 256kB까지 보여줘요.")
+    }
+
+    func testLongSourceIsDrawnInPieces() {
+        let rows = LargeSourceTextView.rows("a\r\n\n" + String(repeating: "b", count: 2_500))
+        XCTAssertEqual(rows.map(\.number), [1, 2, 3, nil, nil])
+        XCTAssertEqual(rows.map(\.text.count), [1, 0, 1_000, 1_000, 500])
+        XCTAssertEqual(LargeSourceTextView.rows("").map(\.number), [1])
+    }
+
+    private static let longText = "<!--" + String(repeating: "a", count: 300 * 1024) + "-->"
 }
 
 #if canImport(AppKit)
@@ -159,19 +316,22 @@ private final class ArtifactViewerHost {
 
     func find<T: NSView>(_ type: T.Type) -> T? { Self.find(type, in: host) }
 
-    private static func find<T: NSView>(_ type: T.Type, in view: NSView) -> T? {
+    static func find<T: NSView>(_ type: T.Type, in view: NSView) -> T? {
         if let match = view as? T { return match }
         return view.subviews.lazy.compactMap { find(type, in: $0) }.first
     }
 
-    /// Presses the control VoiceOver finds under this identifier.
-    func press(_ identifier: String) -> Bool {
-        func search(_ element: Any, depth: Int) -> Bool {
-            guard depth < 60, let node = element as? any NSAccessibilityProtocol else { return false }
-            if node.accessibilityIdentifier() == identifier { return node.accessibilityPerformPress() }
-            return (node.accessibilityChildren() ?? []).contains { search($0, depth: depth + 1) }
+    /// Clicks down the content card, above the bottom bar with its own Source button, until `done`.
+    func clickThroughTheCard(until done: () -> Bool) throws {
+        for y in stride(from: CGFloat(110), to: host.bounds.height - 120, by: 12) {
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                window.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(
+                    with: type, location: CGPoint(x: 80, y: host.bounds.height - y), modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                    eventNumber: 1, clickCount: 1, pressure: 1)))
+            }
+            if done() { return }
         }
-        return search(host, depth: 0)
     }
 }
 

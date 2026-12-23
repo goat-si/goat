@@ -95,7 +95,6 @@ final class ArtifactsModelTests: XCTestCase {
         XCTAssertEqual(ArtifactsModel.sourceLabel(kind: "code", title: "retry.swift"), "swift")
         XCTAssertEqual(ArtifactsModel.sourceLabel(kind: "code", title: "notes.txt"), "Code")
         XCTAssertEqual(ArtifactsModel.lineNumbers("a\nb\nc"), "1\n2\n3")
-        XCTAssertTrue(ArtifactsModel.sandboxDocument(kind: "svg", text: "<svg/>").hasPrefix("<!doctype html>"))
         XCTAssertTrue(ArtifactsModel.isValidTitle(" Report "))
         XCTAssertFalse(ArtifactsModel.isValidTitle("   "))
         XCTAssertFalse(ArtifactsModel.isValidTitle(String(repeating: "x", count: 201)))

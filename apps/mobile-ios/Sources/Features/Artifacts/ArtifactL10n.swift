@@ -22,6 +22,9 @@ enum ArtifactL10n {
         case discard = "artifact_discard"
         case keepEditing = "artifact_keep_editing"
         case updateFailed = "artifact_update_failed"
+        case previewTooLarge = "artifact_preview_too_large"
+        case previewTooLargeDetail = "artifact_preview_too_large_detail"
+        case showSource = "artifact_show_source"
     }
 
     static func string(_ key: Key, locale: Locale = GoatL10n.activeLocale) -> String {
