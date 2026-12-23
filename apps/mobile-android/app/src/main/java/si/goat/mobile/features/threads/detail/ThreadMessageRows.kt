@@ -136,7 +136,7 @@ internal fun ThreadUserMessageRow(
     val splitInstructions = remember(item.body) { StandingInstructionsParser.split(item.body) }
     val secrets = remember(splitInstructions) { ComposerSecretReferences.strip(ComposerContextDisplay.forDisplay(splitInstructions.text)) }
     val displayBody = secrets.text
-    val copyText = remember(displayBody, item.body) { ComposerContextDisplay.forCopy(displayBody.ifBlank { item.body }) }
+    val copyText = remember(displayBody, item.body) { ComposerContextDisplay.forCopy(displayBody.ifBlank { ComposerSecretReferences.readable(item.body) }) }
     val promptLink = remember(copyText) { ThreadPromptLink.linkForMessage(copyText) }
     var showPromptLinkMenu by remember(item.id) { mutableStateOf(false) }
     val actionsLabel = stringResource(R.string.b23t_message_actions)

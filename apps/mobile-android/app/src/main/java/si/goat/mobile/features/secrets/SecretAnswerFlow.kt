@@ -212,7 +212,7 @@ internal class SecretAnswerFlow(
         }
         return when (context.route.tier) {
             SecretRouteTrustTier.DIRECT_UNPINNED_SAS ->
-                if (sas != null && hostTrust?.pinStatus(sas) == DirectPinStatus.CONFIRMED) context.at(SecretRouteTrustTier.DIRECT_ENCRYPTED) else context
+                if (hub == null && sas != null && hostTrust?.pinStatus(sas) == DirectPinStatus.CONFIRMED) context.at(SecretRouteTrustTier.DIRECT_ENCRYPTED) else context
             SecretRouteTrustTier.HUB_NOT_SEALED -> if (trustedHubId != null && trustedHubId == hub?.id) context.at(SecretRouteTrustTier.HUB_TRUSTED) else context
             else -> context
         }

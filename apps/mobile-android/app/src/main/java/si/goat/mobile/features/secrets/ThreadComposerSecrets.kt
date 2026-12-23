@@ -77,6 +77,25 @@ private fun withRouted(after: TextFieldValue, start: Int, end: Int, route: (Stri
     return TextFieldValue(new.substring(0, start) + kept + new.substring(end), TextRange(cursor))
 }
 
+/**
+ * The same for the sheet that edits a sent message. Its keys become names of that message at once: they are not offered to the next one,
+ * and they never fill a request that is hidden behind the sheet.
+ */
+internal fun takeKeysIntoEdit(threadKey: String, before: TextFieldValue, after: TextFieldValue, names: List<String>): Pair<TextFieldValue, List<String>> {
+    var added = emptyList<String>()
+    val kept = withoutPastedKeys(before, after) { text ->
+        val store = PendingComposerSecretsStore.shared
+        val key = secretThreadKey("", threadKey)
+        store.routePaste(key, text, mayFillRequest = false).also {
+            if (it is ComposerPasteRoute.HeldAsChips) {
+                added = it.names
+                store.markSent(key, added)
+            }
+        }
+    }
+    return (kept ?: after) to (names + added).distinct()
+}
+
 /** The keys that travel, by name only, with one message. Names are fixed when the person taps send. */
 class ComposerSecretMessage internal constructor(
     private val store: PendingComposerSecretsStore?,

@@ -40,6 +40,8 @@ import org.robolectric.shadows.ShadowLog
 import si.goat.mobile.contactsheet.ComposeWindowDriver
 import si.goat.mobile.designsystem.components.GoatCard
 import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.features.inbox.InboxQueueItem
+import si.goat.mobile.features.inbox.InboxQueueKind
 import si.goat.mobile.features.inbox.InboxSecretKind
 import si.goat.mobile.features.inbox.InboxSecretProvider
 import si.goat.mobile.features.inbox.InboxSecretReply
@@ -49,6 +51,7 @@ import si.goat.mobile.features.secrets.ComposerSecretChipDetails
 import si.goat.mobile.features.secrets.ComposerSecretChipStrip
 import si.goat.mobile.features.secrets.DirectHostSasPinSheet
 import si.goat.mobile.features.secrets.DirectSasVerificationState
+import si.goat.mobile.features.secrets.InboxSecretRequest
 import si.goat.mobile.features.secrets.LocalComposerSecretPaste
 import si.goat.mobile.features.secrets.LocalPendingSecretsStore
 import si.goat.mobile.features.secrets.PendingComposerSecretsStore
@@ -153,6 +156,7 @@ class SecretVaultGalleryTest {
             lockedRoute(dark)
             aRequestThatGoesAway(dark)
             chipsAndPopover(dark)
+            inboxRequest(dark)
             addSecretSheet(dark)
             safetyNumber(dark)
         }
@@ -220,7 +224,7 @@ class SecretVaultGalleryTest {
         var offline by mutableStateOf(false)
         val connections = SecretCardConnections(SecretVaultContext(canonicalOrigin = "https://example.com"), Calls(SecretRouteTrustTier.LOCAL))
         show(dark) {
-            val held = rememberHeldSecretRequest(current, if (current == null) 0 else 1, offline) {}
+            val held = rememberHeldSecretRequest(current, 0, if (current == null) 0 else 1, offline) {}
             held.request?.let {
                 ThreadSecretRequestCard(it, canOperateThread = true, responding = false, onSubmit = {}, onDecline = {}, connections = connections, gone = held.gone)
             }
@@ -245,6 +249,25 @@ class SecretVaultGalleryTest {
         current = null
         ui.settle()
         ui.assertAbsent("Deploy token")
+    }
+
+    private fun inboxRequest(dark: Boolean) {
+        val item = InboxQueueItem(
+            id = "i1", kind = InboxQueueKind.SECRET, machineId = "env", machineLabel = "Studio", threadTitle = "Release", title = "Deploy token",
+            environmentId = "env", requestId = "req", threadId = "thr", detail = "I need this to push the release build.",
+        )
+        val navigator = GoatNavigator(GoatNavigationState(), GoatDestinationRegistry())
+        var declined = 0
+        show(dark) {
+            CompositionLocalProvider(LocalGoatNavigator provides navigator) {
+                GoatCard { InboxSecretRequest(item, canDecline = true, declineLabel = "Decline", onDecline = { declined++ }) }
+            }
+        }
+        ui.assertShows("Open in thread")
+        assertTrue("the Inbox takes a secret", host.nodes().none { it.config.getOrNull(SemanticsActions.SetText) != null })
+        ui.click("Decline")
+        assertEquals(1, declined)
+        capture("13-inbox", dark)
     }
 
     private fun chipsAndPopover(dark: Boolean) {

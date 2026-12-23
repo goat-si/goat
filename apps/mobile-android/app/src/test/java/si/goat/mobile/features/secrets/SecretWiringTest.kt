@@ -3,6 +3,9 @@ package si.goat.mobile.features.secrets
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.json.JSONObject
@@ -148,13 +151,65 @@ class SecretWiringTest {
     }
 
     @Test
-    fun anOpenRequestIsFoundAgainAfterANewOneArrives() = runTest {
-        val open = listOf("new", "older", "mine").map { SecretRequestKey("env::thr", it) }
-        var index = 2
-        returnToRequest(open[2], open.size, { open.getOrNull(index) }) { offset -> index = (index + offset).coerceIn(0, open.lastIndex) }
-        assertEquals(2, index)
-        returnToRequest(open[1], open.size, { open.getOrNull(index) }) { offset -> index = (index + offset).coerceIn(0, open.lastIndex) }
-        assertEquals(1, index)
+    fun anOpenRequestIsFoundAgainHoweverSlowlyTheThreadFollows() = runTest {
+        val open = listOf("new", "mine", "older").map { SecretRequestKey("env::thr", it) }
+        for (delayMs in listOf(0L, 70L, 150L, 600L)) {
+            // The stored position can be past the end after the list became shorter.
+            for (start in listOf(0, 1, 2, 7)) {
+                var stored = start
+                fun shown() = stored.coerceIn(0, open.lastIndex).let { ShownSecretRequest(it, open[it]) }
+                val flow = MutableStateFlow(shown())
+                returnToRequest(open[1], open.size, flow) { offset ->
+                    stored = (stored + offset).coerceAtLeast(0)
+                    val next = shown()
+                    launch { delay(delayMs); flow.value = next }
+                }
+                assertEquals("after $delayMs ms from $start", open[1], flow.value.key)
+                var steps = 0
+                returnToRequest(SecretRequestKey("env::thr", "gone"), open.size, flow) { offset ->
+                    steps++
+                    stored = (stored + offset).coerceAtLeast(0)
+                    val next = shown()
+                    launch { delay(delayMs); flow.value = next }
+                }
+                assertEquals(open.size, steps)
+            }
+        }
+    }
+
+    @Test
+    fun aKeyPastedIntoAnEditedMessageBecomesOneOfItsNames() {
+        val threadKey = secretThreadKey("env", "edit")
+        val shared = PendingComposerSecretsStore.shared
+        val hidden = shared.draft(SecretRequestKey(threadKey, "req"), InboxSecretKind.SECRET)
+        val card = shared.openRequest(hidden) { true }
+        try {
+            val before = TextFieldValue("Use ", TextRange(4))
+            val (draft, names) = takeKeysIntoEdit("env::edit", before, TextFieldValue("Use $key", TextRange(4 + key.length)), listOf("OLD"))
+            assertEquals("Use ", draft.text)
+            assertEquals("OLD", names.first())
+            assertEquals(2, names.size)
+            assertFalse(hidden.hasValue)
+            assertTrue("the next message would carry it too", shared.unsentNames(threadKey).isEmpty())
+            assertFalse(key in ComposerSecretReferences.outgoingText(draft.text, names))
+            assertEquals(before to listOf("OLD"), takeKeysIntoEdit("env::edit", before, before, listOf("OLD")))
+        } finally {
+            card.close()
+            shared.clearThread(threadKey)
+        }
+    }
+
+    @Test
+    fun anEntryThatTimedOutSaysSo() {
+        val draft = store.draft(SecretRequestKey("env::thr", "req"), InboxSecretKind.SECRET)
+        store.openRequest(draft) { true }
+        store.onAppVisible(false)
+        now += SECRET_RETENTION_MS
+        store.expire()
+        assertFalse(draft.timedOut)
+        draft.fill(SecretRequestDraft.FIELD_SECRET, "typed")
+        store.expire()
+        assertTrue(draft.timedOut && !draft.hasValue)
     }
 
     @Test

@@ -363,6 +363,7 @@ private fun SecretFlowMessages(flow: SecretAnswerFlow) {
     val message = when {
         flow.routeChanged -> text.routeChanged
         flow.draft.startedOver && !flow.draft.hasValue -> text.startedOver
+        flow.draft.timedOut && !flow.draft.hasValue -> text.timedOut
         flow.notice == SecretFlowNotice.VAULT_REFUSED -> text.vaultRefused(machine)
         flow.notice == SecretFlowNotice.VAULT_FAILED -> text.vaultFailed
         flow.draft.submission == SecretSubmission.NOT_SENT -> text.notSent
@@ -371,7 +372,7 @@ private fun SecretFlowMessages(flow: SecretAnswerFlow) {
     Text(
         text = message,
         style = GoatTheme.type.body,
-        color = if (flow.routeChanged || flow.draft.startedOver) colors.warning else colors.danger,
+        color = if (flow.routeChanged || flow.draft.startedOver || flow.draft.timedOut) colors.warning else colors.danger,
         modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
     )
 }

@@ -65,6 +65,10 @@ class SecretRequestDraft internal constructor(val key: SecretRequestKey, val kin
     var startedOver by mutableStateOf(false)
         internal set
 
+    /** What was typed was cleared by the two-minute rule. */
+    var timedOut by mutableStateOf(false)
+        internal set
+
     private var vaultSave: VaultSave? = null
 
     val hasValue: Boolean get() = fields.values.any { it.text.isNotEmpty() }
@@ -269,6 +273,7 @@ class PendingComposerSecretsStore internal constructor(
         while (draftEntries.hasNext()) {
             val held = draftEntries.next().value
             if (!expired(held.retention)) continue
+            held.draft.timedOut = held.draft.hasValue || held.draft.timedOut
             held.draft.clear()
             if (held.retention.holders == 0) {
                 if (openSheet == held.draft.key) openSheet = null
@@ -413,11 +418,11 @@ class PendingComposerSecretsStore internal constructor(
      * Decides where pasted [text] goes. A single key fills the newest open request that takes one value and is still empty, and is
      * never sent from here. Any other key becomes a chip.
      */
-    fun routePaste(threadKey: String, text: String): ComposerPasteRoute {
+    fun routePaste(threadKey: String, text: String, mayFillRequest: Boolean = true): ComposerPasteRoute {
         expire()
         val found = ComposerSecretScanner.detect(text)
         if (found.isEmpty()) return ComposerPasteRoute.PlainText
-        val open = if (found.size == 1) openRequestFor(threadKey) else null
+        val open = if (mayFillRequest && found.size == 1) openRequestFor(threadKey) else null
         if (open != null) {
             open.fill(SecretRequestDraft.FIELD_SECRET, found.single().value)
             return ComposerPasteRoute.FilledRequest(open.key.requestId, withoutSecrets(text, found))

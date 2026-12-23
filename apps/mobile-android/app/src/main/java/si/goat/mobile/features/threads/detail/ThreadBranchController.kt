@@ -30,6 +30,7 @@ import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.liveview.LiveViewHostRpc
 import si.goat.mobile.features.secrets.ComposerSecretReferences
+import si.goat.mobile.features.secrets.takeKeysIntoEdit
 import si.goat.mobile.features.threads.ThreadControlExtendedOpsCodec
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.composer.ComposerMentionLinks
@@ -180,7 +181,10 @@ internal class ThreadBranchController(
 
     fun updateDraft(next: TextFieldValue) {
         if (mutating.value) return
-        edit = edit?.let { it.copy(draft = ComposerMentionLinks.keepWhole(it.draft, next)) }
+        edit = edit?.let {
+            val (draft, names) = takeKeysIntoEdit(threadKey, it.draft, ComposerMentionLinks.keepWhole(it.draft, next), it.secretNames)
+            it.copy(draft = draft, secretNames = names)
+        }
     }
 
     fun cancelEdit() {

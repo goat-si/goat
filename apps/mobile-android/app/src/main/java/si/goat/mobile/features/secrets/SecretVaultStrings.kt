@@ -43,6 +43,7 @@ class SecretVaultText internal constructor(private val ko: Boolean) {
         "요청 종류가 확인되어 입력칸이 바뀌었어요. 입력하던 값은 지웠으니 다시 입력해 주세요.",
         "The kind of request is now known and the fields changed. Your entry was cleared, so please enter it again.",
     )
+    val timedOut = t("2분이 지나 입력하던 값을 지웠어요. 다시 입력해 주세요.", "Your entry was cleared after 2 minutes. Please enter it again.")
     val cannotCompare = t(
         "이 연결은 6자리 번호를 비교해야 하는데, 이 폰은 아직 번호를 받을 수 없어요. 해당 컴퓨터에서 직접 답해 주세요.",
         "This connection needs a 6-digit comparison, and this phone cannot get the number yet. Answer on that computer.",

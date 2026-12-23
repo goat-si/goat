@@ -54,7 +54,7 @@ internal fun ThreadPendingRequestSlot(
 ) {
     val approval = feed.approval
     val question = feed.question
-    val heldSecret = rememberHeldSecretRequest(feed.secretRequest, feed.secretCount, feed.isOffline, controller::selectSecret)
+    val heldSecret = rememberHeldSecretRequest(feed.secretRequest, feed.secretIndex, feed.secretCount, feed.isOffline, controller::selectSecret)
     val secret = heldSecret.request
     val handoff = feed.handoffRequest
     val pendingResend = feed.pendingResend

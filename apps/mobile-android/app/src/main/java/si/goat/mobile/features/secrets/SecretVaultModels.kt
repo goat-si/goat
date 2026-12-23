@@ -181,7 +181,8 @@ private fun parseSecretIntakeOffer(json: JSONObject?): SecretIntakeOffer? {
         requestId = text("requestId") ?: return null,
         kind = text("kind") ?: return null,
         delivery = text("delivery"),
-        origin = text("origin"),
+        // Anything that is there but is not an address has to fail the comparison later.
+        origin = json?.opt("origin").takeUnless { it == null || it == JSONObject.NULL }?.toString(),
         expiresAtMs = (json?.opt("expiresAt") as? Number)?.toLong() ?: return null,
         raw = json.toString(),
     )

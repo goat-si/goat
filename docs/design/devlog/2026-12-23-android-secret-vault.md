@@ -36,17 +36,18 @@ Baseline `goat2` 4c2f216532 (2026-12-23), which includes #7087.
 Results on the final commit are in the pull request.
 
 - Plan audit: two rounds, both FAIL. Findings and answers led to the hooks in this branch.
-- Security review and UX review of f246d9de47, two independent reviewers: both FAIL, 14 P1, no P0. All 14 are fixed, and those that a JVM test can
-  show have one. The largest were a hub that could unlock the card by reporting a safe route, a second hub used for the answer, and a
+- Security review and UX review of f246d9de47, two independent reviewers: both FAIL, 14 P1, no P0. The largest were a hub that could unlock the card by reporting a safe route, a second hub used for the answer, and a
   sheet that closed without a word when the connection dropped.
+- Final audit of 0f4073eec1, a third reviewer: the 14 are fixed, and one new P1. A key pasted into "Edit & resend" was sent as text. It now
+  becomes a chip there too. Finding an open request again no longer depends on how fast the phone draws.
 - NOT RUN: emulator or device, TalkBack, real keyboards and password managers, and any host with `open_secret_intake`. No such host exists on
   the baseline.
 
 ## Open Gaps
 1. No envelope is sent. `SecretEnvelopeSender` has no implementation until SV-2's sealing code is available on Android. Before it is
-   connected, map the environment id to the host id in the offer.
+   connected, map the environment id to the host id in the offer, and match an offer of the kind `code`.
 2. The 6-digit comparison has a screen, but nothing supplies the number yet. The card says so and stays locked.
-3. The composer for a new task and the bot chat do not take pasted keys out.
+3. The composer for a new task, the bot chat and the typed answer to a question do not take pasted keys out.
 4. Taking over and handing back a browser from the sheet is hidden until a caller exists.
 5. The thread sends its answer through the existing controller. The route is compared directly before that call, but the controller
    resolves the connection once more by itself.

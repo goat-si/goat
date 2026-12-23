@@ -236,8 +236,13 @@ class SecretAnswerFlowTest {
     @Test
     fun anUnreadableAddressInTheOfferLocksTheInput() = runTest {
         val bad = SecretIntakeOffer("host", "thr", "req", "secret", null, "https://bank.com@evil.com", Long.MAX_VALUE, "{}")
-        val connections = connections(Calls(reported(SecretRouteTrustTier.LOCAL, offer = bad))).copy(context = SecretVaultContext())
-        assertTrue(flow(connections).also { it.check() }.context.inputLocked)
+        val blank = parseSecretIntake(
+            org.json.JSONObject("""{"routeTrust":{"kind":"local"},"offer":{"hostId":"host","threadId":"thr","requestId":"req","kind":"secret","origin":"","expiresAt":9}}"""),
+        ).offer!!
+        for (offer in listOf(bad, blank)) {
+            val connections = connections(Calls(reported(SecretRouteTrustTier.LOCAL, offer = offer))).copy(context = SecretVaultContext())
+            assertTrue(flow(connections).also { it.check() }.context.inputLocked)
+        }
     }
 
     @Test
