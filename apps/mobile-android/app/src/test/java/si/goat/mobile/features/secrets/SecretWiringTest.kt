@@ -18,10 +18,12 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import si.goat.mobile.core.auth.ConnectionRouteKind
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.rpc.HostLiveFeatureFrameBus
 import si.goat.mobile.core.rpc.LiveGoatCoreClientFeedParser
+import si.goat.mobile.core.transport.PersistedPairedHost
 import si.goat.mobile.features.inbox.InboxQueueItem
 import si.goat.mobile.features.inbox.InboxQueueKind
 import si.goat.mobile.features.inbox.InboxSecretKind
@@ -210,6 +212,19 @@ class SecretWiringTest {
         draft.fill(SecretRequestDraft.FIELD_SECRET, "typed")
         store.expire()
         assertTrue(draft.timedOut && !draft.hasValue)
+    }
+
+    @Test
+    fun theAnsweringComputerComesFromThePairingRecords() {
+        fun host(env: String, node: String, label: String) =
+            PersistedPairedHost(env, label, node, "noise", "phone", emptyList(), emptyList(), ConnectionRouteKind.PEN_RELAY)
+        val paired = listOf(host("env-mini", "node-mini", "Mini"), host("env-studio", "node-studio", "Studio"))
+        fun machine(id: String) = JSONObject().put("nodeId", id).put("name", "Told by the hub").put("penNodeId", "node-told")
+        assertEquals(SecretAnswerPath(null, SecretPairedHost("node-mini", "Mini")), secretAnswerPath("env-mini", null, paired))
+        val hub = SecretHub("env-mini", "Mini")
+        assertEquals(SecretAnswerPath(hub, SecretPairedHost("node-studio", "Studio")), secretAnswerPath("env-mini", machine("env-studio"), paired))
+        assertEquals(SecretAnswerPath(hub, null), secretAnswerPath("env-mini", machine("env-unpaired"), paired))
+        assertEquals(SecretAnswerPath(null, null), secretAnswerPath("env-unpaired", null, paired))
     }
 
     @Test

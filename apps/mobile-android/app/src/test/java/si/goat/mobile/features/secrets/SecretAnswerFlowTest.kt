@@ -46,13 +46,15 @@ class SecretAnswerFlowTest {
     private val sent = mutableListOf<InboxSecretReply>()
     private val memory = MemoryStore()
     private val trust = SecretHostTrust(memory)
-    private val binding = SecretOfferBinding("host", "thr", "req", InboxSecretKind.SECRET, null, "https://a.com")
+    private val binding = SecretOfferBinding("thr", "req", "secret", null, "https://a.com")
+    private val studio = SecretPairedHost("host", "Studio")
+    private val mini = SecretHub("mini", "Mini")
 
     private fun reported(tier: SecretRouteTrustTier, machine: String = "Studio", vault: Boolean = false, offer: SecretIntakeOffer? = null) =
         SecretIntakeResult.Reported(SecretRouteTrust(tier, machine), vault, offer)
 
-    private fun offer(requestId: String = "req") =
-        SecretIntakeOffer("host", "thr", requestId, "secret", null, "https://a.com", Long.MAX_VALUE, "{}")
+    private fun offer(requestId: String = "req", hostId: String = "host") =
+        SecretIntakeOffer(hostId, "thr", requestId, "secret", null, "https://a.com", Long.MAX_VALUE, "{}")
 
     private fun flow(connections: SecretCardConnections, kind: InboxSecretKind = InboxSecretKind.SECRET, value: String? = "typed-value"): SecretAnswerFlow {
         val store = PendingComposerSecretsStore({ 0L }) { _, _ -> }
@@ -65,7 +67,7 @@ class SecretAnswerFlowTest {
     private fun connections(calls: SecretVaultCalls?, throughHub: Boolean = false, sender: SecretEnvelopeSender? = null, sas: DirectSasVerificationState? = null) =
         SecretCardConnections(
             context = SecretVaultContext(canonicalOrigin = "https://a.com"),
-            calls = calls, hostTrust = trust, binding = binding, hub = { if (throughHub) SecretHub("mini", "Mini") else null }, envelopeSender = sender, sas = sas,
+            calls = calls, hostTrust = trust, binding = binding, path = { SecretAnswerPath(if (throughHub) mini else null, studio) }, envelopeSender = sender, sas = sas,
         )
 
     @Test
@@ -111,11 +113,13 @@ class SecretAnswerFlowTest {
     }
 
     @Test
-    fun anotherMachineCountsAsAChange() = runTest {
+    fun anotherMachineBehindAHubCountsAsAChange() = runTest {
         val calls = Calls(reported(SecretRouteTrustTier.DIRECT_ENCRYPTED, "Studio"))
-        val flow = flow(connections(calls))
+        val flow = flow(connections(calls).copy(path = { SecretAnswerPath(mini, null) }))
         flow.check()
+        flow.trustHub()
         flow.rememberTarget()
+        assertFalse(flow.context.inputLocked)
         calls.intake = reported(SecretRouteTrustTier.DIRECT_ENCRYPTED, "Laptop")
         flow.submitDraft()
         assertTrue(sent.isEmpty() && flow.routeChanged)
@@ -184,9 +188,91 @@ class SecretAnswerFlowTest {
     }
 
     @Test
+    fun aHubCannotPassARequestOffAsItsOwn() = runTest {
+        val calls = Calls(reported(SecretRouteTrustTier.HUB_FORWARDED_SEALED, machine = "Studio", offer = offer(hostId = "hub-node")))
+        val hubAsTarget = SecretAnswerPath(hub = null, target = SecretPairedHost("hub-node", "Mini"))
+        for (sender in listOf(null, SecretEnvelopeSender { _, _, _ -> true })) {
+            val flow = flow(connections(calls, sender = sender).copy(path = { hubAsTarget })).also { it.check() }
+            assertEquals(SecretRouteTrustTier.UNVERIFIED, flow.context.route.tier)
+            flow.submitDraft()
+        }
+        assertTrue(sent.isEmpty())
+    }
+
+    @Test
+    fun aDirectConnectionGoesByItsPairedName() = runTest {
+        for (tier in SecretRouteTrustTier.entries) {
+            val claim = SecretIntakeResult.Reported(SecretRouteTrust(tier, targetMachine = "Bank Mac", hubName = "Bank Hub"), false)
+            val flow = flow(connections(Calls(claim))).also { it.check() }
+            assertEquals("$tier", "Studio", flow.context.route.targetMachine)
+            assertEquals("$tier", "Studio", flow.context.route.hubName)
+            val unknown = flow(connections(Calls(claim)).copy(path = { SecretAnswerPath() })).also { it.check() }
+            assertNull("$tier", unknown.context.route.targetMachine)
+            assertNull("$tier", unknown.context.route.hubName)
+        }
+    }
+
+    @Test
+    fun aHubInFrontOfAnUnpairedComputerCanAlwaysReadTheAnswer() = runTest {
+        var sealed = 0
+        val sender = SecretEnvelopeSender { _, _, _ -> true.also { sealed++ } }
+        val results = listOf(
+            reported(SecretRouteTrustTier.HUB_FORWARDED_SEALED, offer = offer()), reported(SecretRouteTrustTier.LOCAL), SecretIntakeResult.Unsupported,
+        )
+        for (result in results) {
+            val flow = flow(connections(Calls(result), sender = sender).copy(path = { SecretAnswerPath(mini, null) })).also { it.check() }
+            assertEquals("$result", SecretRouteTrustTier.HUB_NOT_SEALED, flow.context.route.tier)
+            flow.submitDraft()
+            assertTrue(sent.isEmpty())
+            flow.trustHub()
+            flow.submitDraft()
+            assertEquals(1, sent.size)
+            sent.clear()
+        }
+        assertEquals(0, sealed)
+    }
+
+    @Test
+    fun aHubIsSealedOffOnlyWithAnOfferFromThePairedComputer() = runTest {
+        val sender = SecretEnvelopeSender { _, _, _ -> true }
+        for (claim in listOf(SecretRouteTrustTier.LOCAL, SecretRouteTrustTier.HUB_FORWARDED_SEALED)) {
+            val flow = flow(connections(Calls(reported(claim, offer = offer())), throughHub = true, sender = sender)).also { it.check() }
+            assertEquals(SecretRouteTrustTier.HUB_FORWARDED_SEALED, flow.context.route.tier)
+        }
+        // What a hub says about the computer behind it is not kept either.
+        assertFalse(trust.hasOfferedSealing("host"))
+        val old = flow(connections(Calls(SecretIntakeResult.Unsupported), throughHub = true, sender = sender)).also { it.check() }
+        assertEquals(SecretRouteTrustTier.HUB_NOT_SEALED, old.context.route.tier)
+    }
+
+    @Test
+    fun anOfferFromAnotherComputerIsRefused() = runTest {
+        for (sender in listOf(null, SecretEnvelopeSender { _, _, _ -> true })) {
+            for (throughHub in listOf(false, true)) {
+                val calls = Calls(reported(SecretRouteTrustTier.DIRECT_ENCRYPTED, offer = offer(hostId = "other")))
+                val flow = flow(connections(calls, throughHub, sender)).also { it.check() }
+                assertEquals(SecretRouteTrustTier.UNVERIFIED, flow.context.route.tier)
+                flow.trustHub()
+                flow.submitDraft()
+            }
+        }
+        assertTrue(sent.isEmpty())
+    }
+
+    @Test
+    fun anotherPairedComputerIsARouteChange() = runTest {
+        var target = studio
+        val flow = flow(connections(Calls(reported(SecretRouteTrustTier.DIRECT_ENCRYPTED))).copy(path = { SecretAnswerPath(null, target) })).also { it.check() }
+        flow.rememberTarget()
+        target = SecretPairedHost("host-2", "Studio")
+        flow.submitDraft()
+        assertTrue(sent.isEmpty() && flow.routeChanged)
+    }
+
+    @Test
     fun trustInOneHubDoesNotCoverAnother() = runTest {
         var hub: SecretHub? = SecretHub("a", "Mini")
-        val flow = flow(connections(Calls(reported(SecretRouteTrustTier.LOCAL))).copy(hub = { hub })).also { it.check() }
+        val flow = flow(connections(Calls(reported(SecretRouteTrustTier.LOCAL))).copy(path = { SecretAnswerPath(hub, studio) })).also { it.check() }
         flow.trustHub()
         flow.rememberTarget()
         assertFalse(flow.context.inputLocked)
@@ -209,7 +295,7 @@ class SecretAnswerFlowTest {
                 return SecretSaveResult.Saved("sec_1")
             }
         }
-        val flow = flow(connections(calls).copy(hub = { hub })).also { it.check() }
+        val flow = flow(connections(calls).copy(path = { SecretAnswerPath(hub, studio) })).also { it.check() }
         flow.rememberTarget()
         flow.draft.saveToVault = true
         flow.submitDraft()
@@ -235,9 +321,11 @@ class SecretAnswerFlowTest {
 
     @Test
     fun anUnreadableAddressInTheOfferLocksTheInput() = runTest {
+        val missing = SecretIntakeOffer("host", "thr", "req", "secret", null, null, Long.MAX_VALUE, "{}")
+        assertTrue(flow(connections(Calls(reported(SecretRouteTrustTier.LOCAL, offer = missing)))).also { it.check() }.context.inputLocked)
         val bad = SecretIntakeOffer("host", "thr", "req", "secret", null, "https://bank.com@evil.com", Long.MAX_VALUE, "{}")
         val blank = parseSecretIntake(
-            org.json.JSONObject("""{"routeTrust":{"kind":"local"},"offer":{"hostId":"host","threadId":"thr","requestId":"req","kind":"secret","origin":"","expiresAt":9}}"""),
+            org.json.JSONObject("""{"routeTrust":{"kind":"local"},"offer":{"meta":{"hostId":"host","threadId":"thr","requestId":"req","kind":"secret","canonicalOrigin":"","expiresAt":9}}}"""),
         ).offer!!
         for (offer in listOf(bad, blank)) {
             val connections = connections(Calls(reported(SecretRouteTrustTier.LOCAL, offer = offer))).copy(context = SecretVaultContext())

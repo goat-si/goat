@@ -5,6 +5,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import java.util.Locale
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
@@ -16,6 +17,7 @@ import si.goat.mobile.core.rpc.HostLiveFeatureFrameBus
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
 import si.goat.mobile.core.storage.AndroidEncryptedSecretStore
+import si.goat.mobile.core.transport.PersistedPairedHost
 import si.goat.mobile.features.inbox.InboxRequestRef
 import si.goat.mobile.features.inbox.InboxSecretProvider
 import si.goat.mobile.features.liveview.LiveViewHostRpc
@@ -76,16 +78,15 @@ internal fun rememberSecretCardConnections(request: ThreadPendingSecretRequest, 
             calls = liveSecretVaultCalls(runtime, ids.environmentId, ids.threadId, coreClient as? LiveViewHostRpc) { runtime.answerRoute(ref, ids.environmentId) },
             hostTrust = runCatching { SecretHostTrust(AndroidEncryptedSecretStore.open(appContext)) }.getOrNull(),
             binding = SecretOfferBinding(
-                hostId = ids.environmentId,
                 threadId = ids.threadId,
                 requestId = request.requestId,
-                kind = request.kind,
+                kind = if (context.oneTimeCode) "code" else request.kind.name.lowercase(Locale.ROOT),
                 delivery = known?.delivery,
                 origin = context.canonicalOrigin,
             ),
-            hub = {
+            path = {
                 val (transport, machine) = runtime.answerRoute(ref, ids.environmentId)
-                if (machine == null) null else SecretHub(transport.orEmpty(), hubName(coreClient, transport))
+                secretAnswerPath(transport, machine, runtime.allHostsProvider())
             },
         )
     }
@@ -122,5 +123,15 @@ private fun LiveGoatCoreClientRuntime.answerRoute(ref: InboxRequestRef?, environ
     )
 }
 
-private fun hubName(coreClient: GoatCoreClient, transport: String?): String? =
-    displayLabel(coreClient.workspace.value.hosts.firstOrNull { it.id == transport }?.name)
+/** [machine] is only used to look a computer up in [paired]. What a hub says about it is never taken over. */
+internal fun secretAnswerPath(transport: String?, machine: JSONObject?, paired: List<PersistedPairedHost>): SecretAnswerPath {
+    fun known(id: String?) = id?.takeIf { it.isNotBlank() }?.let { wanted ->
+        paired.firstOrNull { it.environmentId == wanted } ?: paired.firstOrNull { it.nodeId == wanted }
+    }
+    val carrier = known(transport)
+    val target = if (machine == null) carrier else known(machine.opt("nodeId") as? String)
+    return SecretAnswerPath(
+        hub = if (machine == null) null else SecretHub(transport.orEmpty(), displayLabel(carrier?.label)),
+        target = target?.takeIf { it.nodeId.isNotBlank() }?.let { SecretPairedHost(it.nodeId, displayLabel(it.label)) },
+    )
+}

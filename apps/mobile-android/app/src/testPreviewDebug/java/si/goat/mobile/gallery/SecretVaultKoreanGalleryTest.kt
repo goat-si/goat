@@ -11,8 +11,10 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import si.goat.mobile.contactsheet.ComposeWindowDriver
 import si.goat.mobile.features.inbox.InboxSecretKind
+import si.goat.mobile.features.secrets.SecretAnswerPath
 import si.goat.mobile.features.secrets.SecretCardConnections
 import si.goat.mobile.features.secrets.SecretIntakeResult
+import si.goat.mobile.features.secrets.SecretPairedHost
 import si.goat.mobile.features.secrets.SecretRouteTrust
 import si.goat.mobile.features.secrets.SecretRouteTrustTier
 import si.goat.mobile.features.secrets.SecretSaveResult
@@ -48,7 +50,7 @@ class SecretVaultKoreanGalleryTest {
         val request = ThreadPendingSecretRequest("ko", "thr", "env", label = "GitHub 로그인", reason = "릴리스를 올리려면 로그인해야 해요.", kind = InboxSecretKind.LOGIN)
         var declined = 0
         for (dark in listOf(false, true)) {
-            val connections = SecretCardConnections(context, calls)
+            val connections = SecretCardConnections(context, calls, path = { SecretAnswerPath(target = SecretPairedHost("node", "회사 맥")) })
             host.show(dark) { ThreadSecretRequestCard(request, true, false, onSubmit = {}, onDecline = { declined++ }, connections = connections) }
             ui.settle()
             ui.click("안전하게 입력")

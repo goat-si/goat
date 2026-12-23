@@ -56,8 +56,10 @@ import si.goat.mobile.features.secrets.LocalComposerSecretPaste
 import si.goat.mobile.features.secrets.LocalPendingSecretsStore
 import si.goat.mobile.features.secrets.PendingComposerSecretsStore
 import si.goat.mobile.features.secrets.SasPinResult
+import si.goat.mobile.features.secrets.SecretAnswerPath
 import si.goat.mobile.features.secrets.SecretCardConnections
 import si.goat.mobile.features.secrets.SecretIntakeResult
+import si.goat.mobile.features.secrets.SecretPairedHost
 import si.goat.mobile.features.secrets.SecretRouteTrust
 import si.goat.mobile.features.secrets.SecretRouteTrustTier
 import si.goat.mobile.features.secrets.SecretSaveResult
@@ -141,7 +143,7 @@ class SecretVaultGalleryTest {
     }
 
     private fun card(dark: Boolean, request: ThreadPendingSecretRequest, tier: SecretRouteTrustTier, context: SecretVaultContext) {
-        val connections = SecretCardConnections(context, Calls(tier))
+        val connections = SecretCardConnections(context, Calls(tier), path = { SecretAnswerPath(target = SecretPairedHost("node", "Studio")) })
         show(dark) { ThreadSecretRequestCard(request, canOperateThread = true, responding = false, onSubmit = { sent += it }, onDecline = {}, connections = connections) }
         ui.settle()
     }

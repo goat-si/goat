@@ -60,30 +60,34 @@ internal class SecretAnswerFlow(
 
     private suspend fun askHost(calls: SecretVaultCalls) {
         val result = calls.openIntake(draft.key.requestId)
-        val hostId = connections.binding?.hostId
-        offer = (result as? SecretIntakeResult.Reported)?.offer
+        val path = connections.path()
+        val hostId = path.target?.nodeId
+        val offer = (result as? SecretIntakeResult.Reported)?.offer
+        this.offer = offer
         val asked = base.withIntake(result).let {
-            val offered = offer?.origin
             // The offer is what an answer is sealed for, so it has to name the address on screen.
-            if (offered == null || canonicalSecretOrigin(offered).let { address -> address != null && address == it.canonicalOrigin }) it else it.copy(originRejected = true)
+            if (offer == null || offer.namesAddress(it.canonicalOrigin)) it else it.copy(originRejected = true)
         }
-        context = when (result) {
+        val refused = when (result) {
             is SecretIntakeResult.Reported -> {
-                if (hostId != null) hostTrust?.rememberSealing(hostId)
-                val sealingImpossible = connections.envelopeSender != null && offerForThisRequest() == null
-                if (sealingImpossible) asked.at(SecretRouteTrustTier.UNVERIFIED) else resolve(asked)
+                // Only the computer itself can say this. A hub could say it for another one and lock that one for good.
+                if (hostId != null && path.hub == null) hostTrust?.rememberSealing(hostId)
+                val anotherHost = hostId != null && offer != null && offer.hostId != hostId
+                // A hub in front of a computer this phone never paired with is shown as a hub that can read the answer.
+                val sealingImpossible = connections.envelopeSender != null && offerForThisRequest(path) == null && (path.hub == null || hostId != null)
+                result.offerUnreadable || anotherHost || sealingImpossible
             }
-            SecretIntakeResult.Unsupported -> when {
-                hostId != null && hostTrust?.hasOfferedSealing(hostId) == true -> asked.at(SecretRouteTrustTier.UNVERIFIED)
-                else -> resolve(asked)
-            }
-            SecretIntakeResult.Failed -> asked
+            SecretIntakeResult.Unsupported -> hostId != null && hostTrust?.hasOfferedSealing(hostId) == true
+            SecretIntakeResult.Failed -> false
         }
+        context = resolve(if (refused) asked.at(SecretRouteTrustTier.UNVERIFIED) else asked, path)
     }
 
-    private fun offerForThisRequest(): SecretIntakeOffer? {
+    /** Null unless this phone's own pairing knows the computer the offer is from. */
+    private fun offerForThisRequest(path: SecretAnswerPath): SecretIntakeOffer? {
         val binding = connections.binding ?: return null
-        return offer?.takeIf { it.isFor(binding, nowMs()) }
+        val hostId = path.target?.nodeId ?: return null
+        return offer?.takeIf { it.isFor(hostId, binding, nowMs()) }
     }
 
     /** Call when the draft or the route changes: the first value typed on a usable route fixes what the person agreed to. */
@@ -161,12 +165,12 @@ internal class SecretAnswerFlow(
     private suspend fun stillAgreed(agreed: SecretAnswerTarget): Boolean {
         if (calls != null) askHost(calls)
         if (retired) return false
-        val same = !context.inputLocked && current == agreed && (calls == null || connections.hub()?.id == agreed.hubId)
+        val same = !context.inputLocked && current == agreed && (calls == null || connections.path().let { it.hub?.id == agreed.hubId && it.target?.nodeId == agreed.hostId })
         if (!same) draft.target = agreed
         return same
     }
 
-    /** With a device key there is no plain fallback: a host that takes envelopes gets an envelope or nothing. */
+    /** With a device key a host that takes envelopes gets an envelope or nothing. The exception is a hub the person chose to trust. */
     private suspend fun sendAnswer(reply: InboxSecretReply) {
         val sender = connections.envelopeSender
         if (sender == null || context.route.tier in unsealedTiers) {
@@ -174,7 +178,7 @@ internal class SecretAnswerFlow(
             send(reply)
             return
         }
-        val offer = offerForThisRequest()
+        val offer = offerForThisRequest(connections.path())
         val sent = offer != null && sender.send(offer, reply, SecretVaultStrings.of().biometricReason(displayLabel(label).orEmpty()))
         if (sent) draft.answerSent() else draft.notSent()
     }
@@ -201,15 +205,30 @@ internal class SecretAnswerFlow(
     }
 
     /**
-     * Adds what this phone knows better than the host. It sees whether a hub carries the answer, and while nothing here seals it, that
-     * hub can read it, whatever route the reply claims. The person decides about a confirmed host key and about the hub.
+     * Adds what this phone knows better than the host. It sees whether a hub carries the answer, and without an envelope for a paired
+     * computer that hub can read it, whatever route the reply claims. A computer connected directly goes by its name from the pairing,
+     * so it cannot pass for another one. The person decides about a confirmed host key and about the hub.
      */
-    private fun resolve(asked: SecretVaultContext): SecretVaultContext {
+    private fun resolve(asked: SecretVaultContext, path: SecretAnswerPath = connections.path()): SecretVaultContext {
         val sas = connections.sas
-        val hub = connections.hub()
-        val context = asked.copy(route = asked.route.copy(hubId = hub?.id, hubName = hub?.name ?: asked.route.hubName)).let {
-            if (hub != null && connections.envelopeSender == null && !it.route.tier.inputLocked) it.at(SecretRouteTrustTier.HUB_NOT_SEALED) else it
-        }
+        val hub = path.hub
+        val target = path.target
+        val reported = asked.route
+        val sealed = connections.envelopeSender != null && offerForThisRequest(path) != null
+        val route = reported.copy(
+            targetMachine = if (hub == null) target?.name else target?.name ?: reported.targetMachine,
+            hubName = if (hub == null) target?.name else hub.name,
+            hubId = hub?.id,
+            hostId = target?.nodeId,
+            tier = when {
+                reported.tier.inputLocked -> reported.tier
+                hub != null -> if (sealed) SecretRouteTrustTier.HUB_FORWARDED_SEALED else SecretRouteTrustTier.HUB_NOT_SEALED
+                // There is no hub on this connection. A hub that says so is passing another computer's request off as its own.
+                reported.tier == SecretRouteTrustTier.HUB_FORWARDED_SEALED -> SecretRouteTrustTier.UNVERIFIED
+                else -> reported.tier
+            },
+        )
+        val context = asked.copy(route = route)
         return when (context.route.tier) {
             SecretRouteTrustTier.DIRECT_UNPINNED_SAS ->
                 if (hub == null && sas != null && hostTrust?.pinStatus(sas) == DirectPinStatus.CONFIRMED) context.at(SecretRouteTrustTier.DIRECT_ENCRYPTED) else context

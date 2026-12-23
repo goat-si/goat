@@ -21,6 +21,10 @@ Baseline `goat2` 4c2f216532 (2026-12-23), which includes #7087.
 - Coordinator: 15 existing files outside the first list may be changed by a few lines each.
 - Lane: a hub that carries the answer always locks the input until the person trusts that hub for that request, whatever route the host
   reports. This phone cannot seal an answer yet, so the hub could read it.
+- Coordinator: the phone decides from its own connection whether a hub is in between. `hub_forwarded_sealed` unlocks nothing while the phone
+  does not seal, and it is a contradiction on a direct connection. The id a sealing offer must carry comes from the phone's pairing record.
+  An offer with another id, or one the app cannot read, locks the input. Without a pairing record the hub counts as able to read the answer.
+- Lane: on a direct connection the card shows the computer's name from the pairing record. A host cannot put another name there.
 - Lane: no answer to the route check locks the input. A host that says it has no check stays usable on a direct connection, with neutral text.
   A host that once offered sealing and stops is locked.
 - Lane: values live in one in-memory store and are cleared two minutes after the screen or the app is left. Strings made by the text field
@@ -40,12 +44,16 @@ Results on the final commit are in the pull request.
   sheet that closed without a word when the connection dropped.
 - Final audit of 0f4073eec1, a third reviewer: the 14 are fixed, and one new P1. A key pasted into "Edit & resend" was sent as text. It now
   becomes a chip there too. Finding an open request again no longer depends on how fast the phone draws.
+- Observed in the code while answering SV-2: a hub could present another computer's request as its own, report `hub_forwarded_sealed` and get an
+  unlocked card that said the hub cannot read the answer. No host reports routes yet. `SecretAnswerFlowTest` covers the fixed cases.
+- Inferred from code: the offer was read in a format SV-2 does not use, so its address would not have been compared.
 - NOT RUN: emulator or device, TalkBack, real keyboards and password managers, and any host with `open_secret_intake`. No such host exists on
   the baseline.
 
 ## Open Gaps
-1. No envelope is sent. `SecretEnvelopeSender` has no implementation until SV-2's sealing code is available on Android. Before it is
-   connected, map the environment id to the host id in the offer, and match an offer of the kind `code`.
+1. No envelope is sent. `SecretEnvelopeSender` has no implementation until SV-2's sealing code is available on Android. Two things have to be
+   settled before it is connected. A computer added through the GOAT account has its node id from the account service, and the pairing
+   record does not tell that apart from a scanned code. And pairing a computer again replaces its saved id without a warning.
 2. The 6-digit comparison has a screen, but nothing supplies the number yet. The card says so and stays locked.
 3. The composer for a new task, the bot chat and the typed answer to a question do not take pasted keys out.
 4. Taking over and handing back a browser from the sheet is hidden until a caller exists.

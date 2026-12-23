@@ -116,17 +116,28 @@ class SecretVaultModelsTest {
     fun anOfferCountsOnlyForTheRequestOnScreen() {
         val offer = parseSecretIntake(
             JSONObject(
-                """{"routeTrust":{"kind":"local"},"offer":{"hostId":"h","threadId":"t","requestId":"r","kind":"login","origin":"https://a.com","expiresAt":1000}}""",
+                """{"routeTrust":{"kind":"local"},"offer":{"meta":{"hostId":"h","threadId":"t","requestId":"r","kind":"code","canonicalOrigin":"https://a.com","expiresAt":1000},"hostSig":"g"}}""",
             ),
         ).offer!!
-        val binding = SecretOfferBinding("h", "t", "r", InboxSecretKind.LOGIN, null, "https://a.com")
-        assertTrue(offer.isFor(binding, nowMs = 999))
-        assertFalse(offer.isFor(binding, nowMs = 1000))
+        val binding = SecretOfferBinding("t", "r", "code", null, "https://a.com")
+        assertTrue(offer.raw.contains("hostSig"))
+        assertTrue(offer.isFor("h", binding, nowMs = 999))
+        assertFalse(offer.isFor("h", binding, nowMs = 1000))
+        assertFalse(offer.isFor("x", binding, nowMs = 0))
         val others = listOf(
-            binding.copy(hostId = "x"), binding.copy(threadId = "x"), binding.copy(requestId = "x"),
-            binding.copy(kind = InboxSecretKind.CARD), binding.copy(delivery = "file"), binding.copy(origin = "https://b.com"),
+            binding.copy(threadId = "x"), binding.copy(requestId = "x"),
+            binding.copy(kind = "secret"), binding.copy(delivery = "file"), binding.copy(origin = "https://b.com"), binding.copy(origin = null),
         )
-        for (other in others) assertFalse(offer.isFor(other, nowMs = 0))
+        for (other in others) assertFalse(offer.isFor("h", other, nowMs = 0))
+    }
+
+    @Test
+    fun anOfferThatCannotBeReadIsNotSkipped() {
+        fun unreadable(offer: String) = parseSecretIntake(JSONObject("""{"routeTrust":{"kind":"local"}$offer}""")).offerUnreadable
+        assertFalse(unreadable(""))
+        assertFalse(unreadable(""","offer":null"""))
+        assertTrue(unreadable(""","offer":{"hostId":"h","threadId":"t","requestId":"r","kind":"secret","origin":"https://a.com","expiresAt":1}"""))
+        assertTrue(unreadable(""","offer":true"""))
     }
 
     @Test

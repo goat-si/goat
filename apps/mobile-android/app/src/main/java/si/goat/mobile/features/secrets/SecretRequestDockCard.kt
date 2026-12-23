@@ -41,10 +41,10 @@ data class SecretCardConnections(
     val calls: SecretVaultCalls? = null,
     val sas: DirectSasVerificationState? = null,
     val hostTrust: SecretHostTrust? = null,
-    /** The target host and the request in the terms of a sealing offer. */
+    /** The request in the terms of a sealing offer. */
     val binding: SecretOfferBinding? = null,
-    /** The connected hub that passes the answer on right now, or null on a direct connection. Asked again for every check. */
-    val hub: () -> SecretHub? = { null },
+    /** The way an answer takes right now. Asked again for every check. */
+    val path: () -> SecretAnswerPath = { SecretAnswerPath() },
     /** Present once this phone has a registered device key. From then on nothing goes out unsealed to a host that offers sealing. */
     val envelopeSender: SecretEnvelopeSender? = null,
     val onTakeOver: (() -> Unit)? = null,
@@ -52,6 +52,20 @@ data class SecretCardConnections(
 )
 
 data class SecretHub(val id: String, val name: String? = null)
+
+/**
+ * The way of an answer as this phone knows it from its own connections and pairing records. Nothing in here may come from a host's
+ * reply, a hub's list of computers or a sealing offer: a hub could name itself as the target there.
+ */
+data class SecretAnswerPath(
+    /** The connected hub that passes the answer on, or null on a direct connection. */
+    val hub: SecretHub? = null,
+    /** The computer that gets the answer, or null when this phone never paired with it. */
+    val target: SecretPairedHost? = null,
+)
+
+/** [nodeId] is the id made from the computer's signing key, as saved when it was paired. */
+data class SecretPairedHost(val nodeId: String, val name: String?)
 
 /**
  * The request as it sits above the composer: what is asked, how it would travel, and one button that opens the sheet. Nothing is

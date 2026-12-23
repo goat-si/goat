@@ -45,6 +45,8 @@ data class SecretRouteTrust(
     val hubName: String? = null,
     /** The connected computer that passes the answer on, as this phone sees it. Null on a direct connection. */
     val hubId: String? = null,
+    /** The answering computer in this phone's own pairing records. Null when it is not paired with this phone. */
+    val hostId: String? = null,
     val pqNegotiated: Boolean = false,
     val fileTtlSeconds: Long? = null,
 )
@@ -137,6 +139,8 @@ sealed interface SecretIntakeResult {
         val route: SecretRouteTrust,
         val phoneVaultCreate: Boolean,
         val offer: SecretIntakeOffer? = null,
+        /** The host sent an offer the app cannot read, so its address and computer were not compared. */
+        val offerUnreadable: Boolean = false,
     ) : SecretIntakeResult
 
     /** An older host without the command. */
@@ -156,34 +160,38 @@ data class SecretIntakeOffer(
     /** The complete offer as the host sent it, for the sealing code. */
     val raw: String,
 ) {
-    /** A valid offer for another request on the same machine must not pass for this one. */
-    fun isFor(expected: SecretOfferBinding, nowMs: Long): Boolean =
-        hostId == expected.hostId && threadId == expected.threadId && requestId == expected.requestId &&
-            kind == expected.kind.name.lowercase(Locale.ROOT) && delivery == expected.delivery && canonicalSecretOrigin(origin) == expected.origin && (origin == null || expected.origin != null) &&
-            expiresAtMs > nowMs
+    /** A valid offer for another request on the same machine must not pass for this one. [hostId] comes from this phone's pairing. */
+    fun isFor(hostId: String, expected: SecretOfferBinding, nowMs: Long): Boolean =
+        this.hostId == hostId && threadId == expected.threadId && requestId == expected.requestId && kind == expected.kind &&
+            delivery == expected.delivery && namesAddress(expected.origin) && expiresAtMs > nowMs
+
+    /** An address on one side only, or one that cannot be read, is a difference too. */
+    fun namesAddress(canonicalOrigin: String?): Boolean =
+        if (origin == null) canonicalOrigin == null else canonicalOrigin != null && canonicalSecretOrigin(origin) == canonicalOrigin
 }
 
 /** The request on screen, in the terms of an offer. */
 data class SecretOfferBinding(
-    val hostId: String,
     val threadId: String,
     val requestId: String,
-    val kind: InboxSecretKind,
+    /** As hosts write it: `login`, `code`, `secret` or `card`. */
+    val kind: String,
     val delivery: String?,
     val origin: String?,
 )
 
 private fun parseSecretIntakeOffer(json: JSONObject?): SecretIntakeOffer? {
-    fun text(name: String) = (json?.opt(name) as? String)?.takeIf { it.isNotBlank() }
+    val meta = json?.optJSONObject("meta") ?: return null
+    fun text(name: String) = (meta.opt(name) as? String)?.takeIf { it.isNotBlank() }
     return SecretIntakeOffer(
         hostId = text("hostId") ?: return null,
         threadId = text("threadId") ?: return null,
         requestId = text("requestId") ?: return null,
         kind = text("kind") ?: return null,
-        delivery = text("delivery"),
-        // Anything that is there but is not an address has to fail the comparison later.
-        origin = json?.opt("origin").takeUnless { it == null || it == JSONObject.NULL }?.toString(),
-        expiresAtMs = (json?.opt("expiresAt") as? Number)?.toLong() ?: return null,
+        // Anything that is there but is not what it should be has to fail the comparison later.
+        delivery = meta.opt("delivery").takeUnless { it == null || it == JSONObject.NULL }?.toString(),
+        origin = meta.opt("canonicalOrigin").takeUnless { it == null || it == JSONObject.NULL }?.toString(),
+        expiresAtMs = (meta.opt("expiresAt") as? Number)?.toLong() ?: return null,
         raw = json.toString(),
     )
 }
@@ -195,13 +203,17 @@ fun SecretVaultContext.withIntake(result: SecretIntakeResult): SecretVaultContex
 }
 
 /** Reads the `secretIntake` value of a command result. `routeTrust` is always present there, so a missing one is unverified. */
-fun parseSecretIntake(intake: JSONObject): SecretIntakeResult.Reported = SecretIntakeResult.Reported(
-    route = intake.opt("routeTrust").let {
-        if (it == null || it == JSONObject.NULL) SecretRouteTrust(SecretRouteTrustTier.UNVERIFIED) else parseSecretRouteTrust(it)
-    },
-    phoneVaultCreate = intake.opt("phoneVaultCreate") == true,
-    offer = parseSecretIntakeOffer(intake.optJSONObject("offer")),
-)
+fun parseSecretIntake(intake: JSONObject): SecretIntakeResult.Reported {
+    val offer = parseSecretIntakeOffer(intake.optJSONObject("offer"))
+    return SecretIntakeResult.Reported(
+        route = intake.opt("routeTrust").let {
+            if (it == null || it == JSONObject.NULL) SecretRouteTrust(SecretRouteTrustTier.UNVERIFIED) else parseSecretRouteTrust(it)
+        },
+        phoneVaultCreate = intake.opt("phoneVaultCreate") == true,
+        offer = offer,
+        offerUnreadable = offer == null && !intake.isNull("offer"),
+    )
+}
 
 /** Fails closed: only an absent field is neutral, everything unknown or contradictory is [SecretRouteTrustTier.UNVERIFIED]. */
 fun parseSecretRouteTrust(raw: Any?): SecretRouteTrust {
@@ -320,11 +332,12 @@ data class SecretAnswerTarget(
     val tier: SecretRouteTrustTier,
     val targetMachine: String?,
     val hubId: String?,
+    val hostId: String?,
     val origin: String?,
 )
 
 fun SecretVaultContext.answerTarget(requestId: String, kind: InboxSecretKind) =
-    SecretAnswerTarget(requestId, kind, route.tier, route.targetMachine, route.hubId, canonicalOrigin)
+    SecretAnswerTarget(requestId, kind, route.tier, route.targetMachine, route.hubId, route.hostId, canonicalOrigin)
 
 /**
  * A key held for a message: its name and a masked preview. The value stays in [PendingComposerSecretsStore]. A pasted key is not
