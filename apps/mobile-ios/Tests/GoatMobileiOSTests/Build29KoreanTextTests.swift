@@ -22,7 +22,7 @@ final class Build29KoreanTextTests: XCTestCase {
 
     func testEveryKeyHasTextInEveryLanguage() throws {
         let catalog = try Self.catalog()
-        XCTAssertGreaterThanOrEqual(catalog.count, 2_167 + 680, "No key of Build 28 is dropped")
+        XCTAssertGreaterThanOrEqual(catalog.count, 2_167 + 692, "No key of Build 28 is dropped")
         let placeholder = try NSRegularExpression(pattern: #"%(?:\d+\$)?(?:@|lld|d)"#)
         func placeholders(_ text: String) -> [String] {
             placeholder.matches(in: text, range: NSRange(text.startIndex..., in: text)).map { String(text[Range($0.range, in: text)!]) }.sorted()
@@ -158,6 +158,7 @@ final class Build29KoreanTextTests: XCTestCase {
         XCTAssertEqual([.userInput, .approval, .decision, .secret, .handoff].map(label), ["질문", "승인", "결정", "시크릿", "인수인계"])
         XCTAssertEqual(InboxApprovalRequest.defaultOptions.map { $0.localizedLabel(Self.ko) }, ["이번만 허용", "이 세션 동안 허용", "거절"])
         XCTAssertEqual(InboxApprovalOption(decision: .accept, label: "Ship it").localizedLabel(Self.ko), "Ship it", "Other words stay as sent")
+        XCTAssertEqual(InboxApprovalOption(decision: .acceptAlways, label: "Allow always").localizedLabel(Self.ko), "항상 허용")
         let handoff = InboxHandoffRequest(title: "T", reason: "", target: .desktop, kindLabel: "signin", stateLabel: "waiting", canCancel: false)
         XCTAssertEqual(handoff.metaLabel(Self.ko), "데스크톱 · 기다리는 중")
         XCTAssertEqual(inboxFocusStatusLabel(position: 1, total: 3, locale: Self.ko), "3개 중 1")
@@ -199,6 +200,16 @@ final class Build29KoreanTextTests: XCTestCase {
         XCTAssertLessThan(note.lowerBound, scanner.lowerBound, "It is read before the first scan")
     }
 
+    func testTheAccountCardOfThePairingScreenReadsKorean() {
+        func text(_ english: GoatL10nSourceText) -> String { GoatL10n.sourceText(english, locale: Self.ko) }
+        XCTAssertEqual(text("GOAT Account"), "GOAT 계정")
+        XCTAssertEqual(text("Online on your account"), "내 계정에서 온라인")
+        XCTAssertEqual(text("Removed from machine"), "컴퓨터에서 제거됨")
+        XCTAssertEqual(text("Connect"), "연결")
+        XCTAssertEqual(text("Approve on \("Mac Studio")"), "Mac Studio에서 승인하세요")
+        XCTAssertEqual(text("Unbind mesh"), "메시 연결 해제")
+    }
+
     func testDeletingTheAccountReadsKorean() {
         func text(_ english: GoatL10nSourceText) -> String { GoatL10n.sourceText(english, locale: Self.ko) }
         XCTAssertEqual(text("Before you delete"), "삭제하기 전에 확인하세요")
@@ -231,14 +242,11 @@ final class Build29WorkLogSweepTests: XCTestCase {
         XCTAssertTrue(screen.waits { state.sweeps == [true] }, "It sweeps while the tab is open: \(state.sweeps)")
         state.tabActive = false
         XCTAssertTrue(screen.waits { state.sweeps == [true, false] }, "It stops with the tab: \(state.sweeps)")
-        XCTAssertFalse(screen.changes(within: 1.5), "It holds still while the tab is hidden")
         state.tabActive = true
         XCTAssertTrue(screen.waits { state.sweeps == [true, false, true] }, "It sweeps again: \(state.sweeps)")
-        state.isShown = false
-        XCTAssertTrue(screen.waits { screen.isStill }, "Nothing sweeps after the label is gone")
     }
 
-    /// A change without an animation does not end one that repeats.
+    /// Reads the source: a window without a display draws no frames that could show the end of the sweep.
     func testTheSweepEndsWithAnAnimation() throws {
         let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Sources/Features/Threads/Detail/ThreadWorkLogGlyphs.swift")
@@ -251,7 +259,6 @@ final class Build29WorkLogSweepTests: XCTestCase {
 @MainActor @Observable
 private final class Build29SweepState {
     var tabActive = true
-    var isShown = true
     @ObservationIgnored private(set) var sweeps: [Bool] = []
 
     /// Keeps the changes: SwiftUI may say the same state twice.
@@ -262,7 +269,7 @@ private struct Build29SweepScreen: View {
     let state: Build29SweepState
 
     var body: some View {
-        if state.isShown { label.environment(\.workspaceTabActive, state.tabActive) }
+        label.environment(\.workspaceTabActive, state.tabActive)
     }
 
     private var label: ThreadShimmerLabel {
@@ -270,10 +277,6 @@ private struct Build29SweepScreen: View {
         label.onSweepChange = { state.record($0) }
         return label
     }
-}
-
-private extension Build24Window {
-    var isStill: Bool { !changes(within: 0.5) }
 }
 #endif
 

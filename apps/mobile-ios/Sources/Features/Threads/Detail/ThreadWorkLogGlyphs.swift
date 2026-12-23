@@ -226,7 +226,7 @@ public struct ThreadShimmerLabel: View {
                 sweep = true
             }
         } else {
-            // Only another animation takes the place of one that repeats. A change without any leaves it running for good.
+            // Ended as GoatBotActiveWorkPill ends its pulse: an animation without a duration takes the place of the one that repeats.
             withAnimation(.linear(duration: 0)) { sweep = false }
         }
     }

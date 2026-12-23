@@ -173,7 +173,7 @@ public struct PullRequestsListFiltersView: View {
             )
         }
         .workspaceChipMenu(isSelected: activeFilterCount > 0, isGlass: true)
-        .accessibilityLabel(activeFilterCount > 0 ? "Filters, \(activeFilterCount) active" : "More filters")
+        .accessibilityLabel(activeFilterCount > 0 ? localized("Filters, \(activeFilterCount) active") : localized("More filters"))
     }
 
     // MARK: - Environment Menu
