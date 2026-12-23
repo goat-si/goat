@@ -2,14 +2,13 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { loadDeferredSurfaces } from "../surfaces.ts";
+import { connectSnoozeSettings, loadDeferredSurfaces } from "../surfaces.ts";
 import {
-  connectSnoozeSettings,
   DEFAULT_GENERAL_CLIENT_SETTINGS,
   updateGeneralClientSettings,
   useGeneralClientSettings,
   type GeneralClientSettings,
-} from "../surfaces.ts";
+} from "../surfaces.settings.ts";
 import { HostClient } from "../host/client.ts";
 import { demoWorld } from "../host/demoWorld.ts";
 import { FakeHost } from "../host/fakeHost.ts";

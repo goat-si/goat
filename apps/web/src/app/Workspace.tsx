@@ -1,6 +1,6 @@
 import { useLatestRef, useStableCallback } from "../lib/useLatest.ts";
 // The GOAT 2 workspace: rail, sidebar, top bar, the screen for the open mode, the command palette and the auth gates.
-import { openPaletteProject, startWorkspaceFocus, openArtifactInThreadPanel, useThreadRightPanel, V1ThreadRightPanel, appendArtifactRevisionDraft, closeShortcutsHelp, isDefaultKeybindingCommand, isGoat2RailCustomized, KeyboardShortcutsDialog, openCommandPalette, ProviderUpdatesAction, RailAccountMenu, RailHostPressureWarning, RailMorePopover, resolveGoat2RailDestinations, resolveHostThreadSearcher, setV1Location, setV1Navigator, SidebarResizeHandle, toggleShortcutsHelp, toggleThreadRightPanel, useForgeCapability, usePublishHostProjects, useRailJumpShortcutLabels, useShortcutsHelpOpen, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadSidebarWidth, useV1InboxSummary, V1Boundary, V1CommandPalette, type RailMoreDestinationEntry } from "../surfaces.shell.ts";
+import { openPaletteProject, startWorkspaceFocus, openArtifactInThreadPanel, useThreadRightPanel, V1ThreadRightPanel, appendArtifactRevisionDraft, closeShortcutsHelp, isDefaultKeybindingCommand, isGoat2RailCustomized, KeyboardShortcutsDialog, openCommandPalette, ProviderUpdatesSidebarAction, RailAccountMenu, RailHostPressureWarning, RailMorePopover, resolveGoat2RailDestinations, resolveHostThreadSearcher, setV1Location, setV1Navigator, SidebarResizeHandle, toggleShortcutsHelp, toggleThreadRightPanel, useForgeCapability, usePublishHostProjects, useRailJumpShortcutLabels, useShortcutsHelpOpen, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadSidebarWidth, useV1InboxSummary, V1Boundary, V1CommandPalette, type RailMoreDestinationEntry } from "../surfaces.shell.ts";
 import { HintTooltip } from "../HintTooltip.tsx";
 import { effectiveThreadCwd } from "../host/threadCwd.ts";
 import { threadKey } from "../host/threadIdentity.ts";
@@ -488,7 +488,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
         <>
           <PrivacyMaskIndicator onOpenSetting={() => { setSettingsHash("#privacy-mask"); setUi((s) => ({ mode: "settings", settingsPath: SETTINGS_GENERAL_PATH, settingsSearch: withPreservedScope(s.settingsSearch) })); }} />
           <V1Boundary><RailHostPressureWarning /></V1Boundary>
-          <V1Boundary><ProviderUpdatesAction variant="sidebar" autoCheck /></V1Boundary>
+          <V1Boundary><ProviderUpdatesSidebarAction variant="sidebar" autoCheck /></V1Boundary>
         </>
       }
     />

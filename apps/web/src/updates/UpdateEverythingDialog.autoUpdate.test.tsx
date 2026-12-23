@@ -14,7 +14,7 @@ import { setWebLocaleForTest } from "../i18n/index.ts";
 import { DEFAULT_HOST_SETTINGS } from "../generalSettingsHost.ts";
 import { V1I18n } from "../i18n.tsx";
 import { SettingsScopeProvider } from "../settings/settingsScope.tsx";
-import { AutoUpdateDesktopSync } from "./AutoUpdateParts.tsx";
+import { AutoUpdateDesktopSync } from "./AutoUpdateDesktopSync.tsx";
 import { UpdateEverythingDialog } from "./UpdateEverythingDialog.tsx";
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

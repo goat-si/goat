@@ -73,7 +73,7 @@ import { getClientSettings } from "./hooks/useSettings.ts";
 import { DeviceSystemCoordinator as DeviceSystemCoordinatorComp } from "./device/DeviceSystemCoordinator.tsx";
 import { ComputerUseEmergencyStopCoordinator as ComputerUseEmergencyStopCoordinatorComp } from "./preview-sessions/ComputerUseEmergencyStopCoordinator.tsx";
 import { RemoteViewerIndicator as RemoteViewerIndicatorComp } from "./preview-sessions/RemoteViewerIndicator.tsx";
-import { ProviderUpdatesAction as ProviderUpdatesActionComp } from "./components/ProviderUpdatesAction.tsx";
+import { ProviderUpdatesTriggerCore as ProviderUpdatesSidebarActionComp } from "./updates/ProviderUpdatesTrigger.tsx";
 import { HostPressureAgents, RailHostPressureWarning as RailHostPressureWarningComp } from "./RailHostPressureWarning.tsx";
 import { openPaletteProject as openPaletteProjectFn } from "./palette/openPaletteProject.ts";
 import {
@@ -269,7 +269,7 @@ export { useForgeCapability } from "./forge/forgePort.ts";
 export const DeviceSystemCoordinator: typeof Api.DeviceSystemCoordinator = DeviceSystemCoordinatorComp;
 export const ComputerUseEmergencyStopCoordinator: typeof Api.ComputerUseEmergencyStopCoordinator = ComputerUseEmergencyStopCoordinatorComp;
 export const RemoteViewerIndicator: typeof Api.RemoteViewerIndicator = RemoteViewerIndicatorComp;
-export const ProviderUpdatesAction: typeof Api.ProviderUpdatesAction = ProviderUpdatesActionComp;
+export const ProviderUpdatesSidebarAction: typeof Api.ProviderUpdatesSidebarAction = ProviderUpdatesSidebarActionComp;
 export const RailHostPressureWarning: typeof Api.RailHostPressureWarning = RailHostPressureWarningComp;
 
 export { startWorkspaceFocus, moveWorkspaceFocus } from "./lib/workspaceFocus";

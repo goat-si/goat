@@ -6,7 +6,7 @@ import { AuthFilesystemReadScope, type EnvironmentId, type FilesystemBrowseEntry
 import { useEffect } from "react";
 import { filesystemEnvironment, useFilesystemReadAccess } from "../../state/filesystem";
 import { useEnvironmentQuery } from "../../state/query";
-import { useCommandPaletteDeleteBranchItem } from "../../state/vcs";
+import { useCommandPaletteDeleteBranchItem } from "../branchDelete";
 import { readEnvironmentScope } from "../../state/session";
 import { isExplicitRelativeProjectPath } from "../../lib/projectPaths";
 import { isWindowsPlatform } from "../../lib/utils";
