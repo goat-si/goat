@@ -16,8 +16,10 @@ import type { HostClient } from "../host/client.ts";
 import type { CommandResult } from "../host/wire.ts";
 import { fleetText as t } from "./fleetType.ts";
 
-export const SECURITY_RED = "var(--goat2-danger-strong, #DC2626)";const INK = "var(--goat2-ink, #0D0D0D)";
+export const SECURITY_RED = "var(--goat2-danger-strong, #DC2626)";
+const INK = "var(--goat2-ink, #0D0D0D)";
 const MUTED = "var(--goat2-muted, #5D5D5D)";
+
 const NO_ALERTS: readonly FleetAlert[] = [];
 /** The host's identity alerts (sorted by key on the host); the same array while the snapshot is the same. */
 export function identityAlerts(snapshot: FleetSnapshot | null): readonly FleetAlert[] {

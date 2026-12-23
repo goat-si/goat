@@ -26,7 +26,8 @@ function withGroup(groups: State["groups"], key: string, group: ReviewGroup): St
   if (!group.comments.length && !group.summary && !group.working) delete next[key]; else next[key] = group;
   return next;
 }
-export const sameReviewRevision = (a: PullRequestDiffRevision, b: PullRequestDiffRevision) => a.baseSha === b.baseSha && a.headSha === b.headSha;const line = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+export const sameReviewRevision = (a: PullRequestDiffRevision, b: PullRequestDiffRevision) => a.baseSha === b.baseSha && a.headSha === b.headSha;
+const line = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 function position(value: unknown): boolean {
   if (!record(value)) return false;
   if (value.kind === "added") return line(value.newLine);
