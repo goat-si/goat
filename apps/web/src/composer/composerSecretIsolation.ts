@@ -1,6 +1,7 @@
 // Pure high-confidence API-key & secret-token isolation classifier for the composer.
 // Reuses @goat2/secret-redaction/text (canonical rules.json engine) — zero ad-hoc regexes.
 import { findSecretSpans } from "@goat2/secret-redaction/text";
+import { scanPastedSecrets } from "@goat2/client-runtime/secret-paste";
 import { validateSecretName } from "../settings/secrets/types.ts";
 import type { WebTranslationKey } from "../i18n/index.ts";
 
@@ -147,6 +148,11 @@ const RULE_DESCRIPTORS: Readonly<Record<string, SecretRuleDescriptor>> = {
   },
 };
 
+/** A `NAME=value` line whose value has no known key shape. Its preview shows no part of the value. */
+const ENV_VALUE_RULE_ID = "env-value";
+/** Rules whose matches are public by design inside a `NEXT_PUBLIC_` style variable. */
+const PUBLIC_BY_DESIGN_RULE_IDS: ReadonlySet<string> = new Set(["google-api-key", "jwt"]);
+
 const FALLBACK_DESCRIPTOR: SecretRuleDescriptor = {
   categoryKey: "composer.secretCategory.token",
   namePrefix: "SECRET_TOKEN",
@@ -160,7 +166,7 @@ export function formatMaskedSecretPreview(rawValue: string, ruleId: string): str
   if (ruleId === "pem-private-key-block" || ruleId === "pem-private-key-header") {
     return "PEM •••• KEY";
   }
-  if (rawValue.length < 12) {
+  if (ruleId === ENV_VALUE_RULE_ID || rawValue.length < 12) {
     return "••••••••";
   }
   const descriptor = RULE_DESCRIPTORS[ruleId];
@@ -219,6 +225,8 @@ export interface ExtractedComposerSecret {
   readonly ruleId: string;
   readonly categoryKey: WebTranslationKey;
   readonly suggestedName: string;
+  /** Set when another key here already uses the name this one would have had. */
+  readonly wantedName?: string | undefined;
   readonly maskedPreview: string;
   readonly placeholder: string;
   readonly rawValue: string;
@@ -227,6 +235,47 @@ export interface ExtractedComposerSecret {
 export interface SecretIsolationResult {
   readonly redactedText: string;
   readonly extracted: ReadonlyArray<ExtractedComposerSecret>;
+}
+
+interface IsolationSpan {
+  readonly start: number;
+  readonly end: number;
+  readonly ruleId: string;
+  /** A name from the text or the provider, used as it is. Otherwise the rule's prefix and a suffix are used. */
+  readonly name?: string;
+}
+
+/** Joins the shared redaction rules with the paste scanner. On an overlap the longer match wins. */
+function findIsolationSpans(text: string): ReadonlyArray<IsolationSpan> {
+  const scan = scanPastedSecrets(text);
+  const isPublic = (start: number, end: number) =>
+    scan.publicValues.some((value) => start >= value.start && end <= value.end);
+  const ruleSpans = findSecretSpans(text, { ruleIds: COMPOSER_SECRET_RULE_IDS }).filter(
+    (span) =>
+      !(span.ruleId === "bearer-auth" && span.end - span.start < MIN_BEARER_TOKEN_LENGTH) &&
+      !(PUBLIC_BY_DESIGN_RULE_IDS.has(span.ruleId) && isPublic(span.start, span.end)),
+  );
+  const candidates: IsolationSpan[] = ruleSpans.map((span) => {
+    const named = scan.secrets.find((item) => item.start === span.start && item.end === span.end && item.envName);
+    return { start: span.start, end: span.end, ruleId: span.ruleId, ...(named?.envName ? { name: named.envName } : {}) };
+  });
+  for (const item of scan.secrets) {
+    if (candidates.some((span) => span.start === item.start && span.end === item.end)) continue;
+    candidates.push({
+      start: item.start,
+      end: item.end,
+      ruleId: item.kind === "env" ? ENV_VALUE_RULE_ID : item.kind,
+      name: item.suggestedName,
+    });
+  }
+  candidates.sort((a, b) => a.start - b.start || b.end - a.end);
+  const spans: IsolationSpan[] = [];
+  for (const span of candidates) {
+    const last = spans[spans.length - 1];
+    if (!last || span.start >= last.end) spans.push(span);
+    else if (span.end - span.start > last.end - last.start) spans[spans.length - 1] = span;
+  }
+  return spans;
 }
 
 /**
@@ -242,7 +291,7 @@ export function extractIsolatedSecrets(input: {
   const { text, existingNames, existingDraftText } = input;
   if (text.length === 0) return { redactedText: text, extracted: [] };
 
-  const spans = findSecretSpans(text, { ruleIds: COMPOSER_SECRET_RULE_IDS });
+  const spans = findIsolationSpans(text);
   if (spans.length === 0) return { redactedText: text, extracted: [] };
 
   const usedNames = new Set<string>(existingNames ?? []);
@@ -255,11 +304,8 @@ export function extractIsolatedSecrets(input: {
 
   for (const span of spans) {
     const rawValue = text.slice(span.start, span.end);
-    if (span.ruleId === "bearer-auth" && rawValue.length < MIN_BEARER_TOKEN_LENGTH) {
-      continue;
-    }
     const descriptor = RULE_DESCRIPTORS[span.ruleId] ?? FALLBACK_DESCRIPTOR;
-    const baseName = `${descriptor.namePrefix}_${sanitizeSuffixSegment(rawValue, span.ruleId)}`;
+    const baseName = span.name ?? `${descriptor.namePrefix}_${sanitizeSuffixSegment(rawValue, span.ruleId)}`;
     const suggestedName = allocateUniqueSecretName(baseName, usedNames);
     const placeholder = `[secret:${suggestedName}]`;
 
@@ -271,15 +317,13 @@ export function extractIsolatedSecrets(input: {
       ruleId: span.ruleId,
       categoryKey: descriptor.categoryKey,
       suggestedName,
+      ...(suggestedName !== baseName && existingNames?.has(baseName) ? { wantedName: baseName } : {}),
       maskedPreview: formatMaskedSecretPreview(rawValue, span.ruleId),
       placeholder,
       rawValue,
     });
   }
 
-  if (extracted.length === 0) {
-    return { redactedText: text, extracted: [] };
-  }
   parts.push(text.slice(cursor));
   return {
     redactedText: parts.join(""),

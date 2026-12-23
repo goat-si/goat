@@ -199,13 +199,14 @@ describe("ComposerSecretChipStrip & ComposerPromptEditor isolation", () => {
     });
     expect(extraChipId).not.toBe("");
 
-    const insertRawBtn = container.querySelector<HTMLButtonElement>(
-      `[data-secret-insert-raw="${extraChipId}"]`,
-    );
-    expect(insertRawBtn).not.toBeNull();
-    act(() => {
-      insertRawBtn!.click();
-    });
+    // The details popover asks once more before the key becomes plain text.
+    for (const step of ["manage", "paste-as-is", "insert-raw"]) {
+      const button = document.querySelector<HTMLButtonElement>(`[data-secret-${step}="${extraChipId}"]`);
+      expect(button).not.toBeNull();
+      await act(async () => {
+        button!.click();
+      });
+    }
     expect(draftText).toBe(`Extra ${SECRET_A}`);
 
     // Isolate and dismiss -> placeholder removed from draft.
@@ -280,7 +281,7 @@ describe("ComposerSecretChipStrip & ComposerPromptEditor isolation", () => {
     // LargePasteChip was created WITHOUT the raw secret!
     expect(currentPastes).toHaveLength(1);
     expect(currentPastes[0]?.text).not.toContain(SECRET_A);
-    expect(currentPastes[0]?.text).toContain("OPENAI_API_KEY=[secret:API_KEY_ABCD]");
+    expect(currentPastes[0]?.text).toContain("OPENAI_API_KEY=[secret:OPENAI_API_KEY]");
 
     // Dismissing the chip rewrites the LargePasteChip text so no dead [secret:...] placeholder remains.
     const chips = getIsolatedSecretChips("draft:thr_strip_test");
@@ -292,7 +293,7 @@ describe("ComposerSecretChipStrip & ComposerPromptEditor isolation", () => {
     act(() => {
       dismissBtn!.click();
     });
-    expect(currentPastes[0]?.text).not.toContain("[secret:API_KEY_ABCD]");
+    expect(currentPastes[0]?.text).not.toContain("[secret:OPENAI_API_KEY]");
   });
 
   it("batch-vaults multiple secrets inside a single LargePasteChip without dropping rewrites on chip ID changes", async () => {
@@ -391,8 +392,8 @@ describe("ComposerSecretChipStrip & ComposerPromptEditor isolation", () => {
     });
 
     expect(currentPastes).toHaveLength(1);
-    expect(currentPastes[0]?.text).toContain("OPENAI_API_KEY=[secret:API_KEY_ABCD]");
-    expect(currentPastes[0]?.text).toContain("GITHUB_TOKEN=[secret:GITHUB_TOKEN_MNOP]");
+    expect(currentPastes[0]?.text).toContain("OPENAI_API_KEY=[secret:OPENAI_API_KEY]");
+    expect(currentPastes[0]?.text).toContain("GITHUB_TOKEN=[secret:GITHUB_TOKEN]");
 
     const batchButton = container.querySelector<HTMLButtonElement>("[data-secret-batch-vault='true']");
     expect(batchButton).not.toBeNull();
@@ -403,11 +404,11 @@ describe("ComposerSecretChipStrip & ComposerPromptEditor isolation", () => {
 
     await vi.waitFor(() => {
       expect(vaultedCalls).toEqual([
-        { name: "API_KEY_ABCD", value: SECRET_A },
-        { name: "GITHUB_TOKEN_MNOP", value: SECRET_B },
+        { name: "OPENAI_API_KEY", value: SECRET_A },
+        { name: "GITHUB_TOKEN", value: SECRET_B },
       ]);
-      expect(currentPastes[0]?.text).toContain("OPENAI_API_KEY=vault:API_KEY_ABCD");
-      expect(currentPastes[0]?.text).toContain("GITHUB_TOKEN=vault:GITHUB_TOKEN_MNOP");
+      expect(currentPastes[0]?.text).toContain("OPENAI_API_KEY=vault:OPENAI_API_KEY");
+      expect(currentPastes[0]?.text).toContain("GITHUB_TOKEN=vault:GITHUB_TOKEN");
     });
     expect(currentPastes).toHaveLength(1);
     expect(currentPastes[0]?.text).not.toContain("[secret:");

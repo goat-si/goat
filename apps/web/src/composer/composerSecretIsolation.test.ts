@@ -12,6 +12,7 @@ import {
   getIsolatedSecretChips,
   isolateSecretsInScope,
   normalizeComposerSecretScope,
+  renameIsolatedSecret,
   vaultAllIsolatedSecrets,
   vaultIsolatedSecret,
 } from "./composerSecretStore.ts";
@@ -65,8 +66,8 @@ describe("composerSecretIsolation", () => {
     expect(result.redactedText).not.toContain(TEST_GOOGLE_KEY);
     expect(result.redactedText).not.toContain(TEST_AWS_KEY);
     // Preserves space after "Bearer " and surrounding syntax.
-    expect(result.redactedText).toContain("Authorization: Bearer [secret:API_KEY_9876_2]");
-    expect(result.redactedText).toContain("OPENAI_API_KEY=[secret:API_KEY_9876]");
+    expect(result.redactedText).toContain("Authorization: Bearer [secret:API_KEY_9876]");
+    expect(result.redactedText).toContain("OPENAI_API_KEY=[secret:OPENAI_API_KEY]");
   });
 
   it("formats masked previews without exposing interior secret bytes or PEM contents", () => {
@@ -120,7 +121,7 @@ describe("composerSecretIsolation", () => {
     expect(serialized).not.toContain(TEST_OPENAI_KEY);
     expect(serialized).not.toContain(TEST_GH_TOKEN);
 
-    // Vault first chip with already_exists retry -> succeeds on _2 suffix and scrubs RAM.
+    // A taken name is never replaced by a second one: after a lost reply that would save the same key twice.
     const createSpy = vi.fn<SecretsStorePort["createSecret"]>(async (input) => {
       if (input.name === "API_KEY_9876") {
         return { ok: false as const, message: "already exists", code: "already_exists" as const };
@@ -147,9 +148,20 @@ describe("composerSecretIsolation", () => {
         replacements.push([placeholder, replacement]);
       },
     });
-    expect(outcome).toEqual({ ok: true, vaultRef: "vault:API_KEY_9876_2" });
-    expect(createSpy).toHaveBeenCalledTimes(2);
-    expect(replacements).toEqual([["[secret:API_KEY_9876]", "vault:API_KEY_9876_2"]]);
+    expect(outcome).toEqual({ ok: false, errorMessage: "already exists" });
+    expect(createSpy).toHaveBeenCalledTimes(1);
+    expect(replacements).toEqual([]);
+
+    // The person renames it, and the second save forgets the value.
+    expect(renameIsolatedSecret(scope, firstChip!.id, "DEPLOY_KEY").ok).toBe(true);
+    const renamed = await vaultIsolatedSecret(scope, firstChip!.id, store, {
+      description: "Saved from composer",
+      onReplacePlaceholder: (placeholder, replacement) => {
+        replacements.push([placeholder, replacement]);
+      },
+    });
+    expect(renamed).toEqual({ ok: true, vaultRef: "vault:DEPLOY_KEY" });
+    expect(replacements).toEqual([["[secret:DEPLOY_KEY]", "vault:DEPLOY_KEY"]]);
     // Raw value was scrubbed from RAM: consuming it afterwards returns null.
     expect(consumeRawIsolatedSecret(scope, firstChip!.id)).toBeNull();
 

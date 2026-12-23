@@ -40,7 +40,7 @@ import {
   slashCommandItemsForPromptPosition,
 } from "./composerTriggerSearch.ts";
 
-export type ComposerSlashCommandName = "side" | "model" | "fork" | "clear" | "status" | "plan" | "default" | "board";
+export type ComposerSlashCommandName = "side" | "model" | "fork" | "clear" | "status" | "plan" | "default" | "board" | "secret";
 
 export type ComposerSkillCategory =
   | "Skills"
@@ -500,6 +500,7 @@ export function buildSlashCommandItems(input: {
   readonly canFork: boolean;
   readonly canClear?: boolean | undefined;
   readonly boardAvailable?: boolean | undefined;
+  readonly secretAvailable?: boolean | undefined;
   readonly interactionModeEnabled?: boolean | undefined;
 }): ReadonlyArray<ComposerSlashCommandTriggerItem> {
   const all: ComposerSlashCommandTriggerItem[] = [];
@@ -563,6 +564,17 @@ export function buildSlashCommandItems(input: {
     label: "/status",
     description: webT("composer.slashStatus"),
   });
+
+  if (input.secretAvailable) {
+    all.push({
+      id: "slash:secret",
+      kind: "slash-command",
+      category: "Commands",
+      command: "secret",
+      label: "/secret",
+      description: webT("composer.slashSecret"),
+    });
+  }
 
   const q = normalizeTriggerQuery(input.query, SLASH_QUERY_LEADING_PATTERN);
   if (q.length === 0) return all;
@@ -687,6 +699,7 @@ export function buildSlashMenuItems(input: {
   readonly canFork: boolean;
   readonly canClear?: boolean | undefined;
   readonly boardAvailable?: boolean | undefined;
+  readonly secretAvailable?: boolean | undefined;
   readonly interactionModeEnabled?: boolean | undefined;
   readonly showSkillsInSlashMenu: boolean;
   readonly globalSkills: ReadonlyArray<GlobalSkillEntry>;
@@ -712,6 +725,7 @@ export function buildSlashMenuItems(input: {
     canFork: input.canFork,
     canClear: input.canClear,
     boardAvailable: input.boardAvailable,
+    secretAvailable: input.secretAvailable,
     interactionModeEnabled: input.interactionModeEnabled,
   });
 

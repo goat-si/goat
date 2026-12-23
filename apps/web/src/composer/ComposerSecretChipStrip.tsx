@@ -1,30 +1,29 @@
-// Calm Recessed Precision strip showing memory-only isolated secret chips above the composer editor.
-// Supports 1-click single & batch saving into ManagedSecretsVault, intentional unmask, and dismiss.
-// Security invariant: raw secret bytes are never rendered in text or DOM attributes.
+// Calm strip above the composer editor for keys the person pasted: save to the vault, open details, or remove.
+// Security invariant: a value is never rendered here. Only the details popover can show one, for a moment.
 import { useState } from "react";
 import type { HostClient } from "../host/client.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { useWebT } from "../i18n/index.ts";
 import { useLatestRef } from "../lib/useLatest.ts";
+import { fillVisibleSecretCard, useVisibleSecretCard } from "../dock/secretRequestDraftStore.ts";
 import type { SecretsStorePort } from "../settings/secrets/types.ts";
-import {
-  CheckIcon,
-  CircleAlertIcon,
-  EyeIcon,
-  LockIcon,
-  XIcon,
-} from "../components/solar";
+import { threadKeyParts } from "@goat2/client";
+import { CheckIcon, ChevronDownIcon, CircleAlertIcon, LockIcon, XIcon } from "../components/solar";
+import { Button } from "../components/ui/button";
+import { Popover, PopoverTrigger } from "../components/ui/popover";
 import { HintTooltip } from "../HintTooltip.tsx";
+import { ComposerSecretChipPopover } from "./ComposerSecretChipPopover.tsx";
 import {
-  consumeRawIsolatedSecret,
   dismissIsolatedSecret,
+  readIsolatedSecret,
+  SECRET_REFERENCE_RULE_ID,
+  threadKeyForSecretScope,
   useIsolatedSecretChips,
   vaultAllIsolatedSecrets,
   vaultIsolatedSecret,
+  type IsolatedSecretChip,
   type PlaceholderReplacer,
 } from "./composerSecretStore.ts";
-
-const FOCUS_RING = "focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring";
 
 function loadHostSecretsStore(client: HostClient | null): Promise<SecretsStorePort> {
   return import("../settings/secrets/hostAdapter.ts").then(({ createHostSecretsStore }) =>
@@ -49,6 +48,8 @@ export function ComposerSecretChipStrip({
   const t = useWebT();
   const hostClient = useOptionalHostClient();
   const chips = useIsolatedSecretChips(scopeKey);
+  const threadKey = threadKeyForSecretScope(scopeKey);
+  const visibleCard = useVisibleSecretCard(threadKey === null ? null : (threadKeyParts(threadKey)?.threadId ?? threadKey));
   const [batchVaulting, setBatchVaulting] = useState(false);
   const activeScopeRef = useLatestRef(scopeKey);
   const onReplacePlaceholderRef = useLatestRef(onReplacePlaceholder);
@@ -56,62 +57,41 @@ export function ComposerSecretChipStrip({
   if (chips.length === 0) return null;
 
   const pendingChips = chips.filter((chip) => chip.status === "isolated" || chip.status === "error");
+  const savableCount = pendingChips.filter((chip) => chip.ruleId !== SECRET_REFERENCE_RULE_ID).length;
   const anyVaulting = batchVaulting || chips.some((chip) => chip.status === "vaulting");
   const resolveStore = (): Promise<SecretsStorePort> =>
     secretsStoreOverride ? Promise.resolve(secretsStoreOverride) : loadHostSecretsStore(hostClient);
-  const latestReplacePlaceholder: PlaceholderReplacer = (placeholder, replacement) => {
-    onReplacePlaceholderRef.current(placeholder, replacement);
+  const vaultOptions = {
+    description: t("composer.secretVaultDescription"),
+    nameTakenMessage: (name: string) => t("composer.secretVaultNameTaken", { name }),
+    onReplacePlaceholder: (placeholder: string, replacement: string) =>
+      onReplacePlaceholderRef.current(placeholder, replacement),
+    isScopeStillActive: () => activeScopeRef.current === scopeKey,
   };
 
   const handleVaultOne = (chipId: string) => {
     if (disabled) return;
-    void resolveStore().then((store) =>
-      vaultIsolatedSecret(scopeKey, chipId, store, {
-        description: t("composer.secretVaultDescription"),
-        onReplacePlaceholder: latestReplacePlaceholder,
-        isScopeStillActive: () => activeScopeRef.current === scopeKey,
-      }),
-    );
+    void resolveStore().then((store) => vaultIsolatedSecret(scopeKey, chipId, store, vaultOptions));
   };
 
   const handleVaultAll = () => {
-    if (disabled || batchVaulting || pendingChips.length === 0) return;
+    if (disabled || batchVaulting || savableCount === 0) return;
     setBatchVaulting(true);
     void resolveStore()
-      .then((store) =>
-        vaultAllIsolatedSecrets(scopeKey, store, {
-          description: t("composer.secretVaultDescription"),
-          onReplacePlaceholder: latestReplacePlaceholder,
-          isScopeStillActive: () => activeScopeRef.current === scopeKey,
-        }),
-      )
+      .then((store) => vaultAllIsolatedSecrets(scopeKey, store, vaultOptions))
       .finally(() => {
         setBatchVaulting(false);
       });
   };
 
-  const handleInsertRaw = (chipId: string) => {
-    if (disabled) return;
-    const consumed = consumeRawIsolatedSecret(scopeKey, chipId);
-    if (!consumed) return;
-    onReplacePlaceholder(consumed.placeholder, consumed.rawValue);
-  };
-
   const handleDismiss = (chipId: string) => {
     if (disabled) return;
     const dismissed = dismissIsolatedSecret(scopeKey, chipId);
-    if (!dismissed) return;
-    if (!dismissed.wasVaulted) {
-      onReplacePlaceholder(dismissed.placeholder, "");
-    }
+    if (dismissed && !dismissed.wasVaulted) onReplacePlaceholder(dismissed.placeholder, "");
   };
 
   return (
-    <div
-      data-composer-secret-chips="true"
-      data-privacy-mask-ignore="true"
-      className="mb-2 flex flex-col gap-1.5"
-    >
+    <div data-composer-secret-chips="true" data-privacy-mask-ignore="true" className="mb-2 flex flex-col gap-1.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
           <LockIcon className="size-3.5 shrink-0" aria-hidden="true" />
@@ -126,134 +106,160 @@ export function ComposerSecretChipStrip({
               : t("composer.secretAllVaultedNotice")}
           </span>
         </span>
-        {pendingChips.length >= 2 && !disabled ? (
-          <button
+        {savableCount >= 2 && !disabled ? (
+          <Button
             type="button"
+            size="xs"
+            variant="ghost"
             data-secret-batch-vault="true"
             disabled={anyVaulting}
-            className={
-              "inline-flex items-center gap-1 rounded-md border border-border/80 bg-background px-2 py-0.5 text-xs font-medium text-foreground transition-colors hover:bg-muted/80 disabled:opacity-50 " +
-              FOCUS_RING
-            }
             onClick={handleVaultAll}
           >
-            <LockIcon className="size-3 shrink-0" aria-hidden="true" />
-            <span>
-              {batchVaulting
-                ? t("composer.secretSavingToVault")
-                : t("composer.secretSaveAllToVault", { count: pendingChips.length })}
-            </span>
-          </button>
+            {batchVaulting
+              ? t("composer.secretSavingToVault")
+              : t("composer.secretSaveAllToVault", { count: savableCount })}
+          </Button>
         ) : null}
       </div>
 
-      <div
-        className="flex flex-wrap items-center gap-1.5"
-        role="list"
-        aria-label={t("composer.secretStripAria")}
-      >
-        {chips.map((chip) => {
-          const isVaulted = chip.status === "vaulted";
-          const isVaulting = chip.status === "vaulting";
-          const isError = chip.status === "error";
-          const categoryLabel = t(chip.categoryKey);
-          return (
-            <div
-              key={chip.id}
-              role="listitem"
-              data-secret-chip={chip.id}
-              data-secret-status={chip.status}
-              className="inline-flex max-w-full flex-wrap items-center gap-1.5 rounded-md border border-border/80 bg-muted/60 px-2 py-1 text-xs text-foreground"
-            >
-              {isVaulted ? (
-                <CheckIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-              ) : isError ? (
-                <CircleAlertIcon className="size-3.5 shrink-0 text-destructive" aria-hidden="true" />
-              ) : (
-                <LockIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-              )}
-
-              <span data-secret-masked-preview="true" className="font-mono font-medium">
-                {chip.maskedPreview}
-              </span>
-              <span className="text-muted-foreground">{categoryLabel}</span>
-
-              {isVaulted && chip.vaultRef ? (
-                <span
-                  data-secret-vault-ref="true"
-                  className="rounded border border-border/80 bg-background px-1.5 py-0.5 font-mono text-xs text-muted-foreground"
-                >
-                  {chip.vaultRef}
-                </span>
-              ) : null}
-
-              {!isVaulted && !disabled ? (
-                <button
-                  type="button"
-                  data-secret-save-vault={chip.id}
-                  disabled={isVaulting || batchVaulting}
-                  className={
-                    "inline-flex items-center rounded border border-border/80 bg-background px-1.5 py-0.5 text-xs font-medium text-foreground transition-colors hover:bg-muted/80 disabled:opacity-50 " +
-                    FOCUS_RING
+      <div className="flex flex-wrap items-center gap-1.5" role="list" aria-label={t("composer.secretStripAria")}>
+        {chips.map((chip) => (
+          <SecretChip
+            key={chip.id}
+            chip={chip}
+            olderName={chips.find((other) => other.id === chip.duplicateOfId)?.suggestedName ?? null}
+            disabled={disabled}
+            busy={batchVaulting}
+            onReplacePlaceholder={onReplacePlaceholder}
+            onFillCard={
+              visibleCard === null
+                ? null
+                : () => {
+                    const value = readIsolatedSecret(chip.id);
+                    if (value !== undefined) fillVisibleSecretCard(visibleCard, value);
                   }
-                  onClick={() => handleVaultOne(chip.id)}
-                >
-                  {isVaulting
-                    ? t("composer.secretSavingToVault")
-                    : t("composer.secretSaveToVault")}
-                </button>
-              ) : null}
-
-              {!isVaulted && !disabled ? (
-                <HintTooltip label={t("composer.secretInsertRawHint")} describe>
-                  <button
-                    type="button"
-                    data-secret-insert-raw={chip.id}
-                    disabled={isVaulting || batchVaulting}
-                    aria-label={t("composer.secretInsertRawAria", { label: categoryLabel })}
-                    className={
-                      "inline-flex items-center gap-1 rounded px-1 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50 " +
-                      FOCUS_RING
-                    }
-                    onClick={() => handleInsertRaw(chip.id)}
-                  >
-                    <EyeIcon className="size-3 shrink-0" aria-hidden="true" />
-                    <span>{t("composer.secretInsertRaw")}</span>
-                  </button>
-                </HintTooltip>
-              ) : null}
-
-              {!disabled ? (
-                <HintTooltip label={t("composer.secretDismissHint")} describe>
-                  <button
-                    type="button"
-                    data-secret-dismiss={chip.id}
-                    disabled={isVaulting}
-                    aria-label={t("composer.secretDismissAria", { label: categoryLabel })}
-                    className={
-                      "inline-flex size-4 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50 " +
-                      FOCUS_RING
-                    }
-                    onClick={() => handleDismiss(chip.id)}
-                  >
-                    <XIcon className="size-3" aria-hidden="true" />
-                  </button>
-                </HintTooltip>
-              ) : null}
-
-              {isError && chip.errorMessage ? (
-                <span
-                  role="alert"
-                  data-secret-error={chip.id}
-                  className="basis-full text-xs text-destructive"
-                >
-                  {chip.errorMessage}
-                </span>
-              ) : null}
-            </div>
-          );
-        })}
+            }
+            onVault={() => handleVaultOne(chip.id)}
+            onDismiss={() => handleDismiss(chip.id)}
+          />
+        ))}
       </div>
+    </div>
+  );
+}
+
+function SecretChip({
+  chip,
+  olderName,
+  disabled,
+  busy,
+  onReplacePlaceholder,
+  onFillCard,
+  onVault,
+  onDismiss,
+}: {
+  readonly chip: IsolatedSecretChip;
+  readonly olderName: string | null;
+  readonly disabled: boolean;
+  readonly busy: boolean;
+  readonly onReplacePlaceholder: PlaceholderReplacer;
+  readonly onFillCard: (() => void) | null;
+  readonly onVault: () => void;
+  readonly onDismiss: () => void;
+}) {
+  const t = useWebT();
+  const [open, setOpen] = useState(false);
+  const isVaulted = chip.status === "vaulted";
+  const isVaulting = chip.status === "vaulting";
+  const isError = chip.status === "error";
+  const categoryLabel = t(chip.categoryKey);
+  const StatusIcon = isVaulted ? CheckIcon : isError ? CircleAlertIcon : LockIcon;
+  const label = (
+    <>
+      <StatusIcon
+        className={isError ? "size-3.5 shrink-0 text-destructive" : "size-3.5 shrink-0 text-muted-foreground"}
+        aria-hidden="true"
+      />
+      <span className="min-w-0 truncate font-medium">{chip.suggestedName}</span>
+      <span data-secret-masked-preview="true" className="font-mono text-muted-foreground">
+        {chip.maskedPreview}
+      </span>
+    </>
+  );
+  return (
+    <div
+      role="listitem"
+      data-secret-chip={chip.id}
+      data-secret-status={chip.status}
+      className="inline-flex max-w-full flex-wrap items-center gap-1 rounded-md bg-(--surface-code-well) px-1.5 py-0.5 text-xs text-foreground"
+    >
+      {isVaulted || disabled ? (
+        <span className="inline-flex min-w-0 items-center gap-1.5 px-0.5">
+          {label}
+          {isVaulted && chip.vaultRef ? (
+            <span data-secret-vault-ref="true" className="font-mono text-muted-foreground">
+              {chip.vaultRef}
+            </span>
+          ) : null}
+        </span>
+      ) : (
+        <Popover open={open} onOpenChange={setOpen}>
+          <PopoverTrigger
+            data-secret-manage={chip.id}
+            disabled={isVaulting || busy}
+            aria-label={t("composer.secretManageAria", { name: chip.suggestedName, label: categoryLabel })}
+            className="inline-flex min-w-0 cursor-pointer items-center gap-1.5 rounded px-0.5 py-0.5 outline-none hover:bg-accent focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-64"
+          >
+            {label}
+            <ChevronDownIcon className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
+          </PopoverTrigger>
+          {open ? (
+            <ComposerSecretChipPopover
+              key={chip.suggestedName}
+              chip={chip}
+              olderName={olderName}
+              onReplacePlaceholder={onReplacePlaceholder}
+              onFillCard={onFillCard}
+              onClose={() => setOpen(false)}
+            />
+          ) : null}
+        </Popover>
+      )}
+
+      {!isVaulted && !disabled && chip.ruleId !== SECRET_REFERENCE_RULE_ID ? (
+        <Button
+          type="button"
+          size="micro"
+          variant="ghost-muted"
+          data-secret-save-vault={chip.id}
+          disabled={isVaulting || busy}
+          onClick={onVault}
+        >
+          {isVaulting ? t("composer.secretSavingToVault") : t("composer.secretSaveToVault")}
+        </Button>
+      ) : null}
+
+      {!disabled ? (
+        <HintTooltip label={t("composer.secretDismissHint")} describe>
+          <Button
+            type="button"
+            size="icon-tiny"
+            variant="ghost-muted"
+            data-secret-dismiss={chip.id}
+            disabled={isVaulting}
+            aria-label={t("composer.secretDismissAria", { label: chip.suggestedName })}
+            onClick={onDismiss}
+          >
+            <XIcon aria-hidden="true" />
+          </Button>
+        </HintTooltip>
+      ) : null}
+
+      {isError && chip.errorMessage ? (
+        <span role="alert" data-secret-error={chip.id} className="basis-full text-xs text-destructive">
+          {chip.errorMessage}
+        </span>
+      ) : null}
     </div>
   );
 }

@@ -124,9 +124,11 @@ export function readSecretRequestExtras(value: unknown): SecretRequestExtras {
       if (choice && !choices.some((item) => item.id === choice.id)) choices.push(choice);
     }
   }
+  const vaultSkip = VAULT_SKIP_REASONS.find((reason) => reason === source.vaultSkip) ?? null;
   return {
-    vaultChoices: choices,
-    vaultSkip: VAULT_SKIP_REASONS.find((reason) => reason === source.vaultSkip) ?? null,
+    // Without its sandbox the host refuses every saved item, even one the person picks.
+    vaultChoices: vaultSkip === "sandbox_bypass" ? [] : choices,
+    vaultSkip,
     previewImageDataUrl: readPreview(source.previewImageDataUrl),
   };
 }

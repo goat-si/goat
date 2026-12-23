@@ -504,6 +504,7 @@ export function useComposerTriggerSources(
           canFork,
           canClear,
           boardAvailable,
+          secretAvailable: true,
           interactionModeEnabled,
           showSkillsInSlashMenu,
           catalogSkills: effectiveCatalogSkills,

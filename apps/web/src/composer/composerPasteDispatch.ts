@@ -21,6 +21,7 @@ import {
 } from "./composerEditorPerf.ts";
 import { evaluateLargePaste } from "./largePaste.ts";
 import type { SecretIsolationResult } from "./composerSecretIsolation.ts";
+import { mayContainPastedSecret } from "@goat2/client-runtime/secret-paste";
 import { getIsolatedSecretNames, isolateSecretsInScope } from "./composerSecretStore.ts";
 
 export interface ComposerPasteCallbacks {
@@ -39,7 +40,8 @@ type SecretExtractor = (input: {
   readonly existingDraftText?: string | undefined;
 }) => SecretIsolationResult;
 
-// Exact superset of literal prefixes for every rule in COMPOSER_SECRET_RULE_IDS (zero regexes, O(n) scan).
+// Literal prefixes for every rule in COMPOSER_SECRET_RULE_IDS (zero regexes, O(n) scan). mayContainPastedSecret adds
+// the paste scanner's own prefixes and `.env` lines.
 const SECRET_LITERAL_PREFIXES: ReadonlyArray<string> = [
   "-----BEGIN ",
   "sk-",
@@ -76,10 +78,10 @@ const SECRET_LITERAL_PREFIXES: ReadonlyArray<string> = [
 ];
 
 function mightContainHighConfidenceSecret(text: string): boolean {
-  if (text.length < 16) return false;
   for (const prefix of SECRET_LITERAL_PREFIXES) {
     if (text.includes(prefix)) return true;
   }
+  if (mayContainPastedSecret(text)) return true;
   const lower = text.toLowerCase();
   return lower.includes("bearer ") || lower.includes("bearer\t");
 }
@@ -129,11 +131,15 @@ function finalizePlainTextPaste(input: {
     forceDispatch,
   } = input;
 
-  if (isolation.extracted.length > 0) {
-    isolateSecretsInScope(cb.secretScopeKey, isolation.extracted);
-  }
-
-  const effectiveText = isolation.extracted.length > 0 ? isolation.redactedText : sanitizedPlain;
+  let effectiveText = isolation.extracted.length > 0 ? isolation.redactedText : sanitizedPlain;
+  const chips = isolateSecretsInScope(cb.secretScopeKey, isolation.extracted);
+  // A key that is already held keeps its first placeholder, so both places in the message name the same key.
+  isolation.extracted.forEach((item, index) => {
+    const placeholder = chips[index]?.placeholder;
+    if (placeholder && placeholder !== item.placeholder) {
+      effectiveText = effectiveText.split(item.placeholder).join(placeholder);
+    }
+  });
   const finalClassification =
     isolation.extracted.length > 0
       ? evaluateLargePaste({
@@ -289,7 +295,8 @@ export function handleComposerEditorPaste(
           });
         },
         () => {
-          // If chunk loading failed unexpectedly, fail safe: never dump unverified secret candidates raw.
+          // Fail safe: text that could hold a key is not pasted unchecked, and the person is told why nothing appeared.
+          toastManager.add({ type: "error", title: webT("composer.secretCheckFailed") });
         },
       );
       return true;

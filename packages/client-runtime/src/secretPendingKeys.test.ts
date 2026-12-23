@@ -108,4 +108,13 @@ describe("createPendingKeyStore", () => {
     expect(store.list("draft:t9")[0]).toMatchObject({ id: a!.id, scopeKey: "draft:t9" });
     expect(store.take("draft:new", a!.id)).toBeNull();
   });
+
+  it("refuses a key as a name, because the agent reads names", () => {
+    const store = createPendingKeyStore<null>();
+    const pasted = "ghp_" + "a1B2c3D4e5".repeat(4);
+    const [key] = store.add("s", [{ name: "TOKEN", value: "v", maskedPreview: "x", meta: null }]);
+    expect(store.rename("s", key!.id, pasted)).toEqual({ ok: false, reason: "invalid_name" });
+    const [added] = store.add("s", [{ name: pasted, value: "w", maskedPreview: "x", meta: null }]);
+    expect(added!.placeholder).toBe("[secret:SECRET]");
+  });
 });

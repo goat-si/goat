@@ -785,6 +785,7 @@ describe("ComposerTriggerMenu + ComposerPromptEditor (W5-S2 integration)", () =>
       "slash:model",
       "slash:fork",
       "slash:status",
+      "slash:secret",
       "skill:global:goat:review-pr",
       "skill:builtin:goat-discipline",
     ]);
@@ -809,7 +810,7 @@ describe("ComposerTriggerMenu + ComposerPromptEditor (W5-S2 integration)", () =>
     const optionsWhenDisabled = Array.from(
       document.querySelectorAll<HTMLElement>('[data-composer-trigger-menu="true"] [role="option"]'),
     ).map((el) => el.dataset.composerItemId);
-    expect(optionsWhenDisabled).toEqual(["slash:side", "slash:model", "slash:fork", "slash:status"]);
+    expect(optionsWhenDisabled).toEqual(["slash:side", "slash:model", "slash:fork", "slash:status", "slash:secret"]);
     expect(optionsWhenDisabled).not.toContain("slash:plan");
     expect(optionsWhenDisabled).not.toContain("slash:default");
 
@@ -914,6 +915,7 @@ describe("ComposerTriggerMenu + ComposerPromptEditor (W5-S2 integration)", () =>
     expect(optionIds).toEqual([
       "slash:side",
       "slash:status",
+      "slash:secret",
       "skill:global:goat:style-lint",
       "skill:global:goat:deploy-app",
       "skill:builtin:goat-docs",

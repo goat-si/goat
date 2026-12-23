@@ -45,7 +45,8 @@ import {
   usePromptStashStore,
   type PromptStashEntry,
 } from "./promptStashStore.ts";
-import { clearIsolatedSecretsForDraft } from "./composerSecretStore.ts";
+import { dropVaultedSecretsForDraft } from "./composerSecretStore.ts";
+import { noteSentSecrets } from "./composerSecretUi.ts";
 import type { ComposerEditorHandle } from "./ComposerPromptEditor.tsx";
 
 export interface ThreadComposerState {
@@ -390,12 +391,14 @@ export function useThreadComposerState(input: {
     contextRecordsRef.current = nextContextRecords;
     if (nextText === "") {
       clearLiveEditorIfMatching();
-      clearIsolatedSecretsForDraft(historyScopeKey);
+      // Undecided keys stay in memory: the message carried only their names, and the agent may now ask for one.
+      dropVaultedSecretsForDraft(historyScopeKey);
     }
   };
 
   const recordSent = (prompt: string) => {
     recordSentPrompt(historyScopeKey, collapseCapabilityContextForDraft(prompt), owner);
+    void noteSentSecrets(historyScopeKey, prompt).catch(() => undefined);
   };
 
   const navigateHistory = (direction: "backward" | "forward"): boolean => {
@@ -413,7 +416,6 @@ export function useThreadComposerState(input: {
       currentLargePastes: pastesRef.current,
     });
     if (!step) return false;
-    clearIsolatedSecretsForDraft(historyScopeKey);
     setHistoryCursor(step.cursor === null ? null : { scopeKey: historyScopeKey, cursor: step.cursor });
     setDraftWithPastes(step.text, step.largePastes);
     requestAnimationFrame(() => {
@@ -454,7 +456,6 @@ export function useThreadComposerState(input: {
     for (const paste of pastes) {
       releasePasteUpload(paste.id);
     }
-    clearIsolatedSecretsForDraft(historyScopeKey);
     setHistoryCursor(null);
     setDraftWithPastes("", []);
     return true;
@@ -473,7 +474,6 @@ export function useThreadComposerState(input: {
     for (const paste of currentPastes) {
       releasePasteUpload(paste.id);
     }
-    clearIsolatedSecretsForDraft(historyScopeKey);
     setHistoryCursor(null);
     setDraftWithPastes(result.entry.prompt, result.entry.largePastes);
     for (const restoredPaste of result.entry.largePastes) {

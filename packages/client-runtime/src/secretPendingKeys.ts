@@ -4,6 +4,7 @@
  * Values live in one private map. Snapshots, listeners and JSON output carry names and masked previews
  * only, so a value cannot reach a draft, a synced record or the editor's undo history through this store.
  */
+import { isKeyShaped } from "./secretPaste.ts";
 
 export type PendingKeyStatus = "pending" | "saving" | "saved" | "error";
 
@@ -74,7 +75,7 @@ export interface PendingKeyStore<Meta> {
 
 const MAX_NAME_LENGTH = 128;
 
-/** Names go into a `[secret:NAME]` placeholder and may become environment variables. */
+/** Names go into a `[secret:NAME]` placeholder that the agent reads, so a key pasted as the name is refused. */
 export function isValidPendingKeyName(name: string): boolean {
   if (name.length === 0 || name.length > MAX_NAME_LENGTH || name === "." || name === "..") return false;
   for (let index = 0; index < name.length; index += 1) {
@@ -83,7 +84,7 @@ export function isValidPendingKeyName(name: string): boolean {
     const char = name.charAt(index);
     if (char === "]" || char === "[" || char === "/" || char === "\\" || char === "=") return false;
   }
-  return true;
+  return !isKeyShaped(name);
 }
 
 export function pendingKeyPlaceholder(name: string): string {

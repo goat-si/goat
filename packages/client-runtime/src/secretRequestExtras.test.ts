@@ -30,6 +30,15 @@ describe("readSecretRequestExtras", () => {
     ]);
   });
 
+  it("offers no saved item while the host's sandbox is off", () => {
+    const vaultChoices = [{ id: "s1", name: "Deploy" }];
+    expect(readSecretRequestExtras({ vaultChoices, vaultSkip: "sandbox_bypass" })).toMatchObject({
+      vaultChoices: [],
+      vaultSkip: "sandbox_bypass",
+    });
+    expect(readSecretRequestExtras({ vaultChoices, vaultSkip: "account_choice" }).vaultChoices).toHaveLength(1);
+  });
+
   it("limits the number of choices", () => {
     const vaultChoices = Array.from({ length: 50 }, (_, index) => ({ id: "s" + index, name: "n" }));
     expect(readSecretRequestExtras({ vaultChoices }).vaultChoices).toHaveLength(MAX_VAULT_CHOICES);

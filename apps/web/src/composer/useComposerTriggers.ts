@@ -475,6 +475,9 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
         } else if (item.command === "fork") {
           editor?.clearTrigger(current);
           stateRef.current.onForkThread?.();
+        } else if (item.command === "secret") {
+          editor?.clearTrigger(current);
+          editor?.openAddSecret?.();
         } else if (item.command === "board") {
           editor?.clearTrigger(current);
           stateRef.current.onOpenBoard?.();
