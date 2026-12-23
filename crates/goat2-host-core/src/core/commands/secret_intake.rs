@@ -6,13 +6,14 @@
 #![allow(clippy::result_large_err)] // reason: CommandError is the command router's wire error type
 
 use goat2_contracts::{
-    AgentSurfaceErrorCode, MachineRef, RequestOpened, RequestOutcome, SealedSecretEnvelope,
-    SecretIntakeReply, SecretReceipt, SecretReceiptOutcome, SecretRequestAnswer, SecretRouteTrust,
-    SecretRouteTrustKind,
+    AgentSurfaceErrorCode, MachinePath, MachineRef, RequestOpened, RequestOutcome,
+    SealedSecretEnvelope, SecretIntakeOffer, SecretIntakeReply, SecretReceipt,
+    SecretReceiptOutcome, SecretRequestAnswer, SecretRouteTrust,
 };
 use goat2_host_mesh::secret_intake::{
     Ingress, IntakeError, IntakeRequest, SecretIntake, Submission,
 };
+use goat2_host_mesh::secret_route::{self, Viewer};
 use goat2_host_peer::rpc::EnvelopeDevice;
 
 use super::*;
@@ -53,22 +54,78 @@ pub(super) async fn from_connection(
     frame: Command,
 ) -> CommandReply {
     require_request_key(&frame)?;
-    let SealedSender::Phone { id, noise_pub } = sender else {
-        return Err(refusal(
-            AgentSurfaceErrorCode::PermissionDenied,
-            "not_allowed",
-            "only a paired phone can seal an answer",
-        ));
-    };
     let target = goat2_host_peer::thread_commands::thread_command_machine(&frame)
         .map(|(machine, _)| machine.clone())
         .filter(|machine| {
             crate::mcp::remote_dispatch::resolve_target_machine(host, machine).is_some()
         });
-    match target {
-        Some(machine) => forward(host, &machine, &id, &noise_pub, frame).await,
-        None => Box::pin(handle_here(host, Sender::Phone { id, noise_pub }, frame)).await,
+    let viewer = match &sender {
+        SealedSender::LocalWindow => Viewer::LocalWindow,
+        SealedSender::Browser => Viewer::Unknown,
+        SealedSender::WebSession | SealedSender::Phone { .. } => Viewer::OtherDevice,
+    };
+    match (sender, target) {
+        (SealedSender::Phone { id, noise_pub }, None) => {
+            Box::pin(handle_here(host, Sender::Phone { id, noise_pub }, frame)).await
+        }
+        (SealedSender::Phone { id, noise_pub }, Some(machine)) => {
+            let phones = host.inner.mesh.phones().get();
+            match phones.and_then(|phones| phones.sign_pub_for(&id, &noise_pub)) {
+                Some(sign_pub) => forward(host, &machine, id, sign_pub, frame).await,
+                None => without_offer(host, viewer, Some(&machine), &frame).await,
+            }
+        }
+        (_, target) => without_offer(host, viewer, target.as_ref(), &frame).await,
     }
+}
+
+/// The reply to a device without a key. It cannot seal an answer, but it can show how a plain one travels.
+async fn without_offer(
+    host: &Host,
+    viewer: Viewer,
+    target: Option<&MachineRef>,
+    frame: &Command,
+) -> CommandReply {
+    let Command::OpenSecretIntake {
+        thread_id,
+        request_id,
+        ..
+    } = frame
+    else {
+        return Err(intake_error(IntakeError::UnknownDevice));
+    };
+    let me = my_name(host);
+    let trust = match target {
+        None => {
+            pending_request(host, thread_id, request_id)?;
+            secret_route::to_this_host(viewer, &me)
+        }
+        Some(machine) => {
+            let links = host.inner.mesh.pen_links();
+            let (name, path) = links
+                .and_then(|links| links.name_and_path(&machine.node_id))
+                .unwrap_or_else(|| (machine.name.clone(), None));
+            let locked = path == Some(MachinePath::Relay)
+                && secret_route::pen_locked(&host.inner.opts.data_dir).await;
+            secret_route::passed_on(viewer, &me, &name, path.as_ref(), locked)
+        }
+    };
+    Ok(intake_reply(None, trust))
+}
+
+fn intake_reply(offer: Option<SecretIntakeOffer>, route_trust: SecretRouteTrust) -> CommandValue {
+    CommandValue {
+        secret_intake: Some(Box::new(SecretIntakeReply {
+            offer,
+            route_trust,
+            phone_vault_create: None,
+        })),
+        ..CommandValue::default()
+    }
+}
+
+fn my_name(host: &Host) -> String {
+    WsHost::this_machine(host).map_or_else(String::new, |me| me.name)
 }
 
 /// A frame that a linked machine passed on for one of its phones. It is never passed on again.
@@ -86,19 +143,12 @@ pub(crate) async fn from_peer(
 async fn forward(
     host: &Host,
     machine: &MachineRef,
-    id: &str,
-    noise_pub: &str,
+    id: String,
+    sign_pub: String,
     frame: Command,
 ) -> CommandReply {
-    let sign_pub = host
-        .inner
-        .mesh
-        .phones()
-        .get()
-        .and_then(|phones| phones.sign_pub_for(id, noise_pub))
-        .ok_or_else(|| intake_error(IntakeError::UnknownDevice))?;
     let device = Box::new(EnvelopeDevice {
-        id: id.to_owned(),
+        id,
         sign_pub,
         proxied_hop: 0,
     });
@@ -156,6 +206,19 @@ async fn open(
 ) -> CommandReply {
     let opened = pending_request(host, &thread_id, &request_id)?;
     let now_ms = host.secret_now_ms();
+    let me = my_name(host);
+    let trust = match &sender {
+        Sender::Phone { .. } => secret_route::to_this_host(Viewer::OtherDevice, &me),
+        Sender::Peer { node_id, .. } => {
+            let hub = host.inner.mesh.pen_links().and_then(|links| {
+                let members = links.bound_members();
+                let hub = members.into_iter().find(|(node, _, _)| node == node_id);
+                hub.map(|(_, _, name)| name)
+            });
+            secret_route::sealed_through(hub, &me)
+        }
+    };
+    let own_phone = matches!(sender, Sender::Phone { .. });
     let offer = tokio::task::spawn_blocking(move || {
         let secret = opened.secret.as_ref().ok_or(IntakeError::NotOpen)?;
         intake.open(
@@ -173,25 +236,12 @@ async fn open(
         )
     })
     .await
-    .unwrap_or(Err(IntakeError::NotOpen))
-    .map_err(intake_error)?;
-    let target_machine = WsHost::this_machine(host).map_or_else(String::new, |me| me.name);
-    Ok(CommandValue {
-        secret_intake: Some(Box::new(SecretIntakeReply {
-            offer: Some(offer),
-            route_trust: SecretRouteTrust {
-                kind: SecretRouteTrustKind::Unverified,
-                target_machine,
-                pen_lock_required: None,
-                pen_lock_enabled: None,
-                pq_negotiated: None,
-                hub_name: None,
-                file_ttl_seconds: None,
-            },
-            phone_vault_create: None,
-        })),
-        ..CommandValue::default()
-    })
+    .unwrap_or(Err(IntakeError::NotOpen));
+    let offer = match offer {
+        Err(IntakeError::UnknownDevice) if own_phone => None,
+        offer => Some(offer.map_err(intake_error)?),
+    };
+    Ok(intake_reply(offer, trust))
 }
 
 async fn answer(
@@ -202,11 +252,18 @@ async fn answer(
     request_id: RequestId,
     envelope: Box<SealedSecretEnvelope>,
 ) -> CommandReply {
+    // Only connections of people and linked machines come this way.
+    let person = secrets::NotFromRun::check(None)?;
     // Everything that can refuse without the value comes before the burn.
     secrets::ready_for_answer(host, &thread_id)?;
     pending_request(host, &thread_id, &request_id)?;
-    let scope = secret_ledger::secret_scope(host, &thread_id)
-        .map_err(|_| command_error(Reason::ThreadNotFound, "thread not found"))?;
+    let scope = secret_ledger::secret_scope(host, &thread_id).map_err(|error| {
+        refusal(
+            AgentSurfaceErrorCode::Unavailable,
+            "not_available",
+            &error.0,
+        )
+    })?;
     let now_ms = host.secret_now_ms();
     let from_peer = matches!(sender, Sender::Peer { .. });
     let (thread, request) = (thread_id.clone(), request_id.clone());
@@ -231,8 +288,8 @@ async fn answer(
         Ok(value) => match read_answer(&value, from_peer) {
             Err(error) => Err(error),
             Ok(answer) => {
-                secrets::answer_secret_request(host, thread_id.clone(), request_id.clone(), answer)
-                    .await
+                let (thread, request) = (thread_id.clone(), request_id.clone());
+                secrets::answer_secret_request(host, person, thread, request, answer).await
             }
         },
     };
@@ -322,7 +379,7 @@ fn intake_error(error: IntakeError) -> CommandError {
     use AgentSurfaceErrorCode as Code;
     let (code, reason) = match error {
         IntakeError::AlreadyUsed => (Code::Conflict, "already_answered"),
-        IntakeError::LedgerUnavailable | IntakeError::NoIdentity => {
+        IntakeError::LedgerUnavailable | IntakeError::NoIdentity | IntakeError::SourceUnknown => {
             (Code::Unavailable, "not_available")
         }
         IntakeError::BurnUncertain | IntakeError::Unreadable => {

@@ -5,10 +5,9 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use goat2_contracts::{RequestId, SealedSecretEnvelope, SecretIntakeOffer};
 use goat2_host::api::SealedSender;
+use goat2_host::core::commands::{CallerRun, handle_merge_back_for};
 use goat2_host::phones::Phones;
-use goat2_host_mesh::secret_intake::{
-    BurnId, BurnLedger, BurnSource, IntakeKeys, RevokedSource, SecretIntake,
-};
+use goat2_host_mesh::secret_intake::{BurnId, BurnSource, IntakeKeys, RevokedSource, SecretIntake};
 use goat2_pen_proto::identity::PenIdentity;
 use goat2_pen_proto::secret_seal::{self, Expected, Meta, Offer};
 
@@ -63,8 +62,10 @@ async fn asked() -> Asked {
     let listed = mesh.a.host.phones_or_init(|| Arc::new(Phones::load(a_dir)));
     assert!(listed.lists(HUB_PHONE, &text(identity(2).noise_pub())));
 
-    let ledger = BurnLedger::open(mesh.b._dir.path()).unwrap();
-    let intake = Arc::new(SecretIntake::new(Box::new(Keys), ledger));
+    let intake = Arc::new(SecretIntake::open_in(mesh.b._dir.path(), Box::new(Keys)));
+    let now = mesh.b.host.secret_now_ms();
+    intake.compare_phones(Some(&[OWN_PHONE.to_owned()].into()), now);
+    intake.compare_nodes([], now);
     assert!(mesh.b.host.set_secret_intake(intake.clone()));
 
     let (thread, caller) = running_thread_with_caller(&mesh.b).await;
@@ -129,8 +130,14 @@ impl Asked {
     }
 
     async fn offer(&self, from: (&Host, SealedSender, Option<Value>)) -> SecretIntakeOffer {
+        let route = match from.2 {
+            Some(_) => "hub_forwarded_sealed",
+            None => "direct_encrypted",
+        };
         let reply = self.send(from, "open_secret_intake", None).await.unwrap();
-        reply.secret_intake.unwrap().offer.unwrap()
+        let reply = reply.secret_intake.unwrap();
+        assert_eq!(json!(reply.route_trust.kind), route);
+        reply.offer.unwrap()
     }
 
     fn is_open(&self) -> bool {
@@ -336,6 +343,7 @@ async fn an_envelope_that_lost_to_another_answer_leaves_the_request_open() {
     asked
         .intake
         .ledger()
+        .unwrap()
         .check_and_burn(&id, "scope", &other, 1)
         .unwrap();
     let reply = asked
@@ -350,17 +358,22 @@ async fn an_envelope_that_lost_to_another_answer_leaves_the_request_open() {
 async fn only_a_listed_phone_with_a_key_gets_an_offer() {
     let asked = asked().await;
     let (a, b) = (&asked.mesh.a.host, &asked.mesh.b.host);
-    for (host, sender, machine) in [
-        (b, SealedSender::WithoutKey, None),
-        (a, SealedSender::WithoutKey, Some(remote())),
-        (b, phone(HUB_PHONE, 2), None),
-        (b, phone(OWN_PHONE, 2), None),
-        (a, phone(OWN_PHONE, 3), Some(remote())),
+    let through_a = "hub_web_relayed";
+    for (host, sender, machine, route) in [
+        (b, SealedSender::LocalWindow, None, "local"),
+        (b, SealedSender::WebSession, None, "direct_encrypted"),
+        (b, SealedSender::Browser, None, "unverified"),
+        (b, phone(HUB_PHONE, 2), None, "direct_encrypted"),
+        (b, phone(OWN_PHONE, 2), None, "direct_encrypted"),
+        (a, SealedSender::WebSession, Some(remote()), through_a),
+        (a, SealedSender::Browser, Some(remote()), through_a),
+        (a, phone(OWN_PHONE, 3), Some(remote()), through_a),
     ] {
-        let reply = asked
-            .send((host, sender, machine), "open_secret_intake", None)
-            .await;
-        assert_eq!(refused(reply), "not_allowed");
+        let from = || (host, sender.clone(), machine.clone());
+        let reply = asked.send(from(), "open_secret_intake", None).await;
+        let reply = reply.unwrap().secret_intake.unwrap();
+        assert!(reply.offer.is_none(), "{sender:?}");
+        assert_eq!(json!(reply.route_trust.kind), route, "{sender:?}");
     }
     // A has no intake of its own.
     let here = asked
@@ -368,13 +381,101 @@ async fn only_a_listed_phone_with_a_key_gets_an_offer() {
         .await;
     assert_eq!(refused(here), "not_available");
 
-    // The window on this computer comes in through the WebSocket.
+    // With a real envelope, a sender without a key is still refused.
+    let offer = asked.offer(asked.direct()).await;
+    let envelope = seal(&asked, &offer, OWN_PHONE, 3, &save());
+    for (host, machine) in [(b, None), (a, Some(remote()))] {
+        let from = (host, SealedSender::LocalWindow, machine);
+        let reply = asked
+            .send(from, "answer_secret_envelope", Some(&envelope))
+            .await;
+        assert_eq!(refused(reply), "not_allowed");
+    }
+    assert!(asked.is_open());
+
+    // The window of this computer comes in through the WebSocket.
     let mut ws = asked.mesh.connect().await;
     let frame = json!({"type": "open_secret_intake", "reqId": "ui", "clientRequestId": "ui", "threadId": asked.thread,
         "machine": remote(), "requestId": asked.request});
     send(&mut ws, frame).await;
     let reply = command_result(&mut ws, "ui").await;
-    assert_eq!(reply["error"]["reason"], "not_allowed", "{reply}");
+    let trust = &reply["secretIntake"]["routeTrust"];
+    assert_ne!(trust["kind"], through_a, "{reply}");
+    assert!(reply["secretIntake"]["offer"].is_null(), "{reply}");
     drop(ws);
+    asked.mesh.close().await;
+}
+
+/// Every frame about secrets, with the reason an agent run gets. A new frame fails here until it is added.
+const SECRET_FRAMES: [(&str, &str); 7] = [
+    ("answer_secret_envelope", "not_available"),
+    ("answer_secret_request", "not_allowed"),
+    ("create_secret", "not_allowed"),
+    ("list_secrets", "not_allowed"),
+    ("open_secret_intake", "not_available"),
+    ("revoke_secret", "not_allowed"),
+    ("rotate_secret", "not_allowed"),
+];
+
+#[tokio::test]
+async fn an_agent_run_can_use_no_command_about_secrets() {
+    let asked = asked().await;
+    let offer = asked.offer(asked.direct()).await;
+    let envelope = seal(&asked, &offer, OWN_PHONE, 3, &save());
+    for (kind, reason) in SECRET_FRAMES {
+        for machine in [None, Some(remote())] {
+            let mut frame = json!({"type": kind, "reqId": "r", "clientRequestId": "c", "threadId": asked.thread,
+                "requestId": asked.request, "answer": {"type": "save", "secret": SECRET_CANARY}, "envelope": envelope,
+                "id": "sec_1", "name": "TOKEN", "scope": "global", "value": SECRET_CANARY});
+            if let Some(machine) = machine {
+                frame["machine"] = machine;
+            }
+            let run = CallerRun {
+                thread_id: asked.thread.clone(),
+                run_id: goat2_contracts::RunId::new("run_1"),
+                process_generation: 0,
+            };
+            let frame = serde_json::from_value(frame).unwrap();
+            let reply = handle_merge_back_for(&asked.mesh.b.host, frame, Some(run)).await;
+            assert_eq!(refused(reply), reason, "{kind}");
+        }
+    }
+    assert!(asked.is_open());
+    let dir = asked.mesh.b._dir.path();
+    assert!(files_containing(dir, SECRET_CANARY).is_empty());
+
+    let source = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../goat2-contracts/src/subscribe"
+    );
+    let mut in_contracts = BTreeSet::new();
+    for file in std::fs::read_dir(source).unwrap() {
+        let text = std::fs::read_to_string(file.unwrap().path()).unwrap();
+        for line in text.lines() {
+            let Some(name) = line
+                .strip_prefix("            ")
+                .and_then(|l| l.strip_suffix(" {"))
+            else {
+                continue;
+            };
+            let is_name =
+                name.chars().all(char::is_alphanumeric) && name.starts_with(char::is_uppercase);
+            if is_name && (name.contains("Secret") || name.contains("Vault")) {
+                let snake = name.chars().fold(String::new(), |mut out, c| {
+                    if c.is_uppercase() && !out.is_empty() {
+                        out.push('_');
+                    }
+                    out.extend(c.to_lowercase());
+                    out
+                });
+                in_contracts.insert(snake);
+            }
+        }
+    }
+    let listed: BTreeSet<String> = SECRET_FRAMES
+        .iter()
+        .map(|(kind, _)| (*kind).into())
+        .collect();
+    assert_eq!(in_contracts, listed);
     asked.mesh.close().await;
 }

@@ -5,11 +5,14 @@
 //! every open offer.
 
 mod burn;
+mod gate;
 mod keys;
 mod wire;
 
+use std::collections::BTreeSet;
 use std::collections::HashMap;
-use std::sync::{Mutex, MutexGuard};
+use std::path::Path;
+use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use goat2_contracts::{
@@ -21,6 +24,7 @@ use goat2_pen_proto::secret_seal::{
 use zeroize::Zeroizing;
 
 pub use burn::{BurnId, BurnLedger, BurnSource, BurnedRequest, RevokedSource};
+pub use gate::RemoveAnswer;
 pub use keys::{HostKeys, IntakeKeys};
 
 /// Devices that may hold an open offer for one request at the same time.
@@ -42,6 +46,9 @@ pub enum IntakeError {
     /// The request is used, and its answer could not be opened.
     #[error("the answer could not be opened, so this secret request is closed")]
     Unreadable,
+    /// The scope may hold a value from a phone or machine that was revoked.
+    #[error("secrets here wait until this machine has checked who sent them")]
+    SourceUnknown,
     #[error("this machine has no Pen identity")]
     NoIdentity,
     #[error("this device has no registered signing key")]
@@ -123,22 +130,33 @@ type OpenOffers = HashMap<(String, String), HashMap<DeviceSlot, OpenOffer>>;
 
 pub struct SecretIntake {
     keys: Box<dyn IntakeKeys>,
-    burn: BurnLedger,
+    /// None when it did not open: then no sealed answer is taken.
+    burn: Option<BurnLedger>,
+    /// Whether earlier values may exist although the ledger did not open.
+    had_ledger: bool,
+    compared: gate::Compared,
+    remove_answer: OnceLock<RemoveAnswer>,
     /// Held through a whole open, receive or revoke, so that a revoke never falls between a check and its use.
     offers: Mutex<OpenOffers>,
 }
 
 impl SecretIntake {
-    pub fn new(keys: Box<dyn IntakeKeys>, burn: BurnLedger) -> Self {
+    /// Opens the ledger in the data folder. Without one the intake refuses every answer, and still guards the values
+    /// that came in before.
+    pub fn open_in(data_dir: &Path, keys: Box<dyn IntakeKeys>) -> Self {
+        let had_ledger = BurnLedger::existed(data_dir);
         Self {
             keys,
-            burn,
+            burn: BurnLedger::open(data_dir).ok(),
+            had_ledger,
+            compared: gate::Compared::default(),
+            remove_answer: OnceLock::new(),
             offers: Mutex::default(),
         }
     }
 
-    pub fn ledger(&self) -> &BurnLedger {
-        &self.burn
+    pub fn ledger(&self) -> Result<&BurnLedger, IntakeError> {
+        self.burn.as_ref().ok_or(IntakeError::LedgerUnavailable)
     }
 
     /// The offer for this device. Asking again gives the same offer while it is open. Reads the disk.
@@ -154,7 +172,8 @@ impl SecretIntake {
         let host_id = host.node_id();
         let thread_id = request.thread_id.as_str();
         let request_id = request.request_id.as_str();
-        if self.burn.is_burned(request_id, thread_id, &host_id)? {
+        let burn = self.ledger()?;
+        if burn.is_burned(request_id, thread_id, &host_id)? {
             return Err(IntakeError::AlreadyUsed);
         }
         let left = request
@@ -208,6 +227,7 @@ impl SecretIntake {
         ingress: &Ingress<'_>,
         now_ms: i64,
     ) -> Result<Zeroizing<Vec<u8>>, IntakeError> {
+        let burn = self.ledger()?;
         let mut offers = self.lock();
         let (slot, sign_pub) = self.sender(ingress)?;
         let envelope = wire::envelope(submission.envelope)?;
@@ -218,9 +238,7 @@ impl SecretIntake {
         let request_id = submission.request_id.as_str();
         let at = (thread_id.to_owned(), request_id.to_owned());
         let Some(open) = offers.get(&at).and_then(|slots| slots.get(&slot)) else {
-            let used = self
-                .burn
-                .is_burned(request_id, thread_id, &envelope.meta.host_id)?;
+            let used = burn.is_burned(request_id, thread_id, &envelope.meta.host_id)?;
             return Err(if used {
                 IntakeError::AlreadyUsed
             } else {
@@ -236,7 +254,7 @@ impl SecretIntake {
         let verified = secret_seal::verify_envelope(envelope, &sign_pub)?;
 
         let meta = &open.offer.meta;
-        let burned = self.burn.check_and_burn(
+        let burned = burn.check_and_burn(
             &BurnId {
                 request_id,
                 thread_id,
@@ -275,7 +293,15 @@ impl SecretIntake {
             });
         }
         offers.retain(|_, slots| !slots.is_empty());
-        self.burn.revoke(source, now_ms)
+        self.ledger()?.revoke(source, now_ms)
+    }
+
+    fn drop_offers_of_unlisted(&self, listed: &BTreeSet<String>) {
+        let mut offers = self.lock();
+        for slots in offers.values_mut() {
+            slots.retain(|slot, _| slot.node.is_some() || listed.contains(&slot.device));
+        }
+        offers.retain(|_, slots| !slots.is_empty());
     }
 
     fn sender(&self, ingress: &Ingress<'_>) -> Result<(DeviceSlot, [u8; 32]), IntakeError> {
@@ -337,5 +363,7 @@ fn describes(meta: &Meta, request: &IntakeRequest<'_>, host_id: &str) -> bool {
 
 #[cfg(test)]
 mod burn_tests;
+#[cfg(test)]
+mod gate_tests;
 #[cfg(test)]
 mod tests;

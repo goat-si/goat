@@ -107,8 +107,12 @@ pub trait ChannelOAuthCallbackApi: Send + Sync + 'static {
 /// Who sent a sealed secret frame, as the connection authenticated it.
 #[derive(Debug, Clone)]
 pub enum SealedSender {
-    /// A window on this computer or a browser session: it has no device key.
-    WithoutKey,
+    /// The window of this computer. Like the next two it has no device key.
+    LocalWindow,
+    /// A temporary web session, over an encrypted Pen session.
+    WebSession,
+    /// A browser that this host cannot place.
+    Browser,
     Phone {
         id: String,
         noise_pub: String,

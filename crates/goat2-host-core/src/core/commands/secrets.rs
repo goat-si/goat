@@ -2,11 +2,28 @@
 
 use super::*;
 
+/// Proof that no agent run sent the command. The handlers below take it, so that no way in can leave the check out.
+pub(super) struct NotFromRun(());
+
+impl NotFromRun {
+    #[allow(clippy::result_large_err)] // reason: CommandError is the command router's wire error type
+    pub(super) fn check(caller_run: Option<&CallerRun>) -> Result<Self, CommandError> {
+        match caller_run {
+            None => Ok(Self(())),
+            Some(_) => Err(command_error(
+                Reason::NotAllowed,
+                "only a person can use this command",
+            )),
+        }
+    }
+}
+
 /// Delivers a person's answer to a pending `RequestKind::Secret` through the host-owned
 /// `SecretRequests` service (Blocker S6, docs/structure/71 I-3). Never caches in `DedupeCache`, never
 /// logs the answer value, and never quotes the value in `CommandValue` or `CommandError`.
 pub(super) async fn answer_secret_request(
     host: &Host,
+    _: NotFromRun,
     thread_id: ThreadId,
     request_id: goat2_contracts::RequestId,
     answer: goat2_contracts::SecretRequestAnswer,
@@ -103,7 +120,11 @@ where
     .map_err(vault_command_error)
 }
 
-pub(super) async fn handle_managed_secret_command(host: &Host, frame: Command) -> CommandReply {
+pub(super) async fn handle_managed_secret_command(
+    host: &Host,
+    _: NotFromRun,
+    frame: Command,
+) -> CommandReply {
     match frame {
         Command::ListSecrets {
             client_request_id, ..

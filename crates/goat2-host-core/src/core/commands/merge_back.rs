@@ -283,6 +283,10 @@ pub(super) async fn handle_merge_back_pre_lock<'a>(
         ..
     } = frame
     {
+        let person = match secrets::NotFromRun::check(caller_run.as_ref()) {
+            Ok(person) => person,
+            Err(refused) => return Ok(Box::new(Err(refused))),
+        };
         if client_request_id.is_empty() {
             return Ok(Box::new(Err(command_error(
                 Reason::InvalidRequest,
@@ -291,7 +295,7 @@ pub(super) async fn handle_merge_back_pre_lock<'a>(
         }
         return Ok(hand_on(
             rest,
-            box_answer_secret_request(host, thread_id, request_id, answer),
+            box_answer_secret_request(host, person, thread_id, request_id, answer),
         ));
     }
     let Some(key) = frame.client_request_id().map(str::to_owned) else {

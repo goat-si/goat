@@ -595,17 +595,22 @@ async fn start_inner(
     let overflow = mesh_test.then(|| host.overflow_trigger_or_init());
     // This machine's paired phones (R-D phones slice 3b), sent to the node on every registration.
     let phones = host.phones_or_init(|| Arc::new(crate::phones::Phones::load(&data_dir)));
-    // Without its record of used requests this host takes no sealed answers (open has logged why).
-    if let Ok(ledger) = goat2_host_mesh::secret_intake::BurnLedger::open(&data_dir) {
-        let keys = goat2_host_mesh::secret_intake::HostKeys {
+    // Before any run starts (they wait for restart recovery): secrets that came sealed stay blocked until the phone
+    // list and the first Pen snapshot were compared.
+    let intake = Arc::new(goat2_host_mesh::secret_intake::SecretIntake::open_in(
+        &data_dir,
+        Box::new(goat2_host_mesh::secret_intake::HostKeys {
             pen_home: crate::pen_service::pen_node(&data_dir).dir,
             phones: phones.clone(),
-        };
-        host.set_secret_intake(Arc::new(goat2_host_mesh::secret_intake::SecretIntake::new(
-            Box::new(keys),
-            ledger,
-        )));
-    }
+        }),
+    ));
+    host.set_secret_intake(intake.clone());
+    let compare = Arc::downgrade(&intake);
+    phones.on_list_change(Box::new(move |listed| {
+        if let Some(intake) = compare.upgrade() {
+            intake.compare_phones(listed, goat2_host_ports::thread_rules::now_ms());
+        }
+    }));
     // Fresh real hosts form an automatic solo. A failed identity lookup must never
     // make the display fallback "local" a voter.
     let control_machine_id =
@@ -651,6 +656,7 @@ async fn start_inner(
             alerts: host.identity_alerts().clone(),
             current: host.pen_links_slot().clone(),
             phones,
+            secret_intake: Some(intake),
             on_change: Some(Arc::new(move || sched_touch.touch())),
             lan: crate::pen_lan::LIVE.then(|| crate::pen_lan::LanParts {
                 switch: host.lan_switch().clone(),

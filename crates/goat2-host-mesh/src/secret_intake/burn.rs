@@ -2,6 +2,7 @@
 //!
 //! Rows are never deleted: an old row is what refuses a replay after a clock change.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
@@ -10,6 +11,9 @@ use goat2_thread_store::sqlite_space;
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
 
 use super::IntakeError;
+
+/// How long the host keeps a stored answer (goat2-host-secrets SECRET_REF_TTL_MS).
+const VALUE_LIFE_MS: i64 = 24 * 60 * 60 * 1000;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS burned(
@@ -25,12 +29,8 @@ CREATE TABLE IF NOT EXISTS burned(
   revoked_at INTEGER,
   discarded_at INTEGER,
   PRIMARY KEY(request_id, thread_id, target_node_id));
-CREATE INDEX IF NOT EXISTS burned_scope ON burned(scope) WHERE revoked_at IS NOT NULL;
-CREATE TABLE IF NOT EXISTS local_answers(
-  request_id TEXT NOT NULL,
-  thread_id TEXT NOT NULL,
-  answered_at INTEGER NOT NULL,
-  PRIMARY KEY(request_id, thread_id));
+CREATE INDEX IF NOT EXISTS burned_scope ON burned(scope) WHERE discarded_at IS NULL;
+CREATE TABLE IF NOT EXISTS lost(at INTEGER NOT NULL);
 ";
 
 /// The request a sealed answer uses up. The origin is stored but is not part of the key, so
@@ -70,6 +70,9 @@ pub struct BurnedRequest {
 
 pub struct BurnLedger {
     conn: Mutex<Connection>,
+    path: PathBuf,
+    /// The file that was opened. Another one under the same path has another history.
+    file: FileId,
 }
 
 impl BurnLedger {
@@ -77,14 +80,23 @@ impl BurnLedger {
         data_dir.join("mesh").join("secret-burn.sqlite")
     }
 
+    /// Whether this machine ever had a ledger, also when it is gone now.
+    pub fn existed(data_dir: &Path) -> bool {
+        let path = Self::path(data_dir);
+        marker(&path).exists() || path.exists()
+    }
+
     /// Opens or creates the ledger. Any setting that would weaken durability refuses.
     pub fn open(data_dir: &Path) -> Result<Self, IntakeError> {
-        let conn = open_connection(&Self::path(data_dir)).map_err(|error| {
+        let path = Self::path(data_dir);
+        let (conn, file) = open_connection(&path).map_err(|error| {
             tracing::warn!(%error, "the record of used secret requests did not open");
             IntakeError::LedgerUnavailable
         })?;
         Ok(Self {
             conn: Mutex::new(conn),
+            path,
+            file,
         })
     }
 
@@ -137,31 +149,15 @@ impl BurnLedger {
         })
     }
 
-    /// Marks an answer typed on this machine. Written before the value is stored: a stored value
-    /// with neither this mark nor a burn row is treated as one that came from another device.
-    pub fn mark_local(
-        &self,
-        request_id: &str,
-        thread_id: &str,
-        now_ms: i64,
-    ) -> Result<(), IntakeError> {
-        self.write(|tx| {
-            tx.execute(
-                "INSERT INTO local_answers(request_id, thread_id, answered_at)
-                 VALUES(?1, ?2, ?3) ON CONFLICT DO NOTHING",
-                params![request_id, thread_id, now_ms],
-            )
-        })
-        .map(|_| ())
-    }
-
-    pub fn is_local(&self, request_id: &str, thread_id: &str) -> Result<bool, IntakeError> {
+    /// Phones of this machine whose values are not revoked.
+    pub fn phone_sources(&self) -> Result<BTreeSet<String>, IntakeError> {
         self.read(|conn| {
-            conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM local_answers WHERE request_id = ?1 AND thread_id = ?2)",
-                params![request_id, thread_id],
-                |row| row.get(0),
-            )
+            conn.prepare(
+                "SELECT DISTINCT source_device FROM burned
+                 WHERE source_node IS NULL AND revoked_at IS NULL AND discarded_at IS NULL",
+            )?
+            .query_map([], |row| row.get(0))?
+            .collect()
         })
     }
 
@@ -219,13 +215,24 @@ impl BurnLedger {
         .map(|_| ())
     }
 
-    /// Whether the scope still holds a revoked value.
-    pub fn is_blocked(&self, scope: &str) -> Result<bool, IntakeError> {
+    /// Whether the scope may hold a value from a revoked source: one that is marked and not removed, or, while the list
+    /// of its kind of source was not compared, any that has not expired. After an earlier ledger was lost, every scope
+    /// is blocked until the values of that time have expired.
+    pub fn is_blocked(
+        &self,
+        scope: &str,
+        phones_compared: bool,
+        nodes_compared: bool,
+        now_ms: i64,
+    ) -> Result<bool, IntakeError> {
+        // A time in the future also counts as recent: the clock was set back.
+        let recent = now_ms.saturating_sub(VALUE_LIFE_MS);
         self.read(|conn| {
             conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM burned
-                 WHERE scope = ?1 AND revoked_at IS NOT NULL AND discarded_at IS NULL)",
-                params![scope],
+                "SELECT EXISTS(SELECT 1 FROM lost WHERE at > ?4) OR EXISTS(SELECT 1 FROM burned
+                 WHERE scope = ?1 AND discarded_at IS NULL AND (revoked_at IS NOT NULL
+                   OR (burned_at > ?4 AND CASE WHEN source_node IS NULL THEN NOT ?2 ELSE NOT ?3 END)))",
+                params![scope, phones_compared, nodes_compared, recent],
                 |row| row.get(0),
             )
         })
@@ -235,6 +242,7 @@ impl BurnLedger {
         &self,
         work: impl FnOnce(&rusqlite::Transaction<'_>) -> rusqlite::Result<T>,
     ) -> Result<T, IntakeError> {
+        self.require_same_file()?;
         let mut conn = self.lock();
         let done = (|| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -249,7 +257,17 @@ impl BurnLedger {
         &self,
         work: impl FnOnce(&Connection) -> rusqlite::Result<T>,
     ) -> Result<T, IntakeError> {
+        self.require_same_file()?;
         work(&self.lock()).map_err(unavailable)
+    }
+
+    /// SQLite goes on with a file that was deleted or replaced, and nobody would see its rows after a restart.
+    fn require_same_file(&self) -> Result<(), IntakeError> {
+        if file_id(&self.path).is_ok_and(|now| now == self.file) {
+            return Ok(());
+        }
+        tracing::warn!("the record of used secret requests was replaced or deleted");
+        Err(IntakeError::LedgerUnavailable)
     }
 
     /// A panic inside a transaction rolls it back, so the connection stays usable.
@@ -273,7 +291,32 @@ enum OpenError {
     Setting(&'static str),
 }
 
-fn open_connection(path: &Path) -> Result<Connection, OpenError> {
+#[cfg(unix)]
+type FileId = (u64, u64);
+/// Without a stable file number only a missing file is noticed.
+#[cfg(not(unix))]
+type FileId = ();
+
+fn file_id(path: &Path) -> std::io::Result<FileId> {
+    let meta = std::fs::metadata(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Ok((meta.dev(), meta.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        Ok(())
+    }
+}
+
+/// Stays when the ledger is lost, so that a new one knows it is not the first.
+fn marker(ledger: &Path) -> PathBuf {
+    ledger.with_extension("created")
+}
+
+fn open_connection(path: &Path) -> Result<(Connection, FileId), OpenError> {
     let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
         return Err(OpenError::Setting("path"));
     };
@@ -281,6 +324,7 @@ fn open_connection(path: &Path) -> Result<Connection, OpenError> {
     // The data folder may be reached through a link, which NOFOLLOW would refuse. The file itself may not be one.
     let dir = &dir.canonicalize()?;
     let path = &dir.join(name);
+    let lost = !path.exists() && marker(path).exists();
     create_owner_only(path)?;
     let conn = Connection::open_with_flags(
         path,
@@ -306,9 +350,18 @@ fn open_connection(path: &Path) -> Result<Connection, OpenError> {
         set_and_check(&conn, "checkpoint_fullfsync", 1)?;
     }
     conn.execute_batch(SCHEMA)?;
+    if lost {
+        tracing::warn!(
+            "the record of used secret requests was lost; secrets are blocked until the old ones expire"
+        );
+        let now_ms = i64::try_from(std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_millis()))
+            .unwrap_or(i64::MAX);
+        conn.execute("INSERT INTO lost(at) VALUES(?1)", params![now_ms])?;
+    }
+    create_owner_only(&marker(path))?;
     #[cfg(unix)]
     std::fs::File::open(dir)?.sync_all()?;
-    Ok(conn)
+    Ok((conn, file_id(path)?))
 }
 
 fn set_and_check(conn: &Connection, name: &'static str, value: i64) -> Result<(), OpenError> {

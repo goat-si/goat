@@ -41,6 +41,7 @@ pub(super) async fn connection(
     socket: WebSocket,
     app: App,
     mut phone: Option<phone::PhoneSession>,
+    sealed_sender: crate::api::SealedSender,
 ) {
     let conn_id = NEXT_UI_CONN_ID.fetch_add(1, Ordering::Relaxed);
     let conn_alive = Arc::new(AtomicBool::new(true));
@@ -690,7 +691,7 @@ pub(super) async fn connection(
                             let authority = phone.as_ref().map(phone::PhoneSession::authority);
                             let from_phone = phone.is_some();
                             let sealed_sender = matches!(frame, ClientFrame::OpenSecretIntake { .. } | ClientFrame::AnswerSecretEnvelope { .. })
-                                .then(|| phone.as_ref().map_or(crate::api::SealedSender::WithoutKey, phone::PhoneSession::sealed_sender));
+                                .then(|| sealed_sender.clone());
                             tokio::spawn(async move {
                                 let run_cmd = async {
                                     let execute = async {

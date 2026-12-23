@@ -1073,7 +1073,7 @@ impl PhoneSession {
                 id: c.id.clone(),
                 noise_pub: c.noise_pub.clone(),
             },
-            PhoneDeliveryClient::TemporaryWeb(_) => crate::api::SealedSender::WithoutKey,
+            PhoneDeliveryClient::TemporaryWeb(_) => crate::api::SealedSender::WebSession,
         }
     }
 
@@ -1337,10 +1337,12 @@ async fn phone_connection(
         let _ = tokio::time::timeout(Duration::from_secs(1), socket.close()).await;
         return;
     }
+    let sender = session.sealed_sender();
     Box::pin(connection(
         socket,
         phone_app(app.host, app.options, app.inbox_wires),
         Some(session),
+        sender,
     ))
     .await;
 }

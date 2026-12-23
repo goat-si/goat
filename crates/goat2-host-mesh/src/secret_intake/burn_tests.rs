@@ -85,7 +85,7 @@ fn a_ledger_that_cannot_be_written_or_read_refuses() {
         .execute_batch("PRAGMA query_only=OFF; DROP TABLE burned")
         .unwrap();
     assert_eq!(
-        ledger.is_blocked("project:p"),
+        ledger.is_blocked("project:p", true, true, NOW),
         Err(IntakeError::LedgerUnavailable)
     );
     drop(ledger);
@@ -144,13 +144,13 @@ fn a_revoked_value_blocks_its_scope_until_it_is_removed() {
     drop(ledger);
 
     let ledger = BurnLedger::open(dir.path()).unwrap();
-    assert_eq!(ledger.is_blocked("project:p"), Ok(true));
-    assert_eq!(ledger.is_blocked("project:q"), Ok(false));
+    assert_eq!(ledger.is_blocked("project:p", true, true, NOW), Ok(true));
+    assert_eq!(ledger.is_blocked("project:q", true, true, NOW), Ok(false));
     let waiting = ledger.awaiting_removal().unwrap();
     assert_eq!(waiting.len(), 1);
     assert_eq!(waiting[0].request_id, "req_1");
     ledger.mark_discarded("req_1", "thr_1", NOW).unwrap();
-    assert_eq!(ledger.is_blocked("project:p"), Ok(false));
+    assert_eq!(ledger.is_blocked("project:p", true, true, NOW), Ok(false));
     assert_eq!(burn(&ledger, "req_1"), Err(IntakeError::AlreadyUsed));
 }
 
@@ -167,17 +167,7 @@ fn a_revoked_node_blocks_what_it_passed_on() {
         .unwrap();
     assert_eq!(ledger.revoke(RevokedSource::Device("phone_1"), NOW), Ok(0));
     assert_eq!(ledger.revoke(RevokedSource::Node("hub_1"), NOW), Ok(1));
-    assert_eq!(ledger.is_blocked("project:p"), Ok(true));
-}
-
-#[test]
-fn local_answers_are_marked_per_thread() {
-    let dir = tempfile::tempdir().unwrap();
-    let ledger = BurnLedger::open(dir.path()).unwrap();
-    ledger.mark_local("req_1", "thr_1", NOW).unwrap();
-    ledger.mark_local("req_1", "thr_1", NOW).unwrap();
-    assert_eq!(ledger.is_local("req_1", "thr_1"), Ok(true));
-    assert_eq!(ledger.is_local("req_1", "thr_2"), Ok(false));
+    assert_eq!(ledger.is_blocked("project:p", true, true, NOW), Ok(true));
 }
 
 #[cfg(unix)]

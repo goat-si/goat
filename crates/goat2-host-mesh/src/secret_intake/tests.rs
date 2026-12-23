@@ -8,7 +8,7 @@ use goat2_pen_proto::secret_seal::{Expected, seal, verify_offer};
 
 use super::*;
 
-const NOW: i64 = 1_797_900_000_000;
+pub(super) const NOW: i64 = 1_797_900_000_000;
 const ORIGIN: &str = "https://example.com";
 const VALUE: &[u8] = b"canary-7f3a-value";
 
@@ -21,7 +21,7 @@ fn sign_pub(id: &PenIdentity) -> String {
 }
 
 /// Phones "phone_3" and "phone_4" are listed with the keys of those seeds.
-struct Keys;
+pub(super) struct Keys;
 
 impl IntakeKeys for Keys {
     fn host_identity(&self) -> Option<PenIdentity> {
@@ -45,7 +45,7 @@ fn phone(id: &str) -> Ingress<'_> {
 }
 
 fn intake(dir: &Path) -> SecretIntake {
-    SecretIntake::new(Box::new(Keys), BurnLedger::open(dir).unwrap())
+    SecretIntake::open_in(dir, Box::new(Keys))
 }
 
 struct Ids {
@@ -229,7 +229,12 @@ fn a_linked_machine_passes_on_its_phones_answer_once() {
         "not a phone of this machine"
     );
     assert_eq!(host.revoke(RevokedSource::Node("hub"), NOW), Ok(1));
-    assert_eq!(host.ledger().is_blocked("project:p"), Ok(true));
+    assert_eq!(
+        host.ledger()
+            .unwrap()
+            .is_blocked("project:p", true, true, NOW),
+        Ok(true)
+    );
 }
 
 #[test]
@@ -377,11 +382,13 @@ fn a_ledger_that_cannot_be_written_ends_the_offer_without_decrypting() {
             .unwrap_err()
     };
     host.ledger()
+        .unwrap()
         .lock()
         .execute_batch("PRAGMA query_only=ON")
         .unwrap();
     assert_eq!(send(), IntakeError::BurnUncertain);
     host.ledger()
+        .unwrap()
         .lock()
         .execute_batch("PRAGMA query_only=OFF")
         .unwrap();

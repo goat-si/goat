@@ -290,6 +290,8 @@ pub struct MeshParts {
     pub current: Arc<std::sync::Mutex<Option<Arc<crate::pen_links::PenLinks>>>>,
     /// This machine's phones: every registration gets their list (service.clients), R-D phones slice 3b.
     pub phones: Arc<crate::phones::Phones>,
+    /// Blocks the secrets that a revoked machine passed on.
+    pub secret_intake: Option<Arc<goat2_host_mesh::secret_intake::SecretIntake>>,
     /// Optional fleet wake callback (wired to host scheduler touch so `subscribe_fleet` wakes immediately).
     pub on_change: Option<crate::pen_links::ChangeHook>,
     /// Connections on this network (docs/design/pen-lan-off.md); None leaves Pen's listener alone.
@@ -627,6 +629,7 @@ async fn session(
     }
 
     let mut last_snapshot = first.clone();
+    compare_secret_sources(mesh.secret_intake.as_deref(), &last_snapshot);
     sync_peer_access_and_paths(
         &access,
         &last_snapshot,
@@ -796,6 +799,7 @@ async fn session(
                 let newly_reachable =
                     mem_sync::snapshot_has_newly_reachable_member(&last_snapshot, &snapshot);
                 last_snapshot = snapshot;
+                compare_secret_sources(mesh.secret_intake.as_deref(), &last_snapshot);
                 sync_peer_access_and_paths(
                     &access,
                     &last_snapshot,
