@@ -1,5 +1,6 @@
 package si.goat.mobile.core.rpc
 
+import si.goat.mobile.core.ffi.NativeOutboxKind
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.withLock
@@ -563,8 +564,11 @@ internal class LiveGoatCoreClientOutboxSync(
         var targetOutcome: CoreActionResult =
             if (targetEntryId == null) CoreActionResult.Accepted else CoreActionResult.QueuedOffline(targetEntryId, OutboxCopy.messageSaved())
         retireFailedApprovals(attached.environmentId, refusalReasons)
-        // One round takes the oldest entry of each thread. What waited behind a refused answer goes in the next one.
+        // An answer that ran out of tries before gets new ones at once, because what waits behind it cannot go first.
+        notices.keepExhaustedAnswers(bridge, attached.environmentId, clockMs())
+        // One round takes the oldest entry of each thread. What waited behind an answer that is settled goes in the next one.
         do {
+            var hasAnswered = false
             val ready = bridge.takeReadyOutboxEntries(attached.environmentId, gen, clockMs(), 32)
             if (targetEntryId != null && ready.any { it.entryId == targetEntryId }) targetOutcome = CoreActionResult.Accepted
             for (entry in ready) {
@@ -611,6 +615,7 @@ internal class LiveGoatCoreClientOutboxSync(
                     is CoreValueResult.Success -> {
                         bridge.ackOutboxDelivered(entry.clientRequestId, clockMs())
                         triedRequestIds -= entry.clientRequestId
+                        if (entry.kind == NativeOutboxKind.OFFLINE_APPROVAL) hasAnswered = true
                     }
                     is CoreValueResult.Failure -> {
                         val failure = OutboxOutcomes.of(entry.kind, res, wasSent)
@@ -632,7 +637,8 @@ internal class LiveGoatCoreClientOutboxSync(
                     }
                 }
             }
-        } while (retireFailedApprovals(attached.environmentId, refusalReasons))
+            val hasRetired = retireFailedApprovals(attached.environmentId, refusalReasons)
+        } while (hasRetired || hasAnswered)
         answerRetry.arm(attached.environmentId, isWaiting = notices.keepExhaustedAnswers(bridge, attached.environmentId, clockMs())) {
             if (isAttachedSocketCurrent(attached.environmentId, attached.socketId)) dispatchReadyOutbox(attached, null, null)
         }

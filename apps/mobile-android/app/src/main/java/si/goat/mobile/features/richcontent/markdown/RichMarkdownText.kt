@@ -192,7 +192,7 @@ private fun openMarkdownLink(
         if (!openInApp(href)) RichContentWebLinks.openBrowser(context, href)
         return
     }
-    openInAppMarkdownLink(navigator, scope, href, onThreadUnavailable, lookups)
+    openInAppMarkdownLink(navigator, scope, href, lookups, onThreadUnavailable)
 }
 
 /**
@@ -205,9 +205,9 @@ internal fun openInAppMarkdownLink(
     navigator: GoatNavigator,
     scope: RichContentScope?,
     href: String,
-    onThreadUnavailable: (ThreadLinkTarget) -> Unit,
     /** Where a search for a shortened file name runs. Without one the path opens as written. */
     lookups: CoroutineScope? = null,
+    onThreadUnavailable: (ThreadLinkTarget) -> Unit,
 ): Boolean {
     val threadId = parseThreadLinkHref(href)
     if (threadId != null) {

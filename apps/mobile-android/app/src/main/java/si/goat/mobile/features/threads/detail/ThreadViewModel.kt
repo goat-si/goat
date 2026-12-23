@@ -297,7 +297,9 @@ class ThreadViewModel(
     /** The reference joins the chips above the text, and the typed trigger goes. */
     private fun addThreadMention(link: String) {
         replaceActiveTrigger("", trailingSpace = false)
-        updateDraftText(ThreadMentionDraft.of(store.get(threadId).draftText).run { ThreadMentionDraft.compose(body, chips + ThreadMentionDraft.of(link).chips, comments) })
+        val draft = ThreadMentionDraft.of(store.get(threadId).draftText)
+        val next = ThreadMentionDraft.compose(draft.body, draft.chips + ThreadMentionDraft.of(link).chips, draft.comments)
+        updateDraftText(next, cursor = (chrome.value.cursorOffset ?: draft.body.length).coerceAtMost(draft.body.length))
     }
 
     private fun replaceActiveTrigger(replacement: String, trailingSpace: Boolean = false) {
