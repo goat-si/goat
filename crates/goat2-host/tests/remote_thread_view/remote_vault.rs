@@ -325,6 +325,7 @@ async fn an_unused_item_is_gone_when_the_run_ends() {
     assert!(two.b.fake.finish_turn(&two.thread, "done"));
     tokio::time::timeout(Duration::from_secs(10), async {
         while secrets.saved_ref(&two.thread, &request).is_some() {
+            // discipline-allow: test-fixed-sleep polls for the wipe, bounded by the timeout around it
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })

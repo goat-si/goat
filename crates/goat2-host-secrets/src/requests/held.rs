@@ -84,6 +84,12 @@ impl HeldStore {
         }
     }
 
+    /// Ends the time of a value now.
+    #[cfg(test)]
+    pub(super) fn run_out(&self, name: &str) {
+        self.held().get_mut(name).unwrap().until = Instant::now();
+    }
+
     pub(super) fn is_held(&self, name: &str) -> bool {
         self.held().contains_key(name)
     }

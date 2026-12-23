@@ -212,13 +212,13 @@ async fn a_refused_answer_leaves_nothing() {
 }
 
 #[tokio::test]
-async fn the_store_wipes_by_itself_and_never_falls_back_to_disk() {
+async fn a_late_write_fails_and_never_falls_back_to_disk() {
     let dir = tempfile::tempdir().unwrap();
     let below = Arc::new(FileSecretStore::open(dir.path().join("s")).unwrap());
     let store = HeldStore::new(below.clone());
     let thread: ThreadId = "thr_1".into();
 
-    store.hold("secret-request-a", &thread, Duration::from_millis(40));
+    store.hold("secret-request-a", &thread, Duration::from_secs(60));
     store.create("secret-request-a", b"v").unwrap();
     store.answered("secret-request-a", true);
     assert!(
@@ -228,7 +228,7 @@ async fn the_store_wipes_by_itself_and_never_falls_back_to_disk() {
             .is_already_exists()
     );
     assert_eq!(below.get("secret-request-a").unwrap(), None);
-    tokio::time::sleep(Duration::from_millis(60)).await;
+    store.run_out("secret-request-a");
     assert_eq!(store.get("secret-request-a").unwrap(), None);
     assert!(
         !store
