@@ -309,8 +309,26 @@ val crossThreadRequiredUniFfiExports = listOf(
     "func_bot_chat_context_record",
     "func_bot_recipient_context_record",
 )
+// The Inbox of every paired computer (#7169, inbox_requests_ffi).
+val inboxRequiredUniFfiExports = listOf(
+    "constructor_inboxfleethandle_new",
+    "method_inboxfleethandle_answer_target",
+    "method_inboxfleethandle_apply_list",
+    "method_inboxfleethandle_find",
+    "method_inboxfleethandle_remove_computer",
+    "method_inboxfleethandle_rows",
+    "method_inboxfleethandle_set_computers",
+    "func_inbox_action_command",
+    "func_inbox_answer_failure",
+    "func_inbox_available_actions",
+    "func_inbox_match_request",
+    "func_inbox_open_requests",
+    "func_inbox_request_state_new",
+    "func_inbox_request_transition",
+)
 val requiredUniFfiExports = wave20RequiredUniFfiExports + wave21RequiredUniFfiExports + wave22RequiredUniFfiExports +
-    remoteBranchingRequiredUniFfiExports + botFaceRequiredUniFfiExports + crossThreadRequiredUniFfiExports
+    remoteBranchingRequiredUniFfiExports + botFaceRequiredUniFfiExports + crossThreadRequiredUniFfiExports +
+    inboxRequiredUniFfiExports
 val wave20UniFfiSymbolRegex = Regex("""uniffi_goat2_client_ffi_fn_((?:func|method|constructor)_\w+)""")
 fun missingWave20UniFfiExports(file: File?): List<String> {
     if (file == null || !file.isFile) return requiredUniFfiExports

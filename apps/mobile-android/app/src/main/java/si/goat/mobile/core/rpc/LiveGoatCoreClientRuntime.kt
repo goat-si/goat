@@ -272,9 +272,9 @@ internal class LiveGoatCoreClientRuntime(
 
     fun resolveRouteTarget(environmentId: String?): ResolvedRouteTarget? = LiveGoatCoreClientRuntimeRouting.resolveRouteTarget(this, environmentId)
     fun resolveTransportAndMachine(
-        targetEnvironmentId: String?, remoteMachineNodeId: String? = null, remoteMachineName: String? = null, wireRemoteMachineNodeId: String? = null,
+        targetEnvironmentId: String?, remoteMachineNodeId: String? = null, remoteMachineName: String? = null,
     ): Pair<String?, JSONObject?> = LiveGoatCoreClientRuntimeRouting.resolveTransportAndMachine(
-        this, targetEnvironmentId, remoteMachineNodeId, remoteMachineName, wireRemoteMachineNodeId,
+        this, targetEnvironmentId, remoteMachineNodeId, remoteMachineName,
     )
     fun probeConnectedSocketsOnForeground(probeTimeoutMs: Long = DEFAULT_ZOMBIE_PROBE_TIMEOUT_MS) =
         LiveGoatCoreClientRuntimeRouting.probeConnectedSocketsOnForeground(this, probeTimeoutMs)

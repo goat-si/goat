@@ -10,7 +10,7 @@ enum class InboxCountKind { LOADED, NEED_YOU, WITH_AGENTS }
  * Excludes items routed to a parent agent (`routedToAgent == true`) so only person-actionable items count.
  */
 fun inboxActionableBadgeCount(snapshot: InboxQueueSnapshot): Int =
-    InboxFleetFanInDedup.deduplicateQueueItems(snapshot.items).count { !it.routedToAgent }
+    snapshot.items.count { !it.routedToAgent }
 
 fun inboxShowsFilters(queueCount: Int, machineCount: Int) = queueCount > 1 || machineCount > 1
 
@@ -29,12 +29,8 @@ data class InboxQueueState(
     val mode: InboxDisplayMode = InboxDisplayMode.GROUPED,
     val searchQuery: String = "",
 ) {
-    val deduplicatedItems: List<InboxQueueItem> by lazy(LazyThreadSafetyMode.NONE) {
-        InboxFleetFanInDedup.deduplicateQueueItems(items)
-    }
-
-    val showModeSwitch: Boolean get() = deduplicatedItems.isNotEmpty()
-    val filteredItems: List<InboxQueueItem> get() = deduplicatedItems.filter {
+    val showModeSwitch: Boolean get() = items.isNotEmpty()
+    val filteredItems: List<InboxQueueItem> get() = items.filter {
         (selectedMachineId == null || it.machineId == selectedMachineId) &&
             (selectedKind == null || it.kind == selectedKind) &&
             inboxMatchesSearch(it, searchQuery)
@@ -46,12 +42,11 @@ data class InboxQueueState(
     }
 
     val count: Pair<InboxCountKind, Int>? get() {
-        val deduped = deduplicatedItems
-        val waiting = waitingCount ?: deduped.count { !it.routedToAgent }
+        val waiting = waitingCount ?: items.count { !it.routedToAgent }
         return when {
-            isLoading && deduped.isNotEmpty() -> InboxCountKind.LOADED to deduped.size
+            isLoading && items.isNotEmpty() -> InboxCountKind.LOADED to items.size
             waiting > 0 -> InboxCountKind.NEED_YOU to waiting
-            deduped.isNotEmpty() -> InboxCountKind.WITH_AGENTS to deduped.size
+            items.isNotEmpty() -> InboxCountKind.WITH_AGENTS to items.size
             else -> null
         }
     }

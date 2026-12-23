@@ -79,7 +79,7 @@ internal fun decisionNotices(
 ): DecisionNotices {
     val hosts = workspace.hosts.associateBy { it.id }
     fun reachable(environmentId: String) = hosts[environmentId]?.let(::inboxHostIsOffline) != true
-    fun key(environmentId: String, threadId: String) = InboxFleetFanInDedup.canonicalOwnerThreadKey(environmentId, threadId)
+    fun key(environmentId: String, threadId: String) = environmentId to threadId
     fun row(environmentId: String, threadId: String, thread: ThreadSummary?) = DecisionThreadRow(
         environmentId, threadId, thread?.title?.takeIf { it.isNotBlank() } ?: threadId,
         hosts[environmentId]?.name?.takeIf { it.isNotBlank() } ?: thread?.environmentName.orEmpty(),
@@ -93,8 +93,7 @@ internal fun decisionNotices(
 
     val items = queue.items + listOfNotNull(queue.checkingItem)
     val listed = items.flatMapTo(HashSet()) { item ->
-        val threadId = InboxFleetFanInDedup.rawThreadId(item)
-        listOfNotNull(InboxFleetFanInDedup.canonicalOwnerId(item), item.environmentId, item.machineId).map { key(it, threadId) }
+        listOfNotNull(item.environmentId, item.machineId).map { key(it, item.rawThreadId) }
     }
     val older = if (queue.isLoading) emptyList() else threads.entries
         .filter { (id, thread) ->
