@@ -197,6 +197,8 @@ final class BotFaceTests: XCTestCase {
         XCTAssertFalse(PairingGuideFace.looksDown(model))
         model.advancedExpanded = true
         XCTAssertTrue(PairingGuideFace.looksDown(model), "It looks at the field for a link")
+        model.penView = .paired(machineNodeId: nil)
+        XCTAssertFalse(PairingGuideFace.looksDown(model), "It looks at the person when it worked")
     }
 
     func testTheGuideLeavesTheWaysToPairOnTheScreen() {

@@ -86,6 +86,16 @@ final class BotFaceFactsTests: XCTestCase {
         ]
     }
 
+    func testAnOldCardFromAHubDoesNotKeepABotWorking() throws {
+        let client = connected([session, worker("a", "idle", answered: true)])
+        var old = worker("a", "running")
+        old["machine"] = ["nodeId": env, "name": "Studio"]
+        _ = client.frames.upsertCards([old], environmentID: "env-hub", machineNameLookup: { _ in "Hub" })
+        let work = try bot(client).faceFacts?.work
+        XCTAssertEqual(work?.isActive, false)
+        XCTAssertEqual(work?.ended?.didFail, false)
+    }
+
     func testABotsFaceKnowsItsConversationAndItsWorkers() throws {
         let client = connected([session])
         XCTAssertEqual(try bot(client).faceFacts?.conversation?.status, "completed")

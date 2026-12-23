@@ -57,6 +57,7 @@ struct PairingGuideFace: View {
 
     /// The camera, the code to compare and the field for a link are below the face.
     static func looksDown(_ viewModel: PairingViewModel) -> Bool {
+        if isPaired(viewModel) { return false }
         if case .code = viewModel.penView { return true }
         return viewModel.isCameraActive || viewModel.advancedExpanded && !viewModel.penPairingActive
     }

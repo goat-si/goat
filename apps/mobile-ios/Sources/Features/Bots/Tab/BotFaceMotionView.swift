@@ -42,6 +42,7 @@ final class BotFaceMotionUIView: UIView {
     /// Pictures drawn since the view was made, for tests and measurements.
     private(set) var pictures = 0
     var onShaken: (() -> Void)?
+    private var hasShaken = false
 
     var isAsleep: Bool { face.state == .sleeping }
     var ticks: Int { clock.ticks }
@@ -66,8 +67,10 @@ final class BotFaceMotionUIView: UIView {
     func show(_ next: Face) {
         guard next != face else { return }
         let before = face
-        face = next
         clock.wake {
+            // Not before: the rest that ends here still belongs to the old state.
+            face = next
+            hasShaken = false
             if next.state != before.state { engine.setState(state: next.state.shared) }
             if next.size != before.size { engine.setSize(sizePx: next.size) }
         }
@@ -110,9 +113,9 @@ final class BotFaceMotionUIView: UIView {
         let step = engine.step(dtMs: milliseconds)
         if let frame = step.frame { draw(frame) }
         // Nothing follows the shake, so the first long rest is its end.
-        if face.state == .failed, step.nextWakeMs > 1000 {
+        if face.state == .failed, !hasShaken, step.nextWakeMs > 1000 {
+            hasShaken = true
             onShaken?()
-            onShaken = nil
         }
         return step.nextWakeMs
     }

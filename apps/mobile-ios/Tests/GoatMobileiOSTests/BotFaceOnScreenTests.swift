@@ -166,6 +166,19 @@ final class BotFaceOnScreenTests: XCTestCase {
         XCTAssertEqual(moving.map(\.bounds.width), [81])
     }
 
+    func testAFaceThatRestsShakesWhenItsBotFails() async throws {
+        let arbiter = BotFaceMotionArbiter(), screen = Screen()
+        screen.request = .init(state: .sleeping, place: .hero)
+        show(Changing(screen: screen, arbiter: arbiter))
+        await waitUntilPolled("it moves") { self.moving.count == 1 }
+        let view = try XCTUnwrap(moving.first)
+        await waitUntilPolled("it sleeps") { view.isWaiting && !view.isTicking }
+        let before = view.pictures
+        screen.request = .init(state: .failed, place: .hero)
+        await waitUntilPolled("it gives the screen up") { arbiter.owner == nil }
+        XCTAssertGreaterThan(view.pictures - before, 10, "It shook its head first")
+    }
+
     // MARK: - Touch
 
     func testATouchStartsAStillFaceAndTheTurnComesBack() async throws {
@@ -205,6 +218,14 @@ final class BotFaceOnScreenTests: XCTestCase {
 private final class Screen {
     var tabActive = true
     var phase = ScenePhase.active
+    var request: BotFaceMotionRequest?
+}
+
+private struct Changing: View {
+    let screen: Screen
+    let arbiter: BotFaceMotionArbiter
+
+    var body: some View { BotDrawnFace(drawing: .goat(), size: 140, seed: "goat", request: screen.request, arbiter: arbiter) }
 }
 
 private struct Stage<Face: View>: View {

@@ -498,15 +498,19 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
     /// The workers of every thread, by computer and thread. Read again only when a card changed.
     private func workersLocked() -> [String: [String: [BotFaceFacts.Conversation]]] {
         if let cached = cachedWorkers, cached.revision == cardsRevision { return cached.byEnvAndRaw }
-        var found: [String: [String: [BotFaceFacts.Conversation]]] = [:]
+        // Two computers can send the same worker, and the one that is away sends an old card.
+        var newest: [String: (card: CardEntry, envs: Set<String>)] = [:]
         for (env, cards) in cardsByEnv {
-            for card in cards.values where !card.metadata.workerOf.isEmpty && !card.summary.isArchived {
-                guard let face = card.metadata.face else { continue }
-                let machine = card.summary.machineID.isEmpty ? env : card.summary.machineID
-                for owner in card.metadata.workerOf {
-                    for key in machine == env ? [env] : [machine, env] { found[key, default: [:]][owner, default: []].append(face) }
-                }
+            for (id, card) in cards where !card.metadata.workerOf.isEmpty {
+                let known = newest[id], machine = card.summary.machineID.isEmpty ? env : card.summary.machineID
+                let best = known.map { Self.shouldPreferCard($0.card, over: card) ? $0.card : card } ?? card
+                newest[id] = (best, (known?.envs ?? []).union([env, machine]))
             }
+        }
+        var found: [String: [String: [BotFaceFacts.Conversation]]] = [:]
+        for (card, envs) in newest.values where !card.summary.isArchived {
+            guard let face = card.metadata.face else { continue }
+            for owner in card.metadata.workerOf { for env in envs { found[env, default: [:]][owner, default: []].append(face) } }
         }
         cachedWorkers = (cardsRevision, found)
         return found
