@@ -89,6 +89,8 @@ fun ComposerAttachmentStrip(
     decodeDispatcher: CoroutineDispatcher = Dispatchers.IO,
     /** Shows the file; null leaves the tiles as they are, for a composer without a file screen. */
     onOpen: ((ComposerAttachment) -> Unit)? = null,
+    /** False while the message is being sent: the remove buttons stay in place and say they are off. */
+    canRemove: Boolean = true,
 ) {
     if (attachments.isEmpty()) return
 
@@ -105,18 +107,21 @@ fun ComposerAttachmentStrip(
                 isComposerImageAttachment(attachment) -> ComposerPhotoAttachmentTile(
                     attachment = attachment,
                     onRemove = { onRemove(attachment.id) },
+                    canRemove = canRemove,
                     onOpen = onOpen?.let { open -> { open(attachment) } },
                     decodeDispatcher = decodeDispatcher,
                 )
                 isComposerVideoAttachment(attachment) -> ComposerVideoAttachmentTile(
                     attachment = attachment,
                     onRemove = { onRemove(attachment.id) },
+                    canRemove = canRemove,
                     onOpen = onOpen?.let { open -> { open(attachment) } },
                     decodeDispatcher = decodeDispatcher,
                 )
                 else -> ComposerFileAttachmentTile(
                     attachment = attachment,
                     onRemove = { onRemove(attachment.id) },
+                    canRemove = canRemove,
                     onOpen = onOpen?.let { open -> { open(attachment) } },
                 )
             }
@@ -128,6 +133,7 @@ fun ComposerAttachmentStrip(
 private fun ComposerVideoAttachmentTile(
     attachment: ComposerAttachment,
     onRemove: () -> Unit,
+    canRemove: Boolean,
     decodeDispatcher: CoroutineDispatcher,
     onOpen: (() -> Unit)?,
 ) {
@@ -247,6 +253,7 @@ private fun ComposerVideoAttachmentTile(
         AttachmentRemoveBadge(
             attachmentName = attachment.name,
             onRemove = onRemove,
+            canRemove = canRemove,
             modifier = Modifier.align(Alignment.TopEnd),
         )
     }
@@ -256,6 +263,7 @@ private fun ComposerVideoAttachmentTile(
 private fun ComposerPhotoAttachmentTile(
     attachment: ComposerAttachment,
     onRemove: () -> Unit,
+    canRemove: Boolean,
     decodeDispatcher: CoroutineDispatcher,
     onOpen: (() -> Unit)?,
 ) {
@@ -323,6 +331,7 @@ private fun ComposerPhotoAttachmentTile(
         AttachmentRemoveBadge(
             attachmentName = attachment.name,
             onRemove = onRemove,
+            canRemove = canRemove,
             modifier = Modifier.align(Alignment.TopEnd),
         )
     }
@@ -332,6 +341,7 @@ private fun ComposerPhotoAttachmentTile(
 private fun ComposerFileAttachmentTile(
     attachment: ComposerAttachment,
     onRemove: () -> Unit,
+    canRemove: Boolean,
     onOpen: (() -> Unit)?,
 ) {
     val colors = GoatTheme.colors
@@ -399,6 +409,7 @@ private fun ComposerFileAttachmentTile(
         AttachmentRemoveBadge(
             attachmentName = attachment.name,
             onRemove = onRemove,
+            canRemove = canRemove,
             modifier = Modifier.align(Alignment.TopEnd),
         )
     }
@@ -416,13 +427,14 @@ private fun Modifier.openable(name: String, onOpen: (() -> Unit)?): Modifier {
 private fun AttachmentRemoveBadge(
     attachmentName: String,
     onRemove: () -> Unit,
+    canRemove: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val removeLabel = stringResource(R.string.a8_composer_remove_attachment_a11y, attachmentName)
     Box(
         modifier = modifier
             .size(36.dp)
-            .clickable(role = Role.Button, onClick = onRemove)
+            .clickable(enabled = canRemove, role = Role.Button, onClick = onRemove)
             .semantics { contentDescription = removeLabel },
         contentAlignment = Alignment.TopEnd,
     ) {

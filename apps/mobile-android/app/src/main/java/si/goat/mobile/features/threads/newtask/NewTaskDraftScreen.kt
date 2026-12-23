@@ -612,6 +612,7 @@ private fun NoModelDraft(
                                 attachments = attachments,
                                 onRemove = { id -> if (!submitting) onRemoveAttachment(id) },
                                 onOpen = onOpenAttachment,
+                                canRemove = !submitting,
                             )
                         }
                     }
