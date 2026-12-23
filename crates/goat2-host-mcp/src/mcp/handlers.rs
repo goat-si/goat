@@ -90,6 +90,33 @@ pub(super) async fn dispatch(
     args: Value,
     e: &Value,
 ) -> SurfaceResult {
+    let result = dispatch_fenced(
+        service,
+        caller,
+        screen_capable,
+        code_mode_exposed,
+        path,
+        args,
+        e,
+    )
+    .await;
+    if e.get("effect").and_then(Value::as_str) == Some("read")
+        && let SurfaceResult::Ok { value, .. } = &result
+    {
+        service.host.note_read_result(caller, value);
+    }
+    result
+}
+
+async fn dispatch_fenced(
+    service: &Service,
+    caller: &api::Caller,
+    screen_capable: bool,
+    code_mode_exposed: bool,
+    path: &str,
+    args: Value,
+    e: &Value,
+) -> SurfaceResult {
     let host = service.host.as_ref();
     if brain_fenced_path(path, e) {
         if let Err(refused) = host.brain_fence(caller, path).await {

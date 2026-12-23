@@ -148,6 +148,18 @@ fn unreadable_marks_count_every_thread_and_unsaved_ones_are_kept() {
 }
 
 #[test]
+fn a_result_that_names_a_marked_thread_is_noticed() {
+    let dir = tempfile::tempdir().unwrap();
+    let svc = ConnectorService::open(dir.path()).unwrap();
+    let listed = json!({"threads": [{"id": "thr-1", "latestAnswerExcerpt": "x"}, {"id": "thr-2"}]});
+    assert!(!svc.names_private_output(&listed, "me"));
+    svc.mark_private_output(["thr-2"]);
+    assert!(svc.names_private_output(&listed, "me"));
+    assert!(!svc.names_private_output(&listed, "thr-2"), "its own id");
+    assert!(!svc.names_private_output(&json!({"text": "see thr-2"}), "me"));
+}
+
+#[test]
 fn links_are_followed_over_any_distance_in_both_directions() {
     let dir = tempfile::tempdir().unwrap();
     let svc = ConnectorService::open(dir.path()).unwrap();

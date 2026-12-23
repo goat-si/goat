@@ -1248,6 +1248,9 @@ pub trait McpHost: Send + Sync + 'static {
     fn call_busy(&self) -> Option<Box<dyn std::any::Any + Send>> {
         None
     }
+    /// Sees what a read tool is about to hand its caller, so a thread that is shown another
+    /// thread's private connector content counts as holding it.
+    fn note_read_result(&self, _caller: &Caller, _value: &serde_json::Value) {}
     /// Whether bot proposal tools are enabled on this host.
     fn bot_proposals_enabled(&self) -> bool {
         false

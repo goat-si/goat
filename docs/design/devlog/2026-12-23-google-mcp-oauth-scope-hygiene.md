@@ -49,15 +49,23 @@ Baseline `e23388f9f1` (2026-12-23). Everything here is from reading that commit 
    server, which also covers connectors the engine holds itself.
 4. **It follows relayed content.** When a run ends, the thread counts as private if any thread linked
    to it over any number of links (parent, launcher, fork source, side chat owner) is marked. It then
-   marks itself and the threads its report goes to. `thread.read`, `thread.wait` and `thread.send` carry the
-   mark between threads of this machine.
+   marks itself and the threads its report goes to. A message or attachment sent from a marked thread
+   marks the thread that gets it. A thread also becomes marked when any GOAT read tool returns a result
+   that names a marked thread (`thread.read`, `status`, `list`, `search`, `wait`, `task.read`, `board.read` and so
+   on), because those results can hold excerpts of its answers.
 5. **Only the assistant answer and the touched file names are left out of the digest.** The person's
    own messages still feed memory, and `memory.remember` stays available for explicit requests.
-6. **Agents are told the same rule** in the `memory.remember` and `memory.edit` guides. The session prompt
-   has 7 bytes left in its budget, so the rule is not repeated there. `bot.notes_change` already saves only
+6. **Agents are told the same rule** in the `memory.remember` description and guide and in the
+   `memory.edit` guide. The session prompt has 7 bytes left in its budget, so the rule is not repeated there. `bot.notes_change` already saves only
    what a person's message asked for.
 7. **Auto review logs a fixed code.** Reasons the host sets itself are logged as they are. Any text
    from the classifier is logged as `classifier_reason`.
+
+**Trade-off, confirmed by the coordinator on 2026-12-23.** The host blocks the automatic path. An agent's
+own `memory.remember` or `memory.edit` call is guided and not blocked, because the host cannot tell whether
+the person asked for it. The plan auditor preferred a person's approval card for those calls in a marked
+thread. That was declined: the mark is permanent, so a bot's one thread would ask for approval at every
+save after a single calendar read. An agent that ignores the guide can still save such content.
 
 The cost of 4 is recall: one Google call in a large tree of linked threads stops answers in the whole
 tree from being extracted. Facts the person states are still extracted.
@@ -70,10 +78,22 @@ Verdict NEAR-PASS, no P0, four P1.
 |---|---|
 | P1-1 links missed side chats, launched threads, merge-backs and more than one hop | Fixed: decision 4 |
 | P1-2 `memory.edit` was missing from the write paths | Fixed as guidance: decision 6 |
-| P1-3 `memory.remember` should need a person's approval card in a marked thread | Not built. The scope ruling names prompt rules as a mechanism, and in a bot's permanent thread every note would need a card. Open question for the owner |
+| P1-3 `memory.remember` should need a person's approval card in a marked thread | Not built, see the trade-off above |
 | P1-4 the instruction line breaks the prompt budget | Fixed: the rule lives in the tool guides |
 | P2 mark before draft lookup, allowlist of methods, mark on item start, file names, unavailable service counts as private | Fixed |
 | P2 engine-held connectors used by native subagents, deleted children, remote relays | Open gaps |
+
+## Diff review (independent, read only, 2026-12-23)
+
+Reviewed `2494bc2d9d`. Verdict NEAR-PASS, no P0, one P1. The reviewer did not count the missing approval card
+as a blocker and confirmed that no file of the other lane is touched.
+
+| Finding | Outcome |
+|---|---|
+| P1 `thread.status`, `thread.list` and `thread.send_attachments` moved content without the mark | Fixed: one check on every read tool's result, and the mark on send moved to the path both sends share |
+| P2 `thread.send` marked any id it was given | Fixed: marked only after the target is found on this machine |
+| P2 the rule was missing from the `memory.remember` description | Fixed |
+| P2 no tests for the relays | Fixed: `content_moved_between_threads_moves_the_mark` runs them through the whole MCP router |
 
 ## Active Branches/SHAs
 
@@ -87,10 +107,9 @@ Pending.
 
 ## Open Gaps
 
-- Owner decision: whether agent calls to `memory.remember` and `memory.edit` in a marked thread need an
-  approval card. Today the host cannot tell if such a call was asked for, so this path is guidance only.
-- Content relayed from a thread on another machine does not carry the mark. Neither does a search
-  result excerpt, nor a child deleted before its parent's run ended.
+- An agent's own memory writes are guided, not blocked (see the trade-off).
+- Content relayed from a thread on another machine does not carry the mark. Neither does a
+  child deleted before its parent's run ended.
 - A native subagent that uses a connector held by the engine itself may report no tool item, so
   nothing marks the thread.
 - Threads that read Google content before this change are marked at their next Google call. Memory

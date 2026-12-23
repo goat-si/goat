@@ -191,6 +191,24 @@ impl ConnectorService {
             })
     }
 
+    /// Whether `value` holds the id of a marked thread other than `except`. Tools name a thread next
+    /// to what they return of it, so a result that names a marked one may repeat its content.
+    pub fn names_private_output(&self, value: &Value, except: &str) -> bool {
+        fn holds(value: &Value, marked: &BTreeSet<String>, except: &str) -> bool {
+            match value {
+                Value::String(text) => text != except && marked.contains(text),
+                Value::Array(items) => items.iter().any(|item| holds(item, marked, except)),
+                Value::Object(fields) => fields.values().any(|item| holds(item, marked, except)),
+                _ => false,
+            }
+        }
+        self.provenance
+            .private_output
+            .with(self.data_dir(), |marks, _| {
+                !marks.threads.is_empty() && holds(value, &marks.threads, except)
+            })
+    }
+
     /// Whether `thread` or any thread linked to it, over any number of links, is marked. `links`
     /// lists the pairs of related threads and is only read when some other thread is marked.
     pub fn has_linked_private_output(

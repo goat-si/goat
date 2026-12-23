@@ -127,6 +127,9 @@ impl McpSurface {
             Ok(c) => c,
             Err(e) => return *e,
         };
+        // The message and its files can hold private connector content. Marked before delivery, so
+        // the target's next answer is already covered.
+        self.carry_private_output(&caller.thread_id, &child.id);
         let outside_client = outside_client_for_caller(caller);
         let verified_reply_to = if let Some(ref peer_id) = args.reply_to {
             let Some(ref client) = outside_client else {

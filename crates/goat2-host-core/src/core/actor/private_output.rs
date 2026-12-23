@@ -21,6 +21,15 @@ impl Host {
             svc.mark_private_output([to.as_str()]);
         }
     }
+
+    /// Marks `reader` when a tool result it is about to get names a thread that is marked.
+    pub fn note_private_output_read(&self, reader: &ThreadId, value: &serde_json::Value) {
+        if let Some(svc) = self.inner.mcp.connectors()
+            && svc.names_private_output(value, reader.as_str())
+        {
+            svc.mark_private_output([reader.as_str()]);
+        }
+    }
 }
 
 impl Actor {

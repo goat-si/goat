@@ -245,6 +245,9 @@ impl McpHost for McpSurface {
     fn call_busy(&self) -> Option<Box<dyn std::any::Any + Send>> {
         Some(Box::new(self.stall_recorder().busy()))
     }
+    fn note_read_result(&self, caller: &Caller, value: &serde_json::Value) {
+        self.note_private_output_read(&caller.thread_id, value);
+    }
     fn bot_proposals_enabled(&self) -> bool {
         self.options().bot_proposals_enabled
     }
@@ -681,9 +684,8 @@ impl McpHost for McpSurface {
     }
 
     async fn thread_send(&self, caller: &Caller, args: ThreadSendArgs) -> SurfaceResult {
-        // Private connector content goes with the message, and comes back with a waited reply.
+        // A waited reply can hold private connector content.
         let target = args.thread_id.clone();
-        self.carry_private_output(&caller.thread_id, &target);
         let sent = self.mcp_thread_send(caller, args).await;
         self.carry_private_output(&target, &caller.thread_id);
         sent

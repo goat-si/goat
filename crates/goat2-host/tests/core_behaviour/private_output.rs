@@ -5,6 +5,7 @@
 use super::*;
 use goat2_contracts::{ItemId, TurnItemBody};
 use goat2_host::engine::{EngineEvent, fake::assistant_item};
+use goat2_host::mcp::circuit_breaker::{CircuitBreakerConfig, McpCircuitBreaker};
 
 const CALENDAR: &str = "mcp__google-calendar__list_events";
 
@@ -66,6 +67,79 @@ async fn follow_up(t: &T, id: &ThreadId, key: &str, text: &str) {
     eventually("idle", || !running(t, id)).await;
     send(t, id, key, text, InputMode::Followup).await;
     eventually("running again", || running(t, id)).await;
+}
+
+/// One `goat_call` by a running thread through the whole MCP router.
+async fn goat_call(t: &T, id: &ThreadId, path: &str, args: serde_json::Value) -> SurfaceResult {
+    let _ = caller(t, id).await;
+    let token = (t.fake.calls().into_iter().rev())
+        .find_map(|c| match c {
+            FakeCall::Start {
+                thread_id,
+                mcp_token,
+                ..
+            } if &thread_id == id => Some(mcp_token),
+            _ => None,
+        })
+        .expect("engine started");
+    let grant = t.host.mcp().grant(&token).expect("token valid");
+    let surface = goat2_host_mcp_dispatch::McpSurface(t.host.clone());
+    let service = goat2_host::mcp::Service::for_test(Arc::new(surface));
+    let breaker = McpCircuitBreaker::new(CircuitBreakerConfig::default()).unwrap();
+    let call = serde_json::json!({"path": path, "args": args});
+    service.call(&breaker, grant, "surface.call", call).await
+}
+
+fn marked(t: &T, id: &ThreadId) -> bool {
+    let connectors = t.host.mcp_state().connectors().expect("connectors open");
+    connectors.has_private_output(id.as_str())
+}
+
+/// Starts an ordinary thread, lets it make one call, ends it, and says whether it is marked.
+async fn marked_by(t: &T, key: &str, path: &str, args: serde_json::Value) -> bool {
+    let id = start_user_thread(t, key, Some("go")).await;
+    eventually("running", || running(t, &id)).await;
+    assert!(!marked(t, &id));
+    let result = goat_call(t, &id, path, args).await;
+    assert!(
+        matches!(result, SurfaceResult::Ok { .. }),
+        "{path}: {result:?}"
+    );
+    let marked = marked(t, &id);
+    t.fake.finish_turn(&id, "ok");
+    eventually("idle", || count(t, &id, "run.finished") == 1).await;
+    marked
+}
+
+#[tokio::test]
+async fn content_moved_between_threads_moves_the_mark() {
+    let t = setup(manual()).await;
+    let list = serde_json::json!({"allProjects": true});
+    assert!(!marked_by(&t, "before", "thread.list", list.clone()).await);
+
+    let source = start_user_thread(&t, "source", Some("go")).await;
+    eventually("source running", || running(&t, &source)).await;
+    use_tool(&t, &source, CALENDAR).await;
+    assert!(marked(&t, &source));
+
+    let named = serde_json::json!({"threadId": source});
+    assert!(marked_by(&t, "status", "thread.status", named.clone()).await);
+    assert!(marked_by(&t, "read", "thread.read", named).await);
+    assert!(marked_by(&t, "list", "thread.list", list).await);
+    let short_wait = serde_json::json!({"threadId": source, "timeoutMs": 50});
+    assert!(marked_by(&t, "wait", "thread.wait", short_wait).await);
+
+    // A message carries it to the thread that gets it, and a refused one marks nothing.
+    let target = start_user_thread(&t, "target", Some("go")).await;
+    eventually("target running", || running(&t, &target)).await;
+    let message = |to: &ThreadId, key: &str| serde_json::json!({"threadId": to, "text": "about the review", "clientRequestId": key});
+    let sent = goat_call(&t, &source, "thread.send", message(&target, "s-1")).await;
+    assert!(matches!(sent, SurfaceResult::Ok { .. }), "{sent:?}");
+    assert!(marked(&t, &target));
+    let unknown = ThreadId::new("thr_unknown");
+    let refused = goat_call(&t, &source, "thread.send", message(&unknown, "s-2")).await;
+    assert!(!matches!(refused, SurfaceResult::Ok { .. }), "{refused:?}");
+    assert!(!marked(&t, &unknown));
 }
 
 #[tokio::test]
