@@ -171,7 +171,6 @@ internal class LiveGoatBotFullService(
     /** The computer takes its bot list along when it goes away, but a message written then still needs the thread. */
     private fun activeRawThreadId(route: BotTargetRoute, profile: LiveBotProfile?): String? =
         currentRawThreadId(route, profile)?.also { lastThread = route.effectiveEnvId to it }
-            ?: lastThread?.takeIf { profile == null && it.first == route.effectiveEnvId }?.second
 
     private fun currentRawThreadId(route: BotTargetRoute, profile: LiveBotProfile?): String? {
         activeChatTabThreadId?.takeIf { it.isNotBlank() }?.let { return LiveGoatBotFullSupport.stripRawThreadId(it) }
@@ -179,6 +178,8 @@ internal class LiveGoatBotFullService(
         val ws = runtime.workspaceFlow.value
         val matchedBot = LiveGoatBotFullSupport.matchWorkspaceBot(ws.bots, botId, route.effectiveEnvId)
         matchedBot?.sessionThreadId?.takeIf { it.isNotBlank() }?.let { return LiveGoatBotFullSupport.stripRawThreadId(it) }
+        // The thread list may name another chat of the bot first, so the one that was open wins.
+        lastThread?.takeIf { profile == null && it.first == route.effectiveEnvId }?.let { return it.second }
         val botKey = resolvedBotId(route, profile)
         return ws.threads.firstOrNull {
             (route.effectiveEnvId == null || it.environmentId == route.effectiveEnvId) && it.botId == botKey

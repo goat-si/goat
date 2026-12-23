@@ -83,6 +83,7 @@ internal fun SettingsGoatBotScreen(
     var backupPickerOpen by remember { mutableStateOf(false) }
 
     val cacheBot = rememberCacheWarmthBot(live, homeId)
+    val knowsBackups = live == null || homeId == null || rememberKnowsBackupModels(live, homeId)
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         if (!supported) {
             item {
@@ -380,8 +381,7 @@ internal fun SettingsGoatBotScreen(
                     }
                 }
                 item {
-                    val backupAllowed = homeConnected && prefs.canEditModel && prefs.backupModelsSupported && !state.isMutating &&
-                        (live == null || homeId == null || live.knowsBackupModels(homeId))
+                    val backupAllowed = homeConnected && prefs.canEditModel && prefs.backupModelsSupported && !state.isMutating && knowsBackups
                     val full = allowedBackups.size >= BOT_BACKUP_MODELS_MAX
                     val openChoices = SettingsGoatBotLogic.availableBackupChoices(prefs)
                     val backupFooter = if (prefs.backupModelsSupported) {

@@ -1,5 +1,9 @@
 package si.goat.mobile.features.settings.bot
 
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.util.WeakHashMap
 import java.util.concurrent.ConcurrentHashMap
 import org.json.JSONArray
@@ -79,6 +83,13 @@ internal fun LiveSettingsSuiteService.knowsBackupModels(envId: String): Boolean 
     if (!runtime.isDirectlyConnected(envId)) return true
     syncLiveBotSettings(envId)
     return live().backups[botCacheKey(envId, resolvedMainBotId(envId))] != null
+}
+
+/** [knowsBackupModels], asked again whenever the computer sends its bots. */
+@Composable
+internal fun rememberKnowsBackupModels(service: LiveSettingsSuiteService, envId: String): Boolean {
+    val machines by service.runtime.frames.botRoster.machines.collectAsStateWithLifecycle()
+    return remember(service, envId, machines) { service.knowsBackupModels(envId) }
 }
 
 /** The computer replaces the whole list, so every entry this phone did not touch goes back as it came. */

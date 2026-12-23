@@ -1096,6 +1096,27 @@ class Beta25BotsConnectorsInboxTest {
     }
 
     @Test
+    fun d2new22_anEditOutlivesALostConnection() = runTest {
+        val live = attachLive()
+        live.emitBot { put("chatTabs", JSONArray().put(JSONObject().put("threadId", "thr-two"))) }
+        live.emitCards(
+            JSONObject().put("id", "thr-two").put("title", "Other").put("kind", "bot").put("botId", "goat").put("status", "idle").put("updatedAt", "2026-12-23T09:00:00Z"),
+            JSONObject().put("id", "thr-main").put("title", "GOAT").put("kind", "bot").put("botId", "goat").put("status", "idle").put("updatedAt", "2026-12-23T07:00:00Z"),
+        )
+        val viewModel = botViewModel(live)
+        live.emitQueued("inp-1", "Later please")
+        settle()
+        viewModel.editFailedMessage("inp-1")
+        viewModel.updateComposer("Later, but carefully")
+        live.disconnect()
+        settle()
+        viewModel.load()
+        settle()
+        assertEquals("thr-main", viewModel.uiState.value.snapshot!!.activeThreadId)
+        assertEquals("Later, but carefully", viewModel.uiState.value.composerText)
+    }
+
+    @Test
     fun d2new22_anEditThatCameTooLateIsNotSentAsASecondMessage() = runTest {
         val live = attachLive()
         live.emitBot()

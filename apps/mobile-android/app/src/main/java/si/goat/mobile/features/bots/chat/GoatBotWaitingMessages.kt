@@ -98,7 +98,7 @@ internal class GoatBotWaitingMessages(
                 writeMutex.withLock {
                     val text = ComposerContextWireCodec.expandCapabilityMentionsForSend(written.trim())
                     val failure = GoatBotQueueCalls.failure(calls.edit(threadId, inputId, text))
-                    // The queue may have changed elsewhere. The page brings its present state, which the next try then names.
+                    // The queue may have changed elsewhere, so the chat is read again.
                     if (failure != null) refresh()
                     update {
                         when {
