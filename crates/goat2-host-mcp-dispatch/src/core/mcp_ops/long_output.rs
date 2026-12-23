@@ -9,20 +9,24 @@ use super::*;
 const OUTPUT_FOLDER: &str = "tool-output";
 
 impl McpSurface {
-    /// Saves a redacted copy for an agent that may read this machine's files: a local thread in
-    /// full access. Any other agent gets no path.
+    /// Whether the thread's agent may read this machine's files: a local thread in full access. Any
+    /// other agent gets no path.
+    pub(super) fn may_read_saved_files(&self, thread: &ThreadId) -> bool {
+        !goat2_contracts::is_remote_app_thread(thread)
+            && self.store().card(thread).is_some_and(|card| {
+                card.engine.runtime_mode == goat2_contracts::RuntimeMode::FullAccess
+                    && !card.execution_fence.is_confined()
+            })
+    }
+
+    /// Saves a redacted copy for an agent that may read this machine's files.
     pub(super) fn mcp_save_long_output(
         &self,
         thread: &ThreadId,
         text: &str,
     ) -> Option<SavedOutput> {
-        if goat2_contracts::is_remote_app_thread(thread) {
-            return None;
-        }
-        let card = self.store().card(thread)?;
-        if card.engine.runtime_mode != goat2_contracts::RuntimeMode::FullAccess
-            || card.execution_fence.is_confined()
-        {
+        // A screen cell can return what a code cell of the thread left in a global.
+        if !self.may_read_saved_files(thread) || self.mcp_state().has_private_cells(thread) {
             return None;
         }
         let folder: String = thread

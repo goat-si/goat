@@ -46,6 +46,7 @@ const SKIP_DIRS: &[&str] = &[
     "repos",
     "runtime-locations",
     "scratch",
+    "secret-files",
     "secrets",
     "speech",
     "ssh-scratch",

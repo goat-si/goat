@@ -186,6 +186,8 @@ extension ThreadFeedScrollTracker {
     /// own offset.
     func isStranded(disclosing: Bool) -> Bool {
         guard let lastState, isOnScreen, !userScrolling, !disclosing else { return false }
+        // Whatever the last point says: SwiftUI keeps views of rows that scrolled away, and it may be one of them.
+        if isBlank { return true }
         return tailPlacement.isStranded(following: endFollow.isFollowing, pastEnd: lastState.pastEnd)
     }
 

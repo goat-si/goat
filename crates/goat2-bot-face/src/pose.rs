@@ -30,7 +30,7 @@ pub(crate) struct FacePose {
 }
 
 pub(crate) fn rest_pose(rig: &Rig, state: FaceState) -> FacePose {
-    let motion = &rig.states[&state];
+    let motion = &rig.states[state as usize];
     let front = FacePose {
         art: state,
         gaze_yaw: 0.0,

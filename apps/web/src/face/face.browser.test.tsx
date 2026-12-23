@@ -157,6 +157,45 @@ it("keeps the page's one moving face on the same bot while running cards log new
 
 
 // PRD part6 appearance: Settings > Appearance "Reduce motion" also stills bot faces, not only the OS setting.
+it("stills an idle face at rest, and a working one only once the window is unfocused too", async () => {
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  const root = document.documentElement;
+  const at = new Date().toISOString();
+  const moving = async (status: string, until: (animations: () => number) => Promise<void>) => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const view = createRoot(host);
+    flushSync(() => view.render(<V1BotFaceForCards face={{ shape: "goat", color: "zinc" }} main seed="rest-bot" size={40} place="rail"
+      card={{ ...base(), status, latestAnswerExcerpt: "", updatedAt: at } as Goat2SidebarCard} workers={[]} waitingCount={0} reading={false} />));
+    await settledEyes(host);
+    try { await until(() => host.getAnimations({ subtree: true }).length); }
+    finally { view.unmount(); host.remove(); root.removeAttribute("data-motion-rest"); }
+  };
+  const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+  try {
+    await moving("idle", async (animations) => {
+      root.setAttribute("data-motion-rest", "true");
+      await vi.waitFor(() => expect(animations()).toBe(0));
+      root.removeAttribute("data-motion-rest");
+      await vi.waitFor(() => expect(animations()).toBeGreaterThan(0));
+    });
+    await moving("running", async (animations) => {
+      root.setAttribute("data-motion-rest", "true");
+      await frame();
+      await frame();
+      expect(animations()).toBeGreaterThan(0);
+      focus.mockReturnValue(false);
+      window.dispatchEvent(new Event("blur"));
+      await vi.waitFor(() => expect(animations()).toBe(0));
+      focus.mockReturnValue(true);
+      window.dispatchEvent(new Event("focus"));
+      await vi.waitFor(() => expect(animations()).toBeGreaterThan(0));
+    });
+  } finally {
+    focus.mockRestore();
+  }
+});
+
 it("stops the moving face when Reduce motion is on in Settings", async () => {
   const at = new Date().toISOString();
   const running = { ...base(), status: "running", updatedAt: at } as Goat2SidebarCard;

@@ -1287,9 +1287,23 @@ pub trait McpHost: Send + Sync + 'static {
     fn data_dir(&self) -> Option<std::path::PathBuf> {
         None
     }
+    /// Keep one tool answer of the thread as the file `name` in its scratch folder, under the thread
+    /// store's write gate, and answer the path. The caller removed secrets from `text` first
+    /// ([McpHost::redact_untrusted_value]). Blocking. None: nothing was kept.
+    fn write_tool_output(
+        &self,
+        _thread: &ThreadId,
+        _name: &str,
+        _text: &str,
+    ) -> Option<std::path::PathBuf> {
+        None
+    }
     /// Redact host vault secrets and live approval values from an untrusted JSON value before
     /// returning it over MCP resource reads (`goat://mcp/events*`, etc.).
     fn redact_untrusted_value(&self, _value: &mut serde_json::Value) {}
+    /// From now until the host stops, a cell of this thread may return memory text or the reply to a
+    /// request sent with a secret: [McpHost::save_long_output] keeps nothing of it.
+    fn mark_private_cells(&self, _thread: &ThreadId) {}
     /// Keeps the whole of a tool output that is too long to show, where this thread's agent can read
     /// it. None when it may not read this machine's files, or nothing was saved.
     fn save_long_output(

@@ -145,6 +145,9 @@ public final class ThreadFloatingControlModel {
     public private(set) var devicePreviewCount = 0
     public private(set) var browserTabCount = 0
     public private(set) var agents: AgentPillSegment?
+    private(set) var roster: ThreadAgentRoster?
+    /// This connection may stop the thread's agents by name.
+    private(set) var canStopAgents = false
     /// The thread's pending background work (RN `pendingBackgroundTasks` on the thread shell).
     public internal(set) var backgroundWork: ThreadBackgroundWork?
     /// RN `statusRequests`, kept per thread above the screen so a remounted screen sees a stop still pending.
@@ -165,7 +168,9 @@ public final class ThreadFloatingControlModel {
         self.devicePollInterval = devicePollInterval
     }
 
-    func receiveAgents(_ roster: ThreadAgentRoster?) {
+    func receiveAgents(_ roster: ThreadAgentRoster?, canStop: Bool? = nil) {
+        self.roster = roster
+        if let canStop { canStopAgents = canStop }
         agents = roster.flatMap { resolveAgentPillSegment(deriveAgentTurnRoster(runs: $0.runs, agents: $0.agents)) }
     }
 
@@ -196,8 +201,10 @@ public final class ThreadFloatingControlModel {
     private func followAgents(environmentID: String, threadID: String, client: any GoatCoreClientProtocol) async {
         do {
             for try await roster in client.subscribeThreadAgents(environmentID: environmentID, threadID: threadID) {
+                // Asked again with each change, since the connection's rights can arrive after it.
+                let canStop = (try? await client.canStopThreadAgents(environmentID: environmentID)) ?? false
                 guard !Task.isCancelled else { return }
-                receiveAgents(roster)
+                receiveAgents(roster, canStop: canStop)
             }
         } catch is CancellationError {
             return
@@ -250,12 +257,6 @@ public final class ThreadFloatingControlModel {
 struct ThreadFloatingControlBand: View {
     let state: FloatingControlState
     let actions: FloatingControlActions
-    /// The background status RN puts in the capsule's leading slot, when it fits.
-    var status: FloatingWorkingStatus? = nil
-    var statusMaxWidth: CGFloat = .infinity
-    var onOpenStatus: () -> Void = {}
-    /// The band's width, which decides whether the background status fits (RN `measuredComposerWidth`).
-    var onWidth: (CGFloat) -> Void = { _ in }
     /// How far an open composer menu lifts the control (RN `floatingControlLift`), a move, not coverage.
     var lift: CGFloat = 0
     /// The capsule's measured height (P18B-06).
@@ -266,7 +267,7 @@ struct ThreadFloatingControlBand: View {
     var body: some View {
         // The feed keeps the coverage only while the capsule shows (RN `floatingCoverageTarget`); the control itself
         // floats over the band, so the scroll-to-end circle alone does not lift the resting floor.
-        let reserves = ThreadFloatingControlLogic.reservesCoverage(state, hasStatus: status != nil)
+        let reserves = ThreadFloatingControlLogic.reservesCoverage(state, hasStatus: false)
         Color.clear
             .allowsHitTesting(false)
             .frame(maxWidth: .infinity)
@@ -278,22 +279,12 @@ struct ThreadFloatingControlBand: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .offset(y: -lift)
             }
-            .onGeometryChange(for: CGFloat.self, of: { $0.size.width }, action: onWidth)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.24), value: state)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.24), value: reserves)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: lift)
     }
 
-    @ViewBuilder
-    private var capsule: some View {
-        if let status {
-            SubagentFloatingCapsuleView(state: state, actions: actions) {
-                ThreadBackgroundStatusLabel(status: status, maxWidth: statusMaxWidth, onOpen: onOpenStatus)
-            }
-        } else {
-            SubagentFloatingCapsuleView(state: state, actions: actions)
-        }
-    }
+    private var capsule: some View { SubagentFloatingCapsuleView(state: state, actions: actions) }
 }
 
 extension ThreadComposerColumn {

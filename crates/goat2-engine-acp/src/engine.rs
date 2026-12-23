@@ -198,6 +198,10 @@ const MAX_READABLE_ATTACHMENTS: usize = 1024;
 pub struct AcpEngineFactory {
     flavor: Arc<dyn AcpFlavor>,
     resolver: Option<AttachmentResolver>,
+    tool_output_sink: Option<goat2_engine_api::output_cap::ToolOutputSink>,
+    /// The host's thread folders, for a session's client file reader to serve its thread's saved tool
+    /// output.
+    threads_dir: Option<PathBuf>,
     timeouts: AcpTimeouts,
     client_version: String,
     /// GOAT's stdio MCP bridge for agents that do not take HTTP MCP (see [crate::mcp]).
@@ -587,7 +591,8 @@ struct Shared {
     attachment_files: Mutex<Vec<PathBuf>>,
     /// Host-resolved read-only skill root directories (e.g. `<dataDir>/builtin-skills`,
     /// `<dataDir>/skills`, user skill roots) served through `fs/read_text_file` without relaxing
-    /// `RuntimePolicy.extra_roots` write confinement.
+    /// `RuntimePolicy.extra_roots` write confinement. The thread's saved tool output is served the
+    /// same way.
     skill_read_roots: Vec<PathBuf>,
     shutdown_tx: Mutex<Option<oneshot::Sender<()>>>,
     /// Bumped when the agent advertises commands or config options (probes wait on it).

@@ -92,6 +92,10 @@ impl Service {
             );
         };
         let path = e["path"].as_str().unwrap_or("");
+        if path == "screen.run" {
+            // The thread's code cells run in the same process and can return its globals.
+            self.private_threads.add(&grant.thread_id);
+        }
         let resolved_caller = if let Some(remote) = crate::auth::active_remote_mcp() {
             let caller = match self.host.caller(&grant).await {
                 Ok(c) => c,

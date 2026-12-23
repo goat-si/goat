@@ -96,6 +96,7 @@ listed (the host still restores the login shell `PATH` and real `HOME`, so only 
 | `reports` | Collect lane reports | a `<remote_reports>` block and its summary |
 | `pr` | Watch PR #4875 checks | PR watch updates |
 | `list` | Forty release checks | one numbered list from 1 to 40 with a paragraph after it |
+| `gallery` | Pairing screens, step by step | four images of the project in one message, for the full-screen viewer (`1 / 4`) |
 | `limit` | Usage limit recovery | a run that failed on a usage limit (`exceeded retry limit, last status: 429 Too Many Requests`) with its open `usage_limit` request, from the host's real Codex engine against a local app-server fixture (`scripts/lib/mobile-e2e/usage-limit-codex.ts`) |
 | `live` | Live turn (with `--live-turn`) | a slow streaming turn while you watch |
 

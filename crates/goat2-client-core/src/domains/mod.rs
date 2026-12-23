@@ -6,6 +6,7 @@
 
 pub mod artifacts;
 pub mod bot_session;
+pub mod connectors;
 pub mod conversation_find;
 pub mod diff_read;
 pub mod files;

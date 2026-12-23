@@ -178,6 +178,8 @@ pub struct FakeHubState {
     fail_boots: std::sync::atomic::AtomicBool,
     /// When set, a boot request answers ok but the device stays stopped (someone stopped it at once).
     boots_leave_stopped: std::sync::atomic::AtomicBool,
+    /// When set, the hub cannot list simulators.
+    fail_simulator_list: std::sync::atomic::AtomicBool,
 }
 
 impl FakeHubState {
@@ -197,7 +199,13 @@ impl FakeHubState {
             reset_on_close: std::sync::atomic::AtomicBool::new(false),
             fail_boots: std::sync::atomic::AtomicBool::new(false),
             boots_leave_stopped: std::sync::atomic::AtomicBool::new(false),
+            fail_simulator_list: std::sync::atomic::AtomicBool::new(false),
         })
+    }
+
+    /// Every later listing answers without simulators, with the hub's simctl failure.
+    pub fn fail_simulator_list(&self, fail: bool) {
+        self.fail_simulator_list.store(fail, Ordering::SeqCst);
     }
 
     /// Every later boot request is refused (a boot that fails).
@@ -447,6 +455,14 @@ async fn hub_list(State(state): State<Arc<FakeHubState>>) -> Json<Value> {
             .map(FakeHubDevice::to_hub_json)
             .collect()
     };
+    if state.fail_simulator_list.load(Ordering::SeqCst) {
+        let message = "[apple-utils] Failed to list devices:";
+        return Json(json!({
+            "simulators": [],
+            "emulators": pick(DevicePlatform::Android),
+            "errors": [{ "message": message }],
+        }));
+    }
     Json(json!({
         "simulators": pick(DevicePlatform::Ios),
         "emulators": pick(DevicePlatform::Android),

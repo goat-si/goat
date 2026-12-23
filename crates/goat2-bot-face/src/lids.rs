@@ -49,7 +49,7 @@ impl Lids {
     /// How many steps into a blink the closing lids are this far open.
     fn closing_steps(&self, open: f64) -> i64 {
         let lid = &self.blink.lid;
-        let shut = self.steps(lid.0.get(1).map_or(0.0, |key| key[0]));
+        let shut = self.steps(lid.keys().nth(1).map_or(0.0, |key| key[0]));
         let still_wider = |step: &i64| lid.at(*step as f64 / self.steps_per_second) > open;
         (0..shut).take_while(still_wider).count() as i64
     }

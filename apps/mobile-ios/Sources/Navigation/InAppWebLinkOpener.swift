@@ -88,7 +88,7 @@ public enum InAppWebLinkOpener {
         for rawURL: String, context: InAppWebLinkContext?, opensInApp: Bool, projects: [PullRequestProjectOption],
         machines: [MachineSummary], canDraw: (GoatRoute) -> Bool
     ) -> InAppWebLinkDestination {
-        guard let url = ThreadGitPullRequestRouting.allowedExternalWebURL(rawURL) else { return .refused }
+        guard let url = ThreadGitPullRequestRouting.allowedExternalWebURL(rawURL), !actsOnTheApp(url) else { return .refused }
         if let host = url.host, isLoopback(host) { return loopback(url, on: context.flatMap { context in machines.first { $0.id == context.environmentID } }) }
         guard opensInApp, let context, let link = ForgeWebLink.parse(rawURL),
               let project = projectID(for: link, context: context, projects: projects) else { return .external(url) }
@@ -106,6 +106,43 @@ public enum InAppWebLinkOpener {
             )
         }
         return canDraw(route) ? .inApp(route) : .external(url)
+    }
+
+    /// A page of GOAT's own sites that connects a computer, signs in, decides a request or confirms a Git action. An agent, or a
+    /// page it quotes, can write any link into a message, and the browser could lead such a page back into the app. An `http`
+    /// address counts too, because the site sends it on to `https`. The same rule as Android's `isWebLinkNeverFromAMessage`.
+    static func actsOnTheApp(_ url: URL) -> Bool {
+        guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false), let host = parts.host?.lowercased(),
+              GoatDeepLink.universalLinkAllowedHosts.contains(host.hasSuffix(".") ? String(host.dropLast()) : host) else { return false }
+        // Read as the app would read it, whatever the address adds around the page.
+        parts.scheme = "https"
+        parts.host = host.hasSuffix(".") ? String(host.dropLast()) : host
+        parts.port = nil
+        parts.user = nil
+        parts.password = nil
+        // A browser takes "." and ".." out of an address, also written as "%2e", before it asks for the page. It counts empty
+        // segments, and "%2f" is no separator to it.
+        var steps: [String] = []
+        for step in parts.percentEncodedPath.split(separator: "/", omittingEmptySubsequences: false).dropFirst() {
+            switch step.lowercased().replacingOccurrences(of: "%2e", with: ".") {
+            case ".": continue
+            case "..": _ = steps.popLast()
+            default: steps.append(String(step))
+            }
+        }
+        // The site may read what is left more freely.
+        let segments = steps.flatMap { ($0.removingPercentEncoding ?? $0).lowercased().split(whereSeparator: { $0 == "/" || $0 == "\\" }).map(String.init) }
+        if segments.contains("..") { return true }
+        parts.path = "/" + segments.joined(separator: "/")
+        if let first = segments.first, ["approve", "web-login", "mesh-join", "connect-onboarding", "oauth", "pair"].contains(first) { return true }
+        if segments.starts(with: ["settings", "auth"]) { return true }
+        // Only the page counts, not what a query or a doubled slash does to the strict parser.
+        guard let page = GoatDeepLink.parse(path: segments.joined(separator: "/")) ?? parts.url.flatMap({ GoatDeepLink.parseUniversalLink($0) }) else { return false }
+        let route: GoatRoute? = switch page {
+        case .route(let route), .detail(let route), .settingsPage(let route): route
+        default: nil
+        }
+        return route.map { [.pair, .connectionsNew, .settingsEnvironmentNew, .gitConfirm, .decisions].contains($0.name) } ?? false
     }
 
     /// A project of the link's own repository on that computer, the one the link came from first. Without one, any project

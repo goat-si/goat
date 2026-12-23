@@ -13,6 +13,8 @@ use crate::rig::{Art, Member, Rig};
 
 pub(crate) struct MemberHead {
     member: &'static Member,
+    /// Distance from the centre in each direction, seen from the front.
+    flat: Vec<f64>,
     around: Vec<[f64; 2]>,
     outline: Outline,
 }
@@ -30,13 +32,16 @@ pub(crate) struct Outline {
 
 impl MemberHead {
     pub(crate) fn new(member: &'static Member) -> Self {
-        let sector = 2.0 * PI / member.outline.len() as f64;
+        let flat: Vec<f64> = member.outline.groups().map(|[far]| far).collect();
+        let count = flat.len();
+        let sector = 2.0 * PI / count as f64;
         Self {
             member,
-            around: directions(member.outline.len()),
+            flat,
+            around: directions(count),
             outline: Outline {
                 centre: member.face.centre,
-                reach: Vec::with_capacity(member.outline.len()),
+                reach: Vec::with_capacity(count),
                 wide: 1.0,
                 high: 1.0,
                 sector,
@@ -46,9 +51,9 @@ impl MemberHead {
     }
 
     pub(crate) fn draw(&mut self, rig: &Rig, out: &mut FaceFrame, art: &Art, pose: &FacePose) {
-        let depth = rig.member.depth;
+        let depth = rig.member_depth;
         let face = &self.member.face;
-        let flat = &self.member.outline;
+        let flat = &self.flat;
         let shown = &mut self.outline;
         let (sin_yaw, cos_yaw) = (pose.head_yaw * RAD).sin_cos();
         let (sin_pitch, cos_pitch) = (pose.head_pitch * RAD).sin_cos();

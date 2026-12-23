@@ -9,18 +9,18 @@ import Foundation
 /// - Like RN (`threadsTerminalsModel.ts:24-28`), only status `exited` and `error` and a program error are exited;
 ///   `.closed` stays in the running class with a "Ready" badge.
 public struct ThreadsTerminalsModel: Sendable {
-    public static let screenTitle = "Terminals"
-    public static let newTerminalTitle = "New terminal"
-    public static let emptyTitle = "No terminals"
-    public static let emptyDetail = "Terminals run on your machines. Pick a machine and a folder to open one."
-    public static let openNewTerminalTitle = "Open new terminal"
-    public static let filterEmptyMessage = "No terminals match this filter."
-    public static let showAllTerminalsTitle = "Show all terminals"
-    public static let fallbackThreadTitle = "Thread"
-    public static let readyBadge = "Ready"
-    public static let runningBadge = "Running"
-    public static let exitedBadge = "Exited"
-    public static let errorBadge = "Error"
+    public static var screenTitle: String { TerminalL10n.string(.listTitle) }
+    public static var newTerminalTitle: String { TerminalL10n.string(.newTitle) }
+    public static var emptyTitle: String { TerminalL10n.string(.listEmpty) }
+    public static var emptyDetail: String { TerminalL10n.string(.listEmptyDetail) }
+    public static var openNewTerminalTitle: String { TerminalL10n.string(.listOpenNew) }
+    public static var filterEmptyMessage: String { TerminalL10n.string(.listNoMatch) }
+    public static var showAllTerminalsTitle: String { TerminalL10n.string(.listShowAll) }
+    public static var fallbackThreadTitle: String { TerminalL10n.string(.listThread) }
+    public static var readyBadge: String { TerminalL10n.string(.statusReady) }
+    public static var runningBadge: String { TerminalL10n.string(.statusRunning) }
+    public static var exitedBadge: String { TerminalL10n.string(.statusExited) }
+    public static var errorBadge: String { TerminalL10n.string(.statusError) }
 
     private static let pathBackslash: Character = "\\"
 
@@ -97,11 +97,11 @@ public struct ThreadsTerminalsModel: Sendable {
     public static func connectedSummary(machineNames: [String]) -> String {
         switch machineNames.count {
         case 0:
-            return "No machines connected"
+            return TerminalL10n.string(.listNoMachines)
         case 1:
-            return "\(machineNames[0]) connected"
+            return String(format: TerminalL10n.string(.listMachine), machineNames[0])
         default:
-            return "\(machineNames.count) machines connected"
+            return String(format: TerminalL10n.string(.listMachines), Int64(machineNames.count))
         }
     }
 
@@ -140,19 +140,19 @@ public struct ThreadsTerminalsModel: Sendable {
     }
 
     public static func rowAccessibilityLabel(headline: String, folder: String) -> String {
-        "\(headline), terminal in \(folder)"
+        String(format: TerminalL10n.string(.listRow), headline, folder)
     }
 
     public static func filterLabel(_ filter: ThreadsTerminalStatusFilter) -> String {
         switch filter {
         case .all:
-            return "All"
+            return TerminalL10n.string(.filterAll)
         case .needsYou:
-            return "Needs you"
+            return TerminalL10n.string(.filterNeedsYou)
         case .running:
-            return "Running"
+            return TerminalL10n.string(.statusRunning)
         case .exited:
-            return "Exited"
+            return TerminalL10n.string(.statusExited)
         }
     }
 

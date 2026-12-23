@@ -31,10 +31,4 @@ final class ThreadPass13Tests: XCTestCase {
         XCTAssertEqual(subagent.childThreadID, "child")
         XCTAssertNil(command.childThreadID)
     }
-
-    /// RN availableWidth = min(measured composer width, CHAT_CONTENT_MAX_WIDTH 760) (ThreadDetailScreen.tsx:899-902).
-    func testTheBackgroundLabelWidthStopsAtTheChatColumnMaximum() {
-        XCTAssertEqual(ThreadFloatingControlLogic.availableWidth(measured: 1_180), 760)
-        XCTAssertEqual(ThreadFloatingControlLogic.availableWidth(measured: 370), 370)
-    }
 }

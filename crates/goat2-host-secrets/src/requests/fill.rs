@@ -330,9 +330,9 @@ impl SecretRequests {
             |stored| {
                 serde_json::from_str::<LoginItem>(&stored.value)
                     .ok()
-                    .map(|item| AppLoginSecret {
-                        username: ZeroizingString::new(item.username),
-                        password: ZeroizingString::new(item.password),
+                    .map(|mut item| AppLoginSecret {
+                        username: ZeroizingString::new(std::mem::take(&mut item.username)),
+                        password: ZeroizingString::new(std::mem::take(&mut item.password)),
                     })
             },
             fill,
@@ -356,12 +356,12 @@ impl SecretRequests {
             |stored| {
                 serde_json::from_str::<CardItem>(&stored.value)
                     .ok()
-                    .map(|card| CardDetails {
-                        number: card.number,
-                        expiry_month: card.expiry_month,
-                        expiry_year: card.expiry_year,
-                        cvc: card.cvc,
-                        name: card.name,
+                    .map(|mut card| CardDetails {
+                        number: std::mem::take(&mut card.number),
+                        expiry_month: std::mem::take(&mut card.expiry_month),
+                        expiry_year: std::mem::take(&mut card.expiry_year),
+                        cvc: std::mem::take(&mut card.cvc),
+                        name: std::mem::take(&mut card.name),
                     })
             },
             fill,
@@ -579,7 +579,7 @@ impl SecretRequests {
         delivery: LoginDelivery,
     ) -> Result<LoginDelivery, SecretRequestError> {
         if delivery == LoginDelivery::None {
-            self.write_ref(name, stored)?;
+            self.write_back(name, stored)?;
             return Ok(delivery);
         }
         if matches!(kind, Reserved::Login | Reserved::AppLogin) && stored.code_setup.is_some() {
@@ -587,7 +587,7 @@ impl SecretRequests {
             spent.value = String::new();
             spent.login_consumed = Some(true);
             spent.code_expires_at = Some((self.now)() + CODE_AFTER_LOGIN_MS);
-            self.write_ref(name, &spent)?;
+            self.write_back(name, &spent)?;
             return Ok(delivery);
         }
         if kind == Reserved::Code
@@ -596,7 +596,7 @@ impl SecretRequests {
         {
             let mut counted = stored.clone();
             counted.code_fills = Some(stored.code_fills.unwrap_or(0) + 1);
-            self.write_ref(name, &counted)?;
+            self.write_back(name, &counted)?;
             return Ok(delivery);
         }
         if kind == Reserved::Code && stored.login_consumed != Some(true) {
@@ -604,11 +604,58 @@ impl SecretRequests {
             login.code_setup = None;
             login.code_fills = None;
             login.code_expires_at = None;
-            self.write_ref(name, &login)?;
+            self.write_back(name, &login)?;
             return Ok(delivery);
         }
         self.remove_used(name)?;
         Ok(delivery)
+    }
+
+    /// Writes a ref back after a fill, unless it was discarded meanwhile
+    /// ([Self::discard_answer]): a discarded value never returns. Call under the lock.
+    fn write_back(&self, name: &str, stored: &StoredSecret) -> Result<(), SecretRequestError> {
+        if matches!(self.store.get(name), Ok(None)) {
+            return Ok(());
+        }
+        self.write_ref(name, stored)
+    }
+
+    /// Removes a stored answer and its delivered file, for a person who takes back what a device
+    /// sent. `Ok(true)`: something was deleted. `Ok(false)`: neither exists. `Err`: the value may
+    /// still exist or be in use, so the caller tries again: a deletion failed, a fill holds the
+    /// value, or an answer to this request is still being stored. A fill or answer in progress
+    /// cannot bring the value back once this has removed it.
+    /// `Ok(false)` can also mean the value was already handed to its one use. An answer that arrives
+    /// after this call is stored as usual, so close the request in the ledger first.
+    pub fn discard_answer(
+        &self,
+        thread_id: &ThreadId,
+        request_id: &RequestId,
+    ) -> Result<bool, SecretRequestError> {
+        let secret_ref = self.ref_for(thread_id, request_id);
+        let name = secret_ref.store_name().ok_or(Reason::InvalidRef)?;
+        let hex = secret_ref.hex().ok_or(Reason::InvalidRef)?;
+        let _guard = self.lock();
+        let answering = AnswerSlot::is_taken(&name);
+        let filling = live_reservations()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .contains(&name);
+        let stored = self.store.remove_present(&name);
+        let file = self.discard_file(thread_id, hex);
+        if answering || filling {
+            return Err(Reason::ConsumeFailed.into());
+        }
+        match (stored, file) {
+            (Ok(stored), Ok(file)) => Ok(stored || file),
+            _ => {
+                tracing::warn!(
+                    target: "goat2_host_secrets::requests",
+                    "Could not discard a secret answer"
+                );
+                Err(Reason::ConsumeFailed.into())
+            }
+        }
     }
 
     /// v1 `saveToFile` (:543-596): moves a saved `file` request's value to an owner-only file and
@@ -633,7 +680,6 @@ impl SecretRequests {
             }
             _ => return Err(Reason::NotAFileRequest.into()),
         };
-        let files_dir = self.files_dir.as_deref().ok_or(Reason::StoreFailed)?;
         let scope = self
             .ledger
             .scope(thread_id)
@@ -642,7 +688,7 @@ impl SecretRequests {
         let secret_ref = self.ref_for(thread_id, &item.request_id);
         let hex = secret_ref.hex().ok_or(Reason::InvalidRef)?;
         let name = format!("secret-request-{hex}");
-        let file = files_dir.join(hex);
+        let file = self.turn_file(thread_id, hex).ok_or(Reason::StoreFailed)?;
         let _guard = self.lock();
         // One use: the file counts as delivered only once the stored copy is gone. A retry gets
         // the file the first call wrote and finishes that removal.
@@ -666,6 +712,7 @@ impl SecretRequests {
             if held {
                 return Err(Reason::RefUnavailable.into());
             }
+            self.schedule_removal(file.clone());
             return remove_stored(file);
         }
         // The stored value goes only after the file is complete, so a failed write can retry.
@@ -673,10 +720,12 @@ impl SecretRequests {
         if stored.origin.is_some() {
             return Err(Reason::OriginBound.into());
         }
-        write_value_file(files_dir, &file, stored.value.as_bytes()).map_err(|_| {
+        self.ensure_turn_files_dir(thread_id)?;
+        write_value_file(&file, stored.value.as_bytes()).map_err(|_| {
             tracing::warn!(target: "goat2_host_secrets::requests", "Could not write a secret file");
             Reason::StoreFailed
         })?;
+        self.schedule_removal(file.clone());
         remove_stored(file)
     }
 
@@ -740,10 +789,7 @@ impl SecretRequests {
         }
         // Temporary copies a crashed or failed write left behind (final review 2).
         removed += self.store.remove_stale_temporaries(now);
-        let files_removed = self
-            .files_dir
-            .as_deref()
-            .map_or(0, |dir| sweep_files(dir, now));
+        let files_removed = self.turn_files.as_ref().map_or(0, |files| files.sweep(now));
         (removed, files_removed)
     }
 }

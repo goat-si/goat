@@ -380,6 +380,10 @@ impl GoatCallPort for ServiceGoatCallPort {
             resolved.and_then(|e| e["path"].as_str()).unwrap_or(path)
         };
 
+        if super::saved_output::is_private_path(canonical_path) {
+            self.service.mark_private_cells(&self.caller.thread_id);
+        }
+
         let inner_args_summary = self.format_inner_args_summary(&args);
         let (call_idx, start_snapshot, start_total) = {
             let mut calls = self
@@ -658,6 +662,14 @@ pub(super) async fn execute_code_run(
     };
 
     let landed_calls = ticket.landed_calls();
+    let private_reads = super::saved_output::PrivateReads::watch(
+        service,
+        &caller.thread_id,
+        &request.code,
+        journal.clone(),
+        &lineage_id,
+        ticket.actions(),
+    );
     let cell_id = crate::util::new_id("cell");
     let cell_title = request.title.as_deref().and_then(|raw| {
         let redacted = service.host.redact_text(raw);
@@ -741,6 +753,9 @@ pub(super) async fn execute_code_run(
             },
         )
         .await;
+
+    // Before anything else waits: the thread's next cell may run now and see this one's globals.
+    drop(private_reads);
 
     // Drain ordered MCP progress notifications (with bounded wait) BEFORE returning any result.
     port.flush_progress().await;

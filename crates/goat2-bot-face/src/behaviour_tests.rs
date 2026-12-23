@@ -4,7 +4,7 @@
 use crate::math::Random;
 use crate::moves::FaceMove;
 use crate::picture::FaceFrame;
-use crate::rig::{BagEntry, MoveName, rig};
+use crate::rig::{SHAPES, SIZES, TAPS, rig};
 use crate::state::FaceState;
 use crate::{FaceEngine, face_size_rule, rest_frame};
 
@@ -32,7 +32,7 @@ const MOVES: [FaceMove; 9] = [
 ];
 
 fn shapes() -> impl Iterator<Item = &'static str> {
-    std::iter::once("goat").chain(rig().member.shapes.keys().map(String::as_str))
+    std::iter::once("goat").chain(SHAPES)
 }
 
 fn numbers(face: &FaceEngine) -> [f64; 14] {
@@ -79,43 +79,23 @@ fn assert_drawable(frame: &FaceFrame, name: &str) {
     }
 }
 
-/// The engine looks these up by name while it runs, so a gap in the file must fail here.
+/// What the types of the tables cannot say. `build.rs` refuses unknown names and missing entries.
 #[test]
-fn the_rig_is_complete() {
+fn the_rig_makes_sense() {
     let rig = rig();
-    assert_eq!(rig.member.shapes.len(), 16);
-    for state in STATES {
-        assert!(rig.art.contains_key(&state), "{state:?} has no art");
-        for entry in &rig.states[&state].bag {
-            if let BagEntry::Gesture(name) = entry {
-                assert!(
-                    rig.gestures.contains_key(name),
-                    "{state:?} draws unknown {name}"
-                );
-            }
-        }
-    }
-    let replaced = rig.sizes.iter().flat_map(|size| size.replace.values());
-    let names = MOVES.map(MoveName::from);
-    for name in names
-        .iter()
-        .chain(rig.member_moves.values())
-        .chain(replaced)
-    {
-        assert!(rig.moves.contains_key(name), "{name:?} is missing");
-    }
-    for art in rig.art.values().chain(rig.member_art.values()) {
+    assert_eq!(SHAPES.len(), 16);
+    for art in rig.art.iter().chain(&rig.member_art) {
         for eye in [&art.left, &art.right] {
-            assert!(!eye.points.is_empty());
+            let count = eye.points.groups::<2>().len();
+            assert!(count > 0);
             assert!(
                 eye.round
-                    .as_ref()
-                    .is_none_or(|round| round.len() == eye.points.len())
+                    .is_none_or(|round| round.groups::<2>().len() == count)
             );
         }
     }
-    assert!(rig.sizes.is_sorted_by(|a, b| a.min_px < b.min_px));
-    assert!(!rig.touch.taps.is_empty());
+    assert!(SIZES.is_sorted_by(|a, b| a.min_px < b.min_px));
+    assert!(!TAPS.is_empty());
 }
 
 #[test]
