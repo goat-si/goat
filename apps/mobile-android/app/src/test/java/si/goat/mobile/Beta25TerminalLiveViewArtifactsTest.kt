@@ -28,10 +28,16 @@ import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.devtools.LiveThreadsTerminalsStore
+import si.goat.mobile.features.devtools.TerminalMetadata
+import si.goat.mobile.features.devtools.TerminalSessionItem
+import si.goat.mobile.features.devtools.TerminalSnapshot
+import si.goat.mobile.features.devtools.TerminalStatus
 import si.goat.mobile.features.devtools.TerminalT1FfiHooks
 import si.goat.mobile.features.devtools.terminal.TerminalKey
 import si.goat.mobile.features.devtools.terminal.TerminalSubscriptionRoutes
 import si.goat.mobile.features.devtools.terminal.TerminalViewModel
+import si.goat.mobile.features.devtools.terminal.hasOpenTerminal
+import si.goat.mobile.features.devtools.terminal.remainingAfter
 import si.goat.mobile.features.devtools.terminal.terminalRawOutput
 
 /** Beta .25, lane A4: terminals of several computers, live view input, and artifacts. */
@@ -287,6 +293,16 @@ class Beta25TerminalLiveViewArtifactsTest {
         listed = false
         assertTrue(phone.client.closeTerminal(STUDIO, "thr-1", "t1") is CoreValueResult.Success)
         assertTrue(phone.rows().isEmpty())
+    }
+
+    @Test
+    fun afterACloseOnlyTerminalsOfThisScreenStay() {
+        fun item(id: String, computer: String) = TerminalSessionItem(id, computer, "thr", "/w", TerminalStatus.RUNNING, metadata = TerminalMetadata("Shell", 0, 10))
+        val answer = TerminalSnapshot(1L, "t9", sessions = listOf(item("t9", STUDIO), item("t2", LAPTOP), item("t2", STUDIO)))
+        val left = answer.remainingAfter("t1", shown = listOf(item("t1", STUDIO), item("t2", STUDIO)))
+        assertEquals("t9 belongs to another thread, and the laptop has its own t2", listOf(STUDIO to "t2"), left.sessions.map { it.environmentId to it.sessionId })
+        assertEquals("t2", left.activeSessionId)
+        assertFalse(answer.remainingAfter("t1", shown = listOf(item("t1", STUDIO))).hasOpenTerminal)
     }
 
     @Test

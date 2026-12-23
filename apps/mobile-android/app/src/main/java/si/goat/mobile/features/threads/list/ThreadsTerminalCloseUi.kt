@@ -8,7 +8,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -57,7 +56,7 @@ internal fun rememberTerminalCloseActions(
         if (machineIds.isEmpty()) flowOf(emptySet<String>()) else combine(machineIds.map(coreClient::terminalAccess)) { access ->
             machineIds.filterIndexedTo(LinkedHashSet()) { index, _ -> !access[index].canOperate }
         }
-    }.collectAsState(emptySet())
+    }.collectAsStateWithLifecycle(emptySet())
     return TerminalCloseActions(
         readOnlyMachines = readOnly,
         notice = state.notice,

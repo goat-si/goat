@@ -444,7 +444,7 @@ class Beta10KoAndZeroReflectionTest {
             "features/devtools/diff/DiffViewerComponents.kt" to "R.string.action_open",
             "features/devtools/files/FilesBrowserScreen.kt" to "R.string.fleet_clear",
             "features/devtools/files/FilesBrowserComponents.kt" to "R.string.library_bot_67e51fb7f3d0c0c0",
-            "features/devtools/terminal/TerminalScreen.kt" to "R.string.terminal_kill_session",
+            "features/devtools/terminal/TerminalCloseDialogs.kt" to "R.string.b26_terminal_close_title",
             "features/devtools/terminal/TerminalComponents.kt" to "R.string.terminal_new_session",
         )
         for ((rel, token) in expectedWiredFiles) {

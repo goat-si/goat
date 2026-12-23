@@ -2,7 +2,6 @@ package si.goat.mobile.features.devtools.terminal
 
 import si.goat.mobile.R
 import androidx.annotation.StringRes
-import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.features.devtools.TerminalDimensions
 import si.goat.mobile.features.devtools.TerminalSessionItem
 import si.goat.mobile.features.devtools.TerminalSnapshot
@@ -214,13 +213,12 @@ internal fun TerminalUiState.isReattaching(sessionId: String): Boolean =
     sessions.any { it.sessionId == sessionId && it.status == TerminalStatus.RECONNECTING } ||
         (isReconnecting && activeSession?.sessionId == sessionId)
 
-/** What stays on screen after a close: terminals of the same thread on the same computer, with a running one in front. */
-internal fun TerminalSnapshot.remainingAfter(closed: TerminalSessionItem?): TerminalSnapshot {
-    val thread = closed?.threadId?.let { HostScopedThreadId.parse(it).threadId }.orEmpty()
+/** What stays on screen after a close: the terminals that were [shown] there and are still open, with a running one in front. */
+internal fun TerminalSnapshot.remainingAfter(closedId: String, shown: List<TerminalSessionItem>): TerminalSnapshot {
     val left = sessions.filter { item ->
-        item.sessionId != closed?.sessionId &&
-            (closed == null || item.environmentId.isBlank() || closed.environmentId.isBlank() || item.environmentId == closed.environmentId) &&
-            (thread.isEmpty() || item.threadId.isBlank() || HostScopedThreadId.parse(item.threadId).threadId == thread)
+        item.sessionId != closedId && shown.any {
+            it.sessionId == item.sessionId && (it.environmentId == item.environmentId || it.environmentId.isBlank() || item.environmentId.isBlank())
+        }
     }
     val next = copy(sessions = left)
     return next.copy(activeSessionId = next.preferredLiveSessionId()?.takeIf { id -> left.any { it.sessionId == id } } ?: left.firstOrNull()?.sessionId)
