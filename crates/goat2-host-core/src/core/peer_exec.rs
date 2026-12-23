@@ -750,6 +750,7 @@ impl Host {
             log_category,
             rescan_strays,
             rescan_storage,
+            probe_wsl: false,
         })
     }
 

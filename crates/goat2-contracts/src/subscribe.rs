@@ -61,6 +61,8 @@ mod client_frame_providers_bots;
 #[macro_use]
 mod client_frame_threads_git;
 #[macro_use]
+mod client_frame_thread_reads;
+#[macro_use]
 mod client_frame_forge_search;
 #[macro_use]
 mod client_frame_workspace_files;
