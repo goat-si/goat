@@ -715,7 +715,8 @@ pub(crate) async fn execute_peer_settings_frame(
         restore_peer_hidden_mcp_values(&filter, stored.as_ref(), server)
             .map_err(|message| command_error(Reason::InvalidRequest, message))?;
     }
-    let result: Result<Value, CommandError> = async {
+    // On the heap: each settings field would otherwise grow every future that awaits this one.
+    let result: Result<Value, CommandError> = Box::pin(async {
         match *frame {
             ClientFrame::SubscribeSettings { .. } => {
                 let mut settings = host.settings_store().get();
@@ -1029,7 +1030,7 @@ pub(crate) async fn execute_peer_settings_frame(
                 "unsupported remote settings frame",
             )),
         }
-    }
+    })
     .await;
     result.map_err(|err| filter.redact_error(err))
 }

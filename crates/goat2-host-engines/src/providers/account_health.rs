@@ -13,6 +13,8 @@ use goat2_contracts::{
 use goat2_engine_api::{AccountErrorCode, AccountSignal};
 use serde::{Deserialize, Serialize};
 
+use super::usage_account;
+
 const MINUTE_MS: i64 = 60_000;
 /// Wait after a rate limit or a refused request that states none.
 pub const RATE_LIMIT_ESTIMATE_MS: i64 = MINUTE_MS;
@@ -182,6 +184,9 @@ pub struct CooldownKey {
 #[serde(rename_all = "camelCase")]
 pub struct CooldownEntry {
     pub reset_at_ms: i64,
+    /// When the provider last said so. Only a turn started or a reading taken after it can end a stated reset.
+    #[serde(default)]
+    pub recorded_at_ms: i64,
     pub reason: AccountClosedReason,
     pub official_reset: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -286,11 +291,17 @@ impl CooldownBook {
         }
         self.accounts
             .insert(instance_id.to_owned(), account_key.to_owned());
+        // Only an instance with cooldowns has its key in the file.
+        let kept = self
+            .entries
+            .keys()
+            .any(|key| key.instance_id == instance_id);
+        self.revision += u64::from(kept);
     }
 
     /// Records verdict for the instance's current sign-in. A reset the provider stated replaces an
-    /// estimate and is never replaced by one; of two estimates the later one stands. Returns whether
-    /// anything changed.
+    /// estimate and is never replaced by one; of two stated resets, or two estimates, the later one stands,
+    /// so a short wait never shortens a long limit. Returns whether the account's health changed.
     pub fn record(
         &mut self,
         driver: &str,
@@ -306,21 +317,25 @@ impl CooldownBook {
         };
         let next = CooldownEntry {
             reset_at_ms: verdict.reset_at_ms,
+            recorded_at_ms: now_ms,
             reason: verdict.reason,
             official_reset: verdict.official_reset,
             terminal: verdict.terminal,
             appeal_url: verdict.appeal_url,
         };
         self.entries.retain(|_, entry| entry.reset_at_ms > now_ms);
-        if let Some(held) = self.entries.get(&key) {
-            let keep = if held.terminal || next.terminal {
-                held.terminal && !next.terminal
-            } else if held.official_reset || next.official_reset {
-                held.official_reset && !next.official_reset
+        if let Some(held) = self.entries.get_mut(&key) {
+            let keep = if held.terminal != next.terminal {
+                held.terminal
+            } else if held.official_reset != next.official_reset {
+                held.official_reset
             } else {
                 held.reset_at_ms >= next.reset_at_ms
             };
-            if keep || *held == next {
+            if keep {
+                // Refused again: a turn that started before this no longer proves anything.
+                held.recorded_at_ms = held.recorded_at_ms.max(now_ms);
+                self.revision += 1;
                 return false;
             }
         }
@@ -329,11 +344,13 @@ impl CooldownBook {
         true
     }
 
-    /// A turn on model completed: the sign-in works and no estimate for that model still holds. A reset
-    /// the provider stated stays, since a turn that started before the limit can end after it.
-    pub fn worked(&mut self, instance_id: &str, model: Option<&str>) -> bool {
+    /// A turn on model that started at started_ms completed: the sign-in works and no estimate for that model
+    /// still holds. A reset the provider stated ends only when the turn started after it, since a turn that
+    /// started before the limit can end after it.
+    pub fn worked(&mut self, instance_id: &str, model: Option<&str>, started_ms: i64) -> bool {
         self.drop_where(instance_id, |bucket, entry| {
-            !entry.official_reset && bucket_covers(bucket, model)
+            bucket_covers(bucket, model)
+                && (!entry.official_reset || started_ms > entry.recorded_at_ms)
         })
     }
 
@@ -342,13 +359,35 @@ impl CooldownBook {
         self.drop_where(instance_id, |_, entry| entry.terminal)
     }
 
-    /// A newer reading shows no used-up window (an earned reset was redeemed, say): a used-up quota is over. A
-    /// pause between requests is not, since percentages say nothing about it.
-    pub fn limits_cleared(&mut self, instance_id: &str) -> bool {
-        self.drop_where(instance_id, |bucket, entry| {
+    /// A reading taken after a used-up quota was recorded shows usage left (an earned reset was redeemed, say):
+    /// the quota is over. One that names its window ends only when the reading holds that window. A pause
+    /// between requests goes on, since percentages say nothing about it.
+    pub fn note_reading(
+        &mut self,
+        driver: &str,
+        usage: &ProviderUsageSnapshot,
+        now_ms: i64,
+    ) -> bool {
+        // Others go on past 100% or report no hard windows, so their readings end nothing.
+        if !matches!(driver, CODEX | CLAUDE) || usage.status.is_some() || usage.windows.is_empty() {
+            return false;
+        }
+        let Some(read_at) = goat2_engine_api::parse_rfc3339_ms(&usage.checked_at) else {
+            return false;
+        };
+        let none_spent = shows_no_spent_window(driver, usage, now_ms);
+        self.drop_where(usage.provider_instance_id.as_str(), |bucket, entry| {
             !entry.terminal
                 && entry.reason == AccountClosedReason::QuotaExhausted
-                && !is_model_scoped(bucket)
+                && read_at >= entry.recorded_at_ms
+                && if bucket == ACCOUNT_BUCKET {
+                    none_spent
+                } else {
+                    usage
+                        .windows
+                        .iter()
+                        .any(|w| w.id == bucket && !w.exhausted.unwrap_or(w.used_percent >= 100.0))
+                }
         })
     }
 
@@ -455,7 +494,7 @@ fn spent_windows(facts: &AccountFacts<'_>) -> Option<Spent> {
 }
 
 /// Whether usage shows a readable account with no used-up window.
-pub fn shows_no_spent_window(driver: &str, usage: &ProviderUsageSnapshot, now_ms: i64) -> bool {
+fn shows_no_spent_window(driver: &str, usage: &ProviderUsageSnapshot, now_ms: i64) -> bool {
     usage.status.is_none()
         && !usage.windows.is_empty()
         && spent_windows(&AccountFacts {
@@ -612,19 +651,34 @@ pub fn takes_work(health: &ProviderAccountHealth) -> bool {
     )
 }
 
-/// Whether two sign-ins of one driver are the same account: the same email and the same workspace. A side
-/// that names no email, or reaches a custom endpoint, matches nothing, so a login is never refused on a guess.
-pub fn same_account(driver: &str, a: &ServerProviderAuth, b: &ServerProviderAuth) -> bool {
-    let key = |auth: &ServerProviderAuth| {
+/// Who an entry is signed in as: its last check, and the account id its provider reported with its limits.
+#[derive(Debug, Clone, Copy)]
+pub struct SignIn<'a> {
+    pub auth: &'a ServerProviderAuth,
+    pub account_id: Option<&'a str>,
+}
+
+/// Whether two sign-ins of one driver are the same account: the same email and the same workspace. One Codex
+/// email can hold a personal account and several workspaces, which only the account id tells apart. A side
+/// that names no email, reaches a custom endpoint, or is a Codex sign-in whose account id is not known yet
+/// matches nothing, so a login is never refused on a guess.
+pub fn same_account(driver: &str, a: SignIn<'_>, b: SignIn<'_>) -> bool {
+    let key = |SignIn { auth, account_id }: SignIn<'_>| {
         if auth.status != ServerProviderAuthStatus::Authenticated || auth.endpoint.is_some() {
             return None;
         }
-        goat2_contracts::usage_account_identity(
-            driver,
-            auth.email.as_deref(),
-            auth.workspace_id.as_deref(),
-        )
-        .map(|identity| identity.key)
+        let named = |id: Option<&'_ str>| {
+            id.map(str::trim)
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned)
+        };
+        let mut scope = named(auth.workspace_id.as_deref());
+        if usage_account::needs_account_id(driver) {
+            scope = named(account_id).or(scope);
+            scope.as_ref()?;
+        }
+        goat2_contracts::usage_account_identity(driver, auth.email.as_deref(), scope.as_deref())
+            .map(|identity| identity.key)
     };
     key(a).is_some_and(|a| key(b) == Some(a))
 }
@@ -683,6 +737,8 @@ pub struct AccountCandidate {
     pub instance_id: String,
     pub health: ProviderAccountHealth,
     pub api_key: bool,
+    /// The account has the model the session wants.
+    pub offers_model: bool,
 }
 
 /// Which account a session that named none gets, and why the others were passed over.
@@ -695,7 +751,8 @@ pub struct AccountSelectionDecision {
 
 /// Picks the default account when it takes work, else the first open one in order, then in saved order.
 /// The default may be an API key account, since a person chose it; the others may not while
-/// exclude_api_keys is on. An account that shares its sign-in with one already passed over is passed over too.
+/// exclude_api_keys is on. An account that lacks the wanted model, or shares its sign-in with one already
+/// passed over, is passed over too.
 pub fn choose(
     default_id: &str,
     order: &[String],
@@ -710,6 +767,7 @@ pub fn choose(
     let mut skipped: Vec<(String, AccountClosedReason)> = Vec::new();
     let mut api_keys = 0;
     let mut revisited = 0;
+    let mut without_model = 0;
     for id in ids {
         if !seen.insert(id) {
             continue;
@@ -731,6 +789,10 @@ pub fn choose(
                 id.to_owned(),
                 reason.unwrap_or(AccountClosedReason::RateLimited),
             ));
+            continue;
+        }
+        if !candidate.offers_model {
+            without_model += 1;
             continue;
         }
         let twin = |a: &AccountCandidate, b: &str| {
@@ -765,6 +827,9 @@ pub fn choose(
         diagnostic.push_str(&format!(
             ", {api_keys} API key account(s) not used automatically"
         ));
+    }
+    if without_model > 0 {
+        diagnostic.push_str(&format!(", {without_model} without the model"));
     }
     if revisited > 0 {
         diagnostic.push_str(&format!(", {revisited} already tried"));

@@ -57,6 +57,20 @@ impl Fixture {
             .health
             .record("codex", id, verdict, now);
     }
+    /// The provider reported id's limits with account.
+    fn reading(&self, id: &str, account: &str) {
+        let usage = serde_json::from_value(json!({
+            "providerInstanceId": id, "accountId": account, "checkedAt": "2026-12-22T00:00:00Z",
+            "windows": [],
+        }))
+        .unwrap();
+        let mut state = self.providers.state.lock().unwrap();
+        state.usage_seq += 1;
+        let entry = (state.usage_seq, UsageProducer::new("t".into(), 0), usage);
+        state
+            .usage
+            .insert((id.to_owned(), Some(account.to_owned())), entry);
+    }
     fn choose(&self) -> AccountSelectionDecision {
         let cut = uuid::Uuid::new_v4().to_string();
         let decision = self.providers.resolve_driver_account("codex", None, &cut);
@@ -128,26 +142,90 @@ fn inherited_work_moves_only_when_the_person_allows_it_and_the_account_is_closed
 }
 
 #[test]
+fn work_moves_past_an_open_account_without_the_model() {
+    let f = fixture();
+    f.settings
+        .update(|s| {
+            s.automatic_account_switching = true;
+            s.provider_account_order
+                .insert("codex".into(), vec!["codex".into(), "home".into()]);
+        })
+        .unwrap();
+    f.limit("work", "usageLimitExceeded");
+    {
+        let mut state = f.providers.state.lock().unwrap();
+        let first = state.probes.get_mut("codex").unwrap();
+        first.models[0].slug = "gpt-6-sol".into();
+    }
+    let decision = f.providers.move_off_closed_account("work", "gpt-6-luna");
+    assert_eq!(
+        decision.unwrap().chosen_instance_id.as_deref(),
+        Some("home")
+    );
+}
+
+/// A personal account and a Team workspace of one email are two accounts: neither is a duplicate, and work
+/// moves from the used-up one to the other.
+#[test]
+fn two_codex_workspaces_of_one_email_are_two_accounts() {
+    let f = fixture();
+    f.settings
+        .update(|s| s.automatic_account_switching = true)
+        .unwrap();
+    let person = signed_in("me@example.com");
+    {
+        let mut state = f.providers.state.lock().unwrap();
+        state.instances.retain(|i| i.instance_id != "home");
+        for id in ["codex", "work"] {
+            state.probes.insert(id.into(), person.clone());
+        }
+    }
+    let duplicate = || {
+        let state = f.providers.state.lock().unwrap();
+        let work = state
+            .instances
+            .iter()
+            .find(|i| i.instance_id == "work")
+            .unwrap();
+        f.providers
+            .health_in(&state, &HostSettings::default(), work, &person.auth, None)
+            .duplicate_of_instance_id
+    };
+    assert_eq!(duplicate(), None, "account ids not known yet");
+    f.reading("codex", "personal");
+    f.reading("work", "team");
+    assert_eq!(duplicate(), None);
+    f.limit("codex", "usageLimitExceeded");
+    let moved = f.providers.move_off_closed_account("codex", "gpt-6-luna");
+    assert_eq!(moved.unwrap().chosen_instance_id.as_deref(), Some("work"));
+    // The same workspace twice is one account.
+    f.reading("work", "personal");
+    assert_eq!(duplicate().unwrap().as_str(), "codex");
+    assert_eq!(
+        f.providers.move_off_closed_account("codex", "gpt-6-luna"),
+        None
+    );
+}
+
+#[test]
 fn a_second_sign_in_of_one_account_is_found_and_shown_on_the_later_entry() {
     let f = fixture();
+    f.reading("codex", "acct");
+    f.reading("home", "acct");
     let same = signed_in("CODEX@example.com");
-    assert_eq!(
+    let find = |driver, auth: &ServerProviderAuth, account| {
         f.providers
-            .find_duplicate_sibling("codex", "home", &same.auth)
-            .as_deref(),
+            .find_duplicate_sibling(driver, "home", auth, account)
+    };
+    assert_eq!(
+        find("codex", &same.auth, Some("acct")).as_deref(),
         Some("codex")
     );
+    assert_eq!(find("codex", &same.auth, Some("other")), None);
+    assert_eq!(find("codex", &same.auth, None), None);
     let new = signed_in("new@example.com");
-    assert_eq!(
-        f.providers
-            .find_duplicate_sibling("codex", "home", &new.auth),
-        None
-    );
-    assert_eq!(
-        f.providers
-            .find_duplicate_sibling("claudeAgent", "home", &same.auth),
-        None
-    );
+    assert_eq!(find("codex", &new.auth, Some("acct")), None);
+    assert_eq!(find("claudeAgent", &same.auth, Some("acct")), None);
     let mut state = f.providers.state.lock().unwrap();
     state.probes.insert("home".into(), same);
     let settings = HostSettings::default();

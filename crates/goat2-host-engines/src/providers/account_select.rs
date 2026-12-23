@@ -8,8 +8,8 @@ use goat2_contracts::{
 use goat2_engine_api::AccountSignal;
 
 use super::account_health::{
-    AccountCandidate, AccountFacts, AccountSelectionDecision, CooldownBook, HealthFile, choose,
-    classify, evaluate, is_api_key, same_account, takes_work, worth_showing,
+    AccountCandidate, AccountFacts, AccountSelectionDecision, CooldownBook, HealthFile, SignIn,
+    choose, classify, evaluate, is_api_key, same_account, takes_work, worth_showing,
 };
 use super::*;
 
@@ -74,20 +74,23 @@ fn same_provider(a: &ProviderInstance, b: &ProviderInstance) -> bool {
             || (a.acp_agent_id.is_some() && a.acp_agent_id == b.acp_agent_id))
 }
 
-/// The first other instance of the same provider signed in to auth's account.
+/// The first other instance of the same provider signed in to the account of own.
 fn sibling_with<'a>(
     state: &'a State,
     instance: &ProviderInstance,
-    auth: &ServerProviderAuth,
+    own: SignIn<'_>,
     among: impl Iterator<Item = &'a ProviderInstance>,
 ) -> Option<&'a str> {
     among
         .filter(|other| other.instance_id != instance.instance_id && same_provider(instance, other))
         .find(|other| {
-            state
-                .probes
-                .get(&other.instance_id)
-                .is_some_and(|probe| same_account(&instance.driver, auth, &probe.auth))
+            state.probes.get(&other.instance_id).is_some_and(|probe| {
+                let other = SignIn {
+                    auth: &probe.auth,
+                    account_id: usage::reported_account_id(state, &other.instance_id),
+                };
+                same_account(&instance.driver, own, other)
+            })
         })
         .map(|other| other.instance_id.as_str())
 }
@@ -112,6 +115,10 @@ impl Providers {
         // The earlier entry keeps the account; each later one points at it.
         let earlier = state.instances.iter().take_while(|i| i.instance_id != id);
         let usage = usage::latest_usage_in(state, id);
+        let own = SignIn {
+            auth,
+            account_id: usage::reported_account_id(state, id),
+        };
         evaluate(
             &state.health,
             &AccountFacts {
@@ -124,7 +131,7 @@ impl Providers {
                 signed_out: auth.status == ServerProviderAuthStatus::Unauthenticated,
                 usage: usage.as_ref(),
                 allow_extra_credits: settings.codex_allow_extra_credits,
-                duplicate_of: sibling_with(state, instance, auth, earlier),
+                duplicate_of: sibling_with(state, instance, own, earlier),
                 model,
                 now_ms: now_ms(),
             },
@@ -204,18 +211,19 @@ impl Providers {
         }
     }
 
-    /// A turn on model completed in a session of this instance.
+    /// A turn on model that started at started_ms completed in a session of this instance.
     pub fn record_account_worked(
         &self,
         host: &dyn ProvidersHost,
         instance_id: &str,
         session_epoch: u64,
         model: Option<&str>,
+        started_ms: i64,
     ) {
         let changed = {
             let mut state = self.state.lock().expect("providers");
             state.usage_epochs.get(instance_id).copied().unwrap_or(0) == session_epoch
-                && state.health.worked(instance_id, model)
+                && state.health.worked(instance_id, model, started_ms)
         };
         if changed {
             self.publish(host);
@@ -223,19 +231,22 @@ impl Providers {
     }
 
     /// Another instance of driver that is signed in to the account auth names, so a sign-in on instance_id
-    /// that ends there can be refused as a second entry of one account.
+    /// that ends there can be refused as a second entry of one account. account_id is the provider's id of the
+    /// account just signed in to. A Codex sign-in without one matches nothing.
     pub fn find_duplicate_sibling(
         &self,
         driver: &str,
         instance_id: &str,
         auth: &ServerProviderAuth,
+        account_id: Option<&str>,
     ) -> Option<String> {
         let state = self.state.lock().expect("providers");
         let own = state
             .instances
             .iter()
             .find(|i| i.instance_id == instance_id && i.driver == driver)?;
-        sibling_with(&state, own, auth, state.instances.iter()).map(str::to_owned)
+        let new = SignIn { auth, account_id };
+        sibling_with(&state, own, new, state.instances.iter()).map(str::to_owned)
     }
 
     /// The accounts of the provider sample runs that a session may use: on, and allowed on this host.
@@ -258,6 +269,11 @@ impl Providers {
                     instance_id: i.instance_id.clone(),
                     health: self.health_in(&state, settings, i, &probe.auth, model),
                     api_key: is_api_key(&probe.auth),
+                    offers_model: model.is_none_or(|model| {
+                        probe.installed
+                            && (probe.models.is_empty()
+                                || probe.models.iter().any(|m| m.slug == model))
+                    }),
                 })
             })
             .collect()
@@ -340,18 +356,11 @@ impl Providers {
             self.resolve_driver_account(&instance.driver, Some(model), &cut_id)
         };
         self.end_account_walk(&cut_id);
-        let chosen = decision
+        decision
             .chosen_instance_id
             .as_deref()
-            .filter(|id| *id != own)?;
-        let offers = {
-            let state = self.state.lock().expect("providers");
-            state.probes.get(chosen).is_some_and(|probe| {
-                probe.installed
-                    && (probe.models.is_empty() || probe.models.iter().any(|m| m.slug == model))
-            })
-        };
-        offers.then_some(decision)
+            .is_some_and(|id| id != own)
+            .then_some(decision)
     }
 
     /// After logged_out_id signed out: when it was driver's default, the next open signed-in account takes

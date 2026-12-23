@@ -57,16 +57,33 @@ Baseline `0d6a765007c` (2026-12-22). Observed by reading code at that commit.
     instance with a cooldown. A check that finds another account ends them, which covers a sign-in made
     elsewhere while GOAT was closed.
 12. **A Codex reading with plan usage left ends a used-up quota** before its stated reset, because an earned
-    reset may have been redeemed. It does not end a pause between requests.
+    reset may have been redeemed. It does not end a pause between requests. Claude follows the same rule (17).
 13. **Some limits are not the account's.** Claude 529 counts only with a stated reset. Codex and Claude 403
     without a known code is a policy or model refusal. OpenCode 403 is a model the plan does not offer. An
     OpenCode, Pi or Omo limit counts against the upstream provider named in the model id.
 14. **Antigravity 401 and 403 without a ban or verification code pause one model family for 60 seconds.**
-15. **The three account maps are boxed in `update_settings`.** Unboxed, they grew the future that runs a peer's
-    settings command to 16,624 bytes, over the 16 KiB limit that
-    `ws_remote::remote_settings::tests::a_peer_settings_command_fits_a_small_thread_stack` guards. Boxed, it is
-    16,192 bytes, and 16,336 after `goat2` added `publicWebhookBaseUrl`. 48 bytes are left, so the next field on
-    that frame needs a box or a smaller future first.
+15. **`update_settings` stays small.** The three account maps are boxed, and a peer's settings command runs on the
+    heap, so its future is 112 bytes (16,336 before) and a new settings field no longer grows it.
+    `ws_remote::remote_settings::tests::a_peer_settings_command_fits_a_small_thread_stack` allows 4 KiB.
+
+### After the first independent review (2026-12-23, on `f46d656e13`)
+
+16. **A Claude limit that names no window takes only an account window's reset.** A brief 429 took the reset of any
+    used-up window, so one model's weekly limit closed the whole account for days. Only `five_hour` and
+    `seven_day` stand for the account now, and the signal names the one it used. Otherwise it is a short pause.
+17. **What ends a stated reset early.** A completed turn that started after the limit was last reported, or a
+    usage reading taken after it that shows the limit free (Codex and Claude). A limit that names its window ends only
+    when the reading holds that window. This replaces the rule that a turn never ends a stated reset.
+18. **Of two stated resets the later one stands.** A short wait no longer shortens a long limit in the same bucket.
+    A stated reset still replaces an estimate, also a longer one (at most 15 minutes).
+19. **Codex accounts are told apart by the account id** its limits carry, together with the email, because one email
+    can hold a personal account and several workspaces. Without an id two entries are never duplicates.
+    `find_duplicate_sibling` takes the id of the new sign-in.
+20. **Work moves past an open account that lacks the wanted model.**
+21. **A refusal (401, 402, 403) counts only from a structured status**, ACP's -32000, a provider's own code, or a message
+    whose first sentence is the refused sign-in. Text that quotes a tool's "HTTP 401" says nothing. Antigravity
+    still reads its text, since that pauses one model family for 60 seconds at most.
+22. **`workspace_*_usage_limit_reached` is a spend limit**, as in GOAT 1, so remaining credits cannot be spent.
 
 ## Files
 
@@ -122,6 +139,14 @@ Observed on 2026-12-23 on macOS at `de50014c14`. The commit after it changes onl
 - `pnpm check:ratchets`, `check-layers.py --manifests` -> pass. `pnpm -r typecheck` passed at `8cfa74e941`. No
   TypeScript changed after it.
 
+After the review (decisions 15 to 22), on the code of the commit that adds them:
+
+- Workspace Clippy with `-D warnings`, `cargo fmt --check`, `pnpm check:ratchets`, `check-layers.py --manifests` -> pass.
+- The same contract and engine crates -> 3,508 passed. ACP, Cursor, SDK and fleet -> 1,707 passed, 2 failed (the
+  first two below). Host library crates -> 2,525 passed. `wire_budget` -> 6 passed. `goat2-host` -> 467 passed.
+- A later move of three functions into `engine/inner_account.rs` -> `goat2-engine-claude` 400 passed, and Clippy again.
+- With each of the fixes 16 to 22 undone in turn, its new test fails.
+
 Three existing tests fail on this Mac on the base commit `0d6a765007c` too:
 
 | Test | This branch | Base |
@@ -133,7 +158,9 @@ Three existing tests fail on this Mac on the base commit `0d6a765007c` too:
 `grok_sign_in::tests::timeout_kills_grandchild_process_group` can hang when its child is killed before it writes
 its pid. It passed alone and was not compared with the base.
 
-NOT RUN: independent plan audit and code review (the lane may not start child tasks), live provider accounts,
+An independent review of `f46d656e13` asked for the changes in decisions 15 to 22. Each has a test that fails without it.
+
+NOT RUN: review of those changes, live provider accounts,
 the packaged app, Linux and Windows, the full `ci:full` suite.
 
 ## Open Gaps
@@ -145,5 +172,7 @@ the packaged app, Linux and Windows, the full `ci:full` suite.
 - The providers list is not sent again at the moment a cooldown ends. Selection judges it live, and a client
   can compare `cooldownUntil` with its clock.
 - Grok's `-32003` as a rate limit comes from the lane brief. No recorded frame in this repository shows it.
+- The reset shown to a person for a Claude limit, and the time a limited thread waits for, can still come from
+  one model's weekly limit, as before this branch. Only the account's own state was corrected.
 - PR 2: `provider.use`, `runningSessionSwitchPolicy` and `claudeOAuthUsageChecks` behavior.
 - PR 3: interface.
