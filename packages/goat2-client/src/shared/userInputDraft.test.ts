@@ -1,21 +1,19 @@
-import type { UserInputQuestion } from "@goat2/contracts";
 import { describe, expect, it } from "vitest";
 import {
   appendAnswerToDraft,
   buildPendingUserInputAnswers,
+  type PendingUserInputQuestion,
   resolvePendingUserInputAnswer,
   seedUserInputDraftAnswers,
   setPendingUserInputCustomAnswer,
   togglePendingUserInputOptionSelection,
 } from "./userInputDraft.ts";
 
-const question: UserInputQuestion = {
+const question: PendingUserInputQuestion = {
   id: "q",
-  header: "Choice",
-  question: "Choose",
   options: [
-    { label: "One", value: "  exact\t", description: "First choice" },
-    { label: "Two", value: "two", description: "Second choice" },
+    { label: "One", value: "  exact\t" },
+    { label: "Two", value: "two" },
   ],
   multiSelect: false,
 };
