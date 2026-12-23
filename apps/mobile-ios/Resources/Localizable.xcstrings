@@ -67039,6 +67039,183 @@
           }
         }
       }
+    },
+    "source:Order active threads by when each last came back to you. Running work stays in Priority at the top of the list." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sortiert aktive Threads danach, wann sie zuletzt zu dir zurückkamen. Laufende Arbeit bleibt oben unter Priorität."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Order active threads by when each last came back to you. Running work stays in Priority at the top of the list."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ordena los hilos activos según cuándo volvió a ti cada uno. El trabajo en curso se queda en Prioridad, arriba de la lista."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trie les conversations actives selon le moment où chacune vous est revenue. Le travail en cours reste dans Priorité, en haut de la liste."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "アクティブなスレッドを、最後に戻ってきた順に並べます。実行中の作業は一覧の一番上の「優先」に残ります。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "활성 스레드를 마지막 응답 시간순으로 정렬하며 실행 중인 작업은 상단의 우선순위 섹션에 유지됩니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ordena as threads ativas por quando cada uma voltou para você. O trabalho em execução fica em Prioridade, no topo da lista."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Упорядочивает активные треды по тому, когда каждый в последний раз вернулся к вам. Выполняемая работа остаётся в «Приоритете» вверху списка."
+          }
+        },
+        "zh" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "按每个活跃线程最近一次回到你这里的时间排序。正在运行的工作保留在列表顶部的“优先”中。"
+          }
+        }
+      }
+    },
+    "source:This task was already sent" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diese Aufgabe wurde bereits gesendet"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This task was already sent"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Esta tarea ya se envió"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cette tâche a déjà été envoyée"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このタスクはすでに送信済みです"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이미 보낸 작업입니다"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Esta tarefa já foi enviada"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Эта задача уже отправлена"
+          }
+        },
+        "zh" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此任务已发送"
+          }
+        }
+      }
+    },
+    "source:It uses the settings from before your last change. Send again to start another one with the new settings." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sie verwendet die Einstellungen von vor deiner letzten Änderung. Sende erneut, um eine weitere mit den neuen Einstellungen zu starten."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "It uses the settings from before your last change. Send again to start another one with the new settings."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Usa la configuración anterior a tu último cambio. Envía de nuevo para iniciar otra con la nueva configuración."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Elle utilise les réglages d’avant votre dernière modification. Envoyez à nouveau pour en lancer une autre avec les nouveaux réglages."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "最後に変更する前の設定が使われます。新しい設定でもう1つ開始するには、もう一度送信してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "마지막으로 변경하기 전 설정으로 시작됩니다. 새 설정으로 하나 더 시작하려면 다시 보내세요."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ela usa as configurações anteriores à sua última alteração. Envie novamente para iniciar outra com as novas configurações."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Она использует настройки до вашего последнего изменения. Отправьте ещё раз, чтобы запустить другую с новыми настройками."
+          }
+        },
+        "zh" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "它使用你上次更改之前的设置。再次发送即可用新设置再启动一个。"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

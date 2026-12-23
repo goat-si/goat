@@ -43,6 +43,18 @@ public struct NewTaskProjectRef: Codable, Sendable, Equatable, Hashable {
     public init(environmentId: String, projectId: String) { self.environmentId = environmentId; self.projectId = projectId }
 }
 
+/// Where and how a draft was going to start when it was sent.
+struct NewTaskSubmittedSettings: Codable, Sendable, Equatable {
+    var environmentId, projectId: String?
+    var workspace: NewTaskWorkspaceSelection
+    var configuration: NewTaskStoredConfiguration?
+
+    init(_ record: NewTaskDraftRecord) {
+        environmentId = record.environmentId; projectId = record.projectId
+        workspace = record.workspace; configuration = record.configuration
+    }
+}
+
 public struct NewTaskPendingSubmission: Codable, Sendable, Equatable {
     public var threadId, commandId, messageId: String
     public var createdAt: Date
@@ -53,6 +65,7 @@ public struct NewTaskPendingSubmission: Codable, Sendable, Equatable {
     public var startParams: String?
     /// The computer they went to. The draft may be moved to another one afterwards.
     var startEnvironmentID: String?
+    var submittedSettings: NewTaskSubmittedSettings?
     public init(threadId: String, commandId: String, messageId: String, createdAt: Date, revision: Int, submittedText: String? = nil, submittedAttachmentIDs: [String]? = nil) {
         self.threadId = threadId; self.commandId = commandId; self.messageId = messageId; self.createdAt = createdAt
         self.revision = revision; self.submittedText = submittedText; self.submittedAttachmentIDs = submittedAttachmentIDs
@@ -61,6 +74,9 @@ public struct NewTaskPendingSubmission: Codable, Sendable, Equatable {
         LiveGoatCoreClient.normalizeNewTaskDraft(
             NewTaskDraftNormalizationRequest(draftID: record.draftId, text: record.text, attachmentIDs: record.attachments.map(\.id), revision: record.revision, pendingSubmission: self)
         ).submissionUnchanged
+    }
+    func hasOtherSettings(than record: NewTaskDraftRecord) -> Bool {
+        submittedSettings.map { $0 != NewTaskSubmittedSettings(record) } ?? false
     }
 }
 
@@ -206,7 +222,8 @@ public final class NewTaskDraftStore: @unchecked Sendable {
         let pending: NewTaskPendingSubmission = try lock.withLock {
             guard var rec = drafts[draftId] else { throw CocoaError(.fileNoSuchFile) }
             let before = rec
-            let p = NewTaskPendingSubmission(threadId: threadId, commandId: commandId, messageId: messageId, createdAt: createdAt, revision: rec.revision, submittedText: rec.text, submittedAttachmentIDs: rec.attachments.map(\.id))
+            var p = NewTaskPendingSubmission(threadId: threadId, commandId: commandId, messageId: messageId, createdAt: createdAt, revision: rec.revision, submittedText: rec.text, submittedAttachmentIDs: rec.attachments.map(\.id))
+            p.submittedSettings = NewTaskSubmittedSettings(rec)
             rec.pendingSubmission = p; drafts[draftId] = rec
             do { try writeLocked() } catch { drafts[draftId] = before; throw error }
             return p

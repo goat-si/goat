@@ -46,7 +46,7 @@ extension NewTaskBranchListModel {
     var creatableBranchName: String? {
         let name = sanitizedQuery
         guard !name.isEmpty, workspaceMode == .local, !isLoading, errorMessage == nil, let project, project.isGitRepository,
-              flow.client is any NewTaskBranchCreatingClient, !flow.isRelayed(project.environmentId),
+              flow.client is any NewTaskBranchCreatingClient, flow.canWriteSourceControl(project.environmentId), !flow.isRelayed(project.environmentId),
               !branches.contains(where: { $0.name == name }) else { return nil }
         return name
     }

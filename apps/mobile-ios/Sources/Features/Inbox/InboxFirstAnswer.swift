@@ -17,7 +17,10 @@ extension LiveGoatCoreClient: InboxFirstAnswerReading {
             let usable = machineOrder.filter { pairedMachines[$0] != nil && !revokedEnvIDs.contains($0) && !disabled.contains($0) }
             // Every machine reads offline until the app dials the first one.
             let isDialed = usable.contains { (socketGenerationByEnv[$0] ?? 0) > 0 || socketIDByEnv[$0] != nil }
-            return (!usable.isEmpty && !isDialed, usable.filter { socketIDByEnv[$0] != nil || connectionStatusByEnv[$0] == .connecting })
+            return (!usable.isEmpty && !isDialed, usable.filter {
+                // A computer that is away reads as connecting at every later dial too.
+                socketIDByEnv[$0] != nil || (connectionStatusByEnv[$0] == .connecting && (socketGenerationByEnv[$0] ?? 0) <= 1)
+            })
         }
         return isUndialed || reachable.contains { !frames.threadList.facts.hasInbox(environmentID: $0) }
     }

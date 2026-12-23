@@ -453,7 +453,7 @@ public final class NewTaskFlowStore {
         }
     }
 
-    private func canWriteSourceControl(_ environmentId: String?) -> Bool {
+    func canWriteSourceControl(_ environmentId: String?) -> Bool {
         context?.environment(environmentId)?.canWriteSourceControl ?? false
     }
 
