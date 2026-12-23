@@ -16,9 +16,9 @@ import {
   type SecretRouteState,
 } from "@goat2/client/secret-request-presentation";
 import { forgetDeliveredSecret } from "../composer/composerSecretStore.ts";
-import { isElectronRenderer } from "../electronEnv.ts";
 import type { HostClient } from "../host/client.ts";
 import type { CommandBody } from "../host/wire.ts";
+import { readConnectedHost, useConnectedHostName } from "../secrets/connectedHost.ts";
 
 /** What the host says it can do for a secret request. Null until its status arrives. */
 interface SecretHostSupport {
@@ -114,11 +114,6 @@ function supportedBefore(client: HostClient | null, machine: MachineRef | undefi
   return seen.has(CONNECTED_HOST) || (machine !== undefined && seen.has(machine.nodeId));
 }
 
-/** The desktop app and a page opened from this device talk to a host on this device. Any other page does not. */
-function hostOnThisDevice(): boolean {
-  return isElectronRenderer() || ["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname);
-}
-
 /** Asks how a value would travel. The reply is not typed yet, so nothing in it is trusted before it is read. */
 async function openSecretIntake(client: HostClient, target: SecretRequestTarget): Promise<SecretRouteState> {
   try {
@@ -137,7 +132,7 @@ async function openSecretIntake(client: HostClient, target: SecretRequestTarget)
     if (isRecord(intake) && offerNamesOtherSite(intake.offer, target.siteOrigin)) {
       return { type: "failed", originConflict: true };
     }
-    const viewer = { forwarded: target.machine !== undefined, hostOnThisDevice: hostOnThisDevice() };
+    const viewer = { forwarded: target.machine !== undefined, hostOnThisDevice: readConnectedHost().onThisDevice };
     return { type: "reported", trust: believableRouteTrust(trust, viewer) };
   } catch {
     return { type: "failed" };
@@ -339,7 +334,7 @@ export interface SecretRequestActions {
   /** Just after such a change nothing can be sent, so the second half of a double press cannot accept it. */
   readonly settling: boolean;
   readonly machine: MachineRef | undefined;
-  /** The address this page opened when its host is on another device. It names that host, whatever the host says. */
+  /** The host this page talks to, when it is on another device. The host cannot choose this name. */
   readonly connectedHost: string | null;
   /** The request and the sealed offer name different sites. */
   readonly originConflict: boolean;
@@ -382,6 +377,7 @@ export function useSecretRequestActions(input: {
   );
   const machine = input.machine ?? cardMachine;
   const support = useSecretHostSupport(client);
+  const connectedHost = useConnectedHostName();
   const target: SecretRequestTarget = { threadId, requestId, machine, siteOrigin: input.siteOrigin };
   const checkKey = targetKey(target);
   const check = client && support?.intake === true && active ? routeCheckFor(client, target) : null;
@@ -438,7 +434,7 @@ export function useSecretRequestActions(input: {
     routeChanged: changedKey === checkKey,
     settling,
     machine,
-    connectedHost: hostOnThisDevice() ? null : window.location.host,
+    connectedHost,
     originConflict,
     canSave: support !== null && support.vault && (machine === undefined || support.remoteVault),
     trustHub: () => setTrustedKey(checkKey),

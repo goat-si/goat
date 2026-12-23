@@ -20,7 +20,7 @@ const ROUTE_KEYS: Readonly<Record<SecretRequestActions["badge"]["tier"], WebTran
   unverified: "secret.route.unverified",
 };
 
-/** A hub that this page is connected to goes by its address. Only a hub further on is named by the host's reply. */
+/** A hub that this page is connected to goes by the name the page knows. Only a hub further on is named by the host's reply. */
 function hubName(route: SecretRouteState, connectedHost: string | null): string | undefined {
   return connectedHost ?? (route.type === "reported" ? route.trust.hubName : undefined);
 }

@@ -222,3 +222,12 @@ describe("composerSecretIsolation", () => {
     expect(isolateSecretsInScope("draft:thr_test", extracted)).toHaveLength(5000);
   });
 });
+
+describe("overlapping matches", () => {
+  it("leaves no part of a password next to a key block on the same line", () => {
+    const block = "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQ==\n-----END PRIVATE KEY-----";
+    const { redactedText, extracted } = extractIsolatedSecrets({ text: "DB_PASSWORD=Hunter2-prefix " + block });
+    expect(redactedText).not.toContain("Hunter2");
+    expect(extracted.map((item) => item.rawValue).join("")).toContain("Hunter2-prefix");
+  });
+});

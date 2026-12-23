@@ -231,7 +231,7 @@ interface IsolationSpan {
   readonly name?: string;
 }
 
-/** Joins the shared redaction rules with the paste scanner. On an overlap the longer match wins. */
+/** Joins the shared redaction rules with the paste scanner. Overlapping matches become one that covers both, named after the longer. */
 function findIsolationSpans(text: string): ReadonlyArray<IsolationSpan> {
   const scan = scanPastedSecrets(text);
   const spanKey = (start: number, end: number) => start + ":" + end;
@@ -262,8 +262,12 @@ function findIsolationSpans(text: string): ReadonlyArray<IsolationSpan> {
   const spans: IsolationSpan[] = [];
   for (const span of candidates) {
     const last = spans[spans.length - 1];
-    if (!last || span.start >= last.end) spans.push(span);
-    else if (span.end - span.start > last.end - last.start) spans[spans.length - 1] = span;
+    if (!last || span.start >= last.end) {
+      spans.push(span);
+      continue;
+    }
+    const longer = span.end - span.start > last.end - last.start ? span : last;
+    spans[spans.length - 1] = { ...longer, start: last.start, end: Math.max(last.end, span.end) };
   }
   return spans;
 }

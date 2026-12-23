@@ -7,6 +7,7 @@ import type { MachineRef, SecretRequestAnswer } from "@goat2/contracts-rs";
 import { GOAT2_ENVIRONMENT_ID } from "../../environment.ts";
 import { HostProvider } from "../../host/HostProvider.tsx";
 import type { HostClient } from "../../host/client.ts";
+import { __resetHostedAuthStoreForTests, type HostedAuthSnapshot } from "../../hosted/hostedAuth.ts";
 import { V1I18n } from "../../i18n.tsx";
 import { clearIsolatedSecretsForScope, getIsolatedSecretChips, isolateSecretsInScope } from "../../composer/composerSecretStore.ts";
 import { extractIsolatedSecrets } from "../../composer/composerSecretIsolation.ts";
@@ -374,11 +375,43 @@ describe("the connection check", () => {
     expect(find("[data-secret-machine]")?.textContent).toBe("This device");
   });
 
-  it("shows the address this page opened when the host is on another device", async () => {
+  const atAddress = async (url: string, run: () => Promise<void>) => {
     const { jsdom } = globalThis as unknown as { jsdom: { reconfigure: (options: { url: string }) => void } };
     const before = window.location.href;
-    jsdom.reconfigure({ url: "https://hub.example:8443/" });
+    jsdom.reconfigure({ url });
     try {
+      await run();
+    } finally {
+      jsdom.reconfigure({ url: before });
+    }
+  };
+
+  it("does not call a remote host local because the page itself is on localhost", async () => {
+    await atAddress("http://localhost:5173/?host=wss://studio.example/ws", async () => {
+      await mount(makeHost({ secretIntake: true }, { open_secret_intake: () => trust("local") }));
+      expect(route()).toBe("unverified");
+      expect(find("[data-secret-machine]")?.textContent).toBe("studio.example");
+    });
+  });
+
+  it("names the machine picked in the account on the hosted app, never the website", async () => {
+    const hosts = [{ nodeId: "n1", name: "Jun's Mac" }, { nodeId: "n2", name: "Office PC" }];
+    __resetHostedAuthStoreForTests({
+      snapshot: { status: "authenticated", session: { hosts }, activeNodeId: "n2", error: null } as unknown as HostedAuthSnapshot,
+    });
+    try {
+      await atAddress("https://app.trygoat.ai/", async () => {
+        await mount(makeHost({}));
+        expect(find("[data-secret-machine]")?.textContent).toBe("Office PC");
+        expect(document.body.textContent).not.toContain("app.trygoat.ai");
+      });
+    } finally {
+      __resetHostedAuthStoreForTests();
+    }
+  });
+
+  it("shows the address this page opened when the host is on another device", async () => {
+    await atAddress("https://hub.example:8443/", async () => {
       for (const [kind, copy] of [
         ["direct_encrypted", "Encrypted direct to hub.example:8443"],
         ["hub_web_relayed", "Only enter if you trust hub.example:8443"],
@@ -390,9 +423,7 @@ describe("the connection check", () => {
         cleanup?.();
         cleanup = null;
       }
-    } finally {
-      jsdom.reconfigure({ url: before });
-    }
+    });
   });
 
   it("locks when the sealed offer names another site than the request", async () => {
