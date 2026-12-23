@@ -137,3 +137,14 @@ private struct GoatBotUnknownRequestCard: View {
         )
     }
 }
+
+extension GoatBotFullViewModel {
+    /// Asks before a key typed into the message box leaves.
+    var composerKeyWarning: SecretTextWarning {
+        SecretTextWarning(
+            scope: secretScope, text: { self.composerText },
+            onHide: { self.composerText = ComposerSecretScanner.replacingSecrets(in: self.composerText) { $0.suggestedName } },
+            onSend: { self.sendAfterKeyWarning() }
+        )
+    }
+}

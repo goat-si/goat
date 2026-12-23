@@ -283,6 +283,33 @@ final class Build26NewTaskListInboxTests: XCTestCase {
         XCTAssertEqual(sent?.threadId, "thr-second")
     }
 
+    func testAStartWithAKeyIsNeverSavedAndNeverRepeatedUnseen() async throws {
+        let key = "sk-" + ["Ab3De5Gh", "7Jk9Mn2P", "q4Rs6Tu8"].joined(), lost = "RPC 'start_thread' timed out after 15000ms."
+        for restarts in [false, true] {
+            let id = "draft-\(restarts)", (client, bridge, answers) = makeClient()
+            deliverProject(to: client)
+            answers.answer([(false, nil, lost), (true, #"{"threadId":"thr-second"}"#, nil)])
+            var model = await openDraft(client, id: id)
+            model.text = "Use \(key)"
+            model.configuration = ComposerConfiguration(modelID: "default")
+            ComposerSecretState.shared.approve(model.text, in: model.secretScope)
+            _ = await model.send()
+            guard starts(bridge).count == 1 else { return XCTFail("The agreed text goes out once: \(starts(bridge).count)") }
+            let file = try String(contentsOf: draftsURL, encoding: .utf8)
+            XCTAssertTrue(file.contains(id))
+            XCTAssertFalse(file.contains(key), "The file never holds a key")
+
+            if restarts { model = await openDraft(client, id: id) }
+            model.text = "Use the other one"
+            model.configuration = ComposerConfiguration(modelID: "default")
+            let sent = await model.send()
+            let calls = starts(bridge)
+            XCTAssertEqual(calls.map { ($0.params["text"] as? String)?.contains(key) }, [true, false], "restarts: \(restarts)")
+            XCTAssertNotEqual(calls.first?.id, calls.last?.id)
+            XCTAssertEqual(sent?.threadId, "thr-second")
+        }
+    }
+
     func testADraftMovedToAnotherComputerAfterALostAnswerStartsThere() async throws {
         let (client, bridge, answers) = makeClient(withSecondComputer: true)
         deliverProject(to: client)

@@ -234,10 +234,13 @@ extension NewTaskDraftViewModel {
 
     /// Settles a start whose answer was lost by sending exactly that request again. Nil when nothing was sent, or when the
     /// computer refused it: then the draft goes out as a new request. So does a draft that was moved to another computer or
-    /// project since, because the saved request names the folder, project and files of the first one.
+    /// project since, because the saved request names the folder, project and files of the first one. A request with a key
+    /// is repeated only while the draft still shows it.
     private func repeatedStart(_ previous: NewTaskPendingSubmission, environmentID: String) async throws -> GoatThreadRef? {
-        guard previous.startParams != nil, let replay = flow.client as? any NewTaskStartReplayClient else { return nil }
-        guard previous.startEnvironmentID == environmentID, previous.submittedSettings?.projectId == flow.store.record(draftId)?.projectId else {
+        guard previous.startEnvironmentID != nil, let replay = flow.client as? any NewTaskStartReplayClient else { return nil }
+        let hidesKey = previous.submittedText.map(ComposerSecretScanner.containsSecret) == true
+            && previous.submittedText != flow.store.record(draftId)?.text
+        guard previous.startParams != nil, !hidesKey, previous.startEnvironmentID == environmentID, previous.submittedSettings?.projectId == flow.store.record(draftId)?.projectId else {
             flow.store.abandonSubmission(draftId, messageId: previous.messageId)
             return nil
         }

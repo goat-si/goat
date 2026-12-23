@@ -61,7 +61,8 @@ public struct NewTaskPendingSubmission: Codable, Sendable, Equatable {
     public var revision: Int
     public var submittedText: String?
     public var submittedAttachmentIDs: [String]?
-    /// The start_thread parameters exactly as they went out, with the IDs of the uploaded files. Nil until they do.
+    /// The start_thread parameters exactly as they went out, with the IDs of the uploaded files. Nil until they do, and
+    /// after a restart when they held a key.
     public var startParams: String?
     /// The computer they went to. The draft may be moved to another one afterwards.
     var startEnvironmentID: String?
@@ -288,6 +289,8 @@ public final class NewTaskDraftStore: @unchecked Sendable {
                 stored.text = ComposerSecretScanner.redactedForStorage(draft.text)
                 // Cleaned the same way, so a sent draft still equals its submission after a restart.
                 stored.pendingSubmission?.submittedText = draft.pendingSubmission?.submittedText.map(ComposerSecretScanner.redactedForStorage)
+                // The saved request must stay as it was sent, so with a key in it only the memory keeps it.
+                if stored.pendingSubmission?.submittedText != draft.pendingSubmission?.submittedText { stored.pendingSubmission?.startParams = nil }
                 return try JSONDecoder().decode(DraftJSON.self, from: Self.encoder().encode(stored))
             }
             let shape = FileShape(version: 1, drafts: raw, sticky: sticky, lastThreadProject: project, quarantine: quarantine.isEmpty ? nil : quarantine)
