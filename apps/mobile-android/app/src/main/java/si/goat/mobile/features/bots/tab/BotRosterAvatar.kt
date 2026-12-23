@@ -197,7 +197,9 @@ internal fun BotRosterAvatar(
     val accent = botAvatarColor(bot)?.let { Color(it) }
     when (val avatar = botAvatarChoice(bot)) {
         is BotAvatarChoice.Shape -> BotDrawnFace(
-            avatar.value, accent, size, seed = bot.id, place = place,
+            avatar.value, accent, size, seed = bot.id,
+            // It only stands in for the bot's photo, so it does not start to move.
+            place = if (bot.avatarImageUrl.isNullOrBlank()) place else BotFacePlace.STILL,
             input = (bot.face ?: BotFaceInput()).with(needsYou, working),
         )
         is BotAvatarChoice.Picture -> Box(Modifier.size(size), contentAlignment = Alignment.Center) {

@@ -65,6 +65,13 @@ internal fun botFaceInput(card: ThreadSummary?, workers: List<ThreadSummary>, wa
     )
 }
 
+/** The face of an open chat, [sessionThreadId], from the cards. The chat adds its own requests. */
+internal fun chatFaceInput(threads: List<ThreadSummary>, sessionThreadId: String): BotFaceInput = botFaceInput(
+    card = threads.firstOrNull { it.id == sessionThreadId },
+    workers = workersBySession(threads, setOf(sessionThreadId))[sessionThreadId].orEmpty(),
+    waitingCount = 0,
+)
+
 private fun botFaceTasks(workers: List<ThreadSummary>): BotFaceTasks? {
     if (workers.isEmpty()) return null
     var waiting = 0

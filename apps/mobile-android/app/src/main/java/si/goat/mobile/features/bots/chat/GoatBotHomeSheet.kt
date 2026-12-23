@@ -201,7 +201,12 @@ internal fun GoatBotFaceMark(
     )
     val accent = botAvatarColor(entry)?.let(::Color)
     when (val choice = botAvatarChoice(entry)) {
-        is BotAvatarChoice.Shape -> BotDrawnFace(choice.value, accent, size, entry.id, place, modifier, face, cues)
+        is BotAvatarChoice.Shape -> BotDrawnFace(
+            choice.value, accent, size, entry.id,
+            // It only stands in for the bot's photo, so it does not start to move.
+            if (validAvatarUrl != null && loadAvatarImage != null) BotFacePlace.STILL else place,
+            modifier, face, cues,
+        )
         is BotAvatarChoice.Picture -> Box(
             modifier = modifier
                 .size(size)
