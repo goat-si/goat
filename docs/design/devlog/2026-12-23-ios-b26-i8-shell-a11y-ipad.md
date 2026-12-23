@@ -33,6 +33,10 @@ and I-28 of the in-app link audit. Base: 2f3c2e15df.
   computer the server runs on.
 - Rust `links/parser.rs` refuses every encoded slash. For a nested repository it checks a copy of the link with the slashes of
   that one segment replaced, so its other rules still apply.
+- A screen can present a sheet the navigator does not know, as Pull Requests does for Issues. A page opened by a link would lie
+  under it, so `GoatLocalSheets` closes such sheets first. A sheet that refuses to be dismissed stays, and the link does not open.
+- A machine name in a thread link follows Web's rule, without separators or whitespace. In web links the computer, project,
+  thread and bot are one segment each.
 - A push of kind `needs_you` still opens Inbox, even when it carries a thread.
 - The widget extension is built but not embedded in `GOAT2Native`, because its App ID, App Group and profiles do not exist yet.
 
@@ -41,6 +45,8 @@ and I-28 of the in-app link audit. Base: 2f3c2e15df.
 - No feature screen calls `goatOpenWebLink` yet. Those files belong to other lanes. Until they do, a web link tapped in them
   opens as before.
 - `pullRequestLinksOpenInApp` is on by default and has no switch in Settings.
+- Web and RN check that the computer supports pull requests before they open one in the app. iOS exposes no such capability to
+  check. It matters once a screen calls `goatOpenWebLink`.
 - The widget shows no data until the App Group exists.
 
 ## Verification
@@ -54,4 +60,13 @@ and I-28 of the in-app link audit. Base: 2f3c2e15df.
   Red / Green sample in blue and orange while Blue / Orange was on, which is fixed and tested.
 - NOT RUN: a build with the Rust core. The iOS Rust targets are not installed on this machine, so the branches behind
   `canImport(GoatClientCore)` were compared with the FFI source and not compiled.
-- NOT RUN: quick actions, keyboard shortcuts and the widget on a device or simulator.
+- Independent review of 7d34d0fa77: FAIL with one P1, two P2 and six P3. The P1 was the Issues sheet above. All are fixed in
+  e946fd23ee except the capability check under Left open.
+- On e946fd23ee: strict build with 0 warnings and the full suite with only the two base failures.
+  `Build24ConversationBranchingTests.testForkLoadsEarlierMessagesWhenThePageStartsAtThePrompt` failed once in an earlier full run
+  and passed in eight runs alone and in the next full run. This branch does not change the code it tests.
+- On the iPad simulator with demo data and a temporary test sheet: a thread link and a localhost link in that sheet close it and
+  then show the thread and the alert. Command K opens the palette, Down moves the selection and Escape closes it.
+- iOS called the scene delegate on each of three launches, which is where a launch's quick action arrives.
+- NOT RUN: choosing a quick action from the Home Screen. Phone Use refused the long press there (`foreground_changed`).
+- NOT RUN: Korean input in the palette with a hardware keyboard, the widget on a Home Screen, and any physical device.
