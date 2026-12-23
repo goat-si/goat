@@ -206,7 +206,9 @@ struct FileWebPreview: View {
         private func decide(_ action: WKNavigationAction) -> WKNavigationActionPolicy {
             guard let target = action.request.url else { return .cancel }
             let top = action.targetFrame?.isMainFrame ?? true
-            switch FileNavigationPolicy.evaluate(target.absoluteString, initial: parent.url.absoluteString, isTopFrame: top) {
+            switch FileNavigationPolicy.evaluate(
+                target.absoluteString, initial: parent.url.absoluteString, isTopFrame: top, isTap: action.navigationType == .linkActivated
+            ) {
             case .allow: return .allow
             case .openPDF: parent.linkedPDF = target
             case .openExternal: parent.openURL(target)

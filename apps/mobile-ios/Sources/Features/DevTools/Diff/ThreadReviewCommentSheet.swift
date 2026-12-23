@@ -23,6 +23,7 @@ public struct ThreadReviewCommentSheet: View {
 
     @Environment(\.goatPalette) private var palette
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.locale) private var locale
     @Environment(GoatNavigator.self) private var navigator: GoatNavigator?
 
     public let thread: GoatThreadRef
@@ -414,6 +415,11 @@ public struct ThreadReviewCommentSheet: View {
             .disabled(viewModel.remainingAttachmentSlots == 0)
             .accessibilityLabel("Add image")
             #endif
+
+            if viewModel.isPreparingImages {
+                ProgressView()
+                    .accessibilityLabel(FilesL10n.text("Preparing images", ko: "이미지 준비 중", GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
+            }
 
             Spacer()
 

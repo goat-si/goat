@@ -3,10 +3,12 @@ import SwiftUI
 /// RN `FileTreeBrowser.tsx:58-92` and `PierreEntryIcon.tsx`: expand folders in place and use branded Pierre glyphs.
 struct FileTreeRowView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let entry: FileTreeEntryItem
     let baseDepth: Int
     let isSelected: Bool
     var isLoading: Bool = false
+    var gitMark: FilesGitMark?
     let onTap: () -> Void
 
     var body: some View {
@@ -40,6 +42,11 @@ struct FileTreeRowView: View {
                     ProgressView()
                         .controlSize(.small)
                         .accessibilityLabel("Loading \(entry.name)")
+                } else if let gitMark {
+                    Text(gitMark.letter)
+                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(gitMark.color(palette))
+                        .frame(width: 16)
                 }
             }
             .padding(.leading, 8 + CGFloat(relativeDepth) * 18)
@@ -54,6 +61,7 @@ struct FileTreeRowView: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(entry.kind == .directory ? "\(entry.name), folder, \(entry.expanded ? "expanded" : "collapsed")" : "\(entry.name), file")
+        .accessibilityValue(gitMark?.label(GoatL10n.effectiveTypographyLocale(environmentLocale: locale)) ?? "")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }

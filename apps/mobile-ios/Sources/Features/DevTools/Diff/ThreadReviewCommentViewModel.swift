@@ -21,7 +21,10 @@ public final class ThreadReviewCommentViewModel {
     public private(set) var attachments: [ThreadReviewCommentImageAttachment] = []
     public var previewedAttachmentID: String?
     public private(set) var isSubmitting: Bool = false
+    /// Images over the limit are being made smaller. The comment waits for them.
+    public private(set) var isPreparingImages: Bool = false
     public var errorMessage: String?
+    @ObservationIgnored private var imagePreparation: Task<Void, Never>?
 
     public var previewedAttachment: ThreadReviewCommentImageAttachment? {
         guard let previewedAttachmentID else { return nil }
@@ -37,6 +40,7 @@ public final class ThreadReviewCommentViewModel {
         target != nil
             && !commentText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && !isSubmitting
+            && !isPreparingImages
     }
 
     public var remainingAttachmentSlots: Int {
@@ -46,12 +50,48 @@ public final class ThreadReviewCommentViewModel {
     public func addImages(_ newImages: [ThreadReviewCommentImageAttachment]) {
         guard !newImages.isEmpty else { return }
         errorMessage = nil
-        for image in newImages {
-            guard !image.data.isEmpty else { continue }
-            if image.byteCount > Self.maxImageBytes {
-                errorMessage = "\(image.filename) exceeds the 10 MB image limit."
-                continue
+        let images = newImages.filter { !$0.data.isEmpty }
+        guard isPreparingImages || images.contains(where: { $0.byteCount > Self.maxImageBytes }) else {
+            attach(images)
+            return
+        }
+        // Later images wait for earlier ones, so they stay in the order they were picked.
+        let earlier = imagePreparation
+        isPreparingImages = true
+        let work = Task { [weak self] in
+            await earlier?.value
+            for image in images {
+                let result = await Self.fitted(image)
+                guard let self else { return }
+                switch result {
+                case .success(let fitted): self.attach([fitted])
+                case .failure(let error): self.errorMessage = error.localizedDescription
+                }
             }
+        }
+        imagePreparation = work
+        Task { [weak self] in
+            await work.value
+            guard let self, self.imagePreparation == work else { return }
+            self.imagePreparation = nil
+            self.isPreparingImages = false
+        }
+    }
+
+    /// Resizes off the main thread, by the same rules as the composer.
+    private nonisolated static func fitted(
+        _ image: ThreadReviewCommentImageAttachment
+    ) async -> Result<ThreadReviewCommentImageAttachment, any Error> {
+        await Task.detached(priority: .userInitiated) {
+            Result {
+                let sent = try ComposerImageFit.sendable(image.data, name: image.filename, mimeType: image.mimeType)
+                return ThreadReviewCommentImageAttachment(id: image.id, filename: sent.name, mimeType: sent.mimeType, data: sent.data)
+            }
+        }.value
+    }
+
+    private func attach(_ images: [ThreadReviewCommentImageAttachment]) {
+        for image in images {
             if attachments.count >= Self.maxAttachments {
                 errorMessage = "You can attach up to \(Self.maxAttachments) files per message or question response."
                 break
@@ -107,7 +147,7 @@ public final class ThreadReviewCommentViewModel {
     @discardableResult
     public func submit(target: ReviewCommentTarget) async -> Bool {
         let trimmed = commentText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !isSubmitting else { return false }
+        guard !trimmed.isEmpty, !isSubmitting, !isPreparingImages else { return false }
         isSubmitting = true
         errorMessage = nil
         let formatted = ReviewCommentFormatter.formatCommentContext(target: target, comment: trimmed)

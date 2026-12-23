@@ -16,12 +16,17 @@ enum FileNavigationPolicy {
         parseSandboxedFile(url.absoluteString)
     }
 
-    static func evaluate(_ raw: String, initial: String, isTopFrame: Bool) -> FileNavigationDecision {
+    /// `isTap` is true for a link the person tapped. A downloaded page may leave for the web only that way: a script or a
+    /// redirect in it never opens anything.
+    static func evaluate(_ raw: String, initial: String, isTopFrame: Bool, isTap: Bool = false) -> FileNavigationDecision {
         guard !raw.isEmpty else { return .block }
         if raw.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first == "about:blank" {
             return .allow
         }
         if initial.lowercased().hasPrefix("file:") {
+            if isTap, isTopFrame, parse(raw)?.scheme?.lowercased() == "https", allowsExternal(raw), parseSandboxedFile(initial) != nil {
+                return .openExternal
+            }
             guard let sourceFile = parseSandboxedFile(initial),
                   let targetFile = parseSandboxedFile(raw),
                   sourceFile == targetFile else {

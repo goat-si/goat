@@ -73,6 +73,7 @@ public final class ThreadFileNavigatorModel {
 /// its inspector column and passes the open file, the file route and the column's close action.
 public struct ThreadFileNavigatorPane: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(GoatNavigator.self) private var navigator: GoatNavigator?
     @State private var model: ThreadFileNavigatorModel
     @State private var showNewFolder = false
     private let context: GoatFilesContext
@@ -104,12 +105,20 @@ public struct ThreadFileNavigatorPane: View {
     public var body: some View {
         @Bindable var browser = model.browser
         NavigationStack {
-            FilesTreeContent(viewModel: browser, highlightedPath: model.highlightedPath(openFile: selectedPath)) { path in
+            FilesTreeContent(viewModel: browser, highlightedPath: model.highlightedPath(openFile: selectedPath), onOpenFile: { path in
                 model.openFile(path)
                 onSelectFile(path)
-            }
+            }, onOpenMatch: { path, line in
+                model.openFile(path)
+                onSelectFile(path)
+                // The shell puts the file in its place first. The same file at a line then keeps that place and scrolls.
+                if case .threadFile(let opened, path, _) = navigator?.path.last {
+                    navigator?.navigate(.threadFile(opened, path: path, line: line))
+                }
+            })
             .background(palette.screen.color.ignoresSafeArea())
             .searchable(text: $browser.searchQuery, prompt: "Search files")
+            .filesSearchScopes($browser.searchMode)
             .navigationTitle("Files")
             .modifier(FileNavigatorSubtitle(subtitle: subtitle))
             #if os(iOS)

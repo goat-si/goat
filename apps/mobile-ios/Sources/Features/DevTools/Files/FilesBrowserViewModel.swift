@@ -32,7 +32,13 @@ public final class FilesBrowserViewModel {
     public private(set) var searchResults: [FileSearchMatchItem] = []
     public private(set) var isSearching: Bool = false
     public private(set) var searchTruncated = false
+    /// Names or contents. Changing it keeps the query.
+    public var searchMode: FilesSearchMode = .names
+    public let contentSearch: FilesContentSearchModel
     public private(set) var actionErrorMessage: String?
+    var gitStatus = FilesGitStatus()
+    /// Grows when files may have changed. The tree then reads its Git marks again.
+    private(set) var gitStatusRequest = 0
 
     private var treeGeneration: UInt64 = 0
     private var previewGeneration: UInt64 = 0
@@ -48,6 +54,7 @@ public final class FilesBrowserViewModel {
         self.scope = .thread(threadID)
         self.client = client
         self.context = nil
+        contentSearch = FilesContentSearchModel(scope: scope, client: client)
     }
 
     /// A directory opened as a file route keeps its screen's scope (RN `ThreadFilesRouteScreen.tsx:919`).
@@ -55,6 +62,7 @@ public final class FilesBrowserViewModel {
         self.scope = scope
         self.client = client
         self.context = nil
+        contentSearch = FilesContentSearchModel(scope: scope, client: client)
     }
 
     public init(context: GoatFilesContext, client: any GoatCoreClientProtocol) {
@@ -66,6 +74,7 @@ public final class FilesBrowserViewModel {
         )
         self.client = client
         self.context = context
+        contentSearch = FilesContentSearchModel(scope: scope, client: client)
     }
 
     public var snapshot: FilesSnapshot? {
@@ -127,6 +136,7 @@ public final class FilesBrowserViewModel {
             guard gen == treeGeneration else { return }
             filesStore.syncSnapshot(next)
             treeState = .loaded(next)
+            gitStatusRequest += 1
         } catch {
             guard gen == treeGeneration else { return }
             treeState = .failed(error.localizedDescription)
@@ -144,6 +154,7 @@ public final class FilesBrowserViewModel {
             guard gen == treeGeneration else { return }
             filesStore.syncSnapshot(next)
             treeState = .loaded(next)
+            gitStatusRequest += 1
             if let filePath = selectedFilePath {
                 if let range = activePreviewRange, range.path == filePath {
                     await openFilePreview(path: filePath, startLine: range.startLine, endLine: range.endLine)
@@ -191,6 +202,7 @@ public final class FilesBrowserViewModel {
             selectedFilePath = nil
             previewState = .idle
             treeState = .loaded(updated)
+            gitStatusRequest += 1
         } catch {
             guard gen == treeGeneration else { return }
             actionErrorMessage = error.localizedDescription
@@ -296,6 +308,7 @@ public final class FilesBrowserViewModel {
         searchResults = []
         searchTruncated = false
         isSearching = false
+        contentSearch.clear()
     }
 
     /// Executes search for `query` without mutating `searchQuery` (safe for SwiftUI `.task(id: searchQuery)`).
@@ -305,6 +318,7 @@ public final class FilesBrowserViewModel {
             clearSearchResults()
             return
         }
+        guard searchMode == .names else { return await contentSearch.search(trimmed) }
         searchGeneration &+= 1
         let gen = searchGeneration
         isSearching = true
@@ -653,6 +667,7 @@ extension FilesBrowserViewModel {
         case .changed(_, _, let directories, let overflow):
             await reread(overflow ? watching : directories)
         }
+        gitStatusRequest += 1
     }
 
     /// Reads folders again without a loading state. Parents come first, so a removed folder leaves with its row.

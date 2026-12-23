@@ -162,6 +162,7 @@ struct ThreadReviewDiffContent: View {
 private struct ReviewDiffFileSection: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
+    @Environment(\.colorScheme) private var colorScheme
     let file: ReviewRenderableFile
     let isExpanded: Bool
     let isViewed: Bool
@@ -193,6 +194,7 @@ private struct ReviewDiffFileSection: View {
     @State private var copyResetTask: Task<Void, Never>?
     /// Rows drawn while lines do not wrap.
     @State private var rowLimit = ReviewDiffWindow.firstRows
+    @State private var highlight = ReviewDiffHighlight()
 
     private var hunkGroups: [ReviewDiffHunkGroup] {
         ThreadReviewDiffSectionHelper.hunkGroups(for: file)
@@ -229,6 +231,24 @@ private struct ReviewDiffFileSection: View {
                 )
         )
         .onDisappear { copyResetTask?.cancel() }
+        .task(id: HighlightRequest(file: file, isShown: isExpanded && drawsRows)) {
+            guard isExpanded, drawsRows else { return }
+            // Colors of an earlier patch would sit on the wrong lines.
+            highlight = ReviewDiffHighlightCache.shared.cached(file) ?? ReviewDiffHighlight()
+            if let ready = await ReviewDiffHighlightCache.shared.highlight(file) { highlight = ready }
+        }
+    }
+
+    private struct HighlightRequest: Equatable {
+        let file: ReviewRenderableFile
+        let isShown: Bool
+    }
+
+    private var drawsRows: Bool {
+        switch file.previewState {
+        case .render: true
+        case .suppressed(let reason, _, _, _): reason == .large && isLargeRevealed
+        }
     }
 
     private var headerButton: some View {
@@ -576,7 +596,7 @@ private struct ReviewDiffFileSection: View {
         fontSize: CGFloat
     ) -> some View {
         let isSelected = selectedLineIDs.contains(line.id)
-        return lineContent(line, isSelected: isSelected, wrapped: wrapped, fontSize: fontSize)
+        return lineContent(line, index: lineIndex, isSelected: isSelected, wrapped: wrapped, fontSize: fontSize)
             .contentShape(Rectangle())
             .onTapGesture { onTapLine(lineIndex) }
             .onLongPressGesture(minimumDuration: 0.35) { onLongPressLine(lineIndex) }
@@ -591,6 +611,7 @@ private struct ReviewDiffFileSection: View {
 
     private func lineContent(
         _ line: ReviewRenderableLineRow,
+        index: Int? = nil,
         isSelected: Bool,
         wrapped: Bool,
         fontSize: CGFloat
@@ -614,9 +635,8 @@ private struct ReviewDiffFileSection: View {
                 .frame(width: 14, alignment: .center)
                 .padding(.vertical, 3)
 
-            Text(line.content.isEmpty ? " " : line.content)
+            Text(lineText(line, index: index))
                 .font(.system(size: fontSize, weight: .regular, design: .monospaced))
-                .foregroundStyle(palette.foreground.color)
                 .lineLimit(wrapped ? nil : 1)
                 .fixedSize(horizontal: !wrapped, vertical: true)
                 .frame(maxWidth: wrapped ? .infinity : nil, alignment: .leading)
@@ -625,6 +645,12 @@ private struct ReviewDiffFileSection: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(rowBackgroundColor(for: line.change, isSelected: isSelected))
+    }
+
+    /// Lines shown around a hunk are not part of the file's diff, so they have no index and take no colors from it.
+    private func lineText(_ line: ReviewRenderableLineRow, index: Int?) -> AttributedString {
+        (index == nil ? ReviewDiffHighlight() : highlight)
+            .text(for: line, at: index ?? 0, palette: palette, isDark: colorScheme == .dark)
     }
 
     private func changeBarColor(for change: ReviewChangeKind, isSelected: Bool) -> Color {

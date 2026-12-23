@@ -24,11 +24,16 @@ enum FileActionsMenu {
         switch action {
         case .preview: return "eye"
         case .source: return "doc.text"
+        case .edit: return "pencil"
+        case .find: return "magnifyingglass"
+        case .goToLine: return "arrow.right.to.line"
         case .wordWrap: return "text.alignleft"
         case .selectText: return "character.cursor.ibeam"
         case .copyPath, .copyContents, .copyPreview: return "doc.on.doc"
         case .openPDF: return "arrow.up.left.and.arrow.down.right"
         case .openSafari: return "safari"
+        case .quickLook: return "eye"
+        case .share: return "square.and.arrow.up"
         case .refresh: return "arrow.clockwise"
         }
     }
