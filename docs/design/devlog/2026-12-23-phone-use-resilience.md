@@ -23,7 +23,15 @@ Baseline `goat2` at `3a9bd6149d`. Findings come from reading the source (inferre
 - Camera access goes to the main app only. A host that runs as a launchd service is not covered in this PR, because its need is inferred and untested.
 
 ## Verification Proofs
-NOT RUN: every build, test, device and permission check. Implementation has not started.
+Rust host part, on the branch after merging `goat2` at `090a479ac6`:
+- `cargo test -p goat2-host-device -p goat2-phone` -> 423 and 253 passed, 0 failed, 1 ignored.
+- `cargo clippy -p goat2-host-device -p goat2-phone --all-targets -- -D warnings` -> exit 0.
+- `pnpm check:ratchets` -> exit 0. `node scripts/check-discipline.ts origin/goat2 HEAD` -> 0 findings.
+- 11 fixes were switched off one at a time, and the matching new test failed each time.
+
+NOT RUN: physical iPhone, iPad, Simulator, emulator and ADB devices, the camera prompt, Linux and Windows builds, and the load runs for tests with a fake child.
 
 ## Open Gaps
+- A stopped hub, daemon or sidecar is logged when the next request notices it, not at the moment it exits.
+- A hung adb can add up to 10 s to one Android listing.
 - Whether macOS charges camera use to the app or to a service-run host is inferred and needs a live check.
