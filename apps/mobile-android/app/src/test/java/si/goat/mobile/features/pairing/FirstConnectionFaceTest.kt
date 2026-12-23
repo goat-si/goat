@@ -5,11 +5,13 @@ import android.app.Application
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
+import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
@@ -42,7 +44,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -65,6 +66,7 @@ import si.goat.mobile.features.pairing.flow.PairingRouteScreen
 import si.goat.mobile.features.pairing.flow.PairingRouteUiState
 import si.goat.mobile.features.pairing.flow.greeting
 import si.goat.mobile.features.pairing.flow.isReachingComputer
+import si.goat.mobile.features.pairing.pairing.ConnectionPhase
 import si.goat.mobile.features.pairing.pairing.PairingConnectionsSnapshot
 import si.goat.mobile.features.pairing.pairing.PairingHost
 import si.goat.mobile.features.pairing.pairing.PenMachine
@@ -84,8 +86,7 @@ class FirstConnectionFaceTest {
         environments: List<SavedEnvironment> = emptyList(),
         private val machines: CompletableDeferred<CoreValueResult<PenMachinesSnapshot>> = CompletableDeferred(found()),
     ) : PairingHost {
-        override val connections: StateFlow<PairingConnectionsSnapshot> =
-            MutableStateFlow(PairingConnectionsSnapshot(loaded = true, environments = environments))
+        override val connections = MutableStateFlow(PairingConnectionsSnapshot(loaded = true, environments = environments))
         override suspend fun listPenMachines() = machines.await()
         override suspend fun inspectPenInvite(payload: String) = "192.168.1.24:47021"
         override suspend fun runPenPairing(request: PenPairingRequest, onView: (PenPairingView) -> Unit): PenPairingOutcome {
@@ -151,6 +152,7 @@ class FirstConnectionFaceTest {
     }
 
     @After fun close() {
+        if (::view.isInitialized) view.disposeComposition()
         scope.cancel()
         controller.pause().stop().destroy()
     }
@@ -297,6 +299,97 @@ class FirstConnectionFaceTest {
         settle()
         assertEquals(1, text("Continue pairing").size)
         assertEquals(before, places("Pair a machine"))
+    }
+
+    /** Turns the window, whose size is in dp and px. */
+    private fun turn(width: Int, height: Int) {
+        val turned = Configuration(view.resources.configuration).apply {
+            screenWidthDp = width
+            screenHeightDp = height
+            orientation = if (width > height) Configuration.ORIENTATION_LANDSCAPE else Configuration.ORIENTATION_PORTRAIT
+        }
+        view.layoutParams = FrameLayout.LayoutParams(width, height)
+        view.dispatchConfigurationChanged(turned)
+        settle()
+        assertEquals(width to height, view.width to view.height)
+    }
+
+    private fun page() = nodes().first { SemanticsProperties.VerticalScrollAxisRange in it.config }
+    private fun scrolled() = page().config[SemanticsProperties.VerticalScrollAxisRange].value()
+    private fun scrollBy(px: Float) {
+        checkNotNull(page().config[SemanticsActions.ScrollBy].action).invoke(0f, px)
+        repeat(10) { settle() }
+    }
+
+    @Test fun aTurnedScreenStartsAtTheTopWithAWholeFace() {
+        open(Host(), statusBar = 24, navigationBar = 24)
+        val before = places("Pair a machine", "Continue with Google")
+        pair()
+        turn(891, 411)
+        assertEquals("nothing jumps during pairing", 96, checkNotNull(face()).size.height)
+        scrollBy(400f)
+        assertTrue("the page is scrolled", scrolled() > 100)
+        click("Cancel")
+        assertEquals("a low window has no room", null, face())
+        scrollBy(400f)
+        turn(411, 891)
+        assertEquals(before, places("Pair a machine", "Continue with Google"))
+        assertEquals(0f, scrolled())
+    }
+
+    @Test fun aTurnDoesNotTakeThePageFromSomebodyWhoTypes() {
+        open(Host(), statusBar = 24, navigationBar = 24)
+        click("Advanced")
+        val field = nodes().first { SemanticsActions.SetText in it.config }
+        checkNotNull(field.config[SemanticsActions.RequestFocus].action).invoke()
+        repeat(10) { settle() }
+        assertTrue("the field is focused", nodes().any { it.config.getOrNull(SemanticsProperties.Focused) == true && SemanticsActions.SetText in it.config })
+        turn(891, 411)
+        scrollBy(400f)
+        val place = scrolled()
+        assertTrue(place > 100)
+        turn(880, 411)
+        assertEquals(place, scrolled())
+    }
+
+    @Test @Config(qualifiers = "w393dp-h851dp-mdpi") fun theSameScreenIsNotScrolled() {
+        params = PairingRouteParams(pen = PEN_LINK)
+        open(Host(), statusBar = 24, navigationBar = 24)
+        scrollBy(60f)
+        val place = scrolled()
+        assertTrue(place > 0)
+        click("Cancel")
+        assertEquals("the size was chosen again", 96, checkNotNull(face()).size.height)
+        assertEquals(place, scrolled())
+    }
+
+    /** A link always asks to add a machine (GoatDeepLink). */
+    private val link = PairingRouteParams(pen = PEN_LINK, intent = "add-server")
+    private val studio = SavedEnvironment("env-1", "Mac Studio", "https://studio.example", statusText = "Connected", phase = ConnectionPhase.CONNECTED)
+
+    @Test fun theFirstMachineIsNotCalledAnotherOne() {
+        params = link
+        val host = Host()
+        open(host)
+        assertEquals(1, text("Pair a machine").size)
+        host.connections.value = PairingConnectionsSnapshot(loaded = true, environments = listOf(studio))
+        settle()
+        assertEquals("it is paired now", 1, text("Pair a machine").size)
+        assertEquals(0, text("Pair another machine").size)
+    }
+
+    @Test fun aLinkToAnOpenPageKeepsItsTitle() {
+        open(Host())
+        params = link
+        settle()
+        assertEquals(1, text("Continue pairing").size)
+        assertEquals(1, text("Pair a machine").size)
+    }
+
+    @Test fun aSecondMachineIsCalledAnotherOne() {
+        params = link
+        open(Host(environments = listOf(studio)))
+        assertEquals(1, text("Pair another machine").size)
     }
 
     @Test @Config(qualifiers = "w393dp-h851dp-mdpi") fun aScreenThatLostRoomDuringPairingHasASmallerFaceAfterwards() {

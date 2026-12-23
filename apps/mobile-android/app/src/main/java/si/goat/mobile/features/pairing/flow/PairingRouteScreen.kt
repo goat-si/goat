@@ -50,6 +50,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import si.goat.mobile.BuildConfig
+import si.goat.mobile.core.push.prepareAlertPermission
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.features.pairing.pairing.NotificationStatus
 import si.goat.mobile.features.pairing.pairing.PairingHost
@@ -172,10 +173,12 @@ fun PairingRouteScreen(
     val busyForCard = state.isSubmitting || state.penPairingActive
     val isScanning = cameraAvailable && cameraGranted && !state.scanComplete && state.pairingReady && !busyForCard
     val isFirstConnection = state.isFirstConnection == true
-    val room = rememberFirstConnectionRoom(isFirstConnection, state.isAtRest, isScanning, hasLink = state.incomingPenLink != null)
+    var isTypingLink by remember { mutableStateOf(false) }
+    val room = rememberFirstConnectionRoom(
+        isFirstConnection, state.isAtRest, isScanning, hasLink = state.incomingPenLink != null, scroll, isTypingLink,
+    )
     val greeting = room.greeting.takeIf { isFirstConnection }
     val showsFace = greeting != null
-    var isTypingLink by remember { mutableStateOf(false) }
 
     Column(modifier.fillMaxSize().background(GoatTheme.colors.screen)) {
         PairingPageHeader(
@@ -242,6 +245,8 @@ fun PairingRouteScreen(
                     onOpenSettings = { PairingPlatform.openAppSettings(context) },
                     onEnableNotifications = {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && state.notificationStatus == NotificationStatus.UNDETERMINED) {
+                            // This is the question, so the automatic one does not follow it.
+                            prepareAlertPermission(context, automatic = false)
                             notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                         } else {
                             PairingPlatform.openAppSettings(context)

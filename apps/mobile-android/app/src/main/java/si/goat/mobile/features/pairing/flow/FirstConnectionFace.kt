@@ -1,5 +1,6 @@
 package si.goat.mobile.features.pairing.flow
 
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -7,6 +8,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -31,6 +33,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import si.goat.mobile.core.push.PhoneAlertQuestion
 import si.goat.mobile.designsystem.components.rememberSystemReduceMotionEnabled
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.features.bots.face.BotFaceCues
@@ -119,10 +122,18 @@ internal class FirstConnectionRoom {
  * The sign in buttons and the whole scan card stay on screen without scrolling, or the face is smaller, or it is left out.
  * Decided once for a screen, its bars and a text size, so pairing, the camera and the keyboard do not change it. A screen
  * that changes during pairing is decided for when the page is at rest again. A page that opens with a link is decided for
- * with its card, and again without it. A link that comes later changes nothing.
+ * with its card, and again without it. A link that comes later changes nothing. A new screen starts at the top of the page
+ * ([scroll]), so the face is whole, unless the person [isTyping].
  */
 @Composable
-internal fun rememberFirstConnectionRoom(isFirstConnection: Boolean, isAtRest: Boolean, isScanning: Boolean, hasLink: Boolean): FirstConnectionRoom {
+internal fun rememberFirstConnectionRoom(
+    isFirstConnection: Boolean,
+    isAtRest: Boolean,
+    isScanning: Boolean,
+    hasLink: Boolean,
+    scroll: ScrollState,
+    isTyping: Boolean,
+): FirstConnectionRoom {
     val room = remember { FirstConnectionRoom() }
     val density = LocalDensity.current
     val screen = LocalConfiguration.current
@@ -130,12 +141,15 @@ internal fun rememberFirstConnectionRoom(isFirstConnection: Boolean, isAtRest: B
         screen.screenWidthDp, screen.screenHeightDp, WindowInsets.navigationBars.getBottom(density), density.density, density.fontScale,
     )
     val scans by rememberUpdatedState(isScanning)
+    val types by rememberUpdatedState(isTyping)
     LaunchedEffect(isFirstConnection, isAtRest, space, hasLink) {
         val isDecided = room.space == space && (hasLink || !room.hadLink)
         if (!isFirstConnection || !isAtRest || isDecided) return@LaunchedEffect
+        val isNewScreen = room.space != null && room.space != space
         // The page has its new places after this frame.
         withFrameNanos { }
         room.decide(space, scans, hasLink)
+        if (isNewScreen && !types) scroll.scrollTo(0)
     }
     return room
 }
@@ -197,6 +211,13 @@ private fun FirstConnectionFace(state: PairingRouteUiState, isUsingPage: Boolean
         if (!isPaired || hasCelebrated) return@LaunchedEffect
         delay(JOY_MS)
         hasCelebrated = true
+    }
+    // The first notification question pauses the app. It waits for the end of the joy, and the connection that brings it can
+    // come a moment before the pairing ends.
+    val holdsQuestion = !reduceMotion && (state.isSubmitting || state.penPairingActive || (isPaired && !hasCelebrated))
+    DisposableEffect(holdsQuestion) {
+        if (holdsQuestion) PhoneAlertQuestion.hold()
+        onDispose { if (holdsQuestion) PhoneAlertQuestion.release() }
     }
     val shown = state.greeting(isAwake, hasCelebrated)
     val cues = remember { BotFaceCues() }
