@@ -1,6 +1,6 @@
 import { HandoffError, ProviderDriverKind, ProviderInstanceId } from "@goat2/contracts";
 import * as DateTime from "effect/DateTime";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it } from "vitest";
 
 import {
   providerHomeRouteSummary,

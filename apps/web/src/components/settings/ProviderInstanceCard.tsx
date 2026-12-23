@@ -5,7 +5,7 @@ import { useCustomModelSaves } from "./useCustomModelSaves";
 import {
   openCodexRouteSummary,
   resolveProviderInstanceDisplayName,
-} from "@goat2/client-runtime/state/provider-instance-display";
+} from "@goat2/client/runtime/state/providerInstanceDisplay";
 import { Spinner } from "~/components/ui/spinner";
 import {
   TriangleAlertIcon as AlertTriangleIcon,

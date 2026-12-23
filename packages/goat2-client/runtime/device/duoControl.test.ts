@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from "vite-plus/test";
+import { expect, it, vi } from "vitest";
 import {
   createDuoControl,
   createDuoPinch,
@@ -6,12 +6,27 @@ import {
   duoHoldOrientation,
   type DuoCommand,
 } from "./duoControl.ts";
-afterEach(() => vi.useRealTimers());
+
+/** Timers a test fires by hand. */
+function manualTimers() {
+  let nextHandle = 0;
+  const pending = new Map<number, { readonly callback: () => void; readonly ms: number }>();
+  return {
+    pending,
+    setTimeout: (callback: () => void, ms: number) => {
+      pending.set(nextHandle, { callback, ms });
+      return nextHandle++;
+    },
+    clearTimeout: (handle: number) => {
+      pending.delete(handle);
+    },
+  };
+}
 
 it("keeps a failed send visible, including a disconnect while draining queued motion", () => {
   const send = vi.fn((_request: { requestId: number; command: DuoCommand }) => false);
   const onChange = vi.fn();
-  const queue = createDuoControl({ send, onChange });
+  const queue = createDuoControl({ timers: manualTimers(), send, onChange });
   queue.enqueue({ control: "angle", value: 40 });
   expect(onChange).toHaveBeenLastCalledWith({
     pending: false,
@@ -32,7 +47,7 @@ it("keeps a failed send visible, including a disconnect while draining queued mo
 it("coalesces hinge edits behind acknowledgements and lets a preset replace queued edits", () => {
   const send = vi.fn((_request: { requestId: number; command: DuoCommand }) => true);
   const onChange = vi.fn();
-  const queue = createDuoControl({ send, onChange });
+  const queue = createDuoControl({ timers: manualTimers(), send, onChange });
   queue.enqueue({ control: "angle", value: 40 });
   queue.enqueue({ control: "angle", value: 50 });
   queue.enqueue({ control: "angle", value: 60 });
@@ -52,6 +67,31 @@ it("coalesces hinge edits behind acknowledgements and lets a preset replace queu
   queue.receive({ requestId: 3, ok: true });
   expect(onChange).toHaveBeenLastCalledWith({ pending: false, requested: null, error: null });
   queue.clear();
+});
+
+it("gives up on a command the device never answers, and drops the timeout of one it answered", () => {
+  const timers = manualTimers();
+  const onChange = vi.fn();
+  const queue = createDuoControl({ timers, send: () => true, onChange });
+  queue.enqueue({ control: "angle", value: 40 });
+  // The first handle is 0, which is still a timer to clear.
+  expect([...timers.pending.keys()]).toEqual([0]);
+  queue.receive({ requestId: 1, ok: true });
+  expect(timers.pending.size).toBe(0);
+  queue.enqueue({ control: "angle", value: 50 });
+  const [timeout] = timers.pending.values();
+  expect(timeout?.ms).toBe(5_000);
+  expect(onChange).toHaveBeenLastCalledWith({
+    pending: true,
+    requested: { control: "angle", value: 50 },
+    error: null,
+  });
+  timeout?.callback();
+  expect(onChange).toHaveBeenLastCalledWith({
+    pending: false,
+    requested: null,
+    error: "Device control timed out. Its position is unknown.",
+  });
 });
 
 it("pinches only a hit device, accumulates independently of native readback, clamps and cancels", () => {
