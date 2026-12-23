@@ -142,6 +142,12 @@ Security review of the final diff, 2026-12-23, independent Opus 5.6 (high), read
 | P3 More work per redaction | Accepted |
 | Missing tests | Added for app and MCP events past their end, the scrub without a gateway, short secrets, the classifier's reason and items of a muted rule. Not added: a name that resolves to a private address, and a message that joins between the gate and the write of a routine |
 
+Round 2, same reviewer, on `77e8254be4`: NO-GO, 1 P1. A crafted link could still name a rule, because a comma or bracket inside
+it split it into words. A message is now read once, piece by piece between spaces, and nothing inside a link counts as the
+person's words, for changes and for additions. The reviewer's five messages are tests. Also fixed: the key of a web item uses
+the whole text, a rule can be named by the address as it is shown, and the client's scope table matches the host. Left open as
+P3: base64 of a signing secret under 7 bytes, line-wrapped base64, `mute_source` with a rule's id under `orchestration:operate`.
+
 ## Build notes
 
 - Build machine: `cc-01` without kache. The coordinator allowed targeted, per-crate test and Clippy runs there on

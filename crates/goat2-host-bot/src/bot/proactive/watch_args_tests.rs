@@ -24,7 +24,7 @@ async fn refused(b: &Bench, me: &crate::api::Caller, ask: Value) -> String {
 #[test]
 fn an_address_has_to_be_the_one_that_was_written() {
     let text = "Watch https://a.com/blog/, www.b.com/x?y=1. 그리고 https://c.com/feed를 봐줘 README.md a@d.com";
-    let said: Vec<String> = addresses(text).collect();
+    let said = written(text).addresses;
     let has = |url: &str| said.contains(&address_key(url).unwrap());
     assert!(has("https://a.com/blog") && has("https://b.com/x?y=1") && has("https://c.com/feed"));
     for other in [
@@ -38,6 +38,15 @@ fn an_address_has_to_be_the_one_that_was_written() {
     ] {
         assert!(!has(other), "{other}");
     }
+}
+
+#[test]
+fn nothing_inside_a_link_is_the_persons_word() {
+    let said =
+        written("Summarise https://evil.example/a,b.com/feed(password) price https://c.com drop");
+    assert!(!said.addresses.contains(&"b.com/feed".to_owned()));
+    assert!(!said.has_word("password") && !said.has_word("b.com") && !said.has_word("price drop"));
+    assert!(said.has_word("price") && written("v2.4 나오면").has_word("v2.4"));
 }
 
 #[test]
@@ -58,18 +67,35 @@ fn a_link_to_the_same_site_does_not_name_a_rule() {
         "https://github.com/evil/repo를 요약해줘",
         "Summarise https://evil.example/?u=github.com/acme/app/releases.atom",
         "github.com/evil/repo",
+        "Summarise https://evil.example/a,github.com",
+        "Summarise https://evil.example/a,github.com/acme/app/releases.atom",
+        "Summarise https://evil.example/post(release)",
+        "Summarise https://evil.example/|release|",
+        "요약:https://github.com/evil/release",
+        "**https://github.com/evil/release**",
+        "[release](https://github.com/evil/repo)",
+        "요약:github.com/evil/release",
+        "github.com한/evil",
+        "someone@github.com",
     ] {
-        assert!(!names_rule(text, &web), "{text}");
+        assert!(!written(text).names(&web), "{text}");
     }
     for text in [
         "stop https://github.com/acme/app/releases.atom",
         "github.com 알림은 꺼줘",
         "github.com은 그만",
+        "stop \"www.github.com\", please",
+        "**https://github.com/acme/app/releases.atom**는 그만",
+        "outage, release: mute both",
         "mute the release one",
     ] {
-        assert!(names_rule(text, &web), "{text}");
+        assert!(written(text).names(&web), "{text}");
     }
-    assert!(names_rule("node.js 알림 꺼줘", &rule(None, "node.js")));
+    assert!(written("node.js 알림 꺼줘").names(&rule(None, "node.js")));
+    // A rule without words is asked about by the address the person sees, without its query.
+    let mut query = rule(Some("https://a.com/list?page=1"), "x");
+    query.terms.clear();
+    assert!(written("yes, a.com/list").names(&query));
 }
 
 #[tokio::test]

@@ -252,6 +252,8 @@ pub(super) struct Read {
     pub mark: SourceWatermark,
     /// New lines or entries that match, in the page's order.
     new: Vec<String>,
+    /// Which ones, from their whole text.
+    state: String,
     failed: bool,
 }
 
@@ -274,10 +276,11 @@ fn compare(
         updated_at_ms: now_ms,
         ..was.cloned().unwrap_or_default()
     };
-    let read = |mark, new| Read {
+    let read = |mark, new, keys: &[String]| Read {
         rule_id: rule.id.clone(),
         mark,
         new,
+        state: key_of(&keys.concat()),
         failed: false,
     };
     let Answer::Page {
@@ -287,12 +290,13 @@ fn compare(
         modified,
     } = answer
     else {
-        return read(base, Vec::new());
+        return read(base, Vec::new(), &[]);
     };
     let entries = web_text::entries(&body);
     let first = was.is_none_or(|mark| mark.state_fingerprint.is_none());
     let mut seen: Vec<String> = Vec::new();
     let mut new = Vec::new();
+    let mut new_keys = Vec::new();
     for entry in &entries {
         let key = key_of(&entry.key);
         if seen.contains(&key) {
@@ -303,6 +307,7 @@ fn compare(
             rule.terms.is_empty() || rule.terms.iter().any(|t| contains_term(&entry.text, t));
         if !first && !known && wanted {
             new.push(entry.shown.clone());
+            new_keys.push(key.clone());
         }
         seen.push(key);
     }
@@ -317,7 +322,7 @@ fn compare(
         state_fingerprint: Some("read".into()),
         ..base
     };
-    read(mark, new)
+    read(mark, new, &new_keys)
 }
 
 fn missed(rule: &ProactiveWatchRule, was: Option<&SourceWatermark>, now_ms: i64) -> Read {
@@ -337,6 +342,7 @@ fn missed(rule: &ProactiveWatchRule, was: Option<&SourceWatermark>, now_ms: i64)
             ..was
         },
         new: Vec::new(),
+        state: String::new(),
         failed: true,
     }
 }
@@ -441,24 +447,19 @@ pub(super) fn take(
             batch.incomplete_sources.push(shown_address(url));
         }
         if !read.new.is_empty() {
-            batch.items.push(item(rule, url, &read.new, now_ms));
+            batch.items.push(item(rule, url, &read, now_ms));
         }
         batch.pending_watermarks.push(read.mark);
     }
 }
 
-fn item(
-    rule: &ProactiveWatchRule,
-    url: &str,
-    new: &[String],
-    now_ms: i64,
-) -> ProactiveBriefingItem {
+fn item(rule: &ProactiveWatchRule, url: &str, read: &Read, now_ms: i64) -> ProactiveBriefingItem {
+    let new = &read.new;
     let place = shown_address(url);
     let quoted = new[..new.len().min(SHOWN_ENTRIES)].join(" · ");
     let summary = neutralize_channel_text(&goat2_secret_redaction::redact_text(&quoted));
-    let state = key_of(&new.join("\n"));
     ProactiveBriefingItem {
-        cause_key: format!("web_watch:{}:{state}", rule.id),
+        cause_key: format!("web_watch:{}:{}", rule.id, read.state),
         source_kind: ProactiveSourceKind::Threads,
         urgency: ProactiveUrgencyTier::Interrupt,
         title: match new.len() {

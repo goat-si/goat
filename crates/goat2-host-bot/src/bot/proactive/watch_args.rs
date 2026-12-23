@@ -47,47 +47,78 @@ fn address_key(raw: &str) -> Option<String> {
     ))
 }
 
-fn tokens(text: &str) -> impl Iterator<Item = &str> {
-    text.split(|c: char| c.is_whitespace() || "<>()[]{}\"'`「」『』“”‘’,|".contains(c))
+/// What a message says, with its links kept apart from its words. Nothing inside a link counts as a word or as a
+/// second address: whoever made the link chose it, not the person who pasted it.
+#[derive(Default)]
+struct Written {
+    /// The text outside of anything that looks like an address.
+    words: String,
+    /// [address_key] of each address.
+    addresses: Vec<String>,
+    /// Sites and names with a dot that were written without a scheme or anything else around them.
+    alone: Vec<String>,
 }
 
-/// A token without its last punctuation, whole and up to its first letter of another script: a Korean particle
-/// may follow an address without a space.
-fn readings(token: &str) -> impl Iterator<Item = &str> {
-    let ascii = token
-        .split(|c: char| !c.is_ascii())
-        .next()
-        .unwrap_or_default();
-    [token, ascii]
-        .into_iter()
-        .map(|token| token.trim_end_matches(['.', ';', ':', '!', '?', '…', '。']))
+/// `piece` without the marks around it, and also up to a Korean particle or the like that ends it.
+fn readings(piece: &str) -> impl Iterator<Item = &str> {
+    let latin = piece.trim_end_matches(|c: char| !c.is_ascii());
+    let end = |c: char| ".;:!?,…。、".contains(c);
+    let mark = move |c: char| end(c) || "*`\"'()<>[]{}|「」『』“”‘’".contains(c);
+    [piece, latin].into_iter().flat_map(move |text| {
+        // An address may end in a bracket of its own.
+        [text.trim_end_matches(end), text.trim_matches(mark)]
+    })
 }
 
-/// The addresses written in a message.
-fn addresses(text: &str) -> impl Iterator<Item = String> + '_ {
-    tokens(text).flat_map(readings).filter_map(address_key)
-}
-
-/// Whether `text` names the rule: its whole address, its site written alone, or one of its words outside of any
-/// address. A link to another page of the same site does not, or a request about that page could change the rule.
-fn names_rule(text: &str, rule: &ProactiveWatchRule) -> bool {
-    let address = rule.url.as_deref().and_then(address_key);
-    let site = rule.url.as_deref().and_then(web_watch::site);
-    let mut words = String::new();
-    for token in tokens(text) {
-        let written: Vec<String> = readings(token).filter_map(address_key).collect();
-        if written.is_empty() {
-            words.push_str(token);
-        } else if written.iter().any(|key| Some(key) == address.as_ref())
-            || readings(token).any(|alone| {
-                (site.iter().chain(&rule.terms)).any(|name| alone.eq_ignore_ascii_case(name))
-            })
-        {
-            return true;
+fn written(text: &str) -> Written {
+    let mut out = Written::default();
+    for piece in text.split_whitespace() {
+        let dotted = (piece.as_bytes().windows(3))
+            .any(|w| w[1] == b'.' && w[0].is_ascii_alphanumeric() && w[2].is_ascii_alphanumeric());
+        if let Some(at) = piece.find("://") {
+            let scheme = piece[..at].trim_end_matches(|c: char| c.is_ascii_alphanumeric());
+            out.addresses
+                .extend(readings(&piece[scheme.len()..]).filter_map(address_key));
+        } else if dotted || piece.contains('/') {
+            for reading in readings(piece) {
+                out.alone.push(reading.to_lowercase());
+                if let Some(key) = address_key(reading) {
+                    out.alone.push(key.clone());
+                    out.addresses.push(key);
+                }
+            }
+        } else {
+            out.words.push_str(piece);
         }
-        words.push(' ');
+        // A link stands for one unknown word, so what is around it is not read as one phrase.
+        out.words.push_str(if piece.contains(['/', '.']) {
+            " \u{fffc} "
+        } else {
+            " "
+        });
     }
-    (rule.terms.iter()).any(|term| names_channel(&words, "", term))
+    out
+}
+
+impl Written {
+    fn has_word(&self, term: &str) -> bool {
+        names_channel(&self.words, "", term) || self.alone.contains(&term.to_lowercase())
+    }
+
+    /// Whether it names the rule: its whole address, as it is or as it is shown, its site written alone, or one of
+    /// its words.
+    fn names(&self, rule: &ProactiveWatchRule) -> bool {
+        let url = rule.url.as_deref();
+        let shown = url.map(web_watch::shown_address);
+        let whole = [url, shown.as_deref()]
+            .into_iter()
+            .flatten()
+            .filter_map(address_key);
+        let site = url.and_then(web_watch::site);
+        whole.into_iter().any(|key| self.addresses.contains(&key))
+            || site.is_some_and(|site| self.alone.contains(&site))
+            || rule.terms.iter().any(|term| self.has_word(term))
+    }
 }
 
 fn unnamed(message: String) -> Refusal {
@@ -111,23 +142,16 @@ fn new_rule(
         },
         now_ms,
     )?;
-    let said = words.person();
-    if let Some(url) = &rule.url {
-        let wanted = address_key(url);
-        if wanted.is_none()
-            || !said
-                .iter()
-                .any(|text| addresses(text).any(|a| Some(a) == wanted))
-        {
-            return Err(unnamed(
-                "the person has not written this exact address. Ask them to send the address they want watched"
-                    .into(),
-            ));
-        }
-    }
-    if let Some(term) =
-        (rule.terms.iter()).find(|term| !said.iter().any(|text| names_channel(text, "", term)))
+    let said: Vec<Written> = words.person().iter().map(|text| written(text)).collect();
+    if let Some(url) = &rule.url
+        && !address_key(url).is_some_and(|key| said.iter().any(|w| w.addresses.contains(&key)))
     {
+        return Err(unnamed(
+            "the person has not written this exact address. Ask them to send the address they want watched"
+                .into(),
+        ));
+    }
+    if let Some(term) = (rule.terms.iter()).find(|term| !said.iter().any(|w| w.has_word(term))) {
         return Err(unnamed(format!(
             "the person has not written \"{term}\". Use their own words; propose other spellings and let them write the ones they want"
         )));
@@ -181,7 +205,7 @@ pub(super) fn changes(
                     "no rule has that id; call without fields for the list",
                 )
             })?;
-        if words.said().any(|text| names_rule(text, rule)) {
+        if words.said().any(|text| written(text).names(rule)) {
             return Ok(());
         }
         Err(unnamed(format!(
