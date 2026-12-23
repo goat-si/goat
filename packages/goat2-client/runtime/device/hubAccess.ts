@@ -9,5 +9,7 @@ export const withDeviceHubQuery = (url: string, access: DeviceHubAccess): string
   const entries = Object.entries(access.query);
   if (entries.length === 0) return url;
   const separator = url.includes("?") ? "&" : "?";
-  return `${url}${separator}${new URLSearchParams(entries).toString()}`;
+  const params = new URLSearchParams();
+  for (const [key, value] of entries) params.append(key, value);
+  return `${url}${separator}${params.toString()}`;
 };

@@ -3,9 +3,9 @@
 // - `undefined` when no PR detail tab is active in the thread's right panel (allowing Command Palette to fall back to thread/linked PR reference)
 // - `string` (PR URL) when a PR detail tab is active and its URL is known or constructible
 // - `null` when a PR detail tab is active but its URL is not yet available
-import { projectChangeRequestUrl } from "@goat2/client-runtime/change-request-links";
+import { projectChangeRequestUrl } from "@goat2/client/runtime/changeRequestLinks";
 import { scopeProjectRef } from "@goat2/client/scoped-refs";
-import { sourceControlClients } from "@goat2/client-runtime/source-control-clients";
+import { sourceControlClients } from "@goat2/client/runtime/sourceControlClients";
 import { EnvironmentId, ProjectId, type ScopedThreadRef } from "@goat2/contracts";
 import { useProject } from "../state/entities";
 import { useSharedPullRequestSummary } from "../state/pullRequests";
