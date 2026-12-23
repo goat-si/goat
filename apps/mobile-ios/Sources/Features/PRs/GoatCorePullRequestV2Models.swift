@@ -10,12 +10,14 @@ public enum PullRequestListStateFilter: String, CaseIterable, Identifiable, Send
 
     public var id: String { rawValue }
 
-    public var label: String {
+    public var label: String { label(GoatL10n.activeLocale) }
+
+    func label(_ locale: Locale) -> String {
         switch self {
-        case .open: return "Open"
-        case .closed: return "Closed"
-        case .merged: return "Merged"
-        case .all: return "All states"
+        case .open: return GoatL10n.string(forKey: "pr_filter_state_open", defaultValue: "Open", locale: locale)
+        case .closed: return GoatL10n.sourceText("Closed", locale: locale)
+        case .merged: return GoatL10n.sourceText("Merged", locale: locale)
+        case .all: return GoatL10n.sourceText("All states", locale: locale)
         }
     }
 }
@@ -27,11 +29,13 @@ public enum PullRequestInvolvementFilter: String, CaseIterable, Identifiable, Se
 
     public var id: String { rawValue }
 
-    public var label: String {
+    public var label: String { label(GoatL10n.activeLocale) }
+
+    func label(_ locale: Locale) -> String {
         switch self {
-        case .all: return "All PRs"
-        case .reviewing: return "Your review"
-        case .authored: return "By you"
+        case .all: return GoatL10n.sourceText("All PRs", locale: locale)
+        case .reviewing: return GoatL10n.sourceText("Your review", locale: locale)
+        case .authored: return GoatL10n.sourceText("By you", locale: locale)
         }
     }
 }
@@ -43,11 +47,13 @@ public enum PullRequestSortOrder: String, CaseIterable, Identifiable, Sendable, 
 
     public var id: String { rawValue }
 
-    public var label: String {
+    public var label: String { label(GoatL10n.activeLocale) }
+
+    func label(_ locale: Locale) -> String {
         switch self {
-        case .updated: return "Recently updated"
-        case .created: return "Newest created"
-        case .oldest: return "Oldest updated"
+        case .updated: return GoatL10n.sourceText("Recently updated", locale: locale)
+        case .created: return GoatL10n.sourceText("Newest created", locale: locale)
+        case .oldest: return GoatL10n.sourceText("Oldest updated", locale: locale)
         }
     }
 }
@@ -58,10 +64,12 @@ public enum PullRequestDraftFilter: String, CaseIterable, Identifiable, Sendable
 
     public var id: String { rawValue }
 
-    public var label: String {
+    public var label: String { label(GoatL10n.activeLocale) }
+
+    func label(_ locale: Locale) -> String {
         switch self {
-        case .only: return "Drafts only"
-        case .hide: return "Hide drafts"
+        case .only: return GoatL10n.sourceText("Drafts only", locale: locale)
+        case .hide: return GoatL10n.sourceText("Hide drafts", locale: locale)
         }
     }
 }
@@ -74,12 +82,14 @@ public enum PullRequestReviewFilter: String, CaseIterable, Identifiable, Sendabl
 
     public var id: String { rawValue }
 
-    public var label: String {
+    public var label: String { label(GoatL10n.activeLocale) }
+
+    func label(_ locale: Locale) -> String {
         switch self {
-        case .approved: return "Approved"
-        case .changesRequested: return "Changes requested"
-        case .reviewRequired: return "Review required"
-        case .none: return "No reviews"
+        case .approved: return GoatL10n.sourceText("Approved", locale: locale)
+        case .changesRequested: return GoatL10n.sourceText("Changes requested", locale: locale)
+        case .reviewRequired: return GoatL10n.sourceText("Review required", locale: locale)
+        case .none: return GoatL10n.sourceText("No reviews", locale: locale)
         }
     }
 }
@@ -90,17 +100,21 @@ public enum PullRequestChecksFilter: String, CaseIterable, Identifiable, Sendabl
 
     public var id: String { rawValue }
 
-    public var label: String {
+    public var label: String { label(GoatL10n.activeLocale) }
+
+    func label(_ locale: Locale) -> String {
         switch self {
-        case .passing: return "Passing"
-        case .failing: return "Failing"
+        case .passing: return GoatL10n.sourceText("Passing", locale: locale)
+        case .failing: return GoatL10n.sourceText("Failing", locale: locale)
         }
     }
 
-    public var menuTitle: String {
+    public var menuTitle: String { menuTitle(GoatL10n.activeLocale) }
+
+    func menuTitle(_ locale: Locale) -> String {
         switch self {
-        case .passing: return "Passing checks"
-        case .failing: return "Failing checks"
+        case .passing: return GoatL10n.sourceText("Passing checks", locale: locale)
+        case .failing: return GoatL10n.sourceText("Failing checks", locale: locale)
         }
     }
 }

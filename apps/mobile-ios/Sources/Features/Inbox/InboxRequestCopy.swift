@@ -4,6 +4,29 @@ import SwiftUI
 enum InboxRequestCopy {
     static func submitAnswers(_ locale: Locale) -> String { GoatL10n.sourceText("Submit answers", ko: "답변 보내기", locale: locale) }
 
+    static func askedBy(_ parent: String, _ locale: Locale) -> String {
+        GoatL10n.sourceText("Asked by an agent in \(parent)", locale: locale)
+    }
+
+    static func handledFirst(by parent: String?, _ locale: Locale) -> String {
+        guard let parent else {
+            return GoatL10n.sourceText("Its parent agent is handling this first. You can still answer.", locale: locale)
+        }
+        return GoatL10n.sourceText("\(parent) is handling this first. You can still answer.", locale: locale)
+    }
+
+    static func handedOver(by name: String, reason: String, _ locale: Locale) -> String {
+        GoatL10n.sourceText("Handed to you by \(name): \(reason)", locale: locale)
+    }
+
+    static func checking(_ locale: Locale) -> String {
+        GoatL10n.sourceText("Checking this decision before you answer.", locale: locale)
+    }
+
+    static func openForAttachments(_ locale: Locale) -> String {
+        GoatL10n.sourceText("To answer with attachments, open the thread.", locale: locale)
+    }
+
     static func waiting(_ locale: Locale) -> String {
         GoatL10n.string(forKey: "threads_waiting_for_thread_update", defaultValue: "Waiting for thread update…", locale: locale)
     }

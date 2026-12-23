@@ -55,6 +55,8 @@ public struct PullRequestsListFiltersView: View {
         GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
     }
 
+    private func localized(_ english: GoatL10nSourceText) -> String { GoatL10n.sourceText(english, locale: effectiveLocale) }
+
     private var activeProjectLabel: String {
         if let projectId = controls.projectId, !projectId.isEmpty,
            let match = viewModel.visibleProjects.first(where: {
@@ -89,41 +91,41 @@ public struct PullRequestsListFiltersView: View {
 
     private var moreFiltersMenu: some View {
         Menu {
-            Menu(controls.filters.draft?.label ?? "Drafts") {
-                selectableButton("All drafts", isSelected: controls.filters.draft == nil) {
+            Menu(controls.filters.draft?.label(effectiveLocale) ?? localized("Drafts")) {
+                selectableButton(localized("All drafts"), isSelected: controls.filters.draft == nil) {
                     Task { await viewModel.updateControls { $0.filters.draft = nil } }
                 }
                 ForEach(PullRequestDraftFilter.allCases) { option in
-                    selectableButton(option.label, isSelected: controls.filters.draft == option) {
+                    selectableButton(option.label(effectiveLocale), isSelected: controls.filters.draft == option) {
                         Task { await viewModel.updateControls { $0.filters.draft = option } }
                     }
                 }
             }
 
-            Menu(controls.filters.review?.label ?? "Reviews") {
-                selectableButton("All reviews", isSelected: controls.filters.review == nil) {
+            Menu(controls.filters.review?.label(effectiveLocale) ?? localized("Reviews")) {
+                selectableButton(localized("All reviews"), isSelected: controls.filters.review == nil) {
                     Task { await viewModel.updateControls { $0.filters.review = nil } }
                 }
                 ForEach(PullRequestReviewFilter.allCases) { option in
-                    selectableButton(option.label, isSelected: controls.filters.review == option) {
+                    selectableButton(option.label(effectiveLocale), isSelected: controls.filters.review == option) {
                         Task { await viewModel.updateControls { $0.filters.review = option } }
                     }
                 }
             }
 
-            Menu(controls.filters.checks?.menuTitle ?? "Checks") {
-                selectableButton("All checks", isSelected: controls.filters.checks == nil) {
+            Menu(controls.filters.checks?.menuTitle(effectiveLocale) ?? localized("Checks")) {
+                selectableButton(localized("All checks"), isSelected: controls.filters.checks == nil) {
                     Task { await viewModel.updateControls { $0.filters.checks = nil } }
                 }
                 ForEach(PullRequestChecksFilter.allCases) { option in
-                    selectableButton(option.label, isSelected: controls.filters.checks == option) {
+                    selectableButton(option.label(effectiveLocale), isSelected: controls.filters.checks == option) {
                         Task { await viewModel.updateControls { $0.filters.checks = option } }
                     }
                 }
             }
 
             Menu(activeProjectLabel) {
-                selectableButton("All projects", isSelected: controls.projectId == nil) {
+                selectableButton(localized("All projects"), isSelected: controls.projectId == nil) {
                     Task {
                         await viewModel.updateControls {
                             $0.projectId = nil
@@ -145,13 +147,13 @@ public struct PullRequestsListFiltersView: View {
                 }
             }
 
-            selectableButton("Include upstream repos", isSelected: controls.includeUpstream) {
+            selectableButton(localized("Include upstream repos"), isSelected: controls.includeUpstream) {
                 Task { await viewModel.updateControls { $0.includeUpstream.toggle() } }
             }
 
-            Menu(controls.sort.label) {
+            Menu(controls.sort.label(effectiveLocale)) {
                 ForEach(PullRequestSortOrder.allCases) { option in
-                    selectableButton(option.label, isSelected: controls.sort == option) {
+                    selectableButton(option.label(effectiveLocale), isSelected: controls.sort == option) {
                         Task { await viewModel.updateControls { $0.sort = option } }
                     }
                 }
@@ -159,13 +161,13 @@ public struct PullRequestsListFiltersView: View {
 
             Divider()
 
-            Button("Reset filters") {
+            Button(localized("Reset filters")) {
                 Task { await viewModel.resetFilters(clearEnvironment: false) }
             }
             .disabled(!canResetFilters)
         } label: {
             PullRequestFilterMenuChipLabel(
-                title: activeFilterCount > 0 ? "\(activeFilterCount)" : "Filters",
+                title: activeFilterCount > 0 ? "\(activeFilterCount)" : localized("Filters"),
                 leadingSystemImage: "line.3.horizontal.decrease",
                 isActive: activeFilterCount > 0
             )
@@ -178,9 +180,9 @@ public struct PullRequestsListFiltersView: View {
 
     private var environmentMenu: some View {
         let currentLabel = viewModel.environments.first { $0.id == viewModel.selectedEnvironmentId }?.label
-            ?? "All environments"
+            ?? localized("All environments")
         return Menu {
-            selectableButton("All environments", isSelected: viewModel.selectedEnvironmentId == nil) {
+            selectableButton(localized("All environments"), isSelected: viewModel.selectedEnvironmentId == nil) {
                 Task { await viewModel.selectEnvironment(nil) }
             }
             ForEach(viewModel.environments) { env in
@@ -192,7 +194,7 @@ public struct PullRequestsListFiltersView: View {
             PullRequestFilterMenuChipLabel(title: currentLabel, isActive: false)
         }
         .workspaceChipMenu(isSelected: false, isGlass: true)
-        .accessibilityLabel("Choose pull request environment")
+        .accessibilityLabel(localized("Choose pull request environment"))
     }
 
     // MARK: - State & Involvement Menus
@@ -200,43 +202,43 @@ public struct PullRequestsListFiltersView: View {
     private var stateMenu: some View {
         Menu {
             ForEach(PullRequestListStateFilter.allCases) { option in
-                selectableButton(option.label, isSelected: controls.state == option) {
+                selectableButton(option.label(effectiveLocale), isSelected: controls.state == option) {
                     Task { await viewModel.updateControls { $0.state = option } }
                 }
             }
         } label: {
-            PullRequestFilterMenuChipLabel(title: controls.state.label, isActive: controls.state != .open)
+            PullRequestFilterMenuChipLabel(title: controls.state.label(effectiveLocale), isActive: controls.state != .open)
         }
         .workspaceChipMenu(isSelected: controls.state != .open, isGlass: true)
-        .accessibilityLabel("Filter by state")
+        .accessibilityLabel(localized("Filter by state"))
     }
 
     private var involvementMenu: some View {
         Menu {
             ForEach(PullRequestInvolvementFilter.allCases) { option in
-                selectableButton(option.label, isSelected: controls.involvement == option) {
+                selectableButton(option.label(effectiveLocale), isSelected: controls.involvement == option) {
                     Task { await viewModel.updateControls { $0.involvement = option } }
                 }
             }
         } label: {
-            PullRequestFilterMenuChipLabel(title: controls.involvement.label, isActive: controls.involvement != .all)
+            PullRequestFilterMenuChipLabel(title: controls.involvement.label(effectiveLocale), isActive: controls.involvement != .all)
         }
         .workspaceChipMenu(isSelected: controls.involvement != .all, isGlass: true)
-        .accessibilityLabel("Filter by involvement")
+        .accessibilityLabel(localized("Filter by involvement"))
     }
 
     // MARK: - Labels & Author Menus
 
     private var labelsMenu: some View {
-        let title = selectedLabels.isEmpty ? "Labels" : "Labels \(selectedLabels.count)"
+        let title = selectedLabels.isEmpty ? localized("Labels") : localized("Labels \(selectedLabels.count)")
         return Menu {
             Button {
                 openFilterSearch(.labels)
             } label: {
-                Label("Search labels…", systemImage: "magnifyingglass")
+                Label(localized("Search labels…"), systemImage: "magnifyingglass")
             }
 
-            selectableButton("All labels", isSelected: selectedLabels.isEmpty) {
+            selectableButton(localized("All labels"), isSelected: selectedLabels.isEmpty) {
                 viewModel.preferences.clearLabels()
                 Task { await viewModel.load() }
             }
@@ -269,28 +271,28 @@ public struct PullRequestsListFiltersView: View {
             PullRequestFilterMenuChipLabel(title: title, isActive: !selectedLabels.isEmpty)
         }
         .workspaceChipMenu(isSelected: !selectedLabels.isEmpty, isGlass: true)
-        .accessibilityLabel("Filter by label")
+        .accessibilityLabel(localized("Filter by label"))
     }
 
     private var authorMenu: some View {
         let title: String = if let author = selectedAuthor {
-            author.caseInsensitiveCompare("me") == .orderedSame ? "By you" : author
+            author.caseInsensitiveCompare("me") == .orderedSame ? localized("By you") : author
         } else {
-            "Author"
+            localized("Author")
         }
         return Menu {
             Button {
                 openFilterSearch(.authors)
             } label: {
-                Label("Search authors…", systemImage: "magnifyingglass")
+                Label(localized("Search authors…"), systemImage: "magnifyingglass")
             }
 
-            selectableButton("All authors", isSelected: selectedAuthor == nil) {
+            selectableButton(localized("All authors"), isSelected: selectedAuthor == nil) {
                 viewModel.preferences.setAuthor(nil)
                 Task { await viewModel.load() }
             }
 
-            selectableButton("Me", isSelected: selectedAuthor?.caseInsensitiveCompare("me") == .orderedSame) {
+            selectableButton(localized("Me"), isSelected: selectedAuthor?.caseInsensitiveCompare("me") == .orderedSame) {
                 viewModel.preferences.setAuthor("me")
                 Task { await viewModel.load() }
             }
@@ -309,7 +311,7 @@ public struct PullRequestsListFiltersView: View {
             PullRequestFilterMenuChipLabel(title: title, isActive: selectedAuthor != nil)
         }
         .workspaceChipMenu(isSelected: selectedAuthor != nil, isGlass: true)
-        .accessibilityLabel("Filter by author")
+        .accessibilityLabel(localized("Filter by author"))
     }
 
     private func openFilterSearch(_ kind: GoatPullRequestFilterSearchParams.Kind) {
@@ -374,7 +376,7 @@ public struct PullRequestSavedViewsMenuView: View {
     }
 
     private var chipTitle: String {
-        guard let selectedView else { return "Views" }
+        guard let selectedView else { return localized("Views") }
         return isModified ? "\(selectedView.name) *" : selectedView.name
     }
 
@@ -386,17 +388,19 @@ public struct PullRequestSavedViewsMenuView: View {
         GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
     }
 
+    private func localized(_ english: GoatL10nSourceText) -> String { GoatL10n.sourceText(english, locale: effectiveLocale) }
+
     public var body: some View {
         Menu {
             if preferences.savedViewsStatus == .overflow {
-                Button("Some saved views are not shown.") {}
+                Button(localized("Some saved views are not shown.")) {}
                     .disabled(true)
             }
 
             if preferences.savedViewsStatus == .unreadable {
-                Button("Saved views could not be read.") {}
+                Button(localized("Saved views could not be read.")) {}
                     .disabled(true)
-                Button("Clear saved views", role: .destructive) {
+                Button(localized("Clear saved views"), role: .destructive) {
                     isClearConfirmationPresented = true
                 }
             }
@@ -417,15 +421,15 @@ public struct PullRequestSavedViewsMenuView: View {
                 Divider()
             }
 
-            Button(isAtLimit ? "Limit reached, delete a view first" : "Save current view…") {
-                draftViewName = scope.controls.involvement == .reviewing ? "PRs Requesting My Review" : ""
+            Button(isAtLimit ? localized("Limit reached, delete a view first") : localized("Save current view…")) {
+                draftViewName = scope.controls.involvement == .reviewing ? localized("PRs Requesting My Review") : ""
                 isSavePromptPresented = true
             }
             .disabled(preferences.savedViewsStatus == .unreadable || isAtLimit)
 
             if let selectedView {
                 if isModified {
-                    Button("Update saved view") {
+                    Button(localized("Update saved view")) {
                         preferences.updateSavedView(
                             id: selectedView.id,
                             environmentId: scope.environmentId,
@@ -434,11 +438,11 @@ public struct PullRequestSavedViewsMenuView: View {
                         )
                     }
                 }
-                Button("Rename view…") {
+                Button(localized("Rename view…")) {
                     draftViewName = selectedView.name
                     isRenamePromptPresented = true
                 }
-                Button("Delete view", role: .destructive) {
+                Button(localized("Delete view"), role: .destructive) {
                     preferences.deleteSavedView(id: selectedView.id)
                     viewModel.selectedSavedViewID = nil
                 }
@@ -447,40 +451,40 @@ public struct PullRequestSavedViewsMenuView: View {
             PullRequestFilterMenuChipLabel(title: chipTitle, isActive: selectedView != nil)
         }
         .workspaceChipMenu(isSelected: selectedView != nil, isGlass: true)
-        .accessibilityLabel("Saved pull request views")
-        .alert("Save PR view", isPresented: $isSavePromptPresented) {
-            TextField("View name", text: $draftViewName)
+        .accessibilityLabel(localized("Saved pull request views"))
+        .alert(localized("Save PR view"), isPresented: $isSavePromptPresented) {
+            TextField(localized("View name"), text: $draftViewName)
             Button(GoatL10n.string(.actionCancel, locale: effectiveLocale), role: .cancel) {}
             Button(GoatL10n.string(.actionSave, locale: effectiveLocale)) { saveNewView() }
         }
-        .alert("Rename PR view", isPresented: $isRenamePromptPresented) {
-            TextField("View name", text: $draftViewName)
+        .alert(localized("Rename PR view"), isPresented: $isRenamePromptPresented) {
+            TextField(localized("View name"), text: $draftViewName)
             Button(GoatL10n.string(.actionCancel, locale: effectiveLocale), role: .cancel) {}
             Button(GoatL10n.string(.actionSave, locale: effectiveLocale)) { renameCurrentView() }
         }
         .alert(
-            "Could not save view",
+            localized("Could not save view"),
             isPresented: Binding(
                 get: { validationErrorMessage != nil },
                 set: { if !$0 { validationErrorMessage = nil } }
             )
         ) {
-            Button("OK", role: .cancel) { validationErrorMessage = nil }
+            Button(localized("OK"), role: .cancel) { validationErrorMessage = nil }
         } message: {
             Text(validationErrorMessage ?? "")
         }
         .confirmationDialog(
-            "Clear saved views?",
+            localized("Clear saved views?"),
             isPresented: $isClearConfirmationPresented,
             titleVisibility: .visible
         ) {
-            Button("Clear saved views", role: .destructive) {
+            Button(localized("Clear saved views"), role: .destructive) {
                 preferences.clearUnreadableSavedViews()
                 viewModel.selectedSavedViewID = nil
             }
             Button(GoatL10n.string(.actionCancel, locale: effectiveLocale), role: .cancel) {}
         } message: {
-            Text("This removes the unreadable saved views.")
+            Text(localized("This removes the unreadable saved views."))
         }
     }
 

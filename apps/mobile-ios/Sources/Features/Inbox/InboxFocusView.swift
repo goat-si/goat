@@ -19,6 +19,8 @@ struct InboxFocusView: View {
     let onRefresh: @MainActor () async -> Void
     let onOpenThread: () -> Void
 
+    private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
+
     var body: some View {
         let showsNext = inboxFocusShowsNext(position: position, queueCount: total)
         VStack(alignment: .leading, spacing: 12) {
@@ -35,26 +37,26 @@ struct InboxFocusView: View {
                     .foregroundStyle(palette.foregroundMuted.color)
                     .goatSingleLineLabel()
                 Spacer(minLength: 8)
-                Text(inboxFocusStatusLabel(position: position, total: total))
+                Text(inboxFocusStatusLabel(position: position, total: total, locale: effectiveLocale))
                     .goatScaledFont(size: 13)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .goatTabularDigits()
             }
             .padding(.horizontal, 4)
             if let parent = item.parentTitle, !parent.isEmpty {
-                Text("Asked by an agent in \(parent)")
+                Text(InboxRequestCopy.askedBy(parent, effectiveLocale))
                     .goatScaledFont(size: 12)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .padding(.horizontal, 4)
             }
             if item.routedToParent {
-                Text("\(item.parentTitle ?? "Its parent agent") is handling this first. You can still answer.")
+                Text(InboxRequestCopy.handledFirst(by: item.parentTitle, effectiveLocale))
                     .goatScaledFont(size: 14)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .padding(.horizontal, 4)
             }
             if let escalation = item.escalation {
-                Text("Handed to you by \(escalation.by): \(escalation.reason)")
+                Text(InboxRequestCopy.handedOver(by: escalation.by, reason: escalation.reason, effectiveLocale))
                     .goatScaledFont(size: 14)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .padding(.horizontal, 4)
@@ -70,7 +72,7 @@ struct InboxFocusView: View {
                 if showsNext {
                     // RN secondary Buttons (`Button.tsx`: min-h-12 px-6 bg-secondary borderless capsule).
                     GoatCardActionButton(
-                        "Next",
+                        GoatL10n.sourceText("Next", locale: effectiveLocale),
                         isDisabled: viewModel.inFlightItemIDs.contains(item.id),
                         horizontalPadding: 20,
                         minHeight: 48,
@@ -89,7 +91,7 @@ struct InboxFocusView: View {
                     GoatCardActionButton(openThreadLabel, horizontalPadding: 20, minHeight: 48, background: secondaryPill, action: onOpenThread)
                 }
             }
-            Text("To answer with attachments, open the thread.")
+            Text(InboxRequestCopy.openForAttachments(effectiveLocale))
                 .goatScaledFont(size: 13)
                 .foregroundStyle(palette.foregroundMuted.color)
                 .padding(.horizontal, 4)

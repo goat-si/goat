@@ -5,7 +5,7 @@ import UIKit
 
 /// Settings › Add Environment, and the Pair / Connections form sheets (RN ConnectionsNewRouteScreen.tsx:811-999).
 /// Camera scan first, Paste pairing link, then the collapsed Advanced section. The title follows what the
-/// pairing is for (Pair a machine, Change machine, Pair another machine, Add route).
+/// pairing is for (Pair a computer, Change machine, Pair another computer, Add route).
 public struct AddEnvironmentView: View {
     public enum Presentation: Sendable, Equatable {
         /// Pushed card under the Settings stack (SettingsEnvironmentNew).
@@ -144,6 +144,7 @@ struct AddEnvironmentContent: View {
     static let topAnchor = "pairing-top"
     static let manualAnchor = "pairing-advanced"
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Bindable var viewModel: PairingViewModel
     let onOpenSettings: () -> Void
 
@@ -155,6 +156,7 @@ struct AddEnvironmentContent: View {
                 CloudAccountCardView(viewModel: accountCard, isDisabled: viewModel.accountCardDisabled)
             }
             VStack(alignment: .leading, spacing: 8) {
+                hint(PairingCopy.aiProviderNote(locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                 PairingScanCard(viewModel: viewModel, onOpenSettings: onOpenSettings)
                 hint(viewModel.scanHint)
                 if viewModel.cameraAvailable {
@@ -219,8 +221,8 @@ struct AddEnvironmentAlerts: ViewModifier {
             } message: { prompt in
                 Text(prompt.message)
             }
-            .alert(viewModel.leaveConfirmation?.title ?? "Cancel pairing?", isPresented: $showsLeaveConfirm) {
-                Button("Keep waiting", role: .cancel) {}
+            .alert(viewModel.leaveConfirmation?.title ?? GoatL10n.sourceText("Cancel pairing?", locale: effectiveLocale), isPresented: $showsLeaveConfirm) {
+                Button(GoatL10n.sourceText("Keep waiting", locale: effectiveLocale), role: .cancel) {}
                 Button(GoatL10n.string(.pairingCancel, locale: effectiveLocale), role: .destructive) {
                     viewModel.penCancel()
                     onLeave()
