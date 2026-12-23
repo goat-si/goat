@@ -947,7 +947,11 @@ async fn two() -> Two {
     let members = ["node-a", "node-b", A_NODE, B_NODE].map(str::to_owned);
     access.set_members(BTreeSet::from(members));
     let (streams, incoming) = mpsc::channel(64);
-    let own = here.running.host.this_machine().unwrap();
+    // Read in the background after the start.
+    let own = eventually("this machine knows its id", || {
+        here.running.host.this_machine()
+    })
+    .await;
     let bound = Arc::new(BoundHost {
         host: b.host.clone(),
         binding: Mutex::new(Some(own.node_id)),
