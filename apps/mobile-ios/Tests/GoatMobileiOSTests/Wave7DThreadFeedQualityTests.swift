@@ -81,7 +81,19 @@ private final class Wave7DControlledCoreClient: GoatCoreClientProtocol, @uncheck
         cont?.resume()
     }
 
-    func waitUntilPaused() async {
+    /// A call that never comes ends the wait with a failure instead of holding the whole run.
+    func waitUntilPaused(line: UInt = #line) async {
+        let limit = Task {
+            try await Task.sleep(for: .seconds(30))  // discipline-allow: test-fixed-sleep the limit of a wait that has no other end
+            let waiter = self.lock.withLock { () -> CheckedContinuation<Void, Never>? in
+                defer { self.pausedWaiter = nil }
+                return self.pausedWaiter
+            }
+            guard let waiter else { return }
+            XCTFail("The call that was to be held never reached the client", line: line)
+            waiter.resume()
+        }
+        defer { limit.cancel() }
         await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
             let already = lock.withLock { () -> Bool in
                 if isPaused { return true }
@@ -900,7 +912,11 @@ final class Wave7DThreadFeedQualityTests: XCTestCase {
         client.armPauseOnNextSend()
         client.fixedSentMessageID = "msg-survives-refresh"
         vm.draftText = "Must survive refresh"
-        let sendTask = Task { @MainActor in await vm.sendDraft() }
+        let sendTask = Task { @MainActor in
+            let sent = await vm.sendDraft()
+            XCTAssertTrue(sent, "Not sent: \(vm.sendErrorMessage ?? "no reason") draft=\(vm.draftText) loaded=\(vm.isDetailLoaded) offline=\(vm.isMachineOffline)")
+            return sent
+        }
         await client.waitUntilPaused()
 
         await vm.refreshSilently()

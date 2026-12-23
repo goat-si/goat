@@ -378,12 +378,14 @@ final class Build20BotsCrossProviderTests: XCTestCase {
             configuration: nextConfig
         )
 
+        // The app can ask for other things meanwhile, so only the two calls this is about are read, and once.
+        let changes = log.all.filter { ["change_thread", "update_bot"].contains($0.method) }
         XCTAssertEqual(
-            log.all.map(\.method),
+            changes.map(\.method),
             ["change_thread"],
             "Remote Hub bot secondary tab must send change_thread, never update_bot (which mutates global default)"
         )
-        let capturedParams = log.all.last.flatMap { LiveGoatCoreClientProjections.parseJSONObject($0.paramsJSON) }
+        let capturedParams = changes.last.flatMap { LiveGoatCoreClientProjections.parseJSONObject($0.paramsJSON) }
         XCTAssertEqual(capturedParams?["threadId"] as? String, "thr-hub-tab-2")
         let machine = try XCTUnwrap(capturedParams?["machine"] as? [String: Any])
         XCTAssertEqual(machine["nodeId"] as? String, "hub-remote-1")
