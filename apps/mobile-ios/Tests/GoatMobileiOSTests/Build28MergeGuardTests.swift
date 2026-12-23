@@ -127,6 +127,22 @@ final class Build28MergeGuardTests: XCTestCase {
         XCTAssertEqual(forge.actions.first?["headSha"] as? String, "aaaaaaa1")
     }
 
+    /// Both at once: the merge would name the new commit, which the question was not about.
+    func testAQueueThatWasTurnedOffDoesNotTieTheMergeToANewCommit() async throws {
+        let (model, forge) = try await screen(queue: true)
+        model.requestConfirmation(for: .merge(method: .squash))
+        forge.turnOffTheQueue()
+        forge.push("bbbbbbb2")
+        await model.loadAll()
+        await model.confirmPendingAction()
+        XCTAssertTrue(forge.actions.isEmpty)
+        XCTAssertEqual(model.feedbackMessage, ForgeText.headChanged.string())
+        XCTAssertFalse(model.isPerformingAction)
+        model.requestConfirmation(for: .merge(method: .squash))
+        await model.confirmPendingAction()
+        XCTAssertEqual(forge.actions.compactMap { $0["headSha"] as? String }, ["bbbbbbb2"])
+    }
+
     /// A computer behind another one answers only a call that names a thread there.
     func testAPullRequestOnAPeerIsReadThroughItsThread() async throws {
         let (client, bridge, socket) = try await Build22GitWorktreesFilesTests.makeClient()

@@ -559,6 +559,11 @@ public final class PullRequestDetailViewModel {
             showFeedback(ForgeText.stackMergeUnsupported.string(), isError: true)
             return
         }
+        // The queue went away and the page read a new commit while the question was open.
+        if requested.mergesWithoutHead, !action.mergesWithoutHead, detail?.entry.headSha != seenHead {
+            showFeedback(ForgeText.headChanged.string(), isError: true)
+            return
+        }
         isPerformingAction = true
         defer { isPerformingAction = false }
         if action.mergesWithoutHead {
