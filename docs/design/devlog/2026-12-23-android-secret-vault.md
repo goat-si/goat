@@ -25,7 +25,8 @@ Baseline `goat2` 4c2f216532 (2026-12-23), which includes #7087.
   does not seal, and it is a contradiction on a direct connection. The id a sealing offer must carry comes from the phone's pairing record.
   An offer with another id, or one the app cannot read, locks the input. Without a pairing record the hub counts as able to read the answer.
 - Lane: the connection and the target are read once per check. The check, the vault save and the answer all use those two, and a change in
-  between stops the answer. If that connection is gone, the call fails and nothing goes out on another one.
+  between is caught right before the answer is handed over. After that the answer goes over the checked connection or fails. A reconnect to
+  the same computer counts as the same connection, because it is dialled with the node id and the key from the pairing record.
 - Lane: on a direct connection the card shows the computer's name from the pairing record. A host cannot put another name there.
 - Lane: no answer to the route check locks the input. A host that says it has no check stays usable on a direct connection, with neutral text.
   A host that once offered sealing and stops is locked.
@@ -50,14 +51,17 @@ Results on the final commit are in the pull request.
   unlocked card that said the hub cannot read the answer. No host reports routes yet. `SecretAnswerFlowTest` covers the fixed cases.
 - Inferred from code: the offer was read in a format SV-2 does not use, so its address would not have been compared.
 - Review of d5059fe430, an independent reviewer: FAIL, three P1. An offer without its keys and signature was accepted, two computers without a
-  pairing record could be swapped behind the same hub, and the answer looked up its connection again after the check. All three are fixed.
+  pairing record could be swapped behind the same hub, and the answer looked up its connection again after the check. All three are fixed. Round 2 on 85ea0592e6: FAIL. Two points are fixed,
+  the number types in an offer and when an offer counts for remembering a computer. Two are not taken over: the answer may still use the
+  checked connection when another one becomes available, and a reconnect does not start a new check. The value reaches only the computer and
+  the hub the person agreed to in both cases. There was no third round.
 - NOT RUN: emulator or device, TalkBack, real keyboards and password managers, and any host with `open_secret_intake`. No such host exists on
   the baseline.
 
 ## Open Gaps
 1. No envelope is sent. `SecretEnvelopeSender` has no implementation until SV-2's sealing code is available on Android. Two things have to be
-   settled before it is connected. A computer added through the GOAT account has its node id from the account service, and the pairing
-   record does not tell that apart from a scanned code. And pairing a computer again replaces its saved id without a warning.
+   settled before it is connected. A computer added through the GOAT account has its node id from the account service, which can also replace
+   the connection key of a saved computer, and the pairing record does not tell that apart from a scanned code. And pairing a computer again replaces its saved id without a warning.
 2. The 6-digit comparison has a screen, but nothing supplies the number yet. The card says so and stays locked.
 3. The composer for a new task, the bot chat and the typed answer to a question do not take pasted keys out.
 4. Taking over and handing back a browser from the sheet is hidden until a caller exists.

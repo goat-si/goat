@@ -420,6 +420,7 @@ class SecretAnswerFlowTest {
     @Test
     fun aHostThatStopsOfferingSealingIsLockedForGood() = runTest {
         flow(connections(Calls(reported(SecretRouteTrustTier.DIRECT_ENCRYPTED)))).check()
+        flow(connections(Calls(reported(SecretRouteTrustTier.DIRECT_ENCRYPTED, offer = offer("another-request"))))).check()
         assertFalse(trust.hasOfferedSealing("host"))
         flow(connections(Calls(reported(SecretRouteTrustTier.DIRECT_ENCRYPTED, offer = offer())))).check()
         assertTrue(trust.hasOfferedSealing("host"))

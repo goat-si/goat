@@ -73,7 +73,7 @@ internal class SecretAnswerFlow(
         val refused = when (result) {
             is SecretIntakeResult.Reported -> {
                 // Only the computer itself can offer this. A hub could do it for another one and lock that one for good.
-                if (hostId != null && offer?.hostId == hostId && path.hub == null) hostTrust?.rememberSealing(hostId)
+                if (hostId != null && path.hub == null && offerForThisRequest(path) != null) hostTrust?.rememberSealing(hostId)
                 val anotherHost = hostId != null && offer != null && offer.hostId != hostId
                 // A hub in front of a computer this phone never paired with is shown as a hub that can read the answer.
                 val sealingImpossible = connections.envelopeSender != null && offerForThisRequest(path) == null && (path.hub == null || hostId != null)

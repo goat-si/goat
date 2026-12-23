@@ -185,7 +185,9 @@ private fun parseSecretIntakeOffer(json: JSONObject?): SecretIntakeOffer? {
     fun text(name: String) = (meta.opt(name) as? String)?.takeIf { it.isNotBlank() }
     // The vault contract leaves a field out when it has nothing to say. Any other type, also null, is not an offer.
     if (listOf("delivery", "canonicalOrigin").any { meta.has(it) && meta.opt(it) !is String }) return null
-    if (meta.opt("version") !is Number || text("suite") == null || !isBase64Url(meta.opt("intakePub"), 43)) return null
+    // The same number types as the contract. JSON numbers with a fraction or out of range arrive as another type.
+    val expiresAt = meta.opt("expiresAt").let { (it as? Long) ?: (it as? Int)?.toLong() } ?: return null
+    if ((meta.opt("version") as? Int ?: -1) !in 0..0xFFFF || text("suite") == null || !isBase64Url(meta.opt("intakePub"), 43)) return null
     if (!isBase64Url(json.opt("hostSignPub"), 43) || !isBase64Url(json.opt("hostSig"), 86)) return null
     return SecretIntakeOffer(
         hostId = text("hostId") ?: return null,
@@ -194,7 +196,7 @@ private fun parseSecretIntakeOffer(json: JSONObject?): SecretIntakeOffer? {
         kind = text("kind") ?: return null,
         delivery = meta.opt("delivery") as? String,
         origin = meta.opt("canonicalOrigin") as? String,
-        expiresAtMs = (meta.opt("expiresAt") as? Number)?.toLong() ?: return null,
+        expiresAtMs = expiresAt,
         raw = json.toString(),
     )
 }
