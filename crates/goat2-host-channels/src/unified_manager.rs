@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use goat2_contracts::{
@@ -41,6 +41,9 @@ use crate::telegram::{
     TelegramManagerError, TelegramUpdateRoutingRequest,
 };
 use crate::unified_runtime::{UnifiedChannelInboundSink, UnifiedChannelSupervisor};
+use crate::util::short_id;
+// Kept at this path: the channel modules and their tests read the clock as `crate::unified_manager::now_ms`.
+pub(super) use crate::util::now_ms;
 
 #[path = "unified_manager_slack.rs"]
 mod slack_ping;
@@ -1730,15 +1733,6 @@ fn choose_oauth_conn_id(pending: &str, remote: &str, hint: &str, fallback: &str)
 }
 fn non_empty(v: Option<&str>) -> Option<&str> {
     v.map(str::trim).filter(|s| !s.is_empty())
-}
-fn short_id() -> String {
-    uuid::Uuid::new_v4().simple().to_string()[..12].to_owned()
-}
-pub(super) fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
 }
 
 fn auto_link_slack_oauth_installer(

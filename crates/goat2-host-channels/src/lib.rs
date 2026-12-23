@@ -24,6 +24,7 @@ pub mod slack_transport;
 pub mod telegram;
 pub mod unified_manager;
 pub mod unified_runtime;
+mod util;
 
 // The old in-crate paths `crate::secrets::...` and `crate::http_guard::...` keep resolving.
 pub(crate) use goat2_host_kit::http_guard;
