@@ -639,6 +639,9 @@ mod tests {
                 .contains("(deny file-read* (literal \"/Users/alice/.cargo/credentials.toml\"))\n")
         );
         assert!(profile.contains("(deny file-read* (subpath \"/Users/alice/.goat2/secrets\"))\n"));
+        assert!(
+            profile.contains("(deny file-read* (subpath \"/Users/alice/.goat2/secret-files\"))\n")
+        );
     }
 
     #[test]

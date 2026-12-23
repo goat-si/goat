@@ -68,6 +68,10 @@ fn bwrap_plan_masks_dirs_with_tmpfs_files_with_ro_bind_data_and_preserves_worktr
         plan.masked_dirs
             .contains(&PathBuf::from("/home/alice/.goat2/secrets"))
     );
+    assert!(
+        plan.masked_dirs
+            .contains(&PathBuf::from("/home/alice/.goat2/secret-files"))
+    );
     assert!(has_os_window(&plan.args, &["--tmpfs", "/home/alice/.ssh"]));
     assert!(
         plan.masked_files

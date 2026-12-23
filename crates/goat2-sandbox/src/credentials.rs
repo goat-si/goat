@@ -44,6 +44,7 @@ pub const UNIX_CREDENTIAL_DIRS: &[&str] = &[
     ".config/age",
     ".local/share/keyrings",
     ".goat2/secrets",
+    ".goat2/secret-files",
     ".goat2/auth",
     ".goat2/tokens",
     ".goat2/state",
@@ -51,6 +52,7 @@ pub const UNIX_CREDENTIAL_DIRS: &[&str] = &[
     ".goat2/keys",
     ".goat2/audit",
     ".goat2-dev/secrets",
+    ".goat2-dev/secret-files",
     ".goat2-dev/auth",
     ".goat2-dev/tokens",
     ".goat2-dev/state",
@@ -58,6 +60,7 @@ pub const UNIX_CREDENTIAL_DIRS: &[&str] = &[
     ".goat2-dev/keys",
     ".goat2-dev/audit",
     ".goat2-release/secrets",
+    ".goat2-release/secret-files",
     ".goat2-release/auth",
     ".goat2-release/tokens",
     ".goat2-release/state",
@@ -109,6 +112,7 @@ pub const WINDOWS_CREDENTIAL_DIRS: &[&str] = &[
     ".docker",
     ".azure",
     ".goat2\\secrets",
+    ".goat2\\secret-files",
     ".goat2\\auth",
     ".goat2\\tokens",
     ".goat2\\state",
@@ -116,6 +120,7 @@ pub const WINDOWS_CREDENTIAL_DIRS: &[&str] = &[
     ".goat2\\keys",
     ".goat2\\audit",
     ".goat2-dev\\secrets",
+    ".goat2-dev\\secret-files",
     ".goat2-dev\\auth",
     ".goat2-dev\\tokens",
     ".goat2-dev\\state",
@@ -123,6 +128,7 @@ pub const WINDOWS_CREDENTIAL_DIRS: &[&str] = &[
     ".goat2-dev\\keys",
     ".goat2-dev\\audit",
     ".goat2-release\\secrets",
+    ".goat2-release\\secret-files",
     ".goat2-release\\auth",
     ".goat2-release\\tokens",
     ".goat2-release\\state",
@@ -331,6 +337,24 @@ mod tests {
                 .iter()
                 .any(|t| t.path == Path::new("/Users/alice/.cargo"))
         );
+    }
+
+    #[test]
+    fn delivered_secret_files_are_hidden_in_every_data_folder() {
+        let unix = unix_credential_targets_for_home("/home/alice", false);
+        let windows = windows_credential_targets_for_profile(Path::new("C:\\Users\\alice"));
+        for data in [".goat2", ".goat2-dev", ".goat2-release"] {
+            for folder in ["secrets", "secret-files"] {
+                assert!(unix.contains(&CredentialMaskTarget {
+                    path: Path::new("/home/alice").join(data).join(folder),
+                    kind: CredentialMaskKind::Directory,
+                }));
+                assert!(windows.contains(&CredentialMaskTarget {
+                    path: Path::new("C:\\Users\\alice").join(format!("{data}\\{folder}")),
+                    kind: CredentialMaskKind::Directory,
+                }));
+            }
+        }
     }
 
     #[test]
