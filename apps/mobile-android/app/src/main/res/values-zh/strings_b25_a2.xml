@@ -19,6 +19,7 @@
     <string name="b25_restore_outside">在 GOAT 之外编辑过，这些编辑将会丢失。</string>
     <string name="b25_drop_refused">无法添加：%1$s</string>
     <string name="b25_localhost_elsewhere">%1$s 运行在 %2$s 上，此手机无法访问。请在那台电脑上打开。</string>
+    <string name="b25_work_locally_started">此会话已经开始，因此消息会保留在这里。</string>
     <plurals name="b25_restore_more">
         <item quantity="other">另有 %d 个文件</item>
     </plurals>

@@ -1,5 +1,6 @@
 package si.goat.mobile.features.threads.detail
 
+import kotlinx.coroutines.CoroutineStart
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import kotlinx.coroutines.CoroutineScope
@@ -15,6 +16,12 @@ internal fun ThreadComposerDropEffect(isReady: Boolean, scope: CoroutineScope, p
         if (pending == null || !isReady) return@LaunchedEffect
         val drop = channel.consumeDropWithRelease() ?: return@LaunchedEffect
         // Taking the drop ends this effect, so the copying runs outside of it.
-        scope.launch { paste.attachDropped(drop, maxFileBytes()) }
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                paste.attachDropped(drop, maxFileBytes())
+            } finally {
+                drop.release()
+            }
+        }.invokeOnCompletion { drop.release() }
     }
 }

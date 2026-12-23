@@ -1,5 +1,8 @@
 package si.goat.mobile.features.threads.detail
 
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -261,6 +264,8 @@ private fun ThreadComposerBarContent(
 ) {
     val colors = GoatTheme.colors
     val mentions = remember(slice.draftText) { ThreadMentionDraft.of(slice.draftText) }
+    // Moves when a pasted reference became a chip, so that the field lets go of its text.
+    var pastedChips by remember(slice.threadId) { mutableLongStateOf(0L) }
     val revisionTracker = remember(slice.threadId) {
         ThreadComposerExternalRevisionTracker(
             initialSending = slice.isSending,
@@ -394,10 +399,13 @@ private fun ThreadComposerBarContent(
                     ThreadComposerPasteHost(onPasteImageUris) {
                         ThreadComposerInlineField(
                             value = mentions.body,
-                            onValueChange = { typed -> onDraftChange(mentions.withBody(typed)) },
+                            onValueChange = { typed ->
+                                if (ThreadMentionDraft.of(typed).hasChips) pastedChips += 1L
+                                onDraftChange(mentions.withBody(typed))
+                            },
                             placeholder = slice.placeholder,
                             enabled = slice.hasSnapshot && !slice.isSending,
-                            externalRevision = effectiveRevision,
+                            externalRevision = effectiveRevision + pastedChips,
                             resetKey = slice.threadId,
                             onSelectionChange = onSelectionChange,
                             onPasteImageUris = onPasteImageUris,

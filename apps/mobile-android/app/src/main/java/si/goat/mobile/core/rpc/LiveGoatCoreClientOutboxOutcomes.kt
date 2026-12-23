@@ -1,5 +1,6 @@
 package si.goat.mobile.core.rpc
 
+import kotlinx.coroutines.CoroutineStart
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -57,12 +58,15 @@ internal class SavedAnswerRetry(private val waitMs: Long = 60_000L) {
             timers.remove(environmentId)?.cancel()
             return
         }
-        if (timers[environmentId]?.isActive == true) return
-        timers[environmentId] = scope.launch {
+        // The newest round knows the connection that is open now, so its timer takes the place of an older one.
+        val timer = scope.launch(start = CoroutineStart.LAZY) {
             delay(waitMs)
-            timers.remove(environmentId)
+            // Out of the map first: the round that starts here arms the next timer, and must not cancel this one.
+            coroutineContext[Job]?.let { timers.remove(environmentId, it) }
             runCatching { retry() }.onFailure { GoatCoreLog.w("A saved answer was not sent again env=$environmentId", it) }
         }
+        timers.put(environmentId, timer)?.cancel()
+        timer.start()
     }
 }
 

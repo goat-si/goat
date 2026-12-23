@@ -1,5 +1,6 @@
 package si.goat.mobile.features.richcontent
 
+import androidx.compose.ui.platform.LocalContext
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -15,6 +16,7 @@ import si.goat.mobile.R
 import si.goat.mobile.core.auth.ConnectionRouteKind
 import si.goat.mobile.core.auth.HostConnectionSummary
 import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.features.richcontent.markdown.ThreadLinkTarget
 import si.goat.mobile.features.richcontent.markdown.ForgeLinks
 import si.goat.mobile.features.richcontent.markdown.openInAppMarkdownLink
 import si.goat.mobile.navigation.GoatNavigator
@@ -89,7 +91,13 @@ internal fun rememberMessageLinkHandler(): UriHandler {
     val scope = LocalRichContentScope.current
     val navigator = rememberNavigatorLookup()
     val lookups = rememberCoroutineScope()
-    return remember(browser, scope, navigator, lookups) { MessageLinkHandler(browser, scope, navigator, lookups) }
+    val context = LocalContext.current
+    return remember(browser, scope, navigator, lookups, context) {
+        MessageLinkHandler(browser, scope, navigator, lookups) { target ->
+            val text = if (target == ThreadLinkTarget.Ambiguous) R.string.rich_thread_link_ambiguous else R.string.rich_thread_link_unplaced
+            Toast.makeText(context, context.getString(text), Toast.LENGTH_LONG).show()
+        }
+    }
 }
 
 internal class MessageLinkHandler(
@@ -97,13 +105,14 @@ internal class MessageLinkHandler(
     private val scope: RichContentScope?,
     private val navigator: () -> GoatNavigator?,
     private val lookups: CoroutineScope,
+    private val onThreadUnavailable: (ThreadLinkTarget) -> Unit = {},
 ) : UriHandler {
     override fun openUri(uri: String) {
         if (RichContentWebLinks.isWeb(uri)) {
             if (scope?.onOpenWebLink?.invoke(uri) != true) browser.openUri(uri)
             return
         }
-        val opened = navigator()?.let { openInAppMarkdownLink(it, scope, uri, onThreadUnavailable = {}, lookups = lookups) } == true
+        val opened = navigator()?.let { openInAppMarkdownLink(it, scope, uri, lookups = lookups, onThreadUnavailable = onThreadUnavailable) } == true
         if (!opened && uri.startsWith("mailto:", ignoreCase = true)) browser.openUri(uri)
     }
 }

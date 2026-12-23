@@ -73,6 +73,7 @@ internal data class ThreadMentionDraft(val body: String, val chips: List<ThreadM
         private const val TARGET =
             """thread:[^)\s]{1,2048}|(?:goat|t3)-thread://v1/[^\s)]{1,400}|(?:goat|t3)-context://v1/thread/[^\s)]{1,200}"""
         private val LINK = Regex("""(?<!!)\[((?:\\.|[^\[\]\n\\]){1,4096})\]\(($TARGET)\)""")
+        private val FENCE = Regex("""^[ \t>]*(?:`{3,}|~{3,})[ \t]*$""")
         private val PREFIX = Regex("""^Thread:\s*""")
 
         fun of(draft: String): ThreadMentionDraft {
@@ -96,7 +97,7 @@ internal data class ThreadMentionDraft(val body: String, val chips: List<ThreadM
                 val target = match.groupValues[2]
                 chips.getOrPut(target) { ThreadMentionChip(match.value, titleOf(match.groupValues[1], target), target) }
                 // One space joined the link to the text, so it leaves with the link.
-                val spaceBefore = start > cursor && draft[start - 1] == ' '
+                val spaceBefore = start > cursor && (draft[start - 1] == ' ' || draft[start - 1] == '\n' && endsWithFence(draft.substring(0, start - 1)))
                 body.append(draft, cursor, if (spaceBefore) start - 1 else start)
                 cursor = if (!spaceBefore && end < draft.length && draft[end] == ' ') end + 1 else end
             }
@@ -107,9 +108,13 @@ internal data class ThreadMentionDraft(val body: String, val chips: List<ThreadM
 
         fun compose(body: String, chips: List<ThreadMentionChip>, comments: List<ComposerReviewComment> = emptyList()): String {
             val links = chips.distinctBy { it.target }.joinToString(" ") { it.link }
-            val words = if (links.isEmpty()) body else if (body.isEmpty()) links else "$body $links"
+            // Words behind a closing fence would keep the code block open.
+            val gap = if (endsWithFence(body)) "\n" else " "
+            val words = if (links.isEmpty()) body else if (body.isEmpty()) links else body + gap + links
             return ComposerReviewComments.join(words, comments)
         }
+
+        private fun endsWithFence(text: String): Boolean = FENCE.matches(text.substringAfterLast('\n'))
 
         private fun titleOf(rawLabel: String, target: String): String {
             val label = rawLabel.replace(PREFIX, "").replace("&#91;", "[").replace("&#93;", "]").replace("\\\\", "\\").trim()

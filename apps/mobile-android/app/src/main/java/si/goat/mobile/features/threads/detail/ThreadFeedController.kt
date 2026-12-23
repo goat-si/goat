@@ -261,7 +261,9 @@ class ThreadFeedController(
                 followUpSent = followUpSent,
             )
             heldWorktreeSetup = visible
-            visible ?: ThreadWorktreePreparations.of(threadId)?.takeUnless { turnStarted }?.let { ThreadWorktreePreparations.snapshot(rawTid, it) }
+            // A setup under way now says more than one that failed before it.
+            ThreadWorktreePreparations.of(threadId)?.takeUnless { turnStarted || visible?.phase == WorktreeSetupPhase.RUNNING }
+                ?.let { ThreadWorktreePreparations.snapshot(rawTid, it) } ?: visible
         }
         val pendingResends = snapshot.pendingResends.filterNot { it.requestId in state.closedRequestIds }
         val heldTurnId = ThreadRequestWireParser.extractHeldTurnId(branchSnapshot.items, scopedThreadId = threadId)

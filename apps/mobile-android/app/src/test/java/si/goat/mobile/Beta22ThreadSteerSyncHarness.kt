@@ -232,6 +232,14 @@ abstract class Beta22ThreadSteerSyncHarness {
             node.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action?.invoke(layouts)
             layouts.firstOrNull()?.layoutInput?.text?.text
         }
+        /** Types [text] into the first field and puts the caret at [caret], as a tap into the words does. */
+        fun edit(text: String, caret: Int) {
+            fun field() = requireNotNull(nodes().firstOrNull { it.config.getOrNull(SemanticsActions.SetText) != null }) { "No field" }
+            field().config[SemanticsActions.SetText].action?.invoke(androidx.compose.ui.text.AnnotatedString(text))
+            idle()
+            field().config[SemanticsActions.SetSelection].action?.invoke(caret, caret, false)
+            idle()
+        }
         fun find(text: String): SemanticsNode? = nodes().firstOrNull { text in texts(it) }
         fun findContaining(text: String): SemanticsNode? = nodes().firstOrNull { node -> texts(node).any { text in it } }
 

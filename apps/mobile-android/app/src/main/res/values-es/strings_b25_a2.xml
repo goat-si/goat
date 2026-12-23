@@ -19,6 +19,7 @@
     <string name="b25_restore_outside">Editado fuera de GOAT. Estos cambios se perderán.</string>
     <string name="b25_drop_refused">No se pudo añadir: %1$s</string>
     <string name="b25_localhost_elsewhere">%1$s se ejecuta en %2$s y este teléfono no puede acceder. Ábrelo en ese ordenador.</string>
+    <string name="b25_work_locally_started">Este hilo ya ha empezado, así que sus mensajes se quedan aquí.</string>
     <plurals name="b25_restore_more">
         <item quantity="one">%d archivo más</item>
         <item quantity="many">%d de archivos más</item>

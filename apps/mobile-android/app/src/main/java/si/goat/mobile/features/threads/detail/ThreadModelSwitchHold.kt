@@ -49,10 +49,10 @@ internal class ThreadModelSwitchHold(
         }
     }
 
-    /** True when [next] has to wait. A pick that needs no other provider replaces one that waits. */
+    /** True when [next] has to wait. Another model replaces one that waits; another effort or mode does not. */
     fun holds(next: ComposerSelection, current: ComposerSelection, isRunning: Boolean): Boolean {
         val waits = isRunning && changesProvider(current, next)
-        held.value = next.takeIf { waits }
+        if (waits) held.value = next else if (next.modelId != current.modelId || changesProvider(current, next)) held.value = null
         return waits
     }
 

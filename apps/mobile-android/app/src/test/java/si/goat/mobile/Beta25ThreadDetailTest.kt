@@ -1,5 +1,9 @@
 package si.goat.mobile
 
+import si.goat.mobile.features.threads.newtask.NewTaskStartJournal
+import si.goat.mobile.core.rpc.SavedAnswerRetry
+import si.goat.mobile.core.rpc.LiveGoatCoreClientOutboxNotices
+import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.features.threads.detail.loadThreadProjectScriptsCached
 import si.goat.mobile.features.threads.detail.clearProjectScriptsCacheForTest
 import si.goat.mobile.features.threads.detail.asTranscriptAgent
@@ -153,6 +157,12 @@ class Beta25ThreadDetailTest : Beta22ThreadSteerSyncHarness() {
         for (words in listOf("", " ", "a", "a ", "a\n", "a\n\n")) {
             assertEquals(words, ThreadMentionDraft.of(ThreadMentionDraft.compose(words, draft.chips)).body)
         }
+        // A reference behind a closing fence would keep the code block open for everything after it.
+        for (words in listOf("See\n```\na\n```", "See\n```\na\n```\n")) {
+            val whole = ThreadMentionDraft.compose(words, draft.chips)
+            assertEquals(words, ThreadMentionDraft.of(whole).body)
+            assertTrue(whole, whole.lines().last().trim() == threadLink)
+        }
     }
 
     @Test
@@ -228,8 +238,8 @@ class Beta25ThreadDetailTest : Beta22ThreadSteerSyncHarness() {
             assertTrue("${shown()}", shown().none { "review_comment" in it })
         }
         assertEquals("Please fix\n\nLogin.kt +12: Rename this", ComposerContextDisplay.forReading(message.body))
-        val example = "```xml\n$comment\n```"
-        assertEquals(example.length > 0, ComposerReviewComments.split("nothing here").comments.isEmpty())
+        val example = "`````xml\n$comment\n`````"
+        assertEquals("Quoted as code it is an example", example to 0, ComposerReviewComments.split(example).let { it.body to it.comments.size })
     }
 
     @Test
@@ -256,9 +266,26 @@ class Beta25ThreadDetailTest : Beta22ThreadSteerSyncHarness() {
     }
 
     @Test
-    fun theComposerTellsTheThreadWhereTheCaretIs() {
-        val source = java.io.File("src/main/java/si/goat/mobile/features/threads/detail/ThreadComposerSection.kt").readText()
-        assertTrue("The field's caret has to reach the view model", "onSelectionChange = viewModel::updateComposerCursor" in source)
+    fun pickingASuggestionOnTheScreenLeavesTheWordsBehindTheCaret() {
+        val drafts = ThreadDraftStore(persistence = null)
+        val models = listOf(ComposerModelOption("logos", "Logos", "Codex", emptyList(), emptyList(), providerInstanceId = "codex"))
+        mounted(HostClient(snapshot(models = models)), drafts) {
+            edit("@logo the other words", caret = 5)
+            click("Logos")
+        }
+        assertEquals("model:codex/logos the other words", drafts.get(key).draftText.replace("  ", " "))
+    }
+
+    @Test
+    fun aPastedReferenceBecomesAChipAndLeavesTheField() {
+        val drafts = ThreadDraftStore(persistence = null)
+        drafts.put(key, ThreadDraftEntry(draftText = "Look"))
+        mounted(HostClient(snapshot()), drafts) {
+            edit("Look $threadLink", caret = 5)
+            assertNotNull("${shown()}", find("Fix the login page"))
+            assertEquals(listOf("Look"), fieldTexts().filter { "Look" in it })
+        }
+        assertEquals("Look $threadLink", drafts.get(key).draftText)
     }
 
     @Test
@@ -384,15 +411,29 @@ class Beta25ThreadDetailTest : Beta22ThreadSteerSyncHarness() {
         private val result: (NewTaskStartRequest) -> CoreValueResult<si.goat.mobile.core.models.NewTaskStarted>,
     ) : GoatCoreClient by base, ThreadsListClient by lists {
         val started = mutableListOf<NewTaskStartRequest>()
+        /** The requests as they left the phone. A repeated one has to be the same, word for word. */
+        val sent = mutableListOf<String>()
+        val thread = MutableStateFlow(base.observeThread("host-mac-lan::thread-m3b").value)
+        /** Runs after the files are uploaded, before the request leaves. */
+        var whileUploading: () -> Unit = {}
+        override fun observeThread(threadId: String) = thread
         override val threadsListMetadata = MutableStateFlow(
             mapOf("host-mac-lan::thread-m3b" to ThreadListItemMetadata("host-mac-lan::thread-m3b", "host-mac-lan", projectId = "p1", projectWorkspaceRoot = "/repo")),
         )
         override val pendingThreadDrafts = MutableStateFlow(emptyList<si.goat.mobile.features.threads.PendingThreadDraft>())
         override fun threadKey(environmentId: String, threadId: String) = base.threadKey(environmentId, threadId)
-        override suspend fun startNewTask(request: NewTaskStartRequest) = result(request).also { started += request }
+        override suspend fun startNewTask(request: NewTaskStartRequest): CoreValueResult<si.goat.mobile.core.models.NewTaskStarted> {
+            val journal = requireNotNull(kotlin.coroutines.coroutineContext[NewTaskStartJournal])
+            whileUploading()
+            val params = journal.saved ?: "request ${sent.size}"
+            journal.onSend(params)
+            sent += params
+            started += request
+            return result(request)
+        }
     }
 
-    private val texts = ThreadWorkLocallyTexts({ "unreadable $it" }, "failed")
+    private val texts = ThreadWorkLocallyTexts({ "unreadable $it" }, "failed", "already started")
 
     @Test
     fun workLocallyCancelsTheSetupAndStartsTheWaitingMessageInTheProjectFolder() = runTest(UnconfinedTestDispatcher()) {
@@ -438,6 +479,36 @@ class Beta25ThreadDetailTest : Beta22ThreadSteerSyncHarness() {
             waitFor { client.started.size == round + 1 && !local.isRunning.value }
         }
         assertEquals(1, client.started.map { it.requestId }.distinct().size)
+        assertEquals("The same words, not only the same id", listOf("request 0", "request 0"), client.sent)
+    }
+
+    private fun workLocally(client: LocalStarts, scope: kotlinx.coroutines.CoroutineScope, steps: MutableList<String>) =
+        ThreadWorkLocally(key, client, scope, { steps += (it as CoreActionResult.Rejected).message }) { steps += "cancel"; CoreActionResult.Accepted }
+
+    @Test
+    fun workLocallyStartsNothingWhenTheThreadStartedMeanwhile() = runTest(UnconfinedTestDispatcher()) {
+        ThreadWorkLocally.clearForTests()
+        ThreadWorktreePreparations.clearForTests()
+        val client = LocalStarts(HostClient(snapshot())) { error("must not start") }
+        client.whileUploading = { client.thread.value = snapshot().copy(runBoundaries = listOf(ThreadRunBoundary("r1", 1L))) }
+        val steps = mutableListOf<String>()
+        workLocally(client, backgroundScope, steps).start(Files.createTempDirectory("b25").toFile(), isSetupRunning = true, texts = texts) { steps += "open" }
+        waitFor { steps.isNotEmpty() }
+        assertEquals("The running turn is not stopped either", listOf("already started"), steps)
+        assertTrue(client.sent.isEmpty())
+    }
+
+    @Test
+    fun aSetupTriedAgainElsewhereIsCancelledThoughTheCardSaidItFailed() = runTest(UnconfinedTestDispatcher()) {
+        ThreadWorkLocally.clearForTests()
+        ThreadWorktreePreparations.clearForTests()
+        ThreadWorktreePreparations.recordCard(key, json("""{"workspace":{"preparation":"preparing"}}"""), 5L)
+        val client = LocalStarts(HostClient(snapshot())) { CoreValueResult.Success(si.goat.mobile.core.models.NewTaskStarted(env, "thr-new")) }
+        val steps = mutableListOf<String>()
+        workLocally(client, backgroundScope, steps).start(Files.createTempDirectory("b25").toFile(), isSetupRunning = false, texts = texts) { steps += "open" }
+        waitFor { steps.size == 2 }
+        assertEquals(listOf("cancel", "open"), steps)
+        ThreadWorktreePreparations.clearForTests()
     }
 
     private fun waitFor(done: () -> Boolean) {
@@ -474,6 +545,37 @@ class Beta25ThreadDetailTest : Beta22ThreadSteerSyncHarness() {
     }
 
     @Test
+    fun aNewConnectionTakesOverTheRetryOfASavedAnswer() {
+        val tried = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val retry = SavedAnswerRetry(waitMs = 150L)
+        retry.arm(env, isWaiting = true) { tried += "old connection" }
+        retry.arm(env, isWaiting = true) {
+            tried += "new connection"
+            if (tried.size < 2) retry.arm(env, isWaiting = true) { tried += "and again" }
+        }
+        waitFor { tried.size == 2 }
+        assertEquals(listOf("new connection", "and again"), tried)
+        retry.arm(env, isWaiting = true) { tried += "settled" }
+        retry.arm(env, isWaiting = false) {}
+        Thread.sleep(300L)
+        assertEquals(2, tried.size)
+    }
+
+    @Test
+    fun anAnswerThatRanOutOfTriesIsQueuedAgain() {
+        val bridge = FakeNativeClientBridge()
+        val entry = NativeOutboxEntryRecord("a1", "crq-a1", env, "thr-1", "{}", OutboxStatus.FAILED, NativeOutboxKind.OFFLINE_APPROVAL, "after max delivery attempts exhausted")
+        bridge.outbox += entry
+        bridge.outbox += entry.copy(entryId = "m1", clientRequestId = "crq-m1", kind = NativeOutboxKind.THREAD_MESSAGE)
+        val notices = LiveGoatCoreClientOutboxNotices()
+        assertFalse("Nobody refused it", notices.retireFailedApprovals(bridge, env, emptyMap(), emptyMap(), 1L))
+        assertTrue(notices.keepExhaustedAnswers(bridge, env, 1L))
+        assertEquals(listOf(OutboxStatus.QUEUED, OutboxStatus.FAILED), bridge.outbox.map { it.status })
+        assertTrue("The computer said no", notices.retireFailedApprovals(bridge.apply { outbox[0] = entry }, env, emptyMap(), mapOf("a1" to "Gone"), 1L))
+        assertEquals(listOf("m1"), bridge.outbox.map { it.entryId })
+    }
+
+    @Test
     fun aFailedReadKeepsTheLastListAndSettlesNothing() {
         val memory = OutboxReadMemory()
         val entry = NativeOutboxEntryRecord("e1", "c1", env, "t", "{}", OutboxStatus.QUEUED)
@@ -502,6 +604,28 @@ class Beta25ThreadDetailTest : Beta22ThreadSteerSyncHarness() {
         assertEquals(TextAppendStep.Add(" Yes"), offsets.step("i", " Yes", 13, replace = false))
         assertEquals("An older computer sends no offset", TextAppendStep.Add("ab"), offsets.step("old", "ab", null, replace = false))
         assertEquals(TextAppendStep.Add("cd"), offsets.step("old", "cd", null, replace = false))
+    }
+
+    @Test
+    fun aGapInAnAnswerAsksTheComputerForTheWholeText() = runTest {
+        val bridge = FakeNativeClientBridge()
+        val client = liveClient(bridge, UnconfinedTestDispatcher(testScheduler))
+        val socket = bridge.openedManagedSockets.last { it.first == HUB }.second.socketId
+        fun append(text: String, offset: Int, replace: Boolean = false) = bridge.emitInboundFrame(
+            HUB, socket, """{"type":"text_append","subId":"sub-1","threadId":"thr-1","itemId":"i1","streamKind":"assistant_text","offset":$offset,"text":"$text"${if (replace) ",\"replace\":true" else ""}}""",
+        )
+        append("Hello", 0)
+        append("lost", 20)
+        append("later", 24)
+        runCurrent()
+        val asked = bridge.sentRawTextFrames.map { json(it.second) }.filter { it.optString("type") == "resync_item" }
+        assertEquals(listOf("sub-1" to "i1"), asked.map { it.optString("subId") to it.optString("itemId") })
+        val shown = client.observeStreamingDelta(HostScopedThreadId.format(HUB, "thr-1"))
+        assertEquals("Nothing is shown past the hole", "Hello", shown.value)
+        append("Hello again", 0, replace = true)
+        append("!", 11)
+        runCurrent()
+        assertEquals("Hello again!", shown.value)
     }
 
     private fun parse(item: String) = LiveGoatCoreClientItemParser.parseCompletedTurnItem(json(item), 3L, 0, "now", "r1", 9_000L, emptyMap(), mapOf("r1" to 1_000L))
@@ -566,6 +690,8 @@ class Beta25ThreadDetailTest : Beta22ThreadSteerSyncHarness() {
         assertEquals(listOf("B"), applied)
         running.value = true
         hold.holds(claude, codex, isRunning = true)
+        hold.holds(codex.copy(effort = "high"), codex, isRunning = true)
+        assertEquals("Another effort keeps the pick waiting", claude, hold.pending.value)
         hold.cancel()
         running.value = false
         assertEquals("A cancelled pick is never applied", listOf("B"), applied)

@@ -1,5 +1,7 @@
 package si.goat.mobile.features.threads.detail
 
+import si.goat.mobile.features.threads.newtask.NewTaskStartJournal
+import kotlinx.coroutines.NonCancellable
 import android.content.res.Resources
 import android.net.Uri
 import java.io.File
@@ -30,10 +32,13 @@ import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.features.threads.ThreadsListClient
 
 /** The sentences for what can go wrong, in the person's language. */
-internal class ThreadWorkLocallyTexts(val fileUnreadable: (String) -> String, val failed: String) {
+internal class ThreadWorkLocallyTexts(val fileUnreadable: (String) -> String, val failed: String, val alreadyStarted: String) {
     companion object {
         fun of(resources: Resources) =
-            ThreadWorkLocallyTexts({ resources.getString(R.string.b25_work_locally_file, it) }, resources.getString(R.string.b25_work_locally_failed))
+            ThreadWorkLocallyTexts(
+                { resources.getString(R.string.b25_work_locally_file, it) }, resources.getString(R.string.b25_work_locally_failed),
+                resources.getString(R.string.b25_work_locally_started),
+            )
     }
 }
 
@@ -62,6 +67,7 @@ internal class ThreadWorkLocally(
         if (snapshot == null || snapshot.hasMoreHistory || threadKey in moved) return null
         if (snapshot.runBoundaries.isNotEmpty() || snapshot.items.any { it.kind == ThreadMessageKind.ASSISTANT }) return null
         val metadata = (coreClient as? ThreadsListClient)?.threadsListMetadata?.value?.get(threadKey)
+        if (metadata?.hasActiveRun == true) return null
         val root = metadata?.projectWorkspaceRoot?.trim().orEmpty()
         val projectId = metadata?.projectId?.trim().orEmpty()
         if (root.isEmpty() && projectId.isEmpty()) return null
@@ -77,9 +83,16 @@ internal class ThreadWorkLocally(
         return ThreadWaitingMessages(text, attachments, projectId, root)
     }
 
+    /** One start of a new thread. [sent] is the exact request that left the phone. */
+    private class Attempt(val request: NewTaskStartRequest, @Volatile var sent: String? = null)
+
+    /** Ends a start before its request leaves the phone. */
+    private class NotStarted(val problem: CoreActionResult) : Exception()
+
     /**
-     * Reading the files comes before the setup is cancelled, so a file that cannot be read leaves the setup running.
-     * [folder] holds the copies until they are sent.
+     * The files are read and uploaded before the setup is cancelled, so a file that fails leaves the setup running. What
+     * waits is looked at again right before the request goes out: the setup may have finished meanwhile, or been tried again
+     * from another device, and then the thread runs its own messages. [folder] holds the copies until they are sent.
      */
     fun start(folder: File, isSetupRunning: Boolean, texts: ThreadWorkLocallyTexts, onOpenThread: (String) -> Unit) {
         val snapshot = coreClient.observeThread(threadKey).value
@@ -89,36 +102,50 @@ internal class ThreadWorkLocally(
             val copies = File(folder, "$FOLDER_PREFIX${UUID.randomUUID()}")
             withContext(Dispatchers.IO) { deleteOldCopies(folder) }
             try {
-                val request = unanswered[threadKey] ?: when (val prepared = prepare(waiting, snapshot!!, copies)) {
+                val attempt = unanswered[threadKey] ?: when (val prepared = prepare(waiting, snapshot!!, copies)) {
                     is CoreValueResult.Failure -> return@launch onProblem(CoreActionResult.Rejected(texts.fileUnreadable(prepared.message)))
-                    is CoreValueResult.Success -> prepared.value
+                    is CoreValueResult.Success -> Attempt(prepared.value)
                 }
-                if (isSetupRunning && !unanswered.containsKey(threadKey)) {
-                    val cancelled = cancelSetup()
-                    if (cancelled != CoreActionResult.Accepted) return@launch onProblem(cancelled)
+                // A start whose answer got lost is sent again word for word. The computer starts nothing twice.
+                val journal = NewTaskStartJournal(attempt.sent) { request ->
+                    if (attempt.sent == null) endSetup(isSetupRunning, texts)
+                    attempt.sent = request
+                    unanswered[threadKey] = attempt
                 }
-                // A start whose answer got lost is sent again under the same id. The computer starts nothing twice.
-                unanswered[threadKey] = request
-                when (val started = coreClient.startNewTask(request)) {
+                when (val started = withContext(journal) { coreClient.startNewTask(attempt.request) }) {
                     is CoreValueResult.Success -> {
-                        unanswered.remove(threadKey)
                         moved += threadKey
+                        unanswered.remove(threadKey)
                         onOpenThread(HostScopedThreadId.format(started.value.environmentId, started.value.threadId))
                     }
                     is CoreValueResult.Failure -> {
-                        if (!mayHaveStarted(started)) unanswered.remove(threadKey)
+                        if (started.errorCode !in NO_ANSWER) unanswered.remove(threadKey)
                         onProblem(CoreActionResult.Rejected(started.message.ifBlank { texts.failed }))
                     }
                 }
+            } catch (stopped: NotStarted) {
+                onProblem(stopped.problem)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
                 onProblem(CoreActionResult.Rejected(texts.failed))
             } finally {
-                if (!unanswered.containsKey(threadKey)) withContext(Dispatchers.IO) { copies.deleteRecursively() }
+                withContext(NonCancellable + Dispatchers.IO) { copies.deleteRecursively() }
                 _isRunning.value = false
             }
         }
+    }
+
+    private suspend fun endSetup(wasRunning: Boolean, texts: ThreadWorkLocallyTexts) {
+        fun checkStillWaiting() {
+            if (waiting(coreClient.observeThread(threadKey).value) == null) throw NotStarted(CoreActionResult.Rejected(texts.alreadyStarted))
+        }
+        checkStillWaiting()
+        // The card may say that the setup failed while the computer already tries it again.
+        if (!wasRunning && ThreadWorktreePreparations.of(threadKey) == null) return
+        val cancelled = cancelSetup()
+        if (cancelled != CoreActionResult.Accepted) throw NotStarted(cancelled)
+        checkStillWaiting()
     }
 
     private suspend fun prepare(waiting: ThreadWaitingMessages, snapshot: ThreadDetailSnapshot, copies: File): CoreValueResult<NewTaskStartRequest> {
@@ -152,11 +179,9 @@ internal class ThreadWorkLocally(
         )
     }
 
-    private fun mayHaveStarted(failure: CoreValueResult.Failure): Boolean =
-        failure.errorCode in setOf(RPC_OUTCOME_UNKNOWN, "unknown_outcome") || failure.message.contains("already used", ignoreCase = true)
-
     companion object {
         const val FILE_UNREADABLE = "file_unreadable"
+        private val NO_ANSWER = setOf(RPC_OUTCOME_UNKNOWN, "unknown_outcome")
         private const val FOLDER_PREFIX = "work-locally-"
         private const val OLD_COPY_MS = 24L * 60 * 60 * 1000
 
@@ -167,7 +192,7 @@ internal class ThreadWorkLocally(
 
         /** Threads whose messages went on elsewhere, so that opening one again does not offer to start them twice. */
         private val moved: MutableSet<String> = ConcurrentHashMap.newKeySet()
-        private val unanswered = ConcurrentHashMap<String, NewTaskStartRequest>()
+        private val unanswered = ConcurrentHashMap<String, Attempt>()
 
         internal fun clearForTests() {
             moved.clear()

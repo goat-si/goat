@@ -91,7 +91,8 @@ internal object LiveGoatCoreClientItemParser {
         val bodyType = item.optNonNullString("type").lowercase()
         val durationLabel = resolveDurationLabel(item, runId, tsMs, runStartMsById)
         val itemSeq = seq.takeIf { it > 0L }
-        ThreadItemFactsStore.record(id, item)
+        // Without an id of its own the item only has a number, which other threads use as well.
+        if (item.optNonNullString("id").isNotBlank()) ThreadItemFactsStore.record(id, item)
         val parsed = when (bodyType) {
             "user_message" -> parseUserMessageItem(item, id, timestampLabel, runId, tsMs, inputHumanByInputId, readAtMsByInputId, runStartMsById)
             "assistant_message" -> {
