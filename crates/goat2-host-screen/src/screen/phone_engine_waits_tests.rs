@@ -429,15 +429,16 @@ async fn issue_6589_legacy_ios_simulator_refuses_cmd_v_without_sending_and_moder
     }
 
     // Legacy alpha.18 iOS Simulator sidecar (keyChords: false): cmd+v must be refused before
-    // sending, never pasted as literal "cmd+v", and the guidance must name phone.type/clipboard.
+    // sending, never pasted as literal "cmd+v", and the guidance must name phone.type (the clipboard is
+    // refused by default, so it is never the way out).
     let (legacy_err, legacy_sent) = run_case(false, "ios_simulator", "cmd+v").await;
     let err = legacy_err.expect_err("legacy iOS Simulator must refuse cmd+v");
     assert_eq!(err.code(), "unsupported_key_chord");
     assert_eq!(err.effect(), Effect::NotSent);
     assert!(
         err.next_step()
-            .is_some_and(|s| s.contains("phone.type") && s.contains("phone.clipboard")),
-        "next_step should name supported paste/entry alternatives: {:?}",
+            .is_some_and(|s| s.contains("phone.type") && !s.contains("phone.clipboard")),
+        "next_step should name the supported entry alternative: {:?}",
         err.next_step()
     );
     assert!(

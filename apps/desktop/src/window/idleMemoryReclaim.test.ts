@@ -404,4 +404,58 @@ describe("idle memory reclaimer (timer-free at rest)", () => {
     assert.deepEqual(outcomes, [{ kind: "skipped", reason: "no-sample", gates: [] }]);
     assert.equal(clock.pending(), 0);
   });
+
+  it("runs one full reclaim per cooldown under critical pressure and keeps a refused request pending", async () => {
+    const { clock, calls, reclaimer } = harness([sample()], 1_000);
+    assert.equal(await reclaimer.pressure(), true);
+    assert.equal(calls.filter((call) => call === "gc").length, 1);
+    await clock.advance(60_000);
+    assert.equal(await reclaimer.pressure(), false, "a 1 s GC earns a 300 s cooldown");
+    assert.equal(await reclaimer.pressure(), false);
+    assert.equal(reclaimer.armedTimerCount(), 1, "one pending request, one timer");
+    assert.equal(calls.filter((call) => call === "gc").length, 1);
+    await clock.advance(241_000);
+    assert.equal(calls.filter((call) => call === "gc").length, 2, "the pending request ran when the cooldown ended");
+    await clock.advance(600_000);
+    assert.equal(calls.filter((call) => call === "gc").length, 2, "and only once");
+  });
+
+  it("holds critical pressure back while the person types, for at most 60 s", async () => {
+    const { clock, calls, reclaimer } = harness([sample()]);
+    reclaimer.recordUserInput();
+    const asked = clock.now();
+    assert.equal(await reclaimer.pressure(), false);
+    while (!calls.includes("gc") && clock.now() - asked < 120_000) {
+      await clock.advance(1_000);
+      reclaimer.recordUserInput();
+    }
+    assert.ok(calls.includes("gc"), "typing cannot starve it");
+    const waited = clock.now() - asked;
+    assert.ok(waited >= 59_000 && waited <= 62_000, "waited " + waited + " ms");
+  });
+
+  it("clears a reclaimable web cache under critical pressure and re-arms for a candidate that came meanwhile", async () => {
+    const { calls, reclaimer } = harness([sample({ webCacheReclaimableBytes: 40 * MiB })]);
+    const running = reclaimer.pressure();
+    reclaimer.candidate("thread-switch");
+    assert.equal(await running, true);
+    assert.ok(calls.includes("clear-web-cache"));
+    assert.equal(reclaimer.armedTimerCount(), 1, "the candidate keeps its quiet window");
+  });
+
+  it("retries a pressure request whose renderer gave no sample", async () => {
+    const clock = fakeClock();
+    let answers = false;
+    let gcs = 0;
+    const reclaimer = createIdleMemoryReclaimer({
+      clock,
+      ports: { sample: async () => (answers ? sample() : null), clearWebCache: async () => null, collectGarbage: async () => { gcs += 1; return true; } },
+    });
+    assert.equal(await reclaimer.pressure(), false);
+    assert.equal(gcs, 0);
+    answers = true;
+    await clock.advance(IDLE_RECLAIM.minCooldownMs);
+    assert.equal(gcs, 1);
+    reclaimer.dispose();
+  });
 });

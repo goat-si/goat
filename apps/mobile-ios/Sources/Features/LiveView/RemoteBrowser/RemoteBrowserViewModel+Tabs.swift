@@ -7,7 +7,7 @@ extension RemoteBrowserViewModel {
     public var canOpenPage: Bool { showsAddressBar && unavailableReason != .disconnected }
 
     /// The thread has no tab, so the screen asks for a page instead of showing a picture.
-    public var showsOpenPage: Bool { canOpenPage && tabsLoaded && tabs.isEmpty }
+    public var showsOpenPage: Bool { canOpenPage && showsEmptyState }
 
     /// What the address field does now: open a tab, or move the tab on screen.
     public var opensNewTab: Bool { canOpenPage && (newTabRequested || tabs.isEmpty) }

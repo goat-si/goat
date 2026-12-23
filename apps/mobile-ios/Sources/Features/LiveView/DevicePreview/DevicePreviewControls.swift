@@ -42,7 +42,12 @@ struct DevicePreviewBarButton: View {
 /// versions, Reload stream, Back, App switcher, Rotate device and Shut down device, each only where RN shows it.
 struct DevicePreviewOptionsMenu: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let viewModel: DevicePreviewViewModel
+
+    private func t(_ key: DevicePreviewL10n.Key) -> String {
+        DevicePreviewL10n.string(key, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
+    }
 
     init(viewModel: DevicePreviewViewModel) {
         self.viewModel = viewModel
@@ -52,7 +57,7 @@ struct DevicePreviewOptionsMenu: View {
         Menu {
             if viewModel.previews.count > 1 {
                 // System inline picker: the chosen device gets the menu checkmark, name over subtitle.
-                Picker("Devices", selection: Binding(
+                Picker(t(.devices), selection: Binding(
                     get: { viewModel.selectedPreview?.key ?? "" },
                     set: { viewModel.select($0) }
                 )) {
@@ -67,30 +72,36 @@ struct DevicePreviewOptionsMenu: View {
                 .pickerStyle(.inline)
             }
             ForEach(viewModel.snapshot?.retryableHosts ?? []) { host in
-                Button("Retry \(host.label)", systemImage: "arrow.clockwise") {
+                Button(String(format: t(.retryHost), host.label), systemImage: "arrow.clockwise") {
                     Task { await viewModel.retry(host: host) }
                 }
             }
             if viewModel.snapshot?.supportsToolInspection == true {
-                Button("Check device tool versions", systemImage: "arrow.clockwise") {
+                Button(t(.checkVersions), systemImage: "arrow.clockwise") {
                     Task { await viewModel.checkToolVersions() }
                 }
             }
-            Button("Device tool versions", systemImage: "info.circle") { viewModel.showToolVersions() }
-            Button("Reload stream", systemImage: "arrow.clockwise") { viewModel.reconnect() }
+            Button(t(.versions), systemImage: "info.circle") { viewModel.showToolVersions() }
+            Button(t(.reload), systemImage: "arrow.clockwise") { viewModel.reconnect() }
                 .disabled(viewModel.selectedPreview == nil || viewModel.isShuttingDown)
             if viewModel.selectedPreview?.capabilities.canBack == true {
-                Button("Back", systemImage: "arrow.left") { viewModel.press(.back) }
+                Button(t(.back), systemImage: "arrow.left") { viewModel.press(.back) }
                     .disabled(!viewModel.canControl)
             }
-            Button("App switcher", systemImage: "square.on.square") { viewModel.press(.appSwitcher) }
+            Button(t(.appSwitcher), systemImage: "square.on.square") { viewModel.press(.appSwitcher) }
                 .disabled(!viewModel.canControl)
             if viewModel.selectedPreview?.capabilities.canRotate == true {
-                Button("Rotate device", systemImage: "arrow.clockwise") { viewModel.press(.rotate) }
+                Button(t(.rotate), systemImage: "arrow.clockwise") { viewModel.press(.rotate) }
                     .disabled(!viewModel.canControl)
             }
+            if viewModel.offersRemove {
+                Button(t(viewModel.isRemoving ? .removing : .remove), systemImage: "minus.circle") {
+                    Task { await viewModel.removeFromThread() }
+                }
+                .disabled(!viewModel.canRemoveFromThread)
+            }
             if viewModel.selectedPreview?.capabilities.canShutdown == true {
-                Button(viewModel.isShuttingDown ? "Shutting down…" : "Shut down device", systemImage: "power") {
+                Button(t(viewModel.isShuttingDown ? .shuttingDown : .shutDown), systemImage: "power") {
                     Task { await viewModel.shutDownDevice() }
                 }
                 .disabled(!viewModel.canShutDown)
@@ -106,7 +117,7 @@ struct DevicePreviewOptionsMenu: View {
         .menuStyle(.button)
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
-        .accessibilityLabel("Device options")
+        .accessibilityLabel(t(.options))
     }
 }
 

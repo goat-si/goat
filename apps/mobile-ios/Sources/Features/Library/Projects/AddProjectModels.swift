@@ -60,6 +60,8 @@ public struct AddProjectEnvironment: Identifiable, Sendable, Equatable {
     public var displayURL: String?
     public var isWindows: Bool
     public var newProjectsRoot: String?
+    /// The computer makes a project from its title alone, in a folder it chooses.
+    public var createsByTitle = false
     public var canOperate: Bool
     public var canWriteSourceControl: Bool
     public var isPenSocket: Bool
@@ -111,6 +113,10 @@ public struct AddProjectEnvironment: Identifiable, Sendable, Equatable {
         self.canWriteFilesystem = canWriteFilesystem
         self.supportsCloneTracking = supportsCloneTracking
     }
+}
+
+extension AddProjectEnvironment {
+    var offersNewProject: Bool { newProjectsRoot != nil || createsByTitle }
 }
 
 /// One place a new project's repository can be published (RN NewProjectPublishTarget, projects.ts:286-289).
@@ -172,7 +178,7 @@ private func cloneRowTitle(_ title: String, desktopOnly: Bool) -> String {
 // RN: apps/mobile/src/features/projects/AddProjectScreen.tsx:285-418
 public func addProjectSourceRows(for env: AddProjectEnvironment) -> [AddProjectSourceRow] {
     var rows: [AddProjectSourceRow] = []
-    if env.newProjectsRoot != nil {
+    if env.offersNewProject {
         rows.append(
             AddProjectSourceRow(
                 kind: .newProject,

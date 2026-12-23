@@ -13,6 +13,10 @@
 // cost, so a large heap is never collected over and over. While the window is hidden and a turn is streaming, only the
 // WebCache is cleared; the full GC waits for the stream-idle signal.
 //
+// Critical memory pressure (pressure(), the low-memory watchdog) skips the quiet window and the gates and keeps the
+// cooldown. It waits for input to pause, but at most IDLE_RECLAIM.pressureMaxInputDeferMs, and a request that has to wait
+// stays pending on the same one timer.
+//
 // Pure logic: the clock, the timers and the renderer/debugger ports are injected (idleMemoryReclaimWindow.ts wires
 // Electron). Kill switch: GOAT2_RENDERER_IDLE_RECLAIM=0.
 
@@ -27,6 +31,8 @@ export const IDLE_RECLAIM = Object.freeze({
   inputGuardMs: 10_000,
   minCooldownMs: 30_000,
   maxCooldownMs: 300_000,
+  /** How long user input may hold back a reclaim asked for by critical memory pressure. */
+  pressureMaxInputDeferMs: 60_000,
   /** Cooldown per millisecond the full reclaim took (a 100 ms GC waits 50 s). */
   cooldownPerReclaimMs: 500,
   unusedHeapBytes: 12 * MiB,
@@ -56,7 +62,7 @@ export interface ReclaimBaseline {
   readonly blinkAllocatedBytes: number;
 }
 
-export type ReclaimGate = "unused-heap" | "heap-growth" | "blink-growth" | "web-cache";
+export type ReclaimGate = "unused-heap" | "heap-growth" | "blink-growth" | "web-cache" | "memory-pressure";
 
 export interface ReclaimDecision {
   readonly action: "none" | "web-cache" | "full";
@@ -187,6 +193,11 @@ export interface IdleMemoryReclaimer {
   resetRenderer(): void;
   /** User input: holds an armed timer back; never arms one. */
   recordUserInput(): void;
+  /**
+   * Critical memory pressure: a full reclaim now (true), or as soon as the cooldown and the person's input allow (false).
+   * Requests that wait share one.
+   */
+  pressure(): Promise<boolean>;
   armedTimerCount(): number;
   snapshot(): IdleReclaimSnapshot;
   dispose(): void;
@@ -213,6 +224,8 @@ export function createIdleMemoryReclaimer(options: IdleMemoryReclaimerOptions): 
   let cooldownUntil = Number.NEGATIVE_INFINITY;
   let baseline: ReclaimBaseline | null = null;
   let deferredFull = false;
+  /** When the waiting critical-pressure request was made. */
+  let pressureSince: number | null = null;
 
   const disarm = (): void => {
     if (timer !== null) clock.clearTimer(timer);
@@ -225,7 +238,18 @@ export function createIdleMemoryReclaimer(options: IdleMemoryReclaimerOptions): 
     deadline = clock.now() + delay;
     timer = clock.setTimer(fire, delay);
   };
+  /** How long a critical-pressure request still has to wait; 0 when it may run. */
+  const pressureWaitMs = (since: number): number => {
+    const now = clock.now();
+    const input =
+      lastInputAt === null ? 0 : Math.min(lastInputAt + IDLE_RECLAIM.inputGuardMs, since + IDLE_RECLAIM.pressureMaxInputDeferMs) - now;
+    return Math.max(0, cooldownUntil - now, input);
+  };
   const armQuietWindow = (): void => {
+    if (pressureSince !== null) {
+      arm(pressureWaitMs(pressureSince));
+      return;
+    }
     const quiet = hidden ? IDLE_RECLAIM.hiddenQuietMs : IDLE_RECLAIM.visibleQuietMs;
     arm(Math.max(quiet, cooldownUntil - clock.now()));
   };
@@ -234,6 +258,12 @@ export function createIdleMemoryReclaimer(options: IdleMemoryReclaimerOptions): 
     timer = null;
     deadline = null;
     if (disposed) return;
+    if (pressureSince !== null) {
+      const wait = pressureWaitMs(pressureSince);
+      if (wait > 0) arm(wait);
+      else void start(reclaimUnderPressure);
+      return;
+    }
     const now = clock.now();
     if (lastInputAt !== null && now - lastInputAt < IDLE_RECLAIM.inputGuardMs) {
       arm(lastInputAt + IDLE_RECLAIM.inputGuardMs - now);
@@ -243,16 +273,40 @@ export function createIdleMemoryReclaimer(options: IdleMemoryReclaimerOptions): 
       arm(cooldownUntil - now);
       return;
     }
+    void start(reclaim);
+  }
+
+  /** Runs one reclaim; a candidate or a pressure request that is still waiting afterwards gets the timer back. */
+  async function start<T>(task: () => Promise<T>): Promise<T | undefined> {
     running = true;
-    void reclaim()
-      .catch((error: unknown) => options.onError?.(error))
-      .finally(() => {
-        running = false;
-        if (candidateWhileRunning && !disposed) {
-          candidateWhileRunning = false;
-          armQuietWindow();
-        }
-      });
+    try {
+      return await task();
+    } catch (error) {
+      options.onError?.(error);
+      return undefined;
+    } finally {
+      running = false;
+      if ((candidateWhileRunning || pressureSince !== null) && !disposed) {
+        candidateWhileRunning = false;
+        armQuietWindow();
+      }
+    }
+  }
+
+  /** Critical memory pressure: no gates, no quiet window and no streaming deferral. */
+  async function reclaimUnderPressure(): Promise<boolean> {
+    const before = await ports.sample();
+    if (disposed) return false;
+    if (before === null) {
+      // The page did not answer: the request keeps waiting and asks again after the shortest cooldown.
+      cooldownUntil = Math.max(cooldownUntil, clock.now() + IDLE_RECLAIM.minCooldownMs);
+      options.onOutcome?.({ kind: "skipped", reason: "no-sample", gates: ["memory-pressure"] });
+      return false;
+    }
+    pressureSince = null;
+    const webCache: readonly ReclaimGate[] = before.webCacheReclaimableBytes >= IDLE_RECLAIM.webCacheBytes ? ["web-cache"] : [];
+    await fullReclaim(before, ["memory-pressure", ...webCache]);
+    return true;
   }
 
   async function reclaim(): Promise<void> {
@@ -282,9 +336,13 @@ export function createIdleMemoryReclaimer(options: IdleMemoryReclaimerOptions): 
       options.onOutcome?.({ kind: "web-cache", gates: decision.gates, deferredFull: decision.deferFull, before, after });
       return;
     }
+    await fullReclaim(before, decision.gates);
+  }
+
+  async function fullReclaim(before: RendererMemorySample, gates: readonly ReclaimGate[]): Promise<void> {
     const startedAt = clock.now();
     const gcCollected = await ports.collectGarbage();
-    const after = decision.gates.includes("web-cache") ? await ports.clearWebCache() : await ports.sample();
+    const after = gates.includes("web-cache") ? await ports.clearWebCache() : await ports.sample();
     const durationMs = clock.now() - startedAt;
     // A GC that could not run (no debugger) keeps the baseline and any deferral, and retries after the shortest cooldown.
     const cooldownMs = gcCollected ? reclaimCooldownMs(durationMs) : IDLE_RECLAIM.minCooldownMs;
@@ -293,7 +351,7 @@ export function createIdleMemoryReclaimer(options: IdleMemoryReclaimerOptions): 
       deferredFull = false;
       if (after !== null) baseline = ratchetBaseline(null, after);
     }
-    options.onOutcome?.({ kind: "full", gates: decision.gates, gcCollected, durationMs, cooldownMs, before, after });
+    options.onOutcome?.({ kind: "full", gates, gcCollected, durationMs, cooldownMs, before, after });
   }
 
   const candidate = (kind: ReclaimCandidate): void => {
@@ -323,9 +381,23 @@ export function createIdleMemoryReclaimer(options: IdleMemoryReclaimerOptions): 
       busy = false;
       baseline = null;
       deferredFull = false;
+      pressureSince = null;
     },
     recordUserInput: () => {
       lastInputAt = clock.now();
+    },
+    pressure: async () => {
+      if (disposed) return false;
+      pressureSince ??= clock.now();
+      // A reclaim already under way hands the timer to this request when it ends.
+      if (running) return false;
+      const wait = pressureWaitMs(pressureSince);
+      if (wait > 0) {
+        arm(wait);
+        return false;
+      }
+      disarm();
+      return (await start(reclaimUnderPressure)) === true;
     },
     armedTimerCount: () => (timer === null ? 0 : 1),
     snapshot: () => ({ hidden, busy, running, deadline, cooldownUntil, baseline, deferredFull }),

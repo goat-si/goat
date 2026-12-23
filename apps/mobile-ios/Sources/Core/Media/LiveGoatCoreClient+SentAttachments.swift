@@ -332,36 +332,12 @@ extension LiveGoatCoreClient: SentAttachmentLoading {
                 return att
             }
             changed = true
-            return ThreadMessageAttachment(
-                id: att.id,
-                kind: att.kind,
-                name: att.name,
-                mimeType: att.mimeType,
-                sizeBytes: att.sizeBytes,
-                source: att.source,
-                localPreviewData: cached
-            )
+            return att.showing(cached)
         }
         guard changed else { return message }
-        return ThreadMessageItem(
-            id: message.id,
-            role: message.role,
-            authorLabel: message.authorLabel,
-            body: message.body,
-            timestampLabel: message.timestampLabel,
-            isStreaming: message.isStreaming,
-            createdAt: message.createdAt,
-            updatedAt: message.updatedAt,
-            localTime: message.localTime,
-            toolCalls: message.toolCalls,
-            diffPreview: message.diffPreview,
-            inlineApproval: message.inlineApproval,
-            askRequest: message.askRequest,
-            attachments: updatedAttachments,
-            inlineAttachmentIDs: message.inlineAttachmentIDs,
-            inputAttribution: message.inputAttribution,
-            scheduledTaskId: message.scheduledTaskId
-        )
+        var hydrated = message
+        hydrated.attachments = updatedAttachments
+        return hydrated
     }
 
     static func isSentAttachmentAssetPath(_ path: String) -> Bool {

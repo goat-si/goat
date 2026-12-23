@@ -299,6 +299,7 @@ pub fn route_host_frame(frame: &HostFrame, raw_json: &str) -> NormalizedHostFram
             sub_id,
             thread_id,
             owner_epoch,
+            ..
         } => {
             let mut out =
                 NormalizedHostFrame::base(HostFrameRouteKind::BrowserTabOwnersCaughtUp, raw_json)

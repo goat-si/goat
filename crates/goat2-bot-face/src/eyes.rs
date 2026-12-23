@@ -63,17 +63,17 @@ struct TurnedBall<'a> {
 impl TurnedBall<'_> {
     fn eye(&self, layer: &mut FaceLayer, eye: &Eye, centre: [f64; 2], pose: &FacePose, grow: f64) {
         let [px, py] = eye.pivot;
-        let round = eye.round.as_deref();
-        let scale = if round.is_some() { grow } else { 1.0 };
+        let scale = if eye.round.is_some() { grow } else { 1.0 };
+        let mut round = eye.round.map(|round| round.groups());
         let mut seen = false;
-        for (i, point) in eye.points.iter().enumerate() {
-            let mut x = point[0] - px;
-            let mut y = point[1] - py;
-            if let Some(target) = round.and_then(|round| round.get(i))
+        for [x, y] in eye.points.groups() {
+            let mut x = x - px;
+            let mut y = y - py;
+            if let Some([round_x, round_y]) = round.as_mut().and_then(Iterator::next)
                 && pose.round > 0.0
             {
-                x += ((target[0] - px) * self.face.round_scale - x) * pose.round;
-                y += ((target[1] - py) * self.face.round_scale - y) * pose.round;
+                x += ((round_x - px) * self.face.round_scale - x) * pose.round;
+                y += ((round_y - py) * self.face.round_scale - y) * pose.round;
             }
             seen |= self.lay(
                 layer,
@@ -102,9 +102,9 @@ impl TurnedBall<'_> {
             (1.0, 1.0 - closing * (1.0 - pose.open))
         };
         let mut seen = false;
-        for point in &mouth.points {
-            let x = middle[0] + px + (point[0] - px) * wide;
-            let y = middle[1] + py + (point[1] - py) * high;
+        for [x, y] in mouth.points.groups() {
+            let x = middle[0] + px + (x - px) * wide;
+            let y = middle[1] + py + (y - py) * high;
             seen |= self.lay(layer, x, y);
         }
         end(layer, seen);

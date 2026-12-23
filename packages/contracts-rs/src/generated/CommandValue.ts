@@ -137,6 +137,8 @@ import type { RunId } from "./RunId.ts";
 import type { ScheduledTaskRunResult } from "./ScheduledTaskRunResult.ts";
 import type { ScheduledTaskView } from "./ScheduledTaskView.ts";
 import type { ScheduledTaskWebhookDelivery } from "./ScheduledTaskWebhookDelivery.ts";
+import type { SecretIntakeReply } from "./SecretIntakeReply.ts";
+import type { SecretReceipt } from "./SecretReceipt.ts";
 import type { SessionClearedResult } from "./SessionClearedResult.ts";
 import type { SlackChannelResult } from "./SlackChannelResult.ts";
 import type { SshConnectResult } from "./SshConnectResult.ts";
@@ -448,6 +450,14 @@ stopHeldTurnOutcome?: StopHeldTurnOutcome,
  * Result of `goal_control`: updated native thread goal and clear flag.
  */
 goalControl?: GoalControlResult,
+/**
+ * Result of `open_secret_intake`.
+ */
+secretIntake?: SecretIntakeReply,
+/**
+ * Result of `answer_secret_envelope`.
+ */
+secretReceipt?: SecretReceipt,
 /**
  * Result of `memory_list_files`.
  */

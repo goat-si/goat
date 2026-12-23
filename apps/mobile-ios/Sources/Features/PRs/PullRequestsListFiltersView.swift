@@ -68,18 +68,17 @@ public struct PullRequestsListFiltersView: View {
 
     public var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            WorkspaceGlassGroup(spacing: 8) {
-                HStack(spacing: 8) {
-                    PullRequestSavedViewsMenuView(viewModel: viewModel)
-                    moreFiltersMenu
-                    if viewModel.environments.count > 1 {
-                        environmentMenu
-                    }
-                    stateMenu
-                    involvementMenu
-                    labelsMenu
-                    authorMenu
+            // No glass group around the menus: iOS 26.1 can misplace the glass of a Menu inside one.
+            HStack(spacing: WorkspaceChipMetrics.spacing) {
+                PullRequestSavedViewsMenuView(viewModel: viewModel)
+                moreFiltersMenu
+                if viewModel.environments.count > 1 {
+                    environmentMenu
                 }
+                stateMenu
+                involvementMenu
+                labelsMenu
+                authorMenu
             }
             .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
         }
@@ -170,6 +169,7 @@ public struct PullRequestsListFiltersView: View {
                 isActive: activeFilterCount > 0
             )
         }
+        .workspaceChipMenu(isSelected: activeFilterCount > 0, isGlass: true)
         .accessibilityLabel(activeFilterCount > 0 ? "Filters, \(activeFilterCount) active" : "More filters")
     }
 
@@ -190,6 +190,7 @@ public struct PullRequestsListFiltersView: View {
         } label: {
             PullRequestFilterMenuChipLabel(title: currentLabel, isActive: false)
         }
+        .workspaceChipMenu(isSelected: false, isGlass: true)
         .accessibilityLabel("Choose pull request environment")
     }
 
@@ -205,6 +206,7 @@ public struct PullRequestsListFiltersView: View {
         } label: {
             PullRequestFilterMenuChipLabel(title: controls.state.label, isActive: controls.state != .open)
         }
+        .workspaceChipMenu(isSelected: controls.state != .open, isGlass: true)
         .accessibilityLabel("Filter by state")
     }
 
@@ -218,6 +220,7 @@ public struct PullRequestsListFiltersView: View {
         } label: {
             PullRequestFilterMenuChipLabel(title: controls.involvement.label, isActive: controls.involvement != .all)
         }
+        .workspaceChipMenu(isSelected: controls.involvement != .all, isGlass: true)
         .accessibilityLabel("Filter by involvement")
     }
 
@@ -264,6 +267,7 @@ public struct PullRequestsListFiltersView: View {
         } label: {
             PullRequestFilterMenuChipLabel(title: title, isActive: !selectedLabels.isEmpty)
         }
+        .workspaceChipMenu(isSelected: !selectedLabels.isEmpty, isGlass: true)
         .accessibilityLabel("Filter by label")
     }
 
@@ -303,6 +307,7 @@ public struct PullRequestsListFiltersView: View {
         } label: {
             PullRequestFilterMenuChipLabel(title: title, isActive: selectedAuthor != nil)
         }
+        .workspaceChipMenu(isSelected: selectedAuthor != nil, isGlass: true)
         .accessibilityLabel("Filter by author")
     }
 
@@ -440,6 +445,7 @@ public struct PullRequestSavedViewsMenuView: View {
         } label: {
             PullRequestFilterMenuChipLabel(title: chipTitle, isActive: selectedView != nil)
         }
+        .workspaceChipMenu(isSelected: selectedView != nil, isGlass: true)
         .accessibilityLabel("Saved pull request views")
         .alert("Save PR view", isPresented: $isSavePromptPresented) {
             TextField("View name", text: $draftViewName)
@@ -509,11 +515,10 @@ public struct PullRequestSavedViewsMenuView: View {
     }
 }
 
-// MARK: - RN-Parity Glass Filter Menu Chip Chrome (`ListFilterMenu.tsx` + `Chip.tsx`)
+// MARK: - Filter menu chip (ListFilterMenu.tsx, Chip.tsx)
 
+/// The words and icons of a filter menu. The menu draws the pill (workspaceChipMenu).
 public struct PullRequestFilterMenuChipLabel: View {
-    @Environment(\.goatPalette) private var palette
-    @Environment(\.reviewForceMaterialFallback) private var forceMaterialFallback
     public let title: String
     public let leadingSystemImage: String?
     public let isActive: Bool
@@ -524,73 +529,15 @@ public struct PullRequestFilterMenuChipLabel: View {
         self.isActive = isActive
     }
 
-    /// RN `ListFilterMenu.tsx:33-34`: chips with a leading filter icon (`Filters`) omit the trailing chevron.
-    public var showsTrailingChevron: Bool {
-        leadingSystemImage == nil
-    }
+    /// RN ListFilterMenu.tsx:33-34: chips with a leading filter icon (Filters) omit the trailing chevron.
+    public var showsTrailingChevron: Bool { leadingSystemImage == nil }
 
     public var body: some View {
-        let textColor = isActive ? palette.primaryForeground.color : palette.foreground.color
-        let iconColor = isActive ? palette.primaryForeground.color : palette.iconMuted.color
-
-        chipVisual(textColor: textColor, iconColor: iconColor)
-            .frame(minHeight: GoatTokens.Layout.minTouchTarget)
-            .contentShape(Rectangle())
-    }
-
-    @ViewBuilder
-    private func chipVisual(textColor: Color, iconColor: Color) -> some View {
-        let content = HStack(spacing: 6) {
-            if let leadingSystemImage {
-                Image(systemName: leadingSystemImage)
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(iconColor)
-            }
-            Text(title)
-                .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(textColor)
-                .lineLimit(1)
-                .goatTabularDigits()
-            if showsTrailingChevron {
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(iconColor)
-            }
-        }
-        .fixedSize(horizontal: true, vertical: false)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
-        .frame(minHeight: 34)
-
-        #if os(iOS)
-        if #available(iOS 26.0, *), !forceMaterialFallback {
-            content
-                .glassEffect(
-                    isActive
-                        ? .regular.tint(palette.primary.color).interactive()
-                        : .regular.interactive(),
-                    in: Capsule(style: .continuous)
-                )
+        let chevron = showsTrailingChevron ? "chevron.down" : nil
+        if let leadingSystemImage {
+            WorkspaceChipLabel(label: title, systemImage: leadingSystemImage, isSelected: isActive, trailingSymbol: chevron)
         } else {
-            fallbackChipSurface(content)
+            WorkspaceChipLabel(label: title, isSelected: isActive, trailingSymbol: chevron)
         }
-        #else
-        fallbackChipSurface(content)
-        #endif
-    }
-
-    private func fallbackChipSurface<Content: View>(_ content: Content) -> some View {
-        content
-            .background(
-                Capsule(style: .continuous)
-                    .fill(isActive ? palette.primary.color : palette.card.color)
-            )
-            .overlay(
-                Capsule(style: .continuous)
-                    .strokeBorder(
-                        isActive ? Color.clear : palette.border.color,
-                        lineWidth: isActive ? 0 : GoatTokens.Layout.borderWidth
-                    )
-            )
     }
 }

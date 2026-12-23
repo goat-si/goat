@@ -8471,6 +8471,28 @@
           "$ref": "#/$defs/ManagedSecretEntry",
           "description": "Result of `create_secret` and `rotate_secret`: metadata-only secret entry (never raw value)."
         },
+        "secretIntake": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecretIntakeReply"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Result of `open_secret_intake`."
+        },
+        "secretReceipt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecretReceipt"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Result of `answer_secret_envelope`."
+        },
         "secrets": {
           "description": "Result of `list_secrets`: metadata-only secret entries (never raw values).",
           "items": {
@@ -20702,6 +20724,17 @@
         "kind": {
           "$ref": "#/$defs/RequestKind"
         },
+        "requestId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RequestId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The open request's id, so another machine's Inbox answers exactly this request. Absent on a\ncard from an older host and for a full-access escalation ([NeedsYou::shared_request_id])."
+        },
         "summary": {
           "description": "At most [NEEDS_YOU_SUMMARY_MAX_CHARS] characters.",
           "type": "string"
@@ -32433,6 +32466,150 @@
         }
       ]
     },
+    "SecretEnvelopeMeta": {
+      "description": "The request an offer or envelope is for. Both signatures and the encryption cover every field.",
+      "properties": {
+        "canonicalOrigin": {
+          "description": "The site the answer is for. A client locks its form when this differs from the request's siteOrigin.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "delivery": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecretDelivery"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "expiresAt": {
+          "description": "Unix milliseconds.",
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "hostId": {
+          "description": "Node id of the machine that asks, derived from its signing key.",
+          "type": "string"
+        },
+        "intakePub": {
+          "description": "The machine's X25519 key for this request and device.",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/SecretRequestKind"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "suite": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "version": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "version",
+        "suite",
+        "hostId",
+        "threadId",
+        "requestId",
+        "kind",
+        "expiresAt",
+        "intakePub"
+      ],
+      "type": "object"
+    },
+    "SecretIntakeOffer": {
+      "properties": {
+        "hostSig": {
+          "type": "string"
+        },
+        "hostSignPub": {
+          "type": "string"
+        },
+        "meta": {
+          "$ref": "#/$defs/SecretEnvelopeMeta"
+        }
+      },
+      "required": [
+        "meta",
+        "hostSignPub",
+        "hostSig"
+      ],
+      "type": "object"
+    },
+    "SecretIntakeReply": {
+      "description": "Result of open_secret_intake, worked out for the device that asked.",
+      "properties": {
+        "offer": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecretIntakeOffer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Absent when this device cannot send a sealed answer."
+        },
+        "phoneVaultCreate": {
+          "description": "Whether this device may save a new Vault item on that machine.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "routeTrust": {
+          "$ref": "#/$defs/SecretRouteTrust"
+        }
+      },
+      "required": [
+        "routeTrust"
+      ],
+      "type": "object"
+    },
+    "SecretReceipt": {
+      "description": "The answer to a sealed secret. It never holds the value.",
+      "properties": {
+        "outcome": {
+          "$ref": "#/$defs/SecretReceiptOutcome"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        }
+      },
+      "required": [
+        "requestId",
+        "outcome"
+      ],
+      "type": "object"
+    },
+    "SecretReceiptOutcome": {
+      "anyOf": [
+        {
+          "enum": [
+            "accepted"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "SecretRequestKind": {
       "anyOf": [
         {
@@ -32441,6 +32618,76 @@
             "code",
             "secret",
             "card"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "SecretRouteTrust": {
+      "properties": {
+        "fileTtlSeconds": {
+          "description": "How long a delivered file is kept. Absent when no limit is enforced.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "hubName": {
+          "description": "The machine that passes the answer on.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/SecretRouteTrustKind"
+        },
+        "penLockEnabled": {
+          "description": "Without pen lock, a client must not claim that only the target machine can decrypt.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "penLockRequired": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "pqNegotiated": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "targetMachine": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "targetMachine"
+      ],
+      "type": "object"
+    },
+    "SecretRouteTrustKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "local",
+            "direct_encrypted",
+            "direct_unpinned_sas",
+            "pen_relay_sealed",
+            "hub_forwarded_sealed",
+            "hub_web_relayed",
+            "unverified"
           ],
           "type": "string"
         },
@@ -42589,6 +42836,10 @@
           "description": "True while a desktop adapter is attached to this host's screen relay, so screen cells\ncan drive its tabs (P3-S). Meaningful only together with `screenRelay`: the host sends\nit only when both hold, and a client ignores it without `screenRelay`. Omitted when\nfalse (no desktop attached, or the relay off), as a host before this field sends; tab\ncalls then answer browser_unavailable with a next step.",
           "type": "boolean"
         },
+        "secretIntake": {
+          "description": "This host takes `open_secret_intake` and `answer_secret_envelope`.",
+          "type": "boolean"
+        },
         "secrets": {
           "description": "True when this host serves metadata-only managed secrets WS commands (`list_secrets`,\n`create_secret`, `rotate_secret`, `revoke_secret`). Omitted when false.",
           "type": "boolean"
@@ -43722,6 +43973,10 @@
         },
         "subId": {
           "type": "string"
+        },
+        "tabsComplete": {
+          "description": "True when this replay named every open tab the host knows for the thread, in the\ndesktop and in the headless browser, so one of those it did not name is closed. Tabs\nin another browser engine (the person's own Chrome) are never in the replay, and it\nsays nothing about them. Missing when the list may be short, and on older hosts,\nwhose replay leaves headless tabs out: a client then removes nothing.",
+          "type": "boolean"
         },
         "threadId": {
           "$ref": "#/$defs/ThreadId"

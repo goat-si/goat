@@ -96,7 +96,8 @@ public final class ThreadsViewModel {
     /// Bumped when the workspace's threads change, so the page follows the host (RN `storeRevision`).
     public internal(set) var hostRevision: UInt64 = 0
     @ObservationIgnored var workspaceThreads: [ThreadSummary]?
-    public private(set) var terminalSessions: [TerminalSessionItem] = []
+    public internal(set) var terminalSessions: [TerminalSessionItem] = []
+    public let terminalCloses = ThreadsTerminalCloseModel()
     /// Each listed thread's linked pull requests, loaded per thread (`FfiThreadSummary` has none); a thread whose load
     /// failed has no entry and shows no badge.
     public internal(set) var linkedPullRequests: [String: [ThreadLinkedPullRequestRecord]] = [:]
@@ -155,7 +156,7 @@ public final class ThreadsViewModel {
     public internal(set) var clockTick: UInt64 = 0
 
     @ObservationIgnored private var lifecycleGeneration: UInt64 = 0
-    @ObservationIgnored private var terminalGeneration: UInt64 = 0
+    @ObservationIgnored var terminalGeneration: UInt64 = 0
     /// Per-thread action generation: a newer action on a thread retires its undo (RN `ThreadUndo.invalidate`).
     @ObservationIgnored var actionGenerations: [String: UInt64] = [:]
     /// Global claim: only the most recently started thread action may show the undo notice (RN `claim.isCurrent`).
@@ -244,6 +245,7 @@ public final class ThreadsViewModel {
         self.appPreferences = appPreferences ?? .app
         self.effects = effects
         self.now = now
+        connectTerminalCloses()
     }
 
     // MARK: Filters
@@ -766,7 +768,7 @@ public final class ThreadsViewModel {
     public func scopedTerminalSessions(connectedMachineIDs: Set<String>) -> [TerminalSessionItem] {
         terminalSessions.filter { session in
             connectedMachineIDs.contains(session.environmentID)
-                && (selectedMachineID == nil || session.environmentID == selectedMachineID)
+                && (selectedMachineID == nil || session.environmentID == selectedMachineID) && !terminalCloses.isClosing(session)
         }
     }
 

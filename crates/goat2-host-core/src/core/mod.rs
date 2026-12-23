@@ -89,6 +89,7 @@ mod storage_reclaim_tests;
 pub mod test_hosts;
 pub mod thread_list;
 mod tool_access;
+mod tool_output_files;
 pub(crate) use goat2_host_ports::core::tool_images;
 pub mod wait_promotion;
 use card_overlay::project_card_pull_requests;

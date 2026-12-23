@@ -343,9 +343,7 @@ impl Goat2PhoneEngine {
                 self.require_mutation(&ctx.thread, &binding.device_id)
                     .await?;
                 self.require_collab(&binding.device_id)?;
-                self.require_input_budget(&ctx, &binding.device_id)?;
-                self.with_input_budget(&ctx, &binding.device_id, self.handle_tap(binding, &args))
-                    .await
+                Box::pin(self.tap_within_budget(&ctx, binding, &args)).await
             }
             PhoneMethod::PhoneType => {
                 let binding = self.require_binding(&ctx)?;

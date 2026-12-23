@@ -19,10 +19,12 @@ mod native_daemon_tests;
 mod native_input;
 pub mod phone_use;
 pub mod protocol;
+mod revocation;
 mod screenshot_flight;
 #[cfg(feature = "native-rust-ios")]
 mod service_lease;
 pub mod sidecar;
+mod stream_end;
 pub mod stream_proxy;
 #[cfg(test)]
 mod tests;
@@ -34,6 +36,7 @@ pub use native_backend::NativeRustIosBackend;
 pub use native_daemon::{DaemonConfig, NativeDaemon};
 pub use phone_use::*;
 pub use protocol::*;
+pub use revocation::Revocations;
 pub use sidecar::*;
 pub use stream_proxy::*;
 
@@ -688,6 +691,8 @@ fn prefer_usb(devices: Vec<PhysicalDeviceInfo>) -> Vec<PhysicalDeviceInfo> {
     }
     out
 }
+/// Complete listings in a row without a device before its control sessions end.
+const ABSENT_AFTER_LISTINGS: u8 = 2;
 struct LiveTouchAuth<'a> {
     source: InputSource,
     owner: &'a str,
@@ -719,7 +724,11 @@ pub struct PhysicalIosService {
     active_live_touches: StdMutex<HashMap<(String, u8), ActiveLiveTouch>>,
     extra_blocked: Vec<String>,
     block_sensitive_apps: AtomicBool,
-    revocation_tx: watch::Sender<u64>,
+    revocations: revocation::RevocationHub,
+    /// Complete listings in a row each known device has been missing from.
+    missing_listings: StdMutex<HashMap<String, u8>>,
+    /// Devices whose control ended here but whose sidecar has not confirmed it yet.
+    pending_revokes: StdMutex<std::collections::HashSet<String>>,
     agent_revocation_epoch: AtomicU64,
     shutting_down: AtomicBool,
     last_list_activity: StdMutex<Option<Instant>>,
@@ -736,7 +745,6 @@ impl PhysicalIosService {
         config: IdleReclaimConfig,
         extra_blocked: Vec<String>,
     ) -> Self {
-        let (revocation_tx, _) = watch::channel(0);
         let list_idle_close_after = config.tunnel_close_after;
         Self {
             backend,
@@ -754,7 +762,9 @@ impl PhysicalIosService {
             active_live_touches: StdMutex::new(HashMap::new()),
             extra_blocked,
             block_sensitive_apps: AtomicBool::new(false),
-            revocation_tx,
+            revocations: revocation::RevocationHub::new(),
+            missing_listings: StdMutex::new(HashMap::new()),
+            pending_revokes: StdMutex::new(std::collections::HashSet::new()),
             agent_revocation_epoch: AtomicU64::new(0),
             shutting_down: AtomicBool::new(false),
             last_list_activity: StdMutex::new(None),
@@ -816,7 +826,10 @@ impl PhysicalIosService {
         *entry
     }
     fn revoke(&self) {
-        self.revocation_tx.send_modify(|n| *n = n.wrapping_add(1));
+        self.revocations.revoke_all();
+    }
+    fn revoke_device(&self, id: &str) {
+        self.revocations.revoke_device(id);
     }
     fn clear_active_live_touches_for_device(&self, id: &str) {
         self.active_live_touches
@@ -875,7 +888,12 @@ impl PhysicalIosService {
         Ok(())
     }
     pub fn subscribe_revocations(&self) -> watch::Receiver<u64> {
-        self.revocation_tx.subscribe()
+        self.revocations.subscribe_all()
+    }
+    /// Signals that end this device's sockets: its own (pause, control off, unplug) and the
+    /// service-wide ones. `id` must be canonical (`validate_udid`).
+    pub fn subscribe_device_revocations(&self, id: &str) -> Revocations {
+        self.revocations.subscribe(id)
     }
     pub fn block_sensitive_apps(&self) -> bool {
         self.block_sensitive_apps.load(Ordering::Acquire)
@@ -937,14 +955,86 @@ impl PhysicalIosService {
             }
         }
         for udid in ended {
-            let epoch = self.bump_control_epoch(&udid);
-            self.clear_active_live_touches_for_device(&udid);
-            self.leases.lock().unwrap().revoke_udid(&udid);
-            self.revoke();
-            if let Err(err) = self.backend.revoke_control(&udid, epoch).await {
-                tracing::warn!(error = %err, "ending automatic USB control failed at the sidecar");
+            self.end_device_control(&udid).await;
+        }
+    }
+    /// Ends every control session on one device: epoch, live touches, leases, open sockets, then the
+    /// sidecar's lease and HID. The person's policy is left alone. A sidecar that does not confirm
+    /// keeps the device in `pending_revokes`, and the next listing asks again.
+    async fn end_device_control(&self, udid: &str) {
+        let epoch = self.bump_control_epoch(udid);
+        self.clear_active_live_touches_for_device(udid);
+        self.leases
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .revoke_udid(udid);
+        self.revoke_device(udid);
+        self.pending_revokes
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(udid.to_owned());
+        self.confirm_revoke(udid, epoch).await;
+        let _ = self.backend.release_hid(udid).await;
+    }
+    async fn confirm_revoke(&self, udid: &str, epoch: u64) {
+        match self.backend.revoke_control(udid, epoch).await {
+            Ok(()) => {
+                self.pending_revokes
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .remove(udid);
             }
-            let _ = self.backend.release_hid(&udid).await;
+            Err(err) => tracing::warn!(
+                code = err.code(),
+                "ending control failed at the sidecar; the next listing retries"
+            ),
+        }
+    }
+    /// After a complete listing: retries unconfirmed revokes, then ends the control sessions of a
+    /// device missing from two listings in a row. One missed listing (a Wi-Fi dropout) changes
+    /// nothing, and a person's permission survives, so a replug only needs a new claim.
+    async fn end_absent_device_control(&self, devices: &[PhysicalDeviceInfo]) {
+        let present: std::collections::HashSet<String> = devices
+            .iter()
+            .map(|d| d.udid.to_ascii_uppercase())
+            .collect();
+        let pending: Vec<String> = self
+            .pending_revokes
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .cloned()
+            .collect();
+        for udid in pending {
+            let epoch = self.control_epoch(&udid);
+            self.confirm_revoke(&udid, epoch).await;
+        }
+        let gone: Vec<String> = {
+            let mut missing = self
+                .missing_listings
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            for udid in &present {
+                missing.insert(udid.clone(), 0);
+            }
+            for (udid, count) in missing.iter_mut() {
+                if !present.contains(udid) {
+                    *count += 1;
+                }
+            }
+            let gone = missing
+                .iter()
+                .filter(|(_, count)| **count >= ABSENT_AFTER_LISTINGS)
+                .map(|(udid, _)| udid.clone())
+                .collect();
+            missing.retain(|_, count| *count < ABSENT_AFTER_LISTINGS);
+            gone
+        };
+        for udid in gone {
+            // Automatic USB control already ended on the first listing without the device.
+            if self.device_policy(&udid).allow_control {
+                self.end_device_control(&udid).await;
+            }
         }
     }
     pub fn device_policy(&self, id: &str) -> DevicePolicy {
@@ -968,6 +1058,10 @@ impl PhysicalIosService {
             Some(id) => self.backend.list_devices_for_stream(id).await?,
             None => self.backend.list_devices().await?,
         });
+        // A listing for one stream may be partial, so only a full one says a device is gone.
+        if stream_for.is_none() {
+            self.end_absent_device_control(&devices).await;
+        }
         self.apply_usb_control_default(&devices).await;
         self.ensure_running()?;
         *self.last_list_activity.lock().unwrap() = Some(Instant::now());
@@ -1023,20 +1117,7 @@ impl PhysicalIosService {
                 })
             };
             if revoked {
-                let epoch = self.bump_control_epoch(&id);
-                self.clear_active_live_touches_for_device(&id);
-                self.leases
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .revoke_udid(&id);
-                self.revoke();
-                if let Err(err) = self.backend.revoke_control(&id, epoch).await {
-                    tracing::warn!(
-                        error = %err,
-                        "ending automatic USB control after developer_mode_disabled failed at the sidecar"
-                    );
-                }
-                let _ = self.backend.release_hid(&id).await;
+                self.end_device_control(&id).await;
             }
         }
         res
@@ -1936,7 +2017,7 @@ impl PhysicalIosService {
         let epoch = self.bump_control_epoch(&id);
         self.clear_active_live_touches_for_device(&id);
         self.leases.lock().unwrap().revoke_udid(&id);
-        self.revoke();
+        self.revoke_device(&id);
         let _activity = self.activity_gate.read().await;
         self.ensure_running()?;
         self.idle.set_paused(&id, true);
@@ -1988,7 +2069,7 @@ impl PhysicalIosService {
             let epoch = self.bump_control_epoch(&id);
             self.clear_active_live_touches_for_device(&id);
             self.leases.lock().unwrap().revoke_udid(&id);
-            self.revoke();
+            self.revoke_device(&id);
             Some(epoch)
         } else {
             self.clear_active_live_touches_for_device(&id);
@@ -2049,15 +2130,10 @@ impl PhysicalIosService {
         self.ensure_for(&id, false, source)?;
         self.has_device_activity.store(true, Ordering::Release);
         self.idle.record_activity_at(&id, Instant::now());
+        // Whether this device has live video is the backend's capability answer, not its iOS version.
         let devices = self.list_devices_inner(Some(&id)).await?;
-        let device = devices
-            .iter()
-            .find(|d| d.udid.eq_ignore_ascii_case(&id))
-            .ok_or(PhysicalIosError::NotFound)?;
-        if let Some(major) = parse_ios_major_version(&device.ios_version)
-            && major < MIN_LIVE_VIDEO_IOS_MAJOR
-        {
-            return Err(PhysicalIosError::UnsupportedIosVersion);
+        if !devices.iter().any(|d| d.udid.eq_ignore_ascii_case(&id)) {
+            return Err(PhysicalIosError::NotFound);
         }
         let endpoint = match source {
             InputSource::Agent => {

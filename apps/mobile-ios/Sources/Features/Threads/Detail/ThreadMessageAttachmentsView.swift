@@ -433,7 +433,7 @@ public struct ThreadMessageAttachmentsView: View {
 
     // MARK: - Helpers
 
-    static let attachmentMaxPixelDimension = 960
+    nonisolated static let attachmentMaxPixelDimension = 960
 
     private static func previewAspectRatio(for attachment: ThreadMessageAttachment) -> CGFloat? {
         guard let data = attachment.localPreviewData, !data.isEmpty else { return nil }
@@ -491,13 +491,18 @@ public extension View {
     func threadMessageAttachments(
         _ attachments: [ThreadMessageAttachment],
         threadRef: GoatThreadRef? = nil,
-        inlineAttachmentIDs: Set<String> = []
+        inlineAttachmentIDs: Set<String> = [],
+        isOnPhone: Bool = false
     ) -> some View {
         if SentMediaPresentation.visible(attachments, inline: inlineAttachmentIDs).isEmpty {
             self
         } else {
             VStack(alignment: .leading, spacing: 8) {
-                ThreadMessageAttachmentsView(attachments: attachments, threadRef: threadRef, inlineAttachmentIDs: inlineAttachmentIDs)
+                let files = ThreadMessageAttachmentsView(
+                    attachments: attachments, threadRef: threadRef, inlineAttachmentIDs: inlineAttachmentIDs
+                )
+                // Not on the host yet, so a file has no page there to open.
+                if isOnPhone { files.environment(nil as GoatNavigator?) } else { files }
                 self
             }
         }

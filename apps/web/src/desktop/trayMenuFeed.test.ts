@@ -668,6 +668,71 @@ describe('desktop tray feed', () => {
 });
 
 describe('tray Needs you count (N-0)', () => {
+  it('keeps its background watches while their threads run, whatever thread was updated last', () => {
+    vi.useFakeTimers();
+    let wakeCards = () => {};
+    const log: string[] = [];
+    let cards: Record<string, ThreadCard> = {};
+    const put = (id: string, patch: Partial<ThreadCard>) => { cards = { ...cards, [id]: card(id, { activeRunId: 'run-' + id, status: 'running', ...patch }) }; };
+    for (let i = 10; i < 22; i++) put('t' + i, { updatedAt: '2026-12-01T12:00:' + i + 'Z' });
+    const threads: Record<string, ThreadView> = {};
+    const client = {
+      getSnapshot: () => ({ connection: 'open', state: { cardsCaughtUp: true, cards, bots: {}, threads } }),
+      watchCards: (fn: () => void) => { wakeCards = fn; return () => {}; },
+      subscribe: () => () => {},
+      watchThread: (id: string) => { log.push('+' + id); return () => log.push('-' + id); },
+    } as unknown as HostClient;
+    const ui = { set: vi.fn(), get: () => ({ pinned: [], railBots: [] }), subscribe: () => () => {} } as unknown as UiStore;
+    const bridge = { platform: 'darwin', setTrayMenu: vi.fn(), onTrayAction: () => () => {} } as unknown as Goat2DesktopBridge;
+    vi.stubGlobal('window', { goat2Desktop: bridge });
+    const stop = startTrayMenuFeed(client, ui, bridge);
+    const tick = () => { wakeCards(); vi.advanceTimersByTime(1500); };
+    vi.advanceTimersByTime(1500);
+    expect(log).toHaveLength(8);
+    log.length = 0;
+    for (let n = 0; n < 24; n++) {
+      put('t' + (10 + (n % 12)), { updatedAt: '2026-12-01T12:01:' + String(10 + n) + 'Z' });
+      tick();
+    }
+    expect(log).toEqual([]);
+    // A thread that stops gives its place to one that still runs.
+    cards = { ...cards, t21: card('t21', { status: 'idle' }) };
+    tick();
+    expect(log).toHaveLength(2);
+    expect(log.map((entry) => entry[0]).sort()).toEqual(['+', '-']);
+    expect(log).toContain('-t21');
+    stop();
+  });
+
+  it('never enumerates the cards for streamed text', () => {
+    vi.useFakeTimers();
+    let wakeClient = () => {};
+    let enumerations = 0;
+    const cards = new Proxy({ t1: card('t1', { activeRunId: 'r', status: 'running' }) } as Record<string, ThreadCard>, {
+      ownKeys: (target) => { enumerations++; return Reflect.ownKeys(target); },
+    });
+    let threads: Record<string, ThreadView> = { t1: viewWithRunning('t1', {}) };
+    const client = {
+      getSnapshot: () => ({ connection: 'open', state: { cardsCaughtUp: true, cards, bots: {}, threads } }),
+      watchCards: () => () => {},
+      subscribe: (fn: () => void) => { wakeClient = fn; return () => {}; },
+      watchThread: () => () => {},
+      getThreadDesktopAgentCursor: () => null,
+    } as unknown as HostClient;
+    const ui = { set: vi.fn(), get: () => ({ pinned: [], railBots: [] }), subscribe: () => () => {} } as unknown as UiStore;
+    const bridge = { platform: 'darwin', setTrayMenu: vi.fn(), onTrayAction: () => () => {} } as unknown as Goat2DesktopBridge;
+    vi.stubGlobal('window', { goat2Desktop: bridge });
+    const stop = startTrayMenuFeed(client, ui, bridge);
+    vi.advanceTimersByTime(1500);
+    enumerations = 0;
+    for (let n = 0; n < 60; n++) {
+      threads = { ...threads, t1: { ...threads.t1!, streaming: { m: 'x'.repeat(n) } } };
+      wakeClient();
+    }
+    expect(enumerations).toBe(0);
+    stop();
+  });
+
   it('counts what the host inbox counts, keeps the count with OS banners off, and stops watching the inbox on dispose', () => {
     vi.useFakeTimers();
     const send = vi.fn();

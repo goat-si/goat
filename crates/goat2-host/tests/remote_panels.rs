@@ -910,6 +910,82 @@ async fn remote_terminal_open_stream_input_resize_clear_restart_close_and_owners
     .await;
     assert_eq!(closed["ok"], true, "{closed}");
 
+    // A close of the terminal that is already gone (a resend, or another view closed it first) succeeds, as it does
+    // on this machine's own terminals, and it asks Host B's core to end nothing.
+    let ends = |mesh: &Mesh| {
+        let log = mesh.b.core.as_ref().unwrap().log();
+        log.iter()
+            .filter(|entry| entry.starts_with("kill ") || entry.starts_with("rm "))
+            .count()
+    };
+    let ended = ends(&mesh);
+    for (req, id) in [
+        ("t-close-again", new_term_id.as_str()),
+        ("t-close-never", "t9999"),
+    ] {
+        send_json(
+            &mut ws,
+            json!({
+                "type": "terminal_close",
+                "reqId": req,
+                "clientRequestId": format!("c-{req}"),
+                "terminalId": id,
+                "threadId": remote_tid.as_str(),
+                "machine": remote_machine()
+            }),
+        )
+        .await;
+        let again = read_until(&mut ws, |v| {
+            v["type"] == "command_result" && v["reqId"] == req
+        })
+        .await;
+        assert_eq!(again["ok"], true, "{again}");
+        assert_eq!(again["value"]["accepted"], true, "{again}");
+    }
+    assert_eq!(ends(&mesh), ended, "nothing was left to end");
+    // Only the close treats a missing terminal as done. Every other use of one is still refused, so a peer cannot get
+    // hold of an id a later terminal of another thread will have.
+    for (req, kind) in [
+        ("t-clear-gone", "terminal_clear"),
+        ("t-restart-gone", "terminal_restart"),
+    ] {
+        let mut frame = json!({
+            "type": kind,
+            "reqId": req,
+            "clientRequestId": format!("c-{req}"),
+            "terminalId": "t9999",
+            "threadId": remote_tid.as_str(),
+            "machine": remote_machine()
+        });
+        if kind == "terminal_restart" {
+            frame["cols"] = json!(80);
+            frame["rows"] = json!(24);
+        }
+        send_json(&mut ws, frame).await;
+        let refused = read_until(&mut ws, |v| {
+            v["type"] == "command_result" && v["reqId"] == req
+        })
+        .await;
+        assert_eq!(refused["ok"], false, "{refused}");
+    }
+    send_json(
+        &mut ws,
+        json!({
+            "type": "subscribe_terminal",
+            "subId": "sub-term-gone",
+            "terminalId": "t9999",
+            "cols": 80,
+            "rows": 24,
+            "threadId": remote_tid.as_str(),
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    read_until(&mut ws, |v| {
+        v["type"] == "error" && v["subId"] == "sub-term-gone"
+    })
+    .await;
+
     send_json(&mut ws, json!({"type": "unsubscribe", "subId": "sub-term"})).await;
 
     // 7. Offline subscribe_terminal & subscribe_workspace fail closed with remote_unreachable naming Mac B

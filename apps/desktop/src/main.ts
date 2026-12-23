@@ -103,6 +103,7 @@ import { startMainCompileCache } from "./runtime/compileCache.ts";
 import { PREVIEW_CREATE_LOCAL_FILE_URL_CHANNEL, PREVIEW_PERMISSION_DOCK_READY_CHANNEL, PREVIEW_PERMISSION_LIST_CHANNEL, PREVIEW_PERMISSION_RESPOND_CHANNEL, PREVIEW_PROMPT_READY_CHANNEL } from "./preview/mainChannels.ts";
 import { LOCAL_PREVIEW_CUSTOM_SCHEME } from "./preview/localPreviewScheme.ts";
 import { DOC_VIEWER_CUSTOM_SCHEME } from "./security/docViewerScheme.ts";
+import { denyCameraInAppWindows } from "./security/appWindowPermissions.ts";
 import { inspectorAllowed, installInspectorGuard, publishInspectorDecision, scrubNodeOptions } from "./inspectorGuard.ts";
 import { backgroundRelaunch } from "./updates/updatePresence.ts";
 import { openLaunchArguments, revealReturnedWindow } from "./app/oauthReturn.ts";
@@ -877,6 +878,7 @@ const boot = () => {
     });
     // BD-202: pin defaultSession to native UA and set global Clean Chromium app.userAgentFallback before browser partitions start.
     lazy.applyGlobalBrowserUserAgent({ app, defaultSession: session.defaultSession, chromeVersion: process.versions.chrome });
+    denyCameraInAppWindows(session.defaultSession);
     cuaSafetyBridge.start();
     logDesktopStartup({
       log, DISPLAY_NAME, versionLabel, hostBinary, HOST_PORT, DATA_DIR, hostStart,

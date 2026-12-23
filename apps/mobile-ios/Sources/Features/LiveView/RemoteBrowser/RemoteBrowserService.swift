@@ -51,7 +51,7 @@ public enum RemoteBrowserServiceError: Error, Equatable, Sendable {
 
     public var message: String {
         switch self {
-        case .disconnected: "Machine is not connected."
+        case .disconnected: RemoteBrowserL10n.string(.machineNotConnected)
         case let .refused(_, message): message
         case let .failed(message): message
         }
@@ -85,6 +85,8 @@ public protocol RemoteBrowserServiceProtocol: Sendable {
     func liveAccess(surface: RemoteBrowserSurface) async throws -> RemoteBrowserLiveAccess
     func listTabs(threadId: String) async throws -> [RemoteBrowserTab]
     func tabUpdates(threadId: String) -> AsyncStream<[RemoteBrowserTab]>
+    /// Whether an agent step runs in the thread and whether agent control is stopped, now and after every change.
+    func agentActivity(threadId: String) -> AsyncStream<RemoteBrowserAgentActivity>
     /// Stays open across a reconnect, like the RN frames atom (switchMap over the session): it reports
     /// unavailable("disconnected") while the session is gone and resumes frames when it returns.
     func frames(surface: RemoteBrowserSurface, threadId: String, tabId: String?) -> AsyncStream<RemoteBrowserFrameEvent>
@@ -115,6 +117,8 @@ public protocol RemoteBrowserServiceProtocol: Sendable {
 }
 
 public extension RemoteBrowserServiceProtocol {
+    func agentActivity(threadId: String) -> AsyncStream<RemoteBrowserAgentActivity> { AsyncStream { $0.finish() } }
+
     func stopBrowserControl(surface: RemoteBrowserSurface, threadId: String, reason: String) async throws {
         _ = threadId
         try await stopBrowserControl(surface: surface, reason: reason)
@@ -138,7 +142,7 @@ public extension RemoteBrowserServiceProtocol {
         _ = tabId
         throw RemoteBrowserServiceError.refused(
             reason: "not_available",
-            message: "Closing browser tabs is not available on this host."
+            message: RemoteBrowserL10n.string(.closeTabUnavailable)
         )
     }
 }

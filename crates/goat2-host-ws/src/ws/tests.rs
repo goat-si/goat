@@ -6453,6 +6453,7 @@ async fn subscribe_inbox_merges_remote_peers_live_and_degrades_gracefully_when_o
     card_a.needs_you = Some(goat2_contracts::NeedsYou {
         kind: goat2_contracts::RequestKind::Approval,
         summary: "Run remote migration".into(),
+        request_id: None,
     });
     card_a.needs_you_at = Some("2026-12-06T12:00:00Z".into());
     feed_a.apply(|p| {
@@ -6467,6 +6468,7 @@ async fn subscribe_inbox_merges_remote_peers_live_and_degrades_gracefully_when_o
     card_b.needs_you = Some(goat2_contracts::NeedsYou {
         kind: goat2_contracts::RequestKind::Handoff,
         summary: "Take over Beta browser".into(),
+        request_id: None,
     });
     card_b.needs_you_at = Some("2026-12-06T13:00:00Z".into());
     feed_b.apply(|p| {
@@ -9921,6 +9923,7 @@ async fn notification_dismissed_reaches_only_presence_registered_connections() {
 }
 
 /// subscribe_thread.foldSettledTurns over the WebSocket replay (Perf-R3).
+mod browser_tab_list;
 mod fold_settled;
 mod live_view_close_tab;
 mod live_view_remote;

@@ -295,6 +295,8 @@ pub(super) const ORCHESTRATION_OPERATE_METHODS: &[&str] = &[
     "create_attachment_upload_url",
     "delete_attachment_upload",
     "answer_secret_request",
+    "answer_secret_envelope",
+    "open_secret_intake",
     "update_project",
     "delete_project",
     "remove_worktree",

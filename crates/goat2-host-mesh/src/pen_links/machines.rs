@@ -757,6 +757,16 @@ impl PenLinks {
             .any(|(_, device, _)| device == device_id)
     }
 
+    /// The name and the live path of a device bound to a member of this machine's Pen view.
+    pub fn name_and_path(
+        &self,
+        device_id: &str,
+    ) -> Option<(String, Option<goat2_contracts::MachinePath>)> {
+        let mut members = self.bound_members().into_iter();
+        let (node, _, name) = members.find(|(_, device, _)| device == device_id)?;
+        Some((name, self.active_path_for_node(&node)))
+    }
+
     /// For a device bound to a member of this machine's Pen view: whether its active link runs through a relay (None
     /// when it is not a bound member).
     pub fn bound_member_relayed(&self, device_id: &str) -> Option<bool> {

@@ -3,7 +3,7 @@
 
 macro_rules! client_frame_host_settings {
     ($($variants:tt)*) => {
-        client_frame_providers_bots! {
+        client_frame_secret_intake! {
             $($variants)*
             /// Change host settings; absent fields stay as they are. Answered by `command_result`.
             UpdateSettings {

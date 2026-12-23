@@ -7,7 +7,7 @@ use crate::eyes::{Place, draw_eyes};
 use crate::math::{RAD, clamp};
 use crate::picture::FaceFrame;
 use crate::pose::FacePose;
-use crate::rig::{Art, Goat, Part, Rig};
+use crate::rig::{Art, Goat, PARTS, Part, Rig};
 
 /// Cosine and sine of `count` equal angles from 0.
 pub(crate) fn directions(count: usize) -> Vec<[f64; 2]> {
@@ -19,11 +19,18 @@ pub(crate) fn directions(count: usize) -> Vec<[f64; 2]> {
         .collect()
 }
 
+/// A ball that gives a horn or an ear thickness.
+struct Ball {
+    at: [f64; 2],
+    z: f64,
+    radius: f64,
+}
+
 /// A horn or an ear in shares of the head radii, y up.
 struct Solid {
     part: &'static Part,
     flat: Vec<[f64; 2]>,
-    balls: Vec<[f64; 2]>,
+    balls: Vec<Ball>,
     pivot: [f64; 2],
 }
 
@@ -54,10 +61,17 @@ impl GoatHead {
                 (goat.face.centre[1] - y) / goat.radii[1],
             ]
         };
-        let solids = goat.parts.iter().map(|part| Solid {
+        let solids = PARTS.iter().map(|part| Solid {
             part,
-            flat: part.points.iter().map(|&[x, y]| share(x, y)).collect(),
-            balls: part.balls.iter().map(|&[x, y, ..]| share(x, y)).collect(),
+            flat: part.points.groups().map(|[x, y]| share(x, y)).collect(),
+            balls: {
+                let ball = |[x, y, z, radius]: [f64; 4]| Ball {
+                    at: share(x, y),
+                    z,
+                    radius,
+                };
+                part.balls.groups().map(ball).collect()
+            },
             pivot: share(part.pivot[0], part.pivot[1]),
         });
         Self {
@@ -132,10 +146,10 @@ impl Turned {
         let bend = flap * RAD * part.side;
         let mut depth = 0.0;
         drawn.clear();
-        for (&at, ball) in solid.balls.iter().zip(&part.balls) {
-            let [x, y, z] = self.turn(solid, at, ball[2], bend);
-            drawn.push([x, y, ball[3]]);
-            depth += z / part.balls.len() as f64;
+        for ball in &solid.balls {
+            let [x, y, z] = self.turn(solid, ball.at, ball.z, bend);
+            drawn.push([x, y, ball.radius]);
+            depth += z / solid.balls.len() as f64;
         }
         let layer = if depth < self.goat.back_depth {
             &mut out.back

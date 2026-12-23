@@ -7,6 +7,14 @@ macro_rules! command_value_ops {
     ($($fields:tt)*) => {
         command_value_struct! {
             $($fields)*
+            /// Result of `open_secret_intake`.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[ts(optional)]
+            pub secret_intake: Option<Box<crate::SecretIntakeReply>>,
+            /// Result of `answer_secret_envelope`.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[ts(optional)]
+            pub secret_receipt: Option<Box<crate::SecretReceipt>>,
             /// Result of `memory_list_files`.
             #[serde(default, skip_serializing_if = "Option::is_none")]
             #[ts(optional)]

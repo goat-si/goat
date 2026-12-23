@@ -393,6 +393,7 @@ pub(super) async fn host_status(
                         // R2 remote parity S1: provider install, cancel and sign-out for another machine.
                         remote_provider_setup: true,
                         remote_provider_flows: true,
+                        secret_intake: false,
                         // R2 remote parity S2: Settings > Skills & MCP for another machine.
                         remote_skills_mcp: true,
                         remote_mcp_edit: true,

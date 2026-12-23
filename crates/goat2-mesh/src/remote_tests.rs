@@ -631,6 +631,7 @@ fn hundred_machines_20k_threads_inbox_fan_in_is_complete_and_silent_on_quiet_chu
                     c.needs_you = Some(goat2_contracts::NeedsYou {
                         kind: goat2_contracts::RequestKind::Approval,
                         summary: format!("Approve on {node}"),
+                        request_id: None,
                     });
                     c.needs_you_at = Some(c.updated_at.clone());
                     c.open_asks = 1;
@@ -669,6 +670,7 @@ fn hundred_machines_20k_threads_inbox_fan_in_is_complete_and_silent_on_quiet_chu
     urgent.needs_you = Some(goat2_contracts::NeedsYou {
         kind: goat2_contracts::RequestKind::Decision,
         summary: "Urgent decision on node-001".into(),
+        request_id: None,
     });
     feeds[0].apply(|p| (p.changed(urgent), ()));
     assert!(

@@ -4,7 +4,7 @@ import XCTest
 @MainActor
 final class S13aRemoteBrowserSurfaceTests: XCTestCase {
     func testDesktopUnavailableCopy() {
-        XCTAssertEqual(RemoteBrowserUnavailableReason.tabClosed.message(for: .desktop), "The window is closed.")
+        XCTAssertEqual(RemoteBrowserUnavailableReason.tabClosed.message(for: .desktop), "No open window")
         XCTAssertEqual(RemoteBrowserUnavailableReason.waitingForTab.message(for: .desktop), "Waiting for the agent's window...")
         XCTAssertEqual(RemoteBrowserUnavailableReason.hostUnsupported.message(for: .desktop), "Live view is not supported on this host.")
         XCTAssertEqual(RemoteBrowserUnavailableReason.liveAccessOff.message(for: .desktop), "This machine does not share its desktop with other devices.")

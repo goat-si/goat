@@ -663,7 +663,7 @@ final class Build15RoamingArtifactsInboxRustTests: XCTestCase {
         XCTAssertNotNil(cachedPage21Detail, "Page 21+ cached detail must survive 20-page truncated list")
     }
 
-    func testArtifactPersistentCacheEnforcesBounds32Details16Texts512KiBSingle1MiBTotalAnd7DayTTL() {
+    func testArtifactPersistentCacheEnforcesBounds32Details16Texts1MiBSingle1MiBTotalAnd7DayTTL() {
         let kv = InMemoryArtifactKVBackend()
         let cache = ArtifactPersistentCache(backend: kv)
         let envID = "env-bounds"
@@ -678,11 +678,11 @@ final class Build15RoamingArtifactsInboxRustTests: XCTestCase {
         XCTAssertNotNil(cache.readDetail(environmentID: envID, artifactID: "det-4", nowMs: baseNow + 100))
         XCTAssertNotNil(cache.readDetail(environmentID: envID, artifactID: "det-35", nowMs: baseNow + 100))
 
-        // 2. Single text cap = 512 KiB (rejected without evicting prior entries).
+        // 2. Single text cap = 1 MiB (rejected without evicting prior entries).
         cache.writeText(environmentID: envID, artifactID: "a", versionID: "v1", contentSha256: "s1", text: "keep-me", nowMs: baseNow)
         let oversized = String(repeating: "x", count: ArtifactPersistentCache.maxTextBytes + 1)
         let storedOversized = cache.writeText(environmentID: envID, artifactID: "big", versionID: "v1", contentSha256: "sb", text: oversized, nowMs: baseNow + 1)
-        XCTAssertFalse(storedOversized, "Text exceeding 512 KiB must not be persisted")
+        XCTAssertFalse(storedOversized, "Text exceeding 1 MiB must not be persisted")
         XCTAssertEqual(cache.readText(environmentID: envID, artifactID: "a", versionID: "v1", contentSha256: "s1", nowMs: baseNow + 2)?.value, "keep-me")
 
         // 3. Max texts per env = 16 (LRU oldest evicted).

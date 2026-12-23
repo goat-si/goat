@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { chmodSync, copyFileSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
@@ -29,6 +29,7 @@ import {
 } from "../apps/desktop/scripts/sign-macos-ad-hoc.ts";
 import {
   BUNDLED_NODE_HELPERS,
+  CAMERA_ENTITLEMENT_KEY,
   DISABLE_LIBRARY_VALIDATION_KEY,
   formatVerificationReport,
   parsePlistBooleanKeys,
@@ -38,6 +39,7 @@ import {
   verifyFuseWireStates,
   verifyHelperRuntimes,
   verifyMacEntitlementPlists,
+  verifySignedAppEntitlements,
 } from "./verify-electron-fuses.ts";
 
 const REPO_ROOT = resolve(fileURLToPath(new URL(".", import.meta.url)), "..");
@@ -125,18 +127,23 @@ afterEach(() => {
   }
 });
 
-describe("4-plist minimal macOS entitlements", () => {
-  it("passes on the repository's 4 plists with 0% disable-library-validation", () => {
+describe("5-plist minimal macOS entitlements", () => {
+  it("passes on the repository's 5 plists with 0% disable-library-validation", () => {
     const result = verifyMacEntitlementPlists(REAL_RESOURCES_DIR, [
       join(REPO_ROOT, "apps", "desktop", "native", "computer-use-helper", "entitlements.plist"),
     ]);
     assert.equal(result.ok, true, result.issues.join("\n"));
-    assert.equal(result.requiredPlistCount, 4);
+    assert.equal(result.requiredPlistCount, 5);
     assert.equal(result.disableLibraryValidationCount, 0);
     assert.equal(result.disableLibraryValidationPercent, 0);
 
     const byRole = new Map(result.plists.map((p) => [p.role, p]));
     assert.deepEqual(byRole.get("main")?.trueKeys, [
+      "com.apple.security.cs.allow-jit",
+      "com.apple.security.device.audio-input",
+      CAMERA_ENTITLEMENT_KEY,
+    ]);
+    assert.deepEqual(byRole.get("helper")?.trueKeys, [
       "com.apple.security.cs.allow-jit",
       "com.apple.security.device.audio-input",
     ]);
@@ -159,12 +166,95 @@ describe("4-plist minimal macOS entitlements", () => {
       const result = verifyMacEntitlementPlists(dir);
       assert.equal(result.ok, false);
       assert.equal(result.disableLibraryValidationCount, 1);
-      assert.equal(result.disableLibraryValidationPercent, 25);
+      assert.equal(result.disableLibraryValidationPercent, 20);
       assert.ok(result.issues.some((i) => i.includes(spec.filename) && i.includes(DISABLE_LIBRARY_VALIDATION_KEY)));
     });
   }
 
-  it("fails when a forbidden entitlement like allow-unsigned-executable-memory or camera is added", () => {
+  for (const spec of REQUIRED_MAC_ENTITLEMENT_PLISTS.filter((entry) => entry.role !== "main")) {
+    for (const value of ["true", "false"]) {
+      it(`refuses the camera key in ${spec.filename}, even set to ${value}`, () => {
+        const dir = makeTempDir("goat2-ent-camera-");
+        copyRealPlists(dir);
+        const path = join(dir, spec.filename);
+        const body = `<key>${CAMERA_ENTITLEMENT_KEY}</key><${value}/>`;
+        writeFileSync(path, `<plist version="1.0"><dict>${body}</dict></plist>`);
+        assert.deepEqual(verifyMacEntitlementPlists(dir).issues, [`${spec.filename}: only the main app may claim ${CAMERA_ENTITLEMENT_KEY}`]);
+      });
+    }
+  }
+
+  it("refuses the camera key in the computer use helper's plist", () => {
+    const path = join(makeTempDir("goat2-ent-camera-extra-"), "entitlements.plist");
+    writeFileSync(path, `<plist version="1.0"><dict><key>${CAMERA_ENTITLEMENT_KEY}</key><true/></dict></plist>`);
+    assert.equal(verifyMacEntitlementPlists(REAL_RESOURCES_DIR, [path]).issues.length, 1);
+  });
+
+  it("refuses the camera in the signature of every file but the main executable", () => {
+    const app = join(makeTempDir("goat2-ent-signed-"), "GOAT.app");
+    const main = "Contents/MacOS/GOAT";
+    const nested = [
+      "Contents/MacOS/second-tool",
+      "Contents/Frameworks/GOAT Helper.app/Contents/MacOS/GOAT Helper",
+      "Contents/Frameworks/GOAT Helper (GPU).app/Contents/MacOS/GOAT Helper (GPU)",
+      "Contents/Frameworks/GOAT Helper (Renderer).app/Contents/MacOS/GOAT Helper (Renderer)",
+      "Contents/Frameworks/GOAT Helper (Plugin).app/Contents/MacOS/GOAT Helper (Plugin)",
+      "Contents/Frameworks/GOAT Host.app/Contents/MacOS/GOAT Host",
+      "Contents/Helpers/GOAT Computer Use.app/Contents/MacOS/GOAT Computer Use",
+      "Contents/Resources/bin/goat2-host",
+      "Contents/Resources/node/bin/node",
+    ];
+    for (const file of [main, ...nested, "Contents/Resources/readme.txt"]) {
+      mkdirSync(dirname(join(app, file)), { recursive: true });
+      writeFileSync(join(app, file), file.endsWith(".txt") ? "text" : Buffer.from([0xcf, 0xfa, 0xed, 0xfe, 0, 0, 0, 0]));
+    }
+    symlinkSync("goat2-host", join(app, "Contents/Resources/bin/host-link"));
+    const plistOf = (...keys: readonly string[]) =>
+      `<plist version="1.0"><dict>${keys.map((key) => `<key>${key}</key><true/>`).join("")}</dict></plist>`;
+    const audit = (camera: string | undefined) =>
+      verifySignedAppEntitlements(app, {
+        mainExecutable: () => "GOAT",
+        entitlements: (target) => {
+          if (target === app) return plistOf(CAMERA_ENTITLEMENT_KEY);
+          const jit = target.endsWith("/bin/node") ? ["com.apple.security.cs.allow-jit"] : [];
+          return plistOf(...jit, ...(camera !== undefined && target === join(app, camera) ? [CAMERA_ENTITLEMENT_KEY] : []));
+        },
+      });
+    const clean = audit(undefined);
+    assert.deepEqual(clean.issues, []);
+    assert.deepEqual(clean.entries.map((entry) => entry.target).sort(), [app, ...nested.map((file) => join(app, file))].sort());
+    for (const file of nested) {
+      const result = audit(file);
+      assert.equal(result.ok, false, file);
+      assert.ok(result.issues.includes(`${file}: only the main app may claim ${CAMERA_ENTITLEMENT_KEY}`), file);
+    }
+  });
+
+  it("reads real signatures", { skip: process.platform !== "darwin" }, () => {
+    const app = join(makeTempDir("goat2-ent-codesign-"), "GOAT.app");
+    const bin = join(app, "Contents", "Resources", "bin");
+    mkdirSync(join(app, "Contents", "MacOS"), { recursive: true });
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(
+      join(app, "Contents", "Info.plist"),
+      '<plist version="1.0"><dict><key>CFBundleExecutable</key><string>GOAT</string><key>CFBundleIdentifier</key><string>si.goat.test</string></dict></plist>',
+    );
+    copyFileSync("/usr/bin/true", join(app, "Contents", "MacOS", "GOAT"));
+    copyFileSync("/usr/bin/true", join(bin, "goat2-host"));
+    const sign = (target: string, ...extra: readonly string[]) =>
+      execFileSync("/usr/bin/codesign", ["--force", "--sign", "-", ...extra, target], { stdio: "pipe" });
+    const camera = ["--entitlements", join(REAL_RESOURCES_DIR, MAC_ENTITLEMENT_FILENAMES.main)];
+    sign(join(bin, "goat2-host"));
+    sign(app, ...camera);
+    assert.deepEqual(verifySignedAppEntitlements(app).issues, []);
+    sign(join(bin, "goat2-host"), ...camera);
+    sign(app, ...camera);
+    assert.deepEqual(verifySignedAppEntitlements(app).issues, [
+      `Contents/Resources/bin/goat2-host: only the main app may claim ${CAMERA_ENTITLEMENT_KEY}`,
+    ]);
+  });
+
+  it("fails when a forbidden entitlement like allow-unsigned-executable-memory is added", () => {
     const dir = makeTempDir("goat2-ent-forbid-");
     copyRealPlists(dir);
     writeFileSync(
@@ -173,16 +263,14 @@ describe("4-plist minimal macOS entitlements", () => {
 <plist version="1.0"><dict>
   <key>com.apple.security.cs.allow-jit</key><true/>
   <key>com.apple.security.cs.allow-unsigned-executable-memory</key><true/>
-  <key>com.apple.security.device.camera</key><true/>
 </dict></plist>`,
     );
     const result = verifyMacEntitlementPlists(dir);
     assert.equal(result.ok, false);
     assert.ok(result.issues.some((i) => i.includes("allow-unsigned-executable-memory")));
-    assert.ok(result.issues.some((i) => i.includes("device.camera")));
   });
 
-  it("fails when any of the 4 required plists is missing", () => {
+  it("fails when any of the 5 required plists is missing", () => {
     const dir = makeTempDir("goat2-ent-missing-");
     copyRealPlists(dir);
     rmSync(join(dir, MAC_ENTITLEMENT_FILENAMES.plugin));
@@ -202,10 +290,10 @@ describe("4-plist minimal macOS entitlements", () => {
     const app = "/Applications/GOAT 2 (Dev).app";
     assert.equal(classifyMacEntitlementRole(app), "main");
     assert.equal(classifyMacEntitlementRole(`${app}/Contents/MacOS/GOAT 2 (Dev)`), "main");
-    assert.equal(classifyMacEntitlementRole(`${app}/Contents/Frameworks/GOAT 2 (Dev) Helper.app`), "main");
+    assert.equal(classifyMacEntitlementRole(`${app}/Contents/Frameworks/GOAT 2 (Dev) Helper.app`), "helper");
     assert.equal(
       classifyMacEntitlementRole(`${app}/Contents/Frameworks/GOAT 2 (Dev) Helper.app/Contents/MacOS/GOAT 2 (Dev) Helper`),
-      "main",
+      "helper",
     );
     assert.equal(classifyMacEntitlementRole(`${app}/Contents/Frameworks/GOAT 2 (Dev) Helper (GPU).app`), "gpu");
     assert.equal(
@@ -221,7 +309,7 @@ describe("4-plist minimal macOS entitlements", () => {
       "plugin",
     );
 
-    // Leaf utility executables and framework libraries must never inherit main's allow-jit/audio-input.
+    // Leaf utility executables and framework libraries must never inherit main's allow-jit/audio-input/camera.
     for (const utilityPath of [
       `${app}/Contents/Frameworks/Squirrel.framework/Versions/A/Resources/ShipIt`,
       `${app}/Contents/Frameworks/Electron Framework.framework/Versions/A/Helpers/chrome_crashpad_handler`,
@@ -393,7 +481,7 @@ describe("ASAR packaging and ElectronAsarIntegrity verification", () => {
     const passReport = await verifyElectronFusesAndEntitlements({ appPath: appDir, skipCodesign: true });
     assert.equal(passReport.ok, true, passReport.issues.join("\n"));
     assert.equal(passReport.asar?.ok, true);
-    assert.match(formatVerificationReport(passReport), /disable-library-validation: 0\/4 = 0%/);
+    assert.match(formatVerificationReport(passReport), /disable-library-validation: 0\/5 = 0%/);
 
     // Tampered hash fails.
     writeMinimalInfoPlist(join(appDir, "Contents", "Info.plist"), "0".repeat(64));
@@ -527,7 +615,7 @@ describe("ASAR packaging and ElectronAsarIntegrity verification", () => {
     const out = execFileSync(process.execPath, [join(REPO_ROOT, "scripts", "verify-electron-fuses.ts")], {
       encoding: "utf8",
     });
-    assert.match(out, /4-plist Minimal macOS Entitlements: PASS \(disable-library-validation: 0\/4 = 0%\)/);
+    assert.match(out, /5-plist Minimal macOS Entitlements: PASS \(disable-library-validation: 0\/5 = 0%\)/);
   });
 });
 

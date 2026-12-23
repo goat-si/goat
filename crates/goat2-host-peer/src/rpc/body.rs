@@ -2,6 +2,44 @@
 
 use super::*;
 
+/// The phone a sealed secret frame came from. The sending host fills it from its own phone list and never
+/// from the client's frame. The owner does not know that phone and relies on the sending host for its key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EnvelopeDevice {
+    pub id: String,
+    /// Ed25519, 43 base64url characters.
+    pub sign_pub: String,
+    /// Machines between the person's own host and this one. The owner accepts 0 only.
+    pub proxied_hop: u8,
+}
+
+impl EnvelopeDevice {
+    /// Phone ids are 26 characters. The owner keeps this one for good, so a peer cannot send a long one.
+    const MAX_ID_LEN: usize = 64;
+
+    fn is_well_formed(&self) -> bool {
+        (1..=Self::MAX_ID_LEN).contains(&self.id.len())
+            && self.id.bytes().all(|b| b.is_ascii_alphanumeric())
+            && self.sign_pub.len() == 43
+    }
+}
+
+/// The device of a sealed secret frame, None for any other frame. Err: a sealed frame without a
+/// well-formed device, or another frame with one.
+pub fn envelope_device<'a>(
+    frame: &goat2_contracts::ClientFrame,
+    device: Option<&'a EnvelopeDevice>,
+) -> Result<Option<&'a EnvelopeDevice>, &'static str> {
+    let sealed = crate::thread_commands::forwarded_kind(frame)
+        == Some(crate::thread_commands::ThreadCommandKind::SecretEnvelope);
+    if sealed == device.is_some() && device.is_none_or(EnvelopeDevice::is_well_formed) {
+        Ok(device)
+    } else {
+        Err("the sending device does not belong to this command")
+    }
+}
+
 /// Peer RPC operation variants.
 /// Wire enum: variants are built once per RPC and serialized, so their size difference is harmless.
 // discipline-allow: suppression-reason wire enum is constructed once and serialized, so size is harmless
@@ -26,6 +64,10 @@ pub enum PeerRpcBody {
         frame: goat2_contracts::ClientFrame,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         from_phone: bool,
+        /// Present for the two sealed secret frames and for no other ([envelope_device]). A peer without
+        /// [crate::peer::MESH_CAP_UI_SECRET_ENVELOPES] refuses the field.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device: Option<Box<EnvelopeDevice>>,
     },
     UiThreadPanel {
         #[serde(deserialize_with = "crate::ws::remote_panel::deserialize_ui_thread_panel")]

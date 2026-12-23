@@ -405,16 +405,18 @@ if [ -z "$version" ]; then
 fi
 mkdir "$work/version"
 if [ -n "$archive" ]; then
- for bin_name in goat2 goat2-acp-mcp-bridge goat2-screen-cell goat2-pen goat2-pen-rust; do
+ for bin_name in goat2 goat2-acp-mcp-bridge goat2-screen-cell goat2-pen goat2-pen-rust goat2-sandbox-exec; do
   other=$(find "$work/files" -type f -name "$bin_name")
   [ -z "$other" ] || [ "$(printf '%s\n' "$other" | wc -l | tr -d ' ')" -eq 1 ] || fail "multiple $bin_name binaries"
  done
  # The archive folder is the version: helpers, Node, hc and the Pen 2 nodes sit beside goat2-host, where it looks for them
- # (goat2-pen-rust, from releases that ship it, is optional here so an older archive still installs).
+ # (goat2-pen-rust, from releases that ship it, is optional here so an older archive still installs; so is
+ # goat2-sandbox-exec, which starts agents behind the Vault fence).
  cp -R "$root/." "$work/version/" || fail 'cannot stage the archive contents'
- for bin_name in goat2-host goat2 goat2-acp-mcp-bridge goat2-screen-cell goat2-pen goat2-pen-rust hc cua-driver cua-cursor-theme wayland-helper/install.sh; do
+ for bin_name in goat2-host goat2 goat2-acp-mcp-bridge goat2-screen-cell goat2-pen goat2-pen-rust goat2-sandbox-exec hc cua-driver cua-cursor-theme wayland-helper/install.sh; do
   [ ! -f "$work/version/$bin_name" ] || chmod 755 "$work/version/$bin_name"
  done
+ [ -f "$work/version/goat2-sandbox-exec" ] || say 'This archive has no goat2-sandbox-exec: features that need the GOAT sandbox are not available.'
  if [ "$os" = linux ] || [ "$os" = darwin ]; then
   if ! node_err=$("$work/version/node/bin/node" --version 2>&1 >/dev/null); then
    if [ "$os" = linux ]; then

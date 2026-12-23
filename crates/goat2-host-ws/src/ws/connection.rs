@@ -43,6 +43,7 @@ pub(super) async fn connection(
     socket: WebSocket,
     app: App,
     mut phone: Option<phone::PhoneSession>,
+    sealed_sender: crate::api::SealedSender,
 ) {
     let conn_id = NEXT_UI_CONN_ID.fetch_add(1, Ordering::Relaxed);
     let conn_alive = Arc::new(AtomicBool::new(true));
@@ -696,11 +697,14 @@ pub(super) async fn connection(
                             let conn_alive = conn_alive.clone();
                             let authority = phone.as_ref().map(phone::PhoneSession::authority);
                             let from_phone = phone.is_some();
+                            let sealed_sender = matches!(frame, ClientFrame::OpenSecretIntake { .. } | ClientFrame::AnswerSecretEnvelope { .. })
+                                .then(|| sealed_sender.clone());
                             tokio::spawn(async move {
                                 let run_cmd = async {
                                     let execute = async {
                                         // B-08: Settings > Bots > API is answered here (keys never reach the command path).
                                         if matches!(frame, ClientFrame::BotApi { .. }) { Box::pin(crate::bot_api_ws::command(&*host, frame)).await }
+                                        else if let Some(sender) = sealed_sender { Box::pin(host.sealed_secret_command(sender, frame)).await }
                                         else if from_phone { Box::pin(host.command_from_phone_connection(conn_id, conn_alive, frame)).await }
                                         else { Box::pin(host.command_from_connection(conn_id, conn_alive, frame)).await }
                                     };
