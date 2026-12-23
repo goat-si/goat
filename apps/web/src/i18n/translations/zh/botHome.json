@@ -168,6 +168,7 @@
   "botHome.proactive.source.github": "GitHub",
   "botHome.proactive.source.slack": "Slack",
   "botHome.proactive.source.threads": "会话",
+  "botHome.proactive.source.web": "网页",
   "botHome.proactive.turnOff": "关闭",
   "botHome.proactive.turnedOffToast": "主动提醒已关闭",
   "botHome.proactive.undo": "撤销",

@@ -129,3 +129,11 @@ accepted and folded into the decisions above.
 
 - Build machine: `cc-01` without kache. The coordinator allowed targeted, per-crate test and Clippy runs there on
   2026-12-23. No workspace-wide or release build. None of the crates involved links OpenSSL on Linux.
+- Watch slice, 2026-12-23. Differences from the change map. `mute_source` with a rule's id mutes that rule in the action
+  handler, so a phone or an older app can use Mute on a web match. The rules are read again after the web reads, under the run lock.
+- The first `retire_watches` query dismissed every item without a rule, because `NULL NOT IN (...)` over an empty list is true.
+  The existing engine tests caught it. The query now asks for a rule id first.
+- `goat_describe` has a 7,500 byte ceiling and a 400 character description budget. The limits on list sizes and lengths are
+  checked by the host and are not repeated in the tool's schema.
+- NOT RUN: web browser tests (13 files), because Playwright's browser is not installed on `cc-01`. The screenshots were taken
+  from the prototype demo host with the installed Chrome.

@@ -584,6 +584,9 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
             | goat2_contracts::ProactiveAction::MarkBriefingRead { .. }
             | goat2_contracts::ProactiveAction::SnoozeItem { .. }
             | goat2_contracts::ProactiveAction::MuteSource { .. }
+            | goat2_contracts::ProactiveAction::AddWatch { .. }
+            | goat2_contracts::ProactiveAction::SetWatchMuted { .. }
+            | goat2_contracts::ProactiveAction::RemoveWatch { .. }
             | goat2_contracts::ProactiveAction::DiscardDraft { .. } => {
                 PhoneFramePolicy::Scope("orchestration:operate")
             }
