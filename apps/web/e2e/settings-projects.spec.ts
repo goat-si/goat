@@ -59,7 +59,7 @@ test('project model is saved and reset through the host', async ({ page }) => {
   await open(page);
   await page.getByLabel('Project', { exact: true }).selectOption('web-dashboard');
   await page.getByRole('button', { name: /Project model:/ }).click();
-  await page.getByRole('dialog', { name: 'Choose a model' }).getByRole('group', { name: 'Codex · Personal' }).getByRole('button', { name: 'GPT-6.1 Terra', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Choose a model' }).getByRole('group', { name: 'Codex', exact: true }).getByRole('button', { name: 'GPT-6.1 Terra', exact: true }).click();
   await expect(page.getByRole('button', { name: /Project model: gpt-6.1-terra/ })).toBeVisible();
   expect(await received(page, 'update_project')).toEqual(expect.arrayContaining([expect.objectContaining({ projectId: 'web-dashboard', defaultModelSelection: expect.objectContaining({ model: 'gpt-6.1-terra' }) })]));
   await page.getByRole('button', { name: 'Reset' }).click();

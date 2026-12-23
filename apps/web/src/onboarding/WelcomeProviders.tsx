@@ -1,3 +1,4 @@
+import "../i18n/groups/providers.ts";
 import { useRef, useState, type MouseEvent } from "react";
 import { useClient } from "../host/HostProvider.tsx";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
