@@ -5,8 +5,11 @@ import {
   parseMarkdownToTiptapContent,
   resolveComposerEnterSubmission,
   serializeComposerDoc,
-  shouldSubmitComposerOnEnter,
 } from "./composerMarkdown.ts";
+
+const shouldSubmitComposerOnEnter = (
+  input: Omit<Parameters<typeof resolveComposerEnterSubmission>[0], "isRunning">,
+): boolean => resolveComposerEnterSubmission({ ...input, isRunning: false }) !== null;
 import {
   __resetComposerDraftStoreForTests,
   addComposerLargePaste,

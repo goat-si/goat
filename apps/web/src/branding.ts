@@ -31,5 +31,4 @@ export function formatGoat2Version(build: Goat2BuildStamp | null, prototypeCommi
   return prototypeCommit || "unknown";
 }
 
-export const APP_BASE_NAME = "GOAT 2";
 export const APP_VERSION = formatGoat2Version(readGoat2BuildStamp(), import.meta.env.VITE_GOAT2_COMMIT);
