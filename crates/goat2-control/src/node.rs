@@ -20,8 +20,8 @@ use crate::state::{
 use crate::store::StateMachineStore;
 use crate::transport::{
     self, ControlNetworkFactory, ControlProposeReply, ControlTransport, ControlWatchReply,
-    DynTransport, ForwardError, RaftReply, RaftRequest, RaftResponse, RaftRpc, SnapshotReceiver,
-    WatchError, WatchUpdate, mark_superseded,
+    DynTransport, ForwardError, PeerRoles, RaftReply, RaftRequest, RaftResponse, RaftRpc,
+    SnapshotReceiver, WatchError, WatchUpdate, mark_superseded,
 };
 use crate::types::{NodeId, Raft, TypeConfig};
 
@@ -31,7 +31,7 @@ pub use membership::{VOTER_STANDBY_KEY, encode_voter_standby_machines, voter_sta
 mod proposal;
 mod status;
 
-use background::{pause_task, witness_watch, write_term_starts};
+use background::{pause_task, watch_peers, witness_watch, write_term_starts};
 pub use status::MetricsView;
 
 /// Milliseconds since the Unix epoch, stamped on proposals as the record's clock.
@@ -285,6 +285,9 @@ pub struct ControlNode {
     clock: Clock,
     /// Transport handle kept for forwarding proposals and watching state from peers.
     transport: Arc<dyn DynTransport>,
+    /// Peers that may answer again, for [`watch_peers`].
+    returned: tokio::sync::mpsc::Sender<NodeId>,
+    peer_watch: tokio::task::AbortHandle,
     /// Bounded reassembly state for incoming streamed snapshot chunks.
     snapshots: SnapshotReceiver,
     /// Optional authorizer for non-member `ControlPropose` / `ControlWatch` callers.
@@ -398,6 +401,9 @@ impl ControlNode {
             started_tx,
         ))
         .abort_handle();
+        let (returned, returns) = tokio::sync::mpsc::channel(64);
+        let peer_watch =
+            tokio::spawn(watch_peers(raft.clone(), dyn_transport.clone(), returns)).abort_handle();
         let (hand_back_tx, hand_back) = tokio::sync::watch::channel(None);
         let reclaim_looks = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
         let reclaim = tokio::spawn(crate::reclaim::run_home_reclaim(
@@ -422,6 +428,8 @@ impl ControlNode {
             state,
             clock,
             transport: dyn_transport,
+            returned,
+            peer_watch,
             snapshots: SnapshotReceiver::new(),
             authorizer,
             superseded,
@@ -456,6 +464,14 @@ impl ControlNode {
     pub fn set_pool_enabled(&self, on: bool) {
         self.pool_switch
             .store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// `peer` may answer again (it opened a line to us, or came back online): the next call to it
+    /// dials at once instead of waiting out what its silence earned it.
+    pub fn peer_returned(&self, peer: NodeId) {
+        self.transport.peer_returned(peer);
+        // Full means resets are already on their way; openraft's own delay ends by itself.
+        let _ = self.returned.try_send(peer);
     }
 
     /// This node's lineage.
@@ -503,6 +519,7 @@ impl Drop for ControlNode {
         self.term_writer.abort();
         self.reclaim.abort();
         self.stopper.abort();
+        self.peer_watch.abort();
         for task in [&self.witness, &self.pause_task].into_iter().flatten() {
             task.abort();
         }

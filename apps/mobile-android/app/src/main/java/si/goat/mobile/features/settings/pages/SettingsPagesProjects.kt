@@ -284,6 +284,7 @@ internal fun archived(snapshot: SettingsSuiteSnapshot, ui: SettingsPageUi): Sett
             label = thread.title,
             subtitle = subtitle,
             enabled = thread.canOperate && !thread.isRemoteMachine,
+            labelIsName = true,
         )
     }
     return page(SettingsRoute.ARCHIVED_THREADS, listOf(section(*controls.toTypedArray())))

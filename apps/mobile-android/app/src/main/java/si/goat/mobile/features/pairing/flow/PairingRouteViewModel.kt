@@ -36,7 +36,7 @@ private enum class InputSource { QR, PASTE, PEN_FIELD }
 
 /**
  * The state machine of RN `ConnectionsNewRouteScreen` (routes Pair, ConnectionsNew and SettingsEnvironmentNew):
- * scan first, paste, Advanced (Pen link, address and code), the Pen verification flow, the hub choice and the
+ * scan first, paste, Advanced (Pen link), the Pen verification flow, the hub choice and the
  * approval QR hand-off. Comments name the RN lines each step follows.
  */
 class PairingRouteViewModel(
@@ -142,7 +142,6 @@ class PairingRouteViewModel(
     }
 
     private fun resetForRoute() {
-        val prefill = routePairingUrl.takeIf { it.isNotEmpty() }?.let(PairingInput::parsePairingUrl)
         _state.update {
             it.copy(
                 isSubmitting = false,
@@ -156,9 +155,7 @@ class PairingRouteViewModel(
                 penCodeInput = "",
                 lastPairingCode = null,
                 networkPathNotice = null,
-                penLinkInput = "",
-                hostInput = prefill?.host ?: it.hostInput,
-                codeInput = prefill?.code ?: it.codeInput,
+                penLinkInput = routePairingUrl,
                 advancedExpanded = it.advancedExpanded || params.routeFor != null || routePairingUrl.isNotEmpty(),
                 scanComplete = false,
             )
@@ -309,7 +306,7 @@ class PairingRouteViewModel(
             }
             is ClassifiedPairingInput.HubLink -> {
                 scannerLocked = false
-                _state.update { it.copy(hostInput = classified.host, codeInput = classified.code, scanComplete = true) }
+                _state.update { it.copy(scanComplete = true) }
                 scope.launch { connectAndClose(classified.pairingUrl) }
                 true
             }
@@ -333,30 +330,9 @@ class PairingRouteViewModel(
         emit(PairingEffect.RevealManual)
     }
 
-    /** RN `handleHostChange` (lines 619-634). */
-    fun onHostChange(value: String) {
-        _state.update { it.copy(lastEditedManualField = ManualField.HUB) }
-        if (PairingInput.isPenPairingQrPayload(value)) {
-            val trimmed = value.trim()
-            _state.update { it.copy(hostInput = trimmed, codeInput = "") }
-            startPenPairing(trimmed, pastedText = null)
-            return
-        }
-        val pairing = PairingInput.parsePairingUrl(value)
-        _state.update {
-            if (pairing.code.isNotEmpty()) it.copy(hostInput = pairing.host, codeInput = pairing.code) else it.copy(hostInput = value)
-        }
-        clearAttempt()
-    }
-
-    fun onCodeChange(value: String) {
-        _state.update { it.copy(lastEditedManualField = ManualField.HUB, codeInput = value) }
-        clearAttempt()
-    }
-
     /** RN `handlePenLinkChange`: a complete Pen link starts pairing as soon as it is typed or pasted. */
     fun onPenLinkChange(value: String) {
-        _state.update { it.copy(lastEditedManualField = ManualField.PEN, penLinkInput = value, penError = null, diagnosis = null) }
+        _state.update { it.copy(penLinkInput = value, penError = null, pairingConnectionError = null, diagnosis = null) }
         val classified = PairingInput.classify(value, penChannel)
         if (classified is ClassifiedPairingInput.PenLink && classified.channelMismatch == null) {
             startPenPairing(classified.payload, pastedText = null)
@@ -368,38 +344,16 @@ class PairingRouteViewModel(
         if (trimmed.isNotEmpty()) handleClassifiedInput(trimmed, InputSource.PEN_FIELD)
     }
 
-    /** RN `handleSubmit` (lines 772-794): Connect under Address and Code. */
-    fun onHubSubmit() {
-        val current = _state.value
-        val classifiedHost = PairingInput.classify(current.hostInput, penChannel)
-        if (classifiedHost is ClassifiedPairingInput.PenLink) {
-            startPenPairing(classifiedHost.payload, pastedText = null)
-            return
-        }
-        if (classifiedHost is ClassifiedPairingInput.SasCode && current.codeInput.isBlank()) {
-            _state.update { it.copy(diagnosis = null, pairingConnectionError = formatRejectedPairingInput(classifiedHost)) }
-            return
-        }
-        if (PairingInput.looksLikeGoat2Pairing(current.hostInput, current.codeInput)) {
-            _state.update { it.copy(diagnosis = null, pairingConnectionError = GOAT2_ADDRESS_COPY) }
-            return
-        }
-        scope.launch { connectAndClose(PairingInput.buildPairingUrl(current.hostInput, current.codeInput), manual = true) }
-    }
-
-    /** The header check of an expanded Advanced section submits the field edited last. */
-    fun onHeaderSubmit() = if (_state.value.headerSubmitsPen) onPenLinkSubmit() else onHubSubmit()
-
     private fun clearAttempt() {
         hubAttempt += 1
         submitting = false
         _state.update { it.copy(isSubmitting = false, pairingConnectionError = null, diagnosis = null, completionError = null) }
     }
 
-    // Address and code pairing
+    // A GOAT 1 hub link that was scanned or pasted. The host answers why it cannot pair.
 
     /** RN `connectAndClose` (lines 675-770). */
-    private suspend fun connectAndClose(pairingUrl: String, manual: Boolean = false) {
+    private suspend fun connectAndClose(pairingUrl: String) {
         if (submitting || !connections.loaded) return
         val attempt = ++hubAttempt
         val isCurrent = { hubAttempt == attempt && !cleared }
@@ -415,7 +369,6 @@ class PairingRouteViewModel(
                         it.copy(
                             pairingConnectionError = result.message,
                             diagnosis = result.diagnosis,
-                            advancedExpanded = it.advancedExpanded || manual,
                         )
                     }
                     emit(PairingEffect.Haptic(success = false))
@@ -430,7 +383,7 @@ class PairingRouteViewModel(
             if (error is kotlinx.coroutines.CancellationException) throw error
             if (!isCurrent()) return
             _state.update {
-                it.copy(completionError = error.message ?: SAVE_HUB_FAILED_COPY, advancedExpanded = it.advancedExpanded || manual)
+                it.copy(completionError = error.message ?: SAVE_HUB_FAILED_COPY)
             }
         } finally {
             if (isCurrent()) {

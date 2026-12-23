@@ -2085,6 +2085,12 @@ export const client_frame__clear_session = {
   "type": "clear_session"
 } satisfies ClientFrame;
 
+export const client_frame__client_ping = {
+  "clientTsMs": 1798000000000,
+  "id": 7,
+  "type": "client_ping"
+} satisfies ClientFrame;
+
 export const client_frame__client_settings_get = {
   "clientRequestId": "c",
   "reqId": "r",
@@ -4076,6 +4082,22 @@ export const client_frame__purge_delete_receipt = {
   "receiptId": "example",
   "reqId": "example",
   "type": "purge_delete_receipt"
+} satisfies ClientFrame;
+
+export const client_frame__push_seal_key = {
+  "accountId": "acct_1",
+  "deviceId": "paired-0123",
+  "knownKid": "AAECAwQFBgcICQoLDA0ODw",
+  "reqId": "req_1",
+  "type": "push_seal_key"
+} satisfies ClientFrame;
+
+export const client_frame__push_seal_key_disable = {
+  "accountId": "acct_1",
+  "deviceId": "paired-0123",
+  "disable": true,
+  "reqId": "req_2",
+  "type": "push_seal_key"
 } satisfies ClientFrame;
 
 export const client_frame__query_usage = {
@@ -7636,6 +7658,13 @@ export const host_frame__checkpoint_restore = {
   "type": "checkpoint_restore"
 } satisfies HostFrame;
 
+export const host_frame__client_pong = {
+  "clientTsMs": 1798000000000,
+  "hostTsMs": 1798000000012,
+  "id": 7,
+  "type": "client_pong"
+} satisfies HostFrame;
+
 export const host_frame__close_permission_guide = {
   "id": "0123456789abcdef0123456789abcdef.host0123456789abcdef-1:7",
   "type": "close_permission_guide"
@@ -10043,6 +10072,29 @@ export const host_frame__pull_request_refreshes = {
   "type": "pull_request_refreshes"
 } satisfies HostFrame;
 
+export const host_frame__push_seal_key = {
+  "accountId": "acct_1",
+  "confirmed": false,
+  "deviceId": "paired-0123",
+  "environmentId": "env_1",
+  "keyEpoch": 1,
+  "kid": "AAECAwQFBgcICQoLDA0ODw",
+  "pushSealKey": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+  "reqId": "req_1",
+  "type": "push_seal_key"
+} satisfies HostFrame;
+
+export const host_frame__push_seal_key_confirmed = {
+  "accountId": "acct_1",
+  "confirmed": true,
+  "deviceId": "paired-0123",
+  "environmentId": "env_1",
+  "keyEpoch": 1,
+  "kid": "AAECAwQFBgcICQoLDA0ODw",
+  "reqId": "req_1",
+  "type": "push_seal_key"
+} satisfies HostFrame;
+
 export const host_frame__screen_browser_policy = {
   "policy": {
     "agentAccess": false,
@@ -10272,6 +10324,15 @@ export const host_frame__terminal_exited = {
   "type": "terminal_exited"
 } satisfies HostFrame;
 
+export const host_frame__terminal_exited_final_seq = {
+  "exitCode": 0,
+  "finalSeq": 42,
+  "reason": "exited",
+  "subId": "example",
+  "terminalId": "t7",
+  "type": "terminal_exited"
+} satisfies HostFrame;
+
 export const host_frame__terminal_exited_newer_reason = {
   "reason": "some_newer_reason",
   "signal": 9,
@@ -10299,6 +10360,18 @@ export const host_frame__terminal_output_reset = {
   "data": "PAINT t7\n",
   "gap": true,
   "reset": true,
+  "subId": "example",
+  "terminalId": "t7",
+  "type": "terminal_output"
+} satisfies HostFrame;
+
+export const host_frame__terminal_output_seq = {
+  "cursor": {
+    "epoch": 1795914998315000,
+    "position": 4113
+  },
+  "data": "echo:git status\r\n",
+  "seq": 41,
   "subId": "example",
   "terminalId": "t7",
   "type": "terminal_output"

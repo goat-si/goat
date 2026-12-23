@@ -43,7 +43,6 @@ import si.goat.mobile.features.devtools.files.WorkspaceFileRichKind
 import si.goat.mobile.features.devtools.files.WorkspaceFileRichSupport
 import si.goat.mobile.features.devtools.files.WorkspaceRichMediaState
 import si.goat.mobile.features.inbox.DecisionHistoryQuery
-import si.goat.mobile.features.inbox.DecisionStatus
 import si.goat.mobile.features.inbox.FailClosedInboxBiometricAuthorizer
 import si.goat.mobile.features.inbox.InboxBiometricAuthorizer
 import si.goat.mobile.features.inbox.InboxBiometricOutcome
@@ -59,7 +58,6 @@ import si.goat.mobile.features.inbox.inboxActionableBadgeCount
 import si.goat.mobile.features.liveview.LiveViewHostRpc
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.M4CServiceError
-import si.goat.mobile.features.settings.SettingsDecisionState
 import si.goat.mobile.features.settings.SettingsEnvironment
 import si.goat.mobile.features.settings.SettingsEnvironmentKind
 import si.goat.mobile.features.settings.SettingsMemoryItem
@@ -175,25 +173,11 @@ class Beta15InboxLibraryProvidersP0Test {
             gatedClient.settingsSuite.autoRefreshDecisionsOnToggle,
         )
 
-        val refreshed = gatedClient.settingsSuite.refreshDecisions(includeClosed = true)
-        assertTrue(refreshed is M4CResult.Success<*>)
-        val decisionRpc = bridge.sentRpcs.lastOrNull { it.method == "decision_list" }
-        assertNotNull(decisionRpc)
-        assertFalse("includeClosed=true must omit status filter", JSONObject(decisionRpc!!.paramsJson).has("status"))
+        assertTrue(gatedClient.settingsSuite.refreshDecisions(includeClosed = true) is M4CResult.Success<*>)
+        LiveReviewDecisionsRepository(gatedClient).loadDecisions(DecisionHistoryQuery.of("env-1", includeClosed = true)).getOrThrow()
+        assertTrue("decision_list is no phone frame and must not be sent", bridge.sentRpcs.none { it.method == "decision_list" })
 
-        val snapshot = (refreshed as M4CResult.Success<SettingsSuiteSnapshot>).value
-        assertEquals(SettingsDecisionState.ANSWERED, snapshot.decisions.first { it.id == "dec-closed-1" }.state)
-        assertEquals("Ship it", snapshot.decisions.first { it.id == "dec-closed-1" }.answer)
-        assertEquals("Jun", snapshot.decisions.first { it.id == "dec-closed-1" }.answeredBy)
-        assertEquals(SettingsDecisionState.EXPIRED, snapshot.decisions.first { it.id == "dec-expired-1" }.state)
-
-        // LiveReviewDecisionsRepository feeds real closed decisions into DecisionHistoryScreen
-        val repo = LiveReviewDecisionsRepository(gatedClient)
-        val page = repo.loadDecisions(DecisionHistoryQuery.of("env-1", includeClosed = true)).getOrThrow()
-        assertEquals(3, page.items.size)
-        assertEquals(DecisionStatus.ANSWERED, page.items.first { it.id == "dec-closed-1" }.status)
-
-        // When a GOAT 2 host rejects decision_list with bad_frame, latch per socket and project from subscribe_inbox
+        // Decisions come from subscribe_inbox; a computer that would answer bad_frame is never asked.
         val badFrameInner = FakeNativeClientBridge()
         val badFrameBridge = object : si.goat.mobile.core.ffi.NativeClientBridge by badFrameInner {
             override fun sendRpcRequest(
@@ -257,23 +241,9 @@ class Beta15InboxLibraryProvidersP0Test {
         val badFrameRepo = LiveReviewDecisionsRepository(badFrameClient)
         val firstFallback = badFrameRepo.loadDecisions(DecisionHistoryQuery.of("env-g2", includeClosed = true)).getOrThrow()
         assertTrue("Fallback must project live subscribe_inbox decision", firstFallback.items.any { it.id == "dec-live-g2" })
-        val callsAfterFirst = badFrameInner.sentRpcs.count { it.method == "decision_list" }
-        assertEquals("First probe should only send decision_list once", 1, callsAfterFirst)
         badFrameRepo.loadDecisions(DecisionHistoryQuery.of("env-g2", includeClosed = true)).getOrThrow()
-        assertEquals(
-            "Unsupported decision_list must be latched and never spammed in repo",
-            1,
-            badFrameInner.sentRpcs.count { it.method == "decision_list" },
-        )
-        // Also verify SettingsSuiteService latches per socket after a single bad_frame
         badFrameClient.settingsSuite.refreshDecisions(includeClosed = true)
-        val afterSettingsFirst = badFrameInner.sentRpcs.count { it.method == "decision_list" }
-        badFrameClient.settingsSuite.refreshDecisions(includeClosed = true)
-        assertEquals(
-            "SettingsSuiteService must latch bad_frame per socket and never spam",
-            afterSettingsFirst,
-            badFrameInner.sentRpcs.count { it.method == "decision_list" },
-        )
+        assertEquals(0, badFrameInner.sentRpcs.count { it.method == "decision_list" })
     }
 
     // ---- P0 S3-03: Inbox Badge Excludes Parent-Routed Items ----

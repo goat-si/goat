@@ -52,7 +52,7 @@ final class ThreadFeedPass7Tests: XCTestCase {
         XCTAssertEqual(ThreadMediaItem.webPreview(for: URL(string: "https://x.dev/demo.MP4")!)?.kind, .video)
         XCTAssertEqual(ThreadMediaItem.webPreview(for: URL(string: "https://x.dev/report.pdf")!)?.kind, .pdf, "#6651 viewers")
         XCTAssertEqual(ThreadMediaItem.webPreview(for: URL(string: "https://x.dev/take.mp3")!)?.kind, .audio)
-        XCTAssertEqual(ThreadMediaItem.webPreview(for: URL(string: "https://x.dev/logo.svg")!)?.page, .webView)
+        XCTAssertEqual(ThreadMediaItem.webPreview(for: URL(string: "https://x.dev/logo.svg")!)?.page, .svg, "never a page that runs scripts")
         XCTAssertNil(ThreadMediaItem.webPreview(for: URL(string: "https://x.dev/docs/page")!))
         XCTAssertNil(ThreadMediaItem.webPreview(for: URL(string: "mailto:a@b.c")!))
     }

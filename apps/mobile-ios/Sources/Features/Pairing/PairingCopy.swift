@@ -35,7 +35,6 @@ public enum PairingCopy {
     public static let phoneOffline = "This phone is offline. Reconnect to Wi-Fi or cellular to finish pairing."
     public static let clipboardNotPasted = "GOAT could not read a link from the clipboard. If iOS asks, choose Allow Paste, or paste the link under Advanced."
     public static let clipboardFailed = "Could not read the clipboard. Paste the link manually under Advanced."
-    public static let goat2Lookalike = "This looks like a GOAT 2 computer. Address and code are for GOAT 1 hubs. To pair GOAT 2, open \(pairingPath) on the computer, then scan its QR code or paste its pairing link below."
     public static let pairFailedFallback = "Failed to pair with the environment."
     public static let hubSaveFailed = "Couldn't save the new hub."
     public static let clientNotSupported = "Client not supported"
@@ -67,7 +66,9 @@ public enum PairingCopy {
             return "This link is not a GOAT pairing link. Open \(pairingPath) on GOAT Desktop."
         case .unrecognized(.notGoatQR):
             return "Not a GOAT pairing code. Open \(pairingPath) on GOAT Desktop."
-        case .penLink, .hubLink:
+        case .hubLink:
+            return hubLinkUnsupported()
+        case .penLink:
             return nil
         }
     }
@@ -107,10 +108,13 @@ public enum PairingCopy {
         public let showLocalNetworkSettings: Bool
     }
 
-    // pairingErrorCopy.ts:87-165 (iOS). Unknown reasons are shown as the service wrote them.
-    public static func notPaired(reason: String, isOffline: Bool) -> NotPaired {
+    /// `reason` is a `PairingFailureReason`, or one of the sentences of pairingErrorCopy.ts:87-165 (iOS).
+    public static func notPaired(reason: String, isOffline: Bool, locale: Locale? = nil) -> NotPaired {
         if isOffline {
-            return NotPaired(message: "This phone is offline. Connect to Wi-Fi or cellular, then try again.", showLocalNetworkSettings: false)
+            return NotPaired(message: PairingFailureReason.phoneOffline.message(locale: locale), showLocalNetworkSettings: false)
+        }
+        if let known = PairingFailureReason(rawValue: reason) {
+            return NotPaired(message: known.message(locale: locale), showLocalNetworkSettings: known.suggestsLocalNetworkSettings)
         }
         switch reason {
         case "the machine refused this invite: it was used, expired or cancelled, or the machine runs a different GOAT channel (Dev or release) than this app":
@@ -128,15 +132,49 @@ public enum PairingCopy {
         }
     }
 
-    // PairingViewCard.tsx:45-58
-    public static func refusal(_ reason: String) -> String {
+    // PairingViewCard.tsx:45-58. The host sends one of these four words. Anything else gets the general advice.
+    public static func refusal(_ reason: String, locale: Locale? = nil) -> String {
         switch reason {
-        case "mismatch": return "Verification codes did not match."
-        case "declined": return "Pairing was declined on the machine."
-        case "expired": return "This pairing code expired. Show a new QR on your machine."
-        case "full": return "This machine already has the maximum number of paired phones."
-        default: return reason
+        case "mismatch": text("pairing_refused_mismatch", "Verification codes did not match.", locale)
+        case "declined", "denied", "rejected": text("pairing_refused_declined", "Pairing was declined on the machine.", locale)
+        case "expired": text("pairing_refused_expired", "This pairing code expired. Show a new QR on your machine.", locale)
+        case "full": text("pairing_refused_full", "This machine already has the maximum number of paired phones.", locale)
+        default: PairingFailureReason.hostRejected.message(locale: locale)
         }
+    }
+
+    private static func text(_ key: String, _ english: String, _ locale: Locale?) -> String {
+        GoatL10n.string(forKey: key, defaultValue: english, locale: locale)
+    }
+
+    static func refusedTitle(locale: Locale? = nil) -> String { text("pairing_refused_title", "Pairing refused", locale) }
+    static func notPairedTitle(locale: Locale? = nil) -> String { text("pairing_not_paired_title", "Not paired", locale) }
+    static func failedTitle(locale: Locale? = nil) -> String { text("pairing_failed_title", "Pairing failed", locale) }
+    static func scanAgain(locale: Locale? = nil) -> String { text("pairing_scan_again", "Scan again", locale) }
+
+    /// A GOAT 1 hub's address and code, scanned or pasted. This app pairs GOAT 2 computers only.
+    static func hubLinkUnsupported(locale: Locale? = nil) -> String {
+        text("pairing_hub_link_unsupported", "This link is for a GOAT 1 hub, which this app can't pair. Show a pairing QR code in GOAT 2 on your computer and scan it.", locale)
+    }
+
+    static func incomingInvalid(_ problem: PairingFailureReason?, locale: Locale? = nil) -> String {
+        problem?.message(locale: locale) ?? text("pairing_incoming_invalid", "Invalid pairing link. Scan the QR code again.", locale)
+    }
+
+    static func notificationsTitle(locale: Locale? = nil) -> String {
+        text("pairing_notifications_title", "Get alerts on this phone", locale)
+    }
+
+    static func notificationsBody(locale: Locale? = nil) -> String {
+        text("pairing_notifications_body", "Know when a task finishes or needs your answer.", locale)
+    }
+
+    static func notificationsEnable(locale: Locale? = nil) -> String {
+        text("pairing_notifications_enable", "Turn on notifications", locale)
+    }
+
+    static func notificationsOff(locale: Locale? = nil) -> String {
+        text("pairing_notifications_off", "Notifications are off for GOAT. Turn them on in iOS Settings.", locale)
     }
 
     // PairingViewCard.tsx:60-77

@@ -22,9 +22,10 @@ pub enum PhoneFramePolicy {
 #[path = "phone_policy_routines.rs"]
 mod routines;
 pub use routines::ROUTINE_WRITE_SCOPES;
-#[path = "phone_policy_channels.rs"]
-mod channels;
-pub use channels::{bot_channel_policy, slack_channel_policy};
+
+#[path = "phone_policy_bot_channel.rs"]
+mod bot_channel;
+pub use bot_channel::bot_channel_policy;
 
 /// Exhaustive frame -> required scope / policy mapping for every [ClientFrame] variant.
 ///
@@ -57,6 +58,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         // Protocol housekeeping allowed for any authenticated Pen session.
         // The connection's own push policy (lane goat2_perf_host_push): no data, only pacing.
         ClientFrame::Pong { .. }
+        | ClientFrame::ClientPing { .. }
         | ClientFrame::Unsubscribe { .. }
         | ClientFrame::UnsubscribeBoard { .. }
         | ClientFrame::SetPush { .. }
@@ -292,6 +294,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::ListBotProposals { .. }
         | ClientFrame::ListBotWork { .. }
         | ClientFrame::ListQueued { .. }
+        | ClientFrame::PushSealKey { .. }
         | ClientFrame::SurfaceIconUrl { .. } => PhoneFramePolicy::Scope("orchestration:read"),
 
         // A project script edit sets commands this machine runs: `settings:write` beside operate, as
@@ -897,6 +900,27 @@ pub fn bot_api_policy(op: &goat2_contracts::bot_api::BotApiOp) -> PhoneFramePoli
         | Op::RotateKey { .. }
         | Op::Disable { .. }
         | Op::SetActsAsOwner { .. } => PhoneFramePolicy::LocalUiOnly,
+    }
+}
+
+/// The `slack_channel` ops a paired phone may run: none that carries or changes a Slack token.
+/// Reads take `orchestration:read` (v1 RpcAuthorization.ts:88 `slackChannel.getSettings`); the
+/// ops that act on the connection or its linked people take `settings:write`. `configure` (which
+/// carries the write-only `xapp-`/`xoxb-` tokens) and `disconnect` stay on this computer, as v1
+/// kept `slackChannel.configure`/`disconnect` off its phone table. No wildcard arm: a new op
+/// needs its own decision before it compiles.
+pub fn slack_channel_policy(op: &goat2_contracts::SlackChannelOp) -> PhoneFramePolicy {
+    use goat2_contracts::SlackChannelOp as Op;
+    match op {
+        Op::GetSettings | Op::ListChannels { .. } => PhoneFramePolicy::Scope("orchestration:read"),
+        Op::TestPing { .. }
+        | Op::Reconnect { .. }
+        | Op::IssueLinkCode { .. }
+        | Op::UnlinkUser { .. }
+        | Op::SetToolOptIns { .. } => PhoneFramePolicy::Scope("settings:write"),
+        Op::Configure { .. } | Op::SetSearchToken { .. } | Op::Disconnect { .. } => {
+            PhoneFramePolicy::LocalUiOnly
+        }
     }
 }
 

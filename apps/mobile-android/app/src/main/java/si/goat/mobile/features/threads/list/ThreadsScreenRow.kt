@@ -38,6 +38,7 @@ internal fun ThreadsScreenRow(
     val metadata = remember(listMetadata, scope.hostAccess, entry.thread.environmentId) {
         listMetadata?.withHostAccess(scope.hostAccess.accessFor(entry.thread.environmentId))
     }
+    val remoteDeleteArchive = scope.hostAccess.accessFor(entry.thread.environmentId)?.remoteDeleteArchive == true
     val snoozePresets = scope.snoozePresetsFor(entry.thread.environmentId)
     val isMenuOpen = state.rowActions.openMenuRowKey == entry.key
     // Only an open menu lists the groups.
@@ -53,6 +54,7 @@ internal fun ThreadsScreenRow(
         scope.canStartThreadOnBranch,
         scope.hostRpc,
         scope.canArrange,
+        remoteDeleteArchive,
         rowGroups,
     ) {
         ThreadRowActionContext(
@@ -67,14 +69,18 @@ internal fun ThreadsScreenRow(
             canStartThreadOnBranch = scope.canStartThreadOnBranch && !metadata?.projectId.isNullOrBlank(),
             canSetParent = scope.hostRpc != null && canHaveDisplayParent(entry.thread, metadata),
             canArrange = scope.canArrange,
+            remoteDeleteArchive = remoteDeleteArchive,
             groups = rowGroups,
         )
     }
     val swipeModel = remember(actionContext) { ThreadRowActionResolver.resolveSwipe(actionContext) }
     val canOpenMenu = remember(actionContext, swipeModel) { canOpenThreadRowMenu(actionContext, swipeModel) }
     val resolveMenuEntries = remember(actionContext) { { ThreadRowActionResolver.resolveMenu(actionContext) } }
-    val onOpenThisThread = remember(entry.thread.environmentId, entry.thread.id, scope.onOpenThreadByRef) {
-        { scope.onOpenThreadByRef(entry.thread.environmentId, entry.thread.id) }
+    val onOpenThisThread = remember(entry.thread.environmentId, entry.thread.id, entry.searchMessageId, scope.onOpenThreadByRef) {
+        {
+            entry.requestMessageJump()
+            scope.onOpenThreadByRef(entry.thread.environmentId, entry.thread.id)
+        }
     }
     val onDismissThisWoke = remember(entry.thread.id, scope.onDismissWokeById) {
         scope.onDismissWokeById?.let { ack -> { ack(entry.thread.id) } }

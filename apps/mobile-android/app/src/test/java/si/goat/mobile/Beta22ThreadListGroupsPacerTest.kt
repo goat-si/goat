@@ -73,7 +73,6 @@ import si.goat.mobile.features.threads.list.ThreadsViewModel
 import si.goat.mobile.features.threads.list.arrangeDropIndex
 import si.goat.mobile.features.threads.list.arrangeThreadsRows
 import si.goat.mobile.features.threads.list.threadGroupCards
-import si.goat.mobile.features.threads.list.threadsAttentionRows
 import si.goat.mobile.features.threads.newtask.NewTaskFlowStore
 import si.goat.mobile.features.threads.newtask.rememberNewTaskFlow
 import si.goat.mobile.navigation.GoatDestinationRegistry
@@ -85,7 +84,7 @@ import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.navigation.registerWorkspaceDestinations
 import si.goat.mobile.preview.PreviewGoatCoreClient
 
-/** Beta .22 lane A7: paced and pausable projection, typed group status, attention strip, search failures, groups. */
+/** Beta .22 lane A7: paced and pausable projection, typed group status, search failures, groups. */
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "en-w411dp-h891dp-xhdpi", application = android.app.Application::class)
@@ -231,16 +230,6 @@ class Beta22ThreadListGroupsPacerTest {
             .put("groups", JSONArray().apply { groups.forEach(::put) }),
     )
 
-    private fun event(id: String, threadId: String, sequence: Long, kind: String, at: String = LATER) = JSONObject()
-        .put("eventId", id).put("botId", "bot_1").put("botName", "Scout $id").put("threadId", threadId)
-        .put("kind", kind).put("sequence", sequence).put("generation", 1).put("occurredAt", at)
-
-    private fun sendAttention(environmentId: String, vararg events: JSONObject) = HostLiveFeatureFrameBus.dispatch(
-        environmentId,
-        JSONObject().put("type", "attention").put("subId", subId(environmentId, "subscribe_attention"))
-            .put("events", JSONArray().apply { events.forEach(::put) }),
-    )
-
     private fun cardStatus(vararg fields: Pair<String, Any?>): ThreadListStatus = LiveGoatCoreClientCardMetadata.parseCardMetadata(
         transportEnvironmentId = "env_1", scopedId = "env_1::thr_1", cardEnvId = "env_1",
         projectNames = emptyMap(), projectRootsById = emptyMap(), nowMs = NOW,
@@ -282,7 +271,7 @@ class Beta22ThreadListGroupsPacerTest {
         ComposeTestScreen {
             ThreadGroupsSection(
                 state = controller.groupsState.value, cards = cards, onOpenThread = {}, onToggleCollapse = {}, onToggleBoard = {},
-                onCreateGroup = {}, onRenameGroup = { _, _, _ -> }, onMoveGroup = { _, _ -> }, onDeleteGroup = { _, _ -> },
+                onRenameGroup = { _, _, _ -> }, onMoveGroup = { _, _ -> }, onDeleteGroup = { _, _ -> },
                 onForceStop = { _, _, _ -> },
             )
         }.use { screen ->
@@ -315,55 +304,6 @@ class Beta22ThreadListGroupsPacerTest {
             assertEquals("env_1" to "proj_1", saved.project?.environmentId to saved.project?.projectId)
             assertEquals("/work/parser", saved.worktreePath)
             assertEquals(NewTaskWorkspaceMode.LOCAL, saved.workspaceMode)
-        }
-    }
-
-    // ---- L3: attention strip ----
-
-    @Test
-    fun theAttentionStripShowsThreeRowsOnePerThreadWithTitles() {
-        val threads = (1..5).map { thread("thr_$it", "Thread number $it", status = ThreadListStatus.APPROVAL) }
-        val client = ListClient(threads = threads, metadata = threads.map(::meta))
-        screen(client).use { screen ->
-            sendAttention(
-                "env_1",
-                *(1..5).map { event("e$it", "thr_$it", it.toLong(), "approval") }.toTypedArray(),
-                event("e6", "thr_5", 6, "question"),
-                event("e7", "thr_unknown", 7, "failed"),
-            )
-            screen.settle()
-            // The screen helper reads from the bottom up.
-            val rows = screen.texts().asReversed().filter { it.startsWith("Scout ") }
-            assertEquals("Three rows, newest first, one per thread", listOf("Scout e7", "Scout e6", "Scout e4"), rows.map { it.substringBefore(" ·") })
-            assertFalse("A raw thread id shows in ${screen.texts()}", screen.texts().any { it.contains("thr_") })
-        }
-    }
-
-    @Test
-    fun dismissedAttentionStaysAwayAfterSearchTerminalsAndAnotherMachine() {
-        val waiting = thread("thr_1", "Needs a yes", status = ThreadListStatus.APPROVAL)
-        val client = ListClient(
-            threads = listOf(waiting), metadata = listOf(meta(waiting)),
-            hosts = listOf(host("env_1", "Studio"), host("env_2", "Laptop")),
-        )
-        val model = viewModel(client)
-        screen(client, model).use { screen ->
-            val approval = event("e1", "thr_1", 1, "approval")
-            sendAttention("env_1", approval)
-            screen.settle()
-            screen.tap("Dismiss attention")
-            val leave = listOf<() -> Unit>(
-                { model.openSearch(); screen.settle(); model.cancelSearch() },
-                { model.toggleTerminals(); screen.settle(); model.toggleTerminals() },
-                { model.selectMachine("env_2"); screen.settle(); model.selectMachine(null) },
-            )
-            for (visit in leave) {
-                visit()
-                screen.settle()
-                sendAttention("env_1", approval)
-                screen.settle()
-                assertFalse("The dismissed event is back in ${screen.texts()}", screen.texts().any { it.startsWith("Scout ") })
-            }
         }
     }
 
@@ -529,46 +469,6 @@ class Beta22ThreadListGroupsPacerTest {
             Triple(NewTaskWorkspaceMode.LOCAL, "main", null),
             draft(NewTaskBranch("fix/parser")) { store -> store.update("r1") { it.copy(selectedBranch = "main") } },
         )
-    }
-
-    // ---- L3: what counts as attention ----
-
-    private fun attentionRows(threads: List<ThreadSummary>, vararg events: JSONObject): List<String> {
-        val controller = ThreadGroupsAndAttentionController(null, "env_1", CoroutineScope(Dispatchers.Unconfined))
-        controller.onHostFrame(JSONObject().put("type", "attention").put("subId", "s").put("events", JSONArray().apply { events.forEach(::put) }))
-        return threadsAttentionRows(mapOf("env_1" to controller.attentionState.value), threads, threads.associate { it.id to meta(it) })
-            .map { it.event.eventId }
-    }
-
-    @Test
-    fun replayedAnsweredAndSeenEventsLeaveTheStrip() {
-        val old = "2020-01-01T00:00:00Z"
-        val waiting = thread("wait", "Waiting", status = ThreadListStatus.INPUT)
-        val answered = thread("done", "Answered")
-        val unread = thread("new", "Finished", unread = 1)
-        val threads = listOf(waiting, answered, unread)
-        assertEquals("A replayed question its thread still waits on", listOf("q"), attentionRows(threads, event("q", "wait", 1, "question", old)))
-        assertEquals("Replayed results are old news", emptyList<String>(), attentionRows(threads, event("f", "new", 1, "finished", old)))
-        assertEquals("An answered approval", emptyList<String>(), attentionRows(threads, event("a", "done", 1, "approval")))
-        assertEquals("A result the person has not seen", listOf("n"), attentionRows(threads, event("n", "new", 1, "finished")))
-        assertEquals("A result the person has seen", emptyList<String>(), attentionRows(threads, event("s", "done", 1, "finished")))
-    }
-
-    @Test
-    fun aMachineThatComesBackContinuesAfterItsLastEvent() {
-        val waiting = thread("thr_1", "Needs a yes", status = ThreadListStatus.APPROVAL)
-        val client = ListClient(threads = listOf(waiting), metadata = listOf(meta(waiting)))
-        val model = viewModel(client)
-        screen(client, model).use { screen ->
-            sendAttention("env_1", event("e7", "thr_1", 7, "approval"))
-            screen.settle()
-            client.live.update { it.copy(hosts = listOf(host("env_1", "Studio").copy(isOnline = false))) }
-            screen.settle()
-            client.live.update { it.copy(hosts = listOf(host("env_1", "Studio"))) }
-            screen.settle()
-        }
-        val cursors = client.subscriptions.filter { it.second == "subscribe_attention" }.map { it.third?.opt("afterSequence") }
-        assertEquals(listOf(null, 7L), cursors)
     }
 
     // ---- L4: Arrange threads ----
@@ -769,9 +669,6 @@ class Beta22ThreadListGroupsPacerTest {
 
     private companion object {
         const val NOW = 1_800_000_000_000L
-
-        /** After every test run starts, so an event is never old news. */
-        const val LATER = "2199-01-01T00:00:00Z"
         const val FOLDS_PREFS = "goat2_thread_group_folds"
 
         fun host(id: String, name: String) = HostConnectionSummary(

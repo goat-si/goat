@@ -85,7 +85,7 @@ extension LiveGoatCoreClient {
         let state = botSettingsMachineSnapshot()
         let home = resolveBotSettingsHomeState()
         let label = botSettingsMachineLabel(for: target.botEnvironmentID, home: home, state: state)
-        return "Pair directly with \(label) to manage routines on that computer."
+        return BotL10n.pairToManageRoutines(label, GoatL10n.activeLocale)
     }
 
     public func goatBotLoadHome(botID: String) async throws -> GoatBotHomeSnapshot {

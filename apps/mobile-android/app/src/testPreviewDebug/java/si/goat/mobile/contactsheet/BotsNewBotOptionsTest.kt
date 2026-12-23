@@ -51,6 +51,7 @@ class BotsNewBotOptionsTest {
         withSheet(preview) { ui, frames, captured ->
             frames()
             ui.click("Clay"); Snapshot.sendApplyNotifications(); frames()
+            ui.click("More"); Snapshot.sendApplyNotifications(); frames()
             ui.click("Claude Sonnet 4"); Snapshot.sendApplyNotifications(); frames()
             ui.click("Generate with AI"); Snapshot.sendApplyNotifications(); frames()
             ui.typeInto("Describe the bot face", "A helper")

@@ -242,6 +242,8 @@ export interface DesktopPreviewDownloadRecord {
   readonly startedAt: number;
   readonly completedAt: number | null;
   readonly webContentsId: number | null;
+  /** Set when the browser refused the download before it started: the rule that refused it. */
+  readonly refusedReason?: string;
 }
 
 export interface DesktopPreviewClearDataInput {

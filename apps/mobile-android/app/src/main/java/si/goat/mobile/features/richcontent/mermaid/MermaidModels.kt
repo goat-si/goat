@@ -250,6 +250,8 @@ data class ParsedMermaidDiagram(
     val edges: List<MermaidEdge> = emptyList(),
     val subgraphs: List<MermaidSubgraph> = emptyList(),
     val participants: List<String> = emptyList(),
+    /** Display label by participant id, from `participant U as 사용자`. An id without an alias is drawn as itself. */
+    val participantLabels: Map<String, String> = emptyMap(),
     val sequenceMessages: List<MermaidSequenceMessage> = emptyList(),
     val sequenceBlocks: List<MermaidSequenceBlock> = emptyList(),
     val sequenceNotes: List<MermaidSequenceNote> = emptyList(),
@@ -361,6 +363,7 @@ data class PositionedEdge(
 
 data class PositionedParticipant(
     val name: String,
+    val label: String,
     val topRect: MermaidRect,
     val bottomRect: MermaidRect,
     val lifelineX: Float,

@@ -21,7 +21,7 @@ public struct BotStatusLine: Sendable, Equatable {
         machines: [MachineSummary],
         locale: Locale = GoatL10n.activeLocale
     ) -> BotStatusLine {
-        let machineName = machineLabel(bot.machineID, machines: machines)
+        let machineName = machineLabel(bot.machineID, machines: machines, locale: locale)
         return resolve(bot, isMain: isMain, now: now, resolvedMachineName: machineName, locale: locale)
     }
 
@@ -34,7 +34,7 @@ public struct BotStatusLine: Sendable, Equatable {
         locale: Locale = GoatL10n.activeLocale
     ) -> BotStatusLine {
         let raw = machineNamesByID[bot.machineID]
-        let machineName = (raw?.isEmpty == false) ? raw! : "Paired machine"
+        let machineName = raw.flatMap { $0.isEmpty ? nil : $0 } ?? BotL10n.pairedMachine(locale)
         return resolve(bot, isMain: isMain, now: now, resolvedMachineName: machineName, locale: locale)
     }
 
@@ -52,16 +52,16 @@ public struct BotStatusLine: Sendable, Equatable {
         if waiting {
             subtitle = "\(GoatL10n.string(.inboxNeedsYou, locale: locale)) · \(resolvedMachineName)"
         } else if bot.ownedAskCount > 0 {
-            subtitle = bot.ownedAskCount == 1 ? "1 item needs you" : "\(bot.ownedAskCount) items need you"
+            subtitle = BotL10n.itemsNeedYou(bot.ownedAskCount, locale)
         } else if working {
-            subtitle = workingSubtitle(startedAt: bot.workingStartedAt, now: now, computer: resolvedMachineName)
+            subtitle = workingSubtitle(startedAt: bot.workingStartedAt, now: now, computer: resolvedMachineName, locale: locale)
         } else if let excerpt = Self.sanitizedRosterExcerpt(bot.latestAnswerExcerpt) {
             subtitle = excerpt
         } else if isMain {
-            subtitle = "Main assistant"
+            subtitle = BotL10n.mainAssistant(locale)
         } else {
             let purpose = bot.roleSummary.trimmingCharacters(in: .whitespacesAndNewlines)
-            subtitle = purpose.isEmpty ? "Member bot" : purpose
+            subtitle = purpose.isEmpty ? BotL10n.memberBot(locale) : purpose
         }
         return BotStatusLine(needsYou: needsYou, working: working, subtitle: subtitle)
     }
@@ -95,19 +95,16 @@ public struct BotStatusLine: Sendable, Equatable {
     }
 
     /// RN machineLabelFor (BotsTabScreen.tsx:468-474): the machine's name, else "Paired machine".
-    static func machineLabel(_ machineID: String, machines: [MachineSummary]) -> String {
-        guard let name = machines.first(where: { $0.id == machineID })?.name, !name.isEmpty else { return "Paired machine" }
+    static func machineLabel(_ machineID: String, machines: [MachineSummary], locale: Locale = GoatL10n.activeLocale) -> String {
+        guard let name = machines.first(where: { $0.id == machineID })?.name, !name.isEmpty else { return BotL10n.pairedMachine(locale) }
         return name
     }
 
     /// RN formatWorkingSubtitle (BotsTabScreen.rosterStatus.ts:67-82): whole minutes since the run started.
-    static func workingSubtitle(startedAt: Date?, now: Date, computer: String) -> String {
+    static func workingSubtitle(startedAt: Date?, now: Date, computer: String, locale: Locale = GoatL10n.activeLocale) -> String {
         let elapsed = startedAt.map { Int((now.timeIntervalSince($0) / 60).rounded(.down)) } ?? 0
-        if elapsed < 1 { return "Working · \(computer)" }
-        if elapsed < 60 { return "Working \(elapsed)m · \(computer)" }
-        let hours = elapsed / 60
-        let minutes = elapsed % 60
-        return minutes == 0 ? "Working \(hours)h · \(computer)" : "Working \(hours)h \(minutes)m · \(computer)"
+        if elapsed < 1 { return "\(BotL10n.working(locale)) · \(computer)" }
+        return "\(BotL10n.workingFor(minutes: elapsed, locale)) · \(computer)"
     }
 }
 

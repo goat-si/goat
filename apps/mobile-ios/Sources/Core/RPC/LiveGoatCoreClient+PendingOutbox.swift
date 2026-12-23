@@ -197,14 +197,16 @@ extension LiveGoatCoreClient {
     /// Sends a message that waits for its retry again on the socket that is already open. Without it a retry only ran when
     /// the socket was replaced. Runs after every drain; a drain that leaves nothing waiting clears the timer.
     func armOutboxRetryTimer(environmentID envID: String) {
-        guard lock.withLock({ socketIDByEnv[envID] != nil && !revokedEnvIDs.contains(envID) }),
-              let deadline = try? nextOutboxRetryDeadlineMs(environmentID: envID) else {
+        let deadline = try? nextOutboxRetryDeadlineMs(environmentID: envID)
+        let retriesApproval = (try? bridge.listOutbox(environmentID: envID, scopeID: ""))?.contains(where: Self.isFailedApproval) == true
+        guard lock.withLock({ socketIDByEnv[envID] != nil && !revokedEnvIDs.contains(envID) }), deadline != nil || retriesApproval else {
             LiveOutboxRetryTimers.shared.cancel(client: self, environmentID: envID)
             return
         }
         let now = Self.outboxNowMs()
         // A deadline that has passed right after a drain means something else holds the message back, such as an open edit.
-        let waitMs = deadline > now ? deadline - now + 20 : 5_000
+        var waitMs = deadline.map { $0 > now ? $0 - now + 20 : 5_000 } ?? .max
+        if retriesApproval { waitMs = min(waitMs, 60_000) }
         LiveOutboxRetryTimers.shared.arm(client: self, environmentID: envID, afterMs: min(waitMs, 300_000))
     }
 
@@ -306,6 +308,8 @@ extension LiveGoatCoreClient {
     func drainPendingOutbox(environmentID envID: String) async {
         guard lock.withLock({ if outboxDrainInFlightByEnv.contains(envID) { outboxDrainPendingByEnv.insert(envID); return false }; outboxDrainInFlightByEnv.insert(envID); return true }) else { return }
         defer {
+            if LiveRemovedMachines.shared.contains(client: self, environmentID: envID),
+               lock.withLock({ pairedMachines[envID] == nil }) { discardOutbox(environmentID: envID) }
             if lock.withLock({ outboxDrainInFlightByEnv.remove(envID); return outboxDrainPendingByEnv.remove(envID) != nil }) {
                 Task.detached(priority: .userInitiated) { [weak self] in await self?.drainPendingOutbox(environmentID: envID) }
             } else {
@@ -320,7 +324,7 @@ extension LiveGoatCoreClient {
         }
         #endif
         let rawEntries: [NativeOutboxEntryRecord]
-        do { rawEntries = try bridge.listOutbox(environmentID: envID, scopeID: "") }
+        do { rawEntries = settleStaleApprovals(in: try requeueFailedApprovals(environmentID: envID)) }
         catch { GoatCoreLog.warning("drainPendingOutbox listOutbox failed env=\(envID): \(error)"); return }
         hydrateOutboxScopesFromRecords(rawEntries)
 
@@ -335,7 +339,7 @@ extension LiveGoatCoreClient {
         }
 
         var blockedScopes = Set<String>()
-        var deliveredCount = 0
+        var deliveredCount = 0, settledApprovals = 0
 
         func requeueAborted(_ rec: NativeOutboxEntryRecord, dispatchGeneration: UInt64, reason: String) {
             guard usesNativeDispatch, let failureBridge else { return }
@@ -368,7 +372,9 @@ extension LiveGoatCoreClient {
                     dispatchPayload = rec.payloadJSON
                 }
 
-                let rpcJSON = try await performCanonicalRPC(environmentID: envID, method: method, paramsJSON: dispatchPayload, clientRequestID: rec.clientRequestID)
+                let rpcJSON = rec.kind == .offlineApproval
+                    ? try await performCanonicalRPCWithStructuredError(environmentID: envID, method: method, paramsJSON: dispatchPayload, clientRequestID: rec.clientRequestID)
+                    : try await performCanonicalRPC(environmentID: envID, method: method, paramsJSON: dispatchPayload, clientRequestID: rec.clientRequestID)
                 do { try bridge.ackOutboxDelivered(clientRequestID: rec.clientRequestID) } catch { _ = try? bridge.cancelOutbox(entryID: rec.entryID) }
                 Self.removeLocalOutboxAttachmentPaths(for: rec.entryID)
                 deliveredCount += 1
@@ -390,8 +396,8 @@ extension LiveGoatCoreClient {
                 requeueAborted(rec, dispatchGeneration: dispatchGeneration, reason: "Outbox dispatch cancelled before delivery ack")
                 return false
             } catch {
-                let permanent = Self.isPermanentOutboxDrainError(error)
                 let errorMessage = GoatCoreError.userFacingMessage(for: error)
+                let permanent = rec.kind == .offlineApproval ? Self.isApprovalRefusal(error) : Self.isPermanentOutboxDrainError(error)
                 GoatCoreLog.warning("drainPendingOutbox entry=\(rec.entryID) failed permanent=\(permanent) env=\(envID): \(error)")
                 if let failureBridge {
                     do {
@@ -407,7 +413,9 @@ extension LiveGoatCoreClient {
                         GoatCoreLog.warning("drainPendingOutbox recordOutboxFailure failed entry=\(rec.entryID): \(error)")
                     }
                 }
-                if !rec.scopeID.isEmpty { blockedScopes.insert(rec.scopeID) }
+                if permanent, rec.kind == .offlineApproval, settleRefusedApproval(rec, reason: errorMessage) {
+                    settledApprovals += 1
+                } else if !rec.scopeID.isEmpty { blockedScopes.insert(rec.scopeID) }
                 notifyPendingOutboxChanged(environmentID: envID, threadID: rec.scopeID, isNewThreadCreation: newThreadMsgID != nil)
                 if newThreadMsgID == nil, !rec.scopeID.isEmpty {
                     notifyThreadChanged(environmentID: envID, rawThreadID: rec.scopeID)
@@ -419,7 +427,7 @@ extension LiveGoatCoreClient {
         if usesNativeDispatch, let failureBridge {
             // The core hands out the first message of each thread, so a thread with five waiting takes five rounds.
             for _ in 0..<(rawEntries.count + 4) {
-                let deliveredBefore = deliveredCount
+                let settledBefore = deliveredCount + settledApprovals
                 guard lock.withLock({ socketIDByEnv[envID] != nil && !revokedEnvIDs.contains(envID) }) else { break }
                 let batch: (generation: UInt64, entries: [NativeOutboxEntryRecord])?
                 do {
@@ -450,7 +458,7 @@ extension LiveGoatCoreClient {
                         break
                     }
                 }
-                if aborted || (deliveredCount == deliveredBefore && batch.entries.count < 32) { break }
+                if aborted || (deliveredCount + settledApprovals == settledBefore && batch.entries.count < 32) { break }
             }
         } else {
             for rec in pending {
@@ -461,7 +469,10 @@ extension LiveGoatCoreClient {
             }
         }
         if deliveredCount > 0 { notifyWorkspaceChanged() }
-        if let rem = try? bridge.listOutbox(environmentID: envID, scopeID: "") {
+        if let listed = try? bridge.listOutbox(environmentID: envID, scopeID: "") {
+            // What waited behind an approval that the core dropped goes in one more pass.
+            let rem = settleStaleApprovals(in: listed)
+            if rem.count < listed.count { lock.withLock { _ = outboxDrainPendingByEnv.insert(envID) } }
             hydrateOutboxScopesFromRecords(rem); if !Self.hasPendingOutboxEntries(rem) { markOutboxEmptyIfUnchanged([(envID, startGen)]) }
         }
     }
@@ -495,6 +506,71 @@ extension LiveGoatCoreClient {
             }
         }
         return true
+    }
+
+    /// Whether the machine decided against an approval, or the app can never send it. Only this deletes the person's answer.
+    /// The host gives every refusal a reason code. An error without one says that the answer did not get there, and its text
+    /// follows the app's language, so it is not read here.
+    static func isApprovalRefusal(_ error: any Error) -> Bool {
+        switch error {
+        case let answer as LiveStructuredRPCError:
+            // The hub did not reach the machine behind it, or cannot tell whether the answer got there (goat2-host-peer
+            // rpc.rs, goat2-host-core remote_dispatch).
+            if ["peer_unreachable", "remote_unreachable", "unknown_outcome", "outcome_unknown"].contains(answer.reason) { return false }
+            return isPermanentOutboxDrainError(GoatCoreError.rpcFailure(message: "\(answer.reason): \(answer.message)"))
+        case GoatCoreError.remoteOutdated:
+            return true
+        case GoatCoreError.rpcFailure(let message):
+            // LiveHostRpcSessionCoordinator.mapRoutedRpcError: the request itself is wrong. These texts are not translated.
+            return ["Request payload exceeds", "Invalid remote thread target", "Invalid target machine routing"].contains { message.hasPrefix($0) }
+        default:
+            return false
+        }
+    }
+
+    private static func isFailedApproval(_ record: NativeOutboxEntryRecord) -> Bool {
+        record.kind == .offlineApproval && ["failed", "failed_permanent"].contains(record.status.lowercased())
+    }
+
+    /// Given before its machine was paired again. The core never sends it (outbox_delivery engine.rs and dispatch.rs).
+    private static func isStaleApproval(_ record: NativeOutboxEntryRecord) -> Bool {
+        isFailedApproval(record) && record.lastError?.contains("tombstone floor") == true
+    }
+
+    /// Gives failed approvals new attempts, once for each drain, and returns what the outbox holds then. The core gives up
+    /// after five attempts, about 15 seconds, and a machine can be away for longer. The request key stays the same, so the
+    /// machine takes the answer only once, and one that refuses it answers with its reason again. While a failed approval
+    /// is left, `armOutboxRetryTimer` starts a drain every minute.
+    func requeueFailedApprovals(environmentID envID: String) throws -> [NativeOutboxEntryRecord] {
+        let records = try bridge.listOutbox(environmentID: envID, scopeID: "")
+        let failed = records.filter { Self.isFailedApproval($0) && !Self.isStaleApproval($0) }
+        guard !failed.isEmpty else { return records }
+        for record in failed {
+            do { _ = try bridge.retryOutbox(entryID: record.entryID) }
+            catch {
+                GoatCoreLog.warning("Failed approval could not be queued again entry=\(record.entryID): \(error)")
+                // Its machine was paired again after the last attempt.
+                if String(describing: error).lowercased().contains("tombstone") { _ = settleRefusedApproval(record, reason: nil) }
+            }
+        }
+        return try bridge.listOutbox(environmentID: envID, scopeID: "")
+    }
+
+    /// Deletes the approvals that the core will not send and returns the other entries. Nothing in the app can discard an
+    /// approval, and the core sends only the first entry of each thread, so one left in place would hold back every later
+    /// message of its thread.
+    private func settleStaleApprovals(in records: [NativeOutboxEntryRecord]) -> [NativeOutboxEntryRecord] {
+        records.filter { !Self.isStaleApproval($0) || !settleRefusedApproval($0, reason: nil) }
+    }
+
+    /// The person hears about it first: a deleted entry is the only record of their answer.
+    private func settleRefusedApproval(_ record: NativeOutboxEntryRecord, reason: String?) -> Bool {
+        RefusedOfflineApprovalStore.shared.record(RefusedOfflineApproval(record, reason: reason))
+        do { return try bridge.cancelOutbox(entryID: record.entryID) }
+        catch {
+            GoatCoreLog.warning("Refused approval could not be removed entry=\(record.entryID): \(error)")
+            return false
+        }
     }
 
     private static func hasPendingOutboxEntries(_ records: [NativeOutboxEntryRecord]) -> Bool {

@@ -33,7 +33,7 @@ use tokio::sync::watch;
 
 use crate::api::{CommandReply, ErrorCode, Reason, command_error};
 
-use super::service::MemoryService;
+use super::service::{MemoryService, SyncOrigin};
 
 fn map_cmd_err(err: MemoryError) -> CommandError {
     match err {
@@ -301,7 +301,7 @@ pub async fn forget(
 }
 
 pub async fn sync_now(service: &MemoryService, device_id: Option<String>) -> CommandReply {
-    service.request_sync_now(device_id);
+    service.request_sync(device_id, SyncOrigin::Person);
     let status = service.refresh_status_now().await.map_err(map_cmd_err)?;
     Ok(CommandValue {
         memory_status: Some(Box::new(status)),

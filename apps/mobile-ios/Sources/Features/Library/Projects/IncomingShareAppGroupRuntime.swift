@@ -130,10 +130,9 @@ public enum IncomingShareDraftRouter {
         if !trimmedText.isEmpty {
             extras["prompt"] = trimmedText
         }
-        if !draft.attachments.isEmpty {
-            extras["incomingShareAttachmentCount"] = String(draft.attachments.count)
-            handoff.keep(draft)
-        }
+        if !draft.attachments.isEmpty { extras["incomingShareAttachmentCount"] = String(draft.attachments.count) }
+        // The draft also says what was left out of the share.
+        if !draft.attachments.isEmpty || !draft.warnings.isEmpty { handoff.keep(draft) }
         return GoatThreadDraft(
             requestId: draft.id,
             environmentId: draft.destination?.environmentId,
@@ -385,9 +384,10 @@ public actor FileIncomingShareStore: IncomingShareStore {
 /// Reads staged `ShareExtensionHandoffPayload` manifests written by `GoatShareViewController`
 /// into `<AppGroupContainer>/ShareHandoffInbox` and acknowledges only consumed manifest JSON files
 /// on `clear()` (never deleting staged attachment files that a written draft still references).
-public actor AppGroupIncomingShareNativeSource: IncomingShareNativeSource {
+public actor AppGroupIncomingShareNativeSource: IncomingShareNativeSource, IncomingShareOmissionReporting {
     private let inboxDirectoryProvider: @Sendable () -> URL?
     private var lastReadManifestURLs: [URL] = []
+    private var lastOmitted: ShareExtensionOmittedFiles?
     private var preferredHandoffID: String?
 
     public init(appGroupIdentifier: String) {
@@ -411,6 +411,7 @@ public actor AppGroupIncomingShareNativeSource: IncomingShareNativeSource {
     }
 
     public func pendingPayloads() async throws -> [IncomingSharePayload] {
+        lastOmitted = nil
         guard let inboxURL = inboxDirectoryProvider() else { return [] }
         let fm = FileManager.default
         guard fm.fileExists(atPath: inboxURL.path) else { return [] }
@@ -469,6 +470,7 @@ public actor AppGroupIncomingShareNativeSource: IncomingShareNativeSource {
             return []
         }
         lastReadManifestURLs = [selected.url]
+        lastOmitted = selected.envelope.omitted
 
         var payloads: [IncomingSharePayload] = []
         if let text = selected.envelope.text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
@@ -518,6 +520,8 @@ public actor AppGroupIncomingShareNativeSource: IncomingShareNativeSource {
         }
         return payloads
     }
+
+    public func omittedFiles() async -> ShareExtensionOmittedFiles? { lastOmitted }
 
     public func clear() async {
         let fm = FileManager.default

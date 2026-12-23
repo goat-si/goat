@@ -116,6 +116,12 @@ public final class LiveVoiceV2SessionController {
             discovered = fetched
         }
         guard !Task.isCancelled, isCurrent(token) else { return }
+        if discovered?.needsWebRTC == true {
+            // Read again on the next try: the person may have added a key since.
+            capabilitiesByEnvironment.removeValue(forKey: target.environmentID)
+            transitionToError(.connectionUnsupported, detail: nil)
+            return
+        }
         let offer = Self.preferredPcmOffer(for: discovered); activeOffer = offer
         await activateAndEstablish(token: token, target: target, targetRef: targetRef, offer: offer, model: model, voice: voice, locale: locale)
     }

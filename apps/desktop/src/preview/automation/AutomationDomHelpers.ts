@@ -1,9 +1,12 @@
 // Internal CDP helpers for Manager.ts -> AutomationTabSource (Wave A-2): selector lookup, file upload,
 // select option, text selection, and bounded expression evaluation. Every call runs through Manager.sessionFor,
 // so DevTools refusal and live-guest checks apply identically to observe() and cdp().
+import { createHmac, randomBytes } from "node:crypto";
+import { SENSITIVE_FIELD_PAGE_SOURCE } from "@goat2/secret-redaction";
+import { createCredentialFillHelpers } from "./AutomationCredentialFill.ts";
 import { tabFetchExpression } from "./AutomationTabFetchScript.ts";
-import { probeDraggableInIsolatedWorld } from "./DragProbe.ts";
-import { probeClickTargetInIsolatedWorld, type ClickTargetState } from "./ClickTargetProbe.ts";
+import { DRAGGABLE_AT_POINT_SCRIPT, probeDraggableInIsolatedWorld } from "./DragProbe.ts";
+import { probeClickTargetAcrossFrames, type ClickTargetState, type FrameSendLookup } from "./ClickTargetProbe.ts";
 import { evaluateProvenReadOnly } from "./ReadOnlyEvaluate.ts";
 import { querySelectorWithRetry, settleAfterScrollFrame } from "./AutomationTabReadiness.ts";
 import {
@@ -11,7 +14,9 @@ import {
   setSpecializedInputViaCdp,
   uploadViaFileChooserIntercept,
   type EditableInputKind,
+  type FileUploadStatus,
 } from "./FileChooserAndInputs.ts";
+import { OWNER_REALM_VALUE_SOURCE } from "./OwnerRealmValue.ts";
 
 export type DebuggerSend = (method: string, params?: Record<string, unknown>) => Promise<unknown>;
 
@@ -175,11 +180,21 @@ export interface DomElementProbe {
 export { DRAGGABLE_AT_POINT_SCRIPT } from "./DragProbe.ts";
 
 export function createAutomationDomHelpers(sessionFor: SessionLookup) {
+  // Hashes of page text leave this module keyed: without the key, which never reaches a page, they cannot be matched
+  // against a dictionary. Equal text gives equal hashes only within one tab of one app session.
+  const hashKey = randomBytes(32);
+  const keyedHash = (tabId: string, field: string, digest: string): string =>
+    createHmac("sha256", hashKey).update([tabId, field, digest].join("\u0000")).digest("hex").slice(0, 16);
+  const frameSendLookup = (tabId: string): FrameSendLookup => async (frameId) => {
+    const session = await sessionFor(tabId, frameId);
+    return session === null || typeof session === "string" ? null : (method, params) => session.send(method, params);
+  };
   return {
+    ...createCredentialFillHelpers(sessionFor),
     querySelector: (tabId: string, selector: string) => querySelectorWithRetry(sessionFor, tabId, selector),
     settleAfterScroll: (tabId: string, frameId?: string) => settleAfterScrollFrame(sessionFor, tabId, frameId),
 
-    async uploadFiles(tabId: string, backendNodeId: number, files: ReadonlyArray<string>, frameId?: string, deadlineAt?: number): Promise<"ok" | "field_mismatch" | "params_not_allowed" | "unknown_after_effect" | "devtools_open" | "unavailable" | null> {
+    async uploadFiles(tabId: string, backendNodeId: number, files: ReadonlyArray<string>, frameId?: string, deadlineAt?: number, directory = false): Promise<FileUploadStatus | "devtools_open" | null> {
       const found = await sessionFor(tabId, frameId);
       if (found === null || typeof found === "string") return found;
       try {
@@ -192,8 +207,10 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
         if (tag === "INPUT" && inputType !== "file" && inputType !== "button" && inputType !== "image") return "field_mismatch";
         const isFileInput = tag === "INPUT" && inputType === "file";
         if (!isFileInput) {
-          return await uploadViaFileChooserIntercept(found, backendNodeId, files, { tabId, ...(frameId !== undefined ? { triggerFrameId: frameId } : {}), ...(deadlineAt !== undefined ? { deadlineAt } : {}) });
+          return await uploadViaFileChooserIntercept(found, backendNodeId, files, { tabId, directory, sendForFrame: frameSendLookup(tabId), ...(frameId !== undefined ? { triggerFrameId: frameId } : {}), ...(deadlineAt !== undefined ? { deadlineAt } : {}) });
         }
+        // Chromium enumerates one directory for a webkitdirectory input and takes plain files for any other.
+        if ((getAttr(node.attributes, "webkitdirectory") !== null) !== directory) return "params_not_allowed";
         if (files.length > 1 && getAttr(node.attributes, "multiple") === null) return "params_not_allowed";
         await found.send("DOM.setFileInputFiles", { backendNodeId, files: [...files] });
         return "ok";
@@ -218,7 +235,7 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
       tabId: string,
       backendNodeId: number,
       opts: { readonly value?: string; readonly label?: string; readonly values?: ReadonlyArray<string>; readonly frameId?: string },
-    ): Promise<"ok" | "field_mismatch" | "params_not_allowed" | "devtools_open" | "unavailable" | null> {
+    ): Promise<"ok" | "field_mismatch" | "params_not_allowed" | "unknown_after_effect" | "devtools_open" | "unavailable" | null> {
       const found = await sessionFor(tabId, opts.frameId);
       if (found === null || typeof found === "string") return found;
       let objectId: string | null = null;
@@ -228,7 +245,7 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
         const resolved = (await found.send("DOM.resolveNode", { backendNodeId })) as { object?: { objectId?: string } };
         objectId = resolved.object?.objectId ?? null;
         if (!objectId) return "unavailable";
-        const fn = `function(targetValue, targetLabel, targetValues) {
+        const fn = `function(targetValue, targetLabel, targetValues) {${OWNER_REALM_VALUE_SOURCE}
           if (!this || this.tagName !== "SELECT") return "mismatch";
           if (this.disabled) return "mismatch";
           const isOptDisabled = (opt) => Boolean(opt.disabled || (typeof opt.closest === "function" && opt.closest("optgroup")?.disabled));
@@ -237,6 +254,12 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
             if (opt.value === wanted) return true;
             const lbl = (opt.label || opt.textContent || "").trim();
             return lbl === wanted;
+          };
+          // The option is marked after the value: two options may share one value, and the value picks the first.
+          const choose = (opt) => {
+            const previous = goatWriteValue(this, opt.value);
+            opt.selected = true;
+            goatNotifyValue(this, previous);
           };
           if (Array.isArray(targetValues)) {
             if (targetValues.length === 0) return "not_found";
@@ -249,14 +272,13 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
               matched.push(foundOpt);
             }
             if (this.multiple) {
+              const previous = this.value;
               const matchedSet = new Set(matched);
               for (const opt of options) opt.selected = matchedSet.has(opt);
+              goatNotifyValue(this, previous);
             } else {
-              matched[0].selected = true;
-              this.value = matched[0].value;
+              choose(matched[0]);
             }
-            this.dispatchEvent(new Event("input", { bubbles: true }));
-            this.dispatchEvent(new Event("change", { bubbles: true }));
             return "ok";
           }
           const match = options.find((opt) => {
@@ -269,10 +291,7 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
           });
           if (!match) return "not_found";
           if (isOptDisabled(match)) return "mismatch";
-          match.selected = true;
-          this.value = match.value;
-          this.dispatchEvent(new Event("input", { bubbles: true }));
-          this.dispatchEvent(new Event("change", { bubbles: true }));
+          choose(match);
           return "ok";
         }`;
         const response = (await found.send("Runtime.callFunctionOn", {
@@ -284,7 +303,9 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
             { value: opts.values ? [...opts.values] : null },
           ],
           returnByValue: true,
-        })) as { result?: { value?: unknown } };
+        })) as { exceptionDetails?: unknown; result?: { value?: unknown } };
+        // The script can throw after the option was set (a page hook on the control).
+        if (response.exceptionDetails !== undefined) return "unknown_after_effect";
         const outcome = response.result?.value;
         if (outcome === "ok") return "ok";
         if (outcome === "mismatch") return "field_mismatch";
@@ -311,9 +332,10 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
     ): Promise<"ok" | "params_not_allowed" | "devtools_open" | "unavailable" | null> {
       const found = await sessionFor(tabId, opts.frameId);
       if (found === null || typeof found === "string") return found;
+      let objectId: string | null = null;
       try {
         const resolved = (await found.send("DOM.resolveNode", { backendNodeId })) as { object?: { objectId?: string } };
-        const objectId = resolved.object?.objectId;
+        objectId = resolved.object?.objectId ?? null;
         if (!objectId) return "unavailable";
         const fn = `function(needle, occurrence, prefix, suffix, mode) {
           if (!this || !needle) return "not_found";
@@ -389,6 +411,8 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
         return response.result?.value === "ok" ? "ok" : "params_not_allowed";
       } catch {
         return mapSessionError(found);
+      } finally {
+        await RELEASE_OBJECT(found, objectId);
       }
     },
 
@@ -552,27 +576,10 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
       try {
         objectId = await resolveNodeOrActiveObject(found, backendNodeId, "null");
         if (!objectId) return { matches: false };
-        const fn = `function(expected) {
+        const fn = `function(expected) {${SENSITIVE_FIELD_PAGE_SOURCE}
           const el = this;
           if (!el) return false;
-          const tag = (el.tagName || "").toUpperCase();
-          const type = tag === "INPUT" ? (el.type || "text").toLowerCase() : "";
-          const acTokens = (el.getAttribute ? (el.getAttribute("autocomplete") || "") : "").toLowerCase().trim().split(/\\s+/);
-          const sensitiveAc = new Set(["one-time-code", "cc-csc", "cc-number", "current-password", "new-password"]);
-          const rawMeta = [
-            el.name || "",
-            el.id || "",
-            el.placeholder || "",
-            el.getAttribute ? (el.getAttribute("aria-label") || "") : "",
-          ].join(" ");
-          const meta = rawMeta.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2").toLowerCase();
-          if (
-            type === "password" ||
-            acTokens.some((tok) => sensitiveAc.has(tok)) ||
-            /password|passcode|(?:^|[^a-z0-9])pin(?:$|[^a-z0-9])|otp|totp|2fa|mfa|cvc|cvv|csc|security.?code|card.?num|cc.?num|\\bpan\\b|secret|token/.test(meta)
-          ) {
-            return "redaction_refused";
-          }
+          if (goatSensitiveField(el)) return "redaction_refused";
           if (typeof el.value === "string") return el.value === expected;
           return ((el.textContent || "").trim()) === expected;
         }`;
@@ -602,7 +609,7 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
       try {
         objectId = await resolveNodeOrActiveObject(found, backendNodeId, "null");
         if (!objectId) return { exists: false };
-        const fn = `function() {
+        const fn = `function() {${SENSITIVE_FIELD_PAGE_SOURCE}
           const el = this;
           if (!el || el.nodeType !== 1 || !el.isConnected) return { exists: false };
           const hashStr = (s) => {
@@ -617,14 +624,7 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
           };
           const tag = (el.tagName || "").toUpperCase();
           const type = tag === "INPUT" ? (el.type || "text").toLowerCase() : "";
-          const ac = (el.getAttribute && (el.getAttribute("autocomplete") || "") || "").toLowerCase();
-          const meta = ((el.name || "") + " " + (el.id || "")).toLowerCase();
-          const sensitive =
-            type === "password" ||
-            ac.includes("password") ||
-            ac.includes("cc-") ||
-            ac === "one-time-code" ||
-            /pass|secret|token|otp|cvv|cvc|ssn/.test(meta);
+          const sensitive = goatSensitiveField(el);
           const states = [];
           if (el.disabled || el.getAttribute("aria-disabled") === "true") states.push("disabled");
           if (el.checked === true || el.getAttribute("aria-checked") === "true") states.push("checked");
@@ -662,7 +662,14 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
           returnByValue: true,
         })) as { result?: { value?: DomElementProbe } };
         const val = response.result?.value;
-        return val && typeof val === "object" && typeof val.exists === "boolean" ? val : { exists: false };
+        if (!val || typeof val !== "object" || typeof val.exists !== "boolean") return { exists: false };
+        const { selectedHash, textHash, valueHash, ...rest } = val;
+        return {
+          ...rest,
+          ...(typeof selectedHash === "string" ? { selectedHash: keyedHash(tabId, "selected", selectedHash) } : {}),
+          ...(typeof textHash === "string" ? { textHash: keyedHash(tabId, "text", textHash) } : {}),
+          ...(typeof valueHash === "string" ? { valueHash: keyedHash(tabId, "value", valueHash) } : {}),
+        };
       } catch {
         return mapSessionError(found);
       } finally {
@@ -680,16 +687,13 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
       if (found === null || typeof found === "string") return found;
       const boundedTimeout = Math.max(50, Math.min(1000, Math.floor(timeoutMs)));
       try {
-        return await probeDraggableInIsolatedWorld((method, params) => found.send(method, params), x, y, boundedTimeout);
+        return await probeDraggableInIsolatedWorld((method, params) => found.send(method, params), x, y, boundedTimeout, DRAGGABLE_AT_POINT_SCRIPT);
       } catch {
         return mapSessionError(found);
       }
     },
 
-    /**
-     * Read-only hit test before a click at point (top-level coordinates). A ref in the top frame is tested at that
-     * point; a child-frame ref at its box center inside its frame (overlays of a parent document are not seen there).
-     */
+    /** Read-only hit test before a click at point (top-level coordinates), in every document down to the target's. */
     async probeClickTarget(
       tabId: string,
       backendNodeId: number,
@@ -698,277 +702,9 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
       const top = await sessionFor(tabId);
       if (top === null || typeof top === "string") return top;
       try {
-        const tree = (await top.send("Page.getFrameTree", {})) as { frameTree?: { frame?: { id?: unknown } } } | null;
-        const topFrameId = tree?.frameTree?.frame?.id;
-        if (typeof topFrameId !== "string" || topFrameId.length === 0) return "unavailable";
-        if (opts.frameId === undefined || opts.frameId === topFrameId) {
-          return await probeClickTargetInIsolatedWorld((method, params) => top.send(method, params), { backendNodeId, frameId: topFrameId }, opts.point ?? null);
-        }
-        const found = await sessionFor(tabId, opts.frameId);
-        if (found === null || typeof found === "string") return found;
-        return await probeClickTargetInIsolatedWorld((method, params) => found.send(method, params), { backendNodeId, frameId: opts.frameId }, null);
+        return await probeClickTargetAcrossFrames(frameSendLookup(tabId), { backendNodeId, ...(opts.frameId !== undefined ? { frameId: opts.frameId } : {}) }, opts.point ?? null);
       } catch {
         return mapSessionError(top);
-      }
-    },
-
-    async fillSecretField(
-      tabId: string,
-      backendNodeId: number | undefined,
-      value: string,
-      expectedOrigin: string,
-      kind: "secret" | "one_time_code" = "secret",
-    ): Promise<"ok" | "field_mismatch" | "origin_mismatch" | "devtools_open" | "unavailable" | null> {
-      const found = await sessionFor(tabId);
-      if (found === null || typeof found === "string") return found;
-      let objectId: string | null = null;
-      try {
-        objectId = await resolveNodeOrActiveObject(found, backendNodeId, "document.activeElement");
-        if (!objectId) return "field_mismatch";
-        const fn = `function(secretVal, boundOrigin, fillKind) {
-          const el = this;
-          if (!el || el.nodeType !== 1) return "mismatch";
-          const docOrigin = (el.ownerDocument && el.ownerDocument.defaultView && el.ownerDocument.defaultView.location)
-            ? el.ownerDocument.defaultView.location.origin
-            : window.location.origin;
-          if (!docOrigin || docOrigin === "null" || docOrigin !== boundOrigin) return "origin_mismatch";
-          if (el.disabled || el.readOnly) return "mismatch";
-          const tag = (el.tagName || "").toUpperCase();
-          if (tag !== "INPUT") return "mismatch";
-          const type = (el.type || "text").toLowerCase();
-          if (fillKind === "one_time_code") {
-            const ac = (el.getAttribute("autocomplete") || "").toLowerCase();
-            const im = (el.getAttribute("inputmode") || el.inputMode || "").toLowerCase();
-            const meta = [el.name || "", el.id || "", el.placeholder || "", el.getAttribute("aria-label") || ""].join(" ");
-            const maxLen = typeof el.maxLength === "number" ? el.maxLength : -1;
-            const okOtp =
-              type === "password" ||
-              type === "tel" ||
-              type === "number" ||
-              ac === "one-time-code" ||
-              im === "numeric" ||
-              (type === "text" && (/otp|code|2fa|mfa|totp|pin|token|verif/i.test(meta) || (maxLen > 0 && maxLen <= 10)));
-            if (!okOtp) return "mismatch";
-          } else if (type !== "password") {
-            return "mismatch";
-          }
-          if (typeof el.focus === "function") el.focus();
-          const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set;
-          if (setter) setter.call(el, secretVal);
-          else el.value = secretVal;
-          el.dispatchEvent(new Event("input", { bubbles: true }));
-          el.dispatchEvent(new Event("change", { bubbles: true }));
-          return "ok";
-        }`;
-        const response = (await found.send("Runtime.callFunctionOn", {
-          objectId,
-          functionDeclaration: fn,
-          arguments: [{ value }, { value: expectedOrigin }, { value: kind }],
-          returnByValue: true,
-        })) as { result?: { value?: unknown } };
-        const outcome = response.result?.value;
-        if (outcome === "ok") return "ok";
-        if (outcome === "origin_mismatch") return "origin_mismatch";
-        return "field_mismatch";
-      } catch {
-        return mapSessionError(found);
-      } finally {
-        await RELEASE_OBJECT(found, objectId);
-      }
-    },
-
-    async fillLoginFields(
-      tabId: string,
-      backendNodeId: number | undefined,
-      credentials: { readonly username?: string; readonly password?: string },
-      expectedOrigin: string,
-    ): Promise<DomFillOutcome | "field_mismatch" | "origin_mismatch" | "devtools_open" | "unavailable" | null> {
-      const found = await sessionFor(tabId);
-      if (found === null || typeof found === "string") return found;
-      let objectId: string | null = null;
-      try {
-        objectId = await resolveNodeOrActiveObject(found, backendNodeId, "document.activeElement || document.body");
-        if (!objectId) return { delivery: "none", filledFields: [] };
-        const fn = `function(username, password, boundOrigin, hasTarget) {
-          const docOrigin = (this && this.ownerDocument && this.ownerDocument.defaultView && this.ownerDocument.defaultView.location)
-            ? this.ownerDocument.defaultView.location.origin
-            : window.location.origin;
-          if (!docOrigin || docOrigin === "null" || docOrigin !== boundOrigin) return "origin_mismatch";
-          const isInput = (el) => el && (el.tagName || "").toUpperCase() === "INPUT" && !el.disabled && !el.readOnly;
-          const isPass = (el) => isInput(el) && (el.type || "").toLowerCase() === "password";
-          if (hasTarget && this && this.nodeType === 1) {
-            const tag = (this.tagName || "").toUpperCase();
-            if (tag === "TEXTAREA" || this.isContentEditable) return "field_mismatch";
-            if (password !== null && username === null && !isPass(this)) return "field_mismatch";
-          }
-          const scope = (this && typeof this.closest === "function" && this.closest("form")) || (this && this.ownerDocument) || document;
-          const setVal = (el, val) => {
-            if (typeof el.focus === "function") el.focus();
-            const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set;
-            if (setter) setter.call(el, val);
-            else el.value = val;
-            el.dispatchEvent(new Event("input", { bubbles: true }));
-            el.dispatchEvent(new Event("change", { bubbles: true }));
-          };
-          const inputs = Array.from(scope.querySelectorAll("input")).filter(isInput);
-          const passEl = isPass(this) ? this : (inputs.find(isPass) || null);
-          if (password !== null && !passEl && username === null) return "field_mismatch";
-          const userMeta = (i) => ((i.getAttribute("autocomplete") || "") + " " + (i.name || "") + " " + (i.id || "") + " " + (i.placeholder || "")).toLowerCase();
-          const nonUserTypes = new Set(["password", "hidden", "submit", "button", "checkbox", "radio", "file", "reset", "image"]);
-          let userEl = (isInput(this) && !nonUserTypes.has((this.type || "text").toLowerCase())) ? this : null;
-          if (!userEl) {
-            userEl = inputs.find((i) => !nonUserTypes.has((i.type || "text").toLowerCase()) && (
-              (i.type || "").toLowerCase() === "email" ||
-              /\\b(username|email|login|user|account|identifier)\\b/.test(userMeta(i))
-            )) || null;
-          }
-          if (!userEl && passEl) {
-            const passIdx = inputs.indexOf(passEl);
-            for (let idx = passIdx - 1; idx >= 0; idx -= 1) {
-              if (!nonUserTypes.has((inputs[idx].type || "text").toLowerCase())) { userEl = inputs[idx]; break; }
-            }
-          }
-          const filled = [];
-          const wantedCount = (username !== null ? 1 : 0) + (password !== null ? 1 : 0);
-          if (username !== null && userEl) { setVal(userEl, username); filled.push("username"); }
-          if (password !== null && passEl) { setVal(passEl, password); filled.push("password"); }
-          const delivery = filled.length === 0 ? "none" : filled.length >= wantedCount ? "complete" : "partial";
-          return { delivery, filledFields: filled };
-        }`;
-        const response = (await found.send("Runtime.callFunctionOn", {
-          objectId,
-          functionDeclaration: fn,
-          arguments: [
-            { value: credentials.username ?? null },
-            { value: credentials.password ?? null },
-            { value: expectedOrigin },
-            { value: backendNodeId !== undefined },
-          ],
-          returnByValue: true,
-        })) as { result?: { value?: unknown } };
-        const rawVal = response.result?.value;
-        if (rawVal === "origin_mismatch") return "origin_mismatch";
-        if (rawVal === "field_mismatch") return "field_mismatch";
-        const val = rawVal as { delivery?: unknown; filledFields?: unknown } | undefined;
-        const delivery = val?.delivery === "complete" || val?.delivery === "partial" || val?.delivery === "none" ? val.delivery : "none";
-        const filledFields = Array.isArray(val?.filledFields)
-          ? val.filledFields.filter((f): f is string => typeof f === "string")
-          : [];
-        return { delivery, filledFields };
-      } catch {
-        return mapSessionError(found);
-      } finally {
-        await RELEASE_OBJECT(found, objectId);
-      }
-    },
-
-    async fillCardFields(
-      tabId: string,
-      backendNodeId: number | undefined,
-      card: { readonly number?: string; readonly expMonth?: string; readonly expYear?: string; readonly cvc?: string; readonly name?: string },
-      expectedOrigin: string,
-    ): Promise<DomFillOutcome | "field_mismatch" | "origin_mismatch" | "devtools_open" | "unavailable" | null> {
-      const found = await sessionFor(tabId);
-      if (found === null || typeof found === "string") return found;
-      let objectId: string | null = null;
-      try {
-        objectId = await resolveNodeOrActiveObject(found, backendNodeId, "document.activeElement || document.body");
-        if (!objectId) return { delivery: "none", filledFields: [] };
-        const fn = `function(num, expMonth, expYear, cvc, name, boundOrigin, hasTarget) {
-          const docOrigin = (this && this.ownerDocument && this.ownerDocument.defaultView && this.ownerDocument.defaultView.location)
-            ? this.ownerDocument.defaultView.location.origin
-            : window.location.origin;
-          if (!docOrigin || docOrigin === "null" || docOrigin !== boundOrigin) return "origin_mismatch";
-          if (hasTarget && this && this.nodeType === 1) {
-            const tag = (this.tagName || "").toUpperCase();
-            if (tag === "TEXTAREA" || this.isContentEditable) return "field_mismatch";
-          }
-          const scope = (this && typeof this.closest === "function" && this.closest("form")) || (this && this.ownerDocument) || document;
-          const nonFillTypes = new Set(["hidden", "submit", "button", "checkbox", "radio", "file", "reset", "image"]);
-          const isFillableInput = (el) =>
-            el && el.nodeType === 1 && (el.tagName || "").toUpperCase() === "INPUT" && !el.disabled && !el.readOnly && !nonFillTypes.has((el.type || "text").toLowerCase());
-          const controls = Array.from(scope.querySelectorAll("input")).filter(isFillableInput);
-          const explicitInput = hasTarget && isFillableInput(this) ? this : null;
-          const hasAc = (el, tok) => (el.getAttribute("autocomplete") || "").toLowerCase().trim().split(/\\s+/).includes(tok);
-          const meta = (el) => [el.getAttribute("autocomplete") || "", el.name || "", el.id || "", el.placeholder || "", el.getAttribute("aria-label") || ""].join(" ").toLowerCase();
-          const setControl = (el, val) => {
-            if (typeof el.focus === "function") el.focus();
-            const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set;
-            if (setter) setter.call(el, val);
-            else el.value = val;
-            el.dispatchEvent(new Event("input", { bubbles: true }));
-            el.dispatchEvent(new Event("change", { bubbles: true }));
-            return true;
-          };
-          const used = new Set();
-          const wanted = [num, expMonth, expYear, cvc, name].filter((v) => v !== null).length;
-          const findField = (ac, regex) => {
-            if (explicitInput && !used.has(explicitInput) && (hasAc(explicitInput, ac) || regex.test(meta(explicitInput)) || wanted === 1)) {
-              used.add(explicitInput);
-              return explicitInput;
-            }
-            const byAc = controls.find((el) => !used.has(el) && hasAc(el, ac));
-            if (byAc) { used.add(byAc); return byAc; }
-            const byMeta = controls.find((el) => !used.has(el) && regex.test(meta(el)));
-            if (byMeta) { used.add(byMeta); return byMeta; }
-            return null;
-          };
-          const filled = [];
-          if (num !== null) {
-            const el = findField("cc-number", /card.?num|cc.?num|cardnumber|\\bpan\\b/);
-            if (el && setControl(el, num)) filled.push("number");
-          }
-          const monthEl = expMonth !== null ? findField("cc-exp-month", /exp.?month|cc.?month|\\bmonth\\b/) : null;
-          const yearEl = expYear !== null ? findField("cc-exp-year", /exp.?year|cc.?year|\\byear\\b/) : null;
-          if (monthEl && expMonth !== null && setControl(monthEl, expMonth)) filled.push("expMonth");
-          if (yearEl && expYear !== null && setControl(yearEl, expYear)) filled.push("expYear");
-          if (!monthEl && !yearEl && (expMonth !== null || expYear !== null)) {
-            const expEl = findField("cc-exp", /cc.?exp|expir|mm\\s*\\/\\s*yy/);
-            const mm = (expMonth || "").padStart(2, "0");
-            const yy = (expYear || "").slice(-2);
-            if (expEl && setControl(expEl, mm && yy ? mm + "/" + yy : (mm || yy))) {
-              if (expMonth !== null) filled.push("expMonth");
-              if (expYear !== null) filled.push("expYear");
-            }
-          }
-          if (cvc !== null) {
-            const el = findField("cc-csc", /cvc|cvv|csc|security.?code/);
-            if (el && setControl(el, cvc)) filled.push("cvc");
-          }
-          if (name !== null) {
-            const el = findField("cc-name", /card.?name|cardholder|name.?on.?card/);
-            if (el && setControl(el, name)) filled.push("name");
-          }
-          const delivery = filled.length === 0 ? "none" : filled.length >= wanted ? "complete" : "partial";
-          return { delivery, filledFields: filled };
-        }`;
-        const response = (await found.send("Runtime.callFunctionOn", {
-          objectId,
-          functionDeclaration: fn,
-          arguments: [
-            { value: card.number ?? null },
-            { value: card.expMonth ?? null },
-            { value: card.expYear ?? null },
-            { value: card.cvc ?? null },
-            { value: card.name ?? null },
-            { value: expectedOrigin },
-            { value: backendNodeId !== undefined },
-          ],
-          returnByValue: true,
-        })) as { result?: { value?: unknown } };
-        const rawVal = response.result?.value;
-        if (rawVal === "origin_mismatch") return "origin_mismatch";
-        if (rawVal === "field_mismatch") return "field_mismatch";
-        const val = rawVal as { delivery?: unknown; filledFields?: unknown } | undefined;
-        const delivery = val?.delivery === "complete" || val?.delivery === "partial" || val?.delivery === "none" ? val.delivery : "none";
-        const filledFields = Array.isArray(val?.filledFields)
-          ? val.filledFields.filter((f): f is string => typeof f === "string")
-          : [];
-        return { delivery, filledFields };
-      } catch {
-        return mapSessionError(found);
-      } finally {
-        await RELEASE_OBJECT(found, objectId);
       }
     },
   };

@@ -705,6 +705,10 @@ type pushNotify struct {
 	badge                          *int
 	threadID, botID, environmentID string
 	host                           string // raw signing key, for the per-host limit
+	// A sealed notify has one envelope per device, and nothing above but account, event, ttl and a clear's badge.
+	isSealed bool
+	sealed   []PushSealedEnvelope
+	withheld []string
 }
 
 var (
@@ -786,9 +790,29 @@ func (p *PushService) message(n pushNotify) PushMessage {
 
 // notify rings the doorbell for n.account's devices.
 func (p *PushService) notify(n pushNotify) (PushNotifyResult, error) {
+	res, _, err := p.notifyRoster(n)
+	return res, err
+}
+
+// notifyRoster is notify, with the roster of a sealed one.
+func (p *PushService) notifyRoster(n pushNotify) (PushNotifyResult, pushRoster, error) {
 	var res PushNotifyResult
+	var roster pushRoster
 	now := p.now()
-	msg := p.message(n)
+	byDevice := make(map[string]PushMessage, len(n.sealed))
+	for _, e := range n.sealed {
+		byDevice[e.DeviceID] = sealedMessage(n, e)
+	}
+	plain := PushMessage{}
+	if !n.isSealed {
+		plain = p.message(n)
+	}
+	msg := func(device string) PushMessage {
+		if n.isSealed {
+			return byDevice[device]
+		}
+		return plain
+	}
 
 	p.seenIOMu.Lock()
 	defer p.seenIOMu.Unlock()
@@ -796,15 +820,22 @@ func (p *PushService) notify(n pushNotify) (PushNotifyResult, error) {
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()
-		return res, errPushClosed
+		return res, roster, errPushClosed
 	}
 	if !takeKeyed(p.hosts, n.host, now, p.c.HostRate, p.c.HostBurst, maxPushHostBuckets) {
 		p.mu.Unlock()
 		p.hostLimited.Add(1)
-		return res, errPushHostLimited
+		return res, roster, errPushHostLimited
 	}
 	var devs []*pushDevice
-	if n.targets == nil {
+	if n.isSealed {
+		roster = p.rosterLocked(n)
+		for _, e := range n.sealed {
+			if d := p.byAccount[n.account][e.DeviceID]; d != nil {
+				devs = append(devs, d)
+			}
+		}
+	} else if n.targets == nil {
 		for _, d := range p.byAccount[n.account] {
 			devs = append(devs, d)
 		}
@@ -827,7 +858,7 @@ func (p *PushService) notify(n pushNotify) (PushNotifyResult, error) {
 	}
 	if len(p.seen)+fresh > p.c.DedupeEntries {
 		p.mu.Unlock()
-		return PushNotifyResult{}, errPushBusy
+		return PushNotifyResult{}, roster, errPushBusy
 	}
 	// Plan every device first, make the new dedupe entries durable with one write, then act: an
 	// acknowledged event stays a duplicate after a crash or restart, whatever its timestamp.
@@ -876,7 +907,7 @@ func (p *PushService) notify(n pushNotify) (PushNotifyResult, error) {
 			keys[i] = st.key
 		}
 		if err := p.appendSeenIOLocked(keys, now.Add(pushDedupeTTL)); err != nil {
-			return PushNotifyResult{}, err
+			return PushNotifyResult{}, roster, err
 		}
 	}
 
@@ -889,7 +920,7 @@ func (p *PushService) notify(n pushNotify) (PushNotifyResult, error) {
 			continue
 		}
 		if st.coalesce {
-			m := msg
+			m := msg(d.key.device)
 			d.pending = &m
 			if d.timer == nil {
 				d.timer = p.armFlushLocked(d, d.coalesceUntil.Sub(now))
@@ -898,7 +929,7 @@ func (p *PushService) notify(n pushNotify) (PushNotifyResult, error) {
 			p.coalesced.Add(1)
 			continue
 		}
-		if !p.enqueueLocked(d, msg) {
+		if !p.enqueueLocked(d, msg(d.key.device)) {
 			res.Unavailable++
 			continue
 		}
@@ -915,7 +946,7 @@ func (p *PushService) notify(n pushNotify) (PushNotifyResult, error) {
 			p.saveFailures.Add(1)
 		}
 	}
-	return res, nil
+	return res, roster, nil
 }
 
 func (p *PushService) enqueueLocked(d *pushDevice, m PushMessage) bool {

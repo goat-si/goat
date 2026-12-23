@@ -2,6 +2,7 @@
 // Built exclusively from safe scalars, enums, and aggregate counts — NEVER accepts or forwards
 // prompts, messages, credentials, auth tokens, emails, file paths, or raw error messages.
 import { readSendTrace, type SendTraceEvent } from "./host/sendTrace.ts";
+import { readTransportTrace, type TransportTraceEvent } from "./host/transportTrace.ts";
 
 export type DeveloperConnectionStatus = "connected" | "connecting" | "disconnected" | "demo";
 export type DeveloperTransportState = "open" | "connecting" | "closed";
@@ -110,6 +111,7 @@ export interface RedactedDiagnosticSnapshot {
   };
   readonly providers: DeveloperProviderSummary;
   readonly sendTrace: readonly SendTraceEvent[];
+  readonly transportTrace: readonly TransportTraceEvent[];
   readonly telemetryScope: {
     readonly clientLive: true;
     readonly hostProcessTelemetry: "planned_p6_h";
@@ -360,6 +362,7 @@ export function buildRedactedDiagnosticSnapshot(
     },
     providers,
     sendTrace: readSendTrace(),
+    transportTrace: readTransportTrace(),
     telemetryScope: {
       clientLive: true,
       hostProcessTelemetry: "planned_p6_h",

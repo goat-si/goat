@@ -42,6 +42,8 @@ export function harness(
   opts: {
     readonly now?: () => number;
     readonly partition?: string | null | (() => string | null);
+    /** Answers fillSecret; without it the build has none. */
+    readonly fillSecretField?: Parameters<typeof createAutomationPorts>[0]["tabs"]["fillSecretField"];
     readonly onOpen?: (request: { threadKey: string; tabId: string; url: string }) => void;
   } = {},
 ) {
@@ -62,6 +64,9 @@ export function harness(
   let sourcesReads = 0;
   /** The tab source's navigate waits past the caller's deadline (a busy page) and does not act. */
   let navigateExpires = false;
+  let navigateFails = false;
+  /** Runs inside the fake debugger's send; a returned promise is the command's answer. */
+  let onSend: ((method: string) => Promise<unknown> | void) | undefined;
   /** Main drops the renderer request: its deadline passed before it could be sent (Manager.rendererDeadline). */
   let rendererLate = false;
   let next = 0;
@@ -99,6 +104,8 @@ export function harness(
                 send: async (method, params) => {
                   sent.push([id, method, params]);
                   if (sendFails) throw new Error("detached");
+                  const answer = onSend?.(method);
+                  if (answer !== undefined) return answer;
                   if (method === "DOM.getDocument" && sendResult && typeof sendResult === "object" && !("root" in sendResult)) {
                     return { root: { nodeId: 1 } };
                   }
@@ -113,10 +120,12 @@ export function harness(
       subscribe: (listener) => (listeners.add(listener), () => listeners.delete(listener)),
       navigate: async (id, url) => {
         if (navigateExpires) throw new DispatchExpiredError();
+        if (navigateFails) throw new Error("the guest went away");
         calls.push(`navigate ${id} ${url}`);
       },
       goBack: async (id) => void calls.push(`back ${id}`),
       goForward: async (id) => void calls.push(`forward ${id}`),
+      ...(opts.fillSecretField ? { fillSecretField: opts.fillSecretField } : {}),
       ...("partition" in opts ? { guestPartition: () => (typeof opts.partition === "function" ? opts.partition() : opts.partition ?? null) } : {}),
     },
   });
@@ -157,6 +166,8 @@ export function harness(
     setSourcesThrow: (value: boolean) => (sourcesThrow = value),
     sourcesReads: () => sourcesReads,
     setNavigateExpires: (value: boolean) => (navigateExpires = value),
+    setNavigateFails: (value: boolean) => (navigateFails = value),
+    setOnSend: (value: typeof onSend) => (onSend = value),
     setRendererLate: (value: boolean) => (rendererLate = value),
   };
 }

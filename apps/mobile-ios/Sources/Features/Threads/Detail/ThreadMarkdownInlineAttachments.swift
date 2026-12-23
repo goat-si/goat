@@ -192,7 +192,7 @@ enum ThreadMarkdownInlineAttachments {
         appendRun("\u{00A0}\(label)\u{00A0}", chipAttrs)
     }
 
-    /// Returns true if any span in `spans` needs an inline SwiftUI `Image` icon (thread ref, source-control host, or live file link).
+    /// Returns true if any span in `spans` needs an inline SwiftUI `Image` (formula, thread ref, source-control host, or live file link).
     static func spansRequireInlineSwiftUIIcons(
         _ spans: [MarkdownInlineSpan],
         canOpenFeedFile: Bool,
@@ -200,7 +200,7 @@ enum ThreadMarkdownInlineAttachments {
     ) -> Bool {
         for span in spans {
             switch span {
-            case .threadReference:
+            case .threadReference, .inlineMath:
                 return true
             case .link(_, let href), .boldLink(_, let href):
                 guard !ThreadInlineMarkdownRenderer.linkIsInert(
@@ -227,12 +227,13 @@ enum ThreadMarkdownInlineAttachments {
         return false
     }
 
-    /// Builds a flowing SwiftUI `Text` with inline PNG icons for source-control links, file links,
+    /// Builds a flowing SwiftUI `Text` with set formulas and inline PNG icons for source-control links, file links,
     /// and `goat-thread://` references (used in tables, details summaries, and headless `ImageRenderer` snapshots).
     static func buildSwiftUIInlineTextWithIcons(
         from spans: [MarkdownInlineSpan],
         palette: GoatColorPalette,
         baseFont: Font,
+        baseSize: CGFloat,
         baseColor: Color,
         inlineCodeBackground: Color,
         chipBackground: Color,
@@ -261,6 +262,14 @@ enum ThreadMarkdownInlineAttachments {
 
         for span in spans {
             switch span {
+            case .inlineMath(let latex):
+                if let formula = NativeInlineMath.text(latex, size: baseSize, color: baseColor) {
+                    flushBuffer()
+                    combined = combined + formula
+                } else {
+                    buffer.append(span)
+                }
+
             case .threadReference(let label, let urlString):
                 flushBuffer()
                 let iconText = Text(Image(systemName: "text.bubble"))
@@ -401,11 +410,12 @@ enum ThreadMarkdownInlineAttachments {
                     .backgroundColor: UIColor(inlineCodeBackground),
                 ])
             case .inlineMath(let value):
-                append("\u{00A0}\(value)\u{00A0}", [
-                    .font: UIFont.monospacedSystemFont(ofSize: 14.5, weight: .regular),
-                    .foregroundColor: UIColor(palette.foreground.color),
-                    .backgroundColor: UIColor(inlineCodeBackground),
-                ])
+                result.append(NativeInlineMathAttachment.attributedString(
+                    for: value, font: body, color: base,
+                    sourceFont: .monospacedSystemFont(ofSize: 14.5, weight: .regular),
+                    sourceColor: UIColor(palette.foreground.color), sourceBackground: UIColor(inlineCodeBackground),
+                    attributes: [.paragraphStyle: paragraph]
+                ))
             case .link(let label, let href), .boldLink(let label, let href):
                 let isBold: Bool = if case .boldLink = span { true } else { false }
                 let linkFont = isBold ? bold : body

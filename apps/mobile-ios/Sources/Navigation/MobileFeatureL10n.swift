@@ -125,7 +125,7 @@ public enum MobileFeatureL10n {
             case .threadsShelfWorking: return "작업 중"
             case .threadsShelfSnoozed: return "스누즈됨"
             case .threadsShelfSettled: return "정리됨"
-            case .threadsBotsFoldRunning: return "봇 · %lld개 실행 중"
+            case .threadsBotsFoldRunning: return "봇 · 실행 중 %lld개"
             case .threadsUntitled: return "제목 없는 스레드"
             case .botsSyncingActivity: return "봇과 최근 활동을 동기화하는 중입니다."
             case .actionTryAgain: return "다시 시도"

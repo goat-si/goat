@@ -188,6 +188,81 @@ describe("BD-210: createPreviewPopupLifecycle managed adoption & orphan cleanup"
     assert.equal(activated.listeners.get("-add-new-contents")?.size, 0);
   });
 
+  it("keeps an agent-driven page's popup opened after an await, and again asks for a gesture once a person drives", () => {
+    const owner = makeFakeWebContents(1, "https://example.com/");
+    owner.prependListener = owner.on;
+    owner.removeListener = owner.off;
+    const host = mock.fn((options: ManagedPopupWindowOptions) => ({ webContents: options.webContents!, destroy: () => undefined, isDestroyed: () => false }));
+    const humanTabs = new Set<string>();
+    const lifecycle = createPreviewPopupLifecycle(owner as never, () => undefined, {
+      openerTabId: "agent-tab",
+      createManagedHost: host,
+      isAgentOrBackground: () => true,
+      isAgentDriven: (tabId) => !humanTabs.has(tabId),
+      popupPreload: "/app/preview/popupPreload.cjs",
+    });
+    /** window.open() after an await: Chromium reports no user gesture. */
+    const openWithoutGesture = (source: FakeWebContents, id: number) => {
+      const child = makeFakeWebContents(id, "https://example.com/oauth");
+      child.prependListener = child.on;
+      child.removeListener = child.off;
+      const request = { url: "https://example.com/oauth", disposition: "new-window", frameName: "oauth", features: "width=400", referrer: { url: source.url, policy: "default" } } as const;
+      const response = source === owner ? lifecycle.open(request) : source.windowOpenHandler!(request);
+      const preventDefault = mock.fn();
+      source.emit("-add-new-contents", { preventDefault }, child, "new-window", false);
+      response.createWindow?.({ webContents: child } as never);
+      return { child, response, cancelled: preventDefault.mock.callCount() === 1 };
+    };
+    const first = openWithoutGesture(owner, 2);
+    assert.equal(first.cancelled, false);
+    assert.equal(lifecycle.listPopups().length, 1);
+    assert.equal(host.mock.calls[0]?.arguments[0].show, false, "it opens hidden");
+    const preferences = first.response.overrideBrowserWindowOptions?.webPreferences;
+    assert.equal(preferences?.preload, "/app/preview/popupPreload.cjs");
+    assert.deepEqual([preferences?.sandbox, preferences?.contextIsolation, preferences?.nodeIntegration], [true, true, false]);
+
+    humanTabs.add("agent-tab:popup:1");
+    assert.equal(openWithoutGesture(first.child, 3).cancelled, true, "the person took this popup");
+    assert.equal(openWithoutGesture(owner, 4).cancelled, false);
+    humanTabs.add("agent-tab");
+    assert.equal(openWithoutGesture(owner, 5).cancelled, true);
+    assert.equal(lifecycle.listPopups().length, 2);
+    lifecycle.dispose();
+  });
+
+  it("gives an agent-driven page more live popups and says which limit refused the next one", () => {
+    const openMany = (agentDriven: boolean) => {
+      const owner = makeFakeWebContents(1, "https://example.com/");
+      const refusals: Array<[string, string]> = [];
+      let nextId = 10;
+      const lifecycle = createPreviewPopupLifecycle(owner as never, () => undefined, {
+        openerTabId: "tab",
+        createManagedHost: () => ({ webContents: makeFakeWebContents(nextId++, "https://example.com/doc") as never, destroy: () => undefined, isDestroyed: () => false }),
+        isAgentDriven: () => agentDriven,
+        onLimitRefused: (tabId, limit) => refusals.push([tabId, limit]),
+      });
+      let opened = 0;
+      const open = () => {
+        const response = lifecycle.open({ url: "https://example.com/doc", disposition: "foreground-tab", frameName: "_blank", features: "", referrer: { url: owner.url, policy: "default" } });
+        if (response.action === "allow") {
+          opened += 1;
+          response.createWindow?.({} as never);
+        }
+        return response.action;
+      };
+      while (open() === "allow");
+      return { opened, refusals, lifecycle, open };
+    };
+    const person = openMany(false);
+    assert.deepEqual([person.opened, person.refusals], [4, []]);
+    const agent = openMany(true);
+    assert.equal(agent.opened, 12);
+    assert.deepEqual(agent.refusals, [["tab", "12 tabs and popups opened from this tab are still open"]]);
+    agent.lifecycle.listPopups()[0]?.close();
+    assert.equal(agent.open(), "allow", "closing one makes room");
+    for (const each of [person, agent]) each.lifecycle.dispose();
+  });
+
   it("uses createWindow for agent/background tabs with show:false, preserves options.webContents, and registers with openerTabId", () => {
     const owner = makeFakeWebContents(10, "https://postcode.map.kakao.com/guide");
     const childWc = makeFakeWebContents(20, "https://postcode.map.daum.net/search");

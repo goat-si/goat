@@ -26,7 +26,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -52,7 +51,9 @@ import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.settings.SettingsActions
 import si.goat.mobile.features.settings.SettingsRoute
 import si.goat.mobile.features.settings.SettingsTarget
+import si.goat.mobile.features.settings.localizedSettingsText
 import si.goat.mobile.features.settings.pages.providers
+import si.goat.mobile.features.settings.pages.SettingsSwitch
 
 /**
  * Sections extracted from SettingsEnvironmentDetailScreen to keep files <= 600 lines:
@@ -130,7 +131,7 @@ internal fun WorktreeCleanupSectionContent(
     DetailSectionCard(stringResource(R.string.settings_suite_worktree_cleanup)) {
         val offLabel = stringResource(R.string.settings_suite_off)
         CleanupNumberRow(
-            label = "Keep most recent worktrees",
+            label = localizedSettingsText("Keep most recent worktrees"),
             value = settings.worktreeKeepRecent,
             emptyLabel = offLabel,
             enabled = allowed,
@@ -138,7 +139,7 @@ internal fun WorktreeCleanupSectionContent(
         )
         HorizontalDivider(color = colors.divider)
         CleanupNumberRow(
-            label = "Clean up after unused days",
+            label = localizedSettingsText("Clean up after unused days"),
             value = settings.worktreeAfterDays,
             emptyLabel = offLabel,
             enabled = allowed,
@@ -146,7 +147,7 @@ internal fun WorktreeCleanupSectionContent(
         )
         HorizontalDivider(color = colors.divider)
         CleanupSwitchRow(
-            label = "Clean up when archived",
+            label = localizedSettingsText("Clean up when archived"),
             subtitle = null,
             checked = settings.worktreeOnArchive,
             enabled = allowed,
@@ -154,24 +155,24 @@ internal fun WorktreeCleanupSectionContent(
         )
         HorizontalDivider(color = colors.divider)
         CleanupSwitchRow(
-            label = "Clean up worktrees with uncommitted changes",
-            subtitle = "A snapshot is saved first.",
+            label = localizedSettingsText("Clean up worktrees with uncommitted changes"),
+            subtitle = localizedSettingsText("A snapshot is saved first."),
             checked = settings.worktreeSnapshotChanges,
             enabled = allowed,
             onCheckedChange = viewModel::setWorktreeSnapshotChanges,
         )
         HorizontalDivider(color = colors.divider)
         CleanupNumberRow(
-            label = "Keep snapshots for days",
+            label = localizedSettingsText("Keep snapshots for days"),
             value = settings.worktreeSnapshotDays,
-            emptyLabel = "Until the thread is deleted",
+            emptyLabel = localizedSettingsText("Until the thread is deleted"),
             enabled = allowed,
             onCommit = viewModel::updateWorktreeSnapshotDays,
         )
         HorizontalDivider(color = colors.divider)
         CleanupSwitchRow(
-            label = "Preview before automatic cleanup",
-            subtitle = "Cleanup waits until you have seen what it would remove.",
+            label = localizedSettingsText("Preview before automatic cleanup"),
+            subtitle = localizedSettingsText("Cleanup waits until you have seen what it would remove."),
             checked = settings.worktreeCleanupPreview,
             enabled = allowed,
             onCheckedChange = viewModel::setWorktreeCleanupPreview,
@@ -179,21 +180,23 @@ internal fun WorktreeCleanupSectionContent(
         if (preview != null) {
             HorizontalDivider(color = colors.divider)
             Text(
-                if (preview.plannedCount == 1) "1 worktree is ready to clean up."
-                else "${preview.plannedCount} worktrees are ready to clean up.",
+                localizedSettingsText(
+                    if (preview.plannedCount == 1) "1 worktree is ready to clean up."
+                    else "${preview.plannedCount} worktrees are ready to clean up.",
+                ),
                 modifier = Modifier.padding(16.dp),
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.foreground,
             )
             HorizontalDivider(color = colors.divider)
             DetailActionRow(
-                label = "Clean up now",
+                label = localizedSettingsText("Clean up now"),
                 disabled = !allowed,
                 onClick = viewModel::confirmWorktreeCleanupNow,
             )
             HorizontalDivider(color = colors.divider)
             DetailActionRow(
-                label = "Turn off",
+                label = localizedSettingsText("Turn off"),
                 disabled = !allowed,
                 onClick = viewModel::turnOffWorktreeCleanup,
             )
@@ -260,7 +263,7 @@ private fun CleanupSwitchRow(
             Text(label, style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
             subtitle?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted) }
         }
-        Switch(checked = checked, onCheckedChange = null, enabled = enabled)
+        SettingsSwitch(checked = checked, onCheckedChange = null, enabled = enabled)
     }
 }
 
@@ -277,10 +280,10 @@ internal fun EnvironmentGoatSection(
     val canSelfUpdate = supportsEnvironmentUpdate(detail.capabilities)
     DetailSectionCard("GOAT") {
         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("Version ${detail.serverVersion}", style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
+            Text(localizedSettingsText("Version ${detail.serverVersion}"), style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
             if (state.isRunningUpdate) {
                 Text(
-                    if (detail.updateState.stage == "resuming") "Restarting and reconnecting\u2026" else "Downloading update\u2026",
+                    localizedSettingsText(if (detail.updateState.stage == "resuming") "Restarting and reconnecting\u2026" else "Downloading update\u2026"),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.foregroundMuted,
                 )
@@ -292,11 +295,13 @@ internal fun EnvironmentGoatSection(
             }
             if (targetVersion != null && !canSelfUpdate) {
                 Text(
-                    if (detail.capabilities.serverSelfUpdate == "desktop-managed") {
-                        "Update the desktop app on this machine."
-                    } else {
-                        "Update and restart GOAT on this machine."
-                    },
+                    localizedSettingsText(
+                        if (detail.capabilities.serverSelfUpdate == "desktop-managed") {
+                            "Update the desktop app on this machine."
+                        } else {
+                            "Update and restart GOAT on this machine."
+                        },
+                    ),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.foregroundMuted,
                 )
@@ -313,7 +318,7 @@ internal fun EnvironmentGoatSection(
         if (targetVersion != null && canSelfUpdate) {
             HorizontalDivider(color = colors.divider)
             DetailActionRow(
-                label = "Update to $targetVersion",
+                label = localizedSettingsText("Update to $targetVersion"),
                 disabled = state.isDisabled,
                 loading = state.pendingAction == "server" || state.isRunningUpdate,
                 leadingIcon = Icons.Outlined.ArrowCircleUp,
@@ -381,9 +386,10 @@ internal fun EnvironmentProvidersSection(
             val signInName = if (sharesSignIn) siblingName else name
             val versionUnknown = stringResource(R.string.b22_provider_version_unknown)
             val notInstalled = stringResource(R.string.b22_provider_not_installed)
+            val latest = provider.versionAdvisory?.latestVersion?.let { localizedSettingsText("Latest $it") }
             val versionLine = buildString {
                 append(if (provider.installed) provider.version ?: versionUnknown else notInstalled)
-                provider.versionAdvisory?.latestVersion?.let { append(" \u00b7 Latest $it") }
+                latest?.let { append(" \u00b7 $it") }
             }
             HorizontalDivider(color = colors.divider)
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -393,7 +399,7 @@ internal fun EnvironmentProvidersSection(
                 if (updateState != null && updateState.status != "idle") {
                     SelectionContainer {
                         Text(
-                            updateState.message ?: "Update ${updateState.status}",
+                            updateState.message ?: localizedSettingsText("Update ${updateState.status}"),
                             style = MaterialTheme.typography.bodySmall,
                             color = if (updateState.status == "failed") colors.danger else colors.foregroundMuted,
                         )
@@ -421,7 +427,7 @@ internal fun EnvironmentProvidersSection(
                 }
                 if (provider.versionAdvisory?.status == "behind_latest" && !provider.versionAdvisory.canUpdate) {
                     Text(
-                        "Update this provider on the environment's machine.",
+                        localizedSettingsText("Update this provider on the environment's machine."),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.foregroundMuted,
                     )
@@ -438,7 +444,7 @@ internal fun EnvironmentProvidersSection(
             if (canUpdateEnvironmentProvider(provider)) {
                 HorizontalDivider(color = colors.divider)
                 DetailActionRow(
-                    label = "Update $name",
+                    label = localizedSettingsText("Update $name"),
                     disabled = state.isBusy || !detail.canManageProviders,
                     loading = state.pendingAction == provider.instanceId,
                     leadingIcon = Icons.Outlined.ArrowCircleUp,

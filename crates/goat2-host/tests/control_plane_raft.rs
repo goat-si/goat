@@ -12,8 +12,8 @@ use std::time::Duration;
 use goat2_host::config::{EngineChoice, HostConfig};
 use goat2_host::control_plane::{
     BoxedRaftStream, Command, ControlPlaneConfig, ControlPlaneError, ControlPlaneHandle,
-    ControlPlaneState, NodeId, PeerEndpoint, RaftDialFuture, RaftDialer, RaftRequest, RaftResponse,
-    Response,
+    ControlPlaneState, ControlTimings, NodeId, PeerEndpoint, RaftDialFuture, RaftDialer,
+    RaftRequest, RaftResponse, Response,
 };
 use goat2_host::ws::peer::{PeerAccess, PeerCapability};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -603,4 +603,65 @@ async fn corrupt_control_plane_degrades_to_failed_without_blocking_host_startup(
     assert!(!running.host.control_plane().is_active());
 
     running.shutdown().await;
+}
+
+#[derive(Clone, Default)]
+struct Captured(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl io::Write for Captured {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// openraft warns for every failed heartbeat and replication call. With the host's own subscriber
+/// and its default filter, a machine that is off for a minute gives one line on stderr and one in
+/// host.jsonl. The clock is paused, and this thread runs everything the test logs.
+#[tokio::test(start_paused = true)]
+async fn a_machine_off_for_a_minute_gives_one_line_in_each_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = ControlPlaneConfig::cluster_member(
+        dir.path().to_path_buf(),
+        "m1".into(),
+        1,
+        "cluster-log",
+        true,
+    );
+    config.timings = ControlTimings::relay();
+    let dialer = Arc::new(NodeRaftDialer {
+        caller_pen_node_id: "aaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+        router: Arc::default(),
+    });
+    let cp = ControlPlaneHandle::start_with_dialer(config, dialer)
+        .await
+        .unwrap();
+    cp.wait_for_leader(Duration::from_secs(60)).await.unwrap();
+
+    let host_log = goat2_host::diagnostics::HostLogWriter::open(dir.path()).unwrap();
+    let written = Captured::default();
+    let stderr = written.clone();
+    let _logging = tracing::subscriber::set_default(goat2_host::logging::subscriber_with_host_log(
+        tracing_subscriber::EnvFilter::new("warn"),
+        move || stderr.clone(),
+        false,
+        Some(host_log.clone()),
+    ));
+    let joining = cp.clone();
+    let join = tokio::spawn(async move { joining.add_learner(2, "m2").await });
+    // discipline-allow: test-fixed-sleep paused clock, no real time passes
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    let text = String::from_utf8(written.0.lock().unwrap().clone()).unwrap();
+    let lines: Vec<_> = text.lines().collect();
+    println!("LOG_LINES_IN_A_MINUTE {}", lines.len());
+    let entries = host_log.recent(1_000, None, None);
+    cp.shutdown().await;
+    let _ = join.await;
+    assert_eq!(lines.len(), 1, "{text}");
+    assert!(text.contains("control peer unreachable"), "{text}");
+    assert_eq!(entries.len(), 1, "{entries:?}");
 }

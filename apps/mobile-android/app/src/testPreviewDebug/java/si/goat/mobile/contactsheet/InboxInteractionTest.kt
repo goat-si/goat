@@ -147,7 +147,7 @@ class InboxInteractionTest {
         FleetSelectionStore(FleetPreferences(activity.getSharedPreferences("goat.fleet.ui", 0))).select(null)
         val ui = ComposeWindowDriver()
         ui.settle()
-        ui.click("Inbox")
+        ui.click("Inbox, 5 waiting")
         return ui to (activity.activeCoreClient as PreviewGoatCoreClient)
     }
 
@@ -258,8 +258,8 @@ class InboxInteractionTest {
         ui.click("Preview")
         ui.click("Yes")
         ui.click("Threads")
-        ui.click("Inbox")
-        ui.click("Choose release settings, Question")
+        ui.click("Inbox, 5 waiting")
+        ui.assertShows("Submit answers")
         ui.click("Submit answers")
         assertEquals(false, client.inboxQueue.value.items.any { it.id == "question" })
     }
@@ -270,7 +270,7 @@ class InboxInteractionTest {
         ui.click("Focus")
         ui.assertShows("1 of 5")
         ui.click("Threads")
-        ui.click("Inbox")
+        ui.click("Inbox, 5 waiting")
         ui.assertShows("1 of 5")
     }
 

@@ -23,24 +23,46 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
+import androidx.compose.ui.unit.sp
+import si.goat.mobile.R
 import si.goat.mobile.designsystem.components.GoatChip
 import si.goat.mobile.designsystem.theme.GoatColorTokens
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.designsystem.theme.LocalGoatColors
+import si.goat.mobile.designsystem.theme.readerTextStyle
+import si.goat.mobile.features.richcontent.markdown.LocalInsideSelectionContainer
+import si.goat.mobile.features.richcontent.markdown.MAX_DETAILS_NESTING_DEPTH
+import si.goat.mobile.features.richcontent.markdown.MarkdownDetailsFold
+import si.goat.mobile.features.richcontent.markdown.RichBlock
+import si.goat.mobile.features.richcontent.markdown.RichMarkdownBlockCache
+import si.goat.mobile.features.richcontent.markdown.RichListLayout
+import si.goat.mobile.features.richcontent.markdown.RichMarkdownDocument
+import si.goat.mobile.features.richcontent.markdown.richBlocksToMarkdown
+import si.goat.mobile.features.threads.composer.ComposerInlineTokens
+import si.goat.mobile.features.threads.composer.ComposerMentionLinks
 import kotlin.math.min
 
 internal val CODE_WELL_RADIUS = 10.dp
@@ -104,7 +126,6 @@ internal fun MarkdownMessageBody(
     onOpenThreadLink: ((String) -> Unit)? = null,
     inCardContainer: Boolean = false,
     mutedProse: Boolean = false,
-    highlightComposerTokens: Boolean = false,
 ) {
     val colors = GoatTheme.colors
     val clipboard = LocalClipboardManager.current
@@ -112,7 +133,7 @@ internal fun MarkdownMessageBody(
     val proseColor = if (mutedProse) colors.foregroundMuted else colors.foreground
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        blocks.forEachIndexed { blockIndex, block ->
+        blocks.forEach { block ->
             when (block) {
                 is MarkdownBlock.Heading -> {
                     val headingStyle = when (block.level) {
@@ -123,8 +144,6 @@ internal fun MarkdownMessageBody(
                     val presentation = styleInlineMarkdownPresentation(
                         raw = block.text,
                         onOpenThreadLink = onOpenThreadLink,
-                        highlightComposerTokens = highlightComposerTokens,
-                        allowLeadingSlashCommand = false,
                     )
                     val inlineContent = remember(presentation.threadChips, colors) {
                         threadRefInlineContent(presentation.threadChips, colors)
@@ -140,8 +159,6 @@ internal fun MarkdownMessageBody(
                     val presentation = styleInlineMarkdownPresentation(
                         raw = block.text,
                         onOpenThreadLink = onOpenThreadLink,
-                        highlightComposerTokens = highlightComposerTokens,
-                        allowLeadingSlashCommand = false,
                     )
                     val inlineContent = remember(presentation.threadChips, colors) {
                         threadRefInlineContent(presentation.threadChips, colors)
@@ -164,8 +181,6 @@ internal fun MarkdownMessageBody(
                     val presentation = styleInlineMarkdownPresentation(
                         raw = block.text,
                         onOpenThreadLink = onOpenThreadLink,
-                        highlightComposerTokens = highlightComposerTokens,
-                        allowLeadingSlashCommand = highlightComposerTokens && blockIndex == 0,
                     )
                     val inlineContent = remember(presentation.threadChips, colors) {
                         threadRefInlineContent(presentation.threadChips, colors)
@@ -191,6 +206,177 @@ internal fun MarkdownMessageBody(
     }
 }
 
+/** One block of a message the person wrote. [source] is its Markdown as typed. */
+private class UserMessageBlock(val block: RichBlock, val source: String, val drawnHere: Boolean)
+
+/**
+ * The blocks of [markdown]. This screen draws the ones with a skill, a mention, a file or a thread link, since only it styles
+ * those, quotes, whose lists the shared renderer shows without their numbers, and code, which stays code: a visual somebody
+ * pasted is not run. [RichMarkdownDocument] draws all others.
+ */
+private fun userMessageBlocks(markdown: String): List<UserMessageBlock> {
+    val blocks = RichMarkdownBlockCache.getOrParse(markdown).blocks
+    return blocks.mapIndexed { index, block ->
+        val start = blockLineStart(markdown, block.sourceOffset)
+        val end = blocks.getOrNull(index + 1)?.let { blockLineStart(markdown, it.sourceOffset) }?.coerceAtLeast(start) ?: markdown.length
+        UserMessageBlock(block, markdown.substring(start, end).trimEnd(), isDrawnHere(block, atStart = index == 0))
+    }
+}
+
+/** A list is drawn here as soon as one of its items holds such a block, however deep. */
+private fun isDrawnHere(block: RichBlock, atStart: Boolean = false): Boolean = when (block) {
+    is RichBlock.Fence, is RichBlock.Details, is RichBlock.Quote, is RichBlock.ArtifactTemplate -> true
+    is RichBlock.Paragraph -> hasComposerTokens(block.text, atStart)
+    is RichBlock.Heading -> hasComposerTokens(block.text)
+    is RichBlock.ListBlock -> block.items.any { item -> item.blocks.any { isDrawnHere(it) } }
+    is RichBlock.Rule, is RichBlock.Table, is RichBlock.MathDisplay -> false
+}
+
+/** Where the line of [offset] starts. The Rust parser reports a block after its indentation, which decides how a list nests. */
+internal fun blockLineStart(markdown: String, offset: Int): Int {
+    val at = offset.coerceIn(0, markdown.length)
+    var start = at
+    while (start > 0 && markdown[start - 1] == ' ') start--
+    return if (start == 0 || markdown[start - 1] == '\n') start else at
+}
+
+private val QUOTE_MARK = Regex("""^ {0,3}>[ \t]?""", RegexOption.MULTILINE)
+
+/** The Rust parser hides everything between a "---" on the first line and the next one, as in a file. In a message both are rules. */
+internal fun withoutFrontMatter(text: String): String = if (text.startsWith("---")) "\n$text" else text
+
+private fun hasComposerTokens(text: String, atStart: Boolean = false): Boolean =
+    "-thread://v1/" in text || ComposerMentionLinks.find(text).isNotEmpty() ||
+        ComposerInlineTokens.collectComposerHighlightTokens(text, includeSlashCommands = atStart).isNotEmpty()
+
+/** Rules, quote bars and table lines in a colour that shows on the bubble. The usual one is the bubble's own colour in the dark. */
+internal fun bubbleColors(colors: GoatColorTokens): GoatColorTokens =
+    colors.foregroundTertiary.copy(alpha = 0.4f).let { line -> colors.copy(border = line, divider = line) }
+
+/** A message the person wrote, as Markdown with its skills, mentions and commands highlighted. */
+@Composable
+internal fun UserMessageMarkdown(
+    text: String,
+    messageId: String,
+    onCopyCode: (String) -> Unit,
+    onOpenThreadLink: ((String) -> Unit)?,
+    foldDepth: Int = 0,
+) {
+    val markdown = remember(text) { withoutFrontMatter(text) }
+    val blocks = remember(markdown) { userMessageBlocks(markdown) }
+    val colors = GoatTheme.colors
+    val inBubble = remember(colors) { bubbleColors(colors) }
+    // A long press on the bubble opens the message actions. Selectable text would take that press for itself.
+    CompositionLocalProvider(LocalInsideSelectionContainer provides true, LocalGoatColors provides inBubble) {
+        // Dollar signs in a message are mostly shell variables and prices, so only a display formula is typeset.
+        if (blocks.none { it.drawnHere || it.block is RichBlock.MathDisplay }) {
+            RichMarkdownDocument(markdown = markdown, visualScopeId = messageId, mathRenderingEnabled = false)
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                blocks.forEachIndexed { index, part ->
+                    key(index) {
+                        // One size for all headings of a message, whichever of them holds a token.
+                        if (part.drawnHere || part.block is RichBlock.Heading) {
+                            UserMessageBlockView(part, messageId, atStart = index == 0, onCopyCode, onOpenThreadLink, foldDepth)
+                        } else if (part.block is RichBlock.MathDisplay) {
+                            RichMarkdownDocument(markdown = part.source, visualScopeId = "$messageId:$index")
+                        } else {
+                            RichMarkdownDocument(markdown = part.source, visualScopeId = "$messageId:$index", mathRenderingEnabled = false)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun UserMessageBlockView(
+    part: UserMessageBlock,
+    messageId: String,
+    atStart: Boolean,
+    onCopyCode: (String) -> Unit,
+    onOpenThreadLink: ((String) -> Unit)?,
+    foldDepth: Int,
+    listDepth: Int = 0,
+) {
+    val colors = GoatTheme.colors
+    val clipboard = LocalClipboardManager.current
+    val body = MaterialTheme.typography.bodyLarge.copy(color = colors.foreground)
+    when (val block = part.block) {
+        is RichBlock.Heading -> {
+            val size = readerTextStyle(TextStyle(fontSize = HEADING_SIZES[(block.level - 1).coerceIn(HEADING_SIZES.indices)])).fontSize
+            UserMessageText(block.text, body.copy(fontSize = size, lineHeight = size * 1.32f, fontWeight = FontWeight.Bold), onOpenThreadLink)
+        }
+        is RichBlock.ListBlock -> RichListLayout(block, body, listDepth) { index, item ->
+            item.blocks.forEachIndexed { at, child ->
+                key(at) {
+                    val nested = UserMessageBlock(child, richBlocksToMarkdown(listOf(child)), drawnHere = true)
+                    UserMessageBlockView(nested, "$messageId:$index.$at", atStart = false, onCopyCode, onOpenThreadLink, foldDepth, listDepth + 1)
+                }
+            }
+        }
+        is RichBlock.Quote -> Box(
+            Modifier
+                .fillMaxWidth()
+                .drawBehind { drawRoundRect(colors.border, size = Size(3.dp.toPx(), size.height), cornerRadius = CornerRadius(2.dp.toPx())) }
+                .padding(start = 13.dp),
+        ) {
+            val quoted = remember(part.source) { QUOTE_MARK.replace(part.source, "") }
+            if (foldDepth < MAX_DETAILS_NESTING_DEPTH) {
+                val muted = remember(colors) { colors.copy(foreground = colors.foregroundMuted) }
+                CompositionLocalProvider(LocalGoatColors provides muted) {
+                    UserMessageMarkdown(quoted, messageId, onCopyCode, onOpenThreadLink, foldDepth + 1)
+                }
+            } else {
+                Text(quoted, style = body.copy(color = colors.foregroundMuted))
+            }
+        }
+        is RichBlock.Fence -> CodeBlockCard(
+            language = block.info.ifBlank { null },
+            code = block.code,
+            inCardContainer = true,
+            onCopy = {
+                clipboard.setText(AnnotatedString(block.code))
+                onCopyCode(block.code)
+            },
+        )
+        is RichBlock.Details -> if (foldDepth < MAX_DETAILS_NESTING_DEPTH) {
+            MarkdownDetailsFold(summary = block.summary, initiallyOpen = block.open) {
+                UserMessageMarkdown(block.body.trim('\r', '\n'), messageId, onCopyCode, onOpenThreadLink, foldDepth + 1)
+            }
+        } else {
+            Text(part.source, style = body)
+        }
+        is RichBlock.Paragraph -> UserMessageText(block.text, body, onOpenThreadLink, allowSlashCommand = atStart && foldDepth == 0)
+        is RichBlock.ArtifactTemplate -> UserMessageText(part.source, body, onOpenThreadLink)
+        is RichBlock.Rule, is RichBlock.Table, is RichBlock.MathDisplay ->
+            RichMarkdownDocument(part.source, visualScopeId = messageId, mathRenderingEnabled = block is RichBlock.MathDisplay)
+    }
+}
+
+/** The sizes [RichMarkdownDocument] gives its headings. */
+private val HEADING_SIZES = listOf(24.sp, 20.sp, 17.sp, 16.sp, 15.sp, 15.sp)
+
+@Composable
+private fun UserMessageText(
+    text: String,
+    style: TextStyle,
+    onOpenThreadLink: ((String) -> Unit)?,
+    modifier: Modifier = Modifier,
+    allowSlashCommand: Boolean = false,
+) {
+    val colors = GoatTheme.colors
+    val presentation = styleInlineMarkdownPresentation(
+        raw = text,
+        onOpenThreadLink = onOpenThreadLink,
+        highlightComposerTokens = true,
+        allowLeadingSlashCommand = allowSlashCommand,
+    )
+    val inlineContent = remember(presentation.threadChips, colors) { threadRefInlineContent(presentation.threadChips, colors) }
+    Text(text = presentation.annotated, inlineContent = inlineContent, style = style, modifier = modifier)
+}
+
 @Composable
 internal fun CodeBlockCard(
     language: String?,
@@ -199,7 +385,7 @@ internal fun CodeBlockCard(
     onCopy: () -> Unit,
 ) {
     val colors = GoatTheme.colors
-    val label = language ?: "code"
+    val label = language ?: stringResource(R.string.b23t_code)
     val innerContent: @Composable () -> Unit = {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
@@ -222,7 +408,7 @@ internal fun CodeBlockCard(
                     }
                 }
                 GoatChip(
-                    label = if (copied) "Copied" else "Copy",
+                    label = stringResource(if (copied) R.string.common_copied else R.string.action_copy),
                     leading = {
                         Icon(
                             imageVector = Icons.Outlined.ContentCopy,
@@ -335,7 +521,7 @@ internal fun threadRefInlineContent(
             ) {
                 Icon(
                     imageVector = Icons.Outlined.Forum,
-                    contentDescription = "Thread reference",
+                    contentDescription = stringResource(R.string.b23t_thread_reference),
                     tint = colors.foregroundMuted,
                     modifier = Modifier.size(12.dp),
                 )

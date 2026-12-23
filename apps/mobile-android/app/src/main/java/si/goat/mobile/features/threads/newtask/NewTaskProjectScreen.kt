@@ -68,7 +68,9 @@ fun NewTaskProjectScreen(
 ) {
     val navigator = LocalGoatNavigator.current
     val colors = GoatTheme.colors
-    val catalog by coreClient.newTaskCatalog.collectAsStateWithLifecycle()
+    val live by coreClient.newTaskCatalog.collectAsStateWithLifecycle()
+    val defaultMachine = rememberDefaultMachineView(route.defaultMachine, live, coreClient)
+    val catalog = defaultMachine.applyTo(live)
     val workspace by coreClient.workspace.collectAsStateWithLifecycle()
     var search by rememberSaveable { mutableStateOf("") }
     var alert by remember { mutableStateOf<NewTaskAlert?>(null) }
@@ -117,6 +119,10 @@ fun NewTaskProjectScreen(
         navigator.selectDetail(GoatRoute.Thread(GoatThreadTarget.Draft(chosenProjectDraft(route, store, project))))
     }
 
+    OpenSuggestedProject(route, defaultMachine, coreClient) {
+        // Not once the person left, picked something or is looking for another project.
+        if (navigator.topRoute == route && search.isBlank() && folderPromptEnvironment == null) selectProject(it)
+    }
     PromptLinkEffect(route, catalog, workspace.threads, PromptLinkTargets(coreClient, store, threadDrafts, navigator)) { alert = it }
 
     val addProjectLabel = stringResource(R.string.palette_add_project)
@@ -144,6 +150,20 @@ fun NewTaskProjectScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            if (defaultMachine is DefaultMachineView.Opening) {
+                item("default-machine") {
+                    Column(
+                        Modifier.fillMaxWidth().padding(32.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        CircularProgressIndicator(color = colors.foregroundMuted, modifier = Modifier.size(24.dp))
+                        Text("Opening ${defaultMachine.label}", style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
+                    }
+                }
+                return@LazyColumn
+            }
+            (defaultMachine as? DefaultMachineView.Notice)?.let { notice -> item("default-machine") { DefaultMachineNotice(notice) } }
             if (startTarget != null) {
                 item("start-locations") {
                     NewTaskGroupedCard {
@@ -265,7 +285,8 @@ private class PromptLinkTargets(
 
 /**
  * RN usePromptLinkResolver: once the machines have answered, a `goat2://new?prompt=...` link opens a draft with
- * the prompt, or the pull request's thread, or explains why it cannot. It runs once per link.
+ * the prompt, or the pull request's thread, or explains why it cannot. A link is used up by its answer: while no
+ * machine can be asked, or when this is cut short, it stays and is tried again.
  */
 @Composable
 private fun PromptLinkEffect(
@@ -273,16 +294,17 @@ private fun PromptLinkEffect(
     catalog: NewTaskCatalog,
     threads: List<si.goat.mobile.core.models.ThreadSummary>,
     targets: PromptLinkTargets,
-    onAlert: (NewTaskAlert) -> Unit,
+    onAlert: (NewTaskAlert?) -> Unit,
 ) {
     val linkParams = promptLinkParams(route.params.values) ?: return
     var handled by rememberSaveable(linkParams) { mutableStateOf(false) }
     val waiting = promptLinkWaitsForMachines(catalog)
+    val reachable = catalog.hasReadyEnvironment
     val scope = rememberCoroutineScope()
     val navigator = targets.navigator
-    LaunchedEffect(linkParams, waiting, handled) {
+    val noMachine = NewTaskAlert(stringResource(R.string.b23_link_no_machine_title), stringResource(R.string.b23_link_no_machine_detail))
+    LaunchedEffect(linkParams, waiting, reachable, handled) {
         if (handled || waiting) return@LaunchedEffect
-        handled = true
         suspend fun open(resolution: PromptLinkResolution.OpenDraft) {
             when (val plan = planPullRequestLink(targets.coreClient, catalog, resolution)) {
                 is PullRequestLinkPlan.OpenThread -> openLinkedThread(plan, targets, onAlert)
@@ -294,14 +316,18 @@ private fun PromptLinkEffect(
                 }
             }
         }
-        when (val resolution = resolvePromptLink(linkParams, catalog, threads)) {
+        val resolution = resolvePromptLink(linkParams, catalog, threads)
+        // Nobody could say whether the repository exists.
+        if (!reachable && (resolution is PromptLinkResolution.MissingRepository || resolution is PromptLinkResolution.NoProjectUnavailable)) {
+            return@LaunchedEffect onAlert(noMachine)
+        }
+        onAlert(null)
+        when (resolution) {
             is PromptLinkResolution.Refused -> onAlert(NewTaskAlert("Could not open link", resolution.message))
             is PromptLinkResolution.OpenCachedThread ->
                 openLinkedThread(PullRequestLinkPlan.OpenThread(resolution.thread, resolution.prompt), targets, onAlert)
             is PromptLinkResolution.OpenDraft -> open(resolution)
-            PromptLinkResolution.NoProjectUnavailable -> onAlert(
-                NewTaskAlert("Could not start without a project", "No connected environment offers threads without a project."),
-            )
+            PromptLinkResolution.NoProjectUnavailable -> onAlert(noMachine)
             is PromptLinkResolution.MissingRepository -> {
                 val request = resolution.request
                 val withoutProject = (noProjectPromptDraft(catalog, threads, request) as? PromptLinkResolution.OpenDraft)
@@ -337,6 +363,7 @@ private fun PromptLinkEffect(
                 )
             }
         }
+        handled = true
     }
 }
 

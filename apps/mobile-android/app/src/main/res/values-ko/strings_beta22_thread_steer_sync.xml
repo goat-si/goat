@@ -7,7 +7,7 @@
     <string name="b22t_working">진행 중…</string>
     <string name="b22t_steer_refused">지금 끼어들 수 없습니다: %1$s</string>
     <string name="b22t_cut_off_by_steer">끼어들기로 중단됨</string>
-    <string name="b22t_unconfirmed">컴퓨터가 메시지를 확인하기 전에 연결이 끊겼습니다.</string>
+    <string name="b22t_unconfirmed">컴퓨터에서 메시지를 확인하기 전에 연결이 끊겼습니다.</string>
     <string name="b22t_unconfirmed_checking">도착했는지 확인하는 중…</string>
     <string name="b22t_unconfirmed_not_found">이 메시지가 스레드에 없습니다. 다시 보내거나 버리세요.</string>
     <string name="b22t_unconfirmed_check_failed">확인하려 했지만 컴퓨터에 연결할 수 없습니다.</string>

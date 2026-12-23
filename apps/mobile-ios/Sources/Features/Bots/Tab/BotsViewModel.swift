@@ -5,6 +5,7 @@ import Observation
 /// so cold launch (`0/21` connecting) and offline states immediately display the last known bot roster
 /// instead of a blank screen above the offline strip.
 public final class BotRosterDiskCache: @unchecked Sendable {
+    public static let shared = BotRosterDiskCache()
     public static let storageKey = "goat.bots-roster-cache.v1"
     public static let ttlSeconds: TimeInterval = 7 * 24 * 60 * 60
     public static let maxScopes = 32
@@ -79,6 +80,28 @@ public final class BotRosterDiskCache: @unchecked Sendable {
         }
     }
 
+    /// Forgets the saved names, roles and faces of one computer's bots, for a computer that was revoked or removed.
+    /// Other computers keep theirs. A roster saved after this call counts as new.
+    public func removeMachine(_ environmentID: String) {
+        guard !environmentID.isEmpty else { return }
+        dropBots(of: environmentID)
+        // A save that was already on its way finishes first and is cleaned too.
+        ioQueue.async { [self] in dropBots(of: environmentID) }
+    }
+
+    private func dropBots(of environmentID: String) {
+        lock.withLock {
+            ensureLoadedLocked()
+            let kept = (scopesByKey ?? [:]).compactMapValues { scope -> CachedScopeEnvelope? in
+                let bots = scope.bots.filter { $0.machineID != environmentID }
+                return bots.isEmpty ? nil : CachedScopeEnvelope(savedAt: scope.savedAt, bots: bots)
+            }
+            scopesByKey = kept
+            // Written every time: an older save may have reached the disk after the memory was already clean.
+            if let encoded = try? JSONEncoder().encode(kept) { defaults.set(encoded, forKey: Self.storageKey) }
+        }
+    }
+
     /// Awaits completion of all queued off-MainActor cache writes (deterministic test hook).
     internal func waitForPendingIO() async {
         await withCheckedContinuation { continuation in
@@ -88,7 +111,32 @@ public final class BotRosterDiskCache: @unchecked Sendable {
         }
     }
 
+    /// The faces of every saved roster, off the main thread. Faces do not expire with the roster they came with.
+    func loadKnownFaces() async -> [String: BotFaceDescriptor] {
+        await withCheckedContinuation { continuation in
+            ioQueue.async { [self] in
+                continuation.resume(returning: lock.withLock {
+                    ensureLoadedLocked()
+                    return knownFacesLocked()
+                })
+            }
+        }
+    }
+
+    private func knownFacesLocked() -> [String: BotFaceDescriptor] {
+        var faces: [String: BotFaceDescriptor] = [:]
+        for scope in (scopesByKey ?? [:]).values.sorted(by: { $0.savedAt < $1.savedAt }) {
+            for bot in scope.bots { if let face = bot.face { faces[BotKnownFaces.key(bot.machineID, bot.id)] = face } }
+        }
+        return faces
+    }
+
     private func persistToDefaults(bots: [BotRosterItem], normalizedKey: String, now: Date) {
+        // A roster restored at launch has no faces. It must not wipe the ones saved with the last live roster.
+        let known: [String: BotFaceDescriptor] = bots.allSatisfy { $0.face != nil } ? [:] : lock.withLock {
+            ensureLoadedLocked()
+            return knownFacesLocked()
+        }
         let dtos = bots.map { bot in
             CachedBotDTO(
                 id: bot.id,
@@ -97,7 +145,7 @@ public final class BotRosterDiskCache: @unchecked Sendable {
                 machineID: bot.machineID,
                 activeThreadID: bot.activeThreadID,
                 isOwnedAgent: bot.isOwnedAgent,
-                face: bot.face
+                face: bot.face ?? known[BotKnownFaces.key(bot.machineID, bot.id)]
             )
         }
         let encoded: Data? = lock.withLock {
@@ -238,24 +286,39 @@ public final class BotsViewModel {
     @ObservationIgnored private var cachedOfflineFallback: (scopeKey: String, machineIDs: [String], bots: [BotRosterItem])?
     @ObservationIgnored private var offlinePreloadKey: (scopeKey: String, machineIDs: [String])?
     @ObservationIgnored private var offlinePreloadGeneration: UInt64 = 0
+    /// Computers removed since the last preload began. What it reads may be from before.
+    @ObservationIgnored private var forgottenDuringPreload: Set<String> = []
     @ObservationIgnored private var lastPersistedSignature: (scopeKey: String, bots: [BotRosterItem])?
     @ObservationIgnored internal var perfProjectionComputeCount: Int = 0
 
     public init(
         pinStore: any BotPinStore = UserDefaultsBotPinStore(),
         hiddenStore: any BotHiddenStore = UserDefaultsBotHiddenStore(),
-        rosterCache: BotRosterDiskCache = BotRosterDiskCache(),
+        rosterCache: BotRosterDiskCache = .shared,
         computerID: String = ""
     ) {
         self.pinStore = pinStore
         self.hiddenStore = hiddenStore
         self.rosterCache = rosterCache
         self.computerID = computerID
+        BotKnownFaces.shared.watch(self)
+    }
+
+    /// Lets go of the bots of a computer that was removed or that removed this phone. The saved rosters are clean already.
+    func forgetMachine(_ environmentID: String) {
+        forgottenDuringPreload.insert(environmentID)
+        // The same roster has to be saved again when the computer comes back.
+        lastPersistedSignature = nil
+        cachedOfflineFallback = nil
+        cachedProjection = nil
+        let kept = preloadedOfflineBots.filter { $0.machineID != environmentID }
+        if kept.count != preloadedOfflineBots.count { preloadedOfflineBots = kept }
     }
 
     /// Persists the last non-empty live bot roster for offline/cold-start hydration.
     public func recordLiveRoster(_ bots: [BotRosterItem], now: Date = Date()) {
         guard !bots.isEmpty else { return }
+        BotKnownFaces.shared.record(bots)
         let scope = computerID
         if let lastPersistedSignature,
            lastPersistedSignature.scopeKey == scope,
@@ -271,6 +334,7 @@ public final class BotsViewModel {
     /// Persists the live bot roster (JSON + UserDefaults + Rust FFI) strictly off MainActor (`P1-6`).
     public func recordLiveRosterAsync(_ bots: [BotRosterItem], now: Date = Date()) {
         guard !bots.isEmpty else { return }
+        BotKnownFaces.shared.record(bots)
         let scope = computerID
         if let lastPersistedSignature,
            lastPersistedSignature.scopeKey == scope,
@@ -312,8 +376,10 @@ public final class BotsViewModel {
         }
         offlinePreloadGeneration &+= 1
         let gen = offlinePreloadGeneration
-        let loaded = await rosterCache.loadOfflineBotsAsync(scopeKey: scope, machines: machines, now: now)
+        forgottenDuringPreload = []
+        let read = await rosterCache.loadOfflineBotsAsync(scopeKey: scope, machines: machines, now: now)
         guard !Task.isCancelled, gen == offlinePreloadGeneration, computerID == scope else { return }
+        let loaded = read.filter { !forgottenDuringPreload.contains($0.machineID) }
         offlinePreloadKey = (scopeKey: scope, machineIDs: machineIDs)
         cachedOfflineFallback = (scopeKey: scope, machineIDs: machineIDs, bots: loaded)
         if preloadedOfflineBots != loaded {

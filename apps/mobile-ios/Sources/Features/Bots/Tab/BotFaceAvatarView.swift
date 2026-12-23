@@ -430,6 +430,9 @@ public struct BotFaceAvatarView: View {
     public let loadAvatar: BotAvatarImageLoader?
     /// Lets a drawn face blink and look around. Pictures and emoji hold still, and so does a face without this.
     var motion: BotFaceMotionRequest?
+    var knownFaces = BotKnownFaces.shared
+    var photoFailures = BotPhotoFailures.shared
+    @Environment(\.botFacesComeFromComputers) private var facesComeFromComputers
 
     @State private var loadedImage: GoatCachedImage?
     @State private var loadedKey: String?
@@ -456,8 +459,11 @@ public struct BotFaceAvatarView: View {
         self.loadAvatar = loadAvatar
     }
 
-    private var resolved: BotFaceResolvedPresentation {
-        BotFaceResolvedPresentation.resolve(face: face, botID: botID, isMain: isMain)
+    /// Nil while this phone does not know the face yet.
+    private var resolved: BotFaceResolvedPresentation? {
+        let face = face ?? knownFaces.face(machineID: machineID, botID: botID)
+        if face == nil, facesComeFromComputers, machineID?.isEmpty == false { return nil }
+        return BotFaceResolvedPresentation.resolve(face: face, botID: botID, isMain: isMain)
     }
 
     private var resolvedEyeColor: Color {
@@ -465,11 +471,21 @@ public struct BotFaceAvatarView: View {
     }
 
     public var body: some View {
+        presentation
+            .task(id: face == nil) { if face == nil { await knownFaces.load() } }
+    }
+
+    @ViewBuilder
+    private var presentation: some View {
         switch resolved {
-        case .image(let path, let crop, let fallback):
+        case nil:
+            BotFacePlaceholder(size: size)
+
+        case .image(let path, let crop, let fallback)?:
             let env = machineID ?? ""
             let maxPixelDimension = max(64, Int(ceil(size * 3)))
-            let imageCacheKey = "bot-avatar|\(env)|\(path)|\(maxPixelDimension)"
+            let imageCacheKey = BotPhotoSource.cacheKey(environmentID: env, path: path, maxPixelDimension: maxPixelDimension)
+            let canLoad = loadAvatar != nil && (!env.isEmpty || path.hasPrefix("file://") || path.hasPrefix("data:image/"))
             let taskID = "\(imageCacheKey)#\(retryNonce)"
             let cached = (loadedKey == imageCacheKey ? loadedImage : nil)
                 ?? GoatImageCache.shared.cachedImage(forKey: imageCacheKey)
@@ -482,6 +498,8 @@ public struct BotFaceAvatarView: View {
                         .scaledToFill()
                         .frame(width: size, height: size)
                         .clipShape(shape)
+                } else if canLoad, !photoFailures.isOverdue(imageCacheKey) {
+                    BotFacePlaceholder(size: size)
                 } else {
                     fallbackView(fallback)
                 }
@@ -493,11 +511,7 @@ public struct BotFaceAvatarView: View {
                     isLoadingImage = false
                     return
                 }
-                guard loadedKey != imageCacheKey,
-                      let loadAvatar,
-                      !env.isEmpty || path.hasPrefix("file://") || path.hasPrefix("data:image/") else {
-                    return
-                }
+                guard loadedKey != imageCacheKey, canLoad, let loadAvatar else { return }
                 isLoadingImage = true
                 defer { isLoadingImage = false }
                 let delays: [UInt64] = [0, 600_000_000]
@@ -506,18 +520,13 @@ public struct BotFaceAvatarView: View {
                         try? await Task.sleep(nanoseconds: delay)
                     }
                     guard !Task.isCancelled else { return }
-                    guard let data = await BotAvatarImageCache.shared.load(
+                    if let decoded = await BotPhotoSource.load(
                         environmentID: env,
                         path: path,
-                        fetcher: loadAvatar
-                    ), !Task.isCancelled else {
-                        continue
-                    }
-                    if let decoded = await GoatImageCache.shared.decode(
-                        data: data,
-                        key: imageCacheKey,
-                        maxPixelDimension: maxPixelDimension
+                        maxPixelDimension: maxPixelDimension,
+                        loader: loadAvatar
                     ), !Task.isCancelled {
+                        photoFailures.noteLoaded(imageCacheKey)
                         trailingRetryTask?.cancel()
                         trailingRetryTask = nil
                         loadedKey = imageCacheKey
@@ -527,6 +536,7 @@ public struct BotFaceAvatarView: View {
                 }
                 if !Task.isCancelled {
                     retryGovernor.markLoadFailed(for: imageCacheKey)
+                    photoFailures.noteFailure(imageCacheKey)
                 }
             }
             .onReceive(
@@ -573,13 +583,13 @@ public struct BotFaceAvatarView: View {
                 trailingRetryTask = nil
             }
 
-        case .goatMark:
+        case .goatMark?:
             drawn(.goat(ink: palette.icon.color))
 
-        case .preset(let preset, let colorHex):
+        case .preset(let preset, let colorHex)?:
             drawn(.preset(preset, colorHex: colorHex))
 
-        case .emoji(let text, let colorHex):
+        case .emoji(let text, let colorHex)?:
             emojiView(text: text, colorHex: colorHex)
         }
     }

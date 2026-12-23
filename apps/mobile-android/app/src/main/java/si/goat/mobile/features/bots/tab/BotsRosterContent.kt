@@ -33,11 +33,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import si.goat.mobile.features.bots.BotRosterEntry
 import si.goat.mobile.features.bots.RosterSections
 import si.goat.mobile.features.bots.GoatBotRosterClient
-import si.goat.mobile.designsystem.components.GoatRosterRow
 import si.goat.mobile.designsystem.components.GoatRosterPin
 import si.goat.mobile.designsystem.components.GoatRosterSectionHeader
 import si.goat.mobile.designsystem.theme.GoatTheme
@@ -161,15 +159,19 @@ internal fun LazyListScope.botsRosterItems(
                             bot.name,
                             Modifier.padding(top = 10.dp),
                             color = colors.foreground,
-                            fontSize = 14.sp,
+                            fontSize = rosterTextSize(14),
                             fontWeight = if (bot.unread) FontWeight.SemiBold else FontWeight.Medium,
-                            maxLines = 1,
+                            maxLines = rosterTextLines(),
                             overflow = TextOverflow.Ellipsis,
                             textAlign = TextAlign.Center,
                         )
-                        if (allCount == 1) Text(status.subtitle, fontSize = 13.sp, color = colors.foregroundMuted, maxLines = 1)
-                        else if (bot.unread && !status.needsYou && !status.working) {
-                            Text("Unread", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = colors.foregroundMuted, maxLines = 1)
+                        if (allCount == 1) {
+                            Text(
+                                status.subtitle, fontSize = rosterTextSize(13), color = colors.foregroundMuted,
+                                maxLines = rosterTextLines(), overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
+                            )
+                        } else if (bot.unread && !status.needsYou && !status.working) {
+                            Text("Unread", fontSize = rosterTextSize(12), fontWeight = FontWeight.SemiBold, color = colors.foregroundMuted, maxLines = 1)
                         }
                     }
                     if (!bot.isMain) GoatRosterPin(unpinLabel, stringResource(R.string.bot_roster_unpin), enabled) { onUnpin(bot) }
@@ -194,7 +196,7 @@ internal fun LazyListScope.botsRosterItems(
             val pinLabel = stringResource(R.string.bot_roster_pin_name, bot.name)
             val openLabel = stringResource(R.string.bot_roster_open_name_status, bot.name, displaySubtitle)
             Box(itemSemantics) {
-                GoatRosterRow(
+                BotRosterRow(
                     name = bot.name,
                     subtitle = displaySubtitle,
                     openLabel = openLabel,
@@ -252,7 +254,7 @@ internal fun LazyListScope.botsRosterItems(
                 Text(
                     text = label,
                     color = colors.foregroundMuted,
-                    fontSize = 14.sp,
+                    fontSize = rosterTextSize(14),
                     fontWeight = FontWeight.Medium,
                 )
             }
@@ -266,7 +268,7 @@ internal fun LazyListScope.botsRosterItems(
                 val status = localizedBotStatus(bot, computer, nowMs)
                 val openLabel = stringResource(R.string.bot_roster_open_name_status, bot.name, status.subtitle)
                 Box(itemSemantics) {
-                    GoatRosterRow(
+                    BotRosterRow(
                         name = bot.name,
                         subtitle = status.subtitle,
                         openLabel = openLabel,
@@ -276,7 +278,6 @@ internal fun LazyListScope.botsRosterItems(
                         canOpen = canOpenEntry(bot),
                         avatar = { BotRosterAvatar(bot, 34.dp, status.needsYou, status.working, imageClient, environmentId) },
                         onOpen = { onOpen(bot) },
-                        trailing = {},
                     )
                 }
             }

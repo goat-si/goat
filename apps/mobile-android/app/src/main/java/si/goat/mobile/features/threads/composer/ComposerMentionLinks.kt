@@ -17,7 +17,7 @@ internal data class ComposerMentionLink(val start: Int, val end: Int, val label:
  */
 internal object ComposerMentionLinks {
     private const val TARGET =
-        """(?:(?:goat-context|t3-context)://v1/[^\s)]{1,200}|goat-thread://v1/[^\s)]{1,400}|capability:(?:browser|computer-use|phone)|(?:app|thread):[^)\s]{1,2048})"""
+        """(?:(?:goat-context|t3-context)://v1/[^\s)]{1,200}|(?:goat|t3)-thread://v1/[^\s)]{1,400}|capability:(?:browser|computer-use|phone)|(?:app|thread):[^)\s]{1,2048})"""
     private val LINK = Regex("""(?<!!)\[([^\[\]\n]{1,512})\]\(($TARGET)\)""")
     private val TARGET_ONLY = Regex(TARGET)
     private val CAPABILITY_TARGET = Regex("""(?:capability:|(?:goat-context|t3-context)://v1/(?:capability|phone-capability)/).+""")
@@ -43,7 +43,7 @@ internal object ComposerMentionLinks {
 
     /** [text] with mentions as their labels, for copying. A thread link stays: it still opens the thread where it is pasted. */
     fun plain(text: String): String {
-        val links = find(text).filterNot { it.target.startsWith("goat-thread://") }
+        val links = find(text).filterNot { it.target.startsWith("goat-thread://") || it.target.startsWith("t3-thread://") }
         if (links.isEmpty()) return text
         return buildString {
             var cursor = 0

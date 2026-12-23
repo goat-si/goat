@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b24m_model_signed_out">컴퓨터에서 %1$s에 로그인하세요</string>
+    <string name="b24m_model_not_installed">컴퓨터에 %1$s이(가) 설치되어 있지 않습니다</string>
+    <string name="b24m_approval_needs_tap">카드를 눌러 답하세요.</string>
+    <string name="b24m_approval_changed">승인 요청이 바뀌었습니다. 카드를 눌러 확인하세요.</string>
+    <string name="b24m_open_parent">상위 스레드 열기</string>
+    <string name="b24m_read_aloud">소리 내어 읽기</string>
+    <string name="b24m_read_aloud_stop">읽기 중지</string>
+    <string name="b24m_read_aloud_failed">이 응답을 소리 내어 읽지 못했습니다</string>
+    <string name="b24m_read_aloud_code">코드 블록을 생략했습니다.</string>
+</resources>

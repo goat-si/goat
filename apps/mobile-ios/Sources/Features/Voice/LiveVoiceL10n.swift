@@ -3,11 +3,22 @@ import SwiftUI
 /// Korean for the live call, looked up by its English words (the React Native app's own translations where it has them).
 /// The call's states keep speaking English and the views translate what they draw.
 struct LiveVoiceL10n {
+    private let locale: Locale
     private let isKorean: Bool
 
-    init(_ locale: Locale) { isKorean = GoatL10n.isKoreanLocale(GoatL10n.effectiveTypographyLocale(environmentLocale: locale)) }
+    init(_ locale: Locale) {
+        self.locale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+        isKorean = GoatL10n.isKoreanLocale(self.locale)
+    }
 
-    func callAsFunction(_ english: String) -> String { isKorean ? Self.words[english] ?? english : english }
+    func callAsFunction(_ english: String) -> String {
+        if english == LiveVoiceErrorCause.connectionUnsupported.userMessage { return BotL10n.callNeedsOtherProvider(locale) }
+        if english == Self.cannotCallYet { return BotL10n.cannotCallYet(locale) }
+        return isKorean ? Self.words[english] ?? english : english
+    }
+
+    /// Stands in for "Call interrupted" when a call could not start at all.
+    static let cannotCallYet = BotL10n.cannotCallYet(Locale(identifier: "en"))
 
     func callEnded(after elapsed: String) -> String { isKorean ? "통화 종료 · \(elapsed)" : "Call ended · \(elapsed)" }
     func replyAbout(_ subject: String) -> String { isKorean ? "‘\(subject)’에 답장 입력" : "Type a reply about \(subject)" }

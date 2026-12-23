@@ -83,7 +83,7 @@ class NotesOutboxWorker(
 
     private suspend fun flushOnce(worker: CoroutineScope, environmentId: String, generation: Int) {
         val access = coreClient.loadNotesEnvironmentAccess(environmentId)
-        if ((access as? CoreValueResult.Success)?.value?.let { it.canWrite && it.connected } != true) return
+        if ((access as? CoreValueResult.Success)?.value?.let { it.canWrite && it.connected && it.isServed } != true) return
         // Cancelling a write that already reached the hub would send it again on the old revision and report a
         // conflict with the phone's own text, so a started write finishes and only the next one is held back.
         withContext(NonCancellable) {

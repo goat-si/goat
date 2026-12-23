@@ -451,7 +451,7 @@ class WaveWireAndroid4Test {
         assertEquals("세부", details.summary)
         assertTrue(details.open)
         val list = details.children.single() as RichBlock.ListBlock
-        assertEquals(listOf("[x] 완료"), list.items)
+        assertEquals(listOf("[x] 완료"), list.items.map { it.toMarkdown() })
 
         val table = blocks[4] as RichBlock.Table
         assertEquals(listOf(TableColumnAlignment.START, TableColumnAlignment.END), table.alignments)
@@ -825,7 +825,7 @@ class WaveWireAndroid4Test {
         assertTrue("BlockQuote must preserve nested CodeBlock", quote.text.contains("val x = 1"))
 
         val list = blocks[2] as RichBlock.ListBlock
-        val item = list.items.single()
+        val item = list.items.single().toMarkdown()
         assertTrue("Task item must not duplicate [x] prefix: $item", item.startsWith("[x] **buy** milk\nmore"))
         assertFalse("Task item must not duplicate [x] prefix: $item", item.startsWith("[x] [x]"))
         assertTrue("Task item must preserve nested CodeBlock", item.contains("```sh\nls\n```"))

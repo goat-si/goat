@@ -49,6 +49,7 @@ enum LiveGoatCoreClientFeedProjection {
         let requestLookup = buildRequestLookup(from: rawEntries)
         let finishedRunIDs = collectFinishedRunIDs(from: rawEntries)
         let checkpointsByRunID = collectCheckpointsByRunID(from: rawEntries)
+        let runFacts = runFacts(lines: rawEntries, ownLines: Array(rawEntries.dropFirst(inheritedEntries.count)))
 
         var entries: [ThreadFeedSourceEntry] = []
         entries.reserveCapacity(rawEntries.count)
@@ -88,6 +89,10 @@ enum LiveGoatCoreClientFeedProjection {
                 case "failed": latestRunStatus = .failed
                 case "interrupted", "cancelled": latestRunStatus = .interrupted
                 default: latestRunStatus = .completed
+                }
+                if let end = runEndActivity(entry, runID: finishedID ?? activeRunID, date: activityDate, facts: runFacts),
+                   seenEntryIDs.insert(end.id).inserted {
+                    entries.append(.activity(end))
                 }
                 if finishedID == nil || activeRunID == nil || activeRunID == finishedID {
                     activeRunID = nil
@@ -202,6 +207,7 @@ enum LiveGoatCoreClientFeedProjection {
                     contextRecordsByInputID: contextRecordsByInputID,
                     messagesByID: messagesByID,
                     requestLookup: requestLookup,
+                    currentPreparationID: index < inheritedEntries.count ? nil : runFacts.currentPreparationID,
                     seenEntryIDs: &seenEntryIDs,
                     entries: &entries
                 )
@@ -606,7 +612,9 @@ extension LiveThreadRuntimeStore {
             }
             return
         }
-        guard Self.runningToolTypes.contains(((item["type"] as? String) ?? "").lowercased()),
+        let type = ((item["type"] as? String) ?? "").lowercased()
+        // The host tells about a provider retry as a running error item, and about its end as a line of the log.
+        guard Self.runningToolTypes.contains(type) || (type == "error" && item["retry"] is [String: Any]),
               known?.completedSeq == nil || known?.runID != runID else { return }
         runningToolOrder &+= 1
         runningToolsByEnvThread[threadKey, default: [:]][itemID] = LiveRunningToolItem(

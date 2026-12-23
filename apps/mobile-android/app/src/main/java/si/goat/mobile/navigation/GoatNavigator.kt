@@ -1,6 +1,9 @@
 package si.goat.mobile.navigation
 
 import android.util.Log
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import si.goat.mobile.BuildConfig
 
@@ -179,6 +182,33 @@ class GoatNavigator(
 
     fun popToWorkspace() {
         state.setStack(emptyList())
+    }
+
+    /** The id this phone knows a machine by, or null while it knows no such machine. */
+    var machineOf: (String) -> String? = { it }
+
+    /** The page a link opened for a machine this phone does not know yet, and the link. */
+    private var linked: Triple<Long, GoatRoute, String>? by mutableStateOf(null)
+
+    /** Whether [followMachineIds] still has something to do. */
+    val awaitsMachine: Boolean get() = linked != null
+
+    internal fun rememberLink(url: String, route: GoatRoute?) {
+        val top = stack.lastOrNull()
+        var unknown = false
+        urlWithMachines(url) { id -> machineOf(id).also { if (it == null) unknown = true } }
+        linked = if (unknown && top != null && route != null && top.route == route) Triple(top.key, route, url) else null
+    }
+
+    /** Moves the page a link opened to the machine its id turned out to be. A page the person changed since stays. */
+    fun followMachineIds() {
+        val (key, route, url) = linked ?: return
+        if (stack.none { it.key == key && it.route == route }) { linked = null; return }
+        val known = urlWithMachines(url, machineOf)
+        if (known == url) return
+        linked = null
+        val moved = GoatDeepLink.parseAppLink(known)?.singleRoute()?.takeIf(::canDraw) ?: return
+        state.setStack(stack.map { if (it.key == key) it.copy(route = moved) else it })
     }
 
     // Helpers

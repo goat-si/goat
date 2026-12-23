@@ -10,7 +10,7 @@ mod dispatch_rest;
 /// unfocused/background presence heartbeats never extend the TTL.
 fn refreshes_keep_awake_lease(frame: &ClientFrame) -> bool {
     match frame {
-        ClientFrame::Pong { .. } => false,
+        ClientFrame::Pong { .. } | ClientFrame::ClientPing { .. } => false,
         ClientFrame::SetClientPresence {
             focused, visible, ..
         } => *focused && *visible,
@@ -81,7 +81,8 @@ pub(super) async fn connection(
     let mut transport = super::transport_negotiation::ConnTransport::new_with(
         app.options.schema_binary,
         app.options.client_ws_zstd,
-    );
+    )
+    .with_adaptive_window(app.options.terminal_adaptive_window);
     let mut subs: HashMap<String, Sub> = HashMap::new();
     // The notification_dismissed forwarder, started by this connection's first set_client_presence.
     let mut dismiss_forwarder: Option<Sub> = None;
@@ -100,9 +101,10 @@ pub(super) async fn connection(
     let providers_subs: ProvidersFlush = Arc::default();
     let mut last_seen = Instant::now();
     // Terminal output has its own bounded queue: a slow client makes terminal streams wait and catch
-    // up from their buffers, never grows this process (lane P3-T).
+    // up from their buffers, never grows this process (lane P3-T), and a busy terminal does not hold
+    // up typing in another ([crate::terminal::ws::outbox]).
     let (terminal_tx, mut terminal_rx) =
-        mpsc::channel::<TaggedTerminal>(crate::terminal::ws::TERMINAL_FRAMES);
+        crate::terminal::ws::outbox::outbox(crate::terminal::ws::outbox::Limits::default());
     let mut terminal_conn = crate::terminal::ws::Conn::new(terminal_tx);
     // Changes tab reads in flight on this connection (lane P3-D): at most VCS_READS_IN_FLIGHT, and
     // each answer waits for the client to read the queue down before it is queued.
@@ -278,6 +280,7 @@ pub(super) async fn connection(
         app.options.ping_interval,
     );
     loop {
+        terminal_rx.set_chunk(transport.vt_chunk());
         // Tests only ([WriterPause]): every writer arm holds its frames.
         let held = app.pause.as_ref().is_some_and(|p| p.held());
         // A lowering that landed while this task was busy is applied before anything else is
@@ -347,6 +350,14 @@ pub(super) async fn connection(
                             }
                             continue;
                         } };
+                        // Answered at once, ahead of queued frames: it measures the link, not the queue. It is no
+                        // activity of the person, so it never extends the keep-awake lease below.
+                        if let ClientFrame::ClientPing { id, client_ts_ms } = frame {
+                            let pong = HostFrame::ClientPong { id, client_ts_ms, host_ts_ms: u64::try_from(goat2_host_ports::thread_rules::now_ms()).unwrap_or(0) };
+                            let Ok(text) = serde_json::to_string(&pong) else { continue };
+                            if sink.send(Message::Text(text.into())).await.is_err() { break; }
+                            continue;
+                        }
                         let send_trace = match &frame {
                             ClientFrame::SendInput { client_request_id, .. } => {
                                 let trace = crate::send_trace::SendTrace::new(client_request_id.clone());
@@ -782,7 +793,7 @@ pub(super) async fn connection(
             // An ended subscription's terminal output or workspace frame is not written ([Sub]).
             // With a binary grant terminal output is S2: taken only while the credit window has room,
             // so a client that stops acknowledging makes the terminal streams wait (P9-1).
-            Some((frame, live)) = terminal_rx.recv(), if !held && transport.vt_ready() => {
+            Some((frame, live)) = terminal_rx.recv(transport.vt_chunk()), if !held && transport.vt_ready() => {
                 if !retired(&live) {
                     let msg = match frame {
                         TerminalOutFrame::Output {
@@ -790,6 +801,7 @@ pub(super) async fn connection(
                             terminal_id,
                             epoch,
                             position,
+                            seq,
                             gap,
                             reset,
                             data,
@@ -799,6 +811,7 @@ pub(super) async fn connection(
                                 &terminal_id,
                                 epoch,
                                 position,
+                                transport.terminal_seq().then_some(seq),
                                 gap,
                                 reset,
                                 &data,
@@ -823,7 +836,14 @@ pub(super) async fn connection(
                                 }
                             }
                         }
-                        other => transport.outbound_vt(within_frame_cap(other.into_json_value().to_string())),
+                        other => {
+                            let (text, rest) = transport.fit_vt(other);
+                            // The rest waits for credit like any other frame.
+                            if let Some(rest) = rest {
+                                terminal_rx.put_back((rest, live.clone()));
+                            }
+                            transport.outbound_vt(within_frame_cap(text))
+                        }
                     };
                     if sink.send(msg).await.is_err() {
                         break;

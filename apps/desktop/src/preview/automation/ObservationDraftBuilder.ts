@@ -22,10 +22,11 @@
 // - Budget: at most maxDraftElements elements are emitted; the rest is counted as cap.
 import { maskPasswordBullets } from "@goat2/browser-core";
 import type { FieldAttributes } from "@goat2/secret-redaction";
-import { isSensitiveOopifOrigin, type FieldState, type ObservationDraft, type ObservedElement, type ObservedFrame, type Rect } from "./Observation.ts";
+import { isSensitiveOopifOrigin, type FieldState, type ObservationDraft, type ObservedElement, type ObservedFrame, type Rect, type ScrollOffset } from "./Observation.ts";
 import { collectElementStates, computeOccludedNodes } from "./ObservationElementMeta.ts";
+import { finiteOr0 } from "./snapshotGeometry.ts";
 
-/** The parts of DOMSnapshot.captureSnapshot this step reads (Chromium protocol shapes). */
+/** The parts of DOMSnapshot.captureSnapshot this step reads (Chromium protocol shapes; boxes in CSS pixels, snapshotGeometry.ts). */
 export interface DomSnapshot {
   readonly documents: ReadonlyArray<{
     readonly documentURL: number;
@@ -68,6 +69,10 @@ export const SNAPSHOT_STYLES = [
   "opacity",
   "position",
   "background-color",
+  "border-left-width",
+  "border-top-width",
+  "padding-left",
+  "padding-top",
 ] as const;
 
 /** Elements the builder emits at most (finalize keeps far fewer); the rest is counted as cap. */
@@ -148,7 +153,12 @@ const isInheritedOriginUrl = (url: string): boolean => {
 };
 
 const isPdfMimeType = (raw: string | undefined): boolean =>
-  typeof raw === "string" && /^application\/(?:pdf|x-google-chrome-pdf)(?:\s*;|$)/i.test(raw.trim());
+  typeof raw === "string" && /^application\/(?:(?:x-)?pdf|x-google-chrome-pdf)(?:\s*;|$)/i.test(raw.trim());
+
+/** Elements Chromium's PDF viewer is hosted in; it puts them in a closed shadow root of the document it creates. */
+const PDF_HOST_TAGS: ReadonlySet<string> = new Set(["EMBED", "OBJECT", "IFRAME"]);
+
+const px = (value: string): number => finiteOr0(Number.parseFloat(value));
 
 const CHROMIUM_PDF_VIEWER_EXTENSION_PREFIX = "chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/";
 
@@ -282,7 +292,8 @@ export function buildObservationDraft(input: {
     else elements.push(element);
   };
 
-  const walkDocument = (documentIndex: number): void => {
+  /** shift: from this document's own coordinates (the snapshot's) to the root document's. */
+  const walkDocument = (documentIndex: number, shift: ScrollOffset): void => {
     const doc = snapshot.documents[documentIndex];
     if (!doc) return;
     const frameId = str(doc.frameId);
@@ -332,7 +343,9 @@ export function buildObservationDraft(input: {
     const boundsOf = (node: number): Rect | undefined => {
       const at = layoutOf.get(node);
       const box = at === undefined ? undefined : doc.layout.bounds[at];
-      return box && box.length >= 4 ? { x: box[0] as number, y: box[1] as number, width: box[2] as number, height: box[3] as number } : undefined;
+      return box && box.length >= 4
+        ? { x: (box[0] as number) + shift.x, y: (box[1] as number) + shift.y, width: box[2] as number, height: box[3] as number }
+        : undefined;
     };
     const styleOf = (node: number, name: (typeof SNAPSHOT_STYLES)[number]): string => {
       const at = layoutOf.get(node);
@@ -343,6 +356,15 @@ export function buildObservationDraft(input: {
       const at = layoutOf.get(node);
       const styles = at === undefined ? undefined : doc.layout.styles[at];
       return styles ? str(styles[idx]) : "";
+    };
+    /** The document of an iframe starts at the iframe's content box, less what is scrolled out of it. */
+    const childShift = (iframe: number, childIndex: number): ScrollOffset => {
+      const box = boundsOf(iframe) ?? { x: shift.x, y: shift.y };
+      const child = snapshot.documents[childIndex];
+      return {
+        x: box.x + px(styleOf(iframe, "border-left-width")) + px(styleOf(iframe, "padding-left")) - finiteOr0(child?.scrollOffsetX),
+        y: box.y + px(styleOf(iframe, "border-top-width")) + px(styleOf(iframe, "padding-top")) - finiteOr0(child?.scrollOffsetY),
+      };
     };
     const layoutText = (node: number): string => {
       const at = layoutOf.get(node);
@@ -393,6 +415,8 @@ export function buildObservationDraft(input: {
           }
         : undefined;
     for (let node = 0; node < count; node++) {
+      // Before anything is skipped: the viewer's element says the tab shows a PDF, and nothing else of it is read.
+      if (documentIndex === 0 && nodes.nodeType?.[node] === 1 && PDF_HOST_TAGS.has(tagOf(node)) && isPdfMimeType(attrs(node)["type"])) detectedPdf = true;
       const parent = parentOf(node);
       if (parent >= 0) {
         if (skip[parent]) skip[node] = 1;
@@ -547,7 +571,7 @@ export function buildObservationDraft(input: {
       // Past the budget nothing more is computed: emitted-kind nodes are only counted (review P1-1 on 3980533).
       if (elements.length >= budget) {
         if (type === 3 || type === 1) omittedCap += 1;
-        if (contentDocEarly !== undefined) walkDocument(contentDocEarly);
+        if (contentDocEarly !== undefined) walkDocument(contentDocEarly, childShift(node, contentDocEarly));
         continue;
       }
       const backendNodeId = nodes.backendNodeId?.[node] ?? -1;
@@ -565,9 +589,6 @@ export function buildObservationDraft(input: {
       const visible = layoutOf.has(node) && styleOf(node, "visibility") !== "hidden";
       const tag = tagOf(node);
       const a = attrs(node);
-      if (documentIndex === 0 && (tag === "EMBED" || tag === "OBJECT") && isPdfMimeType(a["type"])) {
-        detectedPdf = true;
-      }
       const inputType = (a["type"] ?? "text").toLowerCase();
       const ax = axByFrameAndBackend.get(`${frameId}\u0000${backendNodeId}`) ?? axByBackend.get(backendNodeId);
       const role = typeof ax?.role?.value === "string" ? ax.role.value : "generic";
@@ -648,10 +669,10 @@ export function buildObservationDraft(input: {
           });
         }
       }
-      if (contentDoc !== undefined) walkDocument(contentDoc);
+      if (contentDoc !== undefined) walkDocument(contentDoc, childShift(node, contentDoc));
     }
   };
-  walkDocument(0);
+  walkDocument(0, { x: 0, y: 0 });
   // Frames of the frame tree with no document in the snapshot run out of process: cross-origin.
   for (const [frameId, parentFrameId] of frameParent) if (!seenFrames.has(frameId)) frames.push({ frameId, parentFrameId, omitted: "cross_origin" });
 

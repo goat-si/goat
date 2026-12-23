@@ -1,6 +1,6 @@
 //! Pure Layer 2 Slack transport operations extracted from `goat2-host-core` (`slack_runtime`):
-//! live status reconciliation payloads, session title params, suggested prompts params,
-//! actor authorization, native streaming start/stop calls, and Socket Mode start params.
+//! session title params, suggested prompts params, actor authorization, request cards, and Socket
+//! Mode start params. Status, streams and Stop are in [crate::slack_agent::live].
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -15,8 +15,7 @@ use crate::slack::auth::{SlackAuthDecision, SlackAuthRequest};
 use crate::slack::{SlackChannelManager, SlackManagerError, SlackSocketCredentials};
 use crate::slack_agent::cards::{clamp, refused_scope, section};
 use crate::slack_agent::{
-    AgentState, Card, GOAT_ICON, LOADING_MESSAGES, SECTION_TEXT_LIMIT, SUGGESTED_PROMPTS, Shown,
-    Target, text_of,
+    AgentState, Card, GOAT_ICON, SECTION_TEXT_LIMIT, SUGGESTED_PROMPTS, Target, text_of,
 };
 use crate::slack_transport::{SlackTransportError, TransportSlot};
 
@@ -45,183 +44,8 @@ fn debug_failure(
     tracing::debug!(connection = %connection_id, %err, "Slack {what} failed (best effort)");
 }
 
-/// Shows that the bot is working: agent session status, else Assistant thread status, else `eyes` reaction.
-pub async fn show_busy(
-    slot: &TransportSlot,
-    manager: &SlackChannelManager,
-    lease_seq: u64,
-    target: &Target,
-    timeout: Duration,
-) -> Shown {
-    let connection_id = &target.connection_id;
-    let thread_ts = target.thread_ts().map(str::to_owned);
-    let mut agent = json!({
-        "connectionId": connection_id,
-        "leaseSeq": lease_seq,
-        "mode": "agent",
-        "channelId": target.channel_id,
-        "status": "processing",
-    });
-    if let Some(ts) = &thread_ts {
-        agent["threadTs"] = json!(ts);
-    }
-    match call_slot(slot, "slack/set_status", agent, timeout).await {
-        Ok(_) => {
-            return Shown::Agent {
-                channel_id: target.channel_id.clone(),
-                thread_ts,
-            };
-        }
-        Err(err) if !err.native_unavailable() => {
-            debug_failure("agent status", manager, connection_id, &err);
-            return Shown::Idle;
-        }
-        Err(_) => {}
-    }
-    if let Some(ts) = &thread_ts {
-        let assistant = assistant_status(connection_id, lease_seq, &target.channel_id, ts);
-        match call_slot(slot, "slack/set_status", assistant, timeout).await {
-            Ok(_) => {
-                return Shown::Assistant {
-                    channel_id: target.channel_id.clone(),
-                    thread_ts: ts.clone(),
-                };
-            }
-            Err(err) if !err.native_unavailable() => {
-                debug_failure("assistant status", manager, connection_id, &err);
-                return Shown::Idle;
-            }
-            Err(_) => {}
-        }
-    }
-    let react = json!({
-        "connectionId": connection_id,
-        "leaseSeq": lease_seq,
-        "action": "add",
-        "channelId": target.channel_id,
-        "timestamp": target.message_ts,
-        "name": "eyes",
-    });
-    match call_slot(slot, "slack/react", react, timeout).await {
-        Ok(_) => Shown::Eyes {
-            channel_id: target.channel_id.clone(),
-            ts: target.message_ts.clone(),
-        },
-        Err(err) => {
-            debug_failure("eyes reaction", manager, connection_id, &err);
-            Shown::Idle
-        }
-    }
-}
-
-fn assistant_status(
-    connection_id: &str,
-    lease_seq: u64,
-    channel_id: &str,
-    thread_ts: &str,
-) -> Value {
-    json!({
-        "connectionId": connection_id,
-        "leaseSeq": lease_seq,
-        "mode": "assistant",
-        "channelId": channel_id,
-        "threadTs": thread_ts,
-        "status": LOADING_MESSAGES[0],
-        "loadingMessages": LOADING_MESSAGES,
-    })
-}
-
-/// Sets an Assistant status again before Slack drops it. False when it is not one, or Slack refused it for good.
-pub async fn refresh_busy(
-    slot: &TransportSlot,
-    manager: &SlackChannelManager,
-    lease_seq: u64,
-    connection_id: &str,
-    shown: &Shown,
-    timeout: Duration,
-) -> bool {
-    let Shown::Assistant {
-        channel_id,
-        thread_ts,
-    } = shown
-    else {
-        return false;
-    };
-    let params = assistant_status(connection_id, lease_seq, channel_id, thread_ts);
-    match call_slot(slot, "slack/set_status", params, timeout).await {
-        Ok(_) => true,
-        Err(err) => {
-            debug_failure("assistant status refresh", manager, connection_id, &err);
-            let limited = err.slack_error() == Some("ratelimited");
-            limited
-                || !matches!(
-                    err,
-                    SlackTransportError::Slack { .. } | SlackTransportError::Refused(_)
-                )
-        }
-    }
-}
-
-/// Settles what [`show_busy`] showed: session back to `active`, Assistant status cleared, or `eyes` removed.
-pub async fn show_idle(
-    slot: &TransportSlot,
-    manager: &SlackChannelManager,
-    lease_seq: u64,
-    connection_id: &str,
-    shown: &Shown,
-    timeout: Duration,
-) {
-    let (method, params) = match shown {
-        Shown::Idle => return,
-        Shown::Agent {
-            channel_id,
-            thread_ts,
-        } => {
-            let mut params = json!({
-                "connectionId": connection_id,
-                "leaseSeq": lease_seq,
-                "mode": "agent",
-                "channelId": channel_id,
-                "status": "active",
-            });
-            if let Some(ts) = thread_ts {
-                params["threadTs"] = json!(ts);
-            }
-            ("slack/set_status", params)
-        }
-        Shown::Assistant {
-            channel_id,
-            thread_ts,
-        } => (
-            "slack/set_status",
-            json!({
-                "connectionId": connection_id,
-                "leaseSeq": lease_seq,
-                "mode": "assistant",
-                "channelId": channel_id,
-                "threadTs": thread_ts,
-                "status": "",
-            }),
-        ),
-        Shown::Eyes { channel_id, ts } => (
-            "slack/react",
-            json!({
-                "connectionId": connection_id,
-                "leaseSeq": lease_seq,
-                "action": "remove",
-                "channelId": channel_id,
-                "timestamp": ts,
-                "name": "eyes",
-            }),
-        ),
-    };
-    if let Err(err) = call_slot(slot, method, params, timeout).await {
-        debug_failure("status settle", manager, connection_id, &err);
-    }
-}
-
 /// Builds `slack/rename_session` params from the first non-empty line clamped to 80 chars.
-pub fn build_rename_session_params(target: &Target, lease_seq: u64, text: &str) -> Option<Value> {
+pub fn build_rename_session_params(target: &Target, text: &str) -> Option<Value> {
     let title = text
         .lines()
         .map(str::trim)
@@ -232,8 +56,6 @@ pub fn build_rename_session_params(target: &Target, lease_seq: u64, text: &str) 
         return None;
     }
     let mut params = json!({
-        "connectionId": target.connection_id,
-        "leaseSeq": lease_seq,
         "channelId": target.channel_id,
         "title": title,
     });
@@ -321,49 +143,6 @@ pub fn build_suggested_prompts_params(
         params["threadTs"] = json!(ts);
     }
     params
-}
-
-/// Starts a Slack native stream, retrying once without `username`/`iconUrl` on `missing_scope`.
-#[allow(clippy::too_many_arguments)] // discipline-allow: suppression-reason explicit Layer 2 extraction of slack/stream_start parameters
-pub async fn start_slack_stream(
-    slot: &TransportSlot,
-    agent: &AgentState,
-    target: &Target,
-    lease_seq: u64,
-    thread_ts: &str,
-    pending: &str,
-    bot_name: Option<&str>,
-    timeout: Duration,
-) -> Result<Value, SlackTransportError> {
-    let mut start = json!({
-        "connectionId": target.connection_id,
-        "leaseSeq": lease_seq,
-        "channelId": target.channel_id,
-        "threadTs": thread_ts,
-        "markdownText": pending,
-    });
-    if !target.is_dm {
-        start["recipientTeamId"] = json!(target.team_id);
-        start["recipientUserId"] = json!(target.user_id);
-    }
-    let customized = bot_name.is_some() && agent.customize_ok(&target.connection_id);
-    if let (true, Some(name)) = (customized, bot_name) {
-        start["username"] = json!(name);
-        start["iconUrl"] = json!(GOAT_ICON);
-    }
-    let mut started = call_slot(slot, "slack/stream_start", start.clone(), timeout).await;
-    if customized
-        && let Err(err) = &started
-        && err.slack_error() == Some("missing_scope")
-    {
-        agent.mark_no_customize(&target.connection_id);
-        if let Some(fields) = start.as_object_mut() {
-            fields.remove("username");
-            fields.remove("iconUrl");
-        }
-        started = call_slot(slot, "slack/stream_start", start, timeout).await;
-    }
-    started
 }
 
 /// Builds `slack/start` payload for the Socket Mode sidecar bridge.

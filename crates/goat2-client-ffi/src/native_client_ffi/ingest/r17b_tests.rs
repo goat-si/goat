@@ -1,6 +1,7 @@
 //! Wave 17-R Lane R-17B verification tests:
 //! 1. `SyncEnvironmentCards` > 2,000 cards (10,000-card 21-host fleet sync) without truncation.
-//! 2. Off-Tokio `flush_dirty_shell_cards_internal` & Step 8 baseline write route asynchronously.
+//! 2. Off-Tokio `flush_dirty_shell_cards_internal` routes asynchronously, and visible streaming never waits
+//!    on `conversations.sqlite` or replaces a saved thread page.
 //! 3. Single-pass `RawValue` ingest parser parity with `goat2_client_core::pipeline::parse_pipeline_frame`.
 //! 4. `open_managed_socket` completeness (`path`, `refusal_reason`, `ping`->`pong`, passthrough,
 //!    configurable `include_schema_binary`, and live `NativeClientHandle::card_indexes()`).
@@ -206,7 +207,7 @@ fn r17b_sync_environment_cards_handles_10000_cards_and_prunes_stale_without_trun
 }
 
 #[test]
-fn r17b_off_tokio_flush_dirty_cards_and_step8_baseline_route_asynchronously_without_blocking() {
+fn r17b_off_tokio_flush_dirty_cards_and_visible_stream_never_block_on_sqlite() {
     let dir = tempfile::tempdir().expect("tempdir");
     let handle = test_handle(&dir);
     let epoch = handle
@@ -285,20 +286,21 @@ fn r17b_off_tokio_flush_dirty_cards_and_step8_baseline_route_asynchronously_with
         "off-Tokio flush_dirty_shell_cards_internal must enqueue asynchronously without blocking on shell_write_queue::serial"
     );
 
-    // Part B: Hold an external SQLite EXCLUSIVE write lock on `conversations.sqlite` so any
-    // synchronous Step 8 baseline write would stall on `busy_timeout_ms` (default >= 500ms).
-    // Seed conversations.sqlite first so the file exists, then lock it externally.
+    // Part B: Save a real page for the visible thread, then hold an external SQLite EXCLUSIVE lock on
+    // `conversations.sqlite` so any synchronous write there would stall on `busy_timeout_ms`.
     let conv_path = dir.path().join("conversations.sqlite");
-    let conv_gen = handle.conversation_cache().generation();
-    let _ = handle.conversation_cache().write(
-        conv_gen,
-        crate::cache::CacheWriteClass::Essential,
-        crate::cache::CacheWriteOp::ReplaceBaseline {
-            scope: "seed-scope".into(),
-            seq: 1,
-            payload: b"{}".to_vec(),
-        },
-    );
+    let cache = handle.conversation_cache();
+    let page = br#"{"lines":[{"seq":7,"event":{"type":"item.completed","itemId":"m-7","text":"saved"}}],"hasMore":false}"#;
+    cache
+        .save_thread_baseline(
+            cache.generation(),
+            crate::cache::CacheWriteClass::Essential,
+            "env-async".into(),
+            "thr-vis".into(),
+            7,
+            page.to_vec(),
+        )
+        .expect("save page");
     let locker = rusqlite::Connection::open(&conv_path).expect("open locker");
     locker
         .execute_batch("BEGIN EXCLUSIVE;")
@@ -334,7 +336,25 @@ fn r17b_off_tokio_flush_dirty_cards_and_step8_baseline_route_asynchronously_with
     t_conv.join().expect("join conv thread");
     assert!(
         conv_nonblocking,
-        "off-Tokio Step 8 conversation baseline write must route asynchronously without blocking on SQLite lock"
+        "off-Tokio visible streaming must not block on the conversations.sqlite lock"
+    );
+
+    // After every background write finishes, the saved page is still the stored one.
+    let quiesced = handle.quiesce_and_close(4_000, 500).expect("quiesce");
+    assert!(quiesced.safe_to_suspend, "{quiesced:?}");
+    let _ = handle.resume_writes(510).expect("resume");
+    let stored = cache
+        .load_thread_baseline(
+            cache.generation(),
+            CacheReadClass::Required,
+            "env-async".into(),
+            "thr-vis".into(),
+        )
+        .expect("load page")
+        .expect("page still stored");
+    assert_eq!(
+        (stored.baseline_seq, stored.baseline.as_slice()),
+        (7, page.as_slice())
     );
 }
 

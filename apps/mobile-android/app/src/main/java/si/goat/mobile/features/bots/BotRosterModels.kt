@@ -1,7 +1,9 @@
 package si.goat.mobile.features.bots
 
+import java.util.Locale
 import kotlinx.coroutines.flow.StateFlow
 import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.features.bots.chat.GoatBotReplySanitizer
 import si.goat.mobile.features.devtools.CoreValueResult
 
 /** RN features/workspace/BotsTabScreen.tsx:480-510 and BotsTabScreen.rosterStatus.ts:105-133. */
@@ -118,12 +120,17 @@ fun rosterSections(entries: List<BotRosterEntry>, customPinnedIds: List<String>?
 data class BotStatusLine(val needsYou: Boolean, val working: Boolean, val subtitle: String)
 
 /** RN features/workspace/BotsTabScreen.rosterStatus.ts:70-133. */
-fun botStatusLine(bot: BotRosterEntry, computer: String, nowMs: Long): BotStatusLine {
+fun botStatusLine(
+    bot: BotRosterEntry,
+    computer: String,
+    nowMs: Long,
+    answer: String? = botRosterExcerpt(bot.latestAnswer),
+): BotStatusLine {
     val sessionActive = !bot.sessionArchived && !bot.sessionDeleted
     val waiting = sessionActive && bot.waiting
     val needs = waiting || bot.ownedAsks > 0
     val working = !needs && sessionActive && bot.working
-    val excerpt = if (sessionActive) bot.latestAnswer?.let(::botPlainLine).orEmpty() else ""
+    val excerpt = if (sessionActive) answer.orEmpty() else ""
     val subtitle = when {
         waiting -> "Needs you · $computer"
         bot.ownedAsks == 1 -> "1 item needs you"
@@ -189,6 +196,23 @@ fun newBotUnavailable(roster: BotRosterSnapshot): String? {
         !roster.canCreate -> "You don't have permission to add bots on $computer"
         else -> null
     }
+}
+
+private const val SILENT_MARKER = "[SILENT]"
+private const val SILENT_WRAPPING = "`\"'()*[]<>_.-—–!…。"
+private val SILENT_WORDS = setOf("NO_REPLY", "NOTHING_TO_DO", "SILENT")
+
+/** One plain line of the bot's last answer, or null after a turn that had nothing to say (iOS BotStatusLine.sanitizedRosterExcerpt). */
+fun botRosterExcerpt(answer: String?): String? {
+    val text = answer?.trim().orEmpty()
+    if (isSilentAnswer(text)) return null
+    return botPlainLine(GoatBotReplySanitizer.sanitizeBotAssistantText(text)).takeUnless(::isSilentAnswer)
+}
+
+private fun isSilentAnswer(text: String): Boolean {
+    val words = text.trim { it.isWhitespace() || it in SILENT_WRAPPING }
+    return words.isEmpty() || words.uppercase(Locale.US) in SILENT_WORDS || text.startsWith(SILENT_MARKER, ignoreCase = true) ||
+        GoatBotReplySanitizer.isSuppressedBotReply(text) || GoatBotReplySanitizer.isSuppressedBotReply(words)
 }
 
 private val BOT_PLAIN_FENCE_REGEX = Regex("```[^\\n]*\\n?")

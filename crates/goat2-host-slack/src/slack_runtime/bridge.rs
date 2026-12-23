@@ -140,6 +140,7 @@ pub(super) async fn start_bridge_locked(
             tasks: vec![renew, flush],
         },
     );
+    live(host, rt).connected(connection_id).await;
     // Replies the bot wrote while the bridge was down go out now.
     scan_all(host, rt).await;
     Ok(cfg)

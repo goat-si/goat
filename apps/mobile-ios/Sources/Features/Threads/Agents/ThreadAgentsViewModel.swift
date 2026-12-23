@@ -80,6 +80,24 @@ public final class ThreadAgentsViewModel {
         }
     }
 
+    /// The recorded work of a provider's own agent; nil for an agent that has a thread to open.
+    func transcript(for agent: AgentSnapshot) -> ThreadSubagentTranscriptModel? {
+        guard agent.isReadOnlyNative else { return nil }
+        let title = agent.title ?? agent.prompt, driver = agent.driver
+        // Looked up once: an old agent's item may take several pages to find.
+        var known: ThreadSubagentItemRef?
+        return ThreadSubagentTranscriptModel(title: title, modelLabel: driver) { [client, environmentID, threadID] in
+            let live = try await mobileLiveClient(client)
+            if known == nil { known = try await live.subagentItem(environmentID: environmentID, threadID: threadID, subagentID: agent.id) }
+            guard let item = known else {
+                throw GoatCoreError.rpcFailure(message: ThreadConversationL10n.agentNoActivity(GoatL10n.activeLocale))
+            }
+            let scoped = HostScopedThreadID.parse(threadID) == nil && !environmentID.isEmpty
+                ? HostScopedThreadID.format(environmentID: environmentID, threadID: threadID) : threadID
+            return try await live.loadTurnItemRawJSON(threadID: scoped, itemID: item.itemID, runID: item.runID)
+        }
+    }
+
     public func row(for agent: AgentSnapshot, now: Date) -> AgentSheetRow {
         let hosts = roster?.hostEnvironments ?? [:]
         var row = resolveAgentSheetRow(agent, environmentID: environmentID, resolveHost: { hosts[$0] },

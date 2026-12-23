@@ -53,7 +53,7 @@ class RichMarkdownBlocksTest {
         assertEquals(RichBlock.Heading(1, "Title", 0), blocks[0])
         val bullets = blocks[1] as RichBlock.ListBlock
         assertFalse(bullets.ordered)
-        assertEquals(listOf("one", "two\nmore"), bullets.items)
+        assertEquals(listOf("one", "two\nmore"), bullets.items.map { it.toMarkdown() })
         val ordered = blocks[2] as RichBlock.ListBlock
         assertTrue(ordered.ordered)
         assertEquals(3, ordered.start)

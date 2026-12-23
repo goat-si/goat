@@ -42,6 +42,7 @@ import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.features.settings.notifications.SettingsReturnKeyBehavior
 import si.goat.mobile.features.threads.ComposerRuntimeMode
 import si.goat.mobile.features.threads.ComposerSelection
+import si.goat.mobile.features.threads.resolveLiveThreadRuntime
 import java.util.Locale
 
 /**
@@ -296,6 +297,11 @@ internal fun ComposerConnectionNoticeRow(
     liveReconnectStartedAtMs: Long?,
     modifier: Modifier = Modifier,
 ) {
+    // An open thread knows more: what is saved, how long the load takes, and how to try again.
+    LocalThreadOpenNotice.current?.let {
+        ThreadOpenNoticeRow(it, modifier)
+        return
+    }
     if (phase == ComposerConnectionPhase.CONNECTED || phase == ComposerConnectionPhase.REFUSED || snapshotCapturedAtMs == null) {
         return
     }
@@ -445,17 +451,10 @@ internal object ThreadSheetActionHelper {
         }
     }
 
-    fun retryLoadLabel(ko: Boolean = ComposerCopy.isKorean()): String = if (ko) "다시 시도" else "Retry"
-    fun syncingConversationTitle(ko: Boolean = ComposerCopy.isKorean()): String = if (ko) "대화 동기화 중…" else "Syncing conversation…"
-    fun syncingConversationDetail(ko: Boolean = ComposerCopy.isKorean()): String =
-        if (ko) "호스트에서 최근 메시지를 불러오는 중입니다." else "Loading recent messages from the host."
-    fun isOfflineUncachedPresentation(presentation: ThreadContentPresentation): Boolean =
-        presentation is ThreadContentPresentation.Unavailable &&
-            (presentation.title == "Messages not cached" || presentation.title == "오프라인 · 캐시된 메시지 없음")
-
     /**
      * Retries loading an uncached or errored thread: reconnects its host when offline and re-triggers
-     * `observeThread(threadId)` so `read_page` runs immediately once connected (Board seq 920 P0).
+     * `observeThread(threadId)` so `read_page` runs immediately once connected (Board seq 920 P0). Over a connection that
+     * works only the messages are asked for again: `refreshWorkspace` closes one that takes five seconds to answer.
      */
     suspend fun retryThreadLoad(
         coreClient: si.goat.mobile.core.models.GoatCoreClient,
@@ -464,7 +463,14 @@ internal object ThreadSheetActionHelper {
     ): String? {
         val envId = si.goat.mobile.core.models.HostScopedThreadId.parse(threadId).environmentId
         val snapBefore = coreClient.observeThread(threadId).value
-        val needsReconnect = coreClient.workspace.value.isOffline || snapBefore?.isOffline == true
+        val live = resolveLiveThreadRuntime(coreClient)
+        val isLive = live != null
+        val needsReconnect = (!isLive && coreClient.workspace.value.isOffline) || snapBefore?.isOffline == true
+        if (live != null && !needsReconnect) {
+            // The app's own client keeps one flow per thread, so looking at it again asks for nothing.
+            live.ensureThreadSubscribed(live.resolveScopedThreadId(threadId), loadInitialPage = true)
+            return null
+        }
         var reconnectOutcome: CoreActionResult? = null
         if (needsReconnect) {
             reconnectOutcome = if (envId.isNotBlank()) {
@@ -475,6 +481,7 @@ internal object ThreadSheetActionHelper {
         }
         val refreshOutcome = coreClient.refreshWorkspace()
         val snapAfter = coreClient.observeThread(threadId).value
+        if (isLive) return null // The thread itself says how it went, in the person's language.
         if (refreshOutcome == CoreActionResult.Accepted || reconnectOutcome == CoreActionResult.Accepted) {
             return if (snapAfter == null && !hasRetainedSnapshot) "Thread snapshot is unavailable." else null
         }

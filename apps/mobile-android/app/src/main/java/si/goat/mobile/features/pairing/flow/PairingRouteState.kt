@@ -66,7 +66,6 @@ fun penPairingInviteKey(input: String): String {
 fun pairingViewAfterAttempt(view: PenPairingView, resumedNodeId: String?): PenPairingView =
     if (resumedNodeId != null && view == PenPairingView.NotConfirmed) PenPairingView.PendingUnresolved(resumedNodeId) else view
 
-enum class ManualField { HUB, PEN }
 
 /** The incoming `goat2://pair?pen=` card (IncomingPenLinkCard): the invite's machine once inspected. */
 data class IncomingPenLinkState(val link: PenPairingDeepLink, val inspecting: Boolean, val machine: String?)
@@ -111,10 +110,7 @@ data class PairingRouteUiState(
     val hostAttached: Boolean = true,
     val hasAccount: Boolean = false,
     val networkOffline: Boolean = false,
-    val hostInput: String = "",
-    val codeInput: String = "",
     val penLinkInput: String = "",
-    val lastEditedManualField: ManualField = ManualField.HUB,
     val isSubmitting: Boolean = false,
     val pairingConnectionError: String? = null,
     val completionError: String? = null,
@@ -159,7 +155,6 @@ data class PairingRouteUiState(
         get() = (if (pairedMachineRemoved) null else penView)
             ?: pendingPenNodeId?.takeIf { penError == null }?.let { PenPairingView.PendingUnresolved(it) }
 
-    val connectDisabled: Boolean get() = isSubmitting || penPairingActive || !pairingReady || hostInput.isBlank()
 
     /** The account card's buttons (RN `MobileAccountSignInCard disabled`), also off without a pairing host. */
     val accountActionsDisabled: Boolean get() = isSubmitting || penPairingActive || !hostAttached
@@ -170,13 +165,6 @@ data class PairingRouteUiState(
 
     val effectiveNetworkNotice: String?
         get() = if (networkOffline) "This phone is offline. Reconnect to Wi-Fi or cellular to finish pairing." else networkPathNotice
-
-    /** RN `headerSubmitsPen`: the header check submits the field edited last. */
-    val headerSubmitsPen: Boolean
-        get() = (lastEditedManualField == ManualField.PEN && penLinkInput.isNotBlank()) ||
-            (hostInput.isBlank() && penLinkInput.isNotBlank())
-
-    val headerActionDisabled: Boolean get() = if (headerSubmitsPen) penLinkSubmitDisabled else connectDisabled
 
     /** The paired machines list without the ones still pending (ConnectionsNewRouteScreen.tsx:945). */
     val listedPenMachines: List<PenMachine> get() = penMachines.filterNot { it.nodeId in pendingPenNodeIds }

@@ -1,0 +1,14 @@
+{
+  "terminalPaste.cancel": "Annuler",
+  "terminalPaste.clean": "Coller sans les caractères de contrôle",
+  "terminalPaste.hazard.bracketed_paste_escape": "Il contient un code qui peut interrompre le collage : la suite serait alors saisie comme des commandes.",
+  "terminalPaste.hazard.dangerous_control": "Il contient des caractères de contrôle auxquels le terminal peut réagir.",
+  "terminalPaste.hazard.large_payload": "Il est volumineux.",
+  "terminalPaste.hazard.multiline_unbracketed": "Ce programme traite chaque ligne comme si vous appuyiez sur Entrée : des commandes peuvent s’exécuter immédiatement.",
+  "terminalPaste.hazard.nul_byte": "Il contient des octets NUL.",
+  "terminalPaste.paste": "Coller quand même",
+  "terminalPaste.preview": "Texte à coller",
+  "terminalPaste.previewCut": "Seul le début est affiché.",
+  "terminalPaste.summary": "Lignes : {lines} · Taille : {size}",
+  "terminalPaste.title": "Vérifiez ce collage avant de l’envoyer"
+}

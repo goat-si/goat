@@ -693,7 +693,9 @@ fn render_rich_subtree(
                 }
             }
             Kind::ThematicBreak => RichNodeKind::ThematicBreak,
-            Kind::Document => unreachable!("document is not a block"),
+            Kind::Document | Kind::HtmlBlock | Kind::ArtifactDirective | Kind::Footnote => {
+                unreachable!("not a block of the feed dialect")
+            }
         };
 
         out.push(RichBlockNode {

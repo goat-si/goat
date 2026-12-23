@@ -188,13 +188,14 @@ async fn upload_via_file_chooser(
             return Err(lost_channel());
         }
         let delivered = handle
-            .cdp(
+            .cdp_raw(
                 "DOM.setFileInputFiles",
                 json!({"backendNodeId": ev.backend_node_id, "files": paths}),
+                handle.deadline,
             )
             .await;
-        if delivered.is_err() {
-            return Err(lost_channel());
+        if let Err(err) = delivered {
+            return Err(delivery_failure(&err));
         }
         keep_staged(handle, staged);
         Ok(dispatched_ok(&handle.request_id, None))
@@ -283,15 +284,15 @@ pub(crate) async fn run(
                 .iter()
                 .map(|s| s.path.to_string_lossy().into_owned())
                 .collect();
-            if handle
-                .cdp(
+            let delivered = handle
+                .cdp_raw(
                     "DOM.setFileInputFiles",
                     json!({"backendNodeId": raw_bid, "files": paths}),
+                    handle.deadline,
                 )
-                .await
-                .is_err()
-            {
-                return lost_channel();
+                .await;
+            if let Err(err) = delivered {
+                return delivery_failure(&err);
             }
             keep_staged(handle, staged);
             return dispatched_ok(&handle.request_id, None);
@@ -344,14 +345,21 @@ pub(crate) async fn run(
         .cdp("Runtime.releaseObject", json!({"objectId": object_id}))
         .await;
     if let Err(err) = set {
-        if is_file_access_not_enabled(&err) {
-            return refused("file_access_not_enabled");
-        }
-        return lost_channel();
+        return delivery_failure(&err);
     }
     // The browser reads the copies when the page asks for the files: keep them while the tab lives.
     keep_staged(handle, staged);
     dispatched_ok(&handle.request_id, None)
+}
+
+/// The outcome of a DOM.setFileInputFiles that failed: Chrome's file access refusal attached nothing and
+/// names what the person must turn on; after any other failure the files may be attached.
+fn delivery_failure(err: &CdpError) -> Value {
+    if is_file_access_not_enabled(err) {
+        refused("file_access_not_enabled")
+    } else {
+        lost_channel()
+    }
 }
 
 /// Returns true when Chrome CDP refused `DOM.setFileInputFiles` because "Allow access to file URLs"

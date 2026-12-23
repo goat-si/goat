@@ -344,6 +344,7 @@
     <string name="notifications_generic_needs_attention">需要你处理</string>
     <string name="notifications_generic_turn_finished">任务已完成</string>
     <string name="notifications_generic_turn_failed">任务失败</string>
+    <string name="notifications_generic_sealed">新通知</string>
     <string name="settings_host_setting_not_saved">电脑未能保存该设置。</string>
 
     <!-- Diagnostics -->

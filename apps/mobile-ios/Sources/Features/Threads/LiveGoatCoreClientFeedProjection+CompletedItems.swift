@@ -19,6 +19,7 @@ extension LiveGoatCoreClientFeedProjection {
         messagesByID: [String: ThreadMessageItem],
         requestLookup: RequestLookup,
         isRunning: Bool = false,
+        currentPreparationID: String? = nil,
         seenEntryIDs: inout Set<String>,
         entries: inout [ThreadFeedSourceEntry]
     ) {
@@ -236,7 +237,9 @@ extension LiveGoatCoreClientFeedProjection {
             let rawInput = item["input"] ?? item["arguments"]
             let inputSummarized = Self.isSummarizedValue(rawInput)
             let rawOut = outputOmitted ? nil : (Self.projectedTextValue(item["output"]) ?? Self.projectedTextValue(item["result"]))
-            let out = rawOut ?? toolSummary ?? Self.compactOutputMetaSummary(outputMeta)
+            // The calls of a Code Mode cell have a list of their own.
+            let otherMeta = outputMeta?.filter { $0.key != "innerCalls" && $0.key != "innerCallsTotal" }
+            let out = rawOut ?? toolSummary ?? (otherMeta?.isEmpty == false ? Self.compactOutputMetaSummary(otherMeta) : nil)
             let call = Self.summarizedSummaryText(rawInput) ?? Self.projectedTextValue(rawInput)
             let statusRaw = ((item["status"] as? String) ?? "").lowercased()
             let exitCode = item["exitCode"] as? Int
@@ -281,10 +284,11 @@ extension LiveGoatCoreClientFeedProjection {
                 )
                 : []
             guard seenEntryIDs.insert(id).inserted else { return }
-            entries.append(.activity(ThreadFeedActivity(
+            let goatLabel = screenCell == nil ? GoatToolLabels.label(toolName: name, input: rawInput) : nil
+            var activity = ThreadFeedActivity(
                 id: id, createdAt: fallbackDate, runID: runID,
                 kind: .dynamicTool, lifecycle: lifecycle, action: action,
-                label: hostTitle.isEmpty ? (screenCell?.inlinePrimary ?? name) : hostTitle,
+                label: goatLabel ?? (hostTitle.isEmpty ? (screenCell?.inlinePrimary ?? name) : hostTitle),
                 callText: call,
                 detail: ThreadToolImageParser.projectedDetail(item: item, detail: out),
                 exitCode: exitCode,
@@ -297,12 +301,14 @@ extension LiveGoatCoreClientFeedProjection {
                 screenCell: screenCell,
                 turnThreadTargets: turnTargets,
                 turnThreadCards: turnThreadCards
-            )))
+            )
+            if let calls = ThreadCodeModeCalls(outputMeta: outputMeta) { activity.extras = ThreadFeedActivityExtras(codeCalls: calls) }
+            entries.append(.activity(activity))
             if let htmlObj = outputMeta?["htmlRender"] as? [String: Any],
                let attID = (htmlObj["attachmentId"] as? String)?.feedTrimmedNonEmpty {
                 let retainedID = "html-render:\(id)"
                 if seenEntryIDs.insert(retainedID).inserted {
-                    let htmlTitle = (htmlObj["title"] as? String)?.feedTrimmedNonEmpty ?? (hostTitle.isEmpty ? name : hostTitle)
+                    let htmlTitle = (htmlObj["title"] as? String)?.feedTrimmedNonEmpty ?? goatLabel ?? (hostTitle.isEmpty ? name : hostTitle)
                     let height = (htmlObj["height"] as? NSNumber)?.doubleValue
                     entries.append(.item(ThreadFeedRetainedItem(
                         id: retainedID,
@@ -421,7 +427,10 @@ extension LiveGoatCoreClientFeedProjection {
             )))
 
         case "error":
-            guard seenEntryIDs.insert(id).inserted else { return }
+            let retry = ThreadProviderRetry(item["retry"])
+            // Every state of a retry has the same id, and the last line tells how it ended.
+            let isNew = seenEntryIDs.insert(id).inserted
+            guard isNew || (retry != nil && !isRunning) else { return }
             let failureObj = item["failure"] as? [String: Any]
             let failureClass = ((failureObj?["class"] as? String) ?? "").lowercased()
             let message = (failureObj?["message"] as? String)?.feedTrimmedNonEmpty
@@ -433,17 +442,28 @@ extension LiveGoatCoreClientFeedProjection {
             let detailParts = [code, logText].compactMap { $0 }
             let detail = detailParts.isEmpty ? message : detailParts.joined(separator: "\n")
             let statusRaw = ((item["status"] as? String) ?? "failed").lowercased()
-            let lifecycle: ThreadFeedLifecycle = statusRaw == "completed" ? .completed : .failed
+            let lifecycle: ThreadFeedLifecycle = switch statusRaw {
+            case "completed": .completed
+            case "running" where retry != nil: runID.map(finishedRunIDs.contains) == true ? .stopped : .inProgress
+            case "cancelled", "interrupted": retry == nil ? .failed : .stopped
+            default: .failed
+            }
             let isUsageLimit = failureClass == "usage_limit" || failureClass == "rate_limit"
-            entries.append(.activity(ThreadFeedActivity(
+            let locale = GoatL10n.activeLocale
+            let activity = ThreadFeedActivity(
                 id: id, createdAt: fallbackDate, runID: runID,
                 kind: .error, lifecycle: lifecycle, action: .other,
-                label: hostTitle.isEmpty ? message : hostTitle,
-                detail: detail,
+                label: retry?.label(lifecycle, isUsageLimit: isUsageLimit, locale: locale) ?? (hostTitle.isEmpty ? message : hostTitle),
+                detail: retry?.detail(message, lifecycle: lifecycle, locale: locale) ?? detail,
                 indicatesFailure: lifecycle == .failed,
                 isProminentItem: true,
                 isUsageLimit: isUsageLimit
-            )))
+            )
+            if !isNew, let index = entries.lastIndex(where: { $0.id == id }) {
+                entries[index] = .activity(activity)
+            } else {
+                entries.append(.activity(activity))
+            }
 
         case "system_notice":
             guard seenEntryIDs.insert(id).inserted else { return }
@@ -467,14 +487,18 @@ extension LiveGoatCoreClientFeedProjection {
             guard seenEntryIDs.insert(id).inserted else { return }
             let errText = (item["error"] as? String)?.feedTrimmedNonEmpty ?? "Workspace preparation failed"
             let logText = (item["log"] as? String)?.feedTrimmedNonEmpty
-            entries.append(.activity(ThreadFeedActivity(
+            var activity = ThreadFeedActivity(
                 id: id, createdAt: fallbackDate, runID: runID,
                 kind: .systemNotice, lifecycle: .failed, action: .other,
                 label: hostTitle.isEmpty ? errText : hostTitle,
                 detail: logText ?? errText,
                 indicatesFailure: true,
                 isProminentItem: true
-            )))
+            )
+            activity.extras = ThreadFeedActivityExtras(
+                preparation: ThreadPreparationFailure(item: item, runID: runID, isCurrent: id == currentPreparationID)
+            )
+            entries.append(.activity(activity))
 
         case "todo_list":
             // Codex sends each update of a turn's plan as a new line with the same id, so the last one wins.

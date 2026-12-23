@@ -2,6 +2,7 @@ package si.goat.mobile.features.threads.newtask
 
 import java.util.UUID
 import si.goat.mobile.core.models.NewTaskCatalog
+import si.goat.mobile.core.models.NewTaskDefaultMachine
 import si.goat.mobile.core.models.NewTaskEnvironment
 import si.goat.mobile.core.models.NewTaskProject
 import si.goat.mobile.navigation.GoatRoute
@@ -31,8 +32,13 @@ data class ProjectChooserScope(
 
 fun projectChooserScope(catalog: NewTaskCatalog, route: GoatRoute.NewTaskProject, draftBelow: GoatThreadDraft?): ProjectChooserScope {
     val connected = catalog.connectedEnvironments
-    // RN InitialProjectPicker: New thread with no draft underneath starts on the default (first connected) machine.
-    val initialMachine = if (route.defaultMachine) connected.firstOrNull()?.environmentId else null
+    // RN InitialProjectPicker: New thread with no draft underneath starts on the computer's default machine. One that
+    // is not available selects nothing: the screen names it, and every row says where it starts.
+    val initialMachine = if (!route.defaultMachine) null else when (val default = catalog.defaultMachine) {
+        is NewTaskDefaultMachine.Ready -> default.environmentId
+        is NewTaskDefaultMachine.Unavailable -> null
+        NewTaskDefaultMachine.Unknown -> catalog.fallbackEnvironment?.environmentId
+    }
     val selected = initialMachine ?: draftBelow?.environmentId
     val chosen = initialMachine != null || draftBelow != null
     val choosingOn = route.params["machine"]?.let(catalog::environment)
@@ -42,7 +48,7 @@ fun projectChooserScope(catalog: NewTaskCatalog, route: GoatRoute.NewTaskProject
     return ProjectChooserScope(
         selectedEnvironmentId = selected,
         choosingOn = choosingOn,
-        startTarget = choosingOn ?: connected.firstOrNull { it.environmentId == selected } ?: connected.firstOrNull(),
+        startTarget = choosingOn ?: connected.firstOrNull { it.environmentId == selected } ?: catalog.fallbackEnvironment,
         addProjectEnvironmentId = choosingOn?.environmentId ?: selected.takeIf { sends },
     )
 }

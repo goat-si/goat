@@ -33,6 +33,8 @@ use openraft::type_config::alias::SnapshotMetaOf;
 use openraft::{BasicNode, ServerState, Snapshot, Vote};
 use tokio::sync::Notify;
 
+mod support;
+
 /// In-memory cluster router that dispatches [`RaftRequest`] directly to target [`ControlNode`]s
 /// while recording RPC stats for assertions.
 #[derive(Default)]
@@ -139,7 +141,7 @@ async fn start_three_node_cluster(
         let node = Arc::new(
             ControlNode::start(
                 cfg,
-                cluster.clone(),
+                support::Network::new(cluster.clone(), timings, module_path!()),
                 MemLogStore::default(),
                 StateMachineStore::default(),
                 goat2_control::node::system_clock(),
@@ -425,7 +427,7 @@ async fn multi_chunk_compressed_snapshot_streams_installs_and_rejects_corrupt_an
     let learner = Arc::new(
         ControlNode::start(
             NodeConfig::voter(4, LineageId::first(), timings),
-            cluster.clone(),
+            support::Network::new(cluster.clone(), timings, module_path!()),
             MemLogStore::default(),
             StateMachineStore::default(),
             goat2_control::node::system_clock(),

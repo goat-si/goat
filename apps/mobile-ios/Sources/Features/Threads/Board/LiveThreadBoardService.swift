@@ -261,7 +261,7 @@ public final class LiveThreadBoardService: ThreadBoardServiceProtocol, @unchecke
                     fallbackTitle: fallbackTitle
                 )
                 let hw = max(initialHighWater, projected.snapshot.highWaterSeq)
-                return (projected.snapshot.with(highWaterSeq: hw), boardEpoch, scope)
+                return (named(projected.snapshot.with(highWaterSeq: hw), live: live), boardEpoch, scope)
             } catch {
                 GoatCoreLog.warning("BoardProjectorHandle.resetSnapshot failed for \(discoveredBoardID): \(error)")
             }
@@ -304,7 +304,15 @@ public final class LiveThreadBoardService: ThreadBoardServiceProtocol, @unchecke
             canResolve: true,
             highWaterSeq: hw
         )
-        return (snapshot, boardEpoch, scope)
+        return (named(snapshot, live: live), boardEpoch, scope)
+    }
+
+    /// Titles for the members that have none yet, from the threads this phone lists.
+    private static func named(_ snapshot: ThreadBoardSnapshot, live: LiveGoatCoreClient) -> ThreadBoardSnapshot {
+        let untitled = Set(snapshot.members.compactMap { member in
+            member.threadTitle == nil ? member.threadKey.map(HostScopedThreadID.rawThreadID(from:)) : nil
+        })
+        return untitled.isEmpty ? snapshot : snapshot.named(live.frames.threadTitles(ofRawIDs: untitled))
     }
 
     public func postMessage(
@@ -404,7 +412,29 @@ public final class LiveThreadBoardService: ThreadBoardServiceProtocol, @unchecke
             return AsyncStream { $0.finish() }
         }
         wireBoardBrokerLifecycleCallbacks(live: live)
-        return live.frames.botSettings.boardEvents.subscribe(environmentID: envID, boardID: boardID)
+        let broker = live.frames.botSettings.boardEvents
+        let updates = broker.subscribe(environmentID: envID, boardID: boardID)
+        // A member that joins while the board is open arrives without a title.
+        return AsyncStream { continuation in
+            let task = Task.detached(priority: .userInitiated) {
+                for await update in updates {
+                    switch update {
+                    case .snapshotReplaced(let snapshot):
+                        continuation.yield(.snapshotReplaced(Self.named(snapshot, live: live)))
+                    case .postUpserted(var post):
+                        if let board = broker.cachedSnapshot(environmentID: envID, boardID: boardID),
+                           let author = Self.named(board, live: live).members.first(where: { $0.id == post.authorID }) {
+                            post.authorName = author.displayName
+                        }
+                        continuation.yield(.postUpserted(post))
+                    case .readReceipt:
+                        continuation.yield(update)
+                    }
+                }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
     }
 
     static func parseBoardPlan(_ planObj: [String: Any]) -> (goal: ThreadBoardGoal?, outcomes: [ThreadBoardOutcome]) {
@@ -426,6 +456,28 @@ public final class LiveThreadBoardService: ThreadBoardServiceProtocol, @unchecke
 
 private extension String {
     var nilIfEmpty: String? { isEmpty ? nil : self }
+}
+
+extension LiveGoatCoreClientFrames {
+    /// The titles of these threads on any listed machine. A thread id names one thread everywhere.
+    func threadTitles(ofRawIDs ids: Set<String>) -> [String: String] {
+        lock.withLock {
+            var best: [String: CardEntry] = [:]
+            for cards in cardsByEnv.values {
+                for entry in cards.values {
+                    let raw = HostScopedThreadID.rawThreadID(from: entry.summary.id)
+                    guard ids.contains(raw) else { continue }
+                    if let current = best[raw], !Self.shouldPreferCard(entry, over: current) { continue }
+                    best[raw] = entry
+                }
+            }
+            return best.compactMapValues { entry in
+                let title = entry.summary.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                // The name the card parser gives a thread that has none.
+                return title.isEmpty || title == "Untitled thread" ? nil : title
+            }
+        }
+    }
 }
 
 // MARK: - Plan (P1-41)

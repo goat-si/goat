@@ -78,18 +78,18 @@ extension ThreadsViewModel {
         case .newThreadOnBranch:
             await startThreadOnBranch(row, destinations: destinations)
         case .moveUnderThread:
-            groupsAndAttention.parentPickerThread = thread
+            threadGroups.parentPickerThread = thread
         case .moveToTopLevel:
             await setThreadParent(thread, to: nil, client: client, refresh: refresh)
         case .setGroupMembership(let groupID, let included):
             if included {
-                await groupsAndAttention.move(thread, intoGroup: groupID, client: client)
-            } else if let group = groupsAndAttention.allGroups.first(where: { $0.groupID == groupID }) {
-                await groupsAndAttention.setThreadMembership(thread: thread, in: group, included: false, client: client)
+                await threadGroups.move(thread, intoGroup: groupID, client: client)
+            } else if let group = threadGroups.allGroups.first(where: { $0.groupID == groupID }) {
+                await threadGroups.setThreadMembership(thread: thread, in: group, included: false, client: client)
             }
         case .newGroupWithThread:
-            guard let environmentID = groupsAndAttention.groupEnvironmentID(for: thread, client: client) else { return }
-            groupsAndAttention.promptForNewGroup(environmentID: environmentID, thread: thread)
+            guard let environmentID = threadGroups.groupEnvironmentID(for: thread, client: client) else { return }
+            threadGroups.promptForNewGroup(environmentID: environmentID, thread: thread)
         case .archive:
             // RN `useThreadListActions.ts:192-198`: block archiving a working thread before sending RPC.
             if thread.status == .working || thread.runState == .running {
@@ -204,8 +204,31 @@ extension ThreadsViewModel {
         deleteTarget = nil
         guard inFlightActionThreadIDs.insert(thread.id).inserted else { return }
         defer { inFlightActionThreadIDs.remove(thread.id) }
-        _ = beginAction(on: thread.id, .archive)
-        await run("Could not delete thread", refresh) { try await list.deleteThread(threadID: thread.id) }
+        let generation = beginAction(on: thread.id, .archive)
+        let sequence = lastActionSequence
+        // Another machine's thread can only be restored there, and a host without receipts deletes for good.
+        let isRestorable = !lifecycle.lifecycle(for: thread.id).isRemote && lifecycle.softDeleteReceipts[thread.machineID] == true
+            && client is any GoatGroupsAttentionAndExtendedRpcsProtocol
+        let isDeleted = await run("Could not delete thread", refresh) { try await list.deleteThread(threadID: thread.id) }
+        guard isDeleted, isRestorable else { return }
+        var notice = ThreadsUndoNotice(kind: .deleted, threadID: thread.id, restorePin: false, restoreSnooze: nil)
+        notice.receiptEnvironmentID = thread.machineID
+        showUndo(notice, generation: generation, sequence: sequence)
+    }
+
+    /// Restores the thread's newest delete receipt (Web `showThreadDeletedUndoToast`).
+    private func restoreDeleted(_ notice: ThreadsUndoNotice, client: any GoatCoreClientProtocol) async throws {
+        guard let host = client as? any GoatGroupsAttentionAndExtendedRpcsProtocol else { return }
+        let rawID = HostScopedThreadID.rawThreadID(from: notice.threadID)
+        let receipt = try await host.listDeleteReceipts(environmentID: notice.receiptEnvironmentID)
+            .filter { HostScopedThreadID.rawThreadID(from: $0.threadID) == rawID && $0.restoredAt == nil }
+            .max { $0.deletedAt < $1.deletedAt }
+        guard let receipt else {
+            throw GoatCoreError.rpcFailure(message: ThreadOrganizeCopy.text(
+                "This thread is no longer in Recently deleted.", "이 스레드가 최근 삭제된 항목에 없습니다."
+            ))
+        }
+        _ = try await host.restoreDeletedThread(environmentID: notice.receiptEnvironmentID, receiptID: receipt.receiptID)
     }
 
     /// Undo restores what the action changed (RN `planThreadUndo`): un-settle, then pin and snooze again.
@@ -227,6 +250,8 @@ extension ThreadsViewModel {
                 try await list.unsnoozeThread(threadID: notice.threadID)
             case .unpinned:
                 _ = try await client.setThreadPinned(threadID: notice.threadID, isPinned: true)
+            case .deleted:
+                try await restoreDeleted(notice, client: client)
             }
         }
     }

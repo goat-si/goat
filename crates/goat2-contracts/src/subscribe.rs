@@ -63,6 +63,8 @@ mod client_frame_threads_git;
 #[macro_use]
 mod client_frame_forge_search;
 #[macro_use]
+mod client_frame_workspace_files;
+#[macro_use]
 mod client_frame_workspace_turns;
 #[macro_use]
 mod client_frame_thread_lifecycle;
@@ -216,6 +218,7 @@ macro_rules! closed_frame {
 
 mod closed_forge;
 mod closed_frames;
+mod closed_frames_remote_ops;
 mod closed_git;
 mod closed_projects_threads;
 mod closed_workspace;
@@ -225,6 +228,7 @@ use closed_frames::*;
 pub(crate) use closed_frames::{
     ClosedMachineRef, client_frame_id, closed_optional_machine_ref, present_client_frame_id,
 };
+use closed_frames_remote_ops::*;
 use closed_git::*;
 use closed_projects_threads::*;
 use closed_workspace::*;

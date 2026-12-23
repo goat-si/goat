@@ -10,6 +10,9 @@ struct GoatBotReplyPart: Identifiable, Equatable {
 
     let id: Int
     let content: Content
+    /// The words of a prose part, and whether more of them are still coming.
+    var text = ""
+    var isStreaming = false
 
     static func split(_ row: GoatBotChatRow) -> [Self]? {
         guard row.kind == .bot else { return nil }
@@ -19,7 +22,7 @@ struct GoatBotReplyPart: Identifiable, Equatable {
             switch segment {
             case .markdown(let text, let offset):
                 guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-                return Self(id: offset, content: .prose(MarkdownBlockParser.parse(text)))
+                return Self(id: offset, content: .prose(MarkdownBlockParser.parse(text)), text: text, isStreaming: row.isStreaming)
             case .genui(let code, _, let title, _, let isFinal, let offset):
                 return Self(id: offset, content: .card(code: code, isFinal: isFinal, title: title))
             }
@@ -43,7 +46,7 @@ struct GoatBotCardReply: View {
                         GoatBotMarkdownBlocksView(blocks: blocks, ink: ink)
                     } else {
                         ThreadMarkdownRendererView(
-                            blocks: blocks,
+                            parsedDocument: GoatBotReplyDocument.document(part.text, isStreaming: part.isStreaming),
                             onOpenThreadReference: onOpenThreadReference
                         )
                     }
@@ -73,7 +76,7 @@ extension GoatBotFullViewModel {
             },
             composerPrefill: { [weak self] command in
                 guard let self, self.generation == opened, self.chatCanSend else { return }
-                self.composerText = command
+                self.draftCommand(command)
             },
             canOperateHost: chatCanSend
         )
@@ -85,5 +88,16 @@ extension GoatBotFullViewModel {
             }
         }
         return actions
+    }
+
+    /// Puts a card's command in an empty message box. What the person is writing or attached stays, and they hear why
+    /// (RN GoatBotComposerPane.tsx draft, Android tryApplyDraft).
+    private func draftCommand(_ command: String) {
+        guard composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, attachments.isEmpty else {
+            let locale = GoatL10n.activeLocale
+            alert = GoatBotAlertMessage(title: BotL10n.messageStillInBox(locale), message: BotL10n.sendOrClearFirst(locale))
+            return
+        }
+        composerText = command
     }
 }

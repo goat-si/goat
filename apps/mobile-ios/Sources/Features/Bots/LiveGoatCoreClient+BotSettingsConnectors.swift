@@ -8,6 +8,63 @@ public enum SettingsConnectorApprovalDecisionScope: String, Equatable, Sendable 
     case standingGrantExact = "standing_grant_exact"
 }
 
+/// A paired computer whose connectors Settings > Connectors can manage.
+public struct SettingsConnectorComputer: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let label: String
+    public let connected: Bool
+    public init(id: String, label: String, connected: Bool) { self.id = id; self.label = label; self.connected = connected }
+}
+
+/// Connector calls to a named computer, so a change always reaches the one the page shows.
+public protocol SettingsConnectorComputersServing: Sendable {
+    /// Nil when this client does not tell computers apart (previews).
+    func connectorComputers() async throws -> [SettingsConnectorComputer]?
+    func loadConnectors(environmentID: String) async throws -> SettingsBotConnectorsSnapshot
+    func setConnectorEnabled(environmentID: String, id: String, enabled: Bool) async throws
+    func performConnectorAction(environmentID: String, _ action: SettingsConnectorAction) async throws -> URL?
+}
+
+extension LiveGoatCoreClient: SettingsConnectorComputersServing {
+    public func connectorComputers() async throws -> [SettingsConnectorComputer]? {
+        let state = botSettingsMachineSnapshot()
+        return state.order.compactMap { id in
+            state.records[id].map {
+                SettingsConnectorComputer(id: id, label: botSettingsDisplayName(for: id, record: $0), connected: state.statuses[id] == .online)
+            }
+        }
+    }
+}
+
+extension GoatCoreClientForwarding {
+    private func connectorTarget(_ operation: String) async throws -> any SettingsConnectorComputersServing {
+        guard let target = try await forwardingTarget(operation: operation) as? any SettingsConnectorComputersServing else {
+            throw GoatCoreError.coreBindingNotAttached(operation: operation)
+        }
+        return target
+    }
+
+    public func connectorComputers() async throws -> [SettingsConnectorComputer]? {
+        let target = try await forwardingTarget(operation: "loading connector computers")
+        return try await (target as? any SettingsConnectorComputersServing)?.connectorComputers()
+    }
+
+    public func loadConnectors(environmentID: String) async throws -> SettingsBotConnectorsSnapshot {
+        try await connectorTarget("loading connectors").loadConnectors(environmentID: environmentID)
+    }
+
+    public func setConnectorEnabled(environmentID: String, id: String, enabled: Bool) async throws {
+        try await connectorTarget("updating connector").setConnectorEnabled(environmentID: environmentID, id: id, enabled: enabled)
+    }
+
+    public func performConnectorAction(environmentID: String, _ action: SettingsConnectorAction) async throws -> URL? {
+        try await connectorTarget("managing connectors").performConnectorAction(environmentID: environmentID, action)
+    }
+}
+
+extension CutoverGatedGoatCoreClient: SettingsConnectorComputersServing {}
+extension DeferredLiveGoatCoreClient: SettingsConnectorComputersServing {}
+
 /// Live `GoatCoreBotSettingsCalling` bindings for Settings > Connectors over Pen HTTP
 /// (`/api/connectors/*`) plus shared Noise-authenticated Pen HTTP helpers.
 extension LiveGoatCoreClient {
@@ -105,7 +162,11 @@ extension LiveGoatCoreClient {
         guard let envID = resolveBotSettingsConnectorsEnvironmentID(preferLoaded: false) else {
             return .noComputer
         }
-        let connectedEnv = try requireConnectedBotSettingsEnvironment(envID)
+        return try await loadConnectors(environmentID: envID)
+    }
+
+    public func loadConnectors(environmentID: String) async throws -> SettingsBotConnectorsSnapshot {
+        let connectedEnv = try requireConnectedBotSettingsEnvironment(environmentID)
         let snapshotObj = try await performPenHttpJSON(
             environmentID: connectedEnv,
             method: "GET",
@@ -135,7 +196,11 @@ extension LiveGoatCoreClient {
         guard let envID = resolveBotSettingsConnectorsEnvironmentID(preferLoaded: true) else {
             throw GoatCoreError.rpcFailure(message: "No paired computer available.")
         }
-        let connectedEnv = try requireConnectedBotSettingsEnvironment(envID)
+        try await setConnectorEnabled(environmentID: envID, id: id, enabled: enabled)
+    }
+
+    public func setConnectorEnabled(environmentID: String, id: String, enabled: Bool) async throws {
+        let connectedEnv = try requireConnectedBotSettingsEnvironment(environmentID)
         _ = try await performPenHttpJSON(
             environmentID: connectedEnv,
             method: "POST",
@@ -148,7 +213,11 @@ extension LiveGoatCoreClient {
         guard let envID = resolveBotSettingsConnectorsEnvironmentID(preferLoaded: true) else {
             throw GoatCoreError.rpcFailure(message: "No paired computer available.")
         }
-        let connectedEnv = try requireConnectedBotSettingsEnvironment(envID)
+        return try await performConnectorAction(environmentID: envID, action)
+    }
+
+    public func performConnectorAction(environmentID: String, _ action: SettingsConnectorAction) async throws -> URL? {
+        let connectedEnv = try requireConnectedBotSettingsEnvironment(environmentID)
 
         switch action {
         case let .reconsent(id, expectedSurfaceHash):
@@ -178,7 +247,11 @@ extension LiveGoatCoreClient {
             return nil
 
         case let .decideApproval(id, hash, approve):
-            try await decideBotSettingsConnectorApproval(id: id, hash: hash, approve: approve, scope: .once)
+            try await decideConnectorApproval(environmentID: connectedEnv, id: id, hash: hash, approve: approve, scope: .once)
+            return nil
+
+        case let .approveAction(id, hash, scope):
+            try await decideConnectorApproval(environmentID: connectedEnv, id: id, hash: hash, approve: true, scope: scope)
             return nil
 
         case let .revokeGrant(id):
@@ -253,7 +326,13 @@ extension LiveGoatCoreClient {
         guard let envID = resolveBotSettingsConnectorsEnvironmentID(preferLoaded: true) else {
             throw GoatCoreError.rpcFailure(message: "No paired computer available.")
         }
-        let connectedEnv = try requireConnectedBotSettingsEnvironment(envID)
+        try await decideConnectorApproval(environmentID: envID, id: id, hash: hash, approve: approve, scope: scope)
+    }
+
+    private func decideConnectorApproval(
+        environmentID: String, id: String, hash: String, approve: Bool, scope: SettingsConnectorApprovalDecisionScope
+    ) async throws {
+        let connectedEnv = try requireConnectedBotSettingsEnvironment(environmentID)
         // Rust `validate_decision_scope` rejects non-`once` scopes when `approve == false`.
         let effectiveScope: SettingsConnectorApprovalDecisionScope = approve ? scope : .once
         _ = try await performPenHttpJSON(
@@ -308,8 +387,10 @@ extension LiveGoatCoreClient {
         raw.compactMap { obj in
             guard let id = LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["botId"]) else { return nil }
             let bindingsObj = obj["connectors"] as? [String: Any]
-            let defaultAccess = (bindingsObj?["defaultAccess"] as? String)
-                .flatMap(SettingsConnectorAccess.init(rawValue:)) ?? .off
+            // A bot without bindings is unrestricted; bindings without a default are Off (connectors_http.rs:545-550,
+            // `BotConnectorBindings::default_access`).
+            let defaultAccess: SettingsConnectorAccess = bindingsObj == nil ? .readWrite
+                : (bindingsObj?["defaultAccess"] as? String).flatMap(SettingsConnectorAccess.init(rawValue:)) ?? .off
             var accessMap: [String: SettingsConnectorAccess] = [:]
             if let perConnector = bindingsObj?["connectors"] as? [String: Any] {
                 for (connID, value) in perConnector {
@@ -354,7 +435,8 @@ extension LiveGoatCoreClient {
     }
 
     private static func parseConnectorApprovals(_ raw: [[String: Any]]) -> [SettingsConnectorApproval] {
-        raw.compactMap { obj in
+        let allowedScopes = parseConnectorApprovalAllowedScopes(raw)
+        return raw.compactMap { obj in
             guard let id = LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["approvalId"]),
                   let hash = LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["approvalHash"]),
                   let connectorID = LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["connectorId"]),
@@ -400,28 +482,17 @@ extension LiveGoatCoreClient {
                     attachmentNames: LiveGoatCoreClientBotSettingsStore.stringArray(obj["attachmentNames"])
                 )
             case "external_action":
-                let accountID = LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["accountId"])
-                let botID = LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["botId"])
-                let recipientOrTarget = LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["recipientOrTarget"])
-                let toolName = LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["toolName"]) ?? "External action"
-                let actionClass = LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["actionClass"])
-                let argumentsPreview = LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["argumentsPreview"])
-                let reason = LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["reason"])
-                let subject: String = {
-                    guard let actionClass else { return toolName }
-                    let label = actionClass.replacingOccurrences(of: "_", with: " ")
-                    return "\(toolName) (\(label))"
-                }()
-                let body = argumentsPreview ?? reason ?? ""
-                details = .draft(
-                    from: accountID ?? botID ?? connectorID,
-                    to: recipientOrTarget.map { [$0] } ?? [connectorID],
-                    cc: [],
-                    bcc: [],
-                    subject: subject,
-                    body: body,
-                    attachmentNames: []
-                )
+                let expiresAtMs = (obj["expiresAtMs"] as? NSNumber)?.doubleValue
+                details = .externalAction(SettingsConnectorExternalAction(
+                    toolName: LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["toolName"]) ?? "Unknown tool",
+                    accountID: LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["accountId"]) ?? "",
+                    target: LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["recipientOrTarget"]),
+                    actionClass: LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["actionClass"]) ?? "",
+                    reason: LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["reason"]) ?? "",
+                    argumentsPreview: LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["argumentsPreview"]) ?? "",
+                    allowedScopes: allowedScopes[id] ?? [.once],
+                    expiresAt: expiresAtMs.map { Date(timeIntervalSince1970: $0 / 1000) }
+                ))
             default:
                 return nil
             }

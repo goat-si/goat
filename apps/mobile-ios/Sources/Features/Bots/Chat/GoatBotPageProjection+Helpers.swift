@@ -353,7 +353,7 @@ extension GoatBotPageProjection {
                 decision: decision, label: nonEmpty(option["label"]) ?? decision.fallbackLabel, warning: nonEmpty(option["warning"])
             )
         }
-        return options.isEmpty && !named.isEmpty ? [GoatBotApprovalOption(decision: .cancel, label: "Dismiss")] : options
+        return options.isEmpty && !named.isEmpty ? [GoatBotApprovalOption(decision: .cancel, label: BotL10n.dismiss(GoatL10n.activeLocale))] : options
     }
 
     /// card is the approval item the request names through itemId, when the page holds it.
@@ -377,7 +377,7 @@ extension GoatBotPageProjection {
         }
         let detail = nonEmpty(itemObj?["prompt"]) ?? nonEmpty(approvalObj?["command"]) ?? nonEmpty(approvalObj?["prompt"]) ?? nonEmpty(obj["context"]) ?? nonEmpty(obj["summary"]) ?? nonEmpty(obj["text"])
         let reason = nonEmpty(itemObj?["reason"]) ?? nonEmpty(approvalObj?["reason"]) ?? nonEmpty(obj["reason"])
-        let title = nonEmpty(obj["summary"]) ?? nonEmpty(obj["title"]) ?? nonEmpty(itemObj?["title"]) ?? nonEmpty(approvalObj?["title"]) ?? "Approval required"
+        let title = nonEmpty(obj["summary"]) ?? nonEmpty(obj["title"]) ?? nonEmpty(itemObj?["title"]) ?? nonEmpty(approvalObj?["title"]) ?? ""
         return GoatBotApproval(
             requestID: reqID, threadTitle: title, requestKind: requestKind, detail: detail, reason: reason,
             options: kind == "signin" ? [] : approvalOptions(obj, card: card), canOperate: canOperate, mayOfferSession: false

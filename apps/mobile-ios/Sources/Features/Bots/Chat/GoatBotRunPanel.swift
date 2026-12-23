@@ -10,10 +10,10 @@ extension GoatBotClock {
     }
 
     /// RN routineRunFinished: "finished {time}" on the day the run started, with its date otherwise; nil while it runs.
-    public func runFinished(requestedAt: Date, completedAt: Date?) -> String? {
+    public func runFinished(requestedAt: Date, completedAt: Date?, locale wording: Locale = GoatL10n.activeLocale) -> String? {
         guard let completedAt else { return nil }
         let sameDay = calendar.isDate(requestedAt, inSameDayAs: completedAt)
-        return "finished \(sameDay ? runClockTime(completedAt) : runTime(completedAt))"
+        return BotL10n.chatRunFinished(sameDay ? runClockTime(completedAt) : runTime(completedAt), wording)
     }
 
     /// RN runTime's clock: a 24-hour locale reads "09:00", a 12-hour one "9:00 AM" (routineRuns.ts:157-160).
@@ -34,9 +34,15 @@ extension GoatBotClock {
 }
 
 /// RN MobileRoutineRunPanel header: "{Word} · {time}[, finished …][ · {origin}]" (MobileRoutineRunStrip.tsx:118-123).
-public func goatBotRunPanelHeader(_ run: GoatBotRoutineRun, clock: GoatBotClock) -> String {
-    let word = run.word.prefix(1).uppercased() + run.word.dropFirst()
-    let finished = clock.runFinished(requestedAt: run.requestedAt, completedAt: run.completedAt).map { ", \($0)" } ?? ""
-    let origin = run.origin.map { " · \($0.label)" } ?? ""
+public func goatBotRunPanelHeader(
+    _ run: GoatBotRoutineRun,
+    clock: GoatBotClock,
+    locale: Locale = GoatL10n.activeLocale
+) -> String {
+    let runWord = run.localizedWord(locale: locale)
+    let word = runWord.prefix(1).uppercased() + runWord.dropFirst()
+    let finished = clock.runFinished(requestedAt: run.requestedAt, completedAt: run.completedAt, locale: locale)
+        .map { ", \($0)" } ?? ""
+    let origin = run.origin.map { " · \($0.localizedLabel(locale: locale))" } ?? ""
     return "\(word) · \(clock.runTime(run.requestedAt))\(finished)\(origin)"
 }

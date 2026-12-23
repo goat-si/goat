@@ -63,7 +63,7 @@ import {
 } from "react";
 
 import { useRightPanelStore } from "../../rightPanelStore";
-import { useOpenPrLink } from "../../lib/openPullRequestLink";
+import { useOpenPrLink } from "../../forge/openPullRequestLink";
 import { useUiStateStore } from "../../uiStateStore";
 import { useThreadSelectionStore } from "../../threadSelectionStore";
 import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";

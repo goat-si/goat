@@ -62,10 +62,10 @@ internal fun SettingsScopeHeaderButton(
 @Composable
 internal fun SettingsScopeSubHeaderHint(route: SettingsRoute, state: SettingsSuiteUiState) {
     if (route != SettingsRoute.PROJECT_OVERVIEW) return
-    val snapshot = (state.loadState as? SettingsSuiteLoadState.Loaded)?.snapshot ?: return
+    val snapshot = state.visibleSnapshot ?: return
     val hint = SettingsScopeHeader.projectOverviewHint(state.effectiveScope, snapshot) ?: return
     Text(
-        text = hint,
+        text = localizedSettingsText(hint),
         style = MaterialTheme.typography.bodySmall,
         color = GoatTheme.colors.foregroundMuted,
         modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),

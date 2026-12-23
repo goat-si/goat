@@ -49,6 +49,7 @@ internal fun ThreadsOrganizeSheets(
         threads = state.allThreads,
         metadataByThreadId = state.metadataByThreadId,
         bots = { coreClient.workspace.value.bots },
+        showBotThreads = state.showGoatBotThreads,
         onDismiss = { organize.choosingParentFor = null },
         onPick = { source, parentId ->
             organize.choosingParentFor = null
@@ -72,14 +73,17 @@ internal fun ThreadsOrganizeSheets(
     }
     val actions = coreClient as? ThreadsListActionsClient
     if (organize.isArranging && actions != null) {
-        val rows = remember(state.allThreads, state.metadataByThreadId, access) {
-            arrangeThreadsRows(state.allThreads, state.metadataByThreadId, access, coreClient.workspace.value.bots, viewModel.currentClockEpochMs())
+        val rows = remember(state.allThreads, state.metadataByThreadId, access, state.showGoatBotThreads) {
+            arrangeThreadsRows(
+                state.allThreads, state.metadataByThreadId, access, coreClient.workspace.value.bots, viewModel.currentClockEpochMs(),
+                state.showGoatBotThreads,
+            )
         }
         ArrangeThreadsSheet(actions, rows, onChange = viewModel::noteInteraction, onDismiss = { organize.isArranging = false })
     }
 }
 
-/** Groups and attention stay reachable above the message of an empty list. */
+/** Groups stay reachable above the message of an empty list. */
 @Composable
 internal fun ThreadsEmptyWithGroups(
     groups: ThreadsGroupsMount?,
@@ -92,11 +96,12 @@ internal fun ThreadsEmptyWithGroups(
         return
     }
     LazyColumn(modifier.fillMaxSize()) {
-        with(groups) { header(onOpenThreadByRef) }
+        with(groups) { sections(onOpenThreadByRef) }
         item(key = "threads-empty-message") {
             Box(Modifier.fillParentMaxHeight(EMPTY_MESSAGE_HEIGHT)) { message(Modifier.fillMaxSize()) }
         }
     }
 }
 
-private const val EMPTY_MESSAGE_HEIGHT = 0.6f
+/** How much of the screen the message of an empty list takes when something stands above it. */
+internal const val EMPTY_MESSAGE_HEIGHT = 0.6f

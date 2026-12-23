@@ -47,12 +47,7 @@ public struct InboxTabView: View {
             waitingCount: waiting,
             locale: effectiveLocale
         ) : nil
-        let filtered = active ? inboxFilteredQueue(
-            items: items,
-            machines: machines,
-            machineID: machineFilter,
-            kindID: viewModel.kindFilter.chipID
-        ) : []
+        let filtered = active ? shownItems(items, machines: machines, machineFilter: machineFilter) : []
 
         VStack(spacing: 0) {
             WorkspaceTabHeader(
@@ -90,7 +85,14 @@ public struct InboxTabView: View {
                     LazyVStack(alignment: .leading, spacing: 14) {
                         countAndMode(countLabel: countLabel, queueCount: machineScopedItems.count)
                             .padding(.horizontal, 16)
-                        if inboxFilterStripVisible(queueCount: items.count, machineCount: machines.count) {
+                        let showsFilters = inboxFilterStripVisible(queueCount: items.count, machineCount: machines.count)
+                        if showsFilters || !viewModel.searchQuery.isEmpty {
+                            ThreadsSearchField(text: $viewModel.searchQuery, placeholder: InboxSearchCopy.placeholder(effectiveLocale),
+                                               focusesOnAppear: false)
+                                .padding(.bottom, -8)
+                                .accessibilityIdentifier("inbox-search")
+                        }
+                        if showsFilters {
                             filterStrip(items: machineScopedItems, machines: machines, machineFilter: machineFilter)
                         }
                         LazyVStack(alignment: .leading, spacing: 14) {
@@ -109,7 +111,7 @@ public struct InboxTabView: View {
                                     }
                             }
                             if filtered.isEmpty && !items.isEmpty {
-                                let recovery = inboxNoMatchRecoveryAction(
+                                let recovery = viewModel.isSearching ? InboxSearchCopy.noMatch(effectiveLocale) : inboxNoMatchRecoveryAction(
                                     machineFilter: machineFilter,
                                     machineScopedCount: machineScopedItems.count,
                                     kindFilter: viewModel.kindFilter,
@@ -125,6 +127,10 @@ public struct InboxTabView: View {
                                             .foregroundStyle(palette.foregroundMuted.color)
                                     }
                                     Button {
+                                        if viewModel.isSearching {
+                                            viewModel.searchQuery = ""
+                                            return
+                                        }
                                         if recovery.clearsMachineFilter {
                                             routes.clearMachineFilter?()
                                             viewModel.selectedMachineID = nil
@@ -205,6 +211,16 @@ public struct InboxTabView: View {
             presentationCount: navigator.presentations.count,
             usesColumns: navigator.usesColumns
         )
+    }
+
+    /// The requests the machine, type and search filters show.
+    func shownItems(_ items: [InboxDecisionItem], machines: [MachineSummary], machineFilter: String?) -> [InboxDecisionItem] {
+        let filtered = inboxFilteredQueue(items: items, machines: machines, machineID: machineFilter, kindID: viewModel.kindFilter.chipID)
+        guard viewModel.isSearching else { return filtered }
+        return filtered.filter { item in
+            inboxMatchesSearch(item, query: viewModel.searchQuery, threadLabel: resolvedInboxThreadLabel(for: item),
+                               machineLabel: inboxMachineKey(for: item, machines: machines).label)
+        }
     }
 
     private func resolvedInboxThreadLabel(for item: InboxDecisionItem) -> String {

@@ -12,6 +12,8 @@ enum NativeMathLimits {
 
 enum NativeMathTextStyle: Hashable, Sendable {
     case italic, upright, boldUpright, boldItalic, sans, mono
+    /// "\mathcal" and "\mathfrak". Their letters become Unicode mathematical letters, which are drawn upright.
+    case calligraphic, fraktur
 
     /// Digits, operators and named functions stay upright; only weight and family carry over from a font command.
     static func upright(under style: NativeMathTextStyle?) -> NativeMathTextStyle {
@@ -19,7 +21,7 @@ enum NativeMathTextStyle: Hashable, Sendable {
         case .boldUpright, .boldItalic: .boldUpright
         case .sans: .sans
         case .mono: .mono
-        case .italic, .upright, nil: .upright
+        case .italic, .upright, .calligraphic, .fraktur, nil: .upright
         }
     }
 }
@@ -69,15 +71,26 @@ indirect enum NativeMathNode: Equatable, Sendable {
         case limitFunction
     }
 
+    enum ScriptPlacement: Sendable {
+        case beside
+        /// Over and under in a display formula, beside in a line of text.
+        case limits
+        /// Over and under everywhere, as in "\overset" and under a brace.
+        case stacked
+    }
+
     case row([NativeMathNode])
     case run(String, NativeMathTextStyle, Role)
     case space(em: CGFloat)
     case fraction(numerator: NativeMathNode, denominator: NativeMathNode)
     case root(body: NativeMathNode, index: NativeMathNode?)
-    case script(base: NativeMathNode, sub: NativeMathNode?, sup: NativeMathNode?, stacked: Bool)
+    case script(base: NativeMathNode, sub: NativeMathNode?, sup: NativeMathNode?, placement: ScriptPlacement)
     case delimited(left: NativeMathDelimiter, right: NativeMathDelimiter, body: NativeMathNode)
     case accent(NativeMathAccent, body: NativeMathNode)
     case matrix(NativeMathMatrixKind, rows: [[NativeMathNode]])
+    case binomial(top: NativeMathNode, bottom: NativeMathNode)
+    case boxed(NativeMathNode)
+    case brace(body: NativeMathNode, isOver: Bool)
 }
 
 struct NativeMathUnsupported: Error, Equatable {
@@ -153,9 +166,10 @@ struct NativeMathParser {
 
     private mutating func parseAtomWithScripts(_ style: NativeMathTextStyle?) throws -> NativeMathNode {
         let base = try parseAtom(style)
-        var stacked = switch base {
-        case .run(_, _, .big), .run(_, _, .limitFunction): true
-        default: false
+        var placement: NativeMathNode.ScriptPlacement = switch base {
+        case .run(_, _, .big), .run(_, _, .limitFunction): .limits
+        case .brace: .stacked
+        default: .beside
         }
         var sub: NativeMathNode?
         var sup: NativeMathNode?
@@ -183,17 +197,17 @@ struct NativeMathParser {
                 }
             case "\\" where isCommand("limits"):
                 position += "\\limits".count
-                stacked = true
+                if placement != .stacked { placement = .limits }
             case "\\" where isCommand("nolimits"):
                 position += "\\nolimits".count
-                stacked = false
+                placement = .beside
             default:
                 break scripts
             }
         }
         guard sub != nil || sup != nil else { return base }
         try countNode()
-        return .script(base: base, sub: sub, sup: sup, stacked: stacked)
+        return .script(base: base, sub: sub, sup: sup, placement: placement)
     }
 
     /// One braced group or, as in TeX, one token: "x^12" raises only the 1.
@@ -249,6 +263,7 @@ struct NativeMathParser {
             }
             return .run(number, upright, .ordinary)
         case _ where isLetter(token):
+            if let letter = NativeMathSymbols.letter(token, in: style) { return .run(letter, .upright, .ordinary) }
             return .run(String(token), style ?? .italic, .ordinary)
         case "-":
             return .run("\u{2212}", upright, .spaced)
@@ -259,8 +274,44 @@ struct NativeMathParser {
         case "/", "|", "(", ")", "[", "]", ",", ";", ":", ".", "!", "?":
             return .run(String(token), upright, .ordinary)
         default:
-            throw NativeMathUnsupported("Unsupported character")
+            if let role = NativeMathSymbols.typed[token] { return .run(String(token), upright, role) }
+            guard !token.isASCII, token.isLetter else { throw NativeMathUnsupported("Unsupported character") }
+            guard Self.isWordLetter(token) else {
+                // One letter is one variable, as in ASCII. Capital Greek and ready-made mathematical letters stay upright.
+                let isUpright = NativeMathSymbols.uprightLetters.contains(token) || Self.isMathematicalLetter(token)
+                return .run(String(token), isUpright ? upright : style ?? .italic, .ordinary)
+            }
+            return .run(readWord(from: token), upright, .ordinary)
         }
+    }
+
+    /// Letters of a script without mathematical italics, such as Hangul, stay together as words with one space between them.
+    private mutating func readWord(from first: Character) -> String {
+        var word = String(first)
+        while let next = peek {
+            if Self.isWordLetter(next) {
+                word.append(next)
+                position += 1
+                continue
+            }
+            var blanks = 0
+            while peek(blanks)?.isWhitespace == true { blanks += 1 }
+            guard blanks > 0, let letter = peek(blanks), Self.isWordLetter(letter) else { break }
+            word.append(" ")
+            position += blanks
+        }
+        return word
+    }
+
+    /// Anything past Latin, Greek and Cyrillic.
+    private static func isWordLetter(_ character: Character) -> Bool {
+        guard character.isLetter, let scalar = character.unicodeScalars.first?.value else { return false }
+        return scalar >= 0x0530 && !(0x1E00...0x1FFF).contains(scalar) && !isMathematicalLetter(character)
+    }
+
+    private static func isMathematicalLetter(_ character: Character) -> Bool {
+        guard let scalar = character.unicodeScalars.first?.value else { return false }
+        return (0x2100...0x214F).contains(scalar) || (0x1D400...0x1D7FF).contains(scalar)
     }
 
     // MARK: Commands
@@ -291,6 +342,31 @@ struct NativeMathParser {
             let denominator = try parseRequiredGroup(style)
             try countNode()
             return .fraction(numerator: numerator, denominator: denominator)
+        case "binom", "dbinom", "tbinom":
+            let top = try parseRequiredGroup(style)
+            let bottom = try parseRequiredGroup(style)
+            try countNode()
+            return .binomial(top: top, bottom: bottom)
+        case "boxed":
+            let body = try parseRequiredGroup(style)
+            try countNode()
+            return .boxed(body)
+        case "underbrace", "overbrace":
+            let body = try parseRequiredGroup(style)
+            try countNode()
+            return .brace(body: body, isOver: name == "overbrace")
+        case "overset", "stackrel", "underset":
+            let mark = try parseRequiredGroup(style)
+            let base = try parseRequiredGroup(style)
+            try countNode()
+            let isUnder = name == "underset"
+            return .script(base: base, sub: isUnder ? mark : nil, sup: isUnder ? nil : mark, placement: .stacked)
+        case "tag":
+            let isStarred = peek == "*"
+            if isStarred { position += 1 }
+            let label = try readTextGroup()
+            for _ in 0..<3 { try countNode() }
+            return .row([.space(em: 2), .run(isStarred ? label : "(\(label))", .upright, .ordinary)])
         case "sqrt":
             skipBlanks()
             var index: NativeMathNode?
@@ -336,7 +412,7 @@ struct NativeMathParser {
             return .delimited(left: left, right: right, body: body)
         case "begin":
             return try parseEnvironment(style)
-        case "displaystyle", "textstyle", "scriptstyle", "limits", "nolimits":
+        case "displaystyle", "textstyle", "scriptstyle", "limits", "nolimits", "notag", "nonumber":
             try countNode()
             return .space(em: 0)
         default:

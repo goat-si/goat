@@ -4,6 +4,7 @@ import SwiftUI
 /// models, and the effort deck plus dropdowns pinned in the thumb zone (RN `ThreadSettingsModelStage`).
 struct ComposerModelStageView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.composerFavoritesSync) private var stars
     @Binding var state: ComposerPickerState
     /// Nil on the catalog-only route (RN ThreadModelPicker): no way back to the effort stage.
     let onCollapse: (() -> Void)?
@@ -123,10 +124,18 @@ struct ComposerModelStageView: View {
         }
     }
 
+    private func isFavorite(_ model: ComposerModelOption) -> Bool { stars?.isFavorite(model) ?? state.isFavorite(model) }
+
+    /// The favorites tab lists starred models only, also when two providers share a model id.
+    private var rows: [ComposerModelOption] {
+        guard state.activeTab == .favorites, state.searchQuery.trimmingCharacters(in: .whitespaces).isEmpty else { return state.visibleModels }
+        return state.visibleModels.filter(isFavorite)
+    }
+
     private var heroCard: some View {
         VStack(spacing: 0) {
             searchLine
-            if state.visibleModels.isEmpty {
+            if rows.isEmpty {
                 Text(state.emptyStateText)
                     .font(.system(size: 14))
                     .foregroundStyle(palette.foregroundMuted.color)
@@ -136,7 +145,7 @@ struct ComposerModelStageView: View {
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(spacing: 0) {
-                            ForEach(state.visibleModels, id: \.selectionKey) { model in
+                            ForEach(rows, id: \.selectionKey) { model in
                                 modelRow(model).id(model.selectionKey)
                             }
                         }
@@ -223,7 +232,7 @@ struct ComposerModelStageView: View {
 
     private func modelRow(_ model: ComposerModelOption) -> some View {
         let selected = state.isSelected(model)
-        let favorite = state.isFavorite(model)
+        let favorite = isFavorite(model)
         let hidden = state.isHidden(model)
         let inert = state.isInert(model)
         return HStack(spacing: 0) {
@@ -304,7 +313,7 @@ struct ComposerModelStageView: View {
                 .accessibilityLabel("\(hidden ? "Show" : "Hide") model: \(model.providerLabel), \(model.displayName)")
             }
             Button {
-                state.toggleFavorite(modelID: model.id)
+                if stars?.toggle(model, isStarred: favorite) == nil { state.toggleFavorite(modelID: model.id) }
             } label: {
                 Image(systemName: favorite ? "star.fill" : "star")
                     .font(.system(size: 15, weight: .medium))

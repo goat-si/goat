@@ -18,7 +18,8 @@ import { observeResize } from "../../lib/observeResize";
 import { t } from "gt-react";
 import { DEFAULT_LOCALE } from "../../i18n/locales";
 import { getI18nSnapshot, subscribeI18n } from "../../i18n/runtime";
-import type { TerminalPredictiveEcho } from "@goat2/client";
+import type { PasteHazardReport, TerminalPredictiveEcho } from "@goat2/client";
+import { recordTransportTrace } from "../../host/transportTrace.ts";
 
 import { SurfacePointer, CONTENT_PADDING } from "./surfacePointer";
 export type { TerminalScrollbarGeometry, GhosttySelectionPosition } from "./surfacePointer";
@@ -36,8 +37,22 @@ export {
   primeTerminalCopyInput,
 } from "./surfaceInput";
 
-/** End an unterminated synchronized update instead of freezing the last frame. */
-const SYNCHRONIZED_OUTPUT_RENDER_TIMEOUT_MS = 500;
+const NEAR_RTT_MS = 50;
+const SYNCHRONIZED_OUTPUT_MIN_TIMEOUT_MS = 1_000;
+const SYNCHRONIZED_OUTPUT_MAX_TIMEOUT_MS = 20_000;
+
+/**
+ * How long a synchronized update (DEC mode 2026) may stay open before the frame is drawn anyway. A distant host needs
+ * several round trips to send one whole frame; a near one recovers from a program that never ends its update.
+ */
+export function resolveSynchronizedOutputTimeoutMs(srttMs: number | null): number {
+  if (srttMs === null || srttMs <= NEAR_RTT_MS) return SYNCHRONIZED_OUTPUT_MIN_TIMEOUT_MS;
+  return Math.min(
+    SYNCHRONIZED_OUTPUT_MAX_TIMEOUT_MS,
+    Math.round(SYNCHRONIZED_OUTPUT_MIN_TIMEOUT_MS + 8 * srttMs),
+  );
+}
+
 export interface GhosttyTerminalFont {
   readonly family?: string;
   readonly size?: number;
@@ -74,7 +89,14 @@ export interface GhosttyTerminalSurfaceOptions {
    * Invoked ONLY when this surface is the active, focused, visible terminal viewer and NOT replaying.
    */
   readonly onClipboardWrite?: (text: string) => void | Promise<void>;
+  /** The smoothed round trip to the host (ms), null while unknown. */
+  readonly getTransportRttMs?: () => number | null;
+  /** Asked before a hazardous paste is sent; without it every paste goes through. */
+  readonly confirmPaste?: (report: PasteHazardReport) => Promise<PasteChoice>;
 }
+
+/** What the person decided about a hazardous paste. */
+export type PasteChoice = "cancel" | "sanitize" | "paste";
 
 // GOAT 2 adaptation (P3-T TUI hand-off grid, docs/PROVENANCE.md): each live surface by its mount, so the seam can size
 // a terminal it is about to open with the same cell metrics and padding a drawer surface fits with.
@@ -736,15 +758,22 @@ export class GhosttyTerminalSurface extends SurfacePointer {
       this.frame = 0;
     }
     if (this.synchronizedRenderTimer === null && !this.synchronizedTail) {
+      // The transport ends at this window's host. A terminal on another machine is farther: its echo says how far.
+      const rtt = Math.max(
+        this.options.getTransportRttMs?.() ?? 0,
+        this.predictor?.roundTripMs ?? 0,
+      );
+      const timeout = resolveSynchronizedOutputTimeoutMs(rtt);
       this.synchronizedRenderTimer = window.setTimeout(() => {
         this.synchronizedRenderTimer = null;
         // A closing marker already received by the deadline belongs to the
         // atomic update. Later traffic must not postpone recovery indefinitely.
         this.synchronizedTail = this.pacer.queuedUnits;
         if (this.synchronizedTail) return;
+        recordTransportTrace("synchronized_output_timeout", timeout);
         this.core.endSynchronizedOutput();
         this.renderFrame();
-      }, SYNCHRONIZED_OUTPUT_RENDER_TIMEOUT_MS);
+      }, timeout);
     }
     return true;
   }

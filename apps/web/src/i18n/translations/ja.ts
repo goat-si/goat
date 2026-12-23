@@ -130,6 +130,7 @@ import ns_stage from "./ja/stage.json";
 import ns_stageMode from "./ja/stageMode.json";
 import ns_status from "./ja/status.json";
 import ns_terminal from "./ja/terminal.json";
+import ns_terminalPaste from "./ja/terminalPaste.json";
 import ns_terminals from "./ja/terminals.json";
 import ns_thread from "./ja/thread.json";
 import ns_threadDelete from "./ja/threadDelete.json";
@@ -278,6 +279,7 @@ const catalog = {
   ...ns_stageMode,
   ...ns_status,
   ...ns_terminal,
+  ...ns_terminalPaste,
   ...ns_terminals,
   ...ns_thread,
   ...ns_threadDelete,

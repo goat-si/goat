@@ -439,7 +439,7 @@ private func rankBotSkills(_ skills: [GoatBotTriggerSkill], query: String, names
 
 private func botSuggestion(_ b: GoatBotTriggerBot) -> GoatBotSuggestion {
     let handle = formatGoatBotAtHandle(name: b.name, fallbackID: HostScopedThreadID.rawThreadID(from: b.botID))
-    let desc = b.purpose?.trimmedNonEmpty ?? b.name.trimmedNonEmpty ?? "Bot"
+    let desc = b.purpose?.trimmedNonEmpty ?? b.name.trimmedNonEmpty ?? BotL10n.chatSuggestionBot(GoatL10n.activeLocale)
     return GoatBotSuggestion(
         id: "bot:\(b.botID)",
         label: "@\(handle)",
@@ -456,7 +456,7 @@ private func machineSuggestion(_ m: GoatBotTriggerMachine) -> GoatBotSuggestion 
     GoatBotSuggestion(
         id: "machine:\(m.id)",
         label: m.label,
-        description: "Machine",
+        description: BotL10n.chatSuggestionMachine(GoatL10n.activeLocale),
         kind: .machine,
         insert: "@" + m.label.split(whereSeparator: \.isWhitespace).joined(separator: "-"),
         action: nil
@@ -469,7 +469,7 @@ private func threadSuggestion(_ t: GoatBotTriggerThread) -> GoatBotSuggestion {
     return GoatBotSuggestion(
         id: "thread:\(t.id)",
         label: label,
-        description: t.machine.map { "Thread · \($0)" } ?? "Thread",
+        description: t.machine.map { BotL10n.chatSuggestionThreadOn($0, GoatL10n.activeLocale) } ?? BotL10n.chatSuggestionThread(GoatL10n.activeLocale),
         kind: .thread,
         insert: t.machine.map { "\(link) (on \($0))" } ?? link,
         action: nil
@@ -524,7 +524,7 @@ func goatBotSuggestions(
                 GoatBotSuggestion(
                     id: "command:clear",
                     label: "/clear",
-                    description: "Clear context and start a fresh session",
+                    description: BotL10n.chatCommandClear(GoatL10n.activeLocale),
                     kind: .command,
                     insert: nil,
                     action: .clear
@@ -537,7 +537,7 @@ func goatBotSuggestions(
                 GoatBotSuggestion(
                     id: "command:model",
                     label: "/model",
-                    description: "Switch the bot's model",
+                    description: BotL10n.chatCommandModel(GoatL10n.activeLocale),
                     kind: .command,
                     insert: nil,
                     action: .model

@@ -13,6 +13,11 @@ public struct ThreadProjectRepositoryCatalog: Sendable, Equatable {
     private let identityByProjectKey: [String: String]
     private let identityByWorkspaceRoot: [String: String]
     private let canonicalLabelByIdentity: [String: String]
+    /// Settings > Project grouping. It decides what `repositoryIdentity` returns: the repository, the repository and
+    /// the project's folder in it, or nothing.
+    public let groupingMode: ProjectGroupingMode
+    private let projects: [NewTaskProjectOption]
+    private let repositoryRoots: [String: String]
 
     private static let auxiliaryCheckoutRegex = try! NSRegularExpression(
         pattern: "(?:^|[_-])(review|shard|devbuild|bare)$|--[0-9a-f]{12}(?:\\.git)?$",
@@ -20,23 +25,39 @@ public struct ThreadProjectRepositoryCatalog: Sendable, Equatable {
     )
 
     public init() {
-        self.identityByProjectKey = [:]
-        self.identityByWorkspaceRoot = [:]
-        self.canonicalLabelByIdentity = [:]
+        self.init(projects: [])
     }
 
-    public init(projects: [NewTaskProjectOption]) {
+    /// The same projects under another grouping setting.
+    public func grouped(by mode: ProjectGroupingMode) -> ThreadProjectRepositoryCatalog {
+        mode == groupingMode ? self : ThreadProjectRepositoryCatalog(
+            projects: projects, repositoryRoots: repositoryRoots, groupingMode: mode
+        )
+    }
+
+    /// `repositoryRoots` holds each project's repository root on its machine, by `"<envID>:<projectID>"`. A project
+    /// without one is grouped by its repository (RN `deriveRepositoryScopedKey`).
+    public init(projects: [NewTaskProjectOption], repositoryRoots: [String: String] = [:],
+                groupingMode: ProjectGroupingMode = .repository) {
+        self.projects = projects
+        self.repositoryRoots = repositoryRoots
+        self.groupingMode = groupingMode
         var byProjectKey: [String: String] = [:]
         var byRoot: [String: String] = [:]
         var bestCandidateByIdentity: [String: (rank: Int, rootLen: Int, label: String)] = [:]
 
-        for project in projects where !project.isArchived && !project.isScratch {
+        for project in projects where groupingMode != .separate && !project.isArchived && !project.isScratch {
             let normalizedRoot = Self.normalizePath(project.workspaceRoot)
-            let identity = Self.normalizeRepositoryIdentity(project.repositoryIdentity)
+            let repository = Self.normalizeRepositoryIdentity(project.repositoryIdentity)
                 ?? Self.inferredBareRepoIdentity(fromWorkspaceRoot: project.workspaceRoot)
-            guard let identity else { continue }
+            guard let repository else { continue }
 
             let scopedKey = "\(project.environmentId):\(project.id)"
+            var identity = repository
+            if groupingMode == .repositoryPath,
+               let path = Self.relativePath(of: project.workspaceRoot, under: repositoryRoots[scopedKey]), !path.isEmpty {
+                identity = Self.normalizeRepositoryIdentity("\(repository)::\(path)") ?? repository
+            }
             byProjectKey[scopedKey] = identity
             if !normalizedRoot.isEmpty {
                 byRoot[Self.scopedRootKey(environmentId: project.environmentId, normalizedRoot: normalizedRoot)] = identity
@@ -120,7 +141,7 @@ public struct ThreadProjectRepositoryCatalog: Sendable, Equatable {
     /// Resolves the canonical repository identity for a thread from catalog project keys, workspace roots,
     /// or managed bare-repo cache paths.
     public func repositoryIdentity(for thread: ThreadSummary) -> String? {
-        if thread.isScratchProject { return nil }
+        if thread.isScratchProject || groupingMode == .separate { return nil }
         if !thread.projectKey.isEmpty, let byKey = identityByProjectKey[thread.projectKey] {
             return byKey
         }
@@ -139,6 +160,7 @@ public struct ThreadProjectRepositoryCatalog: Sendable, Equatable {
 
     /// Resolves the canonical repository identity for a pending draft.
     public func repositoryIdentity(environmentId: String, projectId: String?, cwd: String?) -> String? {
+        guard groupingMode != .separate else { return nil }
         if let projectId, !projectId.isEmpty, projectId != newTaskNoProjectStartLocationID {
             let scopedKey = "\(environmentId):\(projectId)"
             if let byKey = identityByProjectKey[scopedKey] {
@@ -319,6 +341,16 @@ public struct ThreadProjectRepositoryCatalog: Sendable, Equatable {
 
     private static func scopedRootKey(environmentId: String, normalizedRoot: String) -> String {
         "\(environmentId)\u{0000}\(normalizedRoot)"
+    }
+
+    /// RN `deriveRepositoryRelativeProjectPath`: "" at the root, nil without a root or outside it.
+    static func relativePath(of workspaceRoot: String, under repositoryRoot: String?) -> String? {
+        let path = normalizePath(workspaceRoot).replacingOccurrences(of: "\\", with: "/")
+        let root = normalizePath(repositoryRoot ?? "").replacingOccurrences(of: "\\", with: "/")
+        guard !path.isEmpty, !root.isEmpty else { return nil }
+        if path == root { return "" }
+        let prefix = root.hasSuffix("/") ? root : root + "/"
+        return path.hasPrefix(prefix) ? String(path.dropFirst(prefix.count)) : nil
     }
 
     private static func normalizePath(_ path: String) -> String {

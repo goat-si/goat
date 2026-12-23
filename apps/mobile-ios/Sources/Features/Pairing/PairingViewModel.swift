@@ -36,7 +36,6 @@ public final class PairingViewModel: Identifiable {
     public nonisolated var id: ObjectIdentifier { ObjectIdentifier(self) }
 
     enum InputSource { case qr, paste, penField }
-    enum ManualField { case hub, pen }
 
     let client: any PairingClient
     let identity: GoatAppIdentity
@@ -72,23 +71,19 @@ public final class PairingViewModel: Identifiable {
     public var advancedExpanded: Bool
     /// Lane 12C's account card above the scan card, when the client serves the account calls (`PairingAccountCard`).
     public var accountCard: CloudWorkspacesViewModel?
-    /// RN `<MobileAccountSignInCard disabled={isSubmitting || penPairingActive} />` (ConnectionsNewRouteScreen.tsx:900).
-    public var accountCardDisabled: Bool { isSubmitting || penPairingActive }
+    /// The account card waits while a pairing runs (ConnectionsNewRouteScreen.tsx:900).
+    public var accountCardDisabled: Bool { penPairingActive }
     /// RN `NoAccountPairingNotes` drops "Without an account…" when the phone has an account
     /// (PairingScanCard.tsx:23-38, ConnectionsNewRouteScreen.tsx:104,941). RN reads its saved relay session; native has
     /// none yet, so the account card's signed-in state stands for it.
     public var showsNoAccountNote: Bool { !(accountCard?.account.hasAccount ?? false) }
     /// The page's next scroll (`PairingScrollRequest`).
     public private(set) var scrollRequest: PairingScrollRequest?
-    public private(set) var hostInput = ""
-    public private(set) var codeInput = ""
     public private(set) var penLinkInput = ""
-    var lastEditedManualField: ManualField = .hub
+    /// Whether iOS lets GOAT show alerts, for the card on this page. Unsupported without a notification service.
+    public internal(set) var notificationPermission: SettingsNotificationPermission = .unsupported
 
-    public private(set) var isSubmitting = false
-    public private(set) var pairingConnectionError: String?
     public internal(set) var completionError: String?
-    public private(set) var diagnosis: PairingDiagnosis?
 
     public internal(set) var penView: PenPairingView?
     public internal(set) var penError: String?
@@ -102,11 +97,12 @@ public final class PairingViewModel: Identifiable {
     public internal(set) var retryingIdentity = false
     public internal(set) var pendingNodeIds: [String] = []
     public internal(set) var incomingLink: IncomingPenLinkState?
+    /// Why an invite from the iOS Camera cannot be used, when the parser can tell.
+    var incomingLinkProblem: PairingFailureReason?
     public internal(set) var hubRemovalPrompt: HubRemovalPrompt?
     public internal(set) var feedback: (event: PairingFeedback, count: Int) = (.success, 0)
     public internal(set) var activePenTask: Task<Void, Never>?
 
-    var attempt: UInt64 = 0
     var penAttempt: UInt64 = 0
     var penRunning = false
     /// Every Pen cancel not finished yet, chained (RN `pendingCancelRef`); the next attempt waits for it.
@@ -150,21 +146,15 @@ public final class PairingViewModel: Identifiable {
 
     public var isCameraActive: Bool {
         cameraAvailable && cameraPermission == .granted && !scanComplete && !approvalSheetOpen
-            && pairingReady && !isSubmitting && !penPairingActive
+            && pairingReady && !penPairingActive
     }
 
-    public var actionsDisabled: Bool { isSubmitting || penPairingActive || !pairingReady }
-    var connectDisabled: Bool { actionsDisabled || hostInput.pairingTrimmed.isEmpty }
+    public var actionsDisabled: Bool { penPairingActive || !pairingReady }
     public var penLinkSubmitDisabled: Bool { actionsDisabled || penLinkInput.pairingTrimmed.isEmpty }
-    public var hubSubmitDisabled: Bool { connectDisabled }
     public var showsHeaderSubmit: Bool { advancedExpanded }
 
-    var headerSubmitsPen: Bool {
-        (lastEditedManualField == .pen && !penLinkInput.pairingTrimmed.isEmpty) || (hostInput.pairingTrimmed.isEmpty && !penLinkInput.pairingTrimmed.isEmpty)
-    }
-
-    public var headerSubmitDisabled: Bool { headerSubmitsPen ? penLinkSubmitDisabled : connectDisabled }
-    public var errorMessage: String? { completionError ?? pairingConnectionError ?? hubLoadError }
+    public var headerSubmitDisabled: Bool { penLinkSubmitDisabled }
+    public var errorMessage: String? { completionError ?? hubLoadError }
     public var networkNotice: String? { isOffline ? PairingCopy.phoneOffline : nil }
 
     /// The Pen card's view: the live attempt, else an earlier attempt still pending (ConnectionsNewRouteScreen.tsx:208-213).
@@ -229,6 +219,7 @@ public final class PairingViewModel: Identifiable {
     /// Loads the saved machines and hub; actions stay disabled until both are known (ConnectionsNewRouteScreen.tsx:105-131).
     public func load() async {
         cameraPermission = services.camera.currentStatus()
+        await refreshNotificationPermission()
         machines = (try? await client.loadMachines()) ?? []
         do {
             storedHubId = try await services.hubStore.storedHubId()
@@ -246,7 +237,6 @@ public final class PairingViewModel: Identifiable {
 
     /// Leaving the screen ends every attempt; a Pen attempt in progress is cancelled (ConnectionsNewRouteScreen.tsx:247-255).
     public func teardown() {
-        attempt &+= 1
         penAttempt &+= 1
         penHeldInvite = nil
         answerHubRemoval(remove: false)
@@ -256,7 +246,7 @@ public final class PairingViewModel: Identifiable {
     // MARK: Scanner
 
     public func scanPressed() async {
-        guard !isSubmitting, pairingReady, cameraAvailable else { return }
+        guard pairingReady, cameraAvailable else { return }
         clearAttempt()
         let result = await services.camera.requestAccess()
         cameraPermission = services.camera.currentStatus()
@@ -275,7 +265,7 @@ public final class PairingViewModel: Identifiable {
 
     /// A camera frame (ConnectionsNewRouteScreen.tsx:685-699).
     public func handleScan(_ raw: String) async {
-        guard !approvalParked, !scannerLocked, !scanComplete, !isSubmitting, pairingReady, !penPairingActive else { return }
+        guard !approvalParked, !scannerLocked, !scanComplete, pairingReady, !penPairingActive else { return }
         scannerLocked = true
         let accepted = await handleClassifiedInput(raw, source: .qr)
         if accepted {
@@ -300,7 +290,7 @@ public final class PairingViewModel: Identifiable {
     }
 
     public func pastePairingLink() async {
-        guard !pastingClipboard, !isSubmitting, !penPairingActive, pairingReady else { return }
+        guard !pastingClipboard, !penPairingActive, pairingReady else { return }
         pastingClipboard = true
         defer { pastingClipboard = false }
         switch await services.clipboard.readText() {
@@ -359,14 +349,7 @@ public final class PairingViewModel: Identifiable {
             penLinkInput = payload
             startPenPairing(.payload(payload))
             return true
-        case .hubLink(let pairingURL, let host, let code):
-            hostInput = host
-            codeInput = code
-            scanComplete = true
-            scannerLocked = false
-            await connectAndClose(pairingURL)
-            return true
-        case .empty, .sasCode, .unrecognized:
+        case .hubLink, .empty, .sasCode, .unrecognized:
             showPenError(PairingCopy.rejectedInput(classified) ?? PairingCopy.pairFailedFallback)
             return false
         }
@@ -401,37 +384,8 @@ public final class PairingViewModel: Identifiable {
         scrollRequest = .next(.pairingCard, after: scrollRequest)
     }
 
-    public func hostChanged(_ value: String) {
-        // The field writes its unchanged text back when the keyboard goes away; RN onChangeText only fires on an edit.
-        guard value != hostInput else { return }
-        lastEditedManualField = .hub
-        let pen = withPenScheme(value)
-        if PairingInputClassifier.isPenPairingQrPayload(pen) {
-            hostInput = value.pairingTrimmed
-            codeInput = ""
-            startPenPairing(.payload(pen.pairingTrimmed))
-            return
-        }
-        let parsed = PairingAddress.parse(value)
-        if !parsed.code.isEmpty {
-            hostInput = parsed.host
-            codeInput = parsed.code
-        } else {
-            hostInput = value
-        }
-        clearAttempt()
-    }
-
-    public func codeChanged(_ value: String) {
-        guard value != codeInput else { return }
-        lastEditedManualField = .hub
-        codeInput = value
-        clearAttempt()
-    }
-
     public func penLinkChanged(_ value: String) {
         guard value != penLinkInput else { return }
-        lastEditedManualField = .pen
         penLinkInput = value
         penError = nil
         if case .penLink(let payload, _, nil) = classifyPairingInput(value) {
@@ -445,84 +399,11 @@ public final class PairingViewModel: Identifiable {
         await handleClassifiedInput(trimmed, source: .penField)
     }
 
-    public func headerSubmit() async {
-        if headerSubmitsPen {
-            await submitPenLink()
-        } else {
-            await submitHub()
-        }
-    }
-
-    /// Address + Code (ConnectionsNewRouteScreen.tsx:774-795).
-    public func submitHub() async {
-        let classified = classifyPairingInput(hostInput)
-        if case .penLink(let payload, _, _) = classified {
-            startPenPairing(.payload(payload))
-            return
-        }
-        if case .unrecognized(.approvalQR) = classified {
-            diagnosis = nil
-            pairingConnectionError = PairingCopy.approvalInvalid
-            return
-        }
-        if case .sasCode = classified, codeInput.pairingTrimmed.isEmpty {
-            diagnosis = nil
-            pairingConnectionError = PairingCopy.rejectedInput(classified)
-            return
-        }
-        if PairingAddress.looksLikeGoat2Pairing(host: hostInput, code: codeInput) {
-            diagnosis = nil
-            pairingConnectionError = PairingCopy.goat2Lookalike
-            return
-        }
-        await connectAndClose(PairingAddress.build(host: hostInput, code: codeInput), manual: true)
-    }
-
     func clearAttempt() {
-        attempt &+= 1
-        isSubmitting = false
-        pairingConnectionError = nil
-        diagnosis = nil
         completionError = nil
     }
 
-    // MARK: GOAT 1 hub link
-
-    /// Pairs a hub link, then remembers the hub and finishes Change machine (ConnectionsNewRouteScreen.tsx:701-772).
-    func connectAndClose(_ pairingURL: String, manual: Bool = false) async {
-        guard !isSubmitting, pairingReady else { return }
-        attempt &+= 1
-        let current = attempt
-        isSubmitting = true
-        pairingConnectionError = nil
-        diagnosis = nil
-        completionError = nil
-        defer { if attempt == current { isSubmitting = false } }
-
-        let machine: MachineSummary
-        do {
-            machine = try await client.pairMachine(input: .pairingURI(pairingURL))
-        } catch {
-            guard attempt == current else { return }
-            let coreError = error as? GoatCoreError ?? .rpcFailure(message: error.localizedDescription)
-            pairingConnectionError = coreError.localizedDescription
-            diagnosis = PairingDiagnosis.diagnose(host: PairingAddress.parse(pairingURL).host, error: coreError, isOffline: isOffline)
-            if manual { advancedExpanded = true }
-            signal(.error)
-            return
-        }
-        guard attempt == current else { return }
-        do {
-            guard try await completeHubPairing(pairedEnvironmentId: machine.id, isCurrent: { [weak self] in self?.attempt == current }) else { return }
-        } catch {
-            guard attempt == current else { return }
-            completionError = (error as? any LocalizedError)?.errorDescription ?? PairingCopy.hubSaveFailed
-            if manual { advancedExpanded = true }
-            return
-        }
-        signal(.success)
-        onFinished?()
-    }
+    // MARK: Change machine
 
     /// RN rememberAndReplaceHub + finishHubPairing (penHubPairing.ts:48-63, connectHubIntent.ts:49-78).
     /// Returns false when stale or when the old hub could not be removed.

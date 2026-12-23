@@ -140,6 +140,7 @@ public struct ThreadChromeDestinations {
             (.copyThread, copyThread != nil),
             (.openSideChat, openSideChat != nil),
             (.backToMainThread, backToMainThread != nil),
+            (.openParentThread, openThread != nil),
             (.archiveSideChat, archiveSideChat != nil),
             (.openComputerUseHistory, openComputerUseHistory != nil),
             (.followThread, followThread != nil),
@@ -169,6 +170,7 @@ public struct ThreadChromeDestinations {
         case .copyThread: return run(copyThread)
         case .openSideChat: return run(openSideChat)
         case .backToMainThread: return run(backToMainThread)
+        case .openParentThread(let parent): return run(openThread.map { open in { open(parent.threadID, parent.environmentID) } })
         case .archiveSideChat: return run(archiveSideChat)
         case .openComputerUseHistory: return run(openComputerUseHistory)
         case .followThread: return run(followThread)

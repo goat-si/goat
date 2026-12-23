@@ -215,6 +215,100 @@ struct SettingsConnectorDetails: View {
     }
 }
 
+/// The computer the page shows, with a choice when several are paired.
+struct SettingsConnectorComputerSection: View {
+    @Environment(\.goatPalette) private var palette
+    @Bindable var model: SettingsBotConnectorsModel
+
+    var body: some View {
+        if !model.computers.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("COMPUTER")
+                    .font(.caption.weight(.semibold))
+                    .tracking(0.5)
+                    .foregroundStyle(palette.foregroundMuted.color)
+                if model.computers.count == 1, let computer = model.computers.first {
+                    Label(Self.title(computer), systemImage: "desktopcomputer")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(palette.foreground.color)
+                } else {
+                    SettingsWrapFlowLayout(spacing: 8, lineSpacing: 8) {
+                        ForEach(model.computers) { computer in
+                            let active = computer.id == model.selectedComputerID
+                            Button {
+                                Task { await model.selectComputer(computer.id) }
+                            } label: {
+                                SettingsOutlinedPillLabel(title: Self.title(computer), selected: active)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(active ? [.isSelected] : [])
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    static func title(_ computer: SettingsConnectorComputer) -> String {
+        computer.connected ? computer.label : "\(computer.label) (offline)"
+    }
+}
+
+/// A connector's state in one label. Only a verified, healthy connector reads "Connected" (web ConnectorsHubSection.tsx
+/// `statusLabelKey`; Failed and Expired have their own label here).
+enum SettingsConnectorStatus: Equatable {
+    case pendingApproval, needsReconsent, needsSignIn, failed, expired, disabled
+    case refused, unreachable, degraded, stopped, connected, settingUp, unknown
+
+    init(_ connector: SettingsBotConnector) {
+        let state = connector.onboardingState, health = connector.health
+        self = if state == "pending_approval" { .pendingApproval }
+            else if state == "needs_reconsent" || health == "needs_reconsent" { .needsReconsent }
+            else if state == "failed" { .failed }
+            else if state == "expired" { .expired }
+            else if state == "needs_auth" || health == "needs_auth" { .needsSignIn }
+            else if state == "disabled" || !connector.enabled { .disabled }
+            else if ["draft", "installing", "auth_in_progress", "verifying"].contains(state) { .settingUp }
+            else {
+                switch health {
+                case "refused": .refused
+                case "unreachable": .unreachable
+                case "degraded": .degraded
+                case "stopped": .stopped
+                case "healthy" where state == "connected": .connected
+                default: .unknown
+                }
+            }
+    }
+
+    var label: String {
+        switch self {
+        case .pendingApproval: "Pending approval"
+        case .needsReconsent: "Needs re-consent"
+        case .needsSignIn: "Needs sign-in"
+        case .failed: "Failed"
+        case .expired: "Expired"
+        case .disabled: "Disabled"
+        case .refused: "Refused"
+        case .unreachable: "Unreachable"
+        case .degraded: "Degraded"
+        case .stopped: "Stopped"
+        case .connected: "Connected"
+        case .settingUp: "Setting up"
+        case .unknown: "Status unknown"
+        }
+    }
+
+    var tone: SettingsBadgePill.Tone {
+        switch self {
+        case .connected: .success
+        case .failed, .refused: .danger
+        case .pendingApproval, .needsReconsent, .needsSignIn, .expired, .unreachable, .degraded: .warning
+        case .disabled, .stopped, .settingUp, .unknown: .neutral
+        }
+    }
+}
+
 struct SettingsConnectorItem: View {
     @Environment(\.goatPalette) private var palette
     @Bindable var model: SettingsBotConnectorsModel
@@ -227,25 +321,7 @@ struct SettingsConnectorItem: View {
 
     private var pending: Bool { connector.onboardingState == "pending_approval" }
 
-    private var status: String {
-        switch connector.onboardingState {
-        case "pending_approval": "Pending approval"
-        case "needs_auth": "Needs sign-in"
-        default:
-            if connector.health == "needs_auth" { "Needs sign-in" }
-            else if connector.onboardingState == "needs_reconsent" { "Needs re-consent" }
-            else if connector.onboardingState == "connected" { "Connected" }
-            else { connector.enabled ? "Active" : "Disabled" }
-        }
-    }
-
-    private var statusTone: SettingsBadgePill.Tone {
-        switch status {
-        case "Connected", "Active": .success
-        case "Needs sign-in", "Needs re-consent", "Pending approval": .warning
-        default: .neutral
-        }
-    }
+    private var status: SettingsConnectorStatus { SettingsConnectorStatus(connector) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -263,11 +339,11 @@ struct SettingsConnectorItem: View {
                     }
                 }
                 Spacer(minLength: 8)
-                SettingsBadgePill(text: status, tone: statusTone)
+                SettingsBadgePill(text: status.label, tone: status.tone)
             }
 
             SettingsWrapFlowLayout(spacing: 8, lineSpacing: 8) {
-                if connector.onboardingState == "needs_reconsent" {
+                if status == .needsReconsent {
                     Button {
                         Task { await model.perform(.reconsent(id: connector.id, expectedSurfaceHash: connector.surfaceHash ?? "")) }
                     } label: {
@@ -405,21 +481,61 @@ struct SettingsConnectorApprovalRow: View {
     @Bindable var model: SettingsBotConnectorsModel
     let approval: SettingsConnectorApproval
 
-    private var approveLabel: String {
-        if case .draft = approval.details { return "Approve & send" }
-        return "Approve & install"
-    }
-
-    private var titleText: String {
+    var approveLabel: String {
         switch approval.details {
-        case let .install(name, _, _, _, _, _, _, _, _): "Approve install: \(name)"
-        case .draft: "Email Draft-to-Send approval"
+        case .install: "Approve & install"
+        case .draft: "Approve & send"
+        case .externalAction: "Allow once"
         }
     }
 
-    private var badgeText: String {
-        if case .draft = approval.details { return "Enforced even at Full Access" }
-        return "Human approval required"
+    var titleText: String {
+        switch approval.details {
+        case let .install(name, _, _, _, _, _, _, _, _): "Approve install: \(name)"
+        case .draft: "Email Draft-to-Send approval"
+        case let .externalAction(action): "Approve action: \(action.toolName)"
+        }
+    }
+
+    var badgeText: String {
+        switch approval.details {
+        case .install: "Human approval required"
+        case .draft: "Enforced even at Full Access"
+        case let .externalAction(action):
+            switch action.actionClass {
+            case "read_only": "Read only"
+            case "write": "Write"
+            case "external_send": "External send"
+            case "high_risk_one_shot": "High risk"
+            default: "Human approval required"
+            }
+        }
+    }
+
+    /// The wider approvals this card offers, besides allowing the call once (ConnectorApprovalCard.tsx:79-81).
+    var standingChoices: [(label: String, scope: SettingsConnectorApprovalDecisionScope)] {
+        guard case let .externalAction(action) = approval.details else { return [] }
+        return action.allowedScopes.compactMap { scope in
+            switch scope {
+            case .once: nil
+            case .standingGrantExact: action.target.map { ("Always allow for \($0)", scope) }
+            case .alwaysForThisBotReadOnly: ("Always allow for this bot", scope)
+            }
+        }
+    }
+
+    /// Why the host held a tool call (web `externalActionReason`).
+    static func heldReason(_ reason: String) -> String {
+        switch reason {
+        case "needs_approval": "This tool is set to ask for your approval every time."
+        case "auto_review_escalated": "Automatic review needs you to approve this action."
+        case "external_send": "This action sends something outside GOAT."
+        case "high_risk_one_shot": "This high-risk action can run only once with your approval."
+        case "protected_action":
+            "This tool can delete data, expose secrets, run commands, change access, or send or pay outside GOAT, so it always asks first."
+        case "": "This action was held for approval."
+        default: "This action was held for approval (\(reason))."
+        }
     }
 
     var body: some View {
@@ -478,6 +594,18 @@ struct SettingsConnectorApprovalRow: View {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
                 )
+            case let .externalAction(action):
+                externalActionDetails(action)
+            }
+
+            ForEach(standingChoices, id: \.scope) { choice in
+                Button {
+                    Task { await model.perform(.approveAction(id: approval.id, hash: approval.hash, scope: choice.scope)) }
+                } label: {
+                    SettingsOutlinedPillLabel(title: choice.label, compact: true)
+                }
+                .disabled(model.busy)
+                .frame(maxWidth: .infinity, alignment: .trailing)
             }
 
             HStack(spacing: 8) {
@@ -500,6 +628,38 @@ struct SettingsConnectorApprovalRow: View {
         .settingsPanelCard(palette)
         // Preserve button isolation when hosted inside a List (SettingsRowButtonIsolationTests).
         .buttonStyle(.settingsRowAction)
+    }
+
+    @ViewBuilder
+    private func externalActionDetails(_ action: SettingsConnectorExternalAction) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(action.accountID.isEmpty ? "Connector: \(approval.connectorID)" : "Connector / account: \(approval.connectorID) / \(action.accountID)")
+            if let target = action.target { Text("Target: \(target)") }
+            Text("Why this was held: \(Self.heldReason(action.reason))")
+            if let expiresAt = action.expiresAt {
+                Text("Expires: \(expiresAt.formatted(date: .abbreviated, time: .shortened))")
+            }
+        }
+        .font(.caption)
+        .foregroundStyle(palette.foregroundMuted.color)
+        .fixedSize(horizontal: false, vertical: true)
+
+        if !action.argumentsPreview.isEmpty {
+            Text(action.argumentsPreview)
+                .font(.caption.monospaced())
+                .foregroundStyle(palette.foreground.color)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(palette.screen.color)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
+                )
+                .accessibilityLabel("Arguments: \(action.argumentsPreview)")
+        }
     }
 
     private func decide(_ approve: Bool) async {

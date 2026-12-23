@@ -303,12 +303,13 @@ describe("B-P1-2: AutomationPopupBridge + ManagedPopupRegistry wiring", () => {
     await Promise.resolve();
     await Promise.resolve();
 
-    // 1. Initial "opened" state event emitted on adoption, and startLogs auto-started (Runtime.enable sent).
+    // 1. Initial "opened" state event emitted on adoption, and startLogs auto-started without turning console events on.
     assert.ok(
       events.some((e) => e.kind === "state" && e.tabId === "popup-lifecycle-1" && e.reset === "opened"),
       `expected opened state event for adopted popup, got ${JSON.stringify(events)}`,
     );
-    assert.ok(cdpCommands.includes("Runtime.enable"), "startLogs must auto-start on popup adoption");
+    assert.ok(cdpCommands.includes("Network.enable"), "startLogs must auto-start on popup adoption");
+    assert.ok(!cdpCommands.includes("Runtime.enable"), "an adopted popup's page cannot see a console client before logs() asks");
 
     // 2. Popup navigation bumps surfaceGeneration, updates scrubbed URL, and is reflected in listTabs().
     popupLoading = true;
@@ -346,6 +347,12 @@ describe("B-P1-2: AutomationPopupBridge + ManagedPopupRegistry wiring", () => {
     assert.equal(fillRes.kind, "dispatched");
     const fencedOpenerShot = await portA.capturePng(openerRef);
     assert.ok("kind" in fencedOpenerShot && fencedOpenerShot.reason === "redaction_refused", "opener must be fenced while secret-filled popup is alive");
+    cdpCommands.length = 0;
+    const imported = await portA.importLocalStorage?.(adopted.tabRef, { expectedOrigin: "https://accounts.example.com", entries: [{ key: "k", value: "v" }] });
+    assert.ok(imported && "kind" in imported && imported.reason === "redaction_refused", "no script runs on a page a secret was filled into");
+    const pasted = await portA.pasteVirtualClipboard?.(adopted.tabRef, { text: "hello" });
+    assert.ok(pasted && "kind" in pasted && pasted.reason === "redaction_refused");
+    assert.ok(!cdpCommands.includes("Runtime.evaluate"));
 
     // 5. Popup self-closes (destroyed) -> finalizeClosedTab clears fence, ends active CDP lease, emits reset:"closed", and detaches nav listeners.
     popupClosed = true;

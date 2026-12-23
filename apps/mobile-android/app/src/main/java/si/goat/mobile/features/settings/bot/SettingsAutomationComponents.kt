@@ -12,7 +12,6 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -30,10 +29,11 @@ import si.goat.mobile.features.settings.SettingsActions
 import si.goat.mobile.features.settings.archive.SettingsArchiveScreen
 import si.goat.mobile.features.settings.projectoverview.SettingsProjectOverviewScreen
 import si.goat.mobile.features.settings.SettingsRoute
-import si.goat.mobile.features.settings.SettingsSuiteLoadState
+import si.goat.mobile.features.settings.snapshotFor
 import si.goat.mobile.features.settings.SettingsSuiteUiState
 import si.goat.mobile.features.settings.SettingsSuiteViewModel
 import si.goat.mobile.features.settings.localizedSettingsText
+import si.goat.mobile.features.settings.pages.SettingsSwitch
 
 /** Routes handled by dedicated interactive automation/project screens (registered via existing routes). */
 internal fun isCustomAutomationOrProjectRoute(route: SettingsRoute): Boolean = when (route) {
@@ -53,7 +53,7 @@ internal fun SettingsAutomationOrProjectBody(
     state: SettingsSuiteUiState,
     actions: SettingsActions,
 ) {
-    val snapshot = (state.loadState as? SettingsSuiteLoadState.Loaded)?.snapshot ?: return
+    val snapshot = state.snapshotFor(route) ?: return
     when (route) {
         SettingsRoute.GOAT_BOT -> SettingsGoatBotScreen(snapshot, state, viewModel)
         SettingsRoute.CHANNELS -> SettingsChannelsScreen(snapshot, state, viewModel)
@@ -88,6 +88,7 @@ internal fun AutomationValueRow(
     onClick: () -> Unit,
     subtitle: String? = null,
     destructive: Boolean = false,
+    labelIsName: Boolean = false,
 ) {
     val colors = GoatTheme.colors
     Row(
@@ -101,7 +102,7 @@ internal fun AutomationValueRow(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Column(Modifier.weight(1f)) {
-            Text(localizedSettingsText(label), style = MaterialTheme.typography.bodyLarge, color = if (destructive) colors.danger else colors.foreground)
+            Text(if (labelIsName) label else localizedSettingsText(label), style = MaterialTheme.typography.bodyLarge, color = if (destructive) colors.danger else colors.foreground)
             subtitle?.let { Text(localizedSettingsText(it), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted) }
         }
         value?.let {
@@ -138,7 +139,7 @@ internal fun AutomationToggleRow(
             Text(localizedSettingsText(label), style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
             subtitle?.let { Text(localizedSettingsText(it), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted) }
         }
-        Switch(checked = checked, onCheckedChange = null, enabled = enabled)
+        SettingsSwitch(checked = checked, onCheckedChange = null, enabled = enabled)
     }
 }
 

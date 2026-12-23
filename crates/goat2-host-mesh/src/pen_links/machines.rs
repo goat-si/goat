@@ -352,6 +352,7 @@ impl PenLinks {
                         self.links.remove_preserving_cache(&device);
                     }
                     self.alerts.clear(node);
+                    self.probe_waits().clear(node);
                 }
                 let mut rotated: Vec<String> = Vec::new();
                 for (node, info) in now {
@@ -359,6 +360,15 @@ impl PenLinks {
                         let was_online = existing.info.online;
                         let key_changed = existing.info.noise_pub != info.noise_pub;
                         existing.info = info.clone();
+                        if !was_online && info.online {
+                            self.probe_waits().clear(node);
+                        }
+                        if was_online && !info.online {
+                            self.memory_backoff
+                                .lock()
+                                .unwrap_or_else(|p| p.into_inner())
+                                .seen_offline(node);
+                        }
                         if key_changed {
                             existing.member_gen = self.next_gen();
                             existing.link_gen = self.next_gen();

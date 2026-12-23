@@ -344,6 +344,7 @@
     <string name="notifications_generic_needs_attention">対応が必要です</string>
     <string name="notifications_generic_turn_finished">ターンが完了しました</string>
     <string name="notifications_generic_turn_failed">ターンが失敗しました</string>
+    <string name="notifications_generic_sealed">新しい通知</string>
     <string name="settings_host_setting_not_saved">コンピュータが設定を保存しませんでした。</string>
 
     <!-- Diagnostics -->

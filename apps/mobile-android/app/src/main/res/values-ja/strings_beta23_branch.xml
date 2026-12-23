@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b23_branch_edit">メッセージを編集</string>
+    <string name="b23_branch_switch">分岐を切り替え</string>
+    <string name="b23_branch_fork">フォーク</string>
+    <string name="b23_branch_fork_first">最初のメッセージでは利用できません</string>
+    <string name="b23_branch_fork_not_loaded">ここでフォークするには、以前のメッセージを読み込んでください</string>
+    <string name="b23_branch_fork_failed">会話をフォークできませんでした</string>
+    <string name="b23_branch_placeholder">メッセージを編集…</string>
+    <string name="b23_branch_previous">前の分岐</string>
+    <string name="b23_branch_next">次の分岐</string>
+    <string name="b23_branch_position">分岐 %1$d / %2$d</string>
+    <string name="b23_branch_rewound">以前の時点に巻き戻しました。メッセージを送信すると新しい分岐が始まります。</string>
+    <string name="b23_branch_not_loaded">選択した分岐はさらに前にあり、読み込まれていません。表示中のメッセージは別の分岐のものです。</string>
+    <string name="b23_branch_return">戻る</string>
+    <string name="b23_branch_notice">ここから新しい分岐を始めます。現在の分岐は残ります。ファイルと外部への操作（git push、PR、メール、外部API呼び出し）は元に戻りません。</string>
+    <string name="b23_branch_notice_files">ここから新しい分岐を始めます。現在の分岐は残ります。外部への操作（git push、PR、メール、外部API呼び出し）は元に戻りません。</string>
+    <string name="b23_branch_resend">再送信</string>
+    <string name="b23_branch_restore_and_resend">ファイルを復元して再送信</string>
+    <string name="b23_branch_sending">巻き戻し中…</string>
+    <string name="b23_branch_cancel">キャンセル</string>
+    <string name="b23_branch_turn_running">再送信する前に、現在のターンを停止してください。</string>
+    <string name="b23_branch_unavailable">このコンピューターでは今、会話を分岐できません。入力した内容はここに残ります。</string>
+    <string name="b23_branch_restore_files">変更されたファイルもこの時点の状態に戻す</string>
+    <string name="b23_branch_plan_loading">ファイル変更のプレビューを準備しています…</string>
+    <string name="b23_branch_plan_none">変更されるファイルはありません。ワークスペースはすでにこのチェックポイントと一致しています。</string>
+    <string name="b23_branch_plan_summary">新規 %1$d · 変更 %2$d · 削除 %3$d</string>
+    <string name="b23_branch_plan_overwrites">GOAT の外で編集され、上書きされるファイル: %1$d 件</string>
+    <string name="b23_branch_plan_renewed">プレビュー後にファイルが変わったため、計画を更新しました。</string>
+    <string name="b23_branch_plan_refused">ファイルを復元できません: %1$s 復元せずに再送信できます。</string>
+    <string name="b23_branch_plan_failed">プレビューを準備できませんでした。</string>
+    <string name="b23_branch_rewind_failed">会話を巻き戻せませんでした</string>
+    <string name="b23_branch_switch_failed">分岐を切り替えられませんでした</string>
+    <string name="b23_branch_already_replaced">このメッセージにはすでに新しい版があるため、ここからは再送信できません。入力した内容をコピーするか、閉じてください。</string>
+</resources>

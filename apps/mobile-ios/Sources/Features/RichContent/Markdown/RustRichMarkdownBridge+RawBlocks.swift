@@ -40,13 +40,16 @@ extension RustRichMarkdownBridge {
 
             case .blockQuote:
                 let content = rawNodeSlice.map(stripRawBlockquoteMarkers)
-                    ?? collectQuotedText(nodes: block.nodes, ancestorIndex: 0, preserveSoftBreaks: preserveSoftBreaks).0
+                    ?? flattenedText(
+                        from: quotedSpans(nodes: block.nodes, ancestorIndex: 0, preserveSoftBreaks: preserveSoftBreaks).spans,
+                        fallback: ""
+                    )
                 blocks.append(.blockquote(id: blockID, text: content))
                 nextID += 1
 
             case .listBlock(let ordered, let start):
                 let items = collectRawListItems(
-                    nodes: block.nodes, listIndex: 0, ordered: ordered, start: max(1, start),
+                    nodes: block.nodes, listIndex: 0, ordered: ordered, start: max(0, start),
                     indentLevel: 0, sourceMarkdown: source, preserveSoftBreaks: preserveSoftBreaks
                 )
                 guard !items.isEmpty else { continue }
@@ -54,7 +57,7 @@ extension RustRichMarkdownBridge {
                 if ordered {
                     blocks.append(hasNested
                         ? .nestedOrderedList(id: blockID, items: items.map { MarkdownOrderedListItem(indentLevel: $0.indentLevel, number: $0.number, text: $0.text) })
-                        : .orderedList(id: blockID, startIndex: max(1, start), items: items.map(\.text)))
+                        : .orderedList(id: blockID, startIndex: max(0, start), items: items.map(\.text)))
                 } else {
                     blocks.append(hasNested
                         ? .nestedBulletList(id: blockID, items: items.map { MarkdownListItem(indentLevel: $0.indentLevel, text: $0.text) })
@@ -195,16 +198,15 @@ extension RustRichMarkdownBridge {
             var rawParts: [String] = []
             for childIdx in (idx + 1)..<nodes.count where nodes[childIdx].parent == idx {
                 if case .listBlock(let childOrdered, let childStart) = nodes[childIdx].kind {
-                    nestedSublists.append((childIdx, childOrdered, max(1, childStart)))
+                    nestedSublists.append((childIdx, childOrdered, max(0, childStart)))
                 } else if let src = sourceMarkdown, let s = nodes[childIdx].sourceByteStart, let e = nodes[childIdx].sourceByteEnd, s < e {
                     let raw = sliceUTF8(src, byteStart: s, byteEnd: e)
                         .replacingOccurrences(of: "\r\n", with: "\n")
                         .trimmingCharacters(in: .whitespacesAndNewlines)
                     if !raw.isEmpty { rawParts.append(joinRawParagraphSoftBreaks(raw, preserveSoftBreaks: preserveSoftBreaks)) }
                 } else {
-                    var fallback: [MarkdownInlineSpan] = []
-                    appendInlineFallback(for: nodes[childIdx].kind, preserveSoftBreaks: preserveSoftBreaks, separator: "\n", into: &fallback)
-                    let text = flattenedText(from: fallback, fallback: "")
+                    let spans = inlineFallback(for: nodes[childIdx].kind, preserveSoftBreaks: preserveSoftBreaks).spans
+                    let text = flattenedText(from: spans, fallback: "")
                     if !text.isEmpty { rawParts.append(text) }
                 }
             }

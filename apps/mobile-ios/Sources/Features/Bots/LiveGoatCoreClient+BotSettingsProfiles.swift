@@ -330,6 +330,10 @@ extension LiveGoatCoreClient {
             resolvedEnvID,
             message: "Permission required to create a bot."
         )
+        // A picked model or picture exists only on the computer it was picked on.
+        guard envID == request.machineID || (request.model == nil && request.imagePath == nil) else {
+            throw NewBotError.computerChanged(id: envID, name: botSettingsDisplayName(for: envID, record: botSettingsMachineSnapshot().records[envID]))
+        }
         let trimmedName = request.name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedName.isEmpty else {
             throw GoatCoreError.rpcFailure(message: "Bot name cannot be empty.")
@@ -339,11 +343,15 @@ extension LiveGoatCoreClient {
         let shape = rawShape.isEmpty ? "round" : rawShape
         let color = request.colorHex?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
             ?? BotFaceContractBridge.deriveBotFace(botID: trimmedName).colorHex
-        let face: [String: Any] = [
+        var face: [String: Any] = [
             "shape": shape,
             "color": color,
             "goat": false,
         ]
+        if let imagePath = request.imagePath {
+            face["imageUrl"] = imagePath
+            face["imageCrop"] = request.imageCrop
+        }
 
         // Inherit the host's main bot default model selection (RN botMethods.ts:1084-1088).
         let existingBots = (try? await fetchRawBotProfiles(environmentID: envID)) ?? []
@@ -369,7 +377,7 @@ extension LiveGoatCoreClient {
             "name": trimmedName,
             "purpose": trimmedPurpose,
             "face": face,
-            "modelSelection": inheritedSelection,
+            "modelSelection": request.model.map(Self.encodeModelSelection) ?? inheritedSelection,
         ]
         let raw = try await performCanonicalRPC(
             environmentID: envID,

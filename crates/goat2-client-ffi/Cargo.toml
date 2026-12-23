@@ -13,6 +13,9 @@ workspace = true
 # One library for every mobile Rust surface (the "megazord"): staticlib for iOS, cdylib for Android and for
 # host-side binding generation. Later surfaces join this crate; a second Rust staticlib in the app would
 # duplicate the Rust runtime and the UniFFI scaffolding symbols.
+# Cargo silently skips LTO for a target that lists "lib", which the tests and uniffi-bindgen need. Release builds
+# therefore name the one type they ship: cargo rustc --lib --crate-type staticlib|cdylib --profile release-mobile
+# (apps/mobile/modules/goat-pen-rs/scripts/build-goat-pen-rs.sh; tests/release_artifact_lto.rs).
 [lib]
 crate-type = ["lib", "staticlib", "cdylib"]
 

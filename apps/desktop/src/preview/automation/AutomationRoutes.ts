@@ -11,7 +11,7 @@
 // No url is ever rewritten and every continued request passes the agent egress check again (private addresses, DNS
 // rebinding and the SOCKS5 lookup rules stay in front of it); a denied one fails with BlockedByClient.
 import type { AutomationCdpSession, AutomationTabSource } from "./AutomationPortsContract.ts";
-import type { AutomationController } from "./AutomationPort.ts";
+import type { AutomationController, AutomationRefusal } from "./AutomationPort.ts";
 import { checkAgentEgressUrlWithDns, type AgentEgressOptions } from "./egressGuard.ts";
 
 export const ROUTE_MAX_PER_TAB = 32;
@@ -35,6 +35,15 @@ export interface RouteSpec {
   readonly pattern: string;
   readonly action: RouteAction;
   readonly times?: number;
+}
+
+/** Thrown inside an effect that was refused before anything reached the page: its receipt is this refusal, not unknown. */
+export class EffectRefusedError extends Error {
+  readonly refusal: AutomationRefusal;
+  constructor(refused: AutomationRefusal) {
+    super(refused.message);
+    this.refusal = refused;
+  }
 }
 
 interface ActiveRoute {

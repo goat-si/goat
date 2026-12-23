@@ -772,6 +772,8 @@ describe("PreviewManager", () => {
     assert.ok(!("kind" in opened), `agent tab must open: ${JSON.stringify(opened)}`);
     assert.equal(manager.isAgentOrBackgroundWebContents(501), true, "agent tab auto-saves headlessly");
     assert.equal(manager.isAgentControlledWebContents(501), true);
+    assert.equal(manager.isAgentControlledOrigin(null), true, "an unknown origin may be any tab's");
+    assert.equal(manager.isAgentControlledOrigin("https://other.example"), false);
     assert.equal(manager.agentDownloadThreadId(501), "thr_dl_handoff");
 
     // Download attributed to the agent tab resolves waitForDownload with path, filename, and bytes.
@@ -857,6 +859,7 @@ describe("PreviewManager", () => {
     assert.equal(manager.isAgentOrBackgroundWebContents(501), false, "human takeover restores Save dialog");
     assert.equal(manager.isAgentControlledWebContents(501), false, "human takeover restores browser permissions");
     assert.equal(manager.isAgentControlledWebContents(503), true, "a closed popup is unknown again");
+    assert.equal(manager.isAgentControlledOrigin(null), false, "no tab is the agent's after a takeover");
     await manager.setExplicitHumanTakeover(opened.tabId, false);
     assert.equal(manager.isAgentOrBackgroundWebContents(501), true);
     assert.equal(manager.isAgentControlledWebContents(501), true);

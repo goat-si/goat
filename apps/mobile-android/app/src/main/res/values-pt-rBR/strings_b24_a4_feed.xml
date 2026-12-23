@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b24f_retry">Tentar novamente</string>
+    <string name="b24f_retrying">Tentando novamente…</string>
+    <string name="b24f_continue_without_setup">Continuar sem configuração</string>
+    <string name="b24f_preparation_failed">Falha ao preparar o espaço de trabalho</string>
+    <string name="b24f_run_failed">A execução falhou.</string>
+    <string name="b24f_run_interrupted">Execução interrompida</string>
+    <string name="b24f_run_stopped">A execução foi parada.</string>
+    <string name="b24f_run_no_result">A execução terminou sem resultado.</string>
+    <string name="b24f_plan_approved">Plano aprovado.</string>
+    <string name="b24f_plan_revision_sent">Revisão solicitada.</string>
+    <string name="b24f_plan_rejected">Plano rejeitado.</string>
+    <string name="b24f_calls_shown">%1$d de %2$d chamadas</string>
+    <string name="b24f_step_done">Concluído</string>
+    <string name="b24f_step_running">Em execução</string>
+    <string name="b24f_step_pending">Pendente</string>
+    <string name="b24f_call_failed">Falhou</string>
+    <string name="b24f_call_needs_you">Precisa de você</string>
+    <string name="b24f_call_stopped">Parado</string>
+    <string name="b24f_subagent_open">Abrir o trabalho deste agente</string>
+    <string name="b24f_subagent_task">Tarefa</string>
+    <string name="b24f_subagent_work">Trabalho</string>
+    <string name="b24f_subagent_result">Resultado</string>
+    <string name="b24f_subagent_loading">Carregando trabalho…</string>
+    <string name="b24f_subagent_truncated">As etapas anteriores não são exibidas.</string>
+    <string name="b24f_subagent_no_steps">O computador não tem etapas registradas deste agente.</string>
+    <string name="b24f_tool_output">Saída da ferramenta</string>
+    <string name="b24f_tool_failed">Falha da ferramenta</string>
+    <string name="b24f_history_incomplete">Parte da conversa anterior não está mais no computador.</string>
+    <string name="b24f_draft_first">Envie ou apague seu rascunho primeiro.</string>
+    <string name="b24f_follow_up_waits">Adicionado ao rascunho. Responda primeiro à solicitação aberta.</string>
+</resources>

@@ -1148,6 +1148,7 @@ async fn the_main_bot_replies_only_under_the_fence_the_record_confirms() {
             base_url: format!("http://{}", listener.local_addr().unwrap()),
             account_override: None,
             suppress_window: Duration::ZERO,
+            seal_v1_enabled: true,
         },
         Arc::new(crate::push::doorbell::PenCredentials {
             pen_home: dir.path().join("pen"),

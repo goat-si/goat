@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b24m_model_signed_out">Connectez-vous à %1$s sur l\'ordinateur</string>
+    <string name="b24m_model_not_installed">%1$s n\'est pas installé sur l\'ordinateur</string>
+    <string name="b24m_approval_needs_tap">Touchez la carte pour répondre.</string>
+    <string name="b24m_approval_changed">L\'approbation a changé. Touchez la carte pour la vérifier.</string>
+    <string name="b24m_open_parent">Ouvrir le fil parent</string>
+    <string name="b24m_read_aloud">Lire à voix haute</string>
+    <string name="b24m_read_aloud_stop">Arrêter la lecture</string>
+    <string name="b24m_read_aloud_failed">Impossible de lire cette réponse à voix haute</string>
+    <string name="b24m_read_aloud_code">Bloc de code omis.</string>
+</resources>

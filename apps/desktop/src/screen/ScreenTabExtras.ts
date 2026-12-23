@@ -555,14 +555,19 @@ async function resolveOptionalFillNode(
   port: AutomationPort,
   tabRef: AgentTabRef,
   rawTarget: unknown,
-): Promise<{ readonly backendNodeId?: number } | ScreenTabOutcome> {
+): Promise<{ readonly backendNodeId?: number; readonly frameId?: string } | ScreenTabOutcome> {
   if (rawTarget === undefined) return {};
   const target = parseTarget(rawTarget);
   if (!target || target.kind === "point") return refused("params_not_allowed");
   const resolved = await resolveTargetNode(port, tabRef, target);
   if ("kind" in resolved) return resolved;
-  return { backendNodeId: resolved.backendNodeId };
+  return { backendNodeId: resolved.backendNodeId, ...(resolved.frameId !== undefined ? { frameId: resolved.frameId } : {}) };
 }
+
+const snapshotTarget = (node: { readonly backendNodeId?: number; readonly frameId?: string }) => ({
+  ...(node.backendNodeId !== undefined ? { targetBackendNodeId: node.backendNodeId } : {}),
+  ...(node.frameId !== undefined ? { targetFrameId: node.frameId } : {}),
+});
 
 export async function serveFillSecretOp(input: ExtraOpInput): Promise<ScreenTabOutcome> {
   const { port, id, tabRef, request, deadline, now } = input;
@@ -581,7 +586,7 @@ export async function serveFillSecretOp(input: ExtraOpInput): Promise<ScreenTabO
   const node = await resolveOptionalFillNode(port, tabRef, request["target"]);
   if ("kind" in node) return node;
   const before = await captureActionSnapshot(port, tabRef, {
-    ...(node.backendNodeId !== undefined ? { targetBackendNodeId: node.backendNodeId } : {}),
+    ...snapshotTarget(node),
     deadline,
     now,
   });
@@ -590,7 +595,7 @@ export async function serveFillSecretOp(input: ExtraOpInput): Promise<ScreenTabO
     tabRef,
     {
       origin,
-      ...(node.backendNodeId !== undefined ? { backendNodeId: node.backendNodeId } : {}),
+      ...node,
       ...(fillKind !== undefined ? { kind: fillKind } : {}),
       deadlineAt: deadline,
     },
@@ -600,7 +605,7 @@ export async function serveFillSecretOp(input: ExtraOpInput): Promise<ScreenTabO
   if (base.kind !== "ok") return base;
   const after = before
     ? await captureActionSnapshot(port, tabRef, {
-        ...(node.backendNodeId !== undefined ? { targetBackendNodeId: node.backendNodeId } : {}),
+        ...snapshotTarget(node),
         deadline,
         now,
       })
@@ -637,14 +642,14 @@ export async function serveFillLoginOp(input: ExtraOpInput): Promise<ScreenTabOu
   const node = await resolveOptionalFillNode(port, tabRef, request["target"]);
   if ("kind" in node) return node;
   const before = await captureActionSnapshot(port, tabRef, {
-    ...(node.backendNodeId !== undefined ? { targetBackendNodeId: node.backendNodeId } : {}),
+    ...snapshotTarget(node),
     deadline,
     now,
   });
   const res = await port.fillLogin(
     id,
     tabRef,
-    { origin, ...(node.backendNodeId !== undefined ? { backendNodeId: node.backendNodeId } : {}), deadlineAt: deadline },
+    { origin, ...node, deadlineAt: deadline },
     { ...(username !== undefined ? { username } : {}), ...(password !== undefined ? { password } : {}) },
   );
   const base = receiptToOutcome(res.receipt);
@@ -653,7 +658,7 @@ export async function serveFillLoginOp(input: ExtraOpInput): Promise<ScreenTabOu
   const filledFields = res.filledFields;
   const after = before
     ? await captureActionSnapshot(port, tabRef, {
-        ...(node.backendNodeId !== undefined ? { targetBackendNodeId: node.backendNodeId } : {}),
+        ...snapshotTarget(node),
         deadline,
         now,
       })
@@ -704,14 +709,14 @@ export async function serveFillCardOp(input: ExtraOpInput): Promise<ScreenTabOut
   const node = await resolveOptionalFillNode(port, tabRef, request["target"]);
   if ("kind" in node) return node;
   const before = await captureActionSnapshot(port, tabRef, {
-    ...(node.backendNodeId !== undefined ? { targetBackendNodeId: node.backendNodeId } : {}),
+    ...snapshotTarget(node),
     deadline,
     now,
   });
   const res = await port.fillCard(
     id,
     tabRef,
-    { origin, ...(node.backendNodeId !== undefined ? { backendNodeId: node.backendNodeId } : {}), deadlineAt: deadline },
+    { origin, ...node, deadlineAt: deadline },
     {
       ...(number !== undefined ? { number } : {}),
       ...(expMonth !== undefined ? { expMonth } : {}),
@@ -726,7 +731,7 @@ export async function serveFillCardOp(input: ExtraOpInput): Promise<ScreenTabOut
   const filledFields = res.filledFields;
   const after = before
     ? await captureActionSnapshot(port, tabRef, {
-        ...(node.backendNodeId !== undefined ? { targetBackendNodeId: node.backendNodeId } : {}),
+        ...snapshotTarget(node),
         deadline,
         now,
       })

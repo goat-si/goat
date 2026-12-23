@@ -312,6 +312,9 @@ internal fun microphone(snapshot: SettingsSuiteSnapshot, ui: SettingsPageUi = Se
             section(
                 *envRows.toTypedArray(),
                 title = SettingsMicrophoneModel.SECTION_ENV_MODELS,
+                footer = SettingsMicrophoneModel.MANAGED_ON_COMPUTER.takeIf {
+                    snapshot.environments.any { SettingsMicrophoneModel.isManagedOnComputer(it, snapshot.voiceModelsByEnvironment[it.id]) }
+                },
             ),
         )
         if (selectedEnvId != null) {

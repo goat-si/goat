@@ -83,10 +83,9 @@ public struct GoatBotRoutinesAndApprovalsView: View {
     }
 
     private var homeTabSwitcher: some View {
-        let isKorean = GoatBotHomeL10n.isKorean(effectiveLocale)
-        return HStack(spacing: 6) {
-            tabPill(tab: .home, label: isKorean ? "홈" : "Home", symbol: "house")
-            tabPill(tab: .files, label: isKorean ? "파일" : "Files", symbol: "folder")
+        HStack(spacing: 6) {
+            tabPill(tab: .home, label: BotL10n.home(effectiveLocale), symbol: "house")
+            tabPill(tab: .files, label: BotL10n.files(effectiveLocale), symbol: "folder")
         }
         .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
         .padding(.top, 8)
@@ -357,8 +356,8 @@ struct GoatBotRoutinesContent: View {
             case .legacySlack(let status):
                 let statusText = GoatBotHomeL10n.legacySlackStatus(status, locale: effectiveLocale)
                 let chipLabel = status.isConfigured
-                    ? (GoatBotHomeL10n.isKorean(effectiveLocale) ? "Slack 관리" : "Manage Slack")
-                    : (GoatBotHomeL10n.isKorean(effectiveLocale) ? "Slack 연결" : "Connect Slack")
+                    ? BotL10n.chatManageSlack(effectiveLocale)
+                    : BotL10n.chatConnectSlack(effectiveLocale)
                 channelSummary(
                     marks: GoatBotChannelIconBadge(kind: .slack),
                     title: GoatBotChannelKind.slack.label,

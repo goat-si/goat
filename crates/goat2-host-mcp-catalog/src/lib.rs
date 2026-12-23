@@ -120,7 +120,7 @@ interface TargetBase { kind: "app" | "tab"; identity: string; environment: strin
   verify(c: Condition): Promise<{ met: boolean }> }
 // Tab Condition: { text } | { url } | { load: "load" | "domContentLoaded" | "networkIdle" } | { target } | { role, name? },
 // and with target or role: enabled?, value?, checked?, selected? (true/false or exact value of the one match) and state?: "attached" | "detached" | "visible" | "hidden".
-// url: a substring, or with * a glob of the whole URL (* spans anything, / included). { download } alone waits for a download (verify checks for one now).
+// networkIdle: loaded, and no main-frame or same-origin request open for 0.5 s. url: a substring, or with * a glob of the whole URL (* spans anything, / included). { download } alone waits for a download (verify checks for one now).
 // text is visible page text, not the title. After goto, back, forward or reload the same tab acts on the new page.
 // Never click a file input: upload() it. Custom dropdown: click, observe(), click the option.
 // Read typed CJK or autocomplete text back before Enter.

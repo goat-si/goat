@@ -56,6 +56,12 @@ export interface FrameVerification {
   readonly rects?: ReadonlyArray<RedactionRect>;
   /** Viewport-clipped content-box offsets of shown child iframe owners keyed by frameId. */
   readonly childFrameRects?: Readonly<Record<string, RedactionRect>>;
+  /** Iframe, object and embed elements that stay masked, rendered or not. */
+  readonly hiddenOwners?: number;
+  /** Screenshots: per rect, the box around every position it had since the masks were first verified. */
+  readonly sweptRects?: ReadonlyArray<RedactionRect>;
+  /** Screenshots: how far an edge of each child iframe's box was since then, at most, from where it is now (CSS pixels). */
+  readonly childFrameDrift?: Readonly<Record<string, number>>;
   /** Frame devicePixelRatio at verification time. */
   readonly dpr?: number;
   /** Frame CSS viewport width at verification time. */
@@ -94,3 +100,14 @@ export interface LiveDecision {
 
 /** adopt(): the root was already known, newly adopted with a mask from its creation, or found bare (never masked). */
 export type AdoptResult = "kept" | "added" | "bare" | "failed";
+
+/** Where everything that stays masked is in a frame, in its viewport's CSS pixels. */
+export interface MaskGeometry {
+  readonly rects: RedactionRect[];
+  readonly childFrameRects: Record<string, RedactionRect>;
+  readonly failures: number;
+  readonly hiddenOwners: number;
+  readonly viewportWidth: number;
+  readonly viewportHeight: number;
+  readonly dpr: number;
+}

@@ -306,6 +306,8 @@ public struct LiveVoiceV2OverlayView: View {
                 isMuted: controller.isMuted,
                 reduceMotion: reduceMotion
             )
+            // The orb and the words below it say the same.
+            .accessibilityLabel(LiveVoiceL10n(locale).orb(controller.phase == .error ? statusHeadline : orbState))
 
             HStack(spacing: 8) {
                 Text(t(statusHeadline))
@@ -335,7 +337,11 @@ public struct LiveVoiceV2OverlayView: View {
         .padding(.vertical, 8)
     }
 
+    private var orbState: String { controller.isMuted && controller.phase.isActiveSession ? "Muted" : controller.phase.displayLabel }
+
     private var statusHeadline: String {
+        // This call never started, so nothing was interrupted.
+        if controller.phase == .error, controller.errorCause == .connectionUnsupported { return LiveVoiceL10n.cannotCallYet }
         if controller.pendingApprovalCount > 0 && controller.phase.isActiveSession {
             return "Waiting for your OK"
         }
@@ -392,6 +398,19 @@ public struct LiveVoiceV2OverlayView: View {
                     .frame(minHeight: GoatTokens.Layout.minTouchTarget)
                     .background(palette.primary.color)
                     .clipShape(Capsule())
+                    .buttonStyle(.plain)
+
+                    // The computer is asked again, so a key added a moment ago counts.
+                    Button(t("Try Again")) {
+                        Task { await controller.retryLastSession(fallbackTarget: target) }
+                    }
+                    .font(GoatTokens.Typography.pill)
+                    .foregroundStyle(palette.foreground.color)
+                    .padding(.horizontal, 16)
+                    .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                    .background(palette.recessedTray.color)
+                    .clipShape(Capsule())
+                    .overlay(Capsule().strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth))
                     .buttonStyle(.plain)
 
                 case .close:

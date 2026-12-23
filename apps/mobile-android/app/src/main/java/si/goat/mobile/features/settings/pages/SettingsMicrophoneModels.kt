@@ -2,6 +2,7 @@ package si.goat.mobile.features.settings.pages
 
 import java.util.Locale
 import si.goat.mobile.features.settings.SettingsEnvironment
+import si.goat.mobile.features.settings.SettingsEnvironmentKind
 
 /**
  * Environment voice-model management models and formatting.
@@ -42,6 +43,7 @@ object SettingsMicrophoneModel {
     const val UNAVAILABLE_FOOTER =
         "GOAT's voice recording is not available on this device. You can still manage voice models on a connected environment."
     const val SECTION_ENV_MODELS = "Environment voice models"
+    const val MANAGED_ON_COMPUTER = "Voice models are managed on the computer. Open GOAT there to download, choose or remove one."
     const val SECTION_USE_EXISTING = "Use an existing model"
     const val SECTION_VOICE_MODELS = "Voice models"
     const val LINK_PLACEHOLDER = "Model file or folder on the environment"
@@ -77,7 +79,12 @@ object SettingsMicrophoneModel {
     fun canManageEnvironment(
         env: SettingsEnvironment,
         voiceState: SettingsVoiceEnvironmentState?,
-    ): Boolean = env.connected && (voiceState?.canManage ?: true) && !(voiceState?.proxiedByHub ?: false)
+    ): Boolean = env.connected && (voiceState?.canManage ?: true) && !(voiceState?.proxiedByHub ?: false) &&
+        !isManagedOnComputer(env, voiceState)
+
+    /** A GOAT 2 computer offers its voice models to no phone (crates/goat2-host-ws/src/ws/phone.rs mounts no speech model route). */
+    fun isManagedOnComputer(env: SettingsEnvironment, voiceState: SettingsVoiceEnvironmentState?): Boolean =
+        env.kind == SettingsEnvironmentKind.GOAT2 && voiceState == null
 
     /** RN VoiceEnvironmentSettings.tsx:330. */
     fun formatSizeGb(sizeBytes: Long): String =

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Lane A8 of Beta .24: a call the computer only offers over WebRTC, and Notes without a notes service. -->
+    <string name="b24_voice_needs_webrtc">This computer’s live voice uses ChatGPT sign-in or an OpenAI key. Those calls need WebRTC, which this app doesn’t support yet. To call from this phone, set up Gemini, Grok or local speech on the computer.</string>
+    <string name="b24_notes_unavailable_title">Notes isn’t available</string>
+    <string name="b24_notes_unavailable_message">None of your computers offers Notes. Notes you saved on this phone are kept.</string>
+</resources>

@@ -75,6 +75,14 @@ extension LiveGoatCoreClient {
         }
     }
 
+    /// A host answered a Notes call of its own service. The old notes folder a GOAT 2 host can list does not count.
+    public var offersNotes: Bool { !NotesHubCapabilityRegistry.supportedEnvironmentIDs(client: self).isEmpty }
+
+    public func offersNotes(environmentID: String) -> Bool {
+        let logicalID = (try? resolvePanelTransport(for: environmentID))?.logicalEnvironmentID ?? environmentID
+        return NotesHubCapabilityRegistry.hostRPCSupport(client: self, environmentID: logicalID) == .supported
+    }
+
     /// True once a connected hub confirms live standalone Notes RPC writability with operate scope.
     public var canEditNotes: Bool {
         NotesHubCapabilityRegistry.supportedEnvironmentIDs(client: self).contains { notesAccessState(environmentID: $0) == .editable }

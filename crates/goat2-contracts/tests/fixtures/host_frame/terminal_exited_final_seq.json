@@ -1,0 +1,8 @@
+{
+  "exitCode": 0,
+  "finalSeq": 42,
+  "reason": "exited",
+  "subId": "example",
+  "terminalId": "t7",
+  "type": "terminal_exited"
+}

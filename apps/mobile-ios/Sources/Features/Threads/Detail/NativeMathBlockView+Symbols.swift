@@ -84,7 +84,10 @@ enum NativeMathSymbols {
         "vmatrix": NativeMathMatrixKind(left: .pipe, right: .pipe),
         "Vmatrix": NativeMathMatrixKind(left: .doublePipe, right: .doublePipe),
         "cases": NativeMathMatrixKind(left: .leftBrace, alignsColumnsLeft: true),
-        "aligned": .aligned, "align": .aligned, "align*": .aligned,
+        "aligned": .aligned, "align": .aligned, "align*": .aligned, "split": .aligned,
+        // Centered lines.
+        "gathered": NativeMathMatrixKind(), "gather": NativeMathMatrixKind(), "gather*": NativeMathMatrixKind(),
+        "equation": NativeMathMatrixKind(), "equation*": NativeMathMatrixKind(),
     ]
 
     static let accents: [String: NativeMathAccent] = [
@@ -95,7 +98,49 @@ enum NativeMathSymbols {
     static let fontCommands: [String: NativeMathTextStyle] = [
         "mathrm": .upright, "mathbf": .boldUpright, "boldsymbol": .boldUpright,
         "mathit": .italic, "mathsf": .sans, "mathtt": .mono,
+        "mathcal": .calligraphic, "mathscr": .calligraphic, "mathfrak": .fraktur,
     ]
+
+    /// The Unicode mathematical letter for an ASCII letter under "\mathcal" or "\mathfrak", nil under any other style.
+    static func letter(_ character: Character, in style: NativeMathTextStyle?) -> String? {
+        let start: UInt32, reserved: [Character: String]
+        switch style {
+        case .calligraphic: (start, reserved) = (0x1D49C, scriptLetters)
+        case .fraktur: (start, reserved) = (0x1D504, frakturLetters)
+        default: return nil
+        }
+        if let letter = reserved[character] { return letter }
+        guard let code = character.asciiValue.map(UInt32.init) else { return nil }
+        let offset: UInt32
+        switch code {
+        case 0x41...0x5A: offset = code - 0x41
+        case 0x61...0x7A: offset = code - 0x61 + 26
+        default: return nil
+        }
+        return Unicode.Scalar(start + offset).map { String(Character($0)) }
+    }
+
+    /// Letters Unicode had before the mathematical alphabets, which leave holes in them.
+    private static let scriptLetters: [Character: String] = [
+        "B": "\u{212C}", "E": "\u{2130}", "F": "\u{2131}", "H": "\u{210B}", "I": "\u{2110}", "L": "\u{2112}",
+        "M": "\u{2133}", "R": "\u{211B}", "e": "\u{212F}", "g": "\u{210A}", "o": "\u{2134}",
+    ]
+    private static let frakturLetters: [Character: String] = [
+        "C": "\u{212D}", "H": "\u{210C}", "I": "\u{2111}", "R": "\u{211C}", "Z": "\u{2128}",
+    ]
+
+    static let uprightLetters = Set(uppercaseGreek.values.compactMap(\.first))
+
+    /// Symbols of the tables above typed as themselves, as in "x ≤ y", with the role of their command.
+    static let typed: [Character: NativeMathNode.Role] = {
+        var roles: [Character: NativeMathNode.Role] = ["\u{2212}": .spaced]
+        for (table, role) in [(symbols, NativeMathNode.Role.ordinary), (integrals, .integral), (bigOperators, .big), (operators, .spaced)] {
+            for glyph in table.values {
+                if glyph.count == 1, let symbol = glyph.first, !symbol.isASCII { roles[symbol] = role }
+            }
+        }
+        return roles
+    }()
 
     /// Named delimiters after \left and \right.
     static let delimiters: [String: NativeMathDelimiter] = [

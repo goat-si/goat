@@ -44,7 +44,9 @@ import si.goat.mobile.features.settings.notifications.SettingsNotificationsPlatf
 import si.goat.mobile.features.settings.SettingsRoute
 import si.goat.mobile.features.settings.SettingsSuiteViewModel
 import si.goat.mobile.features.settings.SettingsTarget
+import si.goat.mobile.features.settings.localizedSettingsFacts
 import si.goat.mobile.features.settings.localizedSettingsText
+import si.goat.mobile.features.settings.snapshotFor
 
 @Composable
 internal fun SettingsPageContent(page: SettingsPage, viewModel: SettingsSuiteViewModel, actions: SettingsActions, onLocalAlerts: LocalNotifications? = null, routeEnvironmentId: String? = null) {
@@ -65,7 +67,7 @@ internal fun SettingsPageContent(page: SettingsPage, viewModel: SettingsSuiteVie
         return
     }
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    val loadedSnapshot = (uiState.loadState as? si.goat.mobile.features.settings.SettingsSuiteLoadState.Loaded)?.snapshot
+    val loadedSnapshot = uiState.snapshotFor(page.route)
     if (page.route == SettingsRoute.MICROPHONE && loadedSnapshot != null) {
         SettingsMicrophoneScreen(page = page, snapshot = loadedSnapshot, viewModel = viewModel, actions = actions)
         return
@@ -199,7 +201,7 @@ private fun SettingsControlRow(control: SettingsControl, sectionTitle: String?, 
     val row = Modifier.fillMaxWidth().heightIn(min = 54.dp)
     when (control) {
         is SettingsControl.Toggle -> Row(row.toggleable(control.checked, enabled = control.enabled, role = Role.Switch) { if (control.id == SettingsControlIds.NOTIFICATIONS_BOT_ALERTS && onLocalAlerts != null) onLocalAlerts.toggle(it) else vm.apply(SettingsMutation.Toggle(control.id, it)) }.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-            ControlLabel(control.label, control.subtitle, Modifier.weight(1f)); Switch(checked = control.checked, onCheckedChange = null, enabled = control.enabled)
+            ControlLabel(control.label, control.subtitle, Modifier.weight(1f)); SettingsSwitch(checked = control.checked, onCheckedChange = null, enabled = control.enabled)
         }
         is SettingsControl.Choice -> Column(Modifier.selectableGroup()) {
             val suppressDuplicateHeader = control.label == sectionTitle || control.id == SettingsControlIds.NOTIFICATIONS_QUIET_PRESET
@@ -251,18 +253,18 @@ private fun SettingsControlRow(control: SettingsControl, sectionTitle: String?, 
                         SettingsActionEffect.OpenSystemNotificationSettings ->
                             SettingsNotificationsPlatform.openSystemNotificationSettings(context)
                     }
-                }.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) { ControlLabel(control.label, control.subtitle, Modifier.weight(1f), control.destructive) }
+                }.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) { ControlLabel(control.label, control.subtitle, Modifier.weight(1f), control.destructive, control.labelIsName) }
             }
         }
-        is SettingsControl.Info -> Row(row.padding(16.dp), verticalAlignment = Alignment.CenterVertically) { ControlLabel(control.label, control.subtitle, Modifier.weight(1f)); Text(localizedSettingsText(control.value), color = colors.foregroundMuted) }
+        is SettingsControl.Info -> Row(row.padding(16.dp), verticalAlignment = Alignment.CenterVertically) { ControlLabel(control.label, control.subtitle, Modifier.weight(1f), isName = control.labelIsName, quoted = control.quoted); Text(localizedSettingsFacts(control.value), color = colors.foregroundMuted) }
         is SettingsControl.Navigate -> if (actions.canOpen(SettingsTarget.Page(control.route))) Row(row.clickable { actions.open(SettingsTarget.Page(control.route)) }.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             ControlLabel(control.label, control.value, Modifier.weight(1f)); Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null, tint = colors.foregroundMuted)
         }
         is SettingsControl.Stepper -> Row(row.padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             ControlLabel(control.label, null, Modifier.weight(1f))
-            IconButton(onClick = { vm.apply(SettingsMutation.Step(control.id, control.value - 1)) }, enabled = control.enabled && control.value > control.range.first) { Icon(Icons.Rounded.Remove, contentDescription = "Decrease ${control.label}") }
+            IconButton(onClick = { vm.apply(SettingsMutation.Step(control.id, control.value - 1)) }, enabled = control.enabled && control.value > control.range.first) { Icon(Icons.Rounded.Remove, contentDescription = localizedSettingsText("Decrease ${localizedSettingsText(control.label)}")) }
             Text(control.value.toString(), color = colors.foreground)
-            IconButton(onClick = { vm.apply(SettingsMutation.Step(control.id, control.value + 1)) }, enabled = control.enabled && control.value < control.range.last) { Icon(Icons.Rounded.Add, contentDescription = "Increase ${control.label}") }
+            IconButton(onClick = { vm.apply(SettingsMutation.Step(control.id, control.value + 1)) }, enabled = control.enabled && control.value < control.range.last) { Icon(Icons.Rounded.Add, contentDescription = localizedSettingsText("Increase ${localizedSettingsText(control.label)}")) }
         }
         is SettingsControl.TextInput -> {
             var draft by remember(control.id, control.value) { mutableStateOf(control.value) }
@@ -270,7 +272,7 @@ private fun SettingsControlRow(control: SettingsControl, sectionTitle: String?, 
                 OutlinedTextField(
                     value = draft,
                     onValueChange = { draft = it },
-                    placeholder = { Text(control.placeholder) },
+                    placeholder = { Text(localizedSettingsText(control.placeholder)) },
                     singleLine = true,
                     enabled = control.enabled,
                     modifier = Modifier.fillMaxWidth(),
@@ -279,7 +281,7 @@ private fun SettingsControlRow(control: SettingsControl, sectionTitle: String?, 
                     onClick = { vm.apply(SettingsMutation.SubmitText(control.id, draft.trim())) },
                     enabled = control.enabled && draft.trim().isNotEmpty(),
                 ) {
-                    Text(control.actionLabel, color = colors.foreground)
+                    Text(localizedSettingsText(control.actionLabel), color = colors.foreground)
                 }
             }
         }
@@ -287,10 +289,10 @@ private fun SettingsControlRow(control: SettingsControl, sectionTitle: String?, 
 }
 
 @Composable
-private fun ControlLabel(label: String, subtitle: String?, modifier: Modifier = Modifier, destructive: Boolean = false) {
+private fun ControlLabel(label: String, subtitle: String?, modifier: Modifier = Modifier, destructive: Boolean = false, isName: Boolean = false, quoted: String? = null) {
     val colors = GoatTheme.colors
     Column(modifier.padding(vertical = 10.dp)) {
-        Text(localizedSettingsText(label), style = MaterialTheme.typography.bodyLarge, color = if (destructive) colors.danger else colors.foreground)
-        subtitle?.let { Text(localizedSettingsText(it), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted) }
+        Text(if (isName) label else localizedSettingsText(label), style = MaterialTheme.typography.bodyLarge, color = if (destructive) colors.danger else colors.foreground)
+        subtitle?.let { Text(quoted.orEmpty() + localizedSettingsFacts(it.removePrefix(quoted.orEmpty())), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted) }
     }
 }

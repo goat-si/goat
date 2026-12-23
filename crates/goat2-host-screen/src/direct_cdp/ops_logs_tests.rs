@@ -212,3 +212,41 @@ async fn logs_carry_console_exceptions_and_failed_requests_redacted() {
     );
     port.shutdown().await;
 }
+
+/// Past the cap the request tracked longest is forgotten; every newer one still names its failure.
+#[test]
+fn tracked_requests_are_dropped_oldest_first() {
+    use super::ops_logs::{LogBuffer, finalize_buffer};
+    let mut buffer = LogBuffer::default();
+    let start = |buffer: &mut LogBuffer, id: &str| {
+        let url = format!("https://a.example/{id}");
+        buffer.record(
+            "Network.requestWillBeSent",
+            &json!({"requestId": id, "request": {"method": "GET", "url": url}}),
+        );
+    };
+    for i in 0..1024 {
+        start(&mut buffer, &format!("r{i}"));
+    }
+    // A redirect reuses its request id: it is tracked anew, not twice.
+    start(&mut buffer, "r0");
+    start(&mut buffer, "r1024");
+    for id in ["r0", "r1", "r2", "r1024"] {
+        buffer.record(
+            "Network.loadingFailed",
+            &json!({"requestId": id, "errorText": "net::ERR_FAILED"}),
+        );
+    }
+    let urls: Vec<Value> = entries(&finalize_buffer(&buffer, 0))
+        .iter()
+        .map(|e| e["network"]["url"].clone())
+        .collect();
+    assert_eq!(
+        urls,
+        [
+            "https://a.example/r0",
+            "https://a.example/r2",
+            "https://a.example/r1024"
+        ]
+    );
+}

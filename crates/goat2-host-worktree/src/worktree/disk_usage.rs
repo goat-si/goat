@@ -553,6 +553,15 @@ pub async fn measure_for_report(root: PathBuf) -> Option<Usage> {
     .flatten()
 }
 
+/// The size of a worktree that a cleanup report only plans to remove. Every pass lists it again
+/// until cleanup starts, so a size measured in the last ten minutes is good enough.
+pub async fn measure_for_preview(root: PathBuf) -> Option<Usage> {
+    match cached(&root) {
+        Some(usage) => Some(usage),
+        None => measure_for_report(root).await,
+    }
+}
+
 /// The sizes of `roots` an inventory can show at once: every remembered one, then the others
 /// measured one by one until `budget` is spent. A root whose walk gave no answer in the last ten
 /// minutes is skipped at once, so the budget goes to roots not tried yet and a later inventory

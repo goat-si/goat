@@ -377,13 +377,10 @@ extension LiveGoatCoreClient: GoatCoreLivePreviewProviding, GoatCoreLivePreviewC
     }
 
     private func ensureLivePreviewThreadSubscribed(target: LivePreviewTarget) {
-        guard let remoteMachine = target.remoteMachine else {
-            ensureThreadSubscribed(environmentID: target.transportEnvironmentID, rawThreadID: target.rawThreadID)
-            return
-        }
-        guard let socketID = try? requireAttachedSocket(for: target.transportEnvironmentID) else { return }
-        let params = LiveGoatCoreClientProjections.encodeJSON(["threadId": target.rawThreadID, "machine": remoteMachine.wireObject])
-        try? bridge.subscribeTopic(socketID: socketID, environmentID: target.transportEnvironmentID, topic: "subscribe_thread", paramsJSON: params, cursor: nil)
+        // One subscription per thread, shared with its screen, which reads the first page before it.
+        ensureThreadSubscribed(
+            environmentID: target.transportEnvironmentID, rawThreadID: target.rawThreadID, remoteMachineWire: target.remoteMachine?.wireObject
+        )
     }
 
     private func requireLiveViewSocket(for environmentID: String) throws -> String {

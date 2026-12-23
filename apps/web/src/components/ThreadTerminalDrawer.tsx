@@ -65,6 +65,9 @@ import { cn } from "~/lib/utils";
 import { type TerminalContextSelection } from "~/lib/terminalContext";
 import { GhosttyTerminalSurface } from "~/terminal/ghostty/surface";
 import { registerTerminalSurface } from "~/terminal/terminalSurfaces";
+import { useTerminalPasteConfirm } from "~/terminal/useTerminalPasteConfirm";
+import { TerminalPasteConfirm } from "~/terminal/TerminalPasteConfirm";
+import { useOptionalHostRtt } from "../host/HostProvider";
 import { terminalScrollbackSuspendDue } from "~/terminal/terminalIdleSuspend";
 import { registerIdleReclaimer } from "~/lib/idleMemoryReclaim";
 import { type GhosttyColor, type GhosttyTheme } from "~/terminal/ghostty/core";
@@ -526,6 +529,8 @@ function TerminalSessionViewport({
   // GOAT 2 (Perf-R6c): a terminal on another machine draws typed characters ahead of their slow echo. Read when the
   // surface is set up; a card that names the machine later does not rebuild the terminal.
   const predictiveEcho = useRemoteThreadMachine(threadId) !== null || threadKeyParts(threadId) !== null;
+  const pasteConfirm = useTerminalPasteConfirm();
+  const readHostRtt = useEffectEvent(useOptionalHostRtt());
   const terminalFontRef = useRef({ family: terminalFontFamily, size: terminalFontSize });
   // Keyed by the launch (see TerminalViewport), so the atom is fixed for this surface.
   const terminalSessionAtom = attachedTerminalSessionAtom(environmentId, {
@@ -638,6 +643,8 @@ function TerminalSessionViewport({
         transparentBackground: liquidGlass,
         predictiveEcho,
         onData: (data) => handleData(data),
+        getTransportRttMs: () => readHostRtt(),
+        confirmPaste: pasteConfirm.ask,
         onResize: (cols, rows) => void resizeTerminal(cols, rows),
         onSelectionChange: () => {},
         beforeKey: (event) => handleBeforeKey(event),
@@ -667,6 +674,7 @@ function TerminalSessionViewport({
       terminalRef.current = terminal;
       terminal.input.setAttribute("data-workspace-focus-default", "");
       terminal.input.readOnly = !hasTerminalWriteAccess();
+      setupCleanups.push(() => pasteConfirm.answer("cancel"));
       // GOAT 2 multiplexer (MUX-3): focus, smart scroll lock, selection to chat and chat code blocks as bracketed pastes.
       setupCleanups.push(registerTerminalSurface(threadId, terminalId, {
         element: mount,
@@ -679,6 +687,7 @@ function TerminalSessionViewport({
           terminal.sendEncodedInput(data, requireBracketedPaste),
         setInputBlocked: (blocked) => terminal.setInputBlocked(blocked),
         isBracketedPaste: () => terminal.isBracketedPaste(),
+        confirmPaste: pasteConfirm.ask,
         focus: () => terminal.focus(),
         onOutput: (listener) => terminal.onOutput(listener),
       }));
@@ -718,6 +727,8 @@ function TerminalSessionViewport({
           const nextResizeGeneration = writableSessionGeneration(session, hasTerminalWriteAccess());
           if (nextResizeGeneration !== resizeGeneration) {
             resizeGeneration = nextResizeGeneration;
+            // An answer given for one shell never types into the next.
+            pasteConfirm.answer("cancel");
             // The first fit can precede authorization/attach; replay the grid for each writable session, including
             // reconnects.
             if (nextResizeGeneration !== null) terminal.resendSize();
@@ -1083,12 +1094,15 @@ function TerminalSessionViewport({
     };
   };
   return (
-    <div
-      ref={attachContainer}
-      data-glass-layer
-      tabIndex={-1}
-      className="relative h-full w-full overflow-hidden bg-(--terminal-background)"
-    />
+    <>
+      <div
+        ref={attachContainer}
+        data-glass-layer
+        tabIndex={-1}
+        className="relative h-full w-full overflow-hidden bg-(--terminal-background)"
+      />
+      <TerminalPasteConfirm report={pasteConfirm.report} onChoice={pasteConfirm.answer} />
+    </>
   );
 }
 

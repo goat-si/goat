@@ -25,6 +25,8 @@ export interface AgentTab extends AgentScopeFields {
   url: string | null;
   /** The nav status kind of the last state event: Loading after a settled state at the same URL is a new document. */
   lastNavKind?: string;
+  /** Its renderer died and no document has loaded since (RendererCrashRecovery.ts). */
+  rendererGone?: boolean;
   authorizedLoopbackOrigin: string | null;
   inFlightAgentNavOrigin: string | null;
   closed: boolean;

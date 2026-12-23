@@ -160,6 +160,8 @@ internal class LiveGoatCoreClientRuntime(
         performCanonicalRpc = { envId, method, params, cid -> performCanonicalRpc(envId, method, params, cid) }, clockMs = clockMs,
     )
 
+    @Volatile internal var onPushSealKey: ((String, String, String) -> Unit)? = null
+
     /** Restarts the card lists once "Clear caches" removed the saved ones. */
     internal val cardRestart = LiveGoatCoreClientCardRestart(
         knownEnvironments = { workspaceFlow.value.hosts.map { it.id } + allHostsProvider().map { it.environmentId } + attachedSockets.keys },
@@ -185,6 +187,7 @@ internal class LiveGoatCoreClientRuntime(
                 linkCheck.onInboundText(rawJson)
                 if (!cardRestart.accepts(envId, rawJson)) return@setInboundFrameListener
                 val frameType = frames.handleInboundFrame(envId, socketId, rawJson)
+                if (frameType == "push_seal_key") onPushSealKey?.invoke(envId, socketId, rawJson)
                 if (frameType != null) remoteThreads.onFrame(envId, frameType, rawJson)
                 if (frameType == null || frameType == "phone_alert" || frameType == "notification_dismissed") {
                     onAlertFrame?.invoke(envId, rawJson)

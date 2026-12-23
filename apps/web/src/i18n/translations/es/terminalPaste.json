@@ -1,0 +1,14 @@
+{
+  "terminalPaste.cancel": "Cancelar",
+  "terminalPaste.clean": "Pegar sin caracteres de control",
+  "terminalPaste.hazard.bracketed_paste_escape": "Contiene un código que puede terminar el pegado antes de tiempo, y el resto se escribiría como comandos.",
+  "terminalPaste.hazard.dangerous_control": "Contiene caracteres de control que la terminal puede interpretar.",
+  "terminalPaste.hazard.large_payload": "Es grande.",
+  "terminalPaste.hazard.multiline_unbracketed": "Este programa trata cada línea como si pulsaras Intro, así que los comandos pueden ejecutarse al momento.",
+  "terminalPaste.hazard.nul_byte": "Contiene bytes NUL.",
+  "terminalPaste.paste": "Pegar de todos modos",
+  "terminalPaste.preview": "Texto que se va a pegar",
+  "terminalPaste.previewCut": "Solo se muestra el principio.",
+  "terminalPaste.summary": "Líneas: {lines} · Tamaño: {size}",
+  "terminalPaste.title": "Revisa este pegado antes de enviarlo"
+}

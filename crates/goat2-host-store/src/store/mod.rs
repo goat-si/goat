@@ -179,6 +179,18 @@ pub trait ThreadStore: Send + Sync + 'static {
     fn card_count(&self) -> usize {
         self.cards().len()
     }
+    /// Whether `pred` holds for any card. [LaneAStore] runs it under its card lock and copies no
+    /// card, so `pred` may look only at the card it is given and must not call this store.
+    fn any_card(&self, pred: &mut dyn FnMut(&ThreadCard) -> bool) -> bool {
+        self.cards().iter().any(pred)
+    }
+    /// The cards `pred` holds for, ordered by `cardSeq`. Same rule for `pred` as in
+    /// [Self::any_card]; [LaneAStore] copies only the matches.
+    fn cards_where(&self, pred: &mut dyn FnMut(&ThreadCard) -> bool) -> Vec<ThreadCard> {
+        let mut cards = self.cards();
+        cards.retain(pred);
+        cards
+    }
     /// Total open asks and resends across local cards, summed without cloning cards when supported.
     fn local_open_asks_count(&self) -> u32 {
         self.cards()

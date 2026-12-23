@@ -1,0 +1,14 @@
+{
+  "terminalPaste.cancel": "Cancelar",
+  "terminalPaste.clean": "Colar sem caracteres de controle",
+  "terminalPaste.hazard.bracketed_paste_escape": "Ele contém um código que pode encerrar a colagem antes da hora, e o resto seria digitado como comandos.",
+  "terminalPaste.hazard.dangerous_control": "Ele contém caracteres de controle que o terminal pode interpretar.",
+  "terminalPaste.hazard.large_payload": "Ele é grande.",
+  "terminalPaste.hazard.multiline_unbracketed": "Este programa trata cada linha como se você pressionasse Enter, então os comandos podem ser executados na hora.",
+  "terminalPaste.hazard.nul_byte": "Ele contém bytes NUL.",
+  "terminalPaste.paste": "Colar mesmo assim",
+  "terminalPaste.preview": "Texto a colar",
+  "terminalPaste.previewCut": "Só o começo é mostrado.",
+  "terminalPaste.summary": "Linhas: {lines} · Tamanho: {size}",
+  "terminalPaste.title": "Confira esta colagem antes de enviar"
+}

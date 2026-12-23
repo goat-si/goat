@@ -3,6 +3,17 @@
 use super::*;
 
 impl McpSurface {
+    /// Whether a person's inputs started the run. A log that cannot be read refuses.
+    async fn started_by_person(&self, thread: &ThreadId, run: &goat2_contracts::RunId) -> bool {
+        let (host, thread, run) = (self.0.clone(), thread.clone(), run.clone());
+        tokio::task::spawn_blocking(move || {
+            let origins = host.bot_state().run_origins();
+            origins.started_by_person(host.store().as_ref(), &thread, &run)
+        })
+        .await
+        .is_ok_and(|read| read.unwrap_or(false))
+    }
+
     /// The [McpHost::thread_send] effect.
     pub(super) async fn mcp_thread_send(
         &self,
@@ -156,44 +167,7 @@ impl McpSurface {
             };
             // Only a run directly started by a local person counts as interactive.
             let interactive = matches!(sender.kind, ThreadKind::User | ThreadKind::Bot)
-                && self
-                    .store()
-                    .read_after(&sender.id, 0)
-                    .ok()
-                    .is_some_and(|lines| {
-                        let ids = lines.iter().find_map(|line| match &line.event {
-                            LogEvent::RunStarted(start) if start.run_id == caller.run_id => {
-                                Some(&start.input_ids)
-                            }
-                            _ => None,
-                        });
-                        ids.is_some_and(|ids| {
-                            !ids.is_empty()
-                                && ids.iter().all(|id| {
-                                    lines.iter().any(|line| match &line.event {
-                                        LogEvent::InputAccepted(input) => {
-                                            id == &input.input_id
-                                                && matches!(input.from, InputSource::User)
-                                                && !matches!(
-                                                    input.created_by,
-                                                    Some(
-                                                        goat2_contracts::Actor::Agent
-                                                            | goat2_contracts::Actor::System
-                                                    )
-                                                )
-                                                && !matches!(
-                                            input.creation_source,
-                                            Some(
-                                                goat2_contracts::CreationSource::Mcp
-                                                    | goat2_contracts::CreationSource::Server
-                                            )
-                                        )
-                                        }
-                                        _ => false,
-                                    })
-                                })
-                        })
-                    })
+                && self.started_by_person(&sender.id, &caller.run_id).await
                 && !self
                     .bot_state()
                     .scheduled_tasks()

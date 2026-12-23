@@ -71,13 +71,11 @@ enum GoatBotTypedApproval {
 
 enum GoatBotChatApprovalCopy {
     static func hint(locale: Locale) -> String {
-        GoatL10n.isKoreanLocale(locale) ? "“승인” 또는 “거절”이라고 답해도 됩니다." : "You can also reply “yes” or “no”."
+        BotL10n.chatApprovalHint(locale)
     }
 
     static func cardChanged(locale: Locale) -> String {
-        GoatL10n.isKoreanLocale(locale)
-            ? "승인 카드가 바뀌었습니다. 카드를 눌러 확인하세요."
-            : "Approval card changed; tap the card to review."
+        BotL10n.chatApprovalCardChanged(locale)
     }
 }
 

@@ -103,11 +103,14 @@ internal object ThreadRowActionResolver {
                 addAll(buildRemoteMenuEntries(ctx))
                 addAll(buildGroupEntries(ctx))
                 add(copyId)
+                addAll(buildArchiveEntry(ctx))
+                addAll(buildDeleteEntry(ctx))
             }
         }
 
         val prefix = buildList {
             add(copyThread)
+            if (ctx.canStopChild) add(stopEntry())
             val branch = ctx.metadata?.branchName?.takeIf { it.isNotBlank() }
             if (branch != null && ctx.canStartThreadOnBranch) {
                 add(ThreadRowMenuEntry("new-thread-on-branch", "New thread on branch", ThreadRowAction.NewThreadOnBranch(branch), ThreadRowActionIcon.BRANCH))
@@ -116,12 +119,8 @@ internal object ThreadRowActionResolver {
             add(copyId)
         }
 
-        val archive = if (ThreadListActionCall.ARCHIVE in ctx.availableCalls) {
-            listOf(ThreadRowMenuEntry("archive", "Archive", ThreadRowAction.Archive, ThreadRowActionIcon.ARCHIVE))
-        } else emptyList()
-        val delete = if (ThreadListActionCall.DELETE in ctx.availableCalls) {
-            listOf(ThreadRowMenuEntry("delete", "Delete", ThreadRowAction.Delete, ThreadRowActionIcon.DELETE, destructive = true))
-        } else emptyList()
+        val archive = buildArchiveEntry(ctx)
+        val delete = buildDeleteEntry(ctx)
         val titles = buildTitleEntries(ctx) + buildParentEntries(ctx) + buildGroupEntries(ctx)
         val autoSettle = buildAutoSettleEntries(ctx)
 
@@ -152,6 +151,22 @@ internal object ThreadRowActionResolver {
             }
         }
     }
+
+    private fun stopEntry() = ThreadRowMenuEntry("stop", "Stop", ThreadRowAction.Stop, ThreadRowActionIcon.STOP, destructive = true)
+
+    private fun buildArchiveEntry(ctx: ThreadRowActionContext): List<ThreadRowMenuEntry> =
+        if (ctx.canDeleteAndArchive && ThreadListActionCall.ARCHIVE in ctx.availableCalls) {
+            listOf(ThreadRowMenuEntry("archive", "Archive", ThreadRowAction.Archive, ThreadRowActionIcon.ARCHIVE))
+        } else {
+            emptyList()
+        }
+
+    private fun buildDeleteEntry(ctx: ThreadRowActionContext): List<ThreadRowMenuEntry> =
+        if (ctx.canDeleteAndArchive && ThreadListActionCall.DELETE in ctx.availableCalls) {
+            listOf(ThreadRowMenuEntry("delete", "Delete", ThreadRowAction.Delete, ThreadRowActionIcon.DELETE, destructive = true))
+        } else {
+            emptyList()
+        }
 
     private fun buildSnoozeEntries(ctx: ThreadRowActionContext): List<ThreadRowMenuEntry> =
         ctx.snoozePresets.map { preset ->
@@ -261,6 +276,26 @@ internal object ThreadRowActionResolver {
 
     private fun buildTitleEntries(ctx: ThreadRowActionContext): List<ThreadRowMenuEntry> = buildList {
         val meta = ctx.metadata
+        addAll(buildRenameEntries(ctx))
+        if (meta?.canMarkUnread == true && ThreadListActionCall.MARK_UNREAD in ctx.availableCalls) {
+            add(ThreadRowMenuEntry("mark-unread", "Mark unread", ThreadRowAction.MarkUnread, ThreadRowActionIcon.MARK_UNREAD))
+        }
+        if (meta?.canTurnIntoProject == true && ThreadListActionCall.TURN_INTO_PROJECT in ctx.availableCalls) {
+            add(
+                ThreadRowMenuEntry(
+                    id = "turn-into-project",
+                    title = "Turn into project",
+                    action = ThreadRowAction.TurnIntoProject,
+                    icon = ThreadRowActionIcon.TURN_INTO_PROJECT,
+                    disabled = !meta.canArchive,
+                ),
+            )
+        }
+    }
+
+    /** Rename and Regenerate title, which a host also forwards to another machine (web `FORWARDED_ACTIONS`, threadMenu.ts:79). */
+    private fun buildRenameEntries(ctx: ThreadRowActionContext): List<ThreadRowMenuEntry> = buildList {
+        val meta = ctx.metadata
         if (ThreadListActionCall.RENAME in ctx.availableCalls) {
             add(ThreadRowMenuEntry("rename", "Rename", ThreadRowAction.Rename, ThreadRowActionIcon.RENAME))
         }
@@ -273,20 +308,6 @@ internal object ThreadRowActionResolver {
                     action = ThreadRowAction.RegenerateTitle,
                     icon = ThreadRowActionIcon.REGENERATE,
                     disabled = busy,
-                ),
-            )
-        }
-        if (meta?.canMarkUnread == true && ThreadListActionCall.MARK_UNREAD in ctx.availableCalls) {
-            add(ThreadRowMenuEntry("mark-unread", "Mark unread", ThreadRowAction.MarkUnread, ThreadRowActionIcon.MARK_UNREAD))
-        }
-        if (meta?.canTurnIntoProject == true && ThreadListActionCall.TURN_INTO_PROJECT in ctx.availableCalls) {
-            add(
-                ThreadRowMenuEntry(
-                    id = "turn-into-project",
-                    title = "Turn into project",
-                    action = ThreadRowAction.TurnIntoProject,
-                    icon = ThreadRowActionIcon.TURN_INTO_PROJECT,
-                    disabled = !meta.canArchive,
                 ),
             )
         }
@@ -323,7 +344,7 @@ internal object ThreadRowActionResolver {
 
     private fun buildRemoteMenuEntries(ctx: ThreadRowActionContext): List<ThreadRowMenuEntry> = buildList {
         if (ctx.canStopRemote) {
-            add(ThreadRowMenuEntry("stop", "Stop", ThreadRowAction.Stop, ThreadRowActionIcon.STOP, destructive = true))
+            add(stopEntry())
         }
         if (ctx.canMarkRemoteRead) {
             add(ThreadRowMenuEntry("mark-read", "Mark as read", ThreadRowAction.MarkRead, ThreadRowActionIcon.MARK_READ))
@@ -352,9 +373,7 @@ internal object ThreadRowActionResolver {
         } else if (ctx.snoozable) {
             add(ThreadRowMenuEntry("snooze", "Snooze", null, ThreadRowActionIcon.CLOCK, children = buildSnoozeEntries(ctx)))
         }
-        if (ThreadListActionCall.RENAME in ctx.availableCalls) {
-            add(ThreadRowMenuEntry("rename", "Rename", ThreadRowAction.Rename, ThreadRowActionIcon.RENAME))
-        }
+        addAll(buildRenameEntries(ctx))
         addAll(buildParentEntries(ctx))
         addAll(buildAutoSettleEntries(ctx))
     }

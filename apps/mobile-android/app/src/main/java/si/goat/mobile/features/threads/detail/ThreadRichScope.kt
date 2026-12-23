@@ -21,6 +21,8 @@ internal fun threadRichScope(
     onUseArtifactTemplate: ((CodexArtifactTemplate) -> Unit)? = null,
     onRequestVisualFix: ((String) -> Unit)? = null,
     mathRenderingEnabled: Boolean = true,
+    onFollowUp: ((String) -> Unit)? = null,
+    onComposerPrefill: ((String) -> Boolean)? = null,
 ): RichContentScope {
     val allowed = canOperate && online && ref.environmentId.isNotBlank() && ref.threadId.isNotBlank()
     val openFile: ((String, Int?) -> Unit)? = if (allowed && navigator.canOpen(GoatRouteName.ThreadFile)) {
@@ -44,10 +46,10 @@ internal fun threadRichScope(
         onRequestVisualFix = if (allowed) onRequestVisualFix else null,
         mathRenderingEnabled = mathRenderingEnabled,
         onGenUiOpenFile = openFile,
-        // RN 262794c8b540 AssistantMarkdownContent.tsx:54-65 supplies link handlers only.
-        // Follow-up and prefill belong to GoatBotTimelineRow.tsx:160-161, outside the coding feed.
-        onGenUiFollowUp = null,
-        onGenUiComposerPrefill = null,
+        // A page or card an agent wrote can answer into its thread (web ThreadColumn.tsx:866, GenUiCardHost.tsx:41-60).
+        onVisualFollowUp = if (allowed && onFollowUp != null) { prompt, _ -> onFollowUp(prompt) } else null,
+        onGenUiFollowUp = if (allowed) onFollowUp else null,
+        onGenUiComposerPrefill = if (allowed) onComposerPrefill else null,
     )
 }
 
@@ -57,6 +59,7 @@ internal fun RichContentScope.forReply(streaming: Boolean): RichContentScope =
         canOperateHost = false,
         onUseArtifactTemplate = null,
         onRequestVisualFix = null,
+        onVisualFollowUp = null,
         onGenUiOpenFile = null,
         onGenUiFollowUp = null,
         onGenUiComposerPrefill = null,

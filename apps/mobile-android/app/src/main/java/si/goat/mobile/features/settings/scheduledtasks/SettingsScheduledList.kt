@@ -25,13 +25,16 @@ import si.goat.mobile.features.settings.SettingsActions
 import si.goat.mobile.features.settings.SettingsEnvironment
 import si.goat.mobile.features.settings.SettingsEnvironmentKind
 import si.goat.mobile.features.settings.pages.SettingsPageUi
-import si.goat.mobile.features.settings.SettingsSuiteLoadState
+import si.goat.mobile.features.settings.SettingsRoute
+import si.goat.mobile.features.settings.snapshotFor
 import si.goat.mobile.features.settings.SettingsSuiteService
 import si.goat.mobile.features.settings.SettingsSuiteUiState
 import si.goat.mobile.features.settings.SettingsTarget
 import si.goat.mobile.features.settings.TASKS_NOT_LOADED
 import si.goat.mobile.features.settings.bot.scheduled
 import si.goat.mobile.features.settings.bot.scheduledTaskTargets
+import si.goat.mobile.features.settings.pages.SettingsSwitch
+import si.goat.mobile.features.settings.localizedSettingsText
 
 internal val SettingsEnvironment.canManageTasks: Boolean
     get() = connected && canOperateRoutines && settingsWrite && (kind == SettingsEnvironmentKind.V1 || mobileRoutineCrud)
@@ -111,17 +114,17 @@ internal fun TaskCreateButton(hosts: List<SettingsEnvironment>, actions: Setting
 
 @Composable
 internal fun ScheduledList(controller: ScheduledListController, state: SettingsSuiteUiState, actions: SettingsActions) {
-    val snapshot = (state.loadState as? SettingsSuiteLoadState.Loaded)?.snapshot ?: return
+    val snapshot = state.snapshotFor(SettingsRoute.SCHEDULED_TASKS) ?: return
     val list by controller.state.collectAsStateWithLifecycle()
     val hosts = scheduledTaskTargets(snapshot, state.effectiveScope)
     val project = snapshot.projectGroups.firstOrNull { it.key == state.effectiveScope.selectedProjectKey }
     LaunchedEffect(controller, hosts) { if (hosts.isNotEmpty()) controller.refresh() }
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        if (hosts.isEmpty()) item { Text(scheduled(snapshot, SettingsPageUi(scope = state.effectiveScope)).emptyTitle.orEmpty()) }
+        if (hosts.isEmpty()) item { Text(localizedSettingsText(scheduled(snapshot, SettingsPageUi(scope = state.effectiveScope)).emptyTitle.orEmpty())) }
         if (list.busy) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
         list.error?.let { message ->
             item {
-                Text(message, color = GoatTheme.colors.danger)
+                Text(localizedSettingsText(message), color = GoatTheme.colors.danger)
                 TextButton(onClick = controller::refresh) { Text(stringResource(R.string.settings_suite_retry)) }
             }
         }
@@ -139,15 +142,15 @@ internal fun ScheduledList(controller: ScheduledListController, state: SettingsS
             }
             val hostError = list.hostErrors[host.id]
             if (rows.isNotEmpty() || (!list.busy && list.error == null)) item(key = host.id) {
-                TaskSectionCard(title = host.label, footer = footer) {
+                TaskSectionCard(title = host.label, footer = footer?.let { localizedSettingsText(it) }) {
                     if (hostError != null) Column(Modifier.fillMaxWidth().padding(16.dp)) {
                         Text(stringResource(R.string.b22_task_load_failed), color = GoatTheme.colors.danger)
                         if (hostError != TASKS_NOT_LOADED) Text(
-                            hostError, style = MaterialTheme.typography.bodySmall, color = GoatTheme.colors.foregroundMuted,
+                            localizedSettingsText(hostError), style = MaterialTheme.typography.bodySmall, color = GoatTheme.colors.foregroundMuted,
                         )
                         TextButton(onClick = controller::refresh) { Text(stringResource(R.string.settings_suite_retry)) }
                     } else if (rows.isEmpty()) Text(
-                        if (project == null) stringResource(R.string.settings_suite_no_scheduled_tasks) else "No tasks in this project.",
+                        if (project == null) stringResource(R.string.settings_suite_no_scheduled_tasks) else localizedSettingsText("No tasks in this project."),
                         Modifier.padding(16.dp),
                     )
                     rows.forEach { task ->
@@ -174,16 +177,16 @@ private fun TaskListRow(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f).heightIn(min = 48.dp).clickable(enabled = canEdit) { actions.open(target) }) {
                 Text(task.title, style = MaterialTheme.typography.titleMedium)
-                Text(describeScheduledTaskSchedule(task.schedule) + if (task.enabled) "" else " · Paused",
+                Text(localizedScheduleDescription(task.schedule) + if (task.enabled) "" else " · " + localizedSettingsText("Paused"),
                     color = GoatTheme.colors.foregroundMuted)
                 ScheduledTaskRunFacts(task)
             }
             if (operational) {
-                Switch(checked = task.enabled, enabled = !busy && host.permits(task, TaskOperation.TOGGLE),
+                SettingsSwitch(checked = task.enabled, enabled = !busy && host.permits(task, TaskOperation.TOGGLE),
                     onCheckedChange = { controller.perform(host, task, TaskOperation.TOGGLE) })
             } else Box {
                 IconButton(enabled = !busy, onClick = { menu = true }) {
-                    Icon(Icons.Rounded.MoreVert, contentDescription = "Actions for ${task.title}")
+                    Icon(Icons.Rounded.MoreVert, contentDescription = localizedSettingsText("Actions for ${task.title}"))
                 }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     DropdownMenuItem({ Text(stringResource(R.string.settings_suite_edit)) }, { menu = false; actions.open(target) }, enabled = canEdit)
@@ -205,7 +208,7 @@ private fun TaskListRow(
     }
     if (deleting && host.canManageTasks) AlertDialog(
         onDismissRequest = { deleting = false },
-        title = { Text("Delete task?") },
+        title = { Text(localizedSettingsText("Delete task?")) },
         text = { Text(task.title) },
         confirmButton = { TextButton(enabled = !busy, onClick = {
             deleting = false

@@ -34,14 +34,12 @@ private func recordHoveredTerminalLink(target: ghostty_target_s, action: ghostty
   return true
 }
 
-func installTerminalWriteCallback(surface: ghostty_surface_t, userdata: UnsafeMutableRawPointer) {
+/// The surface does not retain the sink: keep it until the surface is freed.
+func installTerminalWriteCallback(surface: ghostty_surface_t, sink: TerminalReplySink) {
   ghostty_surface_set_write_callback(surface, { userdata, data, len in
     guard let userdata, let data, len > 0 else { return }
-    let view = Unmanaged<GoatTerminalCoreView>.fromOpaque(userdata).takeUnretainedValue()
-    let bytes = Data(bytes: data, count: len)
-    guard let input = String(data: bytes, encoding: .utf8), !input.isEmpty else { return }
-    DispatchQueue.main.async { view.emitInput(input) }
-  }, userdata)
+    Unmanaged<TerminalReplySink>.fromOpaque(userdata).takeUnretainedValue().receive(Data(bytes: data, count: len))
+  }, Unmanaged.passUnretained(sink).toOpaque())
 }
 
 @MainActor enum GhosttyRuntime {

@@ -207,8 +207,8 @@ internal class LiveGoatCoreClientActions(
         if (envId.isNotEmpty() && !runtime.isConnected(envId)) {
             val outboxId = "approval-${UUID.randomUUID()}"
             val payload = JSONObject().apply { put("rpcMethod", LiveGoatCoreClient.METHOD_RESOLVE_REQUEST); put("params", wireParams) }.toString()
-            bridge.enqueueOutboxMessage(outboxId, cid, envId, rawThreadId, payload, clockMs(), NativeOutboxKind.OFFLINE_APPROVAL)
-            return CoreActionResult.QueuedOffline(outboxId, "Queued offline approval; will deliver on reconnect.")
+            val saved = bridge.enqueueOutboxMessage(outboxId, cid, envId, rawThreadId, payload, clockMs(), NativeOutboxKind.OFFLINE_APPROVAL)
+            return runtime.queuedAnswer(saved, outboxId, envId, rawThreadId, wireParams)
         }
         return rpcToAction(resolvedTransport, LiveGoatCoreClient.METHOD_RESOLVE_REQUEST, wireParams)
     }
@@ -326,9 +326,7 @@ internal class LiveGoatCoreClientActions(
         if (!saved) return CoreActionResult.Rejected("Could not save the message.")
         currentCoroutineContext()[ThreadDraftHandOver]?.onOutboxAccepted()
         runtime.refreshOutboxSnapshots()
-        val attached = runtime.resolveAttachedSocket(transportEnvId)
-            ?: return CoreActionResult.QueuedOffline(entryId, "Queued in offline outbox; will send when host reconnects.")
-        return runtime.dispatchReadyOutbox(attached, targetClientRequestId = clientRequestId, targetEntryId = entryId)
+        return runtime.deliverSavedMessage(transportEnvId, clientRequestId, entryId, scoped.compositeId)
     }
 
     suspend fun respondToResend(threadId: String, requestId: String, resend: Boolean): CoreActionResult {
@@ -766,8 +764,7 @@ internal class LiveGoatCoreClientActions(
         runtime.refreshOutboxSnapshots()
         val carrier = bridge.listOutboxEntries(null).firstOrNull { it.entryId == outboxId }?.environmentId // Only this computer can send it.
             ?: runtime.resolveRouteTarget(scoped.environmentId.ifBlank { null })?.transportEnvironmentId ?: scoped.environmentId.ifBlank { null }
-        val attached = runtime.resolveAttachedSocket(carrier) ?: return CoreActionResult.QueuedOffline(outboxId, "Queued for retry once host reconnects.")
-        return runtime.dispatchReadyOutbox(attached, targetClientRequestId = null, targetEntryId = outboxId)
+        return runtime.deliverSavedMessage(carrier, clientRequestId = null, outboxId, scoped.compositeId)
     }
 
     suspend fun cancelOutboxItem(threadId: String, outboxId: String): CoreActionResult {
@@ -788,9 +785,7 @@ internal class LiveGoatCoreClientActions(
             }
             return result
         }
-        bridge.cancelOutboxEntry(outboxId, clockMs())
-        runtime.refreshOutboxSnapshots()
-        return CoreActionResult.Accepted
+        return runtime.cancelSavedMessage(outboxId)
     }
 
     private fun updateThreadItems(scopedCompositeId: String, transform: (ThreadFeedItem) -> ThreadFeedItem) {

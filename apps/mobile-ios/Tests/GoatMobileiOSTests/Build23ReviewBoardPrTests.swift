@@ -330,9 +330,12 @@ final class Build23ReviewBoardPrTests: XCTestCase {
         let thread = GoatThreadRef(environmentId: "env-1", threadId: "thr-b23-online")
         let key = try XCTUnwrap(ThreadReviewSavedComments.draftKey(for: thread))
         defer { ComposerDraftStore.live.setDraft("", attachments: [], for: key) }
+        // The drain queue sends the first frame just after the connection opens.
+        await client.waitForDrainIdle()
         let (calls, frames) = (bridge.recordedRPCs.count, bridge.rawFramesSent.count)
         try await Support.gated(client).appendReviewCommentDraft(thread: thread, formattedComment: "Only a draft")
         XCTAssertEqual(ComposerDraftStore.live.draft(for: key)?.text, "Only a draft")
+        await client.waitForDrainIdle()
         XCTAssertEqual(bridge.recordedRPCs.count, calls)
         XCTAssertEqual(bridge.rawFramesSent.count, frames)
     }

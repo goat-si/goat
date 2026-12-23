@@ -14,7 +14,7 @@
 //   and renders opaque #808080 boxes inside a single fixed, pointer-events:none, closed-ShadowRoot
 //   overlay attached to document.documentElement, synced on rAF/scroll/resize.
 
-import type { AdoptResult, CollectedField, CollectedFrame, CollectedText, FrameDecision, FrameVerification, LiveCandidates, LiveDecision, LiveFieldCandidate, LiveTextCandidate, LiveTextGroupSegment, RedactionRect } from "./captureRedactionTypes.ts";
+import type { AdoptResult, CollectedField, CollectedFrame, CollectedText, FrameDecision, FrameVerification, LiveCandidates, LiveDecision, LiveFieldCandidate, LiveTextCandidate, LiveTextGroupSegment, MaskGeometry, RedactionRect } from "./captureRedactionTypes.ts";
 export type { AdoptResult, CollectedField, CollectedFrame, CollectedText, FrameDecision, FrameVerification, LiveCandidates, LiveDecision, LiveFieldCandidate, LiveTextCandidate, LiveTextGroupSegment, RedactionRect };
 
 /** Installs the helper as globalThis[key] in the isolated world. Returns true once installed. */
@@ -77,17 +77,18 @@ export function captureRedactionPage(
   const overlayBoxes: HTMLDivElement[] = [];
   const knownTopLayer = new Set<Element>();
   let topLayerPromotionFailed = false;
-  let captureFrozen: {
-    readonly rects: RedactionRect[];
-    readonly childFrameRects: Record<string, RedactionRect>;
-    readonly dpr: number;
-    readonly viewportWidth: number;
-    readonly viewportHeight: number;
-  } | null = null;
+  let captureFrozen: MaskGeometry | null = null;
   let domMutatedSinceFreeze = false;
-  let viewportShiftedSinceFreeze = false;
   let animDriftedSinceFreeze = false;
   let captureWatchFrame = 0;
+  // A screenshot tolerates small motion as long as every place a box was painted at is known (redactionDrift.ts paints
+  // over them all). A style or class write is reported before the next paint and measured there. Every frame is measured
+  // again after layout, before it is painted (paintWatch): a box that moved by then without a write is refused. A move the
+  // page makes later still, in a second round of its own ResizeObserver callbacks, is seen only if the next frame has it.
+  const MAX_DRIFT_PX = 64;
+  type Edges = [number, number, number, number];
+  let watch = { swept: [] as RedactionRect[], owners: {} as Record<string, { min: Edges; max: Edges }>,
+    last: { rects: [] as RedactionRect[], childFrameRects: {} as Record<string, RedactionRect> } };
   let pausedAnimations: Array<{ readonly anim: Animation; readonly time: unknown }> = [];
 
   const isOverlayInTopLayer = (): boolean => {
@@ -123,15 +124,81 @@ export function captureRedactionPage(
     if (isLive || typeof document.getAnimations !== "function") return;
     try {
       for (const anim of document.getAnimations()) {
-        if (anim.playState === "running") { anim.pause(); pausedAnimations.push({ anim, time: anim.currentTime }); }
+        if (anim.playState !== "running") continue;
+        anim.pause();
+        // A pause waits for the next frame and the time runs on until then; setting the time ends it here and now.
+        anim.currentTime = anim.currentTime;
+        pausedAnimations.push({ anim, time: anim.currentTime });
       }
     } catch { animDriftedSinceFreeze = true; }
+  };
+  /** Pauses the transitions and animations a style write just started; false when one was already running (and painted). */
+  const pauseUnpainted = (): boolean => {
+    if (typeof document.getAnimations !== "function") return true;
+    try {
+      if (document.getAnimations().some((anim) => anim.playState === "running" && !anim.pending && Number(anim.currentTime) !== 0)) return false;
+      pausedAnimations = pausedAnimations.filter((entry) => entry.anim.playState !== "idle");
+    } catch { return false; }
+    freezeAnimations();
+    return true;
+  };
+  /** Its first report of an element comes after the frame's scripts and layout, before the paint. */
+  let paintWatch: ResizeObserver | null = null, paintWatched = true;
+  const watchPaint = (): void => {
+    if (typeof ResizeObserver !== "function" || !document.documentElement) return;
+    if (!paintWatched) animDriftedSinceFreeze = true;
+    paintWatched = false;
+    paintWatch?.disconnect();
+    paintWatch = new ResizeObserver(() => { paintWatched = true; lookAtFrozen(); });
+    paintWatch.observe(document.documentElement);
+  };
+  const lookAtFrozen = (): void => {
+    if (captureFrozen !== null && !nudging && !sampleMotion(collectMaskGeometry(), false)) animDriftedSinceFreeze = true;
   };
   const resumeAnimations = (): void => {
     if (captureWatchFrame !== 0 && typeof cancelAnimationFrame === "function") cancelAnimationFrame(captureWatchFrame);
     captureWatchFrame = 0;
+    paintWatch?.disconnect();
+    paintWatched = true;
     for (const entry of pausedAnimations) { try { entry.anim.play(); } catch { /* best-effort */ } }
     pausedAnimations = [];
+  };
+  let nudging = false;
+  /** A frame's time forward or back, without crossing into another cycle: that would fire the page's animation events. */
+  const nudgeOf = (anim: Animation, time: number): number => {
+    const timing = anim.effect?.getComputedTiming?.();
+    const start = timing?.delay ?? 0, cycle = Number(timing?.duration), end = Number(timing?.endTime ?? Infinity);
+    if (time < start) return -17;
+    const into = cycle > 0 ? (time - start + (timing?.iterationStart ?? 0) * cycle) % cycle : time - start;
+    const ahead = Math.min(cycle > 0 ? cycle - into : Infinity, end - time);
+    return ahead > 17 ? 17 : into > 17 ? -17 : ahead > into ? ahead / 2 : -into / 2;
+  };
+  const nudgePaused = (away: boolean): void => {
+    nudging = away;
+    for (const { anim, time } of pausedAnimations) {
+      if (typeof time !== "number") continue;
+      try { anim.currentTime = away ? time + nudgeOf(anim, time) : time; } catch { animDriftedSinceFreeze = true; }
+    }
+  };
+  /** Resolves once the frozen page is on screen. The compositor may have run an animation past its paused time and keeps
+   * showing that until the page paints another place: so each one is painted a frame away first, then put back. */
+  const painted = (waitMs: number): Promise<boolean> => new Promise((done) => {
+    let over = false;
+    const finish = (): void => { if (!over) { over = true; nudgePaused(false); done(true); } };
+    // One timer for all of it, as a hidden page runs one a second: a page that paints nothing does not hold this up.
+    setTimeout(finish, waitMs);
+    // Two frames: one may be under way.
+    const afterPaint = (then: () => void): void => {
+      if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => requestAnimationFrame(() => { if (!over) then(); }));
+    };
+    if (pausedAnimations.length === 0) { afterPaint(finish); return; }
+    nudgePaused(true);
+    afterPaint(() => { nudgePaused(false); afterPaint(finish); });
+  });
+  /** Ends the freeze: the next check starts a new one. */
+  const thaw = (): void => {
+    resumeAnimations();
+    captureFrozen = null; domMutatedSinceFreeze = false; animDriftedSinceFreeze = false;
   };
   const animationsClean = (): boolean => {
     if (typeof document.getAnimations !== "function") return true;
@@ -268,6 +335,11 @@ export function captureRedactionPage(
       if (visit(node as Text) === false) return;
     }
   };
+  /** The element's text and that of its shadow root. */
+  const eachTextOf = (element: Element, visit: (text: Text) => void) => {
+    eachText(element, visit);
+    for (const root of roots) if (root instanceof ShadowRoot && root.host === element) eachText(root, visit);
+  };
   const eachTextWithSep = (root: Node, visit: (text: Text, leadingSep: string, block: Node | null) => boolean | void) => {
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     let prevBlock: Node | null = null;
@@ -291,22 +363,26 @@ export function captureRedactionPage(
     return el !== null && isSkippedElement(el);
   };
 
+  /** True for a style or class write: it can only move or reveal what is masked. Any other change could show something new. */
+  const isFrozenRestyle = (record: MutationRecord): boolean => {
+    if (record.target === overlayHost || isNodeInsideSkipped(record.target)) return false;
+    const restyled = record.type === "attributes" && (record.attributeName === "style" || record.attributeName === "class");
+    if (restyled && !shownElements.has(record.target as Element)) return true;
+    domMutatedSinceFreeze = true;
+    return false;
+  };
   const observer = new MutationObserver((records) => {
-    let dirty = false;
+    let dirty = false, restyled = false;
     for (const record of records) {
       if (record.target === overlayHost) continue;
-      if (!isLive && captureFrozen !== null && !isNodeInsideSkipped(record.target)) {
-        domMutatedSinceFreeze = true;
-      }
+      if (!isLive && captureFrozen !== null && isFrozenRestyle(record)) restyled = true;
       if (record.type === "characterData") {
         maskText(record.target, true);
         dirty = true;
       } else if (record.type === "childList") {
         for (const added of record.addedNodes) {
           if (added === overlayHost) continue;
-          if (!isLive && captureFrozen !== null && !isNodeInsideSkipped(added)) {
-            domMutatedSinceFreeze = true;
-          }
+          if (!isLive && captureFrozen !== null && !isNodeInsideSkipped(added)) domMutatedSinceFreeze = true;
           if (added.nodeType === Node.TEXT_NODE) {
             maskText(added, true);
             dirty = true;
@@ -319,12 +395,11 @@ export function captureRedactionPage(
         const element = record.target;
         const wasShown = shownElements.has(element);
         if (wasShown) unshow(element);
-        if (wasShown || record.attributeName === "open" || record.attributeName === "popover" || record.attributeName === "style" || record.attributeName === "class" || record.attributeName === "hidden") {
-          dirty = true;
-        }
+        if (wasShown || ["open", "popover", "style", "class", "hidden"].includes(record.attributeName ?? "")) dirty = true;
       }
     }
     if (isLive && dirty) syncOverlay();
+    if (restyled && captureFrozen !== null && !sampleMotion(collectMaskGeometry(), true)) animDriftedSinceFreeze = true;
   });
   const observed: MutationObserverInit = {
     subtree: true,
@@ -354,23 +429,19 @@ export function captureRedactionPage(
     return true;
   };
 
+  const dropPendingSheet = (root: Document | ShadowRoot): void => {
+    if (Array.isArray(root.adoptedStyleSheets)) root.adoptedStyleSheets = root.adoptedStyleSheets.filter((adopted) => !isPending(adopted));
+  };
+  const leaveRoot = (root: Document | ShadowRoot): void => {
+    root.removeEventListener("input", onInput, true);
+    root.removeEventListener("change", onInput, true);
+    if (isLive) dropPendingSheet(root);
+    roots.delete(root);
+  };
   const pruneDisconnectedRoots = () => {
-    for (const root of [...roots]) {
-      if (root instanceof ShadowRoot && (!root.host || !root.host.isConnected)) {
-        root.removeEventListener("input", onInput, true);
-        root.removeEventListener("change", onInput, true);
-        if (isLive && Array.isArray(root.adoptedStyleSheets)) {
-          root.adoptedStyleSheets = root.adoptedStyleSheets.filter((adopted) => !isPending(adopted));
-        }
-        roots.delete(root);
-      }
-    }
-    for (const text of [...maskedTextNodes]) {
-      if (!text.isConnected) maskedTextNodes.delete(text);
-    }
-    for (const el of [...maskedElements]) {
-      if (!el.isConnected) maskedElements.delete(el);
-    }
+    for (const root of [...roots]) if (root instanceof ShadowRoot && !root.host?.isConnected) leaveRoot(root);
+    for (const text of [...maskedTextNodes]) if (!text.isConnected) maskedTextNodes.delete(text);
+    for (const el of [...maskedElements]) if (!el.isConnected) maskedElements.delete(el);
   };
 
   const all = (selector: string): Element[] => {
@@ -388,12 +459,14 @@ export function captureRedactionPage(
   };
   const isClipOverflow = (val: string | undefined): boolean =>
     val === "hidden" || val === "scroll" || val === "auto" || val === "clip";
+  type Sides = { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number };
+  const isFiniteRect = (r: Sides): boolean => [r.left, r.top, r.right, r.bottom].every(Number.isFinite);
   const clipRectToAncestors = (
-    raw: { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number },
+    raw: Sides,
     startElement: Element | null, vw: number, vh: number,
   ): RedactionRect | null => {
+    if (!isFiniteRect(raw)) return null;
     let { left, top, right, bottom } = raw;
-    if (!Number.isFinite(left) || !Number.isFinite(top) || !Number.isFinite(right) || !Number.isFinite(bottom)) return null;
     left = Math.max(0, left); top = Math.max(0, top); right = Math.min(vw, right); bottom = Math.min(vh, bottom);
     if (right <= left || bottom <= top) return null;
     for (let cur: Element | null = startElement, hops = 0; cur && hops < 64; hops += 1) {
@@ -403,7 +476,7 @@ export function captureRedactionPage(
         const cs = getComputedStyle(cur);
         if ((isClipOverflow(cs.overflowX) || isClipOverflow(cs.overflowY) || isClipOverflow(cs.overflow)) && typeof cur.getBoundingClientRect === "function") {
           const cr = cur.getBoundingClientRect();
-          if (Number.isFinite(cr.left) && Number.isFinite(cr.top) && Number.isFinite(cr.right) && Number.isFinite(cr.bottom)) {
+          if (isFiniteRect(cr)) {
             left = Math.max(left, cr.left); top = Math.max(top, cr.top); right = Math.min(right, cr.right); bottom = Math.min(bottom, cr.bottom);
             if (right <= left || bottom <= top) return null;
           }
@@ -416,7 +489,7 @@ export function captureRedactionPage(
     try {
       if (typeof el.getBoundingClientRect === "function") {
         const r = el.getBoundingClientRect();
-        if (!Number.isFinite(r.left) || !Number.isFinite(r.top) || !Number.isFinite(r.right) || !Number.isFinite(r.bottom)) return { rect: null, failed: true };
+        if (!isFiniteRect(r)) return { rect: null, failed: true };
         return { rect: clipRectToAncestors(r, el, vw, vh), failed: false };
       }
       if (typeof el.getClientRects === "function") {
@@ -427,11 +500,7 @@ export function captureRedactionPage(
     } catch { return { rect: null, failed: true }; }
   };
 
-  const textNodeRects = (
-    text: Text,
-    vw: number,
-    vh: number,
-  ): { readonly rects: RedactionRect[]; readonly failed: boolean } => {
+  const textNodeRects = (text: Text, vw: number, vh: number): { readonly rects: RedactionRect[]; readonly failed: boolean } => {
     const parent = text.parentNode;
     const ownerEl = parent instanceof Element ? parent : parent instanceof ShadowRoot ? parent.host : null;
     if (!ownerEl || !ownerEl.isConnected || isSkippedElement(ownerEl)) return { rects: [], failed: false };
@@ -444,9 +513,7 @@ export function captureRedactionPage(
         for (let i = 0; i < rawList.length; i += 1) {
           const r = rawList[i];
           if (!r) continue;
-          if (!Number.isFinite(r.left) || !Number.isFinite(r.top) || !Number.isFinite(r.right) || !Number.isFinite(r.bottom)) {
-            return { rects: [], failed: true };
-          }
+          if (!isFiniteRect(r)) return { rects: [], failed: true };
           const clipped = clipRectToAncestors(r, ownerEl, vw, vh);
           if (clipped) out.push(clipped);
         }
@@ -459,34 +526,25 @@ export function captureRedactionPage(
     }
   };
 
-  const collectMaskGeometry = (): {
-    readonly rects: RedactionRect[];
-    readonly childFrameRects: Record<string, RedactionRect>;
-    readonly failures: number;
-    readonly viewportWidth: number;
-    readonly viewportHeight: number;
-    readonly dpr: number;
-  } => {
+  const collectMaskGeometry = (): MaskGeometry => {
     const vp = viewportSize();
     const dpr =
       typeof window !== "undefined" && typeof window.devicePixelRatio === "number" && window.devicePixelRatio > 0
         ? window.devicePixelRatio
         : 1;
     const rects: RedactionRect[] = [];
-    let failures = 0;
+    let failures = 0, hiddenOwners = 0;
 
-    for (const element of allFields()) {
-      if (!element.isConnected || shownElements.has(element)) continue;
+    const pushElement = (element: Element) => {
       const res = elementRect(element, vp.width, vp.height);
       if (res.failed) failures += 1;
       else if (res.rect) rects.push(res.rect);
-    }
-
+    };
+    for (const element of allFields()) if (element.isConnected && !shownElements.has(element)) pushElement(element);
     for (const element of all(OWNERS)) {
       if (!element.isConnected || shownOwners.has(element)) continue;
-      const res = elementRect(element, vp.width, vp.height);
-      if (res.failed) failures += 1;
-      else if (res.rect) rects.push(res.rect);
+      hiddenOwners += 1;
+      pushElement(element);
     }
 
     const visitedTexts = new Set<Text>();
@@ -504,12 +562,7 @@ export function captureRedactionPage(
       for (const text of maskedTextNodes) pushText(text);
       for (const el of maskedElements) {
         if (!el.isConnected || isSkippedElement(el)) continue;
-        eachText(el, (text) => pushText(text));
-        for (const root of roots) {
-          if (root instanceof ShadowRoot && root.host === el) {
-            eachText(root, (text) => pushText(text));
-          }
-        }
+        eachTextOf(el, pushText);
       }
     }
 
@@ -519,33 +572,74 @@ export function captureRedactionPage(
       try {
         if (typeof owner.getBoundingClientRect !== "function") continue;
         const r = owner.getBoundingClientRect();
-        if (!Number.isFinite(r.left) || !Number.isFinite(r.top) || !Number.isFinite(r.right) || !Number.isFinite(r.bottom)) {
-          continue;
-        }
-        let bl = 0;
-        let bt = 0;
-        let br = 0;
-        let bb = 0;
+        if (!isFiniteRect(r)) continue;
+        let inset = [0, 0, 0, 0];
         try {
-          const cs = getComputedStyle(owner);
-          bl = (parseFloat(cs.borderLeftWidth) || 0) + (parseFloat(cs.paddingLeft) || 0);
-          bt = (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.paddingTop) || 0);
-          br = (parseFloat(cs.borderRightWidth) || 0) + (parseFloat(cs.paddingRight) || 0);
-          bb = (parseFloat(cs.borderBottomWidth) || 0) + (parseFloat(cs.paddingBottom) || 0);
+          const cs = getComputedStyle(owner), px = (value: string) => parseFloat(value) || 0;
+          inset = [
+            px(cs.borderLeftWidth) + px(cs.paddingLeft), px(cs.borderTopWidth) + px(cs.paddingTop),
+            px(cs.borderRightWidth) + px(cs.paddingRight), px(cs.borderBottomWidth) + px(cs.paddingBottom),
+          ];
         } catch {
           // Use raw bounding box if computed style is unavailable.
         }
-        const x = r.left + bl;
-        const y = r.top + bt;
-        const width = Math.max(0, r.right - r.left - bl - br);
-        const height = Math.max(0, r.bottom - r.top - bt - bb);
-        childFrameRects[frameId] = { x, y, width, height };
+        const [left = 0, top = 0, right = 0, bottom = 0] = inset;
+        childFrameRects[frameId] = {
+          x: r.left + left, y: r.top + top,
+          width: Math.max(0, r.right - r.left - left - right), height: Math.max(0, r.bottom - r.top - top - bottom),
+        };
       } catch {
         // Leave missing so host fails closed if child has sensitive rects.
       }
     }
 
-    return { rects, childFrameRects, failures, viewportWidth: vp.width, viewportHeight: vp.height, dpr };
+    return { rects, childFrameRects, failures, hiddenOwners, viewportWidth: vp.width, viewportHeight: vp.height, dpr };
+  };
+
+  const edgesOf = (r: RedactionRect): Edges => [r.x, r.y, r.x + r.width, r.y + r.height];
+  const edgeDrift = (a: RedactionRect | undefined, b: RedactionRect): number => {
+    const from = a && edgesOf(a);
+    return from ? Math.max(...edgesOf(b).map((edge, i) => Math.abs(edge - (from[i] ?? Number.NaN)))) : Number.NaN;
+  };
+  /** How far each iframe's edges were from where they are now, at most: the boxes inside it were off by that much. */
+  const ownerReach = (now: Record<string, RedactionRect>): Record<string, number> => {
+    const reach: Record<string, number> = {};
+    for (const [id, { min, max }] of Object.entries(watch.owners)) {
+      const rect = now[id];
+      if (rect) reach[id] = Math.max(...edgesOf(rect).flatMap((edge, i) => [edge - (min[i] ?? edge), (max[i] ?? edge) - edge]));
+    }
+    return reach;
+  };
+  const addToSweep = (geom: MaskGeometry): void => {
+    for (const [i, rect] of geom.rects.entries()) {
+      const swept = watch.swept[i] ?? rect, x = Math.min(swept.x, rect.x), y = Math.min(swept.y, rect.y);
+      const right = Math.max(swept.x + swept.width, rect.x + rect.width), bottom = Math.max(swept.y + swept.height, rect.y + rect.height);
+      watch.swept[i] = { x, y, width: right - x, height: bottom - y };
+    }
+    for (const [id, rect] of Object.entries(geom.childFrameRects)) {
+      const owner = (watch.owners[id] ??= { min: edgesOf(rect), max: edgesOf(rect) });
+      edgesOf(rect).forEach((edge, i) => { owner.min[i] = Math.min(owner.min[i] ?? edge, edge); owner.max[i] = Math.max(owner.max[i] ?? edge, edge); });
+    }
+  };
+  /** One look at the frozen page, beforePaint: right after a write. False when a box is past the cap or moved unseen. */
+  const sampleMotion = (geom: MaskGeometry, beforePaint: boolean): boolean => {
+    const from = captureFrozen;
+    if (
+      from === null || geom.failures > 0 || Math.abs(from.dpr - geom.dpr) > 0.01 ||
+      Math.abs(from.viewportWidth - geom.viewportWidth) > 0.5 || Math.abs(from.viewportHeight - geom.viewportHeight) > 0.5 ||
+      from.rects.length !== geom.rects.length || from.hiddenOwners !== geom.hiddenOwners ||
+      Object.keys(from.childFrameRects).length !== Object.keys(geom.childFrameRects).length
+    ) return false;
+    const allowed = (start: RedactionRect | undefined, last: RedactionRect | undefined, now: RedactionRect): boolean =>
+      edgeDrift(start, now) <= MAX_DRIFT_PX && edgeDrift(last, now) <= (beforePaint ? Infinity : 0.5);
+    if (!geom.rects.every((rect, i) => allowed(from.rects[i], watch.last.rects[i], rect))) return false;
+    if (!Object.entries(geom.childFrameRects).every(([id, rect]) => allowed(from.childFrameRects[id], watch.last.childFrameRects[id], rect))) return false;
+    addToSweep(geom);
+    if (beforePaint) {
+      watch.last = geom;
+      if (!pauseUnpainted()) return false;
+    }
+    return animationsClean();
   };
 
   const isHiddenEmptyField = (el: Element, val: string): boolean => {
@@ -582,42 +676,27 @@ export function captureRedactionPage(
     const { rects, failures } = collectMaskGeometry();
     if (failures > 0) return false;
     while (overlayBoxes.length < rects.length) {
-      const box = document.createElement("div");
-      box.className = "b";
+      const box = Object.assign(document.createElement("div"), { className: "b" });
       overlayLayer.appendChild(box);
       overlayBoxes.push(box);
     }
-    for (let i = 0; i < rects.length; i += 1) {
+    for (const [i, box] of overlayBoxes.entries()) {
       const r = rects[i];
-      const box = overlayBoxes[i];
-      if (!r || !box) continue;
-      box.style.left = r.x + "px";
-      box.style.top = r.y + "px";
-      box.style.width = r.width + "px";
-      box.style.height = r.height + "px";
-      box.style.display = "block";
-    }
-    for (let i = rects.length; i < overlayBoxes.length; i += 1) {
-      const box = overlayBoxes[i];
-      if (box) box.style.display = "none";
+      if (r) Object.assign(box.style, { left: r.x + "px", top: r.y + "px", width: r.width + "px", height: r.height + "px" });
+      box.style.display = r ? "block" : "none";
     }
     return true;
   };
 
   const labelTextOf = (element: Element): string | null => {
     const parts: string[] = [];
-    const labels = (element as HTMLInputElement).labels;
-    if (labels && labels.length > 0) {
-      for (const lbl of Array.from(labels)) {
-        const t = (lbl.textContent ?? "").replace(/\s+/g, " ").trim();
-        if (t) parts.push(t);
-      }
-    }
+    const add = (label: Element | null) => {
+      const t = (label?.textContent ?? "").replace(/\s+/g, " ").trim();
+      if (t) parts.push(t);
+    };
+    for (const label of Array.from((element as HTMLInputElement).labels ?? [])) add(label);
     const parentLabel = typeof element.closest === "function" ? element.closest("label") : null;
-    if (parentLabel) {
-      const t = (parentLabel.textContent ?? "").replace(/\s+/g, " ").trim();
-      if (t && !parts.includes(t)) parts.push(t);
-    }
+    if (parentLabel && !parts.includes((parentLabel.textContent ?? "").replace(/\s+/g, " ").trim())) add(parentLabel);
     return parts.length > 0 ? parts.join(" ") : null;
   };
   const fieldSnapshot = (element: Element): string =>
@@ -634,12 +713,17 @@ export function captureRedactionPage(
       isHiddenEmptyField(element, valueOf(element)) ? "1" : "0",
       valueOf(element),
     ].join("\u0000");
+  /** What main decides about a field from. */
+  const describeField = (element: Element, index: number, value: string, hiddenEmpty: boolean) => ({
+    index, type: fieldTypeOf(element), autocomplete: element.getAttribute("autocomplete"),
+    name: element.getAttribute("name"), id: element.id || null,
+    ariaLabel: element.getAttribute("aria-label"), placeholder: element.getAttribute("placeholder"),
+    title: element.getAttribute("title"), label: labelTextOf(element), value,
+    ...(hasTextSecurityMask(element) ? { maskedByCss: true } : {}), ...(hiddenEmpty ? { hiddenEmpty: true } : {}),
+  });
   const textsUnder = (element: Element): string[] => {
     const found: string[] = [];
-    eachText(element, (text) => { found.push(text.nodeValue ?? ""); });
-    for (const root of roots)
-      if (root instanceof ShadowRoot && root.host === element)
-        eachText(root, (text) => { found.push(text.nodeValue ?? ""); });
+    eachTextOf(element, (text) => { found.push(text.nodeValue ?? ""); });
     return found;
   };
   const liveTextSnapshot = (element: Element): { readonly found: string[]; readonly groupTexts?: LiveTextGroupSegment[]; readonly snapshot: string } => {
@@ -657,7 +741,7 @@ export function captureRedactionPage(
   };
   const onViewportEvent = () => {
     if (isLive) syncOverlay();
-    else if (captureFrozen !== null) viewportShiftedSinceFreeze = true;
+    else if (captureFrozen !== null) animDriftedSinceFreeze = true;
   };
   const onTopLayerEvent = () => { if (isLive) syncOverlay(); };
   if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
@@ -669,6 +753,11 @@ export function captureRedactionPage(
     document.addEventListener("toggle", onTopLayerEvent, true);
   }
 
+  const trackOwner = (element: unknown, frameId?: string): element is Element => {
+    if (!(element instanceof Element) || !element.matches(OWNERS)) return false;
+    if (typeof frameId === "string" && frameId.length > 0) ownerByFrameId.set(frameId, element);
+    return true;
+  };
   const hold = () => {
     if (!isLive || holdFrame !== 0) return;
     const tick = () => {
@@ -680,11 +769,7 @@ export function captureRedactionPage(
   };
 
   addRoot(document);
-  if (isLive) {
-    ensureOverlay();
-    syncOverlay();
-    hold();
-  }
+  if (isLive) { ensureOverlay(); syncOverlay(); hold(); }
   scope[key] = {
     addRoot,
     adopt: (root: unknown): AdoptResult => {
@@ -693,19 +778,14 @@ export function captureRedactionPage(
       const hooked = Array.isArray(root.adoptedStyleSheets) && root.adoptedStyleSheets.some(isOurs);
       addRoot(root);
       eachText(root, (text) => maskText(text));
-      if (Array.isArray(root.adoptedStyleSheets)) {
-        root.adoptedStyleSheets = root.adoptedStyleSheets.filter((adopted) => !isPending(adopted));
-      }
+      dropPendingSheet(root);
       if (isLive) syncOverlay();
       return hooked ? "added" : "bare";
     },
     sheets: (): { readonly mask: string; readonly pending: string } => ({ mask: maskCss, pending: pendingCss }),
     liveCandidates: (budget: number): LiveCandidates => {
-      liveFields = [];
-      liveFieldSnapshots = [];
-      liveFieldHiddenEmpty = [];
-      liveTexts = [];
-      liveTextSnapshots = [];
+      liveFields = []; liveFieldSnapshots = []; liveFieldHiddenEmpty = [];
+      liveTexts = []; liveTextSnapshots = [];
       const encoder = new TextEncoder();
       let used = 0;
       const fieldCandidates: LiveFieldCandidate[] = [];
@@ -716,22 +796,8 @@ export function captureRedactionPage(
         const value = valueOf(element);
         used += encoder.encode(value).length;
         if (used > budget) break;
-        const maskedByCss = hasTextSecurityMask(element);
         const hiddenEmpty = isHiddenEmptyField(element, value);
-        fieldCandidates.push({
-          index: liveFields.length,
-          type: fieldTypeOf(element),
-          autocomplete: element.getAttribute("autocomplete"),
-          name: element.getAttribute("name"),
-          id: element.id || null,
-          ariaLabel: element.getAttribute("aria-label"),
-          placeholder: element.getAttribute("placeholder"),
-          title: element.getAttribute("title"),
-          label: labelTextOf(element),
-          value,
-          ...(maskedByCss ? { maskedByCss: true } : {}),
-          ...(hiddenEmpty ? { hiddenEmpty: true } : {}),
-        });
+        fieldCandidates.push(describeField(element, liveFields.length, value, hiddenEmpty));
         liveFields.push(element);
         liveFieldSnapshots.push(snapshot);
         liveFieldHiddenEmpty.push(hiddenEmpty);
@@ -816,22 +882,12 @@ export function captureRedactionPage(
         if (overflow) break;
       }
       return {
-        fields: fields.map((element, index) => {
-          const maskedByCss = hasTextSecurityMask(element);
-          return {
-            index, type: fieldTypeOf(element), autocomplete: element.getAttribute("autocomplete"),
-            name: element.getAttribute("name"), id: element.id || null,
-            ariaLabel: element.getAttribute("aria-label"), placeholder: element.getAttribute("placeholder"),
-            title: element.getAttribute("title"), label: labelTextOf(element),
-            value: fieldValues[index] ?? "", ...(maskedByCss ? { maskedByCss: true } : {}),
-            ...(fieldHiddenEmpty[index] ? { hiddenEmpty: true } : {}),
-          };
-        }),
+        fields: fields.map((element, index) => describeField(element, index, fieldValues[index] ?? "", fieldHiddenEmpty[index] === true)),
         texts: collected, used, overflow,
       };
     },
     apply: (decision: FrameDecision, remask = false): boolean => {
-      captureFrozen = null; domMutatedSinceFreeze = false; viewportShiftedSinceFreeze = false;
+      captureFrozen = null; domMutatedSinceFreeze = false;
       if (remask) {
         const showSet = new Set(decision.show);
         fields.forEach((element, index) => {
@@ -854,78 +910,45 @@ export function captureRedactionPage(
         maskAllTextFlag = true;
         for (const root of roots) eachText(root, (text) => maskText(text));
       }
-      if (isLive) { ensureOverlayTopmost(true); syncOverlay(); } else {
-        resumeAnimations(); captureFrozen = null; domMutatedSinceFreeze = false;
-        viewportShiftedSinceFreeze = false; animDriftedSinceFreeze = false;
-      }
+      if (isLive) { ensureOverlayTopmost(true); syncOverlay(); } else thaw();
       return true;
     },
-    trackOwner: (element: unknown, frameId?: string): boolean => {
-      if (!(element instanceof Element) || !element.matches(OWNERS)) return false;
-      if (typeof frameId === "string" && frameId.length > 0) ownerByFrameId.set(frameId, element);
-      return true;
-    },
+    trackOwner,
     showOwner: (element: unknown, frameId?: string): boolean => {
-      if (!(element instanceof Element) || !element.matches(OWNERS)) return false;
-      resumeAnimations();
-      captureFrozen = null;
-      domMutatedSinceFreeze = false;
-      viewportShiftedSinceFreeze = false;
-      animDriftedSinceFreeze = false;
+      if (!trackOwner(element, frameId)) return false;
+      thaw();
       shownOwners.add(element);
-      if (typeof frameId === "string" && frameId.length > 0) ownerByFrameId.set(frameId, element);
       if (isLive) { ensureOverlayTopmost(true); syncOverlay(); }
       return true;
     },
     verify: (): FrameVerification => {
+      let restyled = false;
       if (typeof observer.takeRecords === "function") {
         const pending = observer.takeRecords();
-        if (pending.length > 0 && !isLive && captureFrozen !== null) {
-          for (const rec of pending) {
-            if (rec.target !== overlayHost && !isNodeInsideSkipped(rec.target)) domMutatedSinceFreeze = true;
-          }
-        }
+        if (!isLive && captureFrozen !== null) for (const rec of pending) if (isFrozenRestyle(rec)) restyled = true;
       }
       pruneDisconnectedRoots();
       revalidateShownFields();
-      const rectEq = (a: RedactionRect, b: RedactionRect): boolean =>
-        Math.abs(a.x - b.x) <= 0.5 && Math.abs(a.y - b.y) <= 0.5 &&
-        Math.abs(a.width - b.width) <= 0.5 && Math.abs(a.height - b.height) <= 0.5;
-      const geomMatches = (
-        f: NonNullable<typeof captureFrozen>,
-        g: { readonly rects: RedactionRect[]; readonly childFrameRects: Record<string, RedactionRect>; readonly dpr: number; readonly viewportWidth: number; readonly viewportHeight: number },
-      ): boolean =>
-        Math.abs(f.dpr - g.dpr) <= 0.01 && Math.abs(f.viewportWidth - g.viewportWidth) <= 0.5 &&
-        Math.abs(f.viewportHeight - g.viewportHeight) <= 0.5 && f.rects.length === g.rects.length &&
-        f.rects.every((r, i) => { const c = g.rects[i]; return c !== undefined && rectEq(r, c); }) &&
-        Object.keys(f.childFrameRects).length === Object.keys(g.childFrameRects).length &&
-        Object.entries(f.childFrameRects).every(([k, r]) => { const c = g.childFrameRects[k]; return c !== undefined && rectEq(r, c); });
       if (!isLive && captureFrozen === null) freezeAnimations();
       const geom = collectMaskGeometry();
       let failures = geom.failures;
       if (!isLive) {
         if (captureFrozen === null) {
           domMutatedSinceFreeze = false;
-          viewportShiftedSinceFreeze = false;
           animDriftedSinceFreeze = false;
-          captureFrozen = {
-            rects: geom.rects.map((r) => ({ ...r })),
-            childFrameRects: Object.fromEntries(Object.entries(geom.childFrameRects).map(([k, v]) => [k, { ...v }])),
-            dpr: geom.dpr, viewportWidth: geom.viewportWidth, viewportHeight: geom.viewportHeight,
-          };
+          captureFrozen = geom;
+          watch = { swept: [...geom.rects], owners: {}, last: geom };
+          addToSweep(geom);
           if (typeof requestAnimationFrame === "function" && captureWatchFrame === 0) {
             const watchTick = () => {
               if (captureFrozen === null) { captureWatchFrame = 0; return; }
-              const s = collectMaskGeometry();
-              if (s.failures > 0 || !geomMatches(captureFrozen, s) || !animationsClean()) animDriftedSinceFreeze = true;
+              lookAtFrozen();
+              watchPaint();
               captureWatchFrame = requestAnimationFrame(watchTick);
             };
             captureWatchFrame = requestAnimationFrame(watchTick);
           }
-        } else if (
-          domMutatedSinceFreeze || viewportShiftedSinceFreeze || animDriftedSinceFreeze ||
-          !animationsClean() || !geomMatches(captureFrozen, geom)
-        ) {
+        } else if (domMutatedSinceFreeze || animDriftedSinceFreeze || (failures === 0 && !sampleMotion(geom, restyled))) {
           failures += 1;
         }
       } else {
@@ -948,12 +971,13 @@ export function captureRedactionPage(
       return {
         ok: failures === 0, forced: 0, failures, rects: geom.rects, childFrameRects: geom.childFrameRects,
         dpr: geom.dpr, viewportWidth: geom.viewportWidth, viewportHeight: geom.viewportHeight,
+        hiddenOwners: geom.hiddenOwners, ...(isLive ? {} : { sweptRects: watch.swept, childFrameDrift: ownerReach(geom.childFrameRects) }),
       };
     },
+    painted,
     cleanup: (): boolean => {
       if (holdFrame !== 0) cancelAnimationFrame(holdFrame);
-      holdFrame = 0; resumeAnimations();
-      captureFrozen = null; domMutatedSinceFreeze = false; viewportShiftedSinceFreeze = false; animDriftedSinceFreeze = false;
+      holdFrame = 0; thaw();
       knownTopLayer.clear(); topLayerPromotionFailed = false;
       if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
         window.removeEventListener("scroll", onViewportEvent, true); window.removeEventListener("resize", onViewportEvent, true);
@@ -962,13 +986,10 @@ export function captureRedactionPage(
         document.removeEventListener("beforetoggle", onTopLayerEvent, true); document.removeEventListener("toggle", onTopLayerEvent, true);
       }
       observer.disconnect();
-      for (const root of roots) {
-        root.removeEventListener("input", onInput, true); root.removeEventListener("change", onInput, true);
-        if (isLive && Array.isArray(root.adoptedStyleSheets)) root.adoptedStyleSheets = root.adoptedStyleSheets.filter((a) => !isPending(a));
-      }
+      for (const root of [...roots]) leaveRoot(root);
       if (overlayHost && overlayHost.parentNode) overlayHost.parentNode.removeChild(overlayHost);
       overlayHost = null; overlayShadow = null; overlayLayer = null; overlayBoxes.length = 0;
-      ownerByFrameId.clear(); maskedTextNodes.clear(); maskedElements.clear(); shownValues.clear(); roots.clear();
+      ownerByFrameId.clear(); maskedTextNodes.clear(); maskedElements.clear(); shownValues.clear();
       delete scope[key];
       return true;
     },

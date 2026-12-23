@@ -14,7 +14,7 @@ import {
   writeTerminalOutputUpdate,
 } from "../../components/ThreadTerminalDrawer";
 import { GHOSTTY_CELL_WIDE, GhosttyTerminalCore, ghosttyCellText } from "./core";
-import { loadGhosttyRuntime } from "./runtime";
+import type { GhosttyRuntime } from "./runtime";
 import { terminalNavigationShortcutData } from "../../keybindings";
 
 vi.mock("./vendor/ghostty-vt.wasm?url", async () => ({
@@ -23,6 +23,11 @@ vi.mock("./vendor/ghostty-vt.wasm?url", async () => ({
 vi.mock("./vendor/ghostty-write-pty.wasm?url&no-inline", async () => ({
   default: (await import("./vendor/ghostty-write-pty.wasm?inline")).default,
 }));
+
+/** The WASM instance of one terminal. */
+function runtimeOf(core: GhosttyTerminalCore): GhosttyRuntime {
+  return (core as unknown as { runtime: GhosttyRuntime }).runtime;
+}
 
 function codepointView(codepoints: ReadonlyArray<number>): DataView {
   const view = new DataView(new ArrayBuffer(codepoints.length * 4));
@@ -207,7 +212,7 @@ describe("GhosttyTerminalCore snapshots", () => {
 
   it("preserves styles, wide cells, and selection after shared memory grows", async () => {
     const core = await createCore();
-    const runtime = await loadGhosttyRuntime();
+    const runtime = runtimeOf(core);
     const grapheme = `e${"\u0301".repeat(64)}`;
     core.write(`\x1b[1;3;4;8;9;53;38;2;123;45;67;48;2;9;8;7m${grapheme}\x1b[0m界🙂`);
     const cells = core.snapshot().rowData[0]!.cells;
@@ -536,7 +541,7 @@ describe("GhosttyTerminalCore scratch reuse & fast paths", () => {
       () => {},
     );
     try {
-      const runtime = await loadGhosttyRuntime();
+      const runtime = runtimeOf(core);
       core.write("hello world\r\n".repeat(15));
       core.write("\x1b[?1000;1004;1006;2004h");
       core.snapshot();
@@ -647,7 +652,7 @@ describe("GhosttyTerminalCore scratch reuse & fast paths", () => {
       () => {},
     );
     try {
-      const runtime = await loadGhosttyRuntime();
+      const runtime = runtimeOf(core);
       const keyEvent = {
         code: "KeyA",
         key: "a",

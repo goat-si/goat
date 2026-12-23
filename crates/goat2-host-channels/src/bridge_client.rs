@@ -564,7 +564,15 @@ impl BridgeHttpClient {
                 secrets.push(*s);
             }
         }
-        let xerr = |e: reqwest::Error| BridgeError::Transport(sanitize(&e.to_string(), &secrets));
+        let xerr = |e: reqwest::Error| {
+            // reqwest names the cause only in its source, and [never_sent] reads the text.
+            let kind = if e.is_connect() {
+                "connect error: "
+            } else {
+                ""
+            };
+            BridgeError::Transport(sanitize(&format!("{kind}{e}"), &secrets))
+        };
         let url = format!("{}{path}", self.config.http_base_url);
         let resp = self
             .http
@@ -875,6 +883,20 @@ impl BridgeHttpClient {
         self.post_with_secrets(path, jwt, node, payload, &extra)
             .await
     }
+}
+
+/// Whether a transport error says that no connection was made, so nothing reached the bridge.
+pub(crate) fn never_sent(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    if lower.contains("timed out") || lower.contains("timeout") {
+        return false;
+    }
+    lower.contains("connect error")
+        || lower.contains("error trying to connect")
+        || lower.contains("client error (connect)")
+        || lower.contains("connection refused")
+        || lower.contains("dns error")
+        || lower.contains("failed to lookup address")
 }
 
 #[async_trait]

@@ -299,6 +299,7 @@ fn only_a_listed_reader_can_request_the_hub_roster() {
         temp_web,
         gate: gate.subscribe(),
         mobile_live_view: MobileLiveView::Off,
+        seal_target: None,
         _guard: None,
         _temp_guard: None,
     };

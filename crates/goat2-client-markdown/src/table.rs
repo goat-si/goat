@@ -103,9 +103,10 @@ pub(crate) fn split_row(row: &[u8]) -> Vec<(usize, usize)> {
         .collect()
 }
 
-/// A GFM delimiter row (`| :-- | --: |`); it must hold at least one pipe.
-pub(crate) fn delimiter_row(rest: &[u8]) -> Option<Vec<Alignment>> {
-    if !rest.contains(&b'|') {
+/// A GFM delimiter row (`| :-- | --: |`); it must hold at least one pipe, or with `colon` a colon (`:--` alone,
+/// as micromark reads a table of one column).
+pub(crate) fn delimiter_row(rest: &[u8], colon: bool) -> Option<Vec<Alignment>> {
+    if !rest.iter().any(|&b| b == b'|' || (colon && b == b':')) {
         return None;
     }
     let cells = split_row(rest);
@@ -164,7 +165,7 @@ mod tests {
         assert_eq!(split_row(b"| a |").len(), 1);
         assert_eq!(split_row(b"| a | |").len(), 2);
         assert_eq!(
-            delimiter_row(b"|:--|:-:|--:|---|"),
+            delimiter_row(b"|:--|:-:|--:|---|", false),
             Some(vec![
                 Alignment::Left,
                 Alignment::Center,
@@ -172,7 +173,10 @@ mod tests {
                 Alignment::None
             ])
         );
-        assert_eq!(delimiter_row(b"---"), None);
-        assert_eq!(delimiter_row(b"| -x- |"), None);
+        assert_eq!(delimiter_row(b"---", false), None);
+        assert_eq!(delimiter_row(b"---", true), None);
+        assert_eq!(delimiter_row(b":--", false), None);
+        assert_eq!(delimiter_row(b":--", true), Some(vec![Alignment::Left]));
+        assert_eq!(delimiter_row(b"| -x- |", false), None);
     }
 }

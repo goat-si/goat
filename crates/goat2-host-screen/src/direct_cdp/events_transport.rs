@@ -168,14 +168,28 @@ pub(crate) fn handle_transport_event(browser: &Arc<Browser>, event: TransportEve
             }
         }
         TransportEvent::DownloadObserved {
-            filename, state, ..
+            external_tab_id,
+            download_id,
+            filename,
+            state: download_state,
+            mime,
+            total_bytes,
         } => {
-            let sanitized = super::super::download_filename::sanitize_download_filename(&filename);
-            tracing::debug!(
-                sanitized_filename = %sanitized,
-                download_state = %state,
-                "direct CDP: observed download"
-            );
+            let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(tab) = state
+                .tabs
+                .values_mut()
+                .find(|t| external_tab_id.is_some() && t.external_tab_id == external_tab_id)
+            {
+                super::super::ops_download::observe_external(
+                    tab,
+                    &download_id,
+                    &filename,
+                    &download_state,
+                    mime.as_deref(),
+                    total_bytes,
+                );
+            }
         }
     }
 }

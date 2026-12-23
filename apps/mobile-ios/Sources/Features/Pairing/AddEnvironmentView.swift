@@ -115,16 +115,12 @@ public struct AddEnvironmentView: View {
         if viewModel.showsHeaderSubmit {
             ToolbarItem(placement: .confirmationAction) {
                 Button {
-                    Task { await viewModel.headerSubmit() }
+                    Task { await viewModel.submitPenLink() }
                 } label: {
-                    if viewModel.isSubmitting {
-                        ProgressView()
-                    } else {
-                        Image(systemName: "checkmark").foregroundStyle(palette.icon.color)
-                    }
+                    Image(systemName: "checkmark").foregroundStyle(palette.icon.color)
                 }
                 .disabled(viewModel.headerSubmitDisabled)
-                .accessibilityLabel(viewModel.isSubmitting ? "Connecting" : viewModel.title)
+                .accessibilityLabel(viewModel.title)
             }
         }
     }
@@ -169,14 +165,8 @@ struct AddEnvironmentContent: View {
                     hint(PairingCopy.noAccountNote)
                 }
             }
+            PairingNotificationCard(viewModel: viewModel, onOpenSettings: onOpenSettings)
             PairedMachinesSection(viewModel: viewModel)
-            if let diagnosis = viewModel.diagnosis {
-                PairingDiagnosticsView(
-                    diagnosis: diagnosis,
-                    errorMessage: viewModel.errorMessage ?? PairingCopy.pairFailedFallback,
-                    onOpenSettings: onOpenSettings
-                )
-            }
             if let error = viewModel.errorMessage {
                 Text(error)
                     .font(.subheadline)

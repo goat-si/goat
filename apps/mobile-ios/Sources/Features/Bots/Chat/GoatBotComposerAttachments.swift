@@ -9,9 +9,12 @@ import AppKit
 /// Extracted from `GoatBotComposerViews.swift` so every Chat source stays under the 600-line design-gate cap.
 struct GoatBotAttachmentStrip: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let attachments: [ComposerAttachmentItem]
     let staticLayout: Bool
     let onRemove: (String) -> Void
+
+    private var copyLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
 
     var body: some View {
         Group {
@@ -42,7 +45,7 @@ struct GoatBotAttachmentStrip: View {
                     }
                     .buttonStyle(.plain)
                     .padding(4)
-                    .accessibilityLabel(GoatBotChatCopy.removeAttachment(item.fileName))
+                    .accessibilityLabel(GoatBotChatCopy.removeAttachment(item.fileName, locale: copyLocale))
                 }
             }
         }
@@ -57,7 +60,7 @@ struct GoatBotAttachmentStrip: View {
                 .scaledToFill()
                 .frame(width: GoatBotFullMetrics.attachmentTile, height: GoatBotFullMetrics.attachmentTile)
                 .clipShape(shape)
-                .accessibilityLabel("Open \(item.fileName)")
+                .accessibilityLabel(BotL10n.openItem(item.fileName, copyLocale))
         } else if DraftAttachmentMediaMIME.isVideo(mimeType: item.mimeType, fileName: item.fileName, localURI: item.localURI) {
             VStack(spacing: 4) {
                 Image(systemName: "play.rectangle.fill")
@@ -71,7 +74,7 @@ struct GoatBotAttachmentStrip: View {
             }
             .frame(width: GoatBotFullMetrics.attachmentTile, height: GoatBotFullMetrics.attachmentTile)
             .background(palette.groupedCard.color, in: shape)
-            .accessibilityLabel("Open \(item.fileName)")
+            .accessibilityLabel(BotL10n.openItem(item.fileName, copyLocale))
         } else {
             VStack(spacing: 4) {
                 Image(systemName: "doc")
@@ -85,7 +88,7 @@ struct GoatBotAttachmentStrip: View {
             }
             .frame(width: GoatBotFullMetrics.attachmentTile, height: GoatBotFullMetrics.attachmentTile)
             .background(palette.groupedCard.color, in: shape)
-            .accessibilityLabel("Open \(item.fileName)")
+            .accessibilityLabel(BotL10n.openItem(item.fileName, copyLocale))
         }
     }
 }

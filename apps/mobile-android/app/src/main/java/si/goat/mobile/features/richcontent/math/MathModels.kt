@@ -67,6 +67,7 @@ enum class MathMatrixKind(
     DOUBLE_VBAR(MathDelimiter.DOUBLE_PIPE, MathDelimiter.DOUBLE_PIPE),
     CASES(MathDelimiter.LBRACE, MathDelimiter.NONE, leftAlignColumns = true),
     ALIGNED(MathDelimiter.NONE, MathDelimiter.NONE, leftAlignColumns = true),
+    GATHERED(MathDelimiter.NONE, MathDelimiter.NONE),
 }
 
 /** AST of the bounded LaTeX subset supported by the native Compose math renderer. */
@@ -78,11 +79,14 @@ sealed interface MathNode {
         val style: MathTextStyle,
         val isOperator: Boolean = false,
         val isBigOperator: Boolean = false,
+        /** Size against the surrounding text. Sums and integrals grow in display style only. */
+        val glyphScale: Float = 1f,
     ) : MathNode
 
     data class Space(val emWidth: Float) : MathNode
 
-    data class Fraction(val numerator: MathNode, val denominator: MathNode) : MathNode
+    /** `\frac`, or without a [rule] the stacked pair of `\binom`. */
+    data class Fraction(val numerator: MathNode, val denominator: MathNode, val rule: Boolean = true) : MathNode
 
     data class Root(val body: MathNode, val index: MathNode? = null) : MathNode
 
@@ -100,6 +104,12 @@ sealed interface MathNode {
     ) : MathNode
 
     data class Accent(val kind: MathAccentKind, val body: MathNode) : MathNode
+
+    /** `\boxed`: a frame around [body]. */
+    data class Boxed(val body: MathNode) : MathNode
+
+    /** `\overbrace` ([over]) or `\underbrace`. Its label is the limit of an enclosing [Script]. */
+    data class Brace(val body: MathNode, val over: Boolean) : MathNode
 
     data class Matrix(val kind: MathMatrixKind, val rows: List<List<MathNode>>) : MathNode
 }

@@ -8,6 +8,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.json.JSONObject
@@ -60,7 +61,10 @@ class Beta22ThreadSteerSyncBranchesHistoryTest : Beta22ThreadSteerSyncHarness() 
         val scope = kotlinx.coroutines.CoroutineScope(Dispatchers.Unconfined)
         val loading = ThreadSyncStore.launchTracked(scope, key) { awaitCancellation() }
         try {
-            mounted(HostClient()) { assertNotNull("Syncing messages… never shows in ${shown()}", findContaining("Syncing messages…")) }
+            mounted(HostClient()) {
+                idle() // Beta .24: only a load of more than 800 ms is worth a word.
+                assertNotNull("Syncing messages… never shows in ${shown()}", findContaining("Syncing messages…"))
+            }
         } finally {
             scope.cancel()
         }
@@ -102,6 +106,8 @@ class Beta22ThreadSteerSyncBranchesHistoryTest : Beta22ThreadSteerSyncHarness() 
 
         bridge.sentSubscriptions.clear()
         connect(bridge, epoch = 2)
+        // Beta .24: a thread follows live once its page came or, as here, failed. The body has to suspend for the load to start.
+        delay(61_000)
         val scopes = bridge.sentSubscriptions.map { it.scopeId }
         assertTrue("The terminal stayed dead: $scopes", "terminal:t1" in scopes)
         assertTrue("The thread stayed dead: $scopes", scopes.any { it.endsWith("thr-1") })

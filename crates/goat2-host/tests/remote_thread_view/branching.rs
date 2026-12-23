@@ -325,10 +325,20 @@ impl FileThread {
         std::fs::read_to_string(self.wt.join("a.txt")).unwrap()
     }
 
+    /// The previewed plan's hash. Peer diff reads share one limit per process, so tests running beside this one can
+    /// use it up: a preview refused as busy is asked again, as a person would.
     async fn plan(&self, ws: &mut UiSocket, key: &str) -> Value {
-        let planned = answer(ws, json!({"type":"checkpoint_restore","reqId":key,"threadId":self.id,"checkpointId":"turn:0","dryRun":true,"machine":remote()})).await;
-        assert_eq!(planned["answer"]["status"], "planned", "{planned}");
-        planned["answer"]["plan"]["planHash"].clone()
+        let start = std::time::Instant::now();
+        loop {
+            let planned = answer(ws, json!({"type":"checkpoint_restore","reqId":key,"threadId":self.id,"checkpointId":"turn:0","dryRun":true,"machine":remote()})).await;
+            if planned["code"] != "busy" {
+                assert_eq!(planned["answer"]["status"], "planned", "{planned}");
+                return planned["answer"]["plan"]["planHash"].clone();
+            }
+            assert!(start.elapsed() < Duration::from_secs(10), "{planned}");
+            // discipline-allow: test-fixed-sleep one step of a poll bounded to 10 s by the assert above
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
     }
 }
 

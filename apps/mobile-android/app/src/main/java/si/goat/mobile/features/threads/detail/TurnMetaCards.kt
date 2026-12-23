@@ -40,6 +40,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -50,6 +52,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.StateFlow
+import si.goat.mobile.R
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.rpc.MobileWireFfi
@@ -60,6 +63,7 @@ import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.ThreadFeedCheckpoint
+import si.goat.mobile.features.threads.list.childThreadPreview
 import si.goat.mobile.navigation.GoatDeepLink
 import java.net.URLEncoder
 import java.util.Locale
@@ -119,6 +123,8 @@ internal fun StandingInstructionsRow(
 ) {
     val colors = GoatTheme.colors
     var expanded by remember(block.version, block.text) { mutableStateOf(false) }
+    val label = stringResource(if (expanded) R.string.b23t_standing_hide else R.string.b23t_standing_show)
+    val state = stringResource(if (expanded) R.string.rich_details_expanded else R.string.rich_details_collapsed)
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(
             modifier = Modifier
@@ -126,8 +132,8 @@ internal fun StandingInstructionsRow(
                 .clickable(role = Role.Button) { expanded = !expanded }
                 .padding(vertical = 2.dp, horizontal = 2.dp)
                 .semantics(mergeDescendants = true) {
-                    contentDescription = if (expanded) "Hide standing instructions" else "Show standing instructions"
-                    stateDescription = if (expanded) "Expanded" else "Collapsed"
+                    contentDescription = label
+                    stateDescription = state
                 },
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -139,7 +145,7 @@ internal fun StandingInstructionsRow(
                 modifier = Modifier.size(14.dp),
             )
             Text(
-                text = "Standing instructions",
+                text = stringResource(R.string.b23t_standing_title),
                 style = ThreadWorkLogMetrics.NoteStyle.copy(fontWeight = FontWeight.Medium),
                 color = colors.foregroundMuted,
             )
@@ -172,7 +178,7 @@ internal fun SessionClearedDividerRow(
 ) {
     val colors = GoatTheme.colors
     val isBotReset = entryId.startsWith("session_cleared:bot_session_reset:")
-    val label = if (isBotReset) "Bot session reset" else "Context cleared"
+    val label = stringResource(if (isBotReset) R.string.b23t_bot_reset else R.string.b23t_context_cleared)
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -213,8 +219,8 @@ internal fun TurnDiffStat(
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
-    val fileCountLabel = "${checkpoint.fileCount} ${if (checkpoint.fileCount == 1) "file" else "files"}"
-    val a11yLabel = "Review $fileCountLabel changed, ${checkpoint.additions} additions, ${checkpoint.deletions} deletions"
+    val fileCountLabel = pluralStringResource(R.plurals.b23t_files, checkpoint.fileCount, checkpoint.fileCount)
+    val a11yLabel = stringResource(R.string.b23t_review_diff, fileCountLabel, checkpoint.additions, checkpoint.deletions)
     val clickableModifier = if (onOpenTurnDiff != null) {
         Modifier.clickable(role = Role.Button) { onOpenTurnDiff(checkpoint) }
     } else {
@@ -274,6 +280,7 @@ internal fun ThreadRunFoldRowWithDiff(
     onRevert: (() -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
+    val state = stringResource(if (expanded) R.string.rich_details_expanded else R.string.rich_details_collapsed)
     val fullLabel = if (!deferredError.isNullOrBlank()) "$label · $deferredError" else label
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
@@ -288,7 +295,7 @@ internal fun ThreadRunFoldRowWithDiff(
                     .weight(1f)
                     .heightIn(min = ThreadWorkLogMetrics.TurnFoldHeight)
                     .workLogPressable(onTap = onToggle, onLongPress = null)
-                    .semantics { stateDescription = if (expanded) "Expanded" else "Collapsed" },
+                    .semantics { stateDescription = state },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -311,7 +318,7 @@ internal fun ThreadRunFoldRowWithDiff(
             }
             if (onRevert != null) {
                 Text(
-                    text = "Revert",
+                    text = stringResource(R.string.b23t_revert),
                     style = ThreadWorkLogMetrics.NoteStyle.copy(fontWeight = FontWeight.Medium),
                     color = colors.foregroundMuted,
                     modifier = Modifier
@@ -405,21 +412,22 @@ internal fun TurnThreadCards(
             val title = summary?.title?.trim()?.takeIf { it.isNotEmpty() }
                 ?: resolved?.title
                 ?: target.title
-                ?: "Another thread"
+                ?: stringResource(R.string.b23t_another_thread)
             val machineLabel = target.targetMachineName ?: target.targetMachineNodeId
-            val detail = summary?.lastMessagePreview?.trim()?.takeIf { it.isNotEmpty() }
-                ?: if (machineLabel != null) "$machineLabel · Started in this turn" else "Started in this turn"
+            val started = stringResource(R.string.turn_thread_card_started)
+            val detail = childThreadPreview(summary?.lastMessagePreview) ?: if (machineLabel != null) "$machineLabel · $started" else started
             val statusLabel = when {
                 summary == null -> null
-                summary.needsAttention -> "Waiting"
-                summary.isRunning -> "Working"
-                else -> "Done"
+                summary.needsAttention -> stringResource(R.string.turn_thread_card_status_waiting)
+                summary.isRunning -> stringResource(R.string.turn_thread_card_status_working)
+                else -> stringResource(R.string.turn_thread_card_status_done)
             }
             val statusColor = when {
                 summary?.needsAttention == true -> colors.warning
                 summary?.isRunning == true -> colors.attention
                 else -> colors.statusOnline
             }
+            val openLabel = stringResource(R.string.b23t_open_thread, title)
             val shape = RoundedCornerShape(10.dp)
             Row(
                 modifier = Modifier
@@ -435,7 +443,7 @@ internal fun TurnThreadCards(
                     )
                     .padding(horizontal = 12.dp, vertical = 8.dp)
                     .semantics(mergeDescendants = true) {
-                        contentDescription = "Open $title${statusLabel?.let { ", $it" }.orEmpty()}"
+                        contentDescription = openLabel + statusLabel?.let { ", $it" }.orEmpty()
                     },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -487,7 +495,7 @@ internal fun TurnThreadCards(
         }
         if (hidden > 0) {
             TextButton(onClick = { showAll = true }) {
-                Text("+$hidden more", style = ThreadWorkLogMetrics.NoteStyle, color = colors.foregroundMuted)
+                Text(stringResource(R.string.turn_thread_card_more, hidden), style = ThreadWorkLogMetrics.NoteStyle, color = colors.foregroundMuted)
             }
         }
     }
@@ -549,6 +557,7 @@ internal fun CollapsibleUserMessageBody(
             }
         }
         if (tallEnough) {
+            val state = stringResource(if (expanded) R.string.rich_details_expanded else R.string.rich_details_collapsed)
             Box(
                 modifier = Modifier
                     .padding(top = 4.dp)
@@ -557,11 +566,11 @@ internal fun CollapsibleUserMessageBody(
                     .clip(RoundedCornerShape(6.dp))
                     .clickable(role = Role.Button) { expanded = !expanded }
                     .padding(horizontal = 4.dp)
-                    .semantics { stateDescription = if (expanded) "Expanded" else "Collapsed" },
+                    .semantics { stateDescription = state },
                 contentAlignment = Alignment.CenterEnd,
             ) {
                 Text(
-                    text = if (expanded) "Show less" else "Show full message",
+                    text = stringResource(if (expanded) R.string.b23t_show_less else R.string.b23t_show_full),
                     style = ThreadWorkLogMetrics.NoteStyle.copy(fontWeight = FontWeight.Medium),
                     color = colors.foregroundMuted,
                 )
@@ -649,7 +658,7 @@ internal fun WorkLogOutputLinksAndImages(
         }
         if (!errorMessage.isNullOrBlank() && onRetry != null) {
             TextButton(onClick = onRetry) {
-                Text("Retry loading output", style = ThreadWorkLogMetrics.NoteStyle, color = colors.foreground)
+                Text(stringResource(R.string.b23t_retry_output), style = ThreadWorkLogMetrics.NoteStyle, color = colors.foreground)
             }
         }
     }

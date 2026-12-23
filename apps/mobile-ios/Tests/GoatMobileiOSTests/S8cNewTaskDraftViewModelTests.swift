@@ -295,6 +295,29 @@ final class S8cNewTaskDraftViewModelTests: XCTestCase {
         XCTAssertEqual(vm.configuration?.modelID, "claude-opus-4-6")
     }
 
+    func testASignedOutProvidersModelIsNotPreselected() async throws {
+        let client = PreviewGoatCoreClient()
+        var ctx = client.newTaskContext
+        let (vm, flow, _, _) = await makeFixture(client: client)
+        let ready = ComposerModelOption(id: "ready", displayName: "Ready", providerLabel: "P", providerInstanceID: "codex")
+        let out = ComposerModelOption(id: "out", displayName: "Out", providerLabel: "P", providerInstanceID: "claude", isUnavailable: true)
+        let environment = try XCTUnwrap(ctx.modelsByEnvironment.keys.first { $0 == "mac-studio" })
+        ctx.modelsByEnvironment[environment]?.models = [ready, out]
+        ctx.modelsByEnvironment[environment]?.traits = [:]
+        ctx.projects[0].defaultModelID = "out"
+        client.newTaskContext = ctx
+        await flow.loadContext()
+        XCTAssertEqual(vm.configuration?.modelID, "ready", "project default")
+
+        ctx.projects[0].defaultModelID = nil
+        client.newTaskContext = ctx
+        await flow.loadContext()
+        flow.store.setStickyConfiguration(NewTaskStoredConfiguration(ComposerConfiguration(
+            modelID: "out", modelLabel: "Out"
+        )))
+        XCTAssertEqual(vm.configuration?.modelID, "ready", "last used")
+    }
+
     // MARK: - Fleet (RN #6520)
 
     func testFleetAttachmentUploadStatesProgressRetryAndBlockReason() async throws {

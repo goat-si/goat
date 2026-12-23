@@ -270,8 +270,10 @@ final class Build22ThreadDetailWiringTests: XCTestCase {
             guard method == "read_page" else { return (true, "{}", nil) }
             let before = LiveGoatCoreClientProjections.uint64Value(LiveGoatCoreClientProjections.parseJSONObject(params)?["before"])
             let isOlder = before.map { $0 <= 8 } ?? false
+            // Opening the thread asks for older lines by itself; here they do not arrive before the test lets them.
+            if isOlder, !servesOlder.value { return (false, nil, "busy") }
             let rewind = Self.switched(7, head: nil, before: "run_1")
-            let lines = isOlder ? (servesOlder.value ? Self.olderBranchLines + [rewind] : []) : Self.newestBranchLines
+            let lines = isOlder ? Self.olderBranchLines + [rewind] : Self.newestBranchLines
             return (true, Self.json(["type": "page", "threadId": "thr-1", "lines": lines, "hasMore": !isOlder]), nil)
         }
         let vm = ThreadDetailViewModel(threadID: "env-1::thr-1", machineID: "env-1", client: host.client)

@@ -90,6 +90,44 @@ pub(super) async fn witness_watch(id: NodeId, raft: Raft, timings: ControlTiming
     }
 }
 
+/// Tells the transport who votes and who learns, from the first configuration on, and passes a
+/// peer's return on to openraft, whose replication waits out a delay of its own.
+pub(super) async fn watch_peers(
+    raft: Raft,
+    transport: Arc<dyn DynTransport>,
+    mut returned: tokio::sync::mpsc::Receiver<NodeId>,
+) {
+    let mut metrics = raft.server_metrics();
+    let mut seen = None;
+    loop {
+        let (state, members) = {
+            let m = metrics.borrow_and_update();
+            (m.state, m.membership_config.clone())
+        };
+        if state == ServerState::Shutdown {
+            return;
+        }
+        if members.log_id().is_some() && seen != *members.log_id() {
+            seen = *members.log_id();
+            let voters: std::collections::BTreeSet<NodeId> = members.voter_ids().collect();
+            let others = members.nodes().map(|(id, _)| *id);
+            let learners = others.filter(|id| !voters.contains(id)).collect();
+            transport.peers_changed(&PeerRoles { voters, learners });
+            let _ = raft.trigger().reset_backoff([]).await;
+        }
+        tokio::select! {
+            changed = metrics.changed() => {
+                if changed.is_err() {
+                    return;
+                }
+            }
+            Some(peer) = returned.recv() => {
+                let _ = raft.trigger().reset_backoff([peer]).await;
+            }
+        }
+    }
+}
+
 /// Writes [`Command::TermStart`] once per term this node leads, as soon as it leads, so lease
 /// grace starts at the new leader's first commit and not at its first application command.
 pub(super) async fn write_term_starts(

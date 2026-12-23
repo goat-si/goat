@@ -170,6 +170,8 @@ data class NotesEnvironmentAccess(
     val connected: Boolean,
     val knownEnvironment: Boolean,
     val models: List<NoteModelOption> = emptyList(),
+    /** False when the computer has no notes service, which hides every Notes entry. */
+    val isServed: Boolean = true,
 )
 
 data class NoteFileMintResult(

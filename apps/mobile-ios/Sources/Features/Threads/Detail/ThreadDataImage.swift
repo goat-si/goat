@@ -1,14 +1,94 @@
 import CryptoKit
 import Foundation
 
-/// Bytes the media viewer asks for when it needs them: a `data:` image or a kept screenshot. They land in a temporary file
-/// the loader owns, so zoom, copy and share work as for any other item.
+/// Bytes the media viewer asks for when it needs them: a `data:` image, a kept screenshot or a remote SVG. They land in a
+/// temporary file the loader owns, so zoom, copy and share work as for any other item.
 struct ThreadDeferredMediaSource: Equatable, Sendable {
     let key: String
     let fileName: String
+    /// Where the bytes come from when that is a link the person can copy.
+    var remoteURL: URL? = nil
     let load: @Sendable () async throws -> Data
 
-    static func == (lhs: Self, rhs: Self) -> Bool { lhs.key == rhs.key && lhs.fileName == rhs.fileName }
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.key == rhs.key && lhs.fileName == rhs.fileName && lhs.remoteURL == rhs.remoteURL
+    }
+}
+
+/// Downloads an SVG behind a link so `ThreadSafeSVG` can draw it. A web view opened on the URL would run its scripts.
+enum ThreadRemoteSVG {
+    private static let session: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpShouldSetCookies = false
+        configuration.httpCookieAcceptPolicy = .never
+        configuration.urlCache = nil
+        configuration.timeoutIntervalForRequest = 20
+        // A byte limit alone would let a slow answer run for days.
+        configuration.timeoutIntervalForResource = 60
+        return URLSession(configuration: configuration)
+    }()
+
+    static func matches(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return false }
+        return ThreadMediaKind.fileExtension(url.path) == "svg"
+    }
+
+    static func source(for url: URL) -> ThreadDeferredMediaSource {
+        ThreadDeferredMediaSource(key: "svg:" + url.absoluteString, fileName: fileName(url), remoteURL: url) {
+            try await download(url, session: session)
+        }
+    }
+
+    /// The link's own file name, short and without separators, so it can name a file.
+    private static func fileName(_ url: URL) -> String {
+        let unsafe = CharacterSet(charactersIn: "/\\:").union(.controlCharacters)
+        return String(url.lastPathComponent.components(separatedBy: unsafe).joined(separator: "_").suffix(100))
+    }
+
+    /// Stops at the first byte over the limit, whatever length the server declares.
+    static func download(_ url: URL, session: URLSession, limit: Int = ThreadDataImage.maxSVGBytes) async throws -> Data {
+        var request = URLRequest(url: url)
+        request.setValue("image/svg+xml", forHTTPHeaderField: "Accept")
+        let (bytes, response) = try await session.bytes(for: request)
+        defer { bytes.task.cancel() }
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { throw URLError(.badServerResponse) }
+        guard response.expectedContentLength <= Int64(limit) else { throw URLError(.dataLengthExceedsMaximum) }
+        var data = Data()
+        for try await byte in bytes {
+            guard data.count < limit else { throw URLError(.dataLengthExceedsMaximum) }
+            data.append(byte)
+        }
+        guard ThreadSafeSVG.looksLikeSVG(data) else { throw URLError(.cannotDecodeContentData) }
+        return data
+    }
+}
+
+/// Content hashes of `data:` images. The feed builds its image values again on every pass over a message, and a source can be
+/// megabytes long, so each one is hashed once and remembered while memory allows.
+final class ThreadDataImageDigests: @unchecked Sendable {
+    static let shared = ThreadDataImageDigests()
+
+    /// `NSCache` is safe to use from any thread.
+    private let digests = NSCache<NSString, NSString>()
+    private let lock = NSLock()
+    private var hashes = 0
+
+    init() {
+        digests.countLimit = 64
+        digests.totalCostLimit = 16 * 1024 * 1024
+    }
+
+    /// How many sources were hashed, for tests.
+    var hashCount: Int { lock.withLock { hashes } }
+
+    func digest(of source: String) -> String {
+        let key = source as NSString
+        if let known = digests.object(forKey: key) { return known as String }
+        let digest = SHA256.hash(data: Data(source.utf8)).map { String(format: "%02x", $0) }.joined()
+        lock.withLock { hashes += 1 }
+        digests.setObject(digest as NSString, forKey: key, cost: source.utf8.count)
+        return digest
+    }
 }
 
 /// A `data:image/...` source of a markdown image, within fixed bounds. Raster types must be base64 and start with their
@@ -83,11 +163,16 @@ struct ThreadDataImage: Equatable {
             || (head.count == 12 && head.starts(with: Array("RIFF".utf8)) && head[8...].elementsEqual("WEBP".utf8))
     }
 
-    /// The viewer item's source, or nil when the URL is not a drawable image.
-    static func mediaSource(_ source: String) -> ThreadDeferredMediaSource? {
+    /// What tells an image apart from others: the content hash of a drawable `data:` URL, else the source itself. A refused
+    /// URL can have any length and is never hashed.
+    static func contentID(_ source: String) -> String {
+        header(source) == nil ? source : "data:" + ThreadDataImageDigests.shared.digest(of: source)
+    }
+
+    /// The viewer item's source under the image's `contentID`, or nil when the URL is not a drawable image.
+    static func mediaSource(_ source: String, contentID: String) -> ThreadDeferredMediaSource? {
         guard let header = header(source) else { return nil }
-        let digest = SHA256.hash(data: Data(source.utf8)).map { String(format: "%02x", $0) }.joined()
-        return ThreadDeferredMediaSource(key: "data:" + digest, fileName: header.fileName) {
+        return ThreadDeferredMediaSource(key: contentID, fileName: header.fileName) {
             try await Task.detached(priority: .userInitiated) { try decode(source).data }.value
         }
     }

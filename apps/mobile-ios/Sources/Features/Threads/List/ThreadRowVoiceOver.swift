@@ -26,7 +26,7 @@ enum ThreadRowVoiceOver {
 
     /// RN `isUnread` (`thread-list-v2-items.tsx:481-482`): an unseen completion on a ready row (or lifted from a folded child).
     static func isUnread(_ row: ThreadListRowModel) -> Bool {
-        status(row) == .ready && (row.thread.unreadCount > 0 || row.lift == .unseen)
+        status(row) == .ready && (row.thread.unreadCount > 0 || row.lifecycle.isMarkedUnread || row.lift == .unseen)
     }
 
     /// RN `showsWoke` (`thread-list-v2-items.tsx:486`).

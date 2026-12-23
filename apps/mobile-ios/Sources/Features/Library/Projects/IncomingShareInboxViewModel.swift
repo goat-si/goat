@@ -81,7 +81,15 @@ public final class IncomingShareInboxViewModel {
             return
         }
         guard token == generation else { return }
-        if payloads.isEmpty { return }
+        let omitted = await (nativeSource as? any IncomingShareOmissionReporting)?.omittedFiles()?.notices() ?? []
+        guard token == generation else { return }
+        if payloads.isEmpty {
+            // Every shared file was left out, so there is nothing to open a draft for.
+            guard !omitted.isEmpty else { return }
+            await nativeSource.clear()
+            importError = omitted.joined(separator: "\n")
+            return
+        }
         let id = incomingShareID(for: payloads)
         if loaded.contains(where: { $0.id == id }) {
             // RN incoming-share-inbox.ts:86-93: a replayed handoff releases its temporary files, then clears.
@@ -89,9 +97,10 @@ public final class IncomingShareInboxViewModel {
             await nativeSource.clear()
             return
         }
-        let draft: IncomingShareDraft
+        var draft: IncomingShareDraft
         do {
             draft = try await buildIncomingShareDraft(id: id, createdAtMs: now(), payloads: payloads, fileReader: fileReader)
+            draft.warnings = omitted + draft.warnings
         } catch {
             await nativeSource.clear()
             guard token == generation else { return }
