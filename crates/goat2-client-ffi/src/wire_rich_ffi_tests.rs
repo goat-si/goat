@@ -505,3 +505,88 @@ fn rich_navigation_decision_and_parse_chart_round_trip() {
     assert_eq!(chart_err["ok"], false);
     assert_eq!(chart_err["error"]["code"], "invalid_chart_json");
 }
+
+fn live_html_env(fragment: &str, options: Value) -> Value {
+    parse_env(&rich_build_live_html_document_json(
+        fragment.to_owned(),
+        options.to_string(),
+    ))
+}
+
+/// A standalone page of about `target` bytes whose only `<script>` starts after 260 KiB.
+fn standalone_page(target: usize) -> String {
+    let head = "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><style>.scene{position:sticky;top:0}</style></head><body>";
+    let tail = "<script>window.__scene=(1<<2)<10;/*end-of-author-script*/</script></body></html>";
+    let row = "<p>시안 row</p>";
+    let rows = (target - head.len() - tail.len()) / row.len();
+    format!("{head}{}{tail}", row.repeat(rows))
+}
+
+#[test]
+fn artifact_document_surface_keeps_a_320_kib_page_with_a_late_script_intact() {
+    let page = standalone_page(320 * 1024);
+    let script_at = page.find("<script>").expect("late script");
+    assert!(script_at > 260 * 1024);
+    let out = live_html_env(&page, json!({"surface": "artifact-document"}));
+    assert_eq!(out["ok"], true, "{}", out["error"]);
+    let html = out["data"]["html"].as_str().expect("html");
+    assert!(html.contains(&page[script_at..]), "late script was cut");
+    assert_eq!(
+        html.matches("<p>시안 row</p>").count(),
+        page.matches("<p>").count()
+    );
+}
+
+#[test]
+fn over_limit_html_returns_too_large_and_never_a_cut_document() {
+    let mib = 1_048_576;
+    for (len, options, max) in [
+        (mib + 1, json!({"surface": "artifact-document"}), mib),
+        (262_145, json!({"surface": "inline-fragment"}), 262_144),
+        // Callers that send no surface keep the inline limit, streaming or final.
+        (262_145, json!({"isFinal": false}), 262_144),
+    ] {
+        let out = live_html_env(&"x".repeat(len), options);
+        assert_eq!(out["ok"], false);
+        assert!(out["data"].is_null());
+        assert_eq!(out["error"]["code"], "too_large");
+        assert_eq!(out["error"]["exceededLimit"], true);
+        assert_eq!(out["error"]["actualBytes"], len);
+        assert_eq!(out["error"]["maxBytes"], max);
+    }
+    for (len, options) in [
+        (mib, json!({"surface": "artifact-document"})),
+        (262_144, json!({})),
+    ] {
+        let fragment = "x".repeat(len);
+        let out = live_html_env(&fragment, options);
+        assert_eq!(out["ok"], true);
+        assert!(
+            out["data"]["html"]
+                .as_str()
+                .expect("html")
+                .contains(&fragment)
+        );
+    }
+}
+
+#[test]
+fn artifact_document_css_is_full_bleed_and_scrolls_with_the_page() {
+    for fullscreen in [false, true] {
+        let out = live_html_env(
+            "<main>x</main>",
+            json!({"surface": "artifact-document", "fullscreen": fullscreen}),
+        );
+        let html = out["data"]["html"].as_str().expect("html");
+        assert!(!html.contains("overflow-y:hidden"));
+        assert!(!html.contains("overflow-x:hidden"));
+        assert!(!html.contains("padding:16px"));
+        assert!(!html.contains("goat-fullscreen"));
+        assert!(html.contains("body{margin:0;padding:0}"));
+        assert!(html.contains("overflow-y:visible"));
+    }
+    // Inline cards keep their own layout.
+    let inline = live_html_env("<main>x</main>", json!({}));
+    let inline = inline["data"]["html"].as_str().expect("html");
+    assert!(inline.contains("#goat-viz-root{width:100%;min-width:0;overflow-y:hidden}"));
+}

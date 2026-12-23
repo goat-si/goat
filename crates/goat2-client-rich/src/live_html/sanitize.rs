@@ -4,18 +4,19 @@
 //! HTML character-reference decoding for SVG link schemes, and bounded fixed-point convergence
 //! to defeat nested tag/attribute splice payloads.
 
-use super::{LiveHtmlRenderMode, MAX_FRAGMENT_BYTES};
+use super::LiveHtmlRenderMode;
 
 const MAX_SANITIZE_PASSES: usize = 4;
 
 /// Strips dangerous tags, scripts (when static/streaming), inline event handler attributes,
 /// and dangerous SVG links from untrusted HTML/SVG fragments in strict linear time.
-pub fn sanitize_fragment(
+/// The caller checks the size first ([`super::LiveHtmlSurface::check_size`]); nothing is cut here.
+pub(super) fn sanitize_fragment(
     raw_fragment: &str,
     mode: LiveHtmlRenderMode,
     strip_scripts: bool,
 ) -> String {
-    let mut current = truncate_utf8_budget(raw_fragment, MAX_FRAGMENT_BYTES).to_owned();
+    let mut current = raw_fragment.to_owned();
     let strip_script_surface = mode == LiveHtmlRenderMode::Svg || strip_scripts;
     let is_svg = mode == LiveHtmlRenderMode::Svg;
 
@@ -27,17 +28,6 @@ pub fn sanitize_fragment(
         current = next;
     }
     current
-}
-
-fn truncate_utf8_budget(raw: &str, max_bytes: usize) -> &str {
-    if raw.len() <= max_bytes {
-        return raw;
-    }
-    let mut end = max_bytes;
-    while end > 0 && !raw.is_char_boundary(end) {
-        end -= 1;
-    }
-    &raw[..end]
 }
 
 fn fold_char(ch: char) -> char {
@@ -219,9 +209,17 @@ fn sanitize_once(input: &str, strip_script_surface: bool, is_svg: bool) -> Strin
                 parse_tag_attributes(&chars, name_end);
 
             if hit_nested_lt {
-                // Re-parse from the nested `<` after neutralizing the outer unclosed `<`.
-                out.push_str("&lt;");
-                i += 1;
+                // The outer tag never closed: emit it as text and continue at the nested `<`. A `<` in
+                // its quoted values is text too; re-reading those as tags would scan the rest of the
+                // document once per hidden tag (quadratic on hostile input).
+                for &c in &chars[i..next_idx] {
+                    if c == '<' {
+                        out.push_str("&lt;");
+                    } else {
+                        out.push(c);
+                    }
+                }
+                i = next_idx;
                 continue;
             }
 
