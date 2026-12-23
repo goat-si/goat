@@ -572,7 +572,10 @@ export abstract class HostClientFrames extends HostClientConnection {
       this.set({ fromCache: false });
       const perf = this.platform.perfHook();
       if (perf) perf("cards_caught_up", { cards: Object.keys(this.getSnapshot().state.cards).length });
-      this.saveCache();
+      // The first full sync of a subscription is kept at once; the pushes after it can wait.
+      if (this.cacheSavedFor === frame.subId) this.saveCacheLazily();
+      else this.saveCache();
+      this.cacheSavedFor = frame.subId;
       this.flushOutbox();
       this.subscribeViewsWaitingForTheirMachine();
     }

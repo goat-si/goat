@@ -464,7 +464,9 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
     }
     case "cards_caught_up":
       if (frame.subId !== state.cardsSubId) return none(state);
-      return none({ ...state, cardsCaughtUp: true, cardCursor: frame.cursor, machinesReplaying: [] });
+      // A steady feed catches up after every push. The list is compared by identity (a change of it sends every card watcher
+      // back to look at everything), so an empty one stays the same empty one.
+      return none({ ...state, cardsCaughtUp: true, cardCursor: frame.cursor, machinesReplaying: state.machinesReplaying?.length === 0 ? state.machinesReplaying : [] });
     case "bot_changed":
       if (frame.subId !== state.cardsSubId) return none(state);
       if (state.bots[frame.bot.botId] === frame.bot) return none(state);

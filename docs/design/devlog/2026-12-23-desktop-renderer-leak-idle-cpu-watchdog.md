@@ -97,3 +97,29 @@ Independent review of the plan, round 1: GO-WITH-FIXES, 5 blockers, all folded i
 - Desktop suite: 2,265 pass, 5 fail, 8 skipped. The 5 are in the updater and login shell suites. One expects Linux file names
   and fails on macOS without this change too. The other four wait on real processes: one also failed without this change, and
   all four pass when their files run alone.
+
+## Fix 2: idle CPU (causes 1, 2, 3, 6, 7, 12, 13 and 14)
+- useComputerUseSessions watches and releases only the thread whose run started or ended. Before, one new run among 20 caused
+  20 releases and 21 watches.
+- Its projection depends on the lines, running items and checkpoint of a view, so streamed text leaves it alone, and the
+  request lookup uses the cached derivation.
+- browser/handoffCompletion.ts reads a thread again only when its log changed.
+- An empty machinesReplaying list stays the same list. Ten pushes used to wake every card watcher ten times with "everything
+  changed"; now each wake names the changed card. The notifier needs that name to recognise a thread born while watching.
+- The bell, the inbox and the tray signature read all cards once per card map, or only the threads held here.
+- The tray keeps a watched thread while it runs. Threads past its eight are covered by the emergency stop's watches.
+- The local cache builds its payload when it writes, at most every 30 s for a steady feed. A payload is built only from a
+  settled state, so a reset cannot replace a whole copy with a partial one. Quit, close and refusal are handled. A crash can
+  lose up to 30 s of cached cards, which the host sends again.
+
+Same load as the baseline (20 background threads streaming, a remote thread open), one run each:
+
+| | Before | After |
+|---|---|---|
+| Renderer CPU | 17.2% | 5.9% |
+| Main thread busy with script | 11.5% | 3.5% |
+| Full transcript replays in about 45 s | 37 | 5 |
+| Transcript bytes replayed | 16.6 MB | 2.1 MB |
+
+What is left in the profile is spread out; the largest app function is 0.4% (comparing the sidebar's card maps on each push).
+The sidebar passes named in the plan audit only stood out under the discarded load and are not changed.

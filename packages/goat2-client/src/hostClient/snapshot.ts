@@ -1,6 +1,6 @@
 // HostClient layer 1: the published snapshot, card publishing and card watchers, change notification, the local cache write
 // and the raw frame send. The card draft, the card watcher clock and the cache payload live in @goat2/client snapshotCache.ts.
-import { publishCardRevision } from "../cardSync.ts";
+import { cardsSettled, publishCardRevision } from "../cardSync.ts";
 import type { ChunkedCowWrite, TextAppendHostFrame } from "../chunkedCow.ts";
 import { clearEndedThreadTransient, type HostState, type ThreadView } from "../hostStore.ts";
 import type { ClientFrame, ThreadCard } from "@goat2/contracts-rs";
@@ -298,6 +298,25 @@ export abstract class HostClientSnapshot extends HostClientState {
    * and bot cards first, then running ones, then the newest (@goat2/client cardCache.ts). */
   protected saveCache() {
     if (!this.cache || this.snapshot.accessRefused) return;
+    this.cache.save(this.cachePayload());
+  }
+
+  /**
+   * saveCache for a steady card feed, which catches up after every push: the cache builds the payload when it writes. A
+   * payload built between a reset and its catch-up would replace a whole copy with a partial one, so there is none then.
+   */
+  protected saveCacheLazily() {
+    if (!this.cache || this.snapshot.accessRefused) return;
+    if (!this.cache.saveLazily) { this.saveCache(); return; }
+    this.cache.saveLazily(() => {
+      const { state, accessRefused } = this.snapshot;
+      const replaying = Object.values(state.threads).some((view) => view.subId !== null && !view.caughtUp && view.lines.length === 0);
+      return accessRefused || !cardsSettled(state) || replaying ? null : this.cachePayload();
+    });
+  }
+
+  private cachePayload() {
+    if (this.cardDraft) this.publishCards();
     this.flushStreamDrafts();
     const limits = { cards: CACHE_CARDS_MAX, threads: CACHE_THREADS_MAX, lines: CACHE_LINES };
     const { payload, sharesCards } = buildSnapshotCachePayload(this.snapshot.state, limits);
@@ -306,6 +325,6 @@ export abstract class HostClientSnapshot extends HostClientState {
     if (this.transientPageCards.size) {
       payload.cards = Object.fromEntries(Object.entries(payload.cards).filter(([id]) => !this.transientPageCards.has(id)));
     }
-    this.cache.save(payload);
+    return payload;
   }
 }
