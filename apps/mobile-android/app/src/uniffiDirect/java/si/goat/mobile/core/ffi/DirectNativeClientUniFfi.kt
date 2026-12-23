@@ -21,6 +21,7 @@ import expo.modules.goatpenrs.core.defaultPenPairingConfig
 import expo.modules.goatpenrs.core.penPairingIdentityFromNoiseKey
 import expo.modules.goatpenrs.core.penPairingNewIdentity
 import si.goat.mobile.core.models.GoatCoreLog
+import si.goat.mobile.core.rpc.OutboxReadMemory
 import si.goat.mobile.core.transport.PenChannel
 import java.util.concurrent.Executor
 
@@ -97,6 +98,7 @@ internal object DirectNativeClientUniFfi {
         private val penTransport by lazy { handle.penTransport() }
         private val rpc by lazy { handle.rpc() }
         private val composerOutbox by lazy { handle.composerOutbox() }
+        private val outboxMemory = OutboxReadMemory()
         private val notesStore by lazy { handle.notes() }
         private val cardIndexes by lazy { handle.cardIndexes() }
         private val threadSession by lazy { handle.threadSession() }
@@ -508,6 +510,7 @@ internal object DirectNativeClientUniFfi {
 
         override fun ackOutboxDelivered(clientRequestId: String, nowMs: Long) {
             runCatching { composerOutbox.ackDelivered(clientRequestId, nowMs.coerceAtLeast(0L).toULong()) }
+                .onSuccess { outboxMemory.forget { it.clientRequestId == clientRequestId } }
         }
 
         override fun recordOutboxFailure(
@@ -541,13 +544,14 @@ internal object DirectNativeClientUniFfi {
         override fun cancelOutboxEntry(entryId: String, nowMs: Long): Boolean =
             runCatching {
                 composerOutbox.cancelOutboxEntry(entryId, nowMs.coerceAtLeast(0L).toULong())
+                outboxMemory.forget { it.entryId == entryId }
                 true
             }.getOrDefault(false)
 
         override fun listOutboxEntries(environmentId: String?): List<NativeOutboxEntryRecord> =
-            runCatching {
-                composerOutbox.listOutboxEntries(environmentId, null).map(DirectNativeClientMappers::mapOutboxEntry)
-            }.getOrDefault(emptyList())
+            outboxMemory.read(environmentId) {
+                composerOutbox.listOutboxEntries(environmentId, null).mapNotNull(DirectNativeClientMappers::mapWaitingOutboxEntry)
+            }
 
         // ---- Cache, Activity, Lifecycle & Metrics ----
 

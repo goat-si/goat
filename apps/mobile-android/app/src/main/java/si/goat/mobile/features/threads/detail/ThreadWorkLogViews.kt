@@ -1,5 +1,9 @@
 package si.goat.mobile.features.threads.detail
 
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -331,7 +335,7 @@ internal fun ThreadCopiedNote() {
  * escape sequences and scrolls in its own capped area, following new lines while the command is [running].
  */
 @Composable
-internal fun ThreadWorkRowDetails(callText: String?, detail: String?, answer: String?, commandOutput: String? = null, running: Boolean = false) {
+internal fun ThreadWorkRowDetails(callText: String?, detail: String?, answer: String?, commandOutput: String? = null, running: Boolean = false, exitCode: Int? = null, isProse: Boolean = false) {
     val colors = GoatTheme.colors
     Column(
         modifier = Modifier
@@ -342,7 +346,13 @@ internal fun ThreadWorkRowDetails(callText: String?, detail: String?, answer: St
         if (!answer.isNullOrBlank()) {
             Text(answer, style = ThreadWorkLogMetrics.LabelStyle, color = colors.foreground)
         }
-        listOfNotNull(callText, detail).filter { it.isNotBlank() }.forEach { block ->
+        val clipboard = LocalClipboardManager.current
+        if (isProse && !detail.isNullOrBlank()) {
+            MarkdownMessageBody(
+                detail, onCopyCode = { clipboard.setText(AnnotatedString(it)) }, onOpenThreadLink = rememberThreadLinkOpener(), inCardContainer = true, mutedProse = true,
+            )
+        }
+        listOfNotNull(callText, detail.takeUnless { isProse }).filter { it.isNotBlank() }.forEach { block ->
             Text(
                 text = block,
                 style = ThreadWorkLogMetrics.DetailStyle,
@@ -354,5 +364,8 @@ internal fun ThreadWorkRowDetails(callText: String?, detail: String?, answer: St
             )
         }
         if (commandOutput != null) ThreadCommandOutputBlock(commandOutput, running)
+        if (exitCode != null) {
+            Text(stringResource(R.string.b25_exit_code, exitCode), style = ThreadWorkLogMetrics.NoteStyle, color = if (exitCode == 0) colors.foregroundMuted else colors.danger)
+        }
     }
 }

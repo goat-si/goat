@@ -38,7 +38,7 @@ internal class LiveGoatCoreClientOutboxNotices {
     }
 
     fun settle(entries: List<NativeOutboxEntryRecord>) {
-        if (_waiting.value.isEmpty()) return
+        if (_waiting.value.isEmpty() || OutboxReadMemory.lastReadFailed) return
         val open = entries.mapNotNullTo(HashSet()) { entry ->
             entry.entryId.takeIf { entry.status != OutboxStatus.FAILED && !isDeliveryUnconfirmed(entry.lastError) }
         }
@@ -46,8 +46,9 @@ internal class LiveGoatCoreClientOutboxNotices {
     }
 
     /**
-     * A failed answer has no row a person could retry or remove, and the queue sends nothing of its thread past it. So it
-     * leaves the queue and is reported instead. True when one left. [reasons] has the host's words by entry id.
+     * An answer the computer decided against has no row a person could retry or remove, and the queue sends nothing of its
+     * thread past it. So it leaves the queue and is reported instead. True when one left. [reasons] has the host's words by
+     * entry id; an answer without one was not refused and stays ([keepExhaustedAnswers]).
      */
     fun retireFailedApprovals(
         bridge: NativeClientBridge, environmentId: String, nodeIds: Map<String, String>, reasons: Map<String, String>, nowMs: Long,
@@ -55,6 +56,7 @@ internal class LiveGoatCoreClientOutboxNotices {
         var retired = false
         for (entry in bridge.listOutboxEntries(environmentId)) {
             if (entry.kind != NativeOutboxKind.OFFLINE_APPROVAL || entry.status != OutboxStatus.FAILED) continue
+            if (entry.entryId !in reasons && !OutboxOutcomes.isStaleAnswer(entry)) continue
             if (!bridge.cancelOutboxEntry(entry.entryId, nowMs)) continue
             retired = true
             val payload = runCatching { JSONObject(entry.payloadJson) }.getOrNull()
@@ -68,6 +70,20 @@ internal class LiveGoatCoreClientOutboxNotices {
             _refused.update { (it + refusal).takeLast(MAX_REFUSED) }
         }
         return retired
+    }
+
+    /**
+     * The core stops trying an answer after a few attempts, although its computer may only be away. Such an answer goes back
+     * into the queue. True while an answer of this computer waits.
+     */
+    fun keepExhaustedAnswers(bridge: NativeClientBridge, environmentId: String, nowMs: Long): Boolean {
+        var waits = false
+        for (entry in bridge.listOutboxEntries(environmentId)) {
+            if (entry.kind != NativeOutboxKind.OFFLINE_APPROVAL) continue
+            if (entry.status == OutboxStatus.FAILED) requeueAnswer(bridge, entry, nowMs)
+            waits = true
+        }
+        return waits
     }
 
     /** True for the first screen that reports this refusal. */

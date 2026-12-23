@@ -192,6 +192,7 @@ internal fun ThreadWorkActivityRow(
                 )
             }
             activity.lineCounts?.let { counts -> Box(Modifier.padding(end = 4.dp)) { ThreadLineCounts(counts) } }
+            if (!running && openLiveView == null) ThreadItemDuration(activity.resolvedTurnItemId)
             Box(Modifier.size(16.dp), contentAlignment = Alignment.Center) {
                 if (openLiveView != null) {
                     ThreadDisclosureChevron(expanded = false, pointsRight = true, size = 11.dp, color = colors.foregroundTertiary)
@@ -225,9 +226,11 @@ internal fun ThreadWorkActivityRow(
                 ThreadWorkRowDetails(
                     callText = activity.callText,
                     detail = activity.inlineDiff ?: activity.detail.takeUnless { isCommand },
+                    isProse = activity.kind == ThreadFeedItemKind.REASONING,
                     answer = activity.questionAnswer,
                     commandOutput = activity.detail.takeIf { isCommand },
                     running = running,
+                    exitCode = activity.exitCode.takeIf { isCommand && !running },
                 )
                 if (tool?.viewsImage == true && !running && !failed) {
                     Box(Modifier.padding(start = ThreadWorkLogMetrics.DetailIndent, end = 4.dp, bottom = 6.dp)) {

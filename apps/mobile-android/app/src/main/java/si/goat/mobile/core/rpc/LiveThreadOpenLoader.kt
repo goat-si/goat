@@ -303,12 +303,14 @@ internal class LiveThreadOpenLoader(
         private val ERROR_CODE = Regex("[a-z0-9_]{1,40}")
         private val SIGN_IN_CODES = setOf("revoked", "unauthorized", "unauthenticated", "not_admitted")
         private val GONE_CODES = setOf("thread_not_found", "not_found", "thread_deleted")
+        /** The store has no code of its own for a deleted thread (goat2-thread-store error.rs). */
+        private val MISSING_THREAD = Regex("""\bthread \S+ does not exist""", RegexOption.IGNORE_CASE)
         private val SLOW_CODES = setOf("remote_unreachable", "pending_limit_exceeded", "timeout")
 
         fun problemOf(failure: CoreValueResult.Failure, connected: Boolean): ThreadLoadProblem = when {
             failure.errorCode in SIGN_IN_CODES -> ThreadLoadProblem.SIGN_IN
             !connected -> ThreadLoadProblem.CONNECTION_LOST
-            failure.errorCode in GONE_CODES -> ThreadLoadProblem.DELETED
+            failure.errorCode in GONE_CODES || MISSING_THREAD.containsMatchIn(failure.message) -> ThreadLoadProblem.DELETED
             failure.isUnavailable || failure.errorCode in SLOW_CODES -> ThreadLoadProblem.NO_ANSWER
             else -> ThreadLoadProblem.HOST_ERROR
         }

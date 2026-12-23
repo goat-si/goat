@@ -50,6 +50,7 @@ internal class LiveGoatCoreClientOutboxSync(
     private val savedPageLock = Any()
 
     internal val notices = LiveGoatCoreClientOutboxNotices()
+    private val answerRetry = SavedAnswerRetry()
     /** Requests that were sent and not confirmed. A Resend clears their error, so the outbox alone does not tell. */
     internal val triedRequestIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
     internal val readPageFullParseCount = AtomicLong(0L)
@@ -600,6 +601,7 @@ internal class LiveGoatCoreClientOutboxSync(
                         attachmentUploader, onAttachmentBoundToLogicalEnv, appStorageDirsProvider(),
                     )
                 } else CoreValueResult.Success(params)
+                val wasSent = sync !is CoreValueResult.Failure && preparedSend !is CoreValueResult.Failure
                 val result = when {
                     sync is CoreValueResult.Failure -> sync
                     preparedSend is CoreValueResult.Failure -> preparedSend
@@ -611,16 +613,17 @@ internal class LiveGoatCoreClientOutboxSync(
                         triedRequestIds -= entry.clientRequestId
                     }
                     is CoreValueResult.Failure -> {
-                        if (!res.isUnavailable) refusalReasons[entry.entryId] = res.message
+                        val failure = OutboxOutcomes.of(entry.kind, res, wasSent)
+                        if (failure.isRefusal) refusalReasons[entry.entryId] = res.message
                         bridge.recordOutboxFailure(
                             clientRequestId = entry.clientRequestId,
                             socketGeneration = gen,
-                            error = res.message,
-                            permanent = !res.isUnavailable,
+                            error = failure.error,
+                            permanent = failure.isRefusal,
                             nowMs = clockMs(),
                         )
                         if (entry.clientRequestId == targetClientRequestId || entry.entryId == targetEntryId) {
-                            targetOutcome = if (res.isUnavailable) {
+                            targetOutcome = if (!failure.isRefusal) {
                                 CoreActionResult.QueuedOffline(entry.entryId, OutboxCopy.messageSaved())
                             } else {
                                 CoreActionResult.Rejected(res.message)
@@ -630,6 +633,9 @@ internal class LiveGoatCoreClientOutboxSync(
                 }
             }
         } while (retireFailedApprovals(attached.environmentId, refusalReasons))
+        answerRetry.arm(attached.environmentId, isWaiting = notices.keepExhaustedAnswers(bridge, attached.environmentId, clockMs())) {
+            if (isAttachedSocketCurrent(attached.environmentId, attached.socketId)) dispatchReadyOutbox(attached, null, null)
+        }
         refreshOutboxSnapshots()
         onDeliveryRound?.invoke(attached)
         targetOutcome

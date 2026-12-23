@@ -36,36 +36,6 @@ import si.goat.mobile.features.threads.detail.withLiveCommandOutput
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 
-internal data class ThreadUsageEvent(
-    val scopedThreadId: String,
-    val subId: String,
-    val usageJson: JSONObject,
-    val updatedAt: String,
-)
-
-internal data class ThreadFindMatchesEvent(
-    val reqId: String,
-    val scopedThreadId: String,
-    val total: Int,
-    val truncated: Boolean,
-    val incomplete: Boolean,
-    val scannedThroughSeq: Long,
-    val matchesJson: JSONArray,
-)
-
-internal data class ThreadGroupsSnapshot(
-    val subId: String,
-    val groups: List<JSONObject>,
-    val nextCursor: String? = null,
-    val hasMore: Boolean = false,
-)
-
-internal data class AttentionFrameSnapshot(
-    val subId: String,
-    val events: List<JSONObject>,
-    val hasGap: Boolean,
-)
-
 internal val ALL_HOST_FRAME_WIRE_TYPES: List<String> = listOf(
     "projects", "thread_groups", "providers", "inbox", "attention", "settings", "cards_reset", "card_changed",
     "card_page", "cards_changed", "card_removed", "cards_caught_up", "mesh_hello", "phone_hello", "thread_reset",
@@ -116,8 +86,8 @@ internal class LiveGoatCoreClientThreadFrames(
     private val liveReadAtMsByThread = ConcurrentHashMap<String, ConcurrentHashMap<String, Long>>()
     private val nonAssistantStreamItems = ConcurrentHashMap.newKeySet<String>()
     private val rawTextAppendDrivenItems = ConcurrentHashMap.newKeySet<String>()
-    /** UTF-16 end offset of each running command's output already shown, so a repeated append is not shown twice. */
-    private val commandOutputEndByItem = ConcurrentHashMap<String, Long>()
+    private val textOffsets = TextStreamOffsets()
+    @Volatile internal var onTextGap: ((transportEnvId: String, subId: String, itemId: String) -> Unit)? = null
     private val rawTextAppendBufferByScopedId = ConcurrentHashMap<String, String>()
     private val streamScopeByTransportThread = ConcurrentHashMap<String, String>()
 
@@ -272,7 +242,7 @@ internal class LiveGoatCoreClientThreadFrames(
         liveReadAtMsByThread.remove(scopedId)
         browserTabOwnerEpochByThread.remove(scopedId)
         nonAssistantStreamItems.removeAll { it.startsWith("$scopedId::") }
-        commandOutputEndByItem.keys.removeAll { it.startsWith("$scopedId::") }
+        textOffsets.forget("$scopedId::")
         agentCursorWatermarkByKey.keys.removeAll { it.startsWith("$scopedId::") }
         _threadUsageByScopedId.update { it - scopedId }
         _threadFindMatchesByScopedId.update { it - scopedId }
@@ -505,7 +475,7 @@ internal class LiveGoatCoreClientThreadFrames(
                 rawTextAppendDrivenItems.add("$scopedId::$itemId")
                 rawTextAppendDrivenItems.add("$transportEnvId::$rawThreadId::$itemId")
             }
-            if (streamKind == COMMAND_OUTPUT_STREAM_KIND && itemId.isNotEmpty()) appendCommandOutput(scopedId, itemId, root)
+            if (streamKind == COMMAND_OUTPUT_STREAM_KIND && itemId.isNotEmpty()) appendCommandOutput(scopedId, itemId, textStep(transportEnvId, scopedId, itemId, root))
             val authoritative = rawTextAppendBufferByScopedId[scopedId].orEmpty()
             streamingDeltaFlows[scopedId]?.let { if (it.value != authoritative) it.value = authoritative }
             SettingsThreadStreamDiagnosticsRegistry.recordStreamEvent(
@@ -522,8 +492,10 @@ internal class LiveGoatCoreClientThreadFrames(
         }
         rawTextAppendDrivenItems.add("$scopedId::*")
         rawTextAppendDrivenItems.add("$transportEnvId::$rawThreadId::*")
-        val text = root.optNonNullString("text")
-        val replace = root.optBoolean("replace", false)
+        val step = textStep(transportEnvId, scopedId, itemId, root)
+        if (step is TextAppendStep.Gap) return
+        val replace = step is TextAppendStep.Replace
+        val text = if (step is TextAppendStep.Add) step.text else root.optNonNullString("text")
         // Maintain the single authoritative stream buffer for raw `text_append` frames (`P0-08`),
         // overwriting `deltaFlow` directly so an async Rust `VISIBLE_THREAD_DELTA` race can never double tokens.
         val nextText = rawTextAppendBufferByScopedId.compute(scopedId) { _, prev -> if (replace) text else (prev ?: "") + text }.orEmpty()
@@ -535,17 +507,26 @@ internal class LiveGoatCoreClientThreadFrames(
         )
     }
 
-    /** Offsets follow the `text_append` contract (`host_frame_cards_threads.rs:646-671`): units already held are skipped. */
-    private fun appendCommandOutput(scopedId: String, itemId: String, root: JSONObject) {
+    /** An append is shown only when its offset continues the text held. A lost one is asked for again. */
+    private fun textStep(transportEnvId: String, scopedId: String, itemId: String, root: JSONObject): TextAppendStep {
+        val offset = if (root.has("offset")) root.optLong("offset", 0L) else null
         val text = root.optNonNullString("text")
         val replace = root.optBoolean("replace", false)
-        val key = "$scopedId::$itemId"
-        val held = commandOutputEndByItem[key]
-        val offset = if (root.has("offset")) root.optLong("offset", 0L) else held ?: 0L
-        val fresh = if (replace || held == null) text else text.drop((held - offset).coerceIn(0L, text.length.toLong()).toInt())
-        commandOutputEndByItem[key] = if (replace) offset + text.length else maxOf(held ?: 0L, offset + text.length)
-        if (fresh.isEmpty() && !replace) return
-        threadFlows[scopedId]?.update { current -> current?.withLiveCommandOutput(itemId, fresh, replace) }
+        if (itemId.isEmpty()) return if (replace) TextAppendStep.Replace(text) else TextAppendStep.Add(text)
+        val step = textOffsets.step("$scopedId::$itemId", text, offset, replace)
+        val subId = root.optNonNullString("subId").trim()
+        if (step is TextAppendStep.Gap && step.isNew && subId.isNotEmpty()) onTextGap?.invoke(transportEnvId, subId, itemId)
+        return step
+    }
+
+    private fun appendCommandOutput(scopedId: String, itemId: String, step: TextAppendStep) {
+        val (text, replace) = when (step) {
+            is TextAppendStep.Add -> step.text to false
+            is TextAppendStep.Replace -> step.text to true
+            is TextAppendStep.Gap -> return
+        }
+        if (text.isEmpty() && !replace) return
+        threadFlows[scopedId]?.update { current -> current?.withLiveCommandOutput(itemId, text, replace) }
     }
 
     fun applyThreadLines(

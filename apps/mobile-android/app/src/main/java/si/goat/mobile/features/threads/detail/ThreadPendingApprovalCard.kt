@@ -1,5 +1,6 @@
 package si.goat.mobile.features.threads.detail
 
+import androidx.compose.runtime.remember
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -144,6 +145,7 @@ internal fun ThreadPendingApprovalCard(
                 approval.detail?.takeIf { it.isNotBlank() }?.let { detail ->
                     SelectionContainer { Text(detail, style = PendingBodyStyle, color = colors.foregroundMuted) }
                 }
+                remember(approval.requestId) { CodeCellApprovals.of(approval.requestId) }?.let { ThreadCodeCellApprovalDetails(it) }
                 approval.reason?.takeIf { it.isNotBlank() }?.let { Text(it, style = PendingNoteStyle, color = colors.warning) }
                 if (!canRespond) {
                     Text(

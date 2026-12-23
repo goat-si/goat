@@ -119,7 +119,9 @@ internal fun mergeLiveComposerSuggestions(
             }
         }
     }
-    for (m in availableModels.take(10)) {
+    // The list is cut to size after the typed words filtered it.
+    for (m in availableModels) {
+        if (m.isLegacy || m.isHidden || m.isUnavailable) continue
         val instanceId = m.providerInstanceId?.ifBlank { null } ?: continue
         out.putIfAbsent(
             "model:${m.selectionKey}",

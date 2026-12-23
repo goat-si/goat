@@ -113,6 +113,13 @@ internal class ThreadComposerTriggerCoordinator(
         return meta.isSideChat || !meta.sideChatOfThreadId.isNullOrBlank()
     }
 
+    /** The thread runs on another computer, which this phone reaches through the paired one. Such a thread cannot be cleared. */
+    fun isRelayedThread(): Boolean {
+        val environmentId = resolveEnvironmentAndRawThreadId().first.ifBlank { null }
+        return ThreadRequestWireParser.resolveFleetTransportAndMachine(coreClient, environmentId).second != null ||
+            (coreClient as? ThreadsListClient)?.threadsListMetadata?.value?.get(threadId)?.isRemoteMachine == true
+    }
+
     fun excludedSideChatThreadIds(): Set<String> {
         val listClient = coreClient as? ThreadsListClient ?: return emptySet()
         return listClient.threadsListMetadata.value
@@ -203,7 +210,7 @@ internal class ThreadComposerTriggerCoordinator(
                 suggestions = mergedSuggestions,
                 hasBoard = hasBoard,
                 offersSideChat = !isSideChat,
-                offersClear = !isSideChat,
+                offersClear = !isSideChat && !isRelayedThread(),
                 offersFork = !isSideChat,
                 offersPlanMode = providerOffersPlan,
                 providerOffersPlan = providerOffersPlan,

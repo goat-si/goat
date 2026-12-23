@@ -260,26 +260,27 @@ private fun ThreadComposerBarContent(
     onAlternateSend: (() -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
+    val mentions = remember(slice.draftText) { ThreadMentionDraft.of(slice.draftText) }
     val revisionTracker = remember(slice.threadId) {
         ThreadComposerExternalRevisionTracker(
             initialSending = slice.isSending,
             initialPopoverVisible = slice.hasVisiblePopover,
-            initialDraftText = slice.draftText,
+            initialDraftText = mentions.body,
         )
     }
     val effectiveRevision = revisionTracker.previewRevision(
         isSending = slice.isSending,
         hasVisiblePopover = slice.hasVisiblePopover,
-        draftText = slice.draftText,
+        draftText = mentions.body,
     )
     SideEffect {
         revisionTracker.commit(
             isSending = slice.isSending,
             hasVisiblePopover = slice.hasVisiblePopover,
-            draftText = slice.draftText,
+            draftText = mentions.body,
         )
     }
-    val expanded = slice.attachments.isNotEmpty() || slice.draftText.contains('\n')
+    val expanded = slice.attachments.isNotEmpty() || mentions.hasChips || mentions.body.contains('\n')
     val selectedModel = remember(slice.availableModels, slice.composerSelection) {
         ComposerModelOption.resolve(
             models = slice.availableModels,
@@ -366,20 +367,25 @@ private fun ThreadComposerBarContent(
                         else -> Spacer(Modifier.width(14.dp))
                     }
                 },
-                accessory = if (slice.attachments.isEmpty()) {
+                accessory = if (slice.attachments.isEmpty() && !mentions.hasChips) {
                     null
                 } else {
                     {
-                        if (attachmentsStrip != null) {
-                            Box(modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)) {
-                                attachmentsStrip()
+                        Column {
+                            if (mentions.hasChips) {
+                                ThreadMentionChipRow(mentions, enabled = !slice.isSending, onChange = onDraftChange)
                             }
-                        } else {
-                            Box(modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)) {
-                                ComposerAttachmentStrip(
-                                    attachments = slice.attachments,
-                                    onRemove = { id -> if (!slice.isSending) onRemoveAttachment(id) },
-                                )
+                            if (slice.attachments.isNotEmpty()) {
+                                Box(modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)) {
+                                    if (attachmentsStrip != null) {
+                                        attachmentsStrip()
+                                    } else {
+                                        ComposerAttachmentStrip(
+                                            attachments = slice.attachments,
+                                            onRemove = { id -> if (!slice.isSending) onRemoveAttachment(id) },
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -387,8 +393,8 @@ private fun ThreadComposerBarContent(
                 field = {
                     ThreadComposerPasteHost(onPasteImageUris) {
                         ThreadComposerInlineField(
-                            value = slice.draftText,
-                            onValueChange = onDraftChange,
+                            value = mentions.body,
+                            onValueChange = { typed -> onDraftChange(mentions.withBody(typed)) },
                             placeholder = slice.placeholder,
                             enabled = slice.hasSnapshot && !slice.isSending,
                             externalRevision = effectiveRevision,

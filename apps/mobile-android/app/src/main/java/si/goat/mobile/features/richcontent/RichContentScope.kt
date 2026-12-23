@@ -1,5 +1,6 @@
 package si.goat.mobile.features.richcontent
 
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
@@ -48,6 +49,11 @@ data class RichContentScope(
      * thread lane supplies it from the turns that started or messaged the thread. Null when the content has no feed.
      */
     val placeTurnThread: ((threadId: String) -> ThreadLinkPlacement?)? = null,
+    /**
+     * Shows a web address inside the app, such as a pull request, and returns false when the browser should open it.
+     * [ProvideRichContent] supplies it unless the caller has its own.
+     */
+    val onOpenWebLink: ((url: String) -> Boolean)? = null,
 )
 
 /** Null outside a feed: renderers that need the host then show their offline form. */
@@ -57,6 +63,11 @@ val LocalRichContentScope = staticCompositionLocalOf<RichContentScope?> { null }
 fun ProvideRichContent(scope: RichContentScope, content: @Composable () -> Unit) {
     // Settings > Appearance > Render math turns math off everywhere; a caller may still turn it off for its own feed.
     val math = scope.mathRenderingEnabled && LocalGoatTextAppearance.current.renderMath
-    val resolved = remember(scope, math) { scope.copy(mathRenderingEnabled = math) }
+    val context = LocalContext.current
+    val navigator = rememberNavigatorLookup()
+    val resolved = remember(scope, math, context, navigator) {
+        val openWebLink = scope.onOpenWebLink ?: { url -> RichContentWebLinks.open(context, navigator(), scope, url) }
+        scope.copy(mathRenderingEnabled = math, onOpenWebLink = openWebLink)
+    }
     CompositionLocalProvider(LocalRichContentScope provides resolved, content = content)
 }

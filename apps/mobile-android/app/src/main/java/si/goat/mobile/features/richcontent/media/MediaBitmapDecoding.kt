@@ -1,5 +1,8 @@
 package si.goat.mobile.features.richcontent.media
 
+import si.goat.mobile.features.richcontent.rememberMessageLinkHandler
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.getValue
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -162,8 +165,13 @@ internal fun LockedDownHtmlView(
         transparent = false,
         zoomControls = true,
         modifier = modifier,
+        onOpenLink = rememberMessageLinkHandler().let { links -> { url -> runCatching { links.openUri(url) } } },
     )
 }
+
+private val STATIC_PAGE_LINK = Regex("""^(?:https?://|mailto:)\S+$""", RegexOption.IGNORE_CASE)
+
+internal fun isStaticPageLink(url: String): Boolean = STATIC_PAGE_LINK.matches(url)
 
 private fun buildSvgWrapperHtml(svgXml: String): String =
     """<!DOCTYPE html>
@@ -186,7 +194,10 @@ private fun LockedDownStaticWebView(
     transparent: Boolean,
     zoomControls: Boolean,
     modifier: Modifier = Modifier,
+    /** Takes the web and mail links a person taps. The page itself never leaves this view. */
+    onOpenLink: ((String) -> Unit)? = null,
 ) {
+    val latestOnOpenLink by rememberUpdatedState(onOpenLink)
     val lifecycleOwner = LocalLifecycleOwner.current
     val webViewHolder = remember { arrayOfNulls<WebView>(1) }
 
@@ -232,7 +243,11 @@ private fun LockedDownStaticWebView(
                     override fun shouldOverrideUrlLoading(
                         view: WebView?,
                         request: WebResourceRequest?,
-                    ): Boolean = true
+                    ): Boolean {
+                        val url = request?.url?.toString().orEmpty()
+                        if (request?.hasGesture() == true && isStaticPageLink(url)) latestOnOpenLink?.invoke(url)
+                        return true
+                    }
 
                     override fun shouldInterceptRequest(
                         view: WebView?,

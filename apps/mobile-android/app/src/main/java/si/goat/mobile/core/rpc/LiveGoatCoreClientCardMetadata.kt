@@ -1,5 +1,6 @@
 package si.goat.mobile.core.rpc
 
+import si.goat.mobile.features.threads.detail.ThreadWorktreePreparations
 import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.features.threads.ThreadHistoryArchive
@@ -36,6 +37,7 @@ internal object LiveGoatCoreClientCardMetadata {
         nowMs: Long,
         localNodeIdToEnvId: Map<String, String> = emptyMap(),
     ): ThreadListItemMetadata {
+        ThreadWorktreePreparations.recordCard(scopedId, obj, nowMs)
         val rawStatus = obj.optNonNullString("status").lowercase()
         val needsYouKind = obj.optJSONObject("needsYou")?.optNonNullString("kind")?.lowercase().orEmpty()
         val hasActiveRun = obj.optNonNullString("activeRunId").isNotBlank()
@@ -226,7 +228,8 @@ internal object LiveGoatCoreClientCardMetadata {
             // RN canMarkThreadUnread and threadCanArchive: a read thread that finished a run and is not running.
             canMarkUnread = !unread && obj.optNonNullString("latestRunCompletedAt").isNotBlank() &&
                 !hasActiveRun && rawStatus != "running" && rawStatus != "working",
-            canTurnIntoProject = projectId.isBlank() && hasWorkspace,
+            // The computer has no command that moves a thread into a new project, so the action would leave an empty project behind.
+            canTurnIntoProject = false,
             canArchive = !isArchived,
             branchName = branchName,
             canFork = true,

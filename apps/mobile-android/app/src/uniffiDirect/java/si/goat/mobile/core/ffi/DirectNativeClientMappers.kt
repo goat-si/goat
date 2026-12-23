@@ -138,6 +138,10 @@ internal object DirectNativeClientMappers {
         )
     }
 
+    /** Null for an entry the computer confirmed. It waits for nothing, so no screen may show it as queued. */
+    fun mapWaitingOutboxEntry(raw: FfiOutboxEntry): NativeOutboxEntryRecord? =
+        if (raw.status == FfiOutboxEntryStatus.DELIVERED) null else mapOutboxEntry(raw)
+
     fun mapOutboxEntry(raw: FfiOutboxEntry): NativeOutboxEntryRecord = NativeOutboxEntryRecord(
         entryId = raw.entryId,
         clientRequestId = raw.clientRequestId,
@@ -147,7 +151,9 @@ internal object DirectNativeClientMappers {
         status = when (raw.status) {
             FfiOutboxEntryStatus.IN_FLIGHT -> OutboxStatus.SENDING
             FfiOutboxEntryStatus.FAILED_PERMANENT -> OutboxStatus.FAILED
-            else -> OutboxStatus.QUEUED
+            // A confirmed entry is on its way out. It can no longer be edited or cancelled.
+            FfiOutboxEntryStatus.DELIVERED -> OutboxStatus.SENDING
+            FfiOutboxEntryStatus.QUEUED, FfiOutboxEntryStatus.RETRY_SCHEDULED -> OutboxStatus.QUEUED
         },
         kind = if (raw.kind == FfiOutboxEntryKind.OFFLINE_APPROVAL) {
             NativeOutboxKind.OFFLINE_APPROVAL
@@ -168,6 +174,9 @@ internal object DirectNativeClientMappers {
             FfiNeedsYouReason.PENDING_APPROVAL in raw.needsYouReasons -> InboxItemKind.APPROVAL
             FfiNeedsYouReason.PENDING_USER_INPUT in raw.needsYouReasons -> InboxItemKind.QUESTION
             FfiNeedsYouReason.ACTIONABLE_PROPOSED_PLAN in raw.needsYouReasons -> InboxItemKind.DECISION
+            // The request belongs to a child thread, so it is answered there and not on this row.
+            FfiNeedsYouReason.PENDING_SUBAGENT_REQUEST in raw.needsYouReasons -> InboxItemKind.DECISION
+            FfiNeedsYouReason.PENDING_GUEST_MESSAGE in raw.needsYouReasons -> InboxItemKind.MENTION
             FfiNeedsYouReason.RUN_FAILED in raw.needsYouReasons ||
                 FfiNeedsYouReason.RUNTIME_ERROR in raw.needsYouReasons -> InboxItemKind.FAILURE
             bucket == InboxBucket.RUNNING -> InboxItemKind.RUN_ACTIVE

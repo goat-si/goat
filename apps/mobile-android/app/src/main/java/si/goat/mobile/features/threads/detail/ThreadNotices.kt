@@ -20,8 +20,6 @@ internal enum class ThreadNotice(@StringRes val id: Int, val english: String) {
     SIDE_CHAT_FILES(R.string.b23t_notice_side_chat_files, "Remove attachments before starting a side chat with /%1\$s."),
     SIDE_CHAT_UNSUPPORTED(R.string.b23t_notice_side_chat_unsupported, "Side chat is not supported on this host."),
     SIDE_CHAT_FAILED(R.string.b23t_notice_side_chat_failed, "Could not open the side chat. Your draft is still here."),
-    FEEDBACK_OFFLINE(R.string.b23t_notice_feedback_offline, "Connect to a host before submitting feedback."),
-    FEEDBACK_FAILED(R.string.b23t_notice_feedback_failed, "Could not send the feedback."),
     USAGE_FAILED(R.string.b23t_notice_usage_failed, "Could not load the usage summary."),
     MODEL_FAILED(R.string.b23t_notice_model_failed, "Could not change the model."),
     FORK_FAILED(R.string.b23t_notice_fork_failed, "Could not fork the thread."),

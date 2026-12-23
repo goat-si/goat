@@ -364,7 +364,8 @@ fun WorktreeSetupDetailsSheet(
                     modifier = Modifier.padding(start = 32.dp, top = 8.dp, bottom = 12.dp),
                 )
             }
-            if (canCancel) {
+            val offersLocal = onWorkLocally != null && (canCancel || snapshot.phase == WorktreeSetupPhase.FAILED)
+            if (canCancel || offersLocal) {
                 HorizontalDivider(
                     color = colors.border,
                     thickness = GoatTokens.BorderWidth,
@@ -375,7 +376,7 @@ fun WorktreeSetupDetailsSheet(
                     horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    GoatSecondaryButton(
+                    if (canCancel) GoatSecondaryButton(
                         text = "Cancel setup",
                         destructive = true,
                         onClick = {
@@ -383,7 +384,7 @@ fun WorktreeSetupDetailsSheet(
                             onCancel()
                         },
                     )
-                    if (onWorkLocally != null) {
+                    if (offersLocal && onWorkLocally != null) {
                         GoatSecondaryButton(
                             text = "Work locally",
                             onClick = {

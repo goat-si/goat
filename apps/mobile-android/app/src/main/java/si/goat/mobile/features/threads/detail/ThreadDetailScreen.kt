@@ -481,7 +481,7 @@ private fun ThreadFeedPane(
         val hasFloatingBottomControl = effectiveSubagentPill != null || showJumpToBottom || chips.isNotEmpty()
         Column(modifier = modifier) {
             CompositionLocalProvider(LocalPreparationActions provides preparationActions) {
-                ThreadWorktreeSetupSlot(feed = feed, controller = feedController, controlCoordinator = controlCoordinator)
+                ThreadWorktreeSetupSlot(feed = feed, controller = feedController, canWork = online && feed.canOperateThread, onOpenThread = feedActions.onOpenThread)
             }
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 ThreadFeedList(

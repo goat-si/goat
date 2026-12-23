@@ -128,12 +128,12 @@ fun ThreadUnconfirmedResendBanner(
             }
 
             Text(
-                text = request.summary.trim().ifEmpty { copy.fallbackSummary },
+                text = ComposerContextDisplay.forReading(request.summary).trim().ifEmpty { copy.fallbackSummary },
                 style = PendingNoteStyle,
                 color = colors.foregroundMuted,
             )
 
-            val previewTexts = request.heldInputs.mapNotNull { it.text.trim().takeIf { t -> t.isNotEmpty() } }
+            val previewTexts = request.heldInputs.mapNotNull { ComposerContextDisplay.forReading(it.text).trim().takeIf { t -> t.isNotEmpty() } }
             if (previewTexts.isNotEmpty()) {
                 Surface(
                     shape = RoundedCornerShape(10.dp),
