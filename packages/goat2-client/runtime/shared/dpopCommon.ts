@@ -1,3 +1,4 @@
+// Parity-Pair: crates/goat2-client-core/src/cloud_auth/validator.rs
 import * as Schema from "effect/Schema";
 
 export const DpopPublicJwk = Schema.Struct({

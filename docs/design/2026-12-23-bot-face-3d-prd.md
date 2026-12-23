@@ -173,7 +173,7 @@ Up to 20 px stays one flat colour. Paint the sheen and the custom-colour highlig
 
 ### 4.3 Clients
 
-- Web and desktop: one component draws the frame into an SVG by updating path data. It replaces the animated layers in `GoatBotFace.tsx` and the member face in `apps/web/src/face`.
+- Web and desktop: the one moving face draws on a canvas. Every still face stays plain SVG and never creates an engine. The canvas replaces the animated layers in `GoatBotFace.tsx` and the member face in `apps/web/src/face`.
 - iOS: a `CADisplayLink` view updates `CAShapeLayer` paths. It replaces `BotFaceMotion.swift` and the layer view in `BotDrawnFace.swift`.
 - Android: a Compose `Canvas` driven by `withFrameNanos`. It replaces the still `BotAvatar` drawing where a bot has a drawn face.
 - Photo and generated avatars keep their current path and never use the engine.
@@ -199,16 +199,36 @@ What changes in `docs/MOTION.md`: section 2.1 and 2.2 values, the 3.2 degree hea
 
 ### 4.5 Budgets
 
+Agents work for hours, so the face has to be close to free.
+
+Measured on 2026-12-23 with the first TypeScript engine in headless Chrome on an M-series Mac, main-thread time per second above an empty page:
+
+| Moving face | SVG paths | Canvas |
+|---|---|---|
+| 140 px, 60 frames per second | 15.9 ms | 5.3 ms |
+
+GPU time and phones are not measured yet.
+
 | Check | Limit |
 |---|---|
-| Engine step plus frame, desktop Chrome | p95 at most 0.2 ms |
-| Engine step plus frame through FFI, release build on a phone | p95 at most 0.5 ms |
-| Idle face between moves | no frames scheduled |
-| Off screen, background, reduced motion | no frames scheduled |
-| Web bundle growth | at most 25 KB gzip including the rig |
-| Rust library growth per Android ABI | at most 150 KB |
+| Web, one moving hero face, main thread | 8 ms per second above an empty page |
+| Web, one moving list face, main thread | 5 ms per second above an empty page |
+| Engine step plus frame, desktop Chrome | p95 at most 0.05 ms |
+| Engine step plus frame through FFI, release build on a phone | p95 at most 0.3 ms |
+| Rest between moves, any state | No frames scheduled. A timer wakes the face |
+| Rest share | Idle at least 40 percent. Working and waiting at least 40 percent after the first 60 s. Sleeping at least 95 percent after the first 15 s |
+| Off screen, background, reduced motion | No frames, no timers |
+| 100 bots in a list | One engine at most. Still faces add no work after the first paint |
+| Web start-up bundle | No growth over 2 KB gzip. The engine and rig load in their own chunk, after first paint, when a face first has to move |
+| That chunk | At most 25 KB gzip |
+| Rust library growth per Android ABI | At most 150 KB |
 
-The prototype measured 0.05 ms per step and frame in desktop Chrome. Phones are not measured yet.
+Rules for every client:
+- One frame clock for the one moving face. It stops completely while the engine rests.
+- No component, view or composition update per frame. Only the drawing changes.
+- Buffers, paths and paints are created once and reused. A frame that would look the same is not drawn.
+- iOS turns implicit layer animations off, asks for at most 60 frames per second on 120 Hz screens, and pauses the display link while resting. Android reads the frame only in the draw phase, so nothing recomposes.
+- Until the engine has loaded, and whenever it fails to load, the still face is shown.
 
 ## 5. Work split
 
@@ -239,7 +259,7 @@ Each lane opens one pull request, gets an independent review (two rounds at most
 | Risk | Handling |
 |---|---|
 | Motion distracts during long work | Longer pauses after 60 s, full turns at most every 15 s, one moving face per screen |
-| Path updates cost more than transforms | Sleep between moves, 30 frames per second below hero size, measured budgets |
+| Drawing each frame costs more than transforms | Canvas on web, sleep between moves, 30 frames per second below hero size, measured budgets |
 | The two engines drift | Shared data, golden file, parity check in CI |
 | Native release timing | Starts after Build 26 and Beta .25. Does not hold them |
 | Similar products | Behaviour was studied by watching and measuring. No code, path data or artwork from other products is used. The headbutt and ear motion are GOAT's own |

@@ -163,6 +163,9 @@ extension ThreadDetailViewModel {
             next.interactionMode = mode
             Task { await updateComposerConfiguration(next) }
             return (nextCursor, nil)
+        case .addSecret:
+            ComposerSecretState.shared.addSheetScope = draftKey
+            return (nextCursor, nil)
         case .openStatus, .openBoard, .fork, .clear:
             return (nextCursor, command.action)
         }

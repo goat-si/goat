@@ -1,3 +1,4 @@
+// Parity-Pair: crates/goat2-client-core/src/feed_projection/requests.rs
 /**
  * Pure parts of projecting a host DecisionItem (SubscribeInbox, decision.list) into the v1 decision shape, shared by the
  * web inbox feed (apps/web/src/inbox/feed.ts) and the phone (packages/client-runtime/src/goat2/

@@ -8,6 +8,31 @@ Every coding agent, designer, and reviewer touching GOAT 2 UI reads this documen
 
 ---
 
+## Start here
+
+**GOAT is a quiet tool. It lights up only when it calls you.** Every rule below follows from that sentence.
+
+| Surface | Variance | Motion | Density | Hero | Read |
+|---|---|---|---|---|---|
+| Desktop and web app | 3 | 2 | D8 | The composer | §1.3, §2 to §9 |
+| Mobile apps | 3 | 2 | D4 | The question to answer | §1.3, §2, §10.2 |
+| Website, trygoat.ai | 6 | 5 | D2 | GOAT and the night | [Website module](.agents/skills/goat2/references/site.md) and the site repository's own `DESIGN.md` |
+
+Seven questions to ask of any screen, from §1.3.
+
+1. Is exactly one thing raised? (`PHIL-01`)
+2. What shows when everything is at its default? It should be nothing extra. (`PHIL-02`)
+3. Does it read the same in grayscale? (`PHIL-03`)
+4. Does anything move when the options change? (`PHIL-04`)
+5. How many kinds of control share this group? (`PHIL-05`)
+6. Are the groups visible from spacing alone? (`PHIL-06`)
+7. Was it designed for this device, with the key number above the list? (`PHIL-07`)
+
+Always true on every surface: blue marks what needs the person, keyboard focus and links. Security, approval, sign-in and
+failure states are always shown. The site may use scenes driven by scrolling. The apps may not.
+
+---
+
 ## 1. Philosophy: Recessed Precision / Layered Neutral
 
 GOAT 2 is a high-density Agentic Development Environment (ADE) built for eight-hour sessions orchestrating multiple agents, threads, diffs, and machines — paired with a lightweight mobile companion. Its visual language is **Recessed Precision / Layered Neutral** (Tactile Instrument):

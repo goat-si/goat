@@ -1,3 +1,4 @@
+// Parity-Pair: packages/goat2-client/src/usageLimitRecovery.ts
 //! Usage limit recovery card projection.
 //!
 //! Follows `packages/goat2-client/src/usageLimitRecovery.ts`, with the ChatGPT plan guidance of

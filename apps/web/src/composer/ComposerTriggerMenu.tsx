@@ -23,6 +23,7 @@ import {
   GitPullRequestArrowIcon,
   InfoIcon,
   LayersIcon,
+  LockIcon,
   MessagesSquareIcon,
   PackageIcon,
   RotateCcwIcon,
@@ -221,6 +222,9 @@ function ItemIcon({ item }: { readonly item: ComposerTriggerItem }) {
       }
       if (item.command === "clear") {
         return <RotateCcwIcon className={iconClass} aria-hidden="true" />;
+      }
+      if (item.command === "secret") {
+        return <LockIcon className={iconClass} aria-hidden="true" />;
       }
       if (item.command === "status") {
         return <InfoIcon className={iconClass} aria-hidden="true" />;

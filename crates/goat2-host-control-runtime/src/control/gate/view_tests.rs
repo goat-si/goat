@@ -56,6 +56,46 @@ fn approving_one_work_machine_never_approves_another_or_clear() {
 }
 
 #[test]
+fn secret_fetch_policy_binds_the_request_and_never_offers_a_session() {
+    use goat2_host_ports::mcp::secret_fetch::secret_fetch_gate_target;
+    use serde_json::json;
+    let policy = |body: &str, secret: &str| {
+        let args = serde_json::from_value(json!({
+            "secret": secret, "url": "https://api.example.com/v1?q=private-query", "method": "POST",
+            "headers": {"Authorization": "Bearer {{secret}}"}, "body": body, "clientRequestId": "k",
+        }))
+        .unwrap();
+        GatePolicy::for_call("secret.fetch", secret_fetch_gate_target(&args).as_deref()).unwrap()
+    };
+    let first = policy("private-body", "SHOP_KEY");
+    assert!(first.scope.starts_with("secret.fetch:"), "{}", first.scope);
+    assert!(!first.full_access_bypass && !first.allow_session);
+    assert_eq!(first.scope, policy("private-body", "SHOP_KEY").scope);
+    assert_ne!(first.scope, policy("other-body", "SHOP_KEY").scope);
+    let shown = format!("{} {} {}", first.summary, first.detail, first.handoff_title);
+    for named in ["SHOP_KEY", "POST", "api.example.com"] {
+        assert!(shown.contains(named), "{shown}");
+    }
+    for hidden in ["private-query", "private-body", "Bearer", "/v1"] {
+        assert!(!shown.contains(hidden), "{shown}");
+    }
+    // A direction mark in a name is written out, so it cannot reorder the sentence.
+    let marked = policy("b", "KEY\u{202e}moc.live");
+    assert!(!marked.detail.contains('\u{202e}'), "{}", marked.detail);
+    for bad in [
+        None,
+        Some(""),
+        Some("digest"),
+        Some("digest\nGET\nhost\nname"),
+    ] {
+        assert!(
+            GatePolicy::for_call("secret.fetch", bad).is_err(),
+            "{bad:?}"
+        );
+    }
+}
+
+#[test]
 fn machine_forget_standing_is_target_scoped_and_rejects_unscoped_calls() {
     let thread = fixture::thread();
     assert!(GatePolicy::for_call("machine.forget", None).is_err());

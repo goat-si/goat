@@ -1,3 +1,4 @@
+// Parity-Pair: packages/goat2-client/src/shared/remoteReports.ts
 //! Canonical `<remote_reports>` parser matching `packages/goat2-client/src/shared/remoteReports.ts`
 //! and iOS/Android `ThreadRemoteReportsParser`.
 

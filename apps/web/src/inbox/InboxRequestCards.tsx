@@ -38,7 +38,7 @@ import {
   type ComputerUseApprovalDecision,
 } from "../cua/ComputerUseApprovalDock.tsx";
 import { DockSigninDrawer, openDefaultComputerUseSettings } from "../dock/DockQueueChrome.tsx";
-import { extractSafeHttpsUrl, toDockHandoff, toDockSecretItem } from "../dock/dockItems.ts";
+import { extractSafeHttpsUrl, toDockHandoff, toDockSecretItem, toSecretHostFacts } from "../dock/dockItems.ts";
 import {
   HANDOFF_QUESTION_ID,
   KNOWN_APPROVAL_DECISIONS,
@@ -486,6 +486,7 @@ export function QuestionCardBody({
             key={reqId}
             environmentId={GOAT2_ENVIRONMENT_ID}
             item={toDockSecretItem(threadId, secretEntry, t("dock.secret.header"))}
+            hostFacts={toSecretHostFacts(secretEntry, machine)}
             visibility="local"
             layout="dock"
             disabled={disabled || submitting}
