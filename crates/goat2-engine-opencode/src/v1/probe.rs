@@ -218,6 +218,7 @@ pub(crate) async fn probe(mut params: ProbeParams) -> Result<ProbeReport, Engine
                 None,
             );
             result.probe.auth.auth_type = Some("opencode".into());
+            result.probe.auth.uses_gemini_api = uses_gemini_api(&inventory);
             result.catalog = super::catalog::read(&server.http, params.cwd.as_deref()).await;
             if !external {
                 result.usage = super::usage_limits::read(
@@ -251,6 +252,40 @@ pub(crate) async fn probe(mut params: ProbeParams) -> Result<ProbeReport, Engine
     };
     server.server.close().await;
     Ok(output)
+}
+
+/// Whether a connected provider uses a Google API, by the API package and URL of its models. A
+/// connected provider that is missing from the list leaves the answer unknown.
+fn uses_gemini_api(inventory: &Value) -> Option<bool> {
+    let connected = inventory.get("connected")?.as_array()?;
+    let all = inventory.get("all")?.as_array()?;
+    let mut models = Vec::new();
+    let mut complete = true;
+    for id in connected {
+        let listed = all
+            .iter()
+            .find(|provider| provider.get("id") == Some(id))
+            .and_then(|provider| provider.get("models"))
+            .and_then(Value::as_object)
+            .filter(|models| !models.is_empty());
+        match listed {
+            Some(listed) => models.extend(listed.iter()),
+            None => complete = false,
+        }
+    }
+    let answer = goat2_engine_api::gemini_api::uses_gemini_api(models.iter().map(|(id, model)| {
+        let api = |key: &str| {
+            model
+                .pointer(&format!("/api/{key}"))
+                .and_then(Value::as_str)
+        };
+        goat2_engine_api::gemini_api::ListedModel {
+            model: id,
+            api: api("npm"),
+            url: api("url"),
+        }
+    }));
+    answer.filter(|uses| *uses || complete)
 }
 
 fn inventory_models(inventory: &Value) -> Vec<Value> {

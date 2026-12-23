@@ -35,4 +35,9 @@ planRequired?: boolean,
 /**
  * True when stored credentials expired and require re-authentication.
  */
-expired?: boolean, };
+expired?: boolean,
+/**
+ * Whether an engine with several model providers can reach a Google model API. False only when
+ * its complete provider list has none; absent when unknown or not applicable.
+ */
+usesGeminiApi?: boolean, };

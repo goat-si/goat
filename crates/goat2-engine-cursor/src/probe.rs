@@ -157,6 +157,7 @@ fn auth(status: ServerProviderAuthStatus) -> ServerProviderAuth {
         plan_tier: None,
         plan_required: None,
         expired: None,
+        uses_gemini_api: None,
         auth_type: None,
         label: None,
         email: None,

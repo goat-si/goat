@@ -27,11 +27,38 @@ async fn external_inventory_maps_models_and_catalog() {
         goat2_contracts::ServerProviderState::Ready
     );
     assert_eq!(result.probe.models[0].slug, "openai/x");
+    assert_eq!(
+        result.probe.auth.uses_gemini_api, None,
+        "a model without its API package"
+    );
     assert!(result.probe.models[0].capabilities.is_some());
     assert!(
         matches!(result.catalog, ProbeCatalogUpdate::Listed(ref catalog) if catalog.skills.len() == 1 && catalog.slash_commands.len() == 2)
     );
     assert_eq!(result.usage, UsageReport::Unchanged);
+}
+
+#[test]
+fn a_gemini_api_is_found_in_connected_providers_only() {
+    let provider = |id: &str, npm: &str| json!({"id":id,"models":{"m":{"id":"m","name":"M","api":{"id":"m","npm":npm,"url":""}}}});
+    let all = json!([
+        provider("openai", "@ai-sdk/openai"),
+        provider("work", "@ai-sdk/google")
+    ]);
+    for (connected, expected) in [
+        (json!(["openai"]), Some(false)),
+        (json!(["openai", "work"]), Some(true)),
+        (json!(["openai", "missing"]), None),
+        (json!(["work", "missing"]), Some(true)),
+        (json!([]), None),
+    ] {
+        assert_eq!(
+            uses_gemini_api(&json!({"all": all, "connected": connected})),
+            expected,
+            "{connected}"
+        );
+    }
+    assert_eq!(uses_gemini_api(&json!({"all": all})), None);
 }
 
 #[test]

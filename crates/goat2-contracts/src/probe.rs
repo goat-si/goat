@@ -150,6 +150,11 @@ pub struct ServerProviderAuth {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub expired: Option<bool>,
+    /// Whether an engine with several model providers can reach a Google model API. False only when
+    /// its complete provider list has none; absent when unknown or not applicable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub uses_gemini_api: Option<bool>,
 }
 
 impl ServerProviderAuth {
@@ -170,6 +175,7 @@ impl ServerProviderAuth {
             plan_tier: None,
             plan_required: None,
             expired: None,
+            uses_gemini_api: None,
         }
     }
 }

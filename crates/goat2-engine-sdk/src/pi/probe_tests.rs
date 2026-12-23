@@ -67,6 +67,23 @@ fn default_model_is_present_for_both_profiles() {
 }
 
 #[test]
+fn a_gemini_api_is_found_by_type_and_url_and_an_unlisted_type_is_unknown() {
+    let one = |model: Value| uses_gemini_api(&json!({"models": [model]}));
+    assert_eq!(
+        one(json!({"provider":"work","id":"m","api":"google-generative-ai"})),
+        Some(true)
+    );
+    assert_eq!(
+        one(
+            json!({"provider":"anthropic","id":"m","api":"anthropic-messages","baseUrl":"https://api.anthropic.com"})
+        ),
+        Some(false)
+    );
+    assert_eq!(one(json!({"provider":"p","id":"m"})), None);
+    assert_eq!(uses_gemini_api(&json!({"models": []})), None);
+}
+
+#[test]
 fn pi_model_capabilities_follow_inventory_and_active_state() {
     let models = parse_models(&json!({"models": [
             {"provider":"p", "id":"a", "reasoning":true, "thinkingLevelMap":{"low":null,"xhigh":"extra"}, "serviceTiers":[{"id":"fast","name":"Fast"}]},

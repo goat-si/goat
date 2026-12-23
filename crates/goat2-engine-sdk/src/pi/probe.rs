@@ -441,7 +441,8 @@ pub(super) async fn probe(
     let (inventory, commands) =
         inventory.map_err(|e| EngineError::Transport(super::session::call_reason(&e)))?;
     let parsed = parse_models(&inventory, &state)?;
-    let probe = inventory_probe(&program, profile, version, checked_at, parsed);
+    let mut probe = inventory_probe(&program, profile, version, checked_at, parsed);
+    probe.auth.uses_gemini_api = uses_gemini_api(&inventory);
     Ok((
         probe,
         ProbeCatalogUpdate::Listed(parse_commands(commands.as_ref())),
@@ -665,6 +666,19 @@ fn default_model(profile: PiProfile) -> ServerProviderModel {
         supports_text_generation: None,
         capabilities: Some(model_capabilities(&Value::Null, None)),
     }
+}
+
+/// Whether a listed model uses a Google API, by its API type and base URL.
+fn uses_gemini_api(inventory: &Value) -> Option<bool> {
+    let models = inventory.get("models")?.as_array()?;
+    goat2_engine_api::gemini_api::uses_gemini_api(models.iter().map(|model| {
+        let text = |key: &str| model.get(key).and_then(Value::as_str);
+        goat2_engine_api::gemini_api::ListedModel {
+            model: text("id").unwrap_or_default(),
+            api: text("api"),
+            url: text("baseUrl"),
+        }
+    }))
 }
 
 fn parse_models(inventory: &Value, state: &Value) -> Result<Vec<ServerProviderModel>, EngineError> {

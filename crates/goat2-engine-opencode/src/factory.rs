@@ -136,6 +136,7 @@ pub(crate) fn error_probe(
             plan_tier: None,
             plan_required: None,
             expired: None,
+            uses_gemini_api: None,
         },
         models: Vec::new(),
         slash_commands: None,
