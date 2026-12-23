@@ -102,6 +102,8 @@ public struct GoatBotApproval: Identifiable, Sendable, Equatable, Hashable {
     public let mayOfferSession: Bool
     /// The computer sent only the start of this request, so nobody can judge it here; its thread shows all of it.
     public let isCut: Bool
+    /// Asks for one app on the computer, which can be allowed for this conversation until it is revoked.
+    public let isAppGrant: Bool
 
     public init(
         requestID: String,
@@ -115,7 +117,8 @@ public struct GoatBotApproval: Identifiable, Sendable, Equatable, Hashable {
         canOperate: Bool = true,
         fullAccessOverride: GoatBotFullAccessOverride? = nil,
         mayOfferSession: Bool = true,
-        isCut: Bool = false
+        isCut: Bool = false,
+        isAppGrant: Bool = false
     ) {
         self.requestID = requestID
         self.threadTitle = threadTitle
@@ -129,6 +132,7 @@ public struct GoatBotApproval: Identifiable, Sendable, Equatable, Hashable {
         self.fullAccessOverride = fullAccessOverride
         self.mayOfferSession = mayOfferSession
         self.isCut = isCut
+        self.isAppGrant = isAppGrant
     }
 
     /// RN ChildThreadApprovals heading (ChildThreadApprovals.tsx:38-40); the own chat falls back to "this chat".
@@ -220,13 +224,13 @@ public func goatBotApprovalPresentation(_ approval: GoatBotApproval, locale: Loc
             BotL10n.chatSignInRequired(locale), BotL10n.chatSignIn(locale),
             "person.crop.circle", GoatBotApprovalFallbackOptions.signIn(locale)
         )
-    } else if appName == "Computer use paused" || (isComputerUseID && goatBotMatches(goatBotHumanPausePattern, combined)) {
+    } else if appName == "Computer use paused" || (isComputerUseID && !approval.isAppGrant && goatBotMatches(goatBotHumanPausePattern, combined)) {
         base = (
             BotL10n.chatComputerUsePaused(locale), BotL10n.chatComputerUseResume(locale),
             "pause", GoatBotApprovalFallbackOptions.computerUseResume(locale)
         )
     } else if appName == "Computer use permission"
-        || (isComputerUseID && goatBotMatches(goatBotPermissionTextPattern, combined)) {
+        || (isComputerUseID && !approval.isAppGrant && goatBotMatches(goatBotPermissionTextPattern, combined)) {
         base = (
             BotL10n.chatComputerUsePermission(locale),
             BotL10n.chatPermissionRequired(locale),
@@ -241,7 +245,7 @@ public func goatBotApprovalPresentation(_ approval: GoatBotApproval, locale: Loc
             BotL10n.chatComputerUseApproval(locale),
             target.isEmpty ? BotL10n.chatComputerUse(locale) : target,
             "desktopcomputer",
-            GoatBotApprovalFallbackOptions.singleCall(locale)
+            approval.isAppGrant ? GoatBotApprovalFallbackOptions.standard(locale) : GoatBotApprovalFallbackOptions.singleCall(locale)
         )
     } else {
         base = (

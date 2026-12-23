@@ -14,9 +14,13 @@ extension GoatBotFullViewModel {
         let serviceBotID = canonicalServiceBotID(for: bot)
         let startedModelSwitchSeq = currentModelSwitchSeq
         recovery.cancelWait()
+        await showSavedMessages(serviceBotID: serviceBotID, chatID: chatID, generation: captured)
+        guard captured == generation, !Task.isCancelled else { return }
         do {
             let snapshot = try await service.loadChat(botID: serviceBotID, chatID: chatID)
             guard captured == generation, !Task.isCancelled else { return }
+            claimSurface(isLoaded: true)
+            isShowingSavedMessages = false
             apply(snapshot: snapshot, startedModelSwitchSeq: startedModelSwitchSeq)
             restoreOutboxRows()
             loadPhase = .loaded
@@ -38,6 +42,17 @@ extension GoatBotFullViewModel {
             }
             recoverChat(after: error, generation: captured)
         }
+    }
+
+    /// Something to read at once. The computer's page replaces it, and a failed load leaves it on screen.
+    private func showSavedMessages(serviceBotID: String, chatID: String, generation captured: Int) async {
+        guard rows.isEmpty, loadPhase != .loaded, let saved = await service.savedChat(botID: serviceBotID, chatID: chatID),
+              captured == generation, !Task.isCancelled, rows.isEmpty, loadPhase != .loaded else { return }
+        isShowingSavedMessages = true
+        replaceRows(saved.rows)
+        activityPlacement = saved.activityPlacement
+        restoreOutboxRows()
+        loadPhase = .loaded
     }
 
     // MARK: - Sending
@@ -197,7 +212,7 @@ extension GoatBotFullViewModel {
     var followUp: ComposerFollowUpBehavior? {
         guard turnRunning, isBotOnline, !parity.live.collectsFollowUps else { return nil }
         let preference = ComposerFollowUpBehavior(rawValue: followUpPreference().rawValue) ?? .default
-        return .resolve(preference: preference, approvalOpen: !approvals.isEmpty, userInputRequestOpen: !questions.isEmpty)
+        return .resolve(preference: preference, approvalOpen: !approvals.isEmpty, userInputRequestOpen: !questions.isEmpty || !personRequests.isEmpty)
     }
 
     /// The wire word for a send (followUpModeOf, packages/goat2-client/src/followUpMode.ts).
