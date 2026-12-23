@@ -10,7 +10,7 @@ public enum SettingsAboutPreviewFixtures {
                 bundleIdentifier: GoatAppIdentity.productionCutover.bundleIdentifier,
                 penChannel: .release
             ),
-            onOpen: { _ in }, onOpenURL: { _ in true }
+            onOpen: { _ in }
         )
     }
 
@@ -20,7 +20,7 @@ public enum SettingsAboutPreviewFixtures {
             build: SettingsAboutBuildInfo(
                 version: "1.2.3", build: "45", bundleIdentifier: "si.goat.goat2.mobile.dev", penChannel: .dev
             ),
-            onOpen: { _ in }, onOpenURL: { _ in true }
+            onOpen: { _ in }
         )
     }
 }

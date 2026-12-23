@@ -51,6 +51,8 @@ targets:
       - path: Sources/AppEntry
       - path: Resources/Assets.xcassets
       - path: Resources/Localizable.xcstrings
+      - path: Resources/PrivacyInfo.xcprivacy
+        buildPhase: resources
       - path: Resources/LinkIcons
         type: folder
       - path: Resources/FileIcons
@@ -121,6 +123,8 @@ targets:
       - path: Sources/AppEntry
       - path: Resources/Assets.xcassets
       - path: Resources/Localizable.xcstrings
+      - path: Resources/PrivacyInfo.xcprivacy
+        buildPhase: resources
       - path: Resources/LinkIcons
         type: folder
       - path: Resources/FileIcons
