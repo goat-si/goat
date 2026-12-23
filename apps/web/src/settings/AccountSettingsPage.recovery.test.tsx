@@ -137,6 +137,21 @@ describe("taking another computer's place", () => {
     expect(ui.find("[data-replace-retire]")).not.toBeNull();
   });
 
+  it("lets the host look again after a warning, and does not remove on an old answer", async () => {
+    const warned = status("completed", { error: "Chat channels still connect through the replaced computer." });
+    const { host } = await show(fleetOf("new", LOCAL, OLD), {
+      "replace-device/status": () => [200, warned],
+      "replace-device/arm": () => [200, status("completed", { canRetirePrevious: true })],
+    });
+    expect(ui.find("[data-replace-retire]")).toBeNull();
+    await ui.click("[data-replace-retry]");
+    expect(host.to("replace-device/arm")).toEqual([{ preferMakeHub: true, replacingNodeId: "old", expectedPreviousHubNodeId: "old" }]);
+    host.routes["replace-device/status"] = () => [503, { error: "not_ready" }];
+    await ui.click("[data-replace-retire]");
+    expect(ui.find("[data-retire-unchecked]")).not.toBeNull();
+    expect(ui.find("[data-decommission-dialog]")).toBeNull();
+  });
+
   it("offers a retry after a failure and keeps a closed result closed", async () => {
     await show(fleetOf("old", LOCAL, OLD), { "replace-device/status": () => [200, status("failed", { error: "The Hub runs on a different computer." })] });
     expect(ui.find("[data-replace-note]")?.textContent).toContain("different computer");

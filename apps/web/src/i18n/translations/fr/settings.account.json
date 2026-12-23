@@ -141,7 +141,7 @@
   "settings.account.recovery.blockedRow": "{time} restantes · refusé {count}×",
   "settings.account.recovery.blockedTitle": "Ordinateurs bloqués",
   "settings.account.recovery.guardAnyway": "Se déconnecter quand même",
-  "settings.account.recovery.guardApprover": "Un nouvel ordinateur ne peut se connecter que si l'un des vôtres l'approuve. Si vous vous déconnectez d'abord ici, aucun ordinateur ne pourra approuver le nouveau.",
+  "settings.account.recovery.guardApprover": "Un nouvel ordinateur ne peut se connecter que si l'un des vôtres l'approuve. Si vous vous déconnectez d'abord ici, aucun des ordinateurs allumés en ce moment ne pourra approuver le nouveau.",
   "settings.account.recovery.guardHub": "Cet ordinateur est votre Hub principal et conserve vos bots et leurs discussions. Si vous vous déconnectez d'abord, le Hub ne pourra pas passer sur le nouvel ordinateur.",
   "settings.account.recovery.guardTitle": "Avant de vous déconnecter",
   "settings.account.recovery.moveHubAction": "Transférer le Hub vers cet ordinateur",

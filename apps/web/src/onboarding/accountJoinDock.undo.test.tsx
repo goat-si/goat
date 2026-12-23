@@ -64,6 +64,15 @@ describe("undoing a denial", () => {
     expect(ui.find<HTMLButtonElement>('[data-admission-action="allow"]')?.disabled).toBe(false);
   });
 
+  it("lets the computer be answered again when the block ended elsewhere", async () => {
+    const { fake } = await deny({ denied: () => [200, { denied: [DENIED] }] });
+    await tick(11_000);
+    act(() => fake.serveAccountJoinApprovals([REQUEST]));
+    await tick(50);
+    expect(ui.find<HTMLButtonElement>('[data-admission-action="allow"]')?.disabled).toBe(false);
+    expect(ui.find<HTMLButtonElement>('[data-admission-action="deny"]')?.disabled).toBe(false);
+  });
+
   it("says when it could not, and stays", async () => {
     await deny({ denied: () => [200, { denied: [DENIED] }], "denied/clear": () => [503, {}] });
     await ui.click('[data-join-undo-action="undo"]');

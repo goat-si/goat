@@ -99,6 +99,21 @@ describe("arming and withdrawing a replacement", () => {
     expect(isReplaceRunning(await refreshDeviceReplacement())).toBe(false);
   });
 
+  it("keeps an answer of the host before from the one connected since", async () => {
+    let answerArm: (() => void) | undefined;
+    const before = accountHost({ "replace-device/arm": () => new Promise((resolve) => { answerArm = () => resolve([200, status("armed")]); }) });
+    liveAccount(before, signedInAccount());
+    const armed = armDeviceReplacement({ preferMakeHub: true });
+    await tick();
+    const since = accountHost({ "replace-device/status": () => [200, status(null)] });
+    liveAccount(since, signedInAccount());
+    expect((await refreshDeviceReplacement())?.phase).toBeNull();
+    answerArm?.();
+    expect(await armed).toBe(false);
+    expect(await withdrawDeviceReplacement(), "nothing is armed on this host").toBe(true);
+    expect(since.to("replace-device/cancel")).toHaveLength(0);
+  });
+
   it("counts an older host as withdrawn and an unreachable one as not", async () => {
     const old = accountHost({});
     liveAccount(old, signedInAccount());

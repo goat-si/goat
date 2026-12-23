@@ -141,7 +141,7 @@
   "settings.account.recovery.blockedRow": "Осталось {time} · отклонён {count}×",
   "settings.account.recovery.blockedTitle": "Заблокированные компьютеры",
   "settings.account.recovery.guardAnyway": "Всё равно выйти",
-  "settings.account.recovery.guardApprover": "Новый компьютер подключится, только если его подтвердит один из ваших компьютеров. Если сначала выйти здесь, подтвердить новый будет некому.",
+  "settings.account.recovery.guardApprover": "Новый компьютер подключится, только если его подтвердит один из ваших компьютеров. Если сначала выйти здесь, среди включённых сейчас компьютеров не останется того, кто сможет подтвердить новый.",
   "settings.account.recovery.guardHub": "Этот компьютер — основной Hub, на нём хранятся ваши боты и их чаты. Если сначала выйти, перенести Hub на новый компьютер не получится.",
   "settings.account.recovery.guardTitle": "Перед выходом из аккаунта",
   "settings.account.recovery.moveHubAction": "Перенести Hub на этот компьютер",

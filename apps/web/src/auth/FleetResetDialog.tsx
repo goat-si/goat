@@ -33,7 +33,9 @@ const ERROR_KEY: Readonly<Record<FleetResetError, WebTranslationKey>> = {
   generic: "authGate.recovery.errGeneric",
 };
 /** After these the browser confirmation is spent, so the way on is a new one. */
-const NEEDS_NEW_CONFIRMATION: ReadonlySet<FleetResetError> = new Set(["usedUp", "expired", "lost", "bind"]);
+const NEEDS_NEW_CONFIRMATION: ReadonlySet<FleetResetError> = new Set(["usedUp", "expired", "lost", "bind", "start", "generic"]);
+/** Each step takes the focus with it: the button that led here is gone. */
+const focusOnMount = (node: HTMLElement | null) => node?.focus();
 
 /** rank: which of several mounted screens draws it, the highest one (the sign-in gate covers Settings). */
 export function FleetResetDialog({ rank }: { readonly rank: number }) {
@@ -46,7 +48,7 @@ export function FleetResetDialog({ rank }: { readonly rank: number }) {
 
   const waiting = reset.phase === "waiting";
   const confirming = reset.phase === "confirm";
-  const restart = reset.error !== null && NEEDS_NEW_CONFIRMATION.has(reset.error);
+  const restart = reset.busy === "start" || (reset.error !== null && NEEDS_NEW_CONFIRMATION.has(reset.error));
   const close = () => void cancelFleetReset();
   const start = () => void startFleetResetFromTap();
   const submit = (event: FormEvent<HTMLFormElement>) => {
@@ -71,7 +73,7 @@ export function FleetResetDialog({ rank }: { readonly rank: number }) {
             </button>
           ) : null}
           {confirming && restart ? (
-            <button type="button" className="goat2-modal-btn" data-variant="primary" data-fleet-reset-restart="" disabled={reset.busy !== null} onClick={start}>
+            <button type="button" className="goat2-modal-btn" data-variant="primary" data-fleet-reset-restart="" ref={focusOnMount} disabled={reset.busy !== null} onClick={start}>
               {tr(reset.error === "bind" ? "authGate.recovery.resetFinish" : "authGate.recovery.resetRestart")}
             </button>
           ) : null}
@@ -125,6 +127,7 @@ export function FleetResetDialog({ rank }: { readonly rank: number }) {
           <label htmlFor={phraseId} style={{ ...DIALOG_NOTE, display: "flex", flexDirection: "column", gap: 6 }}>
             {tr("authGate.recovery.resetPhrase", { phrase: FLEET_RESET_CONFIRM_PHRASE })}
             <input
+              ref={focusOnMount}
               id={phraseId}
               className="goat2-modal-input"
               data-fleet-reset-phrase=""
@@ -153,7 +156,7 @@ export function FleetResetDialog({ rank }: { readonly rank: number }) {
 
       {waiting ? (
         <>
-          <p role="status" data-fleet-reset-waiting="" style={DIALOG_TEXT}>{tr("authGate.recovery.resetWaiting")}</p>
+          <p role="status" ref={focusOnMount} tabIndex={-1} data-fleet-reset-waiting="" style={{ ...DIALOG_TEXT, outline: "none" }}>{tr("authGate.recovery.resetWaiting")}</p>
           <p style={DIALOG_NOTE}>{tr("authGate.recovery.resetCancelNote")}</p>
         </>
       ) : null}

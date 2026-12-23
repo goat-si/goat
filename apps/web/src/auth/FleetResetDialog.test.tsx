@@ -56,6 +56,7 @@ describe("FleetResetDialog", () => {
     const host = await atConfirm({});
     expect(opened).toEqual([PAGE]);
     expect(ui.find("[data-fleet-reset-code]")?.textContent).toBe("AB-12");
+    expect(document.activeElement).toBe(ui.find("[data-fleet-reset-phrase]"));
     const submit = () => ui.find<HTMLButtonElement>("[data-fleet-reset-submit]");
     expect(submit()?.disabled).toBe(true);
     await ui.type("[data-fleet-reset-phrase]", "reset fleet");
@@ -136,11 +137,32 @@ describe("FleetResetDialog", () => {
     [429, "fleet_reset_rate_limited", "rate", "[data-fleet-reset-submit]"],
     [502, "fleet_reset_answer_lost", "lost", "[data-fleet-reset-restart]"],
     [501, "fleet_reset_unsupported", "unsupported", 'a[href*="trygoat.ai"]'],
-    [500, "whatever", "generic", "[data-fleet-reset-submit]"],
+    [500, "whatever", "generic", "[data-fleet-reset-restart]"],
+    // What the host answers when the code ran out, and when the person declined on the page.
+    [410, "code_expired", "expired", "[data-fleet-reset-restart]"],
+    [502, "pen_request_refused", "usedUp", "[data-fleet-reset-restart]"],
   ] as const)("answers %i %s with a way on", async (code, error, shown, next) => {
     await submitted({ "fleet/reset": () => [code, { error }] });
     expect(errorShown()).toBe(shown);
     expect(ui.find(next)).not.toBeNull();
+  });
+
+  it("does not offer the spent code when a new confirmation cannot start", async () => {
+    const host = await submitted({ "fleet/reset": () => [410, { error: "code_expired" }] });
+    host.routes.login = () => [503, { error: "pen_unavailable" }];
+    await ui.click("[data-fleet-reset-restart]");
+    expect(errorShown()).toBe("start");
+    expect(ui.find("[data-fleet-reset-submit]")).toBeNull();
+    expect(ui.find<HTMLButtonElement>("[data-fleet-reset-restart]")?.disabled).toBe(false);
+  });
+
+  it("moves the focus along with the steps, and Escape works from the page too", async () => {
+    await submitted({ "fleet/reset": () => WAITING });
+    expect(document.activeElement).toBe(ui.find("[data-fleet-reset-waiting]"));
+    (document.activeElement as HTMLElement).blur();
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await tick();
+    expect(ui.find("[data-recovery-dialog]")).toBeNull();
   });
 
   it("withdraws an armed replacement first, and does not reset when that fails", async () => {

@@ -32,7 +32,7 @@ import {
   type CloudMeshJoinRefusalCode,
 } from "./cloudAccountCodec.ts";
 import { isReplaceRunning, useDeviceReplacement, withdrawDeviceReplacement } from "./deviceReplacementStore.ts";
-import { FleetResetRung, MeshJoinRecoveryLadder } from "./MeshJoinRecoveryLadder.tsx";
+import { FleetResetRung, HubChoice, MeshJoinRecoveryLadder } from "./MeshJoinRecoveryLadder.tsx";
 import { ReplaceProgressCard } from "./ReplaceProgressCard.tsx";
 import { formatRemaining, useSecond } from "./recoveryTime.ts";
 import { buildSafeMeshJoinQrUri } from "./meshJoinQrUri.ts";
@@ -147,7 +147,9 @@ function DenialCountdown({ untilMs }: { readonly untilMs: number }) {
 const STATE_STACK = { display: "flex", flexDirection: "column", gap: 20 } as const;
 
 export function AccountMeshJoinPanel(props: AccountMeshJoinPanelProps) {
+  const tr = useWebT();
   const replacement = useDeviceReplacement();
+  const moving = isReplaceRunning(replacement.status) && replacement.status?.phase !== "armed";
   // The choice to move the Hub here belongs to this join: leaving the join withdraws it first.
   const cancel = () => {
     if (replacement.busy === null && !isReplaceRunning(replacement.status)) {
@@ -160,7 +162,10 @@ export function AccountMeshJoinPanel(props: AccountMeshJoinPanelProps) {
   };
   return (
     <div data-mesh-join-surface="" className="goat2-onb-copy" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-      {isReplaceRunning(replacement.status) ? <ReplaceProgressCard fleet={null} hideArmed /> : null}
+      {moving ? <ReplaceProgressCard fleet={null} hideArmed /> : null}
+      {replacement.actionError !== null && !moving ? (
+        <div role="alert" data-mesh-join-hub-error="" style={ALERT_BOX}>{tr("authGate.recovery.hubSaveFailed")}</div>
+      ) : null}
       <MeshJoinState {...props} onCancel={cancel} />
     </div>
   );
@@ -513,6 +518,7 @@ function MeshJoinState({
           </button>
         </div>
         </div>
+        <HubChoice />
         <button
           type="button"
           className="goat2-onb-btn-quiet"
@@ -523,7 +529,7 @@ function MeshJoinState({
         >
           {tr("authGate.recovery.pendingToggle")}
         </button>
-        {showOtherWays ? <MeshJoinRecoveryLadder meshJoin={meshJoin} provider={preferredProvider} /> : null}
+        {showOtherWays ? <MeshJoinRecoveryLadder meshJoin={meshJoin} provider={preferredProvider} hubChoice={false} /> : null}
       </div>
     );
   }
@@ -539,13 +545,11 @@ function MeshJoinState({
           <StatusPill label={tr("authGate.meshJoinStatusWaiting")} tone="warn" dot />
         </div>
         <p style={{ margin: 0, fontFamily: FONT, fontSize: 12.5, lineHeight: "18px", color: MUTED }}>
-          {tr("authGate.meshJoinWaitingHint")}
+          {tr(meshJoin.listedHostCount === 0 ? "authGate.recovery.listedNone" : "authGate.meshJoinWaitingHint")}
         </p>
-        {meshJoin.listedHostCount !== undefined ? (
+        {meshJoin.listedHostCount ? (
           <p data-mesh-join-listed-hosts="" style={{ margin: 0, fontFamily: FONT, fontSize: 12, lineHeight: "18px", color: MUTED }}>
-            {meshJoin.listedHostCount > 0
-              ? tr("authGate.recovery.listed", { count: meshJoin.listedHostCount })
-              : tr("authGate.recovery.listedNone")}
+            {tr("authGate.recovery.listed", { count: meshJoin.listedHostCount })}
           </p>
         ) : null}
         {onUseLocalWhileWaiting ? (

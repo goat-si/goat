@@ -6,12 +6,12 @@ import type { AccountJoinApprovalRequest } from "@goat2/contracts-rs";
 import type { PhoneAccountAdmitRequest } from "../auth/cloudAccountApi.ts";
 import type { HostClient } from "../host/client";
 import { useOptionalHostClient } from "../host/HostProvider";
-import { getCloudAccountHttpBridge, useCloudAccountStore } from "../auth/cloudAccountClient.ts";
-import { clearDeniedJoin, fetchDeniedJoins, isRouteMissing, sameDeniedComputer } from "../auth/cloudAccountRecoveryApi.ts";
+import { useCloudAccountStore } from "../auth/cloudAccountClient.ts";
 import { useDisplacedCornerNotice } from "../auth/FleetResetDisplacedBanner.tsx";
 import { useWebT } from "../i18n/index.ts";
 import { HomeAdmissionCard } from "./HomeAdmissionCard.tsx";
-import { JoinDeniedUndoBar, type DeniedUndo } from "./JoinDeniedUndoBar.tsx";
+import { JoinDeniedUndoBar } from "./JoinDeniedUndoBar.tsx";
+import { offerJoinUndo, useJoinUndos } from "./joinUndoStore.ts";
 import {
   disabledStyle,
   dockCardStyle,
@@ -54,27 +54,6 @@ function approvalsStore(client: HostClient): ApprovalsStore {
   return store;
 }
 
-interface DeniedComputer {
-  readonly id: string;
-  readonly fingerprint: string;
-  readonly name: string;
-}
-
-/**
- * How long this computer blocks the one just denied. undefined: it cannot be taken back here (an older host or Pen does
- * not list it). null: it can, but the host did not say for how long.
- */
-async function blockedFor(computer: DeniedComputer): Promise<number | null | undefined> {
-  const { config, fetchImpl } = getCloudAccountHttpBridge();
-  if (!config) return undefined;
-  try {
-    const entry = (await fetchDeniedJoins(config, fetchImpl)).find((denied) => sameDeniedComputer(denied, computer));
-    return entry ? entry.deniedUntilMs - Date.now() : undefined;
-  } catch (err) {
-    return isRouteMissing(err) ? undefined : null;
-  }
-}
-
 export function AccountJoinDock() {
   const webT = useWebT();
   const client = useOptionalHostClient();
@@ -92,45 +71,20 @@ export function AccountJoinDock() {
   );
   const [answered, setAnswered] = useState<Readonly<Record<string, "allow" | "deny">>>({});
   const [absentIds, setAbsentIds] = useState<ReadonlySet<string>>(() => new Set());
-  const [undos, setUndos] = useState<ReadonlyArray<DeniedUndo & { readonly computer: DeniedComputer }>>([]);
+  const undos = useJoinUndos();
   // The sign-in gate shows the notice itself; the corner has it for a person who went on without signing in, or signed in.
   const displaced = useCloudAccountStore((s) => (s.skippedLocal === true || s.data?.authenticated === true ? (s.data?.fleetResetDisplaced ?? null) : null), client !== null);
   const displacedNotice = useDisplacedCornerNotice(displaced);
 
-  const setUndoState = (requestId: string, state: DeniedUndo["state"]) =>
-    setUndos((prev) => prev.map((undo) => (undo.requestId === requestId ? { ...undo, state } : undo)));
-  const closeUndo = (requestId: string) => setUndos((prev) => prev.filter((undo) => undo.requestId !== requestId));
-  const offerUndo = async (computer: DeniedComputer) => {
-    const blockedForMs = await blockedFor(computer);
-    if (blockedForMs === undefined) return;
-    setUndos((prev) => [
-      ...prev.filter((undo) => undo.requestId !== computer.id),
-      { requestId: computer.id, name: computer.name, blockedForMs, state: "offered", computer },
-    ]);
-  };
-  const undoDenial = async (computer: DeniedComputer) => {
-    const { config, fetchImpl } = getCloudAccountHttpBridge();
-    setUndoState(computer.id, "clearing");
-    try {
-      if (!config) throw new Error("Not connected to the host.");
-      await clearDeniedJoin(config, computer, fetchImpl);
-    } catch {
-      setUndoState(computer.id, "failed");
-      return;
-    }
-    // The same computer asks again under the same id, so its card must not keep the old answer.
-    setAnswered((prev) => {
-      const next = { ...prev };
-      delete next[computer.id];
-      return next;
-    });
-    setAbsentIds((prev) => {
-      const next = new Set(prev);
-      next.delete(computer.id);
-      return next;
-    });
-    setUndoState(computer.id, "undone");
-  };
+  // The same computer asks again under the same id. Once its request left the list, the old answer is over.
+  const liveIds = [...requests.map((r) => r.id), ...phoneAdmits.map((r) => r.id), ...signKeyBinds.map((b) => "bind:" + b.bindId)];
+  const [knownIds, setKnownIds] = useState<ReadonlyArray<string>>(liveIds);
+  if (liveIds.join("\0") !== knownIds.join("\0")) {
+    const stayed = (id: string) => knownIds.includes(id) && liveIds.includes(id);
+    setKnownIds(liveIds);
+    setAnswered(Object.fromEntries(Object.entries(answered).filter(([id]) => stayed(id))));
+    setAbsentIds(new Set([...absentIds].filter(stayed)));
+  }
 
   const answer = async (request: AccountJoinApprovalRequest, accept: boolean) => {
     if (client === null) return;
@@ -150,7 +104,7 @@ export function AccountJoinDock() {
         return next;
       });
     } else if (!accept) {
-      await offerUndo({ id, fingerprint: request.fingerprint, name: request.name });
+      await offerJoinUndo({ id, fingerprint: request.fingerprint, name: request.name });
     }
   };
 
@@ -171,7 +125,7 @@ export function AccountJoinDock() {
         return next;
       });
     } else if (!accept) {
-      await offerUndo({ id, fingerprint: phoneReq.fingerprint, name: phoneReq.deviceName });
+      await offerJoinUndo({ id, fingerprint: phoneReq.fingerprint, name: phoneReq.deviceName });
     }
   };
 
@@ -226,12 +180,7 @@ export function AccountJoinDock() {
     >
       {displacedNotice}
       {undos.map((undo) => (
-        <JoinDeniedUndoBar
-          key={"undo-" + undo.requestId}
-          undo={undo}
-          onUndo={() => void undoDenial(undo.computer)}
-          onClose={() => closeUndo(undo.requestId)}
-        />
+        <JoinDeniedUndoBar key={"undo-" + undo.computer.id} undo={undo} />
       ))}
       {visibleRequests.map((request) => (
         <HomeAdmissionCard

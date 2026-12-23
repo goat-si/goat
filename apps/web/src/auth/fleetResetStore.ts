@@ -119,7 +119,9 @@ export async function startFleetResetFromTap(): Promise<void> {
   const page = pageOpener();
   const { config, fetchImpl, snapshot } = getCloudAccountHttpBridge();
   const loginUrl = snapshot.data?.loginUrl;
-  emit({ ...state, busy: "start", error: null });
+  // The confirmation before this one is over, also when no new one can be started.
+  login = null;
+  emit({ ...state, busy: "start", error: null, userCode: null, pageUrl: null });
   try {
     if (!config) throw new Error("Not connected to the host.");
     const start = await startFleetResetLogin(config, provider, loginUrl, fetchImpl);
@@ -168,7 +170,14 @@ function errorOf(err: unknown): FleetResetError {
     case "assertion_stale":
     case "reset_intent_required":
     case "mesh_mismatch":
+    // Declined on the page, or a code the login service no longer takes: Pen's plain refusals.
+    case "pen_request_refused":
+    case "account_request_rejected":
+    case "already_redeemed":
+    case "code_revoked":
       return "usedUp";
+    case "code_expired":
+      return "expired";
     default:
       if (err.status === 429) return "rate";
       if (err.status === 501 || err.status === 404) return "unsupported";

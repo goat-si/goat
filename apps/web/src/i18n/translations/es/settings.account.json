@@ -141,7 +141,7 @@
   "settings.account.recovery.blockedRow": "Quedan {time} · rechazado {count}×",
   "settings.account.recovery.blockedTitle": "Ordenadores bloqueados",
   "settings.account.recovery.guardAnyway": "Cerrar sesión de todos modos",
-  "settings.account.recovery.guardApprover": "Un ordenador nuevo solo puede conectarse si uno de los tuyos lo aprueba. Si cierras sesión aquí primero, no quedará ninguno para aprobarlo.",
+  "settings.account.recovery.guardApprover": "Un ordenador nuevo solo puede conectarse si uno de los tuyos lo aprueba. Si cierras sesión aquí primero, ninguno de los que están encendidos ahora podrá aprobarlo.",
   "settings.account.recovery.guardHub": "Este ordenador es tu Hub principal y guarda tus bots y sus chats. Si cierras sesión primero, el Hub no podrá trasladarse al ordenador nuevo.",
   "settings.account.recovery.guardTitle": "Antes de cerrar sesión",
   "settings.account.recovery.moveHubAction": "Trasladar el Hub a este ordenador",

@@ -141,7 +141,7 @@
   "settings.account.recovery.blockedRow": "Faltam {time} · recusado {count}×",
   "settings.account.recovery.blockedTitle": "Computadores bloqueados",
   "settings.account.recovery.guardAnyway": "Sair mesmo assim",
-  "settings.account.recovery.guardApprover": "Um computador novo só se conecta quando um dos seus computadores aprova. Se você sair daqui primeiro, nenhum computador poderá aprovar o novo.",
+  "settings.account.recovery.guardApprover": "Um computador novo só se conecta quando um dos seus computadores aprova. Se você sair daqui primeiro, nenhum dos computadores ligados agora poderá aprovar o novo.",
   "settings.account.recovery.guardHub": "Este computador é seu Hub principal e guarda seus bots e as conversas deles. Se você sair primeiro, o Hub não poderá ir para o computador novo.",
   "settings.account.recovery.guardTitle": "Antes de sair",
   "settings.account.recovery.moveHubAction": "Mover o Hub para este computador",

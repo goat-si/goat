@@ -29,9 +29,6 @@ function InviteRung() {
   const [error, setError] = useState<string | null>(null);
   if (client === null || !canInvite) return null;
 
-  // The box shows what the host holds, so a request that ran out unticks it; while one is sent, what was asked for.
-  const makeHub = replacement.busy === null ? isReplaceRunning(replacement.status) : replacement.busy === "arm";
-  const ranOut = replacement.status?.phase === "failed" ? replacement.status.error : null;
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (phase === "joining" || replacement.busy !== null) return;
@@ -94,25 +91,36 @@ function InviteRung() {
       {botCount > 0 ? (
         <p data-mesh-join-bots-warning="" style={HINT}>{tr("authGate.recovery.botsWarning", { count: botCount })}</p>
       ) : null}
-      {replacement.supported === true ? (
-        <label style={{ display: "flex", alignItems: "flex-start", gap: 8, cursor: "pointer" }}>
-          <input
-            type="checkbox"
-            data-mesh-join-make-hub=""
-            checked={makeHub}
-            disabled={replacement.busy !== null || phase === "joining"}
-            onChange={(event) => void (event.target.checked ? armDeviceReplacement({ preferMakeHub: true }) : cancelDeviceReplacement())}
-            style={{ margin: "2px 0 0", accentColor: INK }}
-          />
-          <span style={{ ...GROUP, gap: 2 }}>
-            <span style={{ ...HINT, color: INK, fontWeight: 500 }}>{tr("authGate.recovery.makeHub")}</span>
-            <span style={HINT}>{tr("authGate.recovery.makeHubHint")}</span>
-          </span>
-        </label>
-      ) : null}
-      {replacement.actionError !== null ? <div role="alert" style={ALERT_BOX}>{tr("authGate.recovery.hubSaveFailed")}</div> : null}
-      {ranOut !== null ? <p role="status" style={HINT}><HostErrorText message={ranOut} /></p> : null}
     </form>
+  );
+}
+
+/** Moving the Hub here once this computer is connected, whichever way it connects. */
+export function HubChoice() {
+  const tr = useWebT();
+  const replacement = useDeviceReplacement();
+  if (replacement.supported !== true) return null;
+  // The box shows what the host holds, so a request that ran out unticks it; while one is sent, what was asked for.
+  const makeHub = replacement.busy === null ? isReplaceRunning(replacement.status) : replacement.busy === "arm";
+  const ranOut = replacement.status?.phase === "failed" ? replacement.status.error : null;
+  return (
+    <div style={GROUP}>
+      <label style={{ display: "flex", alignItems: "flex-start", gap: 8, cursor: "pointer" }}>
+        <input
+          type="checkbox"
+          data-mesh-join-make-hub=""
+          checked={makeHub}
+          disabled={replacement.busy !== null}
+          onChange={(event) => void (event.target.checked ? armDeviceReplacement({ preferMakeHub: true }) : cancelDeviceReplacement())}
+          style={{ margin: "2px 0 0", accentColor: INK }}
+        />
+        <span style={{ ...GROUP, gap: 2 }}>
+          <span style={{ ...HINT, color: INK, fontWeight: 500 }}>{tr("authGate.recovery.makeHub")}</span>
+          <span style={HINT}>{tr("authGate.recovery.makeHubHint")}</span>
+        </span>
+      </label>
+      {ranOut !== null ? <p role="status" style={HINT}><HostErrorText message={ranOut} /></p> : null}
+    </div>
   );
 }
 
@@ -154,7 +162,7 @@ export function FleetResetRung({ meshJoin, provider, title }: FleetResetRungProp
   return (
     <div data-mesh-join-reset-rung="support" style={GROUP}>
       <h3 style={HEADING}>{title ?? tr("authGate.recovery.resetHeading")}</h3>
-      <p style={HINT}>{tr("authGate.recovery.supportHint")}</p>
+      {fleetId !== null ? <p style={HINT}>{tr("authGate.recovery.supportHint")}</p> : null}
       {fleetId !== null ? (
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
           <span style={{ ...HINT, minWidth: 0 }}>
@@ -187,10 +195,14 @@ export function FleetResetRung({ meshJoin, provider, title }: FleetResetRungProp
   );
 }
 
-export function MeshJoinRecoveryLadder({ meshJoin, provider }: Omit<FleetResetRungProps, "title">) {
+/** hubChoice false: the screen around it already shows that choice. */
+export function MeshJoinRecoveryLadder({ meshJoin, provider, hubChoice = true }: Omit<FleetResetRungProps, "title"> & { readonly hubChoice?: boolean }) {
   return (
     <div data-mesh-join-ladder="" style={{ display: "flex", flexDirection: "column", gap: 20 }}>
-      <InviteRung />
+      <div style={{ ...GROUP, gap: 10 }}>
+        <InviteRung />
+        {hubChoice ? <HubChoice /> : null}
+      </div>
       <FleetResetRung meshJoin={meshJoin} provider={provider} />
     </div>
   );

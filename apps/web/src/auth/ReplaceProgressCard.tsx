@@ -63,6 +63,8 @@ export function ReplaceProgressCard({ fleet, onRetire, hideArmed = false }: Repl
   const canRetire = phase === "completed" && status.canRetirePrevious && old !== null && oldMachine !== undefined && onRetire !== undefined;
   // Asked for before joining, the request could not name the old computer; naming it now lets the host check it.
   const mustName = phase === "completed" && old === null && status.error === null && others.length > 0 && onRetire !== undefined;
+  // A warning asks the person to put something right on that computer; the host looks again only when asked again.
+  const canCheckAgain = phase === "completed" && status.error !== null && old !== null && oldMachine !== undefined;
   const chosen = picked || (others.length === 1 ? (others[0]?.status.machine.nodeId ?? "") : "");
 
   return (
@@ -162,7 +164,7 @@ export function ReplaceProgressCard({ fleet, onRetire, hideArmed = false }: Repl
             {tr("authGate.recovery.repWhichAction")}
           </button>
         ) : null}
-        {phase === "failed" ? (
+        {phase === "failed" || canCheckAgain ? (
           <button
             type="button"
             className="goat2-modal-btn"
@@ -172,7 +174,7 @@ export function ReplaceProgressCard({ fleet, onRetire, hideArmed = false }: Repl
               void armDeviceReplacement({ preferMakeHub: true, ...(old !== null ? { replacingNodeId: old, expectedPreviousHubNodeId: old } : {}) })
             }
           >
-            {tr("authGate.recovery.repRetry")}
+            {tr(canCheckAgain ? "authGate.recovery.repWhichAction" : "authGate.recovery.repRetry")}
           </button>
         ) : null}
         {canRetire && old !== null ? (

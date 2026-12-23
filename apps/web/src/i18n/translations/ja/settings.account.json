@@ -141,7 +141,7 @@
   "settings.account.recovery.blockedRow": "残り{time} · 拒否{count}回",
   "settings.account.recovery.blockedTitle": "ブロックしたコンピューター",
   "settings.account.recovery.guardAnyway": "それでもサインアウト",
-  "settings.account.recovery.guardApprover": "新しいコンピューターは、お使いのコンピューターのいずれかが承認すると接続できます。先にサインアウトすると、承認できるコンピューターがなくなります。",
+  "settings.account.recovery.guardApprover": "新しいコンピューターは、お使いのコンピューターのいずれかが承認すると接続できます。先にここでサインアウトすると、現在起動中のコンピューターの中に承認できるものがなくなります。",
   "settings.account.recovery.guardHub": "このコンピューターは、ボットと会話を保管するメインHubです。先にサインアウトすると、Hubを新しいコンピューターに移せません。",
   "settings.account.recovery.guardTitle": "サインアウトする前に",
   "settings.account.recovery.moveHubAction": "Hubをこのコンピューターに移す",

@@ -3,6 +3,7 @@
 // other, because on the host a cancel can overtake an arm that is still waiting and leave the request armed.
 import { useSyncExternalStore } from "react";
 import { AccountHttpError } from "./cloudAccountApi.ts";
+import { subscribeDesktopHostEndpoint } from "../host/desktopHostEndpoint.ts";
 import { getCloudAccountHttpBridge } from "./cloudAccountClient.ts";
 import {
   armReplaceDevice,
@@ -40,6 +41,7 @@ let actions = 0;
 let reads = 0;
 let queue: Promise<unknown> = Promise.resolve();
 let hostKey: string | null = null;
+let stopEndpointWatch: (() => void) | null = null;
 
 function emit(next: DeviceReplacementSnapshot): void {
   state = next;
@@ -116,43 +118,56 @@ function schedule(): void {
   }, delay);
 }
 
+/** Reads the status now. null: this read brought no answer that counts. */
 export async function refreshDeviceReplacement(): Promise<ReplaceStatus | null> {
   const { config, fetchImpl } = currentHost();
-  if (!config) return state.status;
+  if (!config) return null;
   const [read, action] = [++reads, actions];
   try {
     const status = await fetchReplaceStatus(config, fetchImpl);
-    if (read !== reads || action !== actions) return state.status;
+    if (read !== reads || action !== actions) return null;
     failedReads = 0;
     emit({ ...state, supported: true, status });
+    schedule();
+    return status;
   } catch (err) {
-    if (read !== reads || action !== actions) return state.status;
+    if (read !== reads || action !== actions) return null;
     if (isRouteMissing(err)) emit({ ...state, supported: false, status: null });
     // Only a host that is still starting is worth asking again.
     else if (err instanceof AccountHttpError && err.status < 500) failedReads = MAX_FAILED_READS;
     else failedReads += 1;
   }
   schedule();
-  return state.status;
+  return null;
 }
 
 function act(kind: "arm" | "cancel", send: () => Promise<ReplaceStatus>): Promise<boolean> {
   currentHost();
+  const host = hostKey;
+  // An answer of the host that was asked says nothing about another one connected since.
+  const sameHost = () => {
+    currentHost();
+    return hostKey === host;
+  };
   actions += 1;
   emit({ ...state, busy: kind, actionError: null });
   const run = queue.then(async () => {
+    if (!sameHost()) return false;
     try {
       const status = await send();
+      if (!sameHost()) return false;
       failedReads = 0;
       emit({ ...state, supported: true, status });
       return true;
     } catch (err) {
+      if (!sameHost()) return false;
       if (isRouteMissing(err)) emit({ ...state, supported: false, status: null });
       else emit({ ...state, actionError: err instanceof Error ? err.message : String(err) });
       return false;
     }
   });
   const mine = run.finally(() => {
+    if (!sameHost()) return;
     actions += 1;
     if (queue === mine) {
       emit({ ...state, busy: null });
@@ -205,11 +220,15 @@ function subscribe(listener: () => void): () => void {
   if (listeners.size === 1) {
     failedReads = 0;
     state = { ...state, dismissedKey: storedDismissal() };
+    stopEndpointWatch = subscribeDesktopHostEndpoint(() => void refreshDeviceReplacement());
     void refreshDeviceReplacement();
   }
   return () => {
     listeners.delete(listener);
-    if (listeners.size === 0) schedule();
+    if (listeners.size > 0) return;
+    stopEndpointWatch?.();
+    stopEndpointWatch = null;
+    schedule();
   };
 }
 

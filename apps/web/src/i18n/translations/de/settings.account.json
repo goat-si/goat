@@ -141,7 +141,7 @@
   "settings.account.recovery.blockedRow": "Noch {time} · {count}× abgelehnt",
   "settings.account.recovery.blockedTitle": "Blockierte Computer",
   "settings.account.recovery.guardAnyway": "Trotzdem abmelden",
-  "settings.account.recovery.guardApprover": "Ein neuer Computer kann sich nur verbinden, wenn einer deiner Computer ihn freigibt. Wenn du dich hier zuerst abmeldest, kann kein Computer den neuen freigeben.",
+  "settings.account.recovery.guardApprover": "Ein neuer Computer kann sich nur verbinden, wenn einer deiner Computer ihn freigibt. Wenn du dich hier zuerst abmeldest, kann keiner der gerade eingeschalteten Computer den neuen freigeben.",
   "settings.account.recovery.guardHub": "Dieser Computer ist dein Haupt-Hub mit deinen Bots und ihren Chats. Wenn du dich zuerst abmeldest, kann der Hub nicht auf deinen neuen Computer umziehen.",
   "settings.account.recovery.guardTitle": "Bevor du dich abmeldest",
   "settings.account.recovery.moveHubAction": "Hub auf diesen Computer verschieben",

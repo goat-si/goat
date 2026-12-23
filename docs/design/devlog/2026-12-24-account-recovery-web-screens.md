@@ -30,8 +30,15 @@ Independent plan audit before any product code: 0 P0, 8 P1, 9 P2. All P1 were ac
 5. A computer that has not joined yet cannot name the one it replaces. The finished card asks for it and arms again with that
    id, so the host still decides whether it may be removed.
 6. Removing the old computer opens the existing decommission dialog for exactly that id. The typed device id stays.
-7. Undo after a denial shows only when the host lists the denial. It lasts ten seconds and waits while it is held.
+7. Undo after a denial shows when the host lists the denial, and without a time when the host did not answer. A host that
+   refuses or lacks the route gets none. It lasts ten seconds and waits while it is held.
 8. An older host answers 404 or leaves fields out. Each part then hides, and support with the fleet ID remains.
+
+## Review
+
+Round 1 (independent, on `eac7ec0e4f`): 0 P0, 3 P1, 8 P2. The P1 were dead ends: an expired or declined browser confirmation
+offered only the spent code, a computer unblocked in Settings came back with a card nobody could answer, and a replacement
+that ended with a warning could not be checked again. All three and the P2 are fixed, each P1 with a test.
 
 ## Active Branches/SHAs
 

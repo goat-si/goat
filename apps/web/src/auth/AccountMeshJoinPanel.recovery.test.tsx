@@ -158,11 +158,30 @@ describe("AccountMeshJoinPanel without another computer", () => {
     expect(onCancel).toHaveBeenCalledOnce();
   });
 
-  it("keeps the other ways one step away while an approval is pending", async () => {
-    await show(meshJoin({ state: "pending_approval", requestId: "8D65 E213" }));
+  it("stays and says so when the choice cannot be withdrawn", async () => {
+    const { onCancel } = await show(meshJoin({ state: "joining" }), {
+      "replace-device/status": () => [200, status("armed")],
+      "replace-device/cancel": () => [500, { error: "not_saved" }],
+    });
+    await ui.click("[data-mesh-join-cancel]");
+    expect(onCancel).not.toHaveBeenCalled();
+    expect(ui.find("[data-mesh-join-hub-error]")).not.toBeNull();
+  });
+
+  it("does not point to another computer when the account has none", async () => {
+    await show(meshJoin({ listedHostCount: 0, targetMeshId: null }));
+    expect(ui.text()).toContain("lists no other computer");
+    expect(ui.text()).not.toContain("Open GOAT on your other computer");
+    expect(ui.text()).not.toContain("include this fleet ID");
+  });
+
+  it("keeps the other ways one step away while an approval is pending, the Hub choice in view", async () => {
+    await show(meshJoin({ state: "pending_approval", requestId: "8D65 E213" }), { "replace-device/status": () => [200, status(null)] });
+    expect(ui.container.querySelectorAll("[data-mesh-join-make-hub]")).toHaveLength(1);
     expect(ui.find("[data-mesh-join-ladder]")).toBeNull();
     await ui.click("[data-mesh-join-other-ways]");
     expect(ui.find("[data-mesh-join-ladder]")).not.toBeNull();
+    expect(ui.container.querySelectorAll("[data-mesh-join-make-hub]")).toHaveLength(1);
   });
 
   it("gives every clearable conflict a way to try again, and the reset where it exists", async () => {

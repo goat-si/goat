@@ -23,6 +23,7 @@ export function AccountRecoverySection({ fleet, fleetLive, localNodeId, onReplac
   const webT = useWebT();
   const replacement = useDeviceReplacement();
   const [retiring, setRetiring] = useState<string | null>(null);
+  const [retireUnchecked, setRetireUnchecked] = useState(false);
   const hubId = fleet?.home?.nodeId;
   const hub = fleet?.machines.find((m) => m.status.machine.nodeId === hubId);
   const running = isReplaceRunning(replacement.status);
@@ -36,12 +37,17 @@ export function AccountRecoverySection({ fleet, fleetLive, localNodeId, onReplac
   };
   // The host decides afresh on every read whether that computer may go.
   const retire = async (nodeId: string) => {
+    setRetireUnchecked(false);
     const latest = await refreshDeviceReplacement();
+    if (latest === null) setRetireUnchecked(true);
     if (latest?.canRetirePrevious === true && latest.replacingNodeId === nodeId) setRetiring(nodeId);
   };
   return (
     <>
       <ReplaceProgressCard fleet={fleet} onRetire={(nodeId) => void retire(nodeId)} />
+      {retireUnchecked ? (
+        <p role="alert" data-retire-unchecked="" style={{ ...text(12, "var(--signal-danger, var(--goat2-danger))"), margin: 0 }}>{webT("hostError.noAnswer")}</p>
+      ) : null}
       {running ? null : <section aria-label={webT("authGate.recovery.repTitle")} data-account-replace-row="" style={{ ...CARD_STYLE, flexDirection: "row", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap" }}>
         <div style={{ display: "flex", flexDirection: "column", gap: 2, flex: "1 1 240px", minWidth: 0 }}>
           <span style={text(13, INK, 600)}>{webT("authGate.recovery.repTitle")}</span>

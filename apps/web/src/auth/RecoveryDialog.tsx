@@ -6,7 +6,27 @@ import { attachModalFocusTrap } from "../settings/memory/memoryPageHelpers.ts";
 import { XIcon } from "../solarEntry.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 
-const keepFocusInside = (node: HTMLDivElement | null) => (node ? attachModalFocusTrap(node) : undefined);
+const CLOSE = "data-recovery-close";
+
+/** The trap hears keys only from inside. A focused control that goes away drops the focus to the page, so those too. */
+function keepFocusInside(node: HTMLDivElement | null) {
+  if (!node) return undefined;
+  const release = attachModalFocusTrap(node);
+  const onPageKey = (event: globalThis.KeyboardEvent) => {
+    if (document.activeElement !== null && document.activeElement !== document.body) return;
+    if (event.key === "Tab") {
+      event.preventDefault();
+      node.focus();
+    } else if (event.key === "Escape") {
+      node.querySelector<HTMLButtonElement>("[" + CLOSE + "]")?.click();
+    }
+  };
+  document.addEventListener("keydown", onPageKey);
+  return () => {
+    document.removeEventListener("keydown", onPageKey);
+    release();
+  };
+}
 
 export interface RecoveryDialogProps {
   readonly name: string;
@@ -43,6 +63,7 @@ export function RecoveryDialog({ name, title, busy = false, onClose, children, f
           <button
             type="button"
             className="goat2-modal-close"
+            {...{ [CLOSE]: "" }}
             aria-label={tr("authGate.recovery.repDismiss")}
             disabled={busy}
             onClick={onClose}
