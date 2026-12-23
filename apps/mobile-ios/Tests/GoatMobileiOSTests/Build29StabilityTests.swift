@@ -72,31 +72,61 @@ final class Build29StabilityTests: XCTestCase {
         }
     }
 
-    func testAReplyThatIsBeingWrittenNeverStandsInTheLazyStack() {
-        XCTAssertEqual(ThreadFeedEagerRows.start(in: [], current: nil), 0)
-        XCTAssertEqual(ThreadFeedEagerRows.start(in: rows(1...3), current: nil), 0)
-        XCTAssertEqual(ThreadFeedEagerRows.start(in: rows(1...100), current: nil), 96, "a feed that was just opened")
-        XCTAssertEqual(ThreadFeedEagerRows.start(in: rows(1...100, streaming: 100), current: nil), 96)
-        XCTAssertEqual(ThreadFeedEagerRows.start(in: rows(1...100, streaming: 61), current: nil), 60, "many messages wait below it")
-        XCTAssertEqual(ThreadFeedEagerRows.start(in: rows(1...100, streaming: 61), current: "r40"), 60)
+    private func start(_ rows: [ThreadFeedRow], after before: [ThreadFeedRow]? = nil, mayLeave: (String) -> Bool = { _ in true }) -> Int {
+        var eager = ThreadFeedEagerRows()
+        if let before { _ = eager.start(in: before) { _ in false } }
+        return eager.start(in: rows, mayLeave: mayLeave)
     }
 
-    func testRowsAreHandedToTheLazyStackLongAfterTheyLeftTheScreen() {
-        XCTAssertEqual(ThreadFeedEagerRows.start(in: rows(1...101), current: "r97"), 96, "a new row moves none of the others")
-        XCTAssertEqual(ThreadFeedEagerRows.start(in: rows(1...120), current: "r97"), 96, "24 rows")
-        XCTAssertEqual(ThreadFeedEagerRows.start(in: rows(1...121), current: "r97"), 109, "12 of 25 rows stay")
-        XCTAssertEqual(ThreadFeedEagerRows.start(in: rows(-50...100), current: "r97"), 147, "an older page came above")
-        XCTAssertEqual(ThreadFeedEagerRows.start(in: rows(1...100), current: "folded"), 96)
-        XCTAssertEqual(ThreadFeedEagerRows.start(in: rows(1...98), current: "r97"), 94, "the rows after it are gone")
-        // Row by row from an open feed: the start moves once for every 13 rows.
-        let tracker = ThreadFeedScrollTracker()
-        var starts: [Int] = []
-        for count in 100...200 {
-            let parts = tracker.split(rows(1...count))
-            XCTAssertEqual((parts.lazy + parts.eager).map(\.id), rows(1...count).map(\.id))
-            if starts.last != parts.lazy.count { starts.append(parts.lazy.count) }
-        }
-        XCTAssertEqual(starts, [96, 109, 122, 135, 148, 161, 174, 187])
+    func testAReplyThatIsBeingWrittenNeverStandsInTheLazyStack() {
+        XCTAssertEqual(start([]), 0)
+        XCTAssertEqual(start(rows(1...3)), 0)
+        XCTAssertEqual(start(rows(1...100)), 96, "a feed that was just opened")
+        XCTAssertEqual(start(rows(1...100, streaming: 100)), 96)
+        XCTAssertEqual(start(rows(1...100, streaming: 61)), 60, "many messages wait below it")
+        XCTAssertEqual(start(rows(1...130, streaming: 100), after: rows(1...100)), 99, "the ones above it may go")
+    }
+
+    func testRowsAreHandedToTheLazyStackOnlyWhileNobodyLooks() {
+        let open = rows(1...100)
+        XCTAssertEqual(start(rows(1...101), after: open), 96, "a new row moves none of the others")
+        XCTAssertEqual(start(rows(1...120), after: open), 96, "24 rows")
+        XCTAssertEqual(start(rows(1...121), after: open), 109, "12 of 25 rows stay")
+        XCTAssertEqual(start(rows(1...180), after: open) { _ in false }, 96, "the reader is somewhere else")
+        XCTAssertEqual(start(rows(1...121), after: open) { $0 != "r104" }, 96, "one of them is on screen")
+        XCTAssertEqual(start(rows(-50...100), after: open), 147, "an older page came above")
+    }
+
+    /// A fold takes rows away or gives them another ID. The rows that are left stay where they are.
+    func testRowsThatAreLeftStayBelowTheLazyStack() {
+        let open = rows(1...100)
+        func without(_ gone: ClosedRange<Int>) -> [ThreadFeedRow] { rows(1...110).filter { row in !gone.contains { row.id == "r\($0)" } } }
+        XCTAssertEqual(start(without(97...98), after: open), 96, "r99 is the first one now")
+        XCTAssertEqual(start(without(90...97), after: open), 89, "neither the first one nor the one above it is left")
+        XCTAssertEqual(start(rows(1...98), after: open), 94, "always the last four")
+        XCTAssertEqual(start(rows(201...300), after: open), 96, "another feed")
+    }
+
+    // MARK: Web visuals in mounted rows
+
+    /// Rows below the lazy stack are mounted wherever they are, and their visuals ask for a place there.
+    func testAVisualBelowTheScreenNeverPausesOneThatIsSeen() {
+        let pool = LiveHtmlWebViewPoolCoordinator(visibilityRestoreDebounce: .zero)
+        let one = UUID(), other = UUID(), third = UUID()
+        pool.acquire(slotID: "seen", holder: one)
+        pool.reportVisibility(slotID: "seen", holder: one, isVisible: true)
+        pool.acquire(slotID: "below 1", holder: other)
+        pool.acquire(slotID: "below 2", holder: third)
+        XCTAssertEqual(pool.activeSlotIDs, ["seen", "below 2"])
+        pool.transition(to: .background)
+        pool.transition(to: .memoryWarning)
+        pool.beginForegroundRestore()
+        XCTAssertTrue(pool.isActive(slotID: "seen"), "the first one back")
+        // Out of sight it gives way again.
+        pool.reportVisibility(slotID: "seen", holder: one, isVisible: false)
+        pool.acquire(slotID: "below 1", holder: other)
+        pool.acquire(slotID: "below 2", holder: third)
+        XCTAssertEqual(pool.activeSlotIDs, ["below 1", "below 2"])
     }
 
     // MARK: Scheduled task title

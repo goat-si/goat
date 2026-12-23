@@ -6,20 +6,42 @@ import Foundation
 /// so each piece of it changed the assumed height of all rows above, the end of the feed moved by thousands of points, and the
 /// stack had no row where the reader was: a blank feed. The reply and the rows around it therefore stand below the stack, where
 /// their real height counts and no estimate depends on them.
-enum ThreadFeedEagerRows {
+struct ThreadFeedEagerRows {
     /// The last rows of a feed that was just opened.
     static let atLeast = 4
-    /// More than this are handed to the lazy stack, all at once and down to `kept`, so that they are long off the screen.
+    /// With more than this, the rows down to `kept` are handed to the lazy stack, all at once. Only while nobody looks at them:
+    /// a row that changes stacks is made anew, and its height counts as an estimate until it is laid out.
     static let atMost = 24
     static let kept = 12
 
-    /// The index of the first such row. `current` is the row it was, which stays the first while it can.
-    static func start(in rows: [ThreadFeedRow], current: String?) -> Int {
+    private var ids: [String] = []
+    private var lastLazyID: String?
+
+    /// The index of the first such row. `mayLeave` tells whether a row can be handed over now.
+    mutating func start(in rows: [ThreadFeedRow], mayLeave: (String) -> Bool) -> Int {
+        let start = nextStart(in: rows, mayLeave: mayLeave)
+        ids = rows[start...].map(\.id)
+        lastLazyID = start > 0 ? rows[start - 1].id : nil
+        return start
+    }
+
+    private func nextStart(in rows: [ThreadFeedRow], mayLeave: (String) -> Bool) -> Int {
         // A reply that is being written is never handed over, however many messages wait below it.
         let reply = rows.lastIndex(where: \.isStreamingReply) ?? rows.count
-        let opened = min(reply, max(0, rows.count - atLeast))
-        guard let current, let index = rows.lastIndex(where: { $0.id == current }), index <= opened else { return opened }
-        return rows.count - index <= atMost ? index : min(reply, max(0, rows.count - kept))
+        let opened = min(reply, max(0, rows.count - Self.atLeast))
+        guard let known = knownStart(in: rows) else { return opened }
+        let start = min(known, opened), limit = min(reply, max(0, rows.count - Self.kept))
+        guard rows.count - start > Self.atMost, limit > start, rows[start..<limit].allSatisfy({ mayLeave($0.id) }) else { return start }
+        return limit
+    }
+
+    /// Where these rows start now. A fold or a new ID can take the first one away; then the rows next to it tell.
+    private func knownStart(in rows: [ThreadFeedRow]) -> Int? {
+        guard let first = ids.first else { return nil }
+        if let index = rows.lastIndex(where: { $0.id == first }) { return index }
+        if let lastLazyID, let index = rows.lastIndex(where: { $0.id == lastLazyID }) { return index + 1 }
+        let left = Set(ids)
+        return rows.firstIndex { left.contains($0.id) }
     }
 }
 
@@ -33,8 +55,9 @@ extension ThreadFeedRow {
 extension ThreadFeedScrollTracker {
     /// The rows in the lazy stack and the ones below it.
     func split(_ rows: [ThreadFeedRow]) -> (lazy: ArraySlice<ThreadFeedRow>, eager: ArraySlice<ThreadFeedRow>) {
-        let start = ThreadFeedEagerRows.start(in: rows, current: firstEagerRowID)
-        firstEagerRowID = start < rows.count ? rows[start].id : nil
+        let start = eagerRows.start(in: rows) { [self] rowID in
+            endFollow.isFollowing && !userScrolling && !foldSettling && blankRescue == nil && places.isFarAbove(rowID)
+        }
         return (rows[..<start], rows[start...])
     }
 }
