@@ -57,6 +57,9 @@ struct Device {
     /// value lost a race with that release and must be undone.
     keep_awake_epoch: u64,
     stop_media_confirmed: bool,
+    /// Failed tunnel closes in a row, and when the next one may run.
+    close_failures: u8,
+    close_retry_after: Option<Instant>,
     session_generation: u64,
     paused: bool,
 }
@@ -75,9 +78,16 @@ impl Device {
             keep_awake_in_flight: false,
             keep_awake_epoch: 0,
             stop_media_confirmed: false,
+            close_failures: 0,
+            close_retry_after: None,
             session_generation: 0,
             paused: false,
         }
+    }
+}
+impl Device {
+    fn close_due(&self, now: Instant) -> bool {
+        self.close_retry_after.is_none_or(|at| now >= at)
     }
 }
 type Devices = Arc<Mutex<HashMap<String, Device>>>;
@@ -90,6 +100,10 @@ const KEEP_AWAKE_REVALIDATE_AFTER: Duration = Duration::from_secs(15);
 /// Bound on one keep-awake start; the daemon answers in milliseconds when healthy, and a start
 /// that does not answer must not hold anything that screenshots or control wait on.
 const KEEP_AWAKE_CALL_TIMEOUT: Duration = Duration::from_secs(5);
+/// A tunnel close needs the service to itself, so a failing one is tried at most this often. After
+/// the last try the device counts as closed, and stopping the idle daemon drops what it still holds.
+const TUNNEL_CLOSE_ATTEMPTS: u8 = 3;
+const TUNNEL_CLOSE_RETRY_BACKOFF: Duration = Duration::from_secs(30);
 pub struct ViewerGuard {
     devices: Devices,
     udid: String,
@@ -135,6 +149,8 @@ impl IdleReclaimer {
         let d = all.entry(udid.into()).or_insert_with(|| Device::new(now));
         d.last_activity = now;
         d.state = DeviceIdleState::ActiveStreaming;
+        d.close_failures = 0;
+        d.close_retry_after = None;
         d.session_generation = d.session_generation.wrapping_add(1);
     }
     pub fn acquire_viewer_at(&self, udid: &str, now: Instant) -> ViewerGuard {
@@ -143,6 +159,8 @@ impl IdleReclaimer {
         d.active_viewers += 1;
         d.last_activity = now;
         d.state = DeviceIdleState::ActiveStreaming;
+        d.close_failures = 0;
+        d.close_retry_after = None;
         d.session_generation = d.session_generation.wrapping_add(1);
         ViewerGuard {
             devices: self.devices.clone(),
@@ -258,7 +276,9 @@ impl IdleReclaimer {
                         DeviceIdleState::ActiveStreaming => {
                             d.paused || idle_for >= self.config.idle_sleep_after
                         }
-                        DeviceIdleState::IdleSleeping => idle_for >= self.config.tunnel_close_after,
+                        DeviceIdleState::IdleSleeping => {
+                            idle_for >= self.config.tunnel_close_after && d.close_due(now)
+                        }
                         DeviceIdleState::TunnelClosed => false,
                     }
             })
@@ -377,6 +397,7 @@ impl IdleReclaimer {
                         && (d.paused || !protected.contains(id.as_str()))
                         && now.saturating_duration_since(d.last_activity)
                             >= self.config.tunnel_close_after
+                        && d.close_due(now)
                 })
                 .map(|(id, d)| (id.clone(), d.session_generation))
                 .collect()
@@ -418,14 +439,28 @@ impl IdleReclaimer {
                     continue;
                 }
             }
-            if backend.close_tunnel(&id).await.is_ok() {
-                let mut all = self.devices.lock().unwrap_or_else(PoisonError::into_inner);
-                if let Some(d) = all.get_mut(&id)
-                    && d.session_generation == generation
-                {
-                    d.state = DeviceIdleState::TunnelClosed;
-                    report.closed_tunnels.push(id);
+            let closed = backend.close_tunnel(&id).await;
+            let mut all = self.devices.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(d) = all.get_mut(&id)
+                && d.session_generation == generation
+            {
+                if let Err(err) = closed {
+                    d.close_failures = d.close_failures.saturating_add(1);
+                    tracing::warn!(
+                        code = err.code(),
+                        attempt = d.close_failures,
+                        "closing an idle physical iOS device failed"
+                    );
+                    if d.close_failures < TUNNEL_CLOSE_ATTEMPTS {
+                        let wait = TUNNEL_CLOSE_RETRY_BACKOFF * u32::from(d.close_failures);
+                        d.close_retry_after = Some(now + wait);
+                        continue;
+                    }
                 }
+                d.close_failures = 0;
+                d.close_retry_after = None;
+                d.state = DeviceIdleState::TunnelClosed;
+                report.closed_tunnels.push(id);
             }
         }
         let all_closed = {
