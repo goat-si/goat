@@ -1,0 +1,20 @@
+[package]
+name = "goat2-bot-face"
+version = "0.0.0"
+description = "GOAT 2 3D bot face: turns a bot's state and the person's touch into face outlines for the iOS and Android apps."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+# Plain calculation. serde reads the shared rig (packages/bot-face/rig/face-rig.json) once per process.
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true
+
+# Layer 0: depends on no GOAT crate (docs/structure/41_host_crates.md, scripts/check-layers.py).
+[package.metadata.goat2]
+layer = 0
