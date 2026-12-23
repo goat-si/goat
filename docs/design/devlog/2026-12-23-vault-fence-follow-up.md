@@ -10,6 +10,26 @@ reading code, unless it says otherwise.
 
 Ticked items are done in SV-6A. See [its entry](2026-12-24-vault-fence-live-sv6a.md). The rest is SV-6B.
 
+## SV-6B, decisions and corrections (2026-12-24)
+
+Decided by the coordinator:
+
+- The fence is a setting that only a person can change, off by default. While it is off, nothing changes and saved secrets ask a person.
+- While it is on, everything GOAT itself starts from files an agent can write runs behind the fence. Shell startup files, LaunchAgents and systemd user units are read-only for fenced agents. What a person starts outside GOAT is a limit.
+
+Found by reading the code at `d3b10e6e8c`, in addition to the table in section 2:
+
+- Row 19 is not a route. Only tests use the stdio pool. The provider's program starts external MCP servers, so they inherit its fence.
+- Row 17: a project's check runs after every completed run, without a tool call, on files the agent wrote.
+- `thread.diff` follows `core.worktree`, and the review list copies the file git names as its index. Both can lead to hidden files.
+- GOAT starts provider programs itself for version, sign-in and model checks. An agent can replace a program in a user folder.
+- The launcher, `ps`, `lsof` and `ssh` are looked up on `PATH`.
+- Desktop, Chrome extension and Aside tabs can open the host's port.
+- A fenced program may be able to send key presses to other windows. Nothing covers this yet.
+- The macOS service swap, both rollbacks and the signed updater also switch versions.
+
+Limits that `Enforced` does not cover: unfenced agents on the same account, which can also change the setting; accounts whose sign-in is in the system store, such as Claude on macOS; programs that already run; ssh to this or a linked machine; project secrets that a project script receives; and startup files that do not exist yet on Linux.
+
 ## 1. Open findings in the fence itself
 
 From the second security review of `9c2ac23346`.
