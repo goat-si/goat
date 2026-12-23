@@ -24,7 +24,7 @@ Central integration takes `BASE_SHA..HEAD` onto `goat2` after Build 26. The work
 - One log line, `Thread feed blank: ...`, names what tells the causes apart on a phone.
 
 ### One status line (Part 4, Option A)
-- Goal, agents, background work and Persistence mode share one line of 44 pt plus an 8 pt gap above the composer (`ThreadStatusLine*.swift`). Time gives way first, then tokens, then the task name. State and agents stay. The largest text sizes use two lines.
+- Goal, agents, background work and Persistence mode share one line of 44 pt plus an 8 pt gap above the composer (`ThreadStatusLine*.swift`). Time gives way first, then tokens, then the task name. State and agents stay. The largest text sizes use two lines and a symbol for Stop, and the line grows no further than the second accessibility size. The line and the sheet were looked at in nine languages, Light and Dark, and the line also at the largest text size.
 - A tap opens a sheet with the whole goal, its numbers, Pause, Resume and Clear, and each agent and task. Clear asks first.
 - Stop on the line ends agents or background work, never the running turn. With both it opens the sheet. Tasks that belong to the running turn have no Stop of their own, because the host has none for them.
 - A finished goal shows until the next message.
@@ -54,9 +54,10 @@ Failing first, on the base:
 | `Build27BlankFeedTests` (simulator; the base got the test hook only) | 3 of 7 tests fail: a reader away from the end, during a page load, after a fling that never ended |
 | `Build27WorkGroupRowTests` | the row changes from `live-activity-row` to `work-toggle:...` |
 | `Build27ParityTests`, restart tests in `Build25WorkLocallyTests`, the fold animation check | 7 tests fail |
+| Part 4 rules (`testGoalAndRunningWorkAreOneLine`, `testStopOnTheLineEndsBackgroundWorkAndNotTheTurn`, `testClearingAGoalAsksFirst`), written against the old views | 3 of 3 fail: 162 pt instead of at most 52, Stop interrupts the parent turn, Clear acts at once |
 | `Build27FileDraftsTests` on `6757000768a` with an empty store | 8 tests, 11 failures |
 
-The other four `Build27BlankFeedTests` pass on the base too. They guard behavior and are no proof of a fix. The status line, its Stop rules, the slower rescue and the sheet are new types, so their tests do not compile on the base.
+The other four `Build27BlankFeedTests` pass on the base too. They guard behavior and are no proof of a fix. The other tests of the status line, the slower rescue and the sheet use new types and do not compile on the base.
 
 On the branch:
 
@@ -64,12 +65,12 @@ On the branch:
 |---|---|
 | `swift build --build-tests` after deleting `.build` | exit 0, 0 warnings |
 | `swift test` | 5608 tests, 86 skipped, 2 failures. Both fail on the base too: `Build24BotsTests.testTheWorkDotStopsWhenTheAppGoesAway` and `Build24IntegrationTests.testTheThreadsTabShowsNoMadeUpFace`. The second one passed on this machine earlier in the day and now also fails on the untouched base |
-| 21 feed, send, scroll and composer suites on `GOAT Dev iPhone` | 176 tests, 1 skipped, 2 failures. Both '/' menu layout tests (`S8P11ColumnKeyboardIOSTests`, `S8P11ComposerSlotIOSTests`) fail with the same numbers on the base |
+| 22 feed, send, scroll and composer suites on `GOAT Dev iPhone` | 178 tests, 1 skipped, 2 failures. Both '/' menu layout tests (`S8P11ColumnKeyboardIOSTests`, `S8P11ComposerSlotIOSTests`) fail with the same numbers on the base |
 | `GOAT2Native` Debug build for the simulator | BUILD SUCCEEDED |
 | `node scripts/check-ratchets.ts`, `node scripts/check-discipline.ts <base> HEAD` | pass, 0 findings. No production Swift file reaches 800 lines |
 | P3-B1 patch on `6757000768a` | `Build27FileDraftsTests` and `Build26FilesReview*`: 55 tests, 0 failures. `git apply --check` passes on that commit |
 
-After the last source change only one older test changed (`Wave7DThreadFeedQualityTests`), and the macOS suite and the app build ran again after it.
+All of these ran on `15aaa3e119`, except the complete ratchet run and the patch tests. The complete ratchet run was on `a6b5dd69ef` plus one test change. `scripts/check-native-mobile-ratchets.ts` passed on the last code.
 
 ## Review
 - Plan audit: 12 findings, all folded into the plan or listed above as left out.
@@ -77,6 +78,7 @@ After the last source change only one older test changed (`Wave7DThreadFeedQuali
 - All five P2 are fixed in `a6b5dd69ef`. With the fixes for the reading place, dot segments in links, the row of a waiting message and the saved draft switched off, their tests fail.
 - P3 fixed: Stop refuses while a turn runs or starts as far as the phone knows, a removed computer leaves no start behind, no repeated disk check, no old rescue that clears a new one, and one folder for each computer in the P3-B1 patch.
 - P3 open, both in the P3-B1 patch: the kept text is read on the main thread when a file opens, and the text of a deleted thread stays until its computer is removed.
-- There was no second round, because the first had no P0 or P1. The fixes after the review were not reviewed independently.
+- Round 2 of `2c6a42e18c..8e2c722d07` and the updated patch: PASS, no P0 or P1, two P2 and two P3. Both P2 are fixed in `15aaa3e119`: links with empty segments or encoded slashes before `..`, and a feed that did not follow the end again after a rescue. That last commit had no review of its own, because two rounds are the limit.
+- P3 open: a message that was edited while it waited can show twice for a moment, when the host's copy comes before the answer to a retry.
 
 NOT RUN: a phone, a live host, a signed or Release build. The owner's blank feed was not reproduced from a recording. The tests make the feed believe that its rows are gone.
