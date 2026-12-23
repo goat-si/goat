@@ -32,6 +32,7 @@ public enum ThreadRowAction: Hashable, Sendable {
     case moveToTopLevel
     case setGroupMembership(groupID: String, included: Bool)
     case newGroupWithThread
+    case fork(newWorktree: Bool)
 }
 
 extension ThreadRowAction {
@@ -115,6 +116,9 @@ public struct ThreadRowActionContext: Sendable {
     /// The thread's machine's groups, and whether it can keep a new one.
     public var groups: [ThreadRowGroupOption] = []
     public var canCreateGroup = false
+    /// The computer can fork this thread, and can put the fork in a worktree of its own.
+    public var canFork = false
+    public var canForkIntoWorktree = false
     public var locale: Locale = GoatL10n.activeLocale
 
     public init(row: ThreadListRowModel, capabilities: ThreadListCapabilities, calls: Set<ThreadListCall>,
@@ -141,6 +145,10 @@ public struct ThreadRowActionContext: Sendable {
     /// RN `triageOnly`: operate scope not answered yet.
     var triageOnly: Bool { !life.canOperate && life.operateScopePending }
     var canStopRemote: Bool { life.isRemote && life.canOperate && runtimeActive }
+    /// A thread another one started. A main thread is stopped inside it (Web threadMenu.ts:174).
+    var canStopChild: Bool {
+        !life.isRemote && life.canOperate && runtimeActive && !(thread.parentThreadID ?? "").trimmingCharacters(in: .whitespaces).isEmpty
+    }
     /// RN `handleAcknowledgeWoke` visits the thread at its wake (`thread-list-v2-items.tsx:562-569`); native offers
     /// the tap only where the read call exists and this connection may operate the thread.
     var canDismissWoke: Bool {
@@ -262,11 +270,13 @@ public enum ThreadRowActionResolver {
         // RN leads every row's menu with Copy thread, remote rows included (`thread-list-v2-items.tsx:1373-1374`).
         let copyThread = ThreadRowMenuEntry("Copy thread", .copyThread, image: "doc.on.doc")
         let copyID = ThreadRowMenuEntry("Copy thread ID", .copyThreadID, image: "doc.on.doc")
-        if ctx.life.isRemote { return [copyThread] + remoteMenu(ctx) + [copyID] + remoteRemoval(ctx) }
+        if ctx.life.isRemote { return [copyThread] + remoteMenu(ctx) + forkEntries(ctx) + [copyID] + remoteRemoval(ctx) }
         var entries: [ThreadRowMenuEntry] = [copyThread]
+        if ctx.canStopChild { entries.append(ThreadRowMenuEntry("Stop", .stop, image: "stop.fill", destructive: true)) }
         if ctx.life.branch != nil && ctx.canStartThreadOnBranch {
             entries.append(ThreadRowMenuEntry(ThreadOrganizeCopy.newThreadOnBranch(ctx.locale), .newThreadOnBranch, image: "square.and.pencil"))
         }
+        entries += forkEntries(ctx)
         entries.append(copyID)
         let archive = ThreadRowMenuEntry("Archive", .archive, image: "archivebox")
         let delete = ctx.calls.contains(.delete)
@@ -290,6 +300,16 @@ public enum ThreadRowActionResolver {
         let snooze = ctx.snoozable
             ? [ThreadRowMenuEntry("Snooze", nil, image: "clock", children: snoozeEntries(ctx))] : []
         return entries + settle + snooze + arrangement(ctx, includeMoves: true) + titles + autoSettle + [archive] + delete
+    }
+
+    private static func forkEntries(_ ctx: ThreadRowActionContext) -> [ThreadRowMenuEntry] {
+        guard ctx.canFork else { return [] }
+        let title = GoatL10n.sourceText("Fork thread", ko: "스레드 포크", locale: ctx.locale)
+        guard ctx.canForkIntoWorktree else { return [ThreadRowMenuEntry(title, .fork(newWorktree: false), image: "arrow.triangle.branch")] }
+        return [ThreadRowMenuEntry(title, nil, image: "arrow.triangle.branch", children: [
+            ThreadRowMenuEntry(title, .fork(newWorktree: false)),
+            ThreadRowMenuEntry(GoatL10n.sourceText("Fork thread in new worktree", ko: "새 워크트리에 스레드 포크", locale: ctx.locale), .fork(newWorktree: true)),
+        ])]
     }
 
     static func snoozeEntries(_ ctx: ThreadRowActionContext) -> [ThreadRowMenuEntry] {
@@ -400,6 +420,9 @@ public enum ThreadRowActionResolver {
         }
         if ctx.calls.contains(.rename) {
             entries.append(ThreadRowMenuEntry("Rename", .rename, image: "square.and.pencil"))
+        }
+        if ctx.capabilities.contains(.titleRegeneration) && ctx.calls.contains(.regenerateTitle) {
+            entries.append(ThreadRowMenuEntry("Regenerate title", .regenerateTitle, image: "arrow.clockwise"))
         }
         if ctx.life.canMarkUnread && ctx.calls.contains(.markUnread) {
             entries.append(ThreadRowMenuEntry("Mark unread", .markUnread, image: "envelope.badge"))
