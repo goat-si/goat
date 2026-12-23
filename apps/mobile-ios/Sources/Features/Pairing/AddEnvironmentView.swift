@@ -18,6 +18,7 @@ public struct AddEnvironmentView: View {
     @Environment(\.locale) private var locale
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
+    @Environment(\.dynamicTypeSize) private var textSize
     @Bindable var viewModel: PairingViewModel
     let presentation: Presentation
     private static let contentTop: CGFloat = 8
@@ -33,10 +34,10 @@ public struct AddEnvironmentView: View {
     public var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                let hasFace = viewModel.isFirstConnection && room.fits
+                let face = viewModel.isFirstConnection && !textSize.isAccessibilitySize ? room.face : nil
                 VStack(spacing: 0) {
-                    if hasFace { PairingGuideFace(viewModel: viewModel) }
-                    AddEnvironmentContent(viewModel: viewModel, onOpenSettings: openSettings, hasFace: hasFace) { end in
+                    if let face { PairingGuideFace(viewModel: viewModel, size: face) }
+                    AddEnvironmentContent(viewModel: viewModel, onOpenSettings: openSettings, hasFace: face != nil) { end in
                         // What opens later, such as the code to compare, does not send the face away.
                         if viewModel.showsOnlyTheStart { room.controls = end + Self.contentTop }
                     }

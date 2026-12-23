@@ -282,6 +282,43 @@ final class BotFaceOnScreenTests: XCTestCase {
         XCTAssertEqual(moving.first?.state, .idle)
     }
 
+    // MARK: - The first connection screen
+
+    /// With a camera, as on every phone. The face never pushes "Paste pairing link", the last way to pair, off the screen.
+    func testTheGreetingFaceIsAsLargeAsThePhoneAllows() async {
+        typealias Phone = (name: String, size: CGSize, top: CGFloat, bottom: CGFloat, text: DynamicTypeSize, face: CGFloat?)
+        let phones: [Phone] = [
+            ("SE", CGSize(width: 375, height: 667), 20, 0, .large, nil), ("13 mini", CGSize(width: 375, height: 812), 50, 34, .large, nil),
+            ("17e", CGSize(width: 390, height: 844), 47, 34, .large, nil), ("17 Pro", CGSize(width: 402, height: 874), 62, 34, .large, nil),
+            ("Air", CGSize(width: 420, height: 912), 68, 34, .large, 72), ("16 Plus", CGSize(width: 430, height: 932), 59, 34, .large, 96),
+            ("17 Pro Max", CGSize(width: 440, height: 956), 62, 34, .large, 96),
+            ("17 Pro Max with large text", CGSize(width: 440, height: 956), 62, 34, .accessibility1, nil),
+        ]
+        for phone in phones {
+            let model = PairingViewModel(
+                client: SpyPairingClient(), identity: .from(infoDictionary: nil, bundleIdentifier: nil), route: .init(intent: .hub),
+                services: PairingServices(
+                    pen: UnattachedPenPairingService(), approvalScan: PairingApprovalScan.notWired, camera: SpyCameraAccess(),
+                    clipboard: SpyClipboard(), hubStore: SpyHubStore(), isNetworkOffline: { false }
+                )
+            )
+            model.accountCard = PairingAccountCard.model(for: PreviewCloudAccountClient(snapshot: .signedOut), appleEntitled: true)
+            window.frame = CGRect(origin: .zero, size: phone.size)
+            let page = UIHostingController(rootView: NavigationStack { AddEnvironmentView(viewModel: model) }
+                .environment(\.goatPalette, .light).environment(\.scenePhase, .active).environment(\.workspaceTabActive, true)
+                .dynamicTypeSize(phone.text))
+            window.rootViewController = page
+            page.additionalSafeAreaInsets = UIEdgeInsets(
+                top: phone.top - window.safeAreaInsets.top, left: 0, bottom: phone.bottom - window.safeAreaInsets.bottom, right: 0
+            )
+            window.makeKeyAndVisible()
+            window.layoutIfNeeded()
+            await waitUntilPolled("the page of \(phone.name) is ready") { model.isFirstConnection }
+            await pass(0.4)
+            XCTAssertEqual(moving.first?.bounds.width, phone.face, phone.name)
+        }
+    }
+
     // MARK: - Touch
 
     func testAQuickLiftReachesTheFaceAfterTheTouchThatStartedIt() async {

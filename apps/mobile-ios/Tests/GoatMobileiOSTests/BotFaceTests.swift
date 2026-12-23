@@ -202,8 +202,11 @@ final class BotFaceTests: XCTestCase {
     }
 
     func testTheGuideLeavesTheWaysToPairOnTheScreen() {
-        XCTAssertFalse(PairingGuideFace.Room(screen: 700, controls: 0).fits, "Not measured yet")
-        XCTAssertTrue(PairingGuideFace.Room(screen: 700, controls: 588).fits)
-        XCTAssertFalse(PairingGuideFace.Room(screen: 700, controls: 589).fits)
+        func face(_ controls: CGFloat) -> CGFloat? { PairingGuideFace.Room(screen: 700, controls: controls).face }
+        XCTAssertNil(face(0), "Not measured yet")
+        XCTAssertEqual(face(588), 96)
+        XCTAssertEqual(face(589), 72)
+        XCTAssertEqual(face(616), 72)
+        XCTAssertNil(face(617))
     }
 }

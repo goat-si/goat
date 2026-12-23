@@ -4,20 +4,27 @@ import SwiftUI
 /// the camera or the code while the person uses them, waits half-asleep while the phone connects, and hops and spins when
 /// the first computer is paired. No button waits for it.
 struct PairingGuideFace: View {
-    static let size: CGFloat = 96
-    /// The face with the room a jump needs above it.
-    static let height: CGFloat = size + 16
+    /// The usual size, and the one for smaller screens.
+    static let sizes: [CGFloat] = [96, 72]
 
-    /// Whether the ways to pair still fit on the screen below the face. Small screens and large text leave it no place.
+    /// The room a jump needs above the face.
+    static func top(of size: CGFloat) -> CGFloat { size / 6 }
+
+    /// How large the face can be with the ways to pair still on the screen below it.
     struct Room {
         var screen: CGFloat = 0
         /// Where the ways to pair end on the page without the face.
         var controls: CGFloat = 0
-        var fits: Bool { controls > 0 && controls + PairingGuideFace.height <= screen }
+        /// Nil when no size fits.
+        var face: CGFloat? {
+            guard controls > 0 else { return nil }
+            return PairingGuideFace.sizes.first { controls + $0 + PairingGuideFace.top(of: $0) <= screen }
+        }
     }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let viewModel: PairingViewModel
+    let size: CGFloat
     @State private var isAwake = false
     @State private var isCelebrating = false
     @State private var cues = BotFaceCues()
@@ -25,10 +32,10 @@ struct PairingGuideFace: View {
     var body: some View {
         let isLooking = Self.looksDown(viewModel)
         BotDrawnFace(
-            drawing: .goat(), size: Self.size, seed: "goat", request: .init(state: state, place: .sheet), cues: cues, isTouchable: true
+            drawing: .goat(), size: size, seed: "goat", request: .init(state: state, place: .sheet), cues: cues, isTouchable: true
         )
         .frame(maxWidth: .infinity)
-        .padding(.top, 16)
+        .padding(.top, Self.top(of: size))
         .task {
             try? await Task.sleep(for: .milliseconds(800))
             isAwake = true
