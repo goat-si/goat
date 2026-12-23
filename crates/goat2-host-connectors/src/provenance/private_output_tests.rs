@@ -49,6 +49,8 @@ fn engine_tool_names_are_matched_in_every_spelling() {
     for name in [
         "mcp__google-calendar__list_events",
         "google-calendar.list_events",
+        "gmail_goat.search_messages",
+        "mcp__google-calendar_goat__list_events",
         "mcp__claude_ai_Google_Calendar__list_events",
         "mcp__claude_ai_Gmail__search_threads",
         "codex_apps.google_drive_fetch",

@@ -29,7 +29,7 @@ fn memory(dir: &std::path::Path) -> String {
 /// Emits a finished call of tool on the running turn and waits until it is stored.
 async fn use_tool(t: &T, id: &ThreadId, tool: &str) {
     let turn = t.fake.active_turn(id).unwrap();
-    let mut item = assistant_item(id, &ItemId::new("tool-1"), &turn, "x");
+    let mut item = assistant_item(id, &ItemId::new(format!("tool-{tool}")), &turn, "x");
     item.body = TurnItemBody::DynamicTool {
         tool_name: Some(tool.into()),
         input: serde_json::json!({}),
@@ -109,6 +109,38 @@ async fn marked_by(t: &T, key: &str, path: &str, args: serde_json::Value) -> boo
     t.fake.finish_turn(&id, "ok");
     eventually("idle", || count(t, &id, "run.finished") == 1).await;
     marked
+}
+
+#[tokio::test]
+async fn a_connector_is_known_by_the_name_engines_see() {
+    let t = setup(manual()).await;
+    // Engines see a connector as `<settings name>_goat`.
+    let preset = start_user_thread(&t, "preset", Some("go")).await;
+    eventually("preset running", || running(&t, &preset)).await;
+    use_tool(&t, &preset, "gmail_goat.search_messages").await;
+    assert!(marked(&t, &preset));
+
+    // A name the person chose says nothing about Google, so its address decides.
+    let renamed = start_user_thread(&t, "renamed", Some("go")).await;
+    eventually("renamed running", || running(&t, &renamed)).await;
+    let http = |url: &str| goat2_contracts::McpServerConfig::Http {
+        enabled: true,
+        url: url.into(),
+        headers: Default::default(),
+    };
+    t.host
+        .settings_store()
+        .update(|s| {
+            let google = http("https://calendarmcp.googleapis.com/mcp/v1");
+            s.mcp_servers.insert("work".into(), google);
+            let other = http("https://mcp.example.com/mcp");
+            s.mcp_servers.insert("wiki".into(), other);
+        })
+        .unwrap();
+    use_tool(&t, &renamed, "wiki_goat.search").await;
+    assert!(!marked(&t, &renamed));
+    use_tool(&t, &renamed, "mcp__work_goat__list_events").await;
+    assert!(marked(&t, &renamed));
 }
 
 #[tokio::test]

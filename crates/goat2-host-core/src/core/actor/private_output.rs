@@ -50,7 +50,10 @@ impl Actor {
             settings.mcp_servers.iter().any(|(name, server)| {
                 matches!(server, McpServerConfig::Http { url, .. }
                     if is_google_workspace_source(name, Some(url), None))
-                    && crate::diagnostics::mcp_telemetry::names_server(tool, name)
+                    // Engines see it as `<name>_goat`.
+                    && [&crate::mcp_servers::goat_mcp_provider_name(name), name]
+                        .into_iter()
+                        .any(|seen| crate::diagnostics::mcp_telemetry::names_server(tool, seen))
             })
         };
         if names_google_workspace_tool(tool) || configured() {
