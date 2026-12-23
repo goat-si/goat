@@ -84,8 +84,15 @@ internal class LiveInboxAndThreadsActions(
                 }
             }
         }
-        val items = snap.inboxItems.map { item ->
+        // A computer the phone is paired with sends the request itself, so what another one says about it is a second card.
+        val ownRequests = snap.inboxItems.mapNotNullTo(HashSet()) { item ->
+            runtime.inboxResolutionMeta(item.id)?.takeIf { it.remoteMachineNodeId == null }?.let { item.threadId to it.rawKind }
+        }
+        val items = snap.inboxItems.mapNotNull { item ->
             val meta = runtime.inboxResolutionMeta(item.id)
+            if (meta?.remoteMachineNodeId != null && meta.responseCapability == InboxResponseCapability.OTHER && item.threadId to meta.rawKind in ownRequests) {
+                return@mapNotNull null
+            }
             val parsed = HostScopedThreadId.parse(item.threadId, meta?.environmentId.orEmpty())
             val transportEnvId = meta?.environmentId?.ifBlank { null } ?: parsed.environmentId.ifBlank { null }
             val targetEnvId = meta?.remoteMachineNodeId?.ifBlank { null } ?: transportEnvId
@@ -166,8 +173,8 @@ internal class LiveInboxAndThreadsActions(
                 approvalRequestKind = meta?.approvalRequestKind,
                 questions = meta?.questions.orEmpty(),
                 routedToAgent = meta?.routedToAgent == true,
-                // The computer that carries the request decides what this phone may do, also for one it relays.
-                canOperate = transportEnvId?.let { access.byEnvironment[it] }?.canOperate == true,
+                // The computer that takes the answer decides what this phone may do: the one that asks when it is connected, else the one between.
+                canOperate = (targetEnvId?.takeIf(runtime::isDirectlyConnected) ?: transportEnvId)?.let { access.byEnvironment[it] }?.canOperate == true,
                 responseCapability = if (requestState == InboxRequestState.READY) meta?.responseCapability ?: InboxResponseCapability.LIVE else InboxResponseCapability.OTHER,
                 requestState = requestState,
                 decisionOptions = decisionOptions,
