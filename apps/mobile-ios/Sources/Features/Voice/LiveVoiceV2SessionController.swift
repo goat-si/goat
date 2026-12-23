@@ -26,6 +26,8 @@ public final class LiveVoiceV2SessionController {
     public private(set) var isSpeakerEnabled: Bool = true
     /// The replies are read, not heard.
     public internal(set) var isReplySilenced = false
+    /// The provider of an OpenAI call takes typed words from the phone.
+    var isProviderChannelOpen = false
     public private(set) var isOutputCut: Bool = false
     public private(set) var needsResync: Bool = false
     public private(set) var lastSeq: UInt32 = 0
@@ -63,7 +65,7 @@ public final class LiveVoiceV2SessionController {
     @ObservationIgnored private var resyncRequestedForSeq: UInt32?
     @ObservationIgnored private var decidedRequestIDs: Set<String> = []
     @ObservationIgnored var hasAttemptedReconnectForSession = false
-    @ObservationIgnored private var isAudioPausedForInterruption = false
+    @ObservationIgnored private(set) var isAudioPausedForInterruption = false
     @ObservationIgnored private var v1SessionID: String?
     @ObservationIgnored private var v1TurnID: UInt64 = 0
     @ObservationIgnored let uplinkGate = LiveVoiceUplinkDispatchGate()
@@ -79,7 +81,7 @@ public final class LiveVoiceV2SessionController {
     @ObservationIgnored var waitsForForeground = false
     @ObservationIgnored var isAnswering = false
     @ObservationIgnored var answerTask: Task<Void, Never>?
-    @ObservationIgnored var unanswered: [(segmentID: String, text: String)] = []
+    @ObservationIgnored var unanswered: [LiveVoiceQuestion] = []
     @ObservationIgnored var answeredSegments: Set<String> = []
 
     public convenience init(
@@ -111,7 +113,7 @@ public final class LiveVoiceV2SessionController {
     }
 
     public var activeCaptionText: String? { transcriptSegments.last(where: { !$0.isFinal && !$0.text.isEmpty })?.text ?? transcriptSegments.last(where: { !$0.text.isEmpty })?.text }
-    public var canType: Bool { phase.isActiveSession && (activeSession?.acceptedFeatures.canType == true || (rtc?.channel != nil && rtc?.isConnected == true)) }
+    public var canType: Bool { phase.isActiveSession && (activeSession?.acceptedFeatures.canType == true || isProviderChannelOpen) }
     /// The app-wide dictation or another call that outlived its thread holds the microphone. Starting would cut it off.
     public var isMicrophoneTakenInApp: Bool {
         let call = ThreadLiveVoiceSessionStore.shared
@@ -255,7 +257,7 @@ public final class LiveVoiceV2SessionController {
     public func sendTypedInput(_ text: String) async -> Bool {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard canType, !t.isEmpty else { return false }
-        let message = String(t.prefix(4000))
+        let message = LiveVoiceOpenAIChannel.bounded(String(t.prefix(4000)))
         // The provider takes typed words itself on a connection the computer cannot reach into.
         if let rtc, rtc.channel != nil { await perform(LiveVoiceOpenAIChannel.typed(message, itemID: "typed-" + UUID().uuidString), on: rtc); return true }
         return await sendControl(.typedInput(text: message))

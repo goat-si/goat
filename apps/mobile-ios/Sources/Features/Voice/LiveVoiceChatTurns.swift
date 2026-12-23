@@ -17,9 +17,71 @@ struct LiveVoiceChatView: Equatable, Sendable {
         let author: Author
         let text: String
         var isStreaming = false
+        /// The turn that wrote it, when the chat says so.
+        var runID: String?
     }
     var lines: [Line]
     var isRunning: Bool
+    /// The turn that runs now or ran last.
+    var latestRunID: String?
+    /// Messages the computer holds back until the running turn ends. They are listed already.
+    var waitingIDs: Set<String> = []
+}
+
+/// Finds the answer to one message in a chat that others may use too. A message to a busy chat is listed at once and waits for its
+/// turn, so its place in the list does not say what answers it.
+struct LiveVoiceAnswerReading {
+    var sentID: String?
+    private(set) var answer: String?
+    /// The computer holds the message back until the running turn ends.
+    private(set) var isWaiting = false
+    private let question: String
+    private let before: Set<String>
+    /// Turns and lines that belong to somebody else.
+    private var otherRuns: Set<String>
+    private var otherLines: Set<String> = []
+    private var ownRun: String?
+    private var wasSeen = false
+    private var wasRunning = false
+
+    init(question: String, before: LiveVoiceChatView) {
+        self.question = question
+        self.before = Set(before.lines.map(\.id))
+        otherRuns = Set(before.lines.compactMap(\.runID) + [before.latestRunID].compactMap { $0 })
+    }
+
+    /// True once the message had its turn and that turn is over.
+    mutating func read(_ view: LiveVoiceChatView) -> Bool {
+        let fresh = view.lines.filter { !before.contains($0.id) }
+        let start = fresh.firstIndex { $0.author == .person && ($0.id == sentID || $0.text == question) }
+        wasSeen = wasSeen || start != nil
+        guard wasSeen else { return false }
+        isWaiting = start.map { view.waitingIDs.contains(fresh[$0].id) } ?? false
+        guard !isWaiting else {
+            // Whatever is written now answers an earlier message.
+            otherLines.formUnion(fresh.lazy.filter { $0.author == .assistant }.map(\.id))
+            otherRuns.formUnion(fresh.lazy.filter { $0.author == .assistant }.compactMap(\.runID) + [view.latestRunID].compactMap { $0 })
+            return false
+        }
+        wasRunning = wasRunning || view.isRunning
+        // A long run can push the message off the page that is read. What is new then still follows it.
+        let later = start.map { fresh[($0 + 1)...] } ?? fresh[...]
+        let next = later.firstIndex { $0.author == .person && !view.waitingIDs.contains($0.id) }
+        var own = (next.map { later[..<$0] } ?? later).filter(isOwn)
+        if next != nil, own.isEmpty, let ownRun { own = later.filter { $0.runID == ownRun } }
+        let last = own.last { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        if let last {
+            answer = last.text
+            if next == nil { ownRun = last.runID ?? ownRun }
+        }
+        // The turn of a later message began, so this one's is over.
+        if next != nil { return true }
+        return !view.isRunning && (last.map { !$0.isStreaming } ?? wasRunning)
+    }
+
+    private func isOwn(_ line: LiveVoiceChatView.Line) -> Bool {
+        line.author == .assistant && !otherLines.contains(line.id) && !(line.runID.map(otherRuns.contains) ?? false)
+    }
 }
 
 /// Sends through the same calls as the composers of threads and bots, and reads the answer from the chat itself.
@@ -48,48 +110,38 @@ final class LiveVoiceChatTurns: LiveVoiceChatTurning {
     }
 
     /// Nil for a client without chats. Every client of the shipping app has them.
-    convenience init?(client: any GoatCoreLiveVoiceProviding) {
+    convenience init?(
+        client: any GoatCoreLiveVoiceProviding,
+        pause: @escaping @MainActor (LiveVoiceV2Target) async throws -> Void = LiveVoiceChatTurns.untilTheChatChanges
+    ) {
         guard let core = client as? any GoatCoreClientProtocol else { return nil }
         self.init(chat: { target in
             guard let bot = target.botID else { return Self.thread(target, core) }
             return (core as? any GoatBotClientCalls).map { Self.bot(bot, target, $0) }
-        })
+        }, pause: pause)
     }
 
     func reply(
         to text: String, in target: LiveVoiceV2Target, onPartial: @escaping @MainActor (String) -> Void
     ) async throws -> String? {
         guard let chat = chat(target) else { throw LiveVoiceV2Error.environmentOffline }
-        let before = Set(try await chat.load().lines.map(\.id))
+        let before = try await chat.load()
         try Task.checkCancellation()
-        let sentID = try await chat.send(text)
+        var reading = LiveVoiceAnswerReading(question: text, before: before)
+        reading.sentID = try await chat.send(text)
         var idleSince = now()
-        var wasSeen = false, wasRunning = false
         var shown = ""
         while true {
             try Task.checkCancellation()
             // One missed read is no reason to hang up: the connection may be coming back.
             if let view = try? await chat.load() {
-                let fresh = view.lines.filter { !before.contains($0.id) }
-                let start = fresh.firstIndex { $0.author == .person && ($0.id == sentID || $0.text == text) }
-                wasSeen = wasSeen || start != nil
-                if view.isRunning { idleSince = now() }
-                if wasSeen {
-                    // A long run can push the message off the page that is read. What is new then still follows it.
-                    let after = start.map { fresh[($0 + 1)...] } ?? fresh[...]
-                    let mine = after.prefix { $0.author == .assistant }
-                    let isOver = mine.count < after.count
-                    let answer = mine.last { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-                    if let answer, answer.text != shown {
-                        shown = answer.text
-                        onPartial(shown)
-                    }
-                    wasRunning = wasRunning || view.isRunning
-                    if isOver || !view.isRunning {
-                        if let answer, isOver || !answer.isStreaming { return answer.text }
-                        if wasRunning || isOver { return nil }
-                    }
+                let isOver = reading.read(view)
+                if view.isRunning || reading.isWaiting { idleSince = now() }
+                if let answer = reading.answer, answer != shown {
+                    shown = answer
+                    onPartial(answer)
                 }
+                if isOver { return reading.answer }
             }
             if now().timeIntervalSince(idleSince) > Self.patience { return nil }
             try await pause(target)
@@ -105,13 +157,19 @@ final class LiveVoiceChatTurns: LiveVoiceChatTurning {
                 case .preparing, .starting, .running: true
                 default: detail.isStreamingActive || detail.feed?.latestRun?.isUnsettled == true
                 }
+                let runs = Dictionary((detail.feed?.entries ?? []).compactMap { entry -> (String, String)? in
+                    guard case .message(let message) = entry, let runID = message.runID else { return nil }
+                    return (message.id, runID)
+                }, uniquingKeysWith: { first, _ in first })
                 return LiveVoiceChatView(lines: detail.messages.compactMap { message in
                     switch message.role {
-                    case .user: .init(id: message.id, author: .person, text: message.body)
-                    case .assistant: .init(id: message.id, author: .assistant, text: message.body, isStreaming: message.isStreaming)
+                    case .user: .init(id: message.id, author: .person, text: message.body, runID: runs[message.id])
+                    case .assistant: .init(
+                        id: message.id, author: .assistant, text: message.body, isStreaming: message.isStreaming, runID: runs[message.id]
+                    )
                     case .tool, .system: nil
                     }
-                }, isRunning: isRunning)
+                }, isRunning: isRunning, latestRunID: detail.feed?.latestRun?.runID, waitingIDs: Set(detail.hostQueuedInputs.map(\.inputID)))
             },
             send: { text in
                 try await core.dispatchMessage(
@@ -133,7 +191,7 @@ final class LiveVoiceChatTurns: LiveVoiceChatTurning {
                     case .bot where !row.isProactive: .init(id: row.id, author: .assistant, text: row.text, isStreaming: row.isStreaming)
                     default: nil
                     }
-                }, isRunning: chat.turnRunning)
+                }, isRunning: chat.turnRunning, waitingIDs: Set(chat.rows.filter { $0.delivery == .queued }.map(\.id)))
             },
             send: { text in
                 try await calls.goatBotSend(

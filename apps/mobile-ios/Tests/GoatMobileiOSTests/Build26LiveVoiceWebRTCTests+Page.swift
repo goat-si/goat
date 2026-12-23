@@ -11,9 +11,11 @@ extension Build26LiveVoiceWebRTCTests {
       window.mic = new AudioContext().createMediaStreamDestination().stream;
       return window.mic;
     };
+    window.heard = new Promise(hear => { window.hear = hear; });
+    window.line = new Promise(open => { window.opened = open; });
     window.answer = async offer => {
       const far = window.far = new RTCPeerConnection();
-      far.ondatachannel = e => { window.line = e.channel; e.channel.onmessage = m => { window.heard = m.data; }; };
+      far.ondatachannel = e => { window.opened(e.channel); e.channel.onmessage = m => window.hear(m.data); };
       await far.setRemoteDescription({type:'offer',sdp:offer});
       await far.setLocalDescription(await far.createAnswer());
       if (far.iceGatheringState !== 'complete') await new Promise(done => {
@@ -60,18 +62,18 @@ extension Build26LiveVoiceWebRTCTests {
         let far = try await ask(view, "return await window.answer(offer)", ["offer": sdp]) as? String
         let answer = try XCTUnwrap(far)
         peer.send(LiveVoiceRtcCommand(answer: answer, mute: false, speaker: true))
-        await wait("connected") { events.contains(.connected) && events.contains(.channelOpen) }
+        await wait("connected") { events.contains(.connected) && events.contains(.channelOpen) || events.contains(.failed(nil)) }
+        XCTAssertFalse(events.contains(.failed(nil)), "\(events)")
         let enabled = try await ask(view, "return window.mic.getAudioTracks()[0].enabled") as? Bool
         XCTAssertEqual(enabled, true)
 
-        _ = try await ask(view, "window.line.send(JSON.stringify({type:'rate_limits.updated'})); window.line.send(JSON.stringify({type:'response.created',response:{id:'r1'}}))")
+        _ = try await ask(view, "const line = await window.line; line.send(JSON.stringify({type:'rate_limits.updated'})); line.send(JSON.stringify({type:'response.created',response:{id:'r1'}}))")
         await wait("provider event") { events.contains { if case .provider = $0 { true } else { false } } }
         XCTAssertEqual(events.filter { if case .provider = $0 { true } else { false } }, [.provider(#"{"type":"response.created","response":{"id":"r1"}}"#)])
         peer.send(LiveVoiceRtcCommand(mute: true, speaker: false, channel: #"{"type":"response.cancel"}"#))
-        var heard: String?, isSilent: Bool?
-        for _ in 0..<200 where heard == nil { heard = try await ask(view, "return window.heard ?? null") as? String }
+        let heard = try await ask(view, "return await window.heard") as? String
         XCTAssertEqual(heard, #"{"type":"response.cancel"}"#)
-        isSilent = try await ask(view, "return document.querySelector('audio').muted && !window.mic.getAudioTracks()[0].enabled") as? Bool
+        let isSilent = try await ask(view, "return document.querySelector('audio').muted && !window.mic.getAudioTracks()[0].enabled") as? Bool
         XCTAssertEqual(isSilent, true)
 
         peer.stop()
@@ -96,6 +98,22 @@ extension Build26LiveVoiceWebRTCTests {
         }
         XCTAssertNil(peer)
         await wait("The message handler kept the web view") { view == nil }
+    }
+
+    /// Nobody stopped this one. The page's message handler alone must not keep it.
+    func testALostPeerIsReleased() async {
+        weak var peer: LiveVoiceRtcWebPeer?
+        do {
+            let made = LiveVoiceRtcWebPeer(
+                forwardsProviderEvents: false, userScripts: [WKUserScript(source: Self.stage, injectionTime: .atDocumentStart, forMainFrameOnly: true)]
+            )
+            var hasAnswered = false
+            made.onEvent = { _ in hasAnswered = true }
+            made.start()
+            peer = made
+            await wait { hasAnswered }
+        }
+        await wait("The message handler kept the peer") { peer == nil }
     }
 
     func testOnlyThePageItselfGetsTheMicrophone() {

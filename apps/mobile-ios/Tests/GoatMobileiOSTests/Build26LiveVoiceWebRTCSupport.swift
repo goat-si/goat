@@ -12,9 +12,10 @@ final class Build26VoiceComputer: GoatCoreLiveVoiceProviding, @unchecked Sendabl
         hearingProvider: .local, speakingProvider: .auto, voices: ["openai": "marin"], models: ["gemini": "kept-model"]
     )
     private let rest = ThreadUnattachedLiveVoiceProvider()
-    private let features = LiveVoiceV2Features(
-        canType: true, canSaveSummary: false, workScopes: [.thread], playbackFeedback: false, observations: [.thread]
-    )
+    let canType = Build24Box(true)
+    private var features: LiveVoiceV2Features { LiveVoiceV2Features(
+        canType: canType.value, canSaveSummary: false, workScopes: [.thread], playbackFeedback: false, observations: [.thread]
+    ) }
 
     init(_ transports: [LiveVoiceV2Transport]) { self.transports = Build24Box(transports) }
 

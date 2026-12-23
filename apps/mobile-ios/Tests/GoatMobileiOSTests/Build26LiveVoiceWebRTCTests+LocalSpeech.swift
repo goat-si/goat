@@ -105,6 +105,92 @@ extension Build26LiveVoiceWebRTCTests {
         }
     }
 
+    /// A message to a busy chat is listed at once and waits. What the running turn still writes is not its answer.
+    func testABusyChatsRunningTurnIsNotTheAnswer() async throws {
+        for named in [true, false] {
+            func reply(_ id: String, _ text: String, _ run: String) -> Line {
+                Line(id: id, author: .assistant, text: text, runID: named ? run : nil)
+            }
+            let old = [Line(id: "m0", author: .person, text: "Refactor"), reply("a0", "Starting", "r0")]
+            let mine = Line(id: "m2", author: .person, text: "Now?"), other = Line(id: "m9", author: .person, text: "And later?")
+            let last = reply("a1", "Refactor finished.", "r0")
+            func view(_ lines: [Line], _ isRunning: Bool, _ run: String, _ waiting: Set<String> = []) -> LiveVoiceChatView {
+                .init(lines: old + lines, isRunning: isRunning, latestRunID: named ? run : nil, waitingIDs: waiting)
+            }
+            let result = try await ask([
+                view([], true, "r0"),
+                view([mine], true, "r0", ["m2"]),
+                view([mine, last], true, "r0", ["m2"]),
+                view([mine, last], false, "r0", ["m2"]),
+                view([mine, last], true, "r1"),
+                view([mine, last, reply("a2", "All green.", "r1")], false, "r1"),
+            ])
+            XCTAssertEqual(result.answer, "All green.", "named \(named)")
+            XCTAssertEqual(result.partials, ["All green."], "named \(named)")
+
+            // Another message waits behind this one, so it is listed before this one's answer.
+            let queue = try await ask([
+                view([], false, "r0"),
+                view([mine, other], true, "r1", ["m9"]),
+                view([mine, other, reply("a2", "Loo", "r1")], true, "r1", ["m9"]),
+                view([mine, other, reply("a2", "Looks good.", "r1")], true, "r1", ["m9"]),
+                view([mine, other, reply("a2", "Looks good.", "r1"), reply("a3", "Later then.", "r2")], true, "r2"),
+            ])
+            XCTAssertEqual(queue.answer, "Looks good.", "named \(named)")
+        }
+    }
+
+    func testWhatIsSaidAsTheCallGoesQuietIsNotSent() async throws {
+        for locks in [true, false] {
+            let computer = Build26VoiceComputer([.localStt])
+            let chat = Build26Chat()
+            let call = makeCall(computer, chat: chat)
+            await call.startBestPcmSession(target: computer.target)
+            if locks { await call.handleBackgroundTransition() } else { await call.setMuted(true) }
+            computer.sockets.value.last?.frame(1, final("s1", "Delete the branch"))
+            await wait { call.transcriptSegments.count == 1 }
+            if locks { await call.handleForegroundTransition() } else { await call.setMuted(false) }
+            computer.sockets.value.last?.frame(2, final("s1", "Delete the branch"))
+            computer.sockets.value.last?.frame(3, final("s2", "Hello"))
+            await wait { !chat.asked.isEmpty }
+            XCTAssertEqual(chat.asked, ["Hello"], "locks \(locks)")
+            await call.endSession()
+        }
+    }
+
+    func testAPhoneCallThatInterruptsIsNotTalkedOver() async throws {
+        let computer = Build26VoiceComputer([.localStt])
+        let chat = Build26Chat()
+        let call = makeCall(computer, chat: chat)
+        await call.startBestPcmSession(target: computer.target)
+        computer.sockets.value.last?.frame(1, final("s1", "Hi"))
+        await wait { !chat.asked.isEmpty }
+        await call.handleAudioInterruption(began: true, shouldResume: false)
+        chat.finish("Hello")
+        await wait { call.transcriptSegments.last?.text == "Hello" && call.phase == .listening }
+        XCTAssertEqual(speaker.spoken, [])
+        await call.endSession()
+    }
+
+    func testAnswersStayWithTheirQuestionsAcrossAReconnect() async throws {
+        let computer = Build26VoiceComputer([.localStt])
+        let chat = Build26Chat()
+        let call = makeCall(computer, chat: chat)
+        await call.startBestPcmSession(target: computer.target)
+        computer.sockets.value.last?.frame(1, final("s1", "First?"))
+        await wait { chat.asked.count == 1 }
+        computer.sockets.value.last?.drop()
+        await wait { call.reconnectCount == 1 }
+        chat.finish("One.")
+        await wait { call.phase == .listening }
+        computer.sockets.value.last?.frame(1, final("s1", "Second?"))
+        await wait { chat.asked.count == 2 }
+        chat.finish("Two.")
+        await wait { call.transcriptSegments.count == 4 }
+        XCTAssertEqual(call.transcriptSegments.map(\.text), ["First?", "One.", "Second?", "Two."])
+        await call.endSession()
+    }
+
     func testATurnWithoutWordsAndAChatThatNeverStartsBothEnd() async throws {
         let mine = Line(id: "m2", author: .person, text: "Now?")
         let stopped = try await ask([
@@ -156,5 +242,54 @@ extension Build26LiveVoiceWebRTCTests {
         }
         XCTAssertEqual(hub.calls("send_input").count, 2)
         XCTAssertNil(LiveVoiceChatTurns(client: Build26VoiceComputer([])), "A client without chats")
+    }
+
+    /// The same path while the chat is busy, from the log the computer keeps.
+    func testTheLiveClientWaitsForItsOwnTurn() async throws {
+        typealias Bots = Build22BotsFullParityTests
+        let hub = try await Bots().hub()
+        let reads = Build24Box(0), isSent = Build24Box(false)
+        hub.answer("send_input") { _ in
+            isSent.value = true
+            return (true, #"{"inputId":"in-1"}"#, nil, nil)
+        }
+        hub.answer("read_page") { params in
+            func line(_ seq: Int, _ type: String, _ more: [String: Any]) -> [String: Any] {
+                ["seq": seq, "at": "2026-12-23T00:00:00Z", "type": type].merging(more) { first, _ in first }
+            }
+            func said(_ seq: Int, _ run: String, _ text: String) -> [String: Any] {
+                line(seq, "item.completed", ["runId": run, "item": ["id": "a\(seq)", "type": "assistant_message", "text": text, "status": "completed"]])
+            }
+            func input(_ seq: Int, _ id: String, _ text: String, starts: Bool) -> [String: Any] {
+                line(seq, "input.accepted", ["inputId": id, "from": ["kind": "user"], "createdBy": "user", "text": text, "mode": "followup", "startsRun": starts])
+            }
+            func delivered(_ seq: Int, _ id: String, _ run: String) -> [String: Any] {
+                line(seq, "input.delivered", ["inputId": id, "runId": run, "as": "turn", "outcome": "accepted"])
+            }
+            let log: [[String: Any]] = [
+                input(1, "in-0", "Refactor", starts: true), line(2, "run.started", ["runId": "r0", "inputIds": ["in-0"]]), delivered(3, "in-0", "r0"),
+                input(4, "in-1", "How are the tests?", starts: false), said(5, "r0", "Refactor finished."),
+                line(6, "run.finished", ["runId": "r0", "outcome": "completed"]),
+                line(7, "run.started", ["runId": "r1", "inputIds": ["in-1"]]), delivered(8, "in-1", "r1"), said(9, "r1", "All green."),
+                line(10, "run.finished", ["runId": "r1", "outcome": "completed"]),
+            ]
+            if isSent.value { reads.value += 1 }
+            let shown = isSent.value ? min(log.count, 3 + reads.value) : 3
+            let page: [String: Any] = ["type": "page", "threadId": params["threadId"] ?? "", "lines": Array(log.prefix(shown)), "hasMore": false]
+            return (true, LiveGoatCoreClientProjections.encodeJSON(page), nil, nil)
+        }
+        let client: LiveGoatCoreClient = hub.client
+        for target in [
+            LiveVoiceV2Target(environmentID: Bots.hub, threadID: "thr-1"),
+            LiveVoiceV2Target(environmentID: Bots.hub, threadID: "thr-helper", botID: "helper"),
+        ] {
+            isSent.value = false
+            reads.value = 0
+            let turns = try XCTUnwrap(LiveVoiceChatTurns(client: client, pause: { _ in await Task.yield() }))
+            var partials: [String] = []
+            let answer = try await turns.reply(to: "How are the tests?", in: target, onPartial: { partials.append($0) })
+            XCTAssertEqual(answer, "All green.", target.threadID)
+            XCTAssertEqual(partials, ["All green."], target.threadID)
+        }
     }
 }

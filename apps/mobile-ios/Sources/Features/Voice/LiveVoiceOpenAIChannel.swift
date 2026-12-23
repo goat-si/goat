@@ -170,7 +170,8 @@ struct LiveVoiceOpenAIChannel {
     }
 
     private static func event(_ payload: [String: Any]) -> Action { .send(LiveGoatCoreClientProjections.encodeJSON(payload)) }
-    private static func bounded(_ text: String) -> String {
+    /// The computer takes at most this many characters of one text.
+    static func bounded(_ text: String) -> String {
         text.unicodeScalars.count <= LiveVoiceV2Wire.maxTextScalars
             ? text : String(String.UnicodeScalarView(text.unicodeScalars.prefix(LiveVoiceV2Wire.maxTextScalars)))
     }

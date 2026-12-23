@@ -161,6 +161,7 @@ extension Build26LiveVoiceWebRTCTests {
         XCTAssertFalse(call.isMuted, "The person did not mute the call")
         computer.sockets.value.last?.drop()
         await wait { call.phase == .reconnecting }
+        XCTAssertEqual(first.stops, 1, "The old page would hold the microphone until the phone is unlocked")
         for _ in 0..<200 { await Task.yield() }
         XCTAssertEqual(computer.requests.value.count, 1, "A locked phone does not start a microphone")
         await call.handleForegroundTransition()
@@ -168,6 +169,40 @@ extension Build26LiveVoiceWebRTCTests {
         XCTAssertEqual(peers.made.last?.sent.last?.mute, false)
         peers.made.last?.onEvent?(.connected)
         await wait { call.phase == .listening }
+        await call.endSession()
+    }
+
+    func testLockingThePhoneDuringAReconnectKeepsTheCall() async throws {
+        let computer = Build26VoiceComputer([.codexWebrtc])
+        let (call, _) = try await connected(computer)
+        computer.sockets.value.last?.drop()
+        await wait { computer.requests.value.count == 2 && self.peers.made.last?.sent.isEmpty == false }
+        await call.handleBackgroundTransition()
+        peers.made.last?.onEvent?(.failed(nil))
+        await wait { self.peers.made.last?.stops == 1 }
+        XCTAssertEqual(call.phase, .reconnecting)
+        await call.handleForegroundTransition()
+        await wait { computer.requests.value.count == 3 && self.peers.made.last?.sent.isEmpty == false }
+        peers.made.last?.onEvent?(.connected)
+        await wait { call.phase == .listening }
+        await call.endSession()
+    }
+
+    func testTypingWaitsForTheProvidersChannelAndFitsTheComputersLimit() async throws {
+        let computer = Build26VoiceComputer([.openaiWebrtc])
+        computer.canType.value = false
+        let (call, peer) = try await connected(computer)
+        XCTAssertFalse(call.canType, "The page would drop it")
+        let early = await call.sendTypedInput("Too early")
+        XCTAssertFalse(early)
+        peer.onEvent?(.channelOpen)
+        await wait { call.canType }
+        let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}"
+        let sent = await call.sendTypedInput(String(repeating: family, count: 1_200))
+        XCTAssertTrue(sent)
+        let report = try XCTUnwrap(computer.sockets.value.last?.controls("provider_event").last)
+        let text = try XCTUnwrap((try object(report)["args"] as? NSDictionary)?["text"] as? String)
+        XCTAssertLessThanOrEqual(text.unicodeScalars.count, 8_192, "The computer ends a call over a longer text")
         await call.endSession()
     }
 

@@ -58,7 +58,7 @@ extension LiveVoiceV2SessionController {
         }
         rtcDeadline = Task { @MainActor [weak self] in
             guard (try? await Task.sleep(for: .seconds(20))) != nil, !call.isConnected else { return }
-            await self?.failSession(cause: isReconnect ? .disconnected : .startFailed, detail: nil, token: token)
+            await self?.rtcDidFail(nil, token: token, isReconnect: isReconnect)
         }
         call.send(LiveVoiceRtcCommand(answer: answer, mute: isMicrophoneClosed, speaker: !isReplySilenced))
     }
@@ -70,6 +70,13 @@ extension LiveVoiceV2SessionController {
         rtcTask = nil
         rtc?.stop()
         rtc = nil
+        isProviderChannelOpen = false
+    }
+
+    private func rtcDidFail(_ cause: LiveVoiceErrorCause?, token: UInt64, isReconnect: Bool) async {
+        // The phone was locked while the call came back. It is made again when the person returns.
+        if isReconnect, isInBackground { return scheduleUnexpectedSocketDrop(token: token) }
+        await failSession(cause: cause ?? (isReconnect ? .disconnected : .startFailed), detail: nil, token: token)
     }
 
     private func handleRtc(_ event: LiveVoiceRtcEvent, call: LiveVoiceRtcCall, token: UInt64, isReconnect: Bool) async {
@@ -86,8 +93,9 @@ extension LiveVoiceV2SessionController {
         case .failed(let cause):
             // A connection that worked and went away gets one new try. A microphone the system took is final.
             if call.isConnected, cause == nil { return scheduleUnexpectedSocketDrop(token: token) }
-            await failSession(cause: cause ?? (isReconnect ? .disconnected : .startFailed), detail: nil, token: token)
+            await rtcDidFail(cause, token: token, isReconnect: isReconnect)
         case .channelOpen:
+            isProviderChannelOpen = true
             if let actions = call.channel?.opened() { await perform(actions, on: call) }
         case .provider(let raw):
             if let actions = call.channel?.receive(raw) { await perform(actions, on: call) }
@@ -164,6 +172,13 @@ extension LiveVoiceV2SessionController {
 
 // MARK: - Local speech: the chat answers
 
+/// A finished sentence of the person that waits for the chat.
+struct LiveVoiceQuestion {
+    let sessionID: String
+    let segmentID: String
+    let text: String
+}
+
 extension LiveVoiceV2SessionController {
     static let replyPrefix = "reply:"
 
@@ -173,33 +188,35 @@ extension LiveVoiceV2SessionController {
         guard case .localStt = activeSession?.media, let chatTurns, caption.role == .user, caption.op == .final, let sessionID = binding?.sessionID,
               let said = caption.text?.trimmingCharacters(in: .whitespacesAndNewlines), !said.isEmpty,
               answeredSegments.insert(sessionID + "/" + caption.segmentID).inserted else { return }
-        unanswered.append((caption.segmentID, said))
+        // Finished only after the person muted the call or locked the phone: it stays unsent (RN liveConversation.ts).
+        guard !isMuted, !isInBackground else { return }
+        unanswered.append(LiveVoiceQuestion(sessionID: sessionID, segmentID: caption.segmentID, text: said))
         guard answerTask == nil else { return }
         let token = operationToken
         answerTask = Task { @MainActor [weak self] in
             while let self, self.isCurrent(token), !self.unanswered.isEmpty {
                 let next = self.unanswered.removeFirst()
-                await self.answer(next.text, segmentID: next.segmentID, with: chatTurns, token: token)
+                await self.answer(next, with: chatTurns, token: token)
             }
             if let self, self.isCurrent(token) { self.answerTask = nil }
         }
     }
 
-    private func answer(_ said: String, segmentID: String, with chatTurns: any LiveVoiceChatTurning, token: UInt64) async {
+    private func answer(_ question: LiveVoiceQuestion, with chatTurns: any LiveVoiceChatTurning, token: UInt64) async {
         guard let target = activeTarget else { return }
         isAnswering = true
         phase = .thinking
         await applyMicrophone()
         do {
-            let reply = try await chatTurns.reply(to: said, in: target) { [weak self] soFar in
+            let reply = try await chatTurns.reply(to: question.text, in: target) { [weak self] soFar in
                 guard let self, self.isCurrent(token) else { return }
-                self.showReply(soFar, to: segmentID, isFinal: false)
+                self.showReply(soFar, to: question, isFinal: false)
             }
             guard isCurrent(token) else { return }
             if let reply {
-                showReply(reply, to: segmentID, isFinal: true)
+                showReply(reply, to: question, isFinal: true)
                 let spoken = String(ThreadReadAloud.spokenText(reply).prefix(3_500))
-                if !isReplySilenced, !spoken.isEmpty {
+                if !isReplySilenced, !isAudioPausedForInterruption, !spoken.isEmpty {
                     phase = .speaking
                     await replySpeaker.speak(spoken)
                 }
@@ -216,16 +233,18 @@ extension LiveVoiceV2SessionController {
         await applyMicrophone()
     }
 
-    private func showReply(_ text: String, to segmentID: String, isFinal: Bool) {
-        let id = Self.replyPrefix + segmentID
+    private func showReply(_ text: String, to question: LiveVoiceQuestion, isFinal: Bool) {
+        // A reconnect starts the numbers again and files the earlier lines under their session.
+        let session = question.sessionID == binding?.sessionID ? "" : question.sessionID + "/"
+        let (asked, id) = (session + question.segmentID, session + Self.replyPrefix + question.segmentID)
         if let index = transcriptSegments.firstIndex(where: { $0.id == id }) {
             transcriptSegments[index].text = text
             transcriptSegments[index].isFinal = isFinal
             return
         }
         let line = LiveVoiceTranscriptSegment(id: id, utteranceID: id, turnID: id, role: .assistant, text: text, isFinal: isFinal)
-        if let question = transcriptSegments.firstIndex(where: { $0.id == segmentID }) {
-            transcriptSegments.insert(line, at: question + 1)
+        if let index = transcriptSegments.firstIndex(where: { $0.id == asked }) {
+            transcriptSegments.insert(line, at: index + 1)
         } else {
             transcriptSegments.append(line)
         }
